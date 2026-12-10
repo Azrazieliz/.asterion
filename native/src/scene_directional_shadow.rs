@@ -2,7 +2,7 @@
 //! The same admitted posed geometry also supports sampled environmental
 //! diffuse irradiance, posed area emission and explicitly bounded
 //! reflection paths, without claiming viewer equivalence.
-use super::{cross,dielectric_slab,dot,norm,position,sample,vector3,volume_absorption,Asset,Coord,NativeMode,NativeView,RoughAxes,V3};
+use super::{cross,dielectric_slab,dot,norm,position,sample,vector3,volume_absorption,Asset,Coord,NativeLighting,NativeMode,NativeView,RoughAxes,V3};
 use crate::{native_geometry::{orientation_2d,orientation_3d,Bvh,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
@@ -120,6 +120,9 @@ impl Policy{
         "homogeneousSecondaryLightAbsorption":self.volume.is_some_and(|policy|!policy.includes_affine()),
         "spatiallyAffineSecondaryLightAbsorptionAdmitted":self.volume.is_some_and(volume_absorption::Policy::includes_affine),
         "nativePrimaryCameraSurfaceVolumeAbsorption":self.volume.is_some(),
+        "nativeSingleScatteringSamplesPerChord":self.volume.map_or(0,volume_absorption::Policy::scatter_samples),
+        "nativeParticipatingScope":self.volume.is_some_and(|p|p.scatter_samples()!=0)
+            .then_some("bounded single scattering with Henyey-Greenstein phase; actual posed media, emitter visibility and camera throughput on surfaces and opaque background; no multiple scattering"),
         "nativeCameraBackgroundVolumeAbsorption":self.camera_background_absorption,
         "unrestrictedGlobalIllumination":false})}
     pub(super) fn has_environment(self)->bool{self.environment.is_some()}
@@ -218,19 +221,20 @@ fn bind_transmission_mates(instance:&super::Instance,asset:&Asset,faces:&mut [Fa
 #[derive(Clone,Copy)]
 struct SurfaceBounce{face:u32,point:[f64;3],normal:V3,throughput:V3,mirror:bool}
 #[derive(Clone,Copy)]
-pub(super) struct Observation{triangles:usize,rays:u64,hits:u64,emitters:u64,reflections:u64,background_rays:u64,depth:usize,mirror_depth:usize,slab_crossings:u64,
+pub(super) struct Observation{triangles:usize,rays:u64,hits:u64,emitters:u64,reflections:u64,background_rays:u64,depth:usize,mirror_depth:usize,slab_crossings:u64,scatter_nodes:u64,
     work:u64,peak_bytes:u64}
 impl Observation{
     pub(super) fn value(self)->Value{json!({"posedTriangles":self.triangles,"tracedRays":self.rays,
         "actualRayTriangleHits":self.hits,"emissiveHitEvents":self.emitters,"reflectedHitEvents":self.reflections,
         "actualCameraBackgroundRays":self.background_rays,"actualParallelDielectricSlabCrossings":self.slab_crossings,
+        "evaluatedNativeSingleScatterSites":self.scatter_nodes,
         "maximumActualDiffuseBounceDepth":self.depth,"maximumActualMirrorBounceDepth":self.mirror_depth,
         "observedRayKernelWork":self.work,"rayKernelPeakBytes":self.peak_bytes,
         "scope":"actual native sampled transport counts, not an artistic or external-viewer verdict"})}
 }
 pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,hits:u64,emitters:u64,reflections:u64,background_rays:u64,
     local_environment:Vec<[f64;3]>,local_reflection:Vec<[f64;3]>,reflection_lamps:Vec<(V3,V3)>,depth:usize,mirror_depth:usize,
-    volumes:Option<volume_absorption::Volumes>,surface_eligible:Option<Vec<bool>>,slabs:Option<Slabs>,slab_crossings:u64}
+    volumes:Option<volume_absorption::Volumes>,surface_eligible:Option<Vec<bool>>,slabs:Option<Slabs>,slab_crossings:u64,scatter_nodes:u64}
 #[derive(Clone,Copy)]
 struct BounceFrame{surface:SurfaceBounce,throughput:[f64;3],next:usize,depth:usize,lit:bool}
 
@@ -392,29 +396,32 @@ impl Shadow{
         })();
         *work=work.checked_add(meter.work).filter(|n|*n<=limit).ok_or("E_LIMIT: consumed directional shadow preparation work")?;
         let(faces,tree,local_environment,local_reflection,reflection_lamps,volumes,surface_eligible,slabs)=prepared?;
-        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,background_rays:0,local_environment,local_reflection,reflection_lamps,depth:0,mirror_depth:0,volumes,surface_eligible,slabs,slab_crossings:0})
+        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,background_rays:0,local_environment,local_reflection,reflection_lamps,depth:0,mirror_depth:0,volumes,surface_eligible,slabs,slab_crossings:0,scatter_nodes:0})
     }
     pub(super) fn observation(&self)->Observation{
         Observation{triangles:self.faces.len(),rays:self.rays,hits:self.hits,emitters:self.emitters,reflections:self.reflections,background_rays:self.background_rays,depth:self.depth,mirror_depth:self.mirror_depth,
-            slab_crossings:self.slab_crossings,work:self.meter.work,peak_bytes:self.meter.peak_bytes}
+            slab_crossings:self.slab_crossings,scatter_nodes:self.scatter_nodes,work:self.meter.work,peak_bytes:self.meter.peak_bytes}
     }
     pub(super) fn camera_transmission(&mut self,point:V3,direction:[f64;3],parameter:f64,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         self.camera_transmission_world(point.map(f64::from),direction,parameter,true,work,limit,c)
     }
+    pub(super) fn has_camera_scattering(&self)->bool{
+        self.volumes.as_ref().is_some_and(volume_absorption::Volumes::has_scattering)
+    }
     pub(super) fn has_camera_background_absorption(&self)->bool{
-        self.policy.camera_background_absorption&&self.volumes.is_some()||self.slabs.is_some()
+        self.policy.camera_background_absorption&&self.volumes.is_some()||self.slabs.is_some()||self.has_camera_scattering()
     }
     pub(super) fn background_transmission(&mut self,origin:[f64;3],direction:[f64;3],parameter:f64,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         if !self.has_camera_background_absorption(){return Err("E_SCOPE: independently enrolled actual camera background ray".into());}
-        let value=self.camera_transmission_world(origin,direction,parameter,self.policy.camera_background_absorption,work,limit,c)?;
+        let value=self.camera_transmission_world(origin,direction,parameter,self.policy.camera_background_absorption||self.has_camera_scattering(),work,limit,c)?;
         self.background_rays=self.background_rays.checked_add(1).ok_or("E_LIMIT: actual camera background sample receipt")?;
         Ok(value)
     }
     fn camera_transmission_world(&mut self,point:[f64;3],direction:[f64;3],parameter:f64,include_volumes:bool,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
-        if self.volumes.is_none()&&self.slabs.is_none(){return Ok([1.;3]);}
+        if (!include_volumes||self.volumes.is_none())&&self.slabs.is_none(){return Ok([1.;3]);}
         if !parameter.is_finite()||parameter<=0.{return Err("E_BINDING: actual finite camera optical segment".into());}
         let before=self.meter.work;
         self.meter.max_work=before.checked_add(limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: camera optical work")?)
@@ -460,6 +467,127 @@ impl Shadow{
         *work=work.checked_add(self.meter.work-before).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual camera optical work")?;
         self.slab_crossings=self.slab_crossings.checked_add(crossings).ok_or("E_LIMIT: actual dielectric ray crossings")?;
         value
+    }
+    fn camera_work<T>(&mut self,work:&mut u64,limit:u64,run:impl FnOnce(&mut Self)->Result<T>)->Result<T>{
+        let before=self.meter.work;
+        self.meter.max_work=before.checked_add(limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: native camera scattering work")?)
+            .ok_or("E_LIMIT: aggregate native camera scattering work")?;
+        let result=run(self);
+        *work=work.checked_add(self.meter.work-before).filter(|v|*v<=limit)
+            .ok_or("E_RESOURCE_EXHAUSTED: actual native camera scattering work")?;
+        result
+    }
+    /// Integrate first-order source radiance along the actual forward camera
+    /// path. Surface and light transport use the same signed extinction,
+    /// ray allowance, native poses and closed-shell crossing policy.
+    pub(super) fn camera_participating(&mut self,asset:&Asset,lighting:&NativeLighting,origin:[f64;3],direction:[f64;3],maximum:f64,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3])>{
+        let samples=self.policy.volume.map_or(0,volume_absorption::Policy::scatter_samples);
+        if samples==0||!self.has_camera_scattering(){
+            return Err("E_INVARIANT: actual native participating material camera path".into());
+        }
+        let length=direction[0].hypot(direction[1]).hypot(direction[2]);
+        if !maximum.is_finite()||maximum<=0.||!length.is_finite()||length==0.{
+            return Err("E_BINDING: bounded finite actual native scattering camera segment".into());
+        }
+        let outgoing=direction.map(|v|-v/length);
+        let baseline=self.meter.live_bytes;
+        let result=(||->Result<_>{
+            let path=self.camera_work(work,limit,|shadow|{
+                shadow.meter.charge(96,c)?;
+                shadow.rays=shadow.rays.checked_add(1).filter(|v|*v<=shadow.policy.maximum_rays)
+                    .ok_or("E_RESOURCE_EXHAUSTED: signed actual light and camera ray count")?;
+                shadow.volumes.as_ref().ok_or("E_INVARIANT: actual native scattering scene volumes")?
+                    .trace(Ray{origin,direction},&mut shadow.meter,c)
+            })?;
+            let direct=self.camera_work(work,limit,|shadow|path.at(Some([maximum;2]),&mut shadow.meter,c))?;
+            let slab=self.camera_transmission_world(origin,direction,maximum,false,work,limit,c)?;
+            let transmittance=std::array::from_fn(|k|direct[k]*slab[k]);
+            let mut result=[0.;3];
+            for chord in 0..path.segment_count(){
+                for index in 0..samples{
+                    let Some(site)=self.camera_work(work,limit,|shadow|
+                        path.scatter_site(chord,index,samples,maximum,&mut shadow.meter,c))?else{break;};
+                    self.scatter_nodes=self.scatter_nodes.checked_add(1)
+                        .ok_or("E_LIMIT: actual native scattering observation count")?;
+                    let slab=if self.slabs.is_some()&&site.parameter>0.{
+                        self.camera_transmission_world(origin,direction,site.parameter,false,work,limit,c)?
+                    }else{[1.;3]};
+                    let in_scatter=self.scattering_illumination(asset,lighting,site.point,outgoing,site.anisotropy,work,limit,c)?;
+                    for k in 0..3{
+                        result[k]+=in_scatter[k]*site.weighted_scattering[k]*site.view_transmission[k]*f64::from(slab[k]);
+                    }
+                }
+            }
+            if result.iter().any(|v|!v.is_finite()||*v<0.){return Err("E_NUMERIC: finite passive native camera in-scatter radiance".into());}
+            Ok((transmittance,result))
+        })();
+        self.meter.release(self.meter.live_bytes.saturating_sub(baseline));
+        result
+    }
+    pub(super) fn participating_background(&mut self,asset:&Asset,lighting:&NativeLighting,origin:[f64;3],direction:[f64;3],maximum:f64,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3])>{
+        let result=self.camera_participating(asset,lighting,origin,direction,maximum,work,limit,c)?;
+        self.background_rays=self.background_rays.checked_add(1).ok_or("E_LIMIT: actual participating camera background ray receipt")?;
+        Ok(result)
+    }
+    fn scattering_illumination(&mut self,asset:&Asset,lighting:&NativeLighting,point:[f64;3],outgoing:[f64;3],g:f64,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<[f64;3]>{
+        let phase=|to_light:V3|{
+            // Incoming propagation is source→site, opposite the visibility
+            // ray. Stable denominator at g≈±1 and cosine≈±1.
+            let norm=f64::from(to_light[0]).hypot(f64::from(to_light[1])).hypot(f64::from(to_light[2]));
+            let cosine=(-outgoing.into_iter().zip(to_light).map(|(z,l)|z*f64::from(l)).sum::<f64>()/norm).clamp(-1.,1.);
+            let a=g.abs();
+            let d=(1.-a)*(1.-a)+2.*a*(1.-if g<0.{-cosine}else{cosine});
+            (1.-a)*(1.+a)/(4.*std::f64::consts::PI*d*libm::sqrt(d))
+        };
+        let mut result=[0.;3];
+        let policy=self.policy;
+        for &(axis,radiance) in &lighting.directional{
+            *work=work.checked_add(384*(policy.angular_samples as u64)).filter(|n|*n<=limit)
+                .ok_or("E_RESOURCE_EXHAUSTED: native scattered directional emitter quadrature")?;
+            crate::component::check(c)?;
+            if radiance==[0.;3]{continue;}
+            let (directions,count)=policy.directions(axis);
+            for direction in directions.into_iter().take(count){
+                let clear=self.transport_segment(asset,None,point,direction,false,false,false,None,work,limit,c)?.0;
+                let weight=phase(direction)/count as f64;
+                for k in 0..3{result[k]+=weight*f64::from(radiance[k])*f64::from(clear[k]);}
+            }
+        }
+        let point_f32=point.map(|v|v as f32);
+        if point_f32.iter().any(|v|!v.is_finite()){
+            return Err("E_NUMERIC: actual scattering sample outside native positional optical range".into());
+        }
+        for emitter in &lighting.positional{
+            *work=work.checked_add(384).filter(|n|*n<=limit)
+                .ok_or("E_RESOURCE_EXHAUSTED: native scattered positional emitter work")?;
+            crate::component::check(c)?;
+            let Some((direction,radiance,distance))=emitter.incident(point_f32)?else{continue;};
+            // Use the same rounded renderer origin from which the actual
+            // finite emitter direction and distance were constructed.
+            let clear=self.transport_segment(asset,None,point_f32.map(f64::from),direction,false,false,false,Some(distance),work,limit,c)?.0;
+            let weight=phase(direction);
+            for k in 0..3{result[k]+=weight*radiance[k]*f64::from(clear[k]);}
+        }
+        if let Some(environment)=policy.environment{
+            for i in 0..environment.samples{
+                *work=work.checked_add(384).filter(|n|*n<=limit)
+                    .ok_or("E_RESOURCE_EXHAUSTED: native scattered environment quadrature")?;
+                crate::component::check(c)?;
+                let z=1.-2.*(i as f64+0.5)/environment.samples as f64;
+                let r=libm::sqrt((1.-z*z).max(0.));
+                let a=i as f64*2.399_963_229_728_653;
+                let direction=[r*libm::cos(a),r*libm::sin(a),z].map(|v|v as f32);
+                let sky=if dot(environment.up,direction)>=0.{environment.sky}else{environment.ground};
+                if sky==[0.;3]&&!policy.emissive_area{continue;}
+                let (clear,emitted,_)=self.transport_segment(asset,None,point,direction,policy.emissive_area,false,false,None,work,limit,c)?;
+                let weight=phase(direction)*(4.*std::f64::consts::PI/environment.samples as f64);
+                for k in 0..3{result[k]+=weight*(f64::from(sky[k])*f64::from(clear[k])+emitted[k]);}
+            }
+        }
+        Ok(result)
     }
     pub(super) fn visibility(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         let policy=self.policy;
@@ -764,9 +892,15 @@ impl Shadow{
     }
     fn transport_to(&mut self,asset:&Asset,face:u32,origin:[f64;3],direction:V3,emissive:bool,reflection:bool,mirror:bool,
         distance:Option<f64>,work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
-        let direction=direction.map(f64::from);
         let receiver=usize::try_from(face)?;
         if receiver>=self.faces.len(){return Err("E_BINDING: actual rendered receiver is not in the posed shadow universe".into());}
+        self.transport_segment(asset,Some(receiver),origin,direction,emissive,reflection,mirror,distance,work,limit,c)
+    }
+    fn transport_segment(&mut self,asset:&Asset,receiver:Option<usize>,origin:[f64;3],direction:V3,
+        emissive:bool,reflection:bool,mirror:bool,distance:Option<f64>,work:&mut u64,limit:u64,c:&AtomicBool)
+        ->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
+        let direction=direction.map(f64::from);
+        let interval=Interval::open(if receiver.is_some(){self.policy.bias}else{0.},distance.unwrap_or(f64::INFINITY));
         let before=self.meter.work;
         self.meter.max_work=before.checked_add(limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: directional shadow fragment work")?)
             .ok_or("E_LIMIT: aggregate directional shadow work")?;
@@ -778,7 +912,8 @@ impl Shadow{
             let path=if let Some(volumes)=&self.volumes{
                 Some(volumes.trace(Ray{origin,direction},&mut self.meter,c)?)
             }else{None};
-            let mut excluded=[usize::MAX;65];excluded[0]=receiver;let mut used=1usize;
+            let mut excluded=[usize::MAX;65];let mut used=usize::from(receiver.is_some());
+            if let Some(receiver)=receiver{excluded[0]=receiver;}
             let mut transmittance=[1f32;3];
             let mut polarization:Option<dielectric_slab::Beam>=None;
             let delivered=|scalar:V3,volume:V3,beam:&Option<dielectric_slab::Beam>|{
@@ -788,7 +923,7 @@ impl Shadow{
             let mut emission=[0f64;3];
             let mut bounce=None;
             for _ in 0..self.policy.maximum_hits{
-                let hit=self.tree.closest_filtered(Ray{origin,direction},Interval::open(self.policy.bias,distance.unwrap_or(f64::INFINITY)),&excluded[..used],
+                let hit=self.tree.closest_filtered(Ray{origin,direction},interval,&excluded[..used],
                     self.surface_eligible.as_deref(),&mut self.meter,c)?;
                 let Some(hit)=hit else{
                     let volume=path.as_ref().map(|path|path.at(distance.map(|d|[d;2]),&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
@@ -801,7 +936,7 @@ impl Shadow{
                 let duplicate=if material.blend||material.ray_transmission.is_some(){
                     interior_ray_edge(&hit).is_some_and(|opposite|{
                         let mate=source.transmission_mates[opposite];
-                        mate!=usize::MAX&&mate!=receiver&&excluded[..used].binary_search(&mate).is_ok()
+                        mate!=usize::MAX&&Some(mate)!=receiver&&excluded[..used].binary_search(&mate).is_ok()
                     })
                 }else{false};
                 let at=excluded[..used].binary_search(&hit.index).err().ok_or("E_INVARIANT: duplicate actual shadow exclusion")?;
@@ -887,7 +1022,7 @@ impl Shadow{
             }
             // Inspect the path after the last admitted transparent candidate
             // before declaring it clear. An additional hit remains unknown.
-            let more=self.tree.closest_filtered(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],
+            let more=self.tree.closest_filtered(Ray{origin,direction},interval,&excluded[..used],
                     self.surface_eligible.as_deref(),&mut self.meter,c)?;
             if more.is_some(){return Err("E_RESOURCE_EXHAUSTED: actual transparent occluder chain exceeds shadow grant".into());}
             let volume=path.as_ref().map(|path|path.at(distance.map(|d|[d;2]),&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
@@ -903,6 +1038,54 @@ impl Shadow{
 mod future_directional_shadow_source{
     use super::*;
     use crate::scene_asset::{NativeAsset,RenderBudget};
+    #[test]
+    fn participating_shell_renders_analytic_single_scatter_and_actual_off_camera_occlusion(){
+        let c=AtomicBool::new(false);
+        let budget=RenderBudget::default();
+        let mut mesh=json!({"components":[{
+            "id":"metered-volume","material":0,
+            "vertices":[[-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.],
+                [-1.,-1.,3.],[1.,-1.,3.],[1.,1.,3.],[-1.,1.,3.]],
+            "triangles":[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],
+                [2,3,7],[2,7,6],[3,0,4],[3,4,7]]}],
+            "materials":[{"base_color":[1.,1.,1.,0.],"nativeVolumeAbsorption":{
+                "schema":"asterion.native-homogeneous-participating-medium/1","inverseMetresLinearRGB":[0.1,0.8,0.],
+                "scatteringInverseMetresLinearRGB":[0.4,0.2,0.],"phaseAnisotropy":0.}},{}]});
+        let mut view_json=json!({"camera":{"position":[0.25,0.125,0.],"target":[0.25,0.125,1.],"up":[0.,1.,0.],
+                "projection":"perspective","verticalFovDegrees":45.,"near":0.01,"far":4.},
+            "background":[0,0,0,255],"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[1.,0.,0.],"radiance":[1.,1.,1.]}],
+                "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":1024,
+                    "maximumIntersectionsPerRay":16,"surfaceBiasMetres":0.,"volumeAbsorption":{
+                        "schema":"asterion.native-posed-homogeneous-absorption/1","maximumIndependentShellPairs":256,
+                        "maximumCrossingsPerRay":16,"maximumPathLengthUncertaintyMetres":1e-8,
+                        "singleScatteringSamplesPerChord":12}}}});
+        let scene=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
+        let rendered=scene.render(1,1,&NativeView::from_value(&view_json).unwrap(),&budget,&c).unwrap();
+        // Independent homogeneous closed form: every camera-chord point
+        // is exactly 3/4 m from the +X side. The two-metre camera chord
+        // therefore has a constant light term and exponential visibility.
+        let reference=|s:f64,extinction:f64|{
+            let radiance=s*libm::exp(-0.75*extinction)*(1.-libm::exp(-2.*extinction))/
+                (extinction*4.*std::f64::consts::PI);
+            ((1.055*libm::pow(radiance,1./2.4)-0.055)*255.).round() as u8
+        };
+        assert_eq!(rendered.rgba(),&[reference(0.4,0.5),reference(0.2,1.),0,255]);
+        assert_eq!(rendered.face_ids(),&[u32::MAX]);
+        assert_eq!(rendered.rendered.light_transport.unwrap().value()["evaluatedNativeSingleScatterSites"],12);
+        // Sheet only lies on point-to-light rays; nothing intersects the
+        // original camera ray, so a screen-space tint cannot pass this.
+        mesh["components"].as_array_mut().unwrap().push(json!({
+            "id":"off-camera-blocker","material":1,"vertices":[[1.5,-1.,0.5],[1.5,1.,0.5],[1.5,1.,3.5],[1.5,-1.,3.5]],
+            "triangles":[[0,1,2],[0,2,3]]}));
+        let shadowed=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
+        let rendered=shadowed.render(1,1,&NativeView::from_value(&view_json).unwrap(),&budget,&c).unwrap();
+        assert_eq!(rendered.rgba(),&[0,0,0,255]);
+        assert_eq!(rendered.face_ids(),&[u32::MAX]);
+        view_json["lighting"]["directionalShadow"]["volumeAbsorption"].as_object_mut().unwrap()
+            .remove("singleScatteringSamplesPerChord");
+        assert!(scene.render(1,1,&NativeView::from_value(&view_json).unwrap(),&budget,&c).is_err());
+    }
     #[test]
     fn actual_native_closed_medium_absorbs_by_inside_metric_length_not_surface_count(){
         let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut work=0;

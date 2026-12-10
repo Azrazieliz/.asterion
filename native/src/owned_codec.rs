@@ -731,6 +731,9 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         if !material["nativeDielectricSlabTransmission"].is_null(){
             return Err(mechanical_glb::Unavailable("ordinary GLB has no verified equivalent for two-interface spectral angular slab transmission").into());
         }
+        if material["nativeVolumeAbsorption"]["schema"]=="asterion.native-homogeneous-participating-medium/1"{
+            return Err(mechanical_glb::Unavailable("ordinary GLB has no verified equivalent for the native participating medium source radiance").into());
+        }
     }
     if !mesh["extras"]["asterionMeasuredIdealMirror"].is_null(){
         return Err(mechanical_glb::Unavailable("actual measured delta reflection and reflected environment have no verified standard GLB equivalent").into());
@@ -1405,7 +1408,7 @@ fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let material_rows=input["materials"].as_array().into_iter().flatten();
     let named_components=input["components"].as_array().into_iter().flatten().map(|p|&p["material"]);
     let parts=input["parts"].as_array().into_iter().flatten().map(|p|&p["material"]);
-    let mut transmits=false;let mut reflects=false;let mut mirror=false;let mut rough_conductor=false;let mut absorbs_volume=false;let mut dielectric_slabs=false;
+    let mut transmits=false;let mut reflects=false;let mut mirror=false;let mut rough_conductor=false;let mut absorbs_volume=false;let mut dielectric_slabs=false;let mut scatters=false;
     for material in material_rows.chain(named_components).chain(parts).chain(std::iter::once(&input["material"])){
         b.charge(48,c)?;
         transmits|=!material["nativeRayTransmission"].is_null();
@@ -1413,6 +1416,7 @@ fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result
         mirror|=!material["nativeMirrorReflectance"].is_null();
         rough_conductor|=!material["nativeRoughConductorReflectance"].is_null();
         absorbs_volume|=!material["nativeVolumeAbsorption"].is_null();
+        scatters|=material["nativeVolumeAbsorption"]["schema"]=="asterion.native-homogeneous-participating-medium/1";
         dielectric_slabs|=!material["nativeDielectricSlabTransmission"].is_null();
     }
     let view=&input["explicitNativeViewLighting"]["directionalShadow"];
@@ -1423,6 +1427,7 @@ fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result
     b.reserve(2048)?;
     Ok(json!({"nativeRGBInterfaceLawDeclared":transmits,"nativeDiffuseReflectorDeclared":reflects,
         "nativeRoughConductorDeclared":rough_conductor,"nativeVolumeAbsorptionDeclared":absorbs_volume,
+        "nativeParticipatingMediumDeclared":scatters,"nativeSingleScatteringSamplesPerChord":view["volumeAbsorption"]["singleScatteringSamplesPerChord"],
         "nativeParallelDielectricSlabDeclared":dielectric_slabs,"nativeRoughReflectionSamples":view["roughReflectionSamples"],
         "nativeIdealMirrorDeclared":mirror,"nativeIdealMirrorTransportRequested":view["allowIdealMirrorTransport"]==true,
         "nativeMaximumMirrorBounces":(view["allowIdealMirrorTransport"]==true).then_some(view["maximumMirrorBounces"].as_u64().unwrap_or(1)),

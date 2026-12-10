@@ -906,7 +906,7 @@ impl Triangle<'_>{
 enum LightingSample{Direct(V3),Positional{direction:V3,distance:f64},DiffuseEnvironment{shading:V3,geometric:V3},IdealMirror{outgoing:V3,geometric:V3},
     RoughConductor{outgoing:V3,geometric:V3,f0:V3,roughness:f32,axes:Option<RoughAxes>}}
 fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,orthographic_outgoing:Option<V3>,
-    lighting:&NativeLighting,environment:bool,mirror_surface:bool,material_preview:bool,camera_transmission:V3,native_diffuse:Option<V3>,
+    lighting:&NativeLighting,environment:bool,mirror_surface:bool,material_preview:bool,camera_transmission:V3,camera_scattering:[f64;3],native_diffuse:Option<V3>,
     disable_normal_map:bool,
     mut light_sample:impl FnMut(V3,LightingSample)->Result<V3>)->Result<Option<[u8;4]>>{
     let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
@@ -953,8 +953,8 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
             let t=tex(texture,true);for k in 0..3{emission[k]*=t[k];}
         }
         let channels:[u8;3]=std::array::from_fn(|k|{
-            let value=((f64::from(multiplier[k])*f64::from(observed[k])+f64::from(emission[k]))
-                *f64::from(lighting.exposure)*f64::from(camera_transmission[k])).max(0.);
+            let value=(((f64::from(multiplier[k])*f64::from(observed[k])+f64::from(emission[k]))
+                *f64::from(camera_transmission[k])+camera_scattering[k])*f64::from(lighting.exposure)).max(0.);
             let tone=if lighting.aces{((value*(2.51*value+0.03))/(value*(2.43*value+0.59)+0.14)).clamp(0.,1.)}else{value.clamp(0.,1.)};
             (srgb_encode(tone as f32).clamp(0.,1.)*255.).round()as u8
         });
@@ -994,8 +994,8 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
             let t=tex(texture,true);for i in 0..3{emission[i]*=t[i];}
         }
         let channels:[u8;3]=std::array::from_fn(|i|{
-            let value=((f64::from(albedo[i])*irradiance[i]+f64::from(emission[i]))
-                *f64::from(lighting.exposure)*f64::from(camera_transmission[i])).max(0.);
+            let value=(((f64::from(albedo[i])*irradiance[i]+f64::from(emission[i]))
+                *f64::from(camera_transmission[i])+camera_scattering[i])*f64::from(lighting.exposure)).max(0.);
             let tone=if lighting.aces{((value*(2.51*value+0.03))/(value*(2.43*value+0.59)+0.14)).clamp(0.,1.)}else{value.clamp(0.,1.)};
             (srgb_encode(tone as f32).clamp(0.,1.)*255.).round()as u8
         });
@@ -1111,9 +1111,15 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
             }
         }
         let mut emission=material.emissive;if let Some(texture)=&material.emissive_texture{let t=tex(texture,true);for c in 0..3{emission[c]*=t[c];}}
-        for c in 0..3{let x=(((light[c]+f64::from(emission[c]))*f64::from(base_weight)+coat_light[c])*f64::from(lighting.exposure)*f64::from(camera_transmission[c])).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
+        for c in 0..3{let x=((((light[c]+f64::from(emission[c]))*f64::from(base_weight)+coat_light[c])*f64::from(camera_transmission[c])
+            +camera_scattering[c])*f64::from(lighting.exposure)).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
     }
-    if material.unlit{for i in 0..3{rgb[i]*=camera_transmission[i];}}
+    if material.unlit{for i in 0..3{
+        // Unlit RGB is an authored display-linear surface, not a relit
+        // BRDF. In-scatter is physical radiance with its own exposure.
+        rgb[i]=(f64::from(rgb[i])*f64::from(camera_transmission[i])
+            +camera_scattering[i]*f64::from(lighting.exposure)).clamp(0.,1.)as f32;
+    }}
     Ok(Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
         (srgb_encode(rgb[2]).clamp(0.,1.)*255.).round()as u8,if material.blend{(base[3].clamp(0.,1.)*255.).round()as u8}else{255}]))
 }
@@ -1608,14 +1614,22 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                     let cut=asset.bounds[0][view.section_axis]+view.section_position*(asset.bounds[1][view.section_axis]-asset.bounds[0][view.section_axis]);
                     if world[view.section_axis]>cut{continue;}
                 }
-                let camera_transmission=if let Some(shadow)=&mut shadow{
-                    if asset.materials[material].volume_absorption.is_some()||asset.materials[material].dielectric_slab.is_some(){[1.;3]}else{
+                let (camera_transmission,camera_scattering)=if let Some(shadow)=&mut shadow{
+                    if asset.materials[material].volume_absorption.is_some()||asset.materials[material].dielectric_slab.is_some(){([1.;3],[0.;3])}else{
                         let (direction,parameter)=if camera.orthographic{
                             (camera.forward.map(|v|-f64::from(v)),f64::from(z))
                         }else{(std::array::from_fn(|k|f64::from(camera.eye[k])-f64::from(world[k])),1.)};
-                        shadow.camera_transmission(world,direction,parameter,work,budget.fragment_work,c)?
+                        if shadow.has_camera_scattering(){
+                            let origin=if camera.orthographic{
+                                std::array::from_fn(|k|direction[k].mul_add(parameter,f64::from(world[k])))
+                            }else{camera.eye.map(f64::from)};
+                            shadow.camera_participating(asset,&view.lighting,origin,direction.map(|v|-v),parameter,
+                                work,budget.fragment_work,c)?
+                        }else{
+                            (shadow.camera_transmission(world,direction,parameter,work,budget.fragment_work,c)?,[0.;3])
+                        }
                     }
-                }else{[1.;3]};
+                }else{([1.;3],[0.;3])};
                 let native_diffuse=if matches!(view.mode,NativeMode::Surface|NativeMode::Material){
                     if let Some(law)=&asset.materials[material].diffuse_reflectance{
                         *work=work.checked_add(law.sample_work()).filter(|v|*v<=budget.fragment_work)
@@ -1626,7 +1640,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                 }else{None};
                 if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,
                     camera.orthographic.then_some(mul(camera.forward,-1.)),&view.lighting,
-                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),view.mode==NativeMode::Surface,view.mode==NativeMode::Material,camera_transmission,native_diffuse,
+                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),view.mode==NativeMode::Surface,view.mode==NativeMode::Material,camera_transmission,camera_scattering,native_diffuse,
                     view.observer_disabled_normal_map==Some(material),|point,kind|{
                     match kind{
                         LightingSample::Direct(direction)=>if let Some(shadow)=&mut shadow{
@@ -1668,13 +1682,23 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             if x%512==0{check(c)?;}
             let i=(y*width+x)as usize;
             if depth[i].is_finite()||rgba[i*4+3]==0{continue;}
+            if shadow.has_camera_scattering(){
+                let [left,top,right,bottom]=camera.active_aperture;
+                if x<left||x>=right||y<top||y>=bottom{continue;}
+            }
             let (origin,direction)=camera.background_volume_ray(basis,x,y);
-            let transport=shadow.background_transmission(origin,direction,f64::from(camera.far),work,budget.fragment_work,c)?;
+            let (transport,inscattered)=if shadow.has_camera_scattering(){
+                shadow.participating_background(asset,&view.lighting,origin,direction,f64::from(camera.far),
+                    work,budget.fragment_work,c)?
+            }else{
+                (shadow.background_transmission(origin,direction,f64::from(camera.far),work,budget.fragment_work,c)?,[0.;3])
+            };
             for k in 0..3{
                 let target=&mut rgba[i*4+k];
-                if transport[k]!=1.{
+                if transport[k]!=1.||inscattered[k]!=0.{
                     let linear=srgb_decode(f32::from(*target)/255.);
-                    *target=(srgb_encode(linear*transport[k]).clamp(0.,1.)*255.).round()as u8;
+                    let value=(f64::from(linear)*f64::from(transport[k])+inscattered[k]*f64::from(view.lighting.exposure)).clamp(0.,1.);
+                    *target=(srgb_encode(value as f32).clamp(0.,1.)*255.).round()as u8;
                 }
             }
         }}
@@ -1741,6 +1765,7 @@ impl NativeRendered{
             Ok(json!({"uvSet":texture.texcoord,"width":level.width,"height":level.height}))
         };
         let law=if material.dielectric_slab.is_some(){"native-parallel-dielectric-slab-transmission"}
+            else if matches!(material.volume_absorption,Some(volume_absorption::Law::Participating{..})){"native-single-scattering-volume"}
             else if material.volume_absorption.is_some(){"native-absorbing-volume"}else if material.mirror_reflectance.is_some(){"native-ideal-mirror"}
             else if material.rough_conductor.is_some(){"native-rough-conductor"}else if material.diffuse_reflectance.is_some(){"native-lambertian"}
             else if material.unlit{"unlit"}else{"ordinary-metallic-roughness"};
@@ -2678,6 +2703,8 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
         "authoredNativeGgxConductor":frame.evaluated.materials.iter().any(|v|v.rough_conductor.is_some()),
         "authoredNativeAnisotropicConductor":frame.evaluated.materials.iter().any(|v|v.rough_axes.is_some()),
         "authoredNativeVolumeAbsorption":frame.evaluated.materials.iter().any(|v|v.volume_absorption.is_some()),
+        "authoredNativeParticipatingMedia":frame.evaluated.materials.iter()
+            .any(|v|matches!(v.volume_absorption,Some(volume_absorption::Law::Participating{..}))),
         "authoredNativeWorldAffineVolumeAbsorption":frame.evaluated.materials.iter()
             .any(|v|matches!(v.volume_absorption,Some(volume_absorption::Law::Affine{..}))),
         "posedVisibleLightTransportOnly":true,

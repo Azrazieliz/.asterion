@@ -325,6 +325,15 @@ impl<'a> Textures<'a>{
                     }
                     Law::Homogeneous(rgb)
                 },
+                Some("asterion.native-homogeneous-participating-medium/1") if law.as_object().is_some_and(|v|v.len()==4)=>{
+                    let scattering=super::vector3(&law["scatteringInverseMetresLinearRGB"])?;
+                    let anisotropy=law["phaseAnisotropy"].as_f64().filter(|v|*v> -1.&&*v<1.)
+                        .ok_or("E_RANGE: normalized signed Henyey-Greenstein phase anisotropy")? as f32;
+                    if scattering==[0.;3]||scattering.iter().chain(&rgb).any(|v|*v<0.)||anisotropy.abs()>=1.{
+                        return Err("E_SCOPE: actual finite passive absorption and nonzero scattering coefficients".into());
+                    }
+                    Law::Participating{absorption:rgb,scattering,anisotropy}
+                },
                 Some("asterion.native-world-affine-absorption-coefficient/1") if law.as_object().is_some_and(|v|v.len()==4)=>{
                     let origin=super::vector3(&law["originWorldMetres"])?;
                     let rows=law["gradientInverseSquareMetresLinearRGB"].as_array().filter(|v|v.len()==3)
@@ -332,7 +341,7 @@ impl<'a> Textures<'a>{
                     let gradients=[super::vector3(&rows[0])?,super::vector3(&rows[1])?,super::vector3(&rows[2])?];
                     Law::Affine{base:rgb,origin,gradients}
                 },
-                _=>return Err("E_SCOPE: actual typed homogeneous or affine native absorption coefficient".into()),
+                _=>return Err("E_SCOPE: actual typed homogeneous, affine or participating native optical material".into()),
             };
             if base[3]!=0.||!blend||unlit||emissive!=[0.;3]
                 ||ray_transmission.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||diffuse_reflectance.is_some()

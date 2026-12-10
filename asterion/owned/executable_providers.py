@@ -65,6 +65,10 @@ def spatial_schema(limits):
         "nativeVolumeAbsorption":{"oneOf":[
             object_schema({"schema":{"const":"asterion.native-homogeneous-absorption-coefficient/1"},
                 "inverseMetresLinearRGB":array({**number,"minimum":0},3,3)}),
+            object_schema({"schema":{"const":"asterion.native-homogeneous-participating-medium/1"},
+                "inverseMetresLinearRGB":array({**number,"minimum":0},3,3),
+                "scatteringInverseMetresLinearRGB":array({**number,"minimum":0},3,3),
+                "phaseAnisotropy":{**number,"exclusiveMinimum":-1,"exclusiveMaximum":1}}),
             object_schema({"schema":{"const":"asterion.native-world-affine-absorption-coefficient/1"},
                 "inverseMetresLinearRGB":array(number,3,3),"originWorldMetres":array(number,3,3),
                 "gradientInverseSquareMetresLinearRGB":array(array(number,3,3),3,3)})]},

@@ -1,6 +1,6 @@
 //! Actual native Beer-Lambert transport through retained posed closed shells.
-//! Homogeneous or spatially affine nonrefracting absorption, not scattering
-//! or a substitute for surface material authority.
+//! Homogeneous or spatially affine extinction, with separately admitted
+//! single scattering through the same actual metric shell intervals.
 use super::{position,Asset,NativeView,V3};
 use crate::{native_geometry::{exact_affine_enclosure,orientation_2d,Bvh,Interval,Ray},owned_inference::Budget,owned_mechanics::interval::{self,Range},Result};
 use serde_json::{json,Value};
@@ -8,12 +8,16 @@ use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Debug)]
-pub(super) struct Policy{pairs:usize,crossings:usize,uncertainty:f64,optical:Option<f64>}
+pub(super) struct Policy{pairs:usize,crossings:usize,uncertainty:f64,optical:Option<f64>,scatter_samples:usize}
 impl Policy{
     pub(super) fn read(v:&Value)->Result<Self>{
+        let scatter_samples=usize::try_from(v.get("singleScatteringSamplesPerChord").map(|v|v.as_u64()
+            .filter(|n|(2..=256).contains(n)).ok_or("E_LIMIT: explicit camera quadrature grant per native scattering chord"))
+            .transpose()?.unwrap_or(0))?;
+        let extra=usize::from(scatter_samples!=0);
         let optical=match v["schema"].as_str(){
-            Some("asterion.native-posed-homogeneous-absorption/1") if v.as_object().is_some_and(|m|m.len()==4)=>None,
-            Some("asterion.native-posed-affine-absorption/1") if v.as_object().is_some_and(|m|m.len()==5)=>
+            Some("asterion.native-posed-homogeneous-absorption/1") if v.as_object().is_some_and(|m|m.len()==4+extra)=>None,
+            Some("asterion.native-posed-affine-absorption/1") if v.as_object().is_some_and(|m|m.len()==5+extra)=>
                 Some(v["maximumOpticalDepthUncertainty"].as_f64().filter(|v|v.is_finite()&&*v>0.)
                     .ok_or("E_SCOPE: independently directed affine optical uncertainty grant")?),
             _=>return Err("E_SCOPE: exact signed native volume ray policy".into()),
@@ -24,14 +28,16 @@ impl Policy{
             .ok_or("E_LIMIT: all actual ordered native volume crossings")?)?;
         let uncertainty=v["maximumPathLengthUncertaintyMetres"].as_f64().filter(|v|v.is_finite()&&*v>0.)
             .ok_or("E_SCOPE: positive independent native volume metric uncertainty bound")?;
-        Ok(Self{pairs,crossings,uncertainty,optical})
+        Ok(Self{pairs,crossings,uncertainty,optical,scatter_samples})
     }
     pub(super) fn includes_affine(self)->bool{self.optical.is_some()}
+    pub(super) fn scatter_samples(self)->usize{self.scatter_samples}
     pub(super) fn value(self)->Value{
         let mut result=json!({"schema":if self.optical.is_some(){"asterion.native-posed-affine-absorption/1"}
                 else{"asterion.native-posed-homogeneous-absorption/1"},
             "maximumIndependentShellPairs":self.pairs,"maximumCrossingsPerRay":self.crossings,"maximumPathLengthUncertaintyMetres":self.uncertainty});
         if let Some(optical)=self.optical{result["maximumOpticalDepthUncertainty"]=json!(optical);}
+        if self.scatter_samples!=0{result["singleScatteringSamplesPerChord"]=json!(self.scatter_samples);}
         result
     }
 }
@@ -39,10 +45,14 @@ impl Policy{
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub(super) enum Law{
     Homogeneous(V3),
+    Participating{absorption:V3,scattering:V3,anisotropy:f32},
     Affine{base:V3,origin:V3,gradients:[V3;3]},
 }
 impl Law{
     fn admit(self,instance:&super::Instance,policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if matches!(self,Self::Participating{..})&&policy.scatter_samples==0{
+            return Err("E_SCOPE: native participating medium requires signed camera single-scattering quadrature".into());
+        }
         let Self::Affine{base,origin,gradients}=self else{return Ok(());};
         if policy.optical.is_none(){return Err("E_SCOPE: actual spatially affine absorption needs the separate optical depth grant".into());}
         b.with_live_scope(|b|{
@@ -70,6 +80,8 @@ impl Law{
     fn at(self,k:usize,point:[Range;3])->Result<Range>{
         match self{
             Self::Homogeneous(coefficient)=>Ok(Range::exact(f64::from(coefficient[k]))),
+            Self::Participating{absorption,scattering,..}=>Ok(Range::exact(f64::from(absorption[k]))
+                .add(Range::exact(f64::from(scattering[k])))),
             Self::Affine{base,origin,gradients}=>{
                 let value=(0..3).fold(Range::exact(f64::from(base[k])),|sum,axis|
                     sum.add(Range::exact(f64::from(gradients[k][axis])).mul(point[axis].sub(Range::exact(f64::from(origin[axis]))))));
@@ -83,7 +95,7 @@ impl Law{
 }
 
 #[derive(Clone,Copy)]struct Surface{instance:usize,triangle:usize,medium:usize,edge_mates:[usize;3],vertices:[u32;3],degrees:[usize;3]}
-pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<(Law,f32)>,policy:Policy}
+pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<(Law,f32)>,policy:Policy,scattering:bool}
 #[derive(Clone,Copy)]struct Crossing{medium:usize,parameter:Range,face:usize,mate:Option<usize>,front_facing:bool,vertex:Option<(u32,usize,usize)>}
 #[derive(Clone,Copy)]struct Segment{start:Range,end:Range,coefficient:Law,density:f32}
 pub(super) struct Path{segments:Vec<Segment>,metric:Range,uncertainty:f64,optical:Option<f64>,ray:Ray}
@@ -157,6 +169,9 @@ pub(super) fn posed_boundary_digest(instance:&super::Instance,c:&AtomicBool)->Re
 }
 
 impl Volumes{
+    pub(super) fn has_scattering(&self)->bool{
+        self.scattering
+    }
     pub(super) fn prepare(asset:&Asset,view:&NativeView,policy:Option<Policy>,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let mut active=Vec::new();let mut triangles=0usize;let mut scratch=0u64;
         for (i,instance) in asset.instances.iter().enumerate().filter(|(_,i)|view.includes(i)){
@@ -200,12 +215,13 @@ impl Volumes{
         b.reserve(u64::try_from(triangles)?.checked_mul(128).ok_or("E_LIMIT: retained native absorbing triangle and vertex bindings")?)?;
         let mut faces=Vec::new();faces.try_reserve_exact(triangles)?;
         b.reserve(u64::try_from(active.len())?.checked_mul(112).ok_or("E_LIMIT: retained actual absorption laws")?)?;
-        let mut media=Vec::new();media.try_reserve_exact(active.len())?;
+        let mut media=Vec::new();media.try_reserve_exact(active.len())?;let mut scattering=false;
         let mut remaining=policy.pairs;
         for (index,law) in active{
             let instance=&asset.instances[index];
             let mates=verify_closed(instance,policy.pairs,&mut remaining,b,c)?;
             law.0.admit(instance,policy,b,c)?;
+            scattering|=matches!(law.0,Law::Participating{..});
             let retained=u64::try_from(mates.capacity())?.checked_mul(24).ok_or("E_LIMIT: actual checked volume adjacency bytes")?;
             let medium=media.len();media.push(law);let first=faces.len();
             let scratch=u64::try_from(instance.geometry.positions.len())?.checked_mul(16).ok_or("E_LIMIT: actual original volume vertex degrees")?;
@@ -230,7 +246,7 @@ impl Volumes{
             let row=faces[i];let instance=&asset.instances[row.instance];let g=&instance.geometry;
             Ok(g.triangles[row.triangle].map(|i|position(instance.world,g.positions[i as usize]).map(f64::from)))
         },b,c)?;
-        Ok(Some(Self{tree,faces,media,policy}))
+        Ok(Some(Self{tree,faces,media,policy,scattering}))
     }
     pub(super) fn trace(&self,ray:Ray,b:&mut Budget,c:&AtomicBool)->Result<Path>{
         let path=b.with_live_scope(|b|->Result<Path>{
@@ -340,7 +356,54 @@ impl Volumes{
         Ok(path)
     }
 }
+pub(super) struct ScatterSite{
+    pub point:[f64;3],pub parameter:f64,pub weighted_scattering:[f64;3],
+    pub anisotropy:f64,pub view_transmission:[f64;3],
+}
 impl Path{
+    pub(super) fn segment_count(&self)->usize{self.segments.len()}
+    /// One midpoint quadrature node on the actual clipped world chord.
+    /// Overlapping media contribute separately but every node traverses
+    /// the total extinction of all intervening media on its camera path.
+    pub(super) fn scatter_site(&self,segment:usize,index:usize,samples:usize,maximum:f64,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<ScatterSite>>{
+        b.charge(96,c)?;
+        let segment=&self.segments[segment];
+        let Law::Participating{scattering,anisotropy,..}=segment.coefficient else{return Ok(None);};
+        if segment.density==0.||segment.start.low>=maximum{return Ok(None);}
+        let start=Range::interval(segment.start.low.min(maximum),segment.start.high.min(maximum));
+        let end=Range::interval(segment.end.low.min(maximum),segment.end.high.min(maximum));
+        let length=end.sub(start).mul(self.metric);
+        if !length.defined||length.high-length.low>self.uncertainty{
+            return Err("E_UNIDENTIFIED: actual scattering chord exceeds its signed metric uncertainty".into());
+        }
+        if length.high<=0.{return Ok(None);}
+        let a=start.low*0.5+start.high*0.5;
+        let z=end.low*0.5+end.high*0.5;
+        let t=|fraction:f64|a+(z-a)*(fraction/samples as f64);
+        let parameter=t(index as f64+0.5);
+        if !parameter.is_finite()||parameter<0.||parameter>maximum{
+            return Err("E_NUMERIC: finite actual scattering site on the clipped camera ray".into());
+        }
+        let point=std::array::from_fn(|k|self.ray.direction[k].mul_add(parameter,self.ray.origin[k]));
+        if point.iter().any(|v|!v.is_finite()){
+            return Err("E_NUMERIC: finite actual world scattering coordinate".into());
+        }
+        let step=(length.low.max(0.)*0.5+length.high*0.5)/samples as f64;
+        let weighted_scattering=scattering.map(|v|f64::from(v)*f64::from(segment.density)*step);
+        // Integrate the camera exponential analytically for constant
+        // extinction over this cell. For varying extinction this is its
+        // bounded log-linear quadrature, not a claim of exact integration.
+        let bounds=[t(index as f64),t(index as f64+1.)];
+        let first=self.depth_at(Some([bounds[0];2]),b,c)?;
+        let last=self.depth_at(Some([bounds[1];2]),b,c)?;
+        let view_transmission=std::array::from_fn(|k|{
+            let delta=(last[k]-first[k]).max(0.);
+            let shape=if delta>0.{-libm::expm1(-delta)/delta}else{1.};
+            libm::exp(-first[k])*shape
+        });
+        Ok(Some(ScatterSite{point,parameter,weighted_scattering,anisotropy:f64::from(anisotropy),view_transmission}))
+    }
     pub(super) fn measured_extent(&self,detector_parameter:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         if !detector_parameter.is_finite()||detector_parameter<=0.||self.segments.is_empty(){
             return Err("E_EVIDENCE: measured transmission needs a closed shell crossing before its calibrated detector".into());
@@ -381,6 +444,9 @@ impl Path{
     }
 
     pub(super) fn at(&self,parameter:Option<[f64;2]>,b:&mut Budget,c:&AtomicBool)->Result<V3>{
+        Ok(self.depth_at(parameter,b,c)?.map(|depth|libm::exp(-depth)as f32))
+    }
+    fn depth_at(&self,parameter:Option<[f64;2]>,b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
         let mut depth=[Range::exact(0.);3];
         for segment in &self.segments{
             b.charge(240,c)?;
@@ -413,6 +479,8 @@ impl Path{
                 if !spread.defined||spread.high>maximum{return Err("E_UNIDENTIFIED: independently directed affine optical depth exceeds its signed uncertainty".into());}
             }
         }
-        Ok(depth.map(|d|libm::exp(-(d.low*0.5+d.high*0.5).max(0.))as f32))
+        let value=depth.map(|d|(d.low*0.5+d.high*0.5).max(0.));
+        if value.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite accumulated camera optical depth".into());}
+        Ok(value)
     }
 }
