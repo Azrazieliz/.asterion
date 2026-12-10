@@ -6714,3 +6714,54 @@ All per-commit entry points are in the shared ledgers. Continue from `asterion/o
 - WP09 and Nexus were not changed. WP04, ASRC-008 and WP04-dependent portions of ASRC-012/013 remain open. Preserve the one-way scoped originals, signed Character scenes, independent material/camera observations and actual new contact/temporal provider variants when handing off.
 
 Static source checks only: changed Python AST, JSON, JavaScript syntax, and Rust/Java lexical delimiters checked; diff whitespace and guarded exact remote ancestry/trees inspected. Rust type-checking was not performed. No build, test, CI, product, acquisition, training, inference, migration, benchmark or device execution. WP09 and Nexus were not modified.
+
+
+## 10 December 2026 — owner-authorized executed WP04 regression reconciliation
+
+**Status: source-open; WP09 completion promotion prohibited.** Controlling Checkpoint 19 SHA-256 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8` was verified against the uploaded original. The owner expressly authorized WP04 source compilation and regression execution. Earlier code-only records remain historical, not evidence that these newer tests were unexecuted. Scope does not extend to full-product execution, empirical acquisition or hardware/device acceptance.
+
+Source branch: `implementation/wp04-geometry-motion`; observed implementation checkpoint before this record: `a3c21829e9ad59d657a0bbdc39327368ce97d311`. All intervening concurrent work preserved, no force updates or WP09/Nexus changes.
+
+### Executed correction batches
+
+- `9246726bff1354a756af78f8d803588f26ad0e48` — Complete material-neighbour proof, retained compositing order and exact-rational/BLEND adversarial fixtures. [Run 48542126220](https://github.com/Azrazieliz/.asterion/actions/runs/48542126220). Native 1296 passed, 95 failed; five previously failing tests resolved.
+- `977b703fe38269b2875c7f6b3b3abd42e17c2a59` — Restore signed synthetic Knowledge and solid-containment fixture grants; admit sufficient exact proof workspace without changing production limits. [Run 48543087917](https://github.com/Azrazieliz/.asterion/actions/runs/48543087917). Native 1307 passed, 84 failed; eleven previously failing tests resolved, no new failures.
+- `d115987544458fa8b8ed36845daf4ad1f5c2698e` — Exact dyadic anchors; wide-integer absolute seam comparison; original clock validation. [Run 48544002970](https://github.com/Azrazieliz/.asterion/actions/runs/48544002970). Full regression executed; 18 non-empirical Python failed stages remain.
+- `bdccc33442fdfe3289ab3b4389cdef417c7e6e20` — Bounded independent contact-flight failure localization. [Run 48544423146](https://github.com/Azrazieliz/.asterion/actions/runs/48544423146). Intermediate compilation failed due to namespace; corrected in 54ddf382.
+- `54ddf382d6a5b6e65c300b2929c14ef461f22f00` — Canonical internally constructed exact Motion and animation fractions; strict external admission remains. [Run 48544978280](https://github.com/Azrazieliz/.asterion/actions/runs/48544978280). Native 1307/1391; Python JUnit 408/522 records passed; 96 unacquired empirical cases; 18 other failed stages; 16 synthetic Knowledge errors.
+- `9e22f87b5fe62dc6a0e44da09b4244414d0ddce0` — Exact represented-real sort/unique with canonical rational clocks, integers and binary64; actual spatial scheduler binding. [Run 48545542723](https://github.com/Azrazieliz/.asterion/actions/runs/48545542723). Native 1308/1392; new exact sort regression passed, previous failure set unchanged.
+- `1d18dc1cb3b0c30f434cc209364c0f143cf2cbe1` — Preserve enclosing fold lexical accumulator under native map/filter; independently test nested collections. [Run 48545889274](https://github.com/Azrazieliz/.asterion/actions/runs/48545889274). Native 1309/1393; new lexical binding regression passed, previous failure set unchanged.
+- `a07eac98e08e18ce7620e3fc2782a151985bbaef` — Independently reconstruct effective submerged-solid hydraulic bed and gravitational energy datum from original geometry/policy on staged reopen. [Run 48546344509](https://github.com/Azrazieliz/.asterion/actions/runs/48546344509). Native 1309/1393; fluid regression advances to independent swept-shell rejection, not a pass.
+- `a3c21829e9ad59d657a0bbdc39327368ce97d311` — Explicit original surface-domain/vertex authority in authored open-sheet impact/corridor fixtures; metric timeline declarations in three actual readback fixtures. Source committed; not yet verified by an executed regression archive.
+
+### Actual regression census
+
+| Evidence scope | Commit | Passed | Failed | Qualification |
+|---|---|---:|---:|---|
+| Complete native library | `a07eac98e08e18ce7620e3fc2782a151985bbaef` | 1309 | 84 | 1393 executed; none ignored/filtered; includes shared tests |
+| Native-backed Python JUnit records | `54ddf382d6a5b6e65c300b2929c14ef461f22f00` | 408 | 114 | 522 records; 96 unacquired empirical, 18 other failed stages; no errors/skips |
+| Synthetic Knowledge unittest | `54ddf382d6a5b6e65c300b2929c14ef461f22f00` | 8 | 16 | 24 executed; 16 errors; includes non-WP04 providers |
+| Fixed grid baseline | recorded earlier | 12 | 0 | Separate fixed-grid suite |
+
+Latest checksum-verified [complete artifact run](https://github.com/Azrazieliz/.asterion/actions/runs/48544978280) SHA-256 `1cceaf2cdc8695e68192cc4df3e2acfb50612c656601c95a23c09392fe0c1f07`; latest verified [native-phase artifact run](https://github.com/Azrazieliz/.asterion/actions/runs/48546344509) SHA-256 `264558cfd34b0aae19c79cc16546f8d5fd2729a1f2f0fd75357d1d827115ea41`. Native compilation and execution established; the latest implementation and record commits are not yet certified by a complete passing run. Do not combine counts from different commits into a same-head result.
+
+### Outstanding source and verification requirements
+
+- 84 failed tests in the complete native library inventory at run 48546344509; inventory includes some shared/non-WP04 failures and is not an exclusive count of WP04 obligations. Independent contact flight rejects remain, including absent authored domain bindings in historical fixtures, unresolved solid/pair and tangent frame certificates, and interval-expression budget failures. The new authored fixture batch is not yet executed.
+- Latest checksum-verified complete run 48544978280: 18 non-empirical Python failed stages and 16 synthetic Knowledge errors, including shared K04 and other non-WP04 cases; 96 independently classified empirical cases lack enrolled evidence. Counts are JUnit records, not unique test functions.
+- K01: actual bare-body correspondence/fusion and independent source charts, general anatomy/rig induction, alternate pose validation, native equipment card interaction, and complete canonical/clinical/detail/voice/cooperation obligations remain open.
+- K06: broader source acquisition, exact observed/intervening curve verification, complete retarget/placement contracts, finite/periodic original source reconstruction and source-partition tests remain open.
+- E03: stereo metric support/leverage, open/folded and nested/hidden topology, exact nonlinear surface/skin and conventional edit/readback, native/held-out appearance and optics remain open.
+- E04: general physical contact and independently certified continuous friction/force proofs, fluid-solid swept-shell checks, planar original visibility/paint continuity, spatial frontier, and conventional export parity remain open.
+- Applicable ASRC-008 and WP04 portions of ASRC-012/013 remain source-open; complete D/G obligation coverage and hardware/empirical acceptance are not established.
+
+### WP09 source candidate and compatibility contract (not final acceptance)
+
+- Do not promote this checkpoint as source-complete, validated WP04 or final WP09 integration. Preserve all legitimate concurrent ancestors. Pin the source commit separately from any later record-only commit.
+- Preserve signed K01 identity, body/rig/material, independent equipment, observed originals, stable source and held-out evidence/selection IDs; compatible K06 clips supply exact source clocks, local frames and channels directly to E03/E04 with no recipient adaptation or training.
+- Keep canonical reduced Rational {numerator:i64,denominator:u64}; zero denominator, unreduced and extraneous fields remain rejected externally. Internal constructed fractions reduce before admission; dyadic barycentric anchors are exact. Numeric sort/unique uses actual represented-real order, not binary64 conversion. Native maps/filters do not bind an accumulator; only fold does. Recompile any affected authored native program closures with the corrected runtime and retain signed provenance.
+- Independently reconstruct hydraulic floor from original authorized mesh, cell geometry and resident solid displacement at resume. Do not copy forward unverified floor/energy receipts or older pressure journals without per-circuit proof. Explicit authored physical domains and vertex provenance are required, not inferred.
+- Preserve native ordered original/reconstructed material planes, complete neighbourhood evidence, protected paint, exact native temporal controls and distinct optional conventional exports with independent readback. A failing proof remains a rejection/unresolved state.
+- Build the existing asterion-store v0.2.0 rlib/cdylib with native/Cargo.lock; Python package asterion-compute v0.2.0 requires Python >=3.11. Use existing AST/native host interface. No new dependency or public file-format/schema version was introduced by these corrective commits. Do not promote synthetic regressions as evidence acquisition, production competence, mobile performance or acceptance.
+
+The applicable ASRC rows remain open with source_complete=false and runtime_verified=false. A validated final integration SHA does not exist at this checkpoint. No empirical claims, fabricated receipts or regression waivers are authorized.
