@@ -58,6 +58,81 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_research.rs"]mod research;
 #[path="native_portrait_reference.rs"]mod portrait_reference;
 
+// Only expose recorded source use, never arbitrary caller-supplied receipt
+// data, tokens, or a new operation lease. The caller still needs a scoped
+// source grant to open any object identified by this page.
+fn optional_page_integer(q:&Value,key:&str,default:usize)->Result<usize>{
+    match q.get(key){
+        None|Some(Value::Null)=>Ok(default),
+        Some(value)=>Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: exact nonnegative consumption page ordinal")?)?),
+    }
+}
+fn result_consumption_rows(value:&Value)->Result<&[Value]>{
+    if value.is_null(){return Ok(&[]);}
+    value.as_array().map(Vec::as_slice).ok_or_else(||"E_INTEGRITY: retained result consumption roster".into())
+}
+fn project_result_consumption(rows:&[Value],after:usize,limit:usize,b:&mut Budget<'_>)->Result<Value>{
+    if limit==0||limit>16||after>rows.len(){return Err("E_RANGE: retained consumption page".into());}
+    let end=after.saturating_add(limit).min(rows.len());
+    let mut admitted=Vec::new();
+    let mut memory=4096u64;
+    for row in &rows[after..end]{
+        b.check()?;
+        let access=operative::field(row,"leaseOperation")?;
+        if !matches!(access,"query"|"invoke")||row["consistency"]!="historically_verified"{
+            return Err("E_INTEGRITY: retained consumption observation".into());
+        }
+        let namespace=operative::field(row,"namespace")?;
+        let revision=operative::field(row,"revision")?;
+        let mut extent=namespace.len().checked_add(revision.len()).ok_or("E_LIMIT: retained consumption source")?;
+        for key in ["operation","object","selector"]{
+            match row.get(key){
+                None|Some(Value::Null)=>{},
+                Some(value)=>{
+                    let field=value.as_str().ok_or("E_INTEGRITY: recorded consumption locator")?;
+                    extent=extent.checked_add(field.len()).ok_or("E_LIMIT: retained consumption locator")?;
+                }
+            }
+        }
+        let bytes=u64::try_from(extent)?;
+        memory=memory.checked_add(bytes.checked_mul(4).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: consumption row projection")?)
+            .filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: retained consumption page memory")?;
+        b.charge(bytes.div_ceil(16)+1,0)?;
+        admitted.push(json!({"namespace":namespace,"revision":revision,"access":access,
+            "operation":row["operation"],"object":row["object"],"selector":row["selector"]}));
+    }
+    Ok(json!({"recordedUses":admitted,"after":if end<rows.len(){Some(end)}else{None}}))
+}
+
+#[cfg(test)]
+mod result_consumption_projection_fixtures{
+    use super::*;
+    #[test]
+    fn exact_recorded_uses_page_without_revealing_or_regranting_source_authority(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(Limits::default(),&cancel);
+        let actual=json!([{"namespace":"source-character","revision":"exact-older","lease":"private-token","lease_epoch":3,
+            "generation":6,"caller":"private-caller","leaseOperation":"query","consistency":"historically_verified",
+            "operation":"read","object":"source-character:feature","selector":"/geometry/left"},
+            {"namespace":"source-motion","revision":"exact-motion","leaseOperation":"invoke","consistency":"historically_verified",
+            "operation":"motion/sample","sourcePath":"private-original"}]);
+        let rows=result_consumption_rows(&actual).unwrap();
+        let first=project_result_consumption(rows,0,1,&mut budget).unwrap();
+        assert_eq!(first["recordedUses"],json!([{"namespace":"source-character","revision":"exact-older","access":"query",
+            "operation":"read","object":"source-character:feature","selector":"/geometry/left"}]));
+        assert_eq!(first["after"],1);
+        let second=project_result_consumption(rows,1,1,&mut budget).unwrap();
+        assert_eq!(second["recordedUses"][0]["operation"],"motion/sample");
+        assert!(second["recordedUses"][0].get("sourcePath").is_none());
+        assert!(second["after"].is_null());
+        assert!(project_result_consumption(rows,3,1,&mut budget).is_err());
+        assert!(project_result_consumption(rows,0,17,&mut budget).is_err());
+        let forged=json!([{"namespace":"source-character","revision":"exact-older","leaseOperation":"edit",
+            "consistency":"historically_verified"}]);
+        assert!(project_result_consumption(result_consumption_rows(&forged).unwrap(),0,1,&mut budget).is_err());
+    }
+}
+
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
 }
@@ -915,7 +990,7 @@ impl NativeSession {
             let forwarded=self.limits_for(&q)?;
             let revision=operative::field(&q,"revision")?;
             let preview=self.candidate_preview.as_ref().is_some_and(|target|target.source.namespace()==namespace&&target.source.revision()==revision);
-            if preview&&!matches!(q["method"].as_str(),Some("capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"derivativeSelect"|"derivativeDescribe"|"derivativeValidate"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence")){
+            if preview&&!matches!(q["method"].as_str(),Some("capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"derivativeSelect"|"derivativeDescribe"|"derivativeValidate"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"resultConsumption"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence")){
                 return Err("E_PERMISSION: private candidate preview grants inspection only".into());
             }
             let target=if preview{self.candidate_preview.as_mut()}else{self.registered_views.get_mut(&namespace).filter(|target|target.source.revision()==revision)};
@@ -934,7 +1009,7 @@ impl NativeSession {
         }
         let method=operative::field(&q,"method")?.to_owned();
         if self.output_only&&!matches!(method.as_str(),"capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"nativeExport"|
-            "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
+            "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"resultConsumption"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
             "viewIsolate"|"viewImage"|"viewPalette"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
             return Err("E_PERMISSION: retained production view conveys inspection/export rights, not source owner authority".into());
         }
@@ -1148,6 +1223,7 @@ impl NativeSession {
                 if operation["operationRequest"]["method"]=="derivativeAction"{return self.action_form(&operation["operationRequest"],&mut b,cancel.clone());}
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
+            "resultConsumption"=>self.result_consumption(&q,&mut b,&cancel),
             "resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
             "viewImage"|"viewPalette"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"=>
                 crate::neutral_view::request_bounded(self,&q,&mut b),
@@ -1393,6 +1469,29 @@ impl NativeSession {
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
             task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+    }
+    fn result_consumption(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
+            return Err("E_STALE: retained consumption requires the exact result owner and revision".into());
+        }
+        let id=operative::field(q,"object")?;
+        let limit=optional_page_integer(q,"limit",12)?;
+        let after=optional_page_integer(q,"after",0)?;
+        let record=self.generated.get(id).ok_or("E_REFERENT: selected object is not an actual retained production result")?;
+        let body=&record["payload"];
+        self.retained_output_right(id,body,"local")?;
+        let dependencies=&body["consumption"];
+        let rows=result_consumption_rows(dependencies)?;
+        // Local output rights do not grant continuing access to receipts from a
+        // revoked source. Account for the whole validation scan, even for one page.
+        b.charge(u64::try_from(rows.len())?.checked_mul(128).ok_or("E_LIMIT: retained consumption validation")?,0)?;
+        self.check_output_retention(dependencies,"local",cancel)?;
+        let page=project_result_consumption(rows,after,limit,b)?;
+        let result=json!({"protocol":"asterion.result-consumption/1","namespace":self.source.namespace(),
+            "revision":self.source.revision(),"object":id,"recordedUses":page["recordedUses"],"after":page["after"],
+            "scope":"observed-cross-file-use-not-feature-causality"});
+        b.output(&result)?;
+        self.check_output_retention(dependencies,"local",cancel)?;b.check()?;Ok(result)
     }
     fn retained_output_right(&self,id:&str,body:&Value,retention:&str)->Result<()>{
         if self.generated.contains_key(id)&&!body["outputRights"]["modes"].as_array().is_some_and(|modes|modes.iter().any(|mode|mode==retention)){

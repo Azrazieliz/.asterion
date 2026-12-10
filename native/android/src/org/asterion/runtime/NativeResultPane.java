@@ -324,6 +324,7 @@ final class NativeResultPane {
         final CheckBox loop=new CheckBox(context);
         final Button play=action("Play",()->toggle());
         final Button read=action("Read actual written work",()->readText());
+        final Button consumption=action("Knowledge used for this result",()->inspectConsumption(currentHandle,0));
         final Button correct=action("Correct selected image region",()->correctRegion());
         final Button structure=action("Correct native feature",()->correctStructure());
         final Button animationEdit=action("Correct selected frames and region",()->correctAnimation());
@@ -359,6 +360,7 @@ final class NativeResultPane {
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
             root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
+            consumption.setVisibility(View.GONE);root.addView(consumption);
             correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);recognitionReview.setVisibility(View.GONE);root.addView(recognitionReview);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
@@ -477,7 +479,7 @@ final class NativeResultPane {
         }
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
-            pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
+            pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
@@ -528,7 +530,7 @@ final class NativeResultPane {
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native")+(unavailableCorrection==null?"":"\nCorrection unavailable: "+unavailableCorrection));
                     if(audible){audioHandle=handle;mixDuration=duration;audioSource.setText("Complete retained audio");mix.setEnabled(false);audioTools.setVisibility(View.VISIBLE);view.setVisibility(View.GONE);}
                     if(mesh)configureMesh(info);orbit.setVisibility(mesh?View.VISIBLE:View.GONE);media.setVisibility(playable&&duration>0?View.VISIBLE:View.GONE);
-                    read.setVisibility(info.optBoolean("text")?View.VISIBLE:View.GONE);
+                    read.setVisibility(info.optBoolean("text")?View.VISIBLE:View.GONE);consumption.setVisibility(View.VISIBLE);
                     JSONArray clips=info.optJSONArray("clips");
                     if(clips!=null&&clips.length()>1){ArrayList<String> labels=new ArrayList<>();for(int k=0;k<clips.length();k++){JSONObject c=clips.optJSONObject(k);labels.add(c==null?"Clip "+(k+1):c.optString("name","Clip "+(k+1)));}
                         clip.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));clip.setSelection(Math.max(0,animation));clip.setVisibility(View.VISIBLE);
@@ -536,6 +538,40 @@ final class NativeResultPane {
                     updateClock();draw();
                 });
             }catch(Exception error){ui.post(()->{if(open&&g==generation)detail.setText(String.valueOf(error.getMessage()));});}});
+        }
+        void inspectConsumption(JSONObject handle,long after){
+            if(!open||handle==null||currentHandle!=handle)return;
+            pause();consumption.setEnabled(false);
+            worker.execute(()->{try{
+                JSONObject q=pin(handle,"resultConsumption").put("object",handle.getString("object")).put("after",after).put("limit",12);
+                JSONObject reply=new JSONObject(file.request(q.toString()));
+                if(!"asterion.result-consumption/1".equals(reply.getString("protocol")))
+                    throw new IOException("Unexpected source-use response.");
+                for(String field:new String[]{"namespace","revision","object"})
+                    if(!handle.getString(field).equals(reply.getString(field)))throw new IOException("Source-use page changed retained result.");
+                JSONArray rows=reply.getJSONArray("recordedUses");
+                long next=reply.isNull("after")?-1:reply.getLong("after");
+                if(rows.length()>12||next>=0&&(next<=after||next!=after+rows.length()))
+                    throw new IOException("Invalid source-use pagination.");
+                ui.post(()->{consumption.setEnabled(true);if(!open||currentHandle!=handle)return;
+                    LinearLayout page=new LinearLayout(context);page.setOrientation(1);ScrollView scroll=new ScrollView(context);scroll.addView(page);
+                    AlertDialog inspection=new AlertDialog.Builder(context).setTitle("Knowledge used for this result").setView(scroll).setNegativeButton("Close",null).create();
+                    TextView intro=new TextView(context);intro.setText("Actual recorded cross-file use, not a feature-by-feature attribution.");page.addView(intro);
+                    if(rows.length()==0){TextView empty=new TextView(context);empty.setText("No cross-file use was recorded for this result.");page.addView(empty);}
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject row=rows.optJSONObject(i);if(row==null){failure.report(new IOException("Invalid source-use row."));return;}
+                        String text=("invoke".equals(row.optString("access"))?"Invoked":"Read");
+                        if(!row.isNull("operation"))text+=": "+row.optString("operation");
+                        text+="\n"+row.optString("namespace")+" · "+row.optString("revision");
+                        if(!row.isNull("object"))text+="\n"+row.optString("object");
+                        if(!row.isNull("selector"))text+="\nSelected path: "+row.optString("selector");
+                        TextView line=new TextView(context);line.setText(text);line.setTextIsSelectable(true);page.addView(line);
+                    }
+                    if(after>0)page.addView(action("First sources",()->{inspection.dismiss();inspectConsumption(handle,0);}));
+                    if(next>=0)page.addView(action("Next sources",()->{inspection.dismiss();inspectConsumption(handle,next);}));
+                    inspection.show();
+                });
+            }catch(Exception e){ui.post(()->{consumption.setEnabled(true);if(open&&currentHandle==handle)failure.report(e);});}});
         }
         void toggle(){
             if(!open||!playable||duration<=0)return;

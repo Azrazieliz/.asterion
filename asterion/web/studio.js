@@ -1949,6 +1949,46 @@ function retainedMethodologyInspection(handle, owner, expanded){
   }
   box.addEventListener("toggle",()=>{if(box.open&&!loaded){loaded=true;page().catch(problem=>{loaded=false;error(problem);});preparePromotion().catch(problem=>{promotion.replaceChildren(el("p",String(problem.message||problem),"caption"));});}});return box;
 }
+function retainedConsumption(value, owner, expanded) {
+  const box=el("details",null,"native-details"), contents=el("div",null,"detail-section"), pin=nativePin(value,owner);
+  box.append(el("summary","Knowledge used for this result"),contents);
+  let request=null, generation=0, rendered=false;
+  async function page(after=0){
+    request?.abort(); request=new AbortController();
+    const current=++generation;
+    contents.replaceChildren(el("p","Reading the retained result's source-use record…","caption"));
+    try {
+      const reply=await rpc("resultConsumption",{...pin,object:value.object,after,limit:12},request.signal);
+      if(current!==generation||owner?.viewScope?.disposed)return;
+      if(reply.protocol!=="asterion.result-consumption/1"||reply.namespace!==pin.namespace||reply.revision!==pin.revision||reply.object!==value.object||!Array.isArray(reply.recordedUses)||reply.recordedUses.length>12||
+          (reply.after!=null&&(!Number.isSafeInteger(reply.after)||reply.after!==after+reply.recordedUses.length||reply.after<=after)))throw Error("The returned source-use page changed result or cursor.");
+      contents.replaceChildren(el("p","Actual recorded cross-file use for this result, not a feature-by-feature attribution.","caption"));
+      if(!reply.recordedUses.length)contents.append(el("p","No cross-file use was recorded for this result.","caption"));
+      for(const row of reply.recordedUses){
+        const item=el("div",null,"record");
+        item.append(el("strong",(row.access==="invoke"?"Invoked":"Read")+(row.operation?": "+row.operation:"")),
+          el("p",row.namespace+" · "+row.revision,"caption"));
+        if(row.object)item.append(el("p",row.object,"copy"));
+        if(row.selector)item.append(el("p","Selected path: "+row.selector,"caption"));
+        contents.append(item);
+      }
+      const controls=el("div",null,"actions");
+      if(after)controls.append(button("First sources",()=>page()));
+      if(reply.after!=null)controls.append(button("Next sources",()=>page(reply.after)));
+      contents.append(controls);rendered=true;
+    } catch (problem) {
+      if(current!==generation||problem?.name==="AbortError")return;
+      contents.replaceChildren(el("p",String(problem.message||problem),"caption"),button("Retry source-use inspection",()=>page(after)));
+    }
+  }
+  box.ontoggle=()=>{
+    if(box.open){if(!rendered)page();}
+    else { request?.abort();generation++;rendered=false;contents.replaceChildren(); }
+  };
+  retain(()=>{request?.abort();generation++;},expanded,owner?.viewScope);
+  return box;
+}
+
 async function operationOutputs(result, box, owner, expanded) {
   if (result.protocol === "asterion.native-collection/1") { await durableCollection(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
@@ -1971,10 +2011,10 @@ async function operationOutputs(result, box, owner, expanded) {
       const retained=(result.methodologyCandidates||[]).find(handle=>handle.index===value.index);
       if(retained)section.append(retainedMethodologyInspection(retained,owner,expanded));
       count += await operationOutputs(value.production, section, owner, expanded); box.append(section);
-    } else { const card=await resolveCard(value,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));count++; }
+    } else { const card=await resolveCard(value,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));if(value.object)box.append(retainedConsumption(value,owner,expanded));count++; }
   }
   if (!result.outputs?.length && result.objects?.length) for (const object of result.objects) {
-    if (object.namespace && object.revision && object.object) { const card=await resolveCard(object,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));count++; }
+    if (object.namespace && object.revision && object.object) { const card=await resolveCard(object,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded),retainedConsumption(object,owner,expanded));count++; }
   }
   const saveOffer = result.nativeSceneSaveOffer;
   if (saveOffer?.object && saveOffer.namespace && saveOffer.revision) {
