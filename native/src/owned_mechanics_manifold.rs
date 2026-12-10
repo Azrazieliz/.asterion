@@ -2542,7 +2542,7 @@ pub(in crate::owned_mechanics) mod tests{
         smaller["maximumExpressionNodes"]=json!(4096);
         assert!(b.with_live_scope(|b|super::super::super::continuous::verify(&smaller,&inputs,
             &[0.,0.125,0.],&[0.,0.125,0.],&[0.,0.25,0.],&[0.,0.125,0.],b,&c)).is_err());
-        b.with_live_scope(|b|{
+        b.with_live_scope(|b|->Result<()>{
         let actual=run(&[0.,0.125,0.],&[0.,0.25,0.],&[0.,0.125,0.],b);
         assert_eq!(actual["state"],"proved","{}",super::super::super::continuous::failure_location(&actual));
         let cells=actual["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
@@ -2552,11 +2552,12 @@ pub(in crate::owned_mechanics) mod tests{
             let seat=&row["actualFiniteLoadSupport"][0];let load=&seat["normalLoadNewtons"];
             assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
         }
-        });
-        b.with_live_scope(|b|assert_ne!(run(&[0.125,0.125,0.],&[0.125,0.25,0.],&[0.,0.125,0.],b)["state"],"proved"));
+        Ok(())
+        }).unwrap();
+        b.with_live_scope(|b|->Result<()>{assert_ne!(run(&[0.125,0.125,0.],&[0.125,0.25,0.],&[0.,0.125,0.],b)["state"],"proved");Ok(())}).unwrap();
         // Facing and local height alone cannot support a translated patch
         // after its current finite projected overlap disappears.
-        b.with_live_scope(|b|assert_ne!(run(&[0.,4.,0.],&[0.,4.125,0.],&[0.,0.125,0.],b)["state"],"proved"));
+        b.with_live_scope(|b|->Result<()>{assert_ne!(run(&[0.,4.,0.],&[0.,4.125,0.],&[0.,0.125,0.],b)["state"],"proved");Ok(())}).unwrap();
     }
 
     #[test]
@@ -2579,7 +2580,7 @@ pub(in crate::owned_mechanics) mod tests{
             row["friction"]["coefficient"]=json!(0.75);
         }
         let q0=[0.,0.125,0.];let v=[0.,0.125,0.];let q1=[0.,0.25,0.];
-        b.with_live_scope(|b|{
+        b.with_live_scope(|b|->Result<()>{
         let certificate=super::super::super::continuous::verify(&program,&inputs,&q0,&v,&q1,&v,b,&c).unwrap();
         assert_eq!(certificate["state"],"proved","{}",super::super::super::continuous::failure_location(&certificate));
         let witnessed=&certificate["continuousManifoldForceBalance"];
@@ -2594,12 +2595,14 @@ pub(in crate::owned_mechanics) mod tests{
             assert!(normal[0].as_f64().unwrap()<=2.&&normal[1].as_f64().unwrap()>=2.);
             assert!(tangent[0].as_f64().unwrap()<= -1.5&&tangent[1].as_f64().unwrap()>= -1.5);
         }
-        });
+        Ok(())
+        }).unwrap();
         inputs["forces"]=json!([-2.,-1.5,0.]);
-        b.with_live_scope(|b|{
+        b.with_live_scope(|b|->Result<()>{
             let wrong=super::super::super::continuous::verify(&program,&inputs,&q0,&v,&q1,&v,b,&c).unwrap();
             assert_ne!(wrong["state"],"proved");
-        });
+            Ok(())
+        }).unwrap();
     }
 
     #[test]
