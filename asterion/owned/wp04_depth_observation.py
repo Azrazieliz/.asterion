@@ -325,14 +325,14 @@ def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge,rol
 
 
 @contextmanager
-def _original_capture(native, item, maximum, budget, sources):
+def _original_capture(native, item, maximum, budget, sources, *, file_role="original"):
     step=native["steps"].get(item["step"])
     if not isinstance(step,dict) or not isinstance(step.get("result"),dict):
         fail("D09 independent fixture needs its actual pinned original resource dispatch")
     result=step["result"]
     observed=step.get("observation",{}).get("operation")
     if "originalResource" in item or "originalBytes" in item:
-        file=native.get("files",{}).get("original")
+        file=native.get("files",{}).get(file_role)
         asset=item.get("originalResource")
         size=item.get("originalBytes")
         if (sources is None or observed not in {"nativeQuery","query"} or not isinstance(file,dict)
