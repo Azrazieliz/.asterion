@@ -321,12 +321,29 @@ mod authored_fixture {
             "maximumExportNormalError":1.0e-6,"maximumExportUVError":1.0e-6,"maximumExportWeightError":1.0e-6,
             "exportEditRatio":0.01,"maximumEditTrials":32});
         let designed=construct(&recipe,&limits,&mut b,&cancel)?;
-        // The authorized tessellation has up to 1024 triangles and
-        // therefore no more than 3072 directed edge incidences. Preserve
-        // the bounded resource policy instead of imposing a 32-edge grant
-        // unrelated to the selected rational patch refinement.
+        // Independently count the actual logical open-boundary edges.
+        // Adaptive rational refinement need not produce 32 constraints.
+        // Even without any additional crease constraints, every boundary
+        // edge must be retained, so one fewer is genuinely insufficient.
+        let component=&designed["asset"]["components"][0];
+        let aliases=component["topologyVertices"].as_array().ok_or("actual logical vertex aliases")?;
+        let mut incidence=BTreeMap::<(u64,u64),usize>::new();
+        for triangle in component["triangles"].as_array().ok_or("actual patch triangles")?{
+            let vertices=triangle.as_array().ok_or("actual triangle")?;
+            assert_eq!(vertices.len(),3);
+            let logical=vertices.iter().map(|v|->Result<u64>{
+                let index=usize::try_from(v.as_u64().ok_or("triangle vertex index")?)?;
+                aliases.get(index).and_then(Value::as_u64).ok_or_else(||"logical vertex alias".into())
+            }).collect::<Result<Vec<_>>>()?;
+            for i in 0..3{
+                let(a,z)=(logical[i],logical[(i+1)%3]);
+                *incidence.entry((a.min(z),a.max(z))).or_default()+=1;
+            }
+        }
+        let boundary_edges=incidence.values().filter(|&&n|n==1).count();
+        assert!(boundary_edges>1);
         let mut restricted=policy.clone();
-        restricted["maximumConstraintEdges"]=json!(32);
+        restricted["maximumConstraintEdges"]=json!(boundary_edges-1);
         let denied=crate::owned_surface::prepare_retained(&designed["asset"],&restricted,&mut b,&cancel).err()
             .ok_or("restricted rational edge budget accepted")?;
         assert!(denied.to_string().contains("edge constraints"));

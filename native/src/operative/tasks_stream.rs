@@ -358,10 +358,24 @@ mod future_stream_regressions{
         let final_claim=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("actual final animation claim")?;
         let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&final_claim.call);
         let inventory=binding.describe();
+        assert!(checkpoint.artifacts.iter().all(|id|final_claim.call.prior.artifacts.contains(id)));
         for (start,origin,expected) in [(0,0,[0.125,-0.25]),(2,1,[2.125,1.75])]{
             let name=format!("planar-window-{start}");
-            let info=journal.artifact_info("animation-stream",None,&name,&mut b)?;
-            let bytes=journal.read_artifact_at("animation-stream",None,&name,0,info.bytes,&mut b)?;
+            let mut matching=inventory["artifacts"].as_array().ok_or("actual authenticated artifact inventory")?
+                .iter().filter(|row|row["name"]==name);
+            let handle=matching.next().ok_or("actual retained native window")?;
+            assert!(matching.next().is_none());
+            let record=crate::operative::field(handle,"artifact")?;
+            // Names are descriptive labels, not immutable record identities.
+            assert!(journal.artifact_info("animation-stream",None,&name,&mut b).is_err());
+            let info=journal.artifact_info("animation-stream",None,record,&mut b)?;
+            assert_eq!(handle["sha256"],info.sha256);
+            if start==0{
+                assert_eq!(journal.artifact_info("animation-stream",Some(checkpoint.stage),record,&mut b)?.sha256,info.sha256);
+            }else{
+                assert!(journal.artifact_info("animation-stream",Some(checkpoint.stage),record,&mut b).is_err());
+            }
+            let bytes=journal.read_artifact_at("animation-stream",None,record,0,info.bytes,&mut b)?;
             let native:Value=serde_json::from_slice(&bytes)?;
             assert_eq!(native["productionLatent"]["originFrame"],origin);
             assert_eq!(native["productionLatent"]["values"],json!(expected));
@@ -409,6 +423,21 @@ mod future_stream_regressions{
                 "width":1,"height":1,"plays":1,"frames":journal_frames}}),
             &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
         assert_eq!(verified["sha256"],encoded["sha256"]);
+        // All conventional formats must consume the same authenticated
+        // compact journal roster without repeated whole-inventory scans.
+        let ugoira_program=json!({"format":"ugoira","maximumFrames":3,"maximumFramePixels":1,"maximumEncodedFrameBytes":4096});
+        let ugoira_input=|rows:&[Value]|json!({"media":{"schema":"asterion.native-animation-frames/1",
+            "width":1,"height":1,"plays":1,"frames":rows}});
+        let archive=crate::owned_animation_stream::encode(&ugoira_program,&ugoira_input(&frames),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        let indexed_archive=crate::owned_animation_stream::encode(&ugoira_program,&ugoira_input(&journal_frames),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        assert_eq!(indexed_archive["sha256"],archive["sha256"]);
+        assert_eq!(indexed_archive["metadata"]["frameCount"],3);
+        assert_eq!(indexed_archive["metadata"]["exactRationalDelays"],true);
+        assert_eq!(indexed_archive["metadata"]["sourceFramesReopened"],true);
+        assert!(crate::owned_animation_stream::encode(&ugoira_program,&ugoira_input(&wrong),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b).is_err());
         Ok(())
     }
     #[test]

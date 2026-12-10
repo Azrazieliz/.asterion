@@ -141,10 +141,11 @@ def vector_task_program(namespace,plan,operations):
     handles=G(context,"/artifacts/artifacts")
     prior_artifacts=G(context,"/nativeState/artifacts",C([]))
     frame=V("frame")
-    bound=L([("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(frame,"/name")),
-        Q("eq",G(V("item"),"/sha256"),G(frame,"/sha256")))))],
-        R(index=G(frame,"/index"),duration=G(frame,"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
-            V("matches"),"verified actual ordered journal PNG artifact"),C(0))))
+    # The native encoder indexes the authenticated checkpoint roster once.
+    # Preserve the ordered exact frame identity without copying and scanning
+    # every retained artifact for every animation frame.
+    bound=R(index=G(frame,"/index"),duration=G(frame,"/duration"),
+        journal=R(name=G(frame,"/name"),sha256=G(frame,"/sha256")))
     encoded=V("encoded")
     payload=R(native2D=C(True),vectorAnimation=C(True),vectorProducer=C(plan["operation"]),frameCount=count,
         width=G(terminal,"/observation/width"),height=G(terminal,"/observation/height"),
