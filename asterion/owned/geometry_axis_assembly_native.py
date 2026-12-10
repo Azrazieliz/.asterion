@@ -9,7 +9,7 @@ from .geometry_surface_native import surface_policy
 from .production_native import native_invocation,native_result,uuid_functions
 
 
-_METRIC_AXES={"rational-loft":{},"box":{"length":("dimensionsMetres",0),"width":("dimensionsMetres",1),"thickness":("dimensionsMetres",2)},
+_METRIC_AXES={"rational-loft":{},"rational-patch":{},"box":{"length":("dimensionsMetres",0),"width":("dimensionsMetres",1),"thickness":("dimensionsMetres",2)},
               "shaft":{"radius":("radiusMetres",None),"start":("startMetres",None),"end":("endMetres",None)},
               "sleeve":{"outsideRadius":("outerRadiusMetres",None),"boreRadius":("innerRadiusMetres",None),
                         "start":("startMetres",None),"end":("endMetres",None)}}

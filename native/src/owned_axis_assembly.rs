@@ -25,6 +25,7 @@ impl Frame{
     fn apply(&self,p:V3)->V3{add(self.origin,add(scale(self.u,p[0]),add(scale(self.v,p[1]),scale(self.axis,p[2]))))}
 }
 #[path="owned_rational_profile_loft.rs"]mod rational_loft;
+#[path="owned_rational_surface_patch.rs"]mod rational_patch;
 #[path="owned_axis_assembly_ports.rs"]mod ports;
 struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,bounds:[[f64;2];2],ring_size:usize,cross_section_uv:Vec<[f64;2]>,accuracy:Value}
 struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>,axial:Option<(usize,f64)>,profile:Option<PathChart>}
@@ -84,7 +85,7 @@ fn authored_uv(index:usize,face:[usize;3],role:&str,points:&[V3],axial:Option<(u
     if let Some(chart)=profile{
         let last=chart.heights[chart.heights.len()-1];
         let first=chart.heights[0];let ring=chart.ring_size;
-        if role=="rational-profile-side"{
+        if matches!(role,"rational-profile-side"|"rational-patch-surface"){
             let wrap=chart.closed&&vertex%ring==0&&face.iter().any(|id|id%ring==ring-1);
             let u=if wrap{1.}else{chart.parameters[vertex%ring]};
             let v=(chart.heights[vertex/ring]-first)/(last-first);
@@ -181,7 +182,7 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
             if attached{attached_count+=1;}
             if material>=materials.len(){return Err("E_BINDING: authored assembly material index outside asset".into());}
             let shape=row["shape"].as_str().ok_or("E_TYPE: actual metric part constructor")?;
-            let reservation=if shape=="box"{12usize}else if shape=="rational-loft"{0}else{
+            let reservation=if shape=="box"{12usize}else if matches!(shape,"rational-loft"|"rational-patch"){0}else{
                 let n=cap(row,"segments")?;
                 if n>max_segments||n>max_faces/8{return Err("E_LIMIT: actual requested sectional facet count".into());}
                 n.checked_mul(8).ok_or("E_LIMIT: actual sectional face extent")?
@@ -190,6 +191,7 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
             let part=match shape{
                 "box"=>cuboid(vector(&row["dimensionsMetres"])?,vector(&row["centerMetres"])?)?,
                 "rational-loft"=>rational_loft::construct(row,max_faces.saturating_sub(counters),b,c)?,
+                "rational-patch"=>rational_patch::construct(row,max_faces.saturating_sub(counters),b,c)?,
                 "sleeve"=>sleeve(positive(&row["outerRadiusMetres"])?,Some(positive(&row["innerRadiusMetres"])?),
                     number(&row["startMetres"])?,number(&row["endMetres"])?,cap(row,"segments")?,b,c)?,
                 "shaft"=>sleeve(positive(&row["radiusMetres"])?,None,number(&row["startMetres"])?,number(&row["endMetres"])?,
