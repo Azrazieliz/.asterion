@@ -8,6 +8,7 @@ from .conformance import NativeIndependentInstrument,rational
 from .contracts import OwnedFault
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
+from .wp04_instrument_enrollment import _binding_evaluator
 from .native_experiments import exact_pointer
 from ..knowledge_motion_native_finite import OPERATION as SAMPLE
 
@@ -18,6 +19,7 @@ METRIC="G06/E04/finite-observed-hinge/playback"
 PRIMARY="producer"
 LIVE="actual-finite-apng"
 PINS=("namespace","revision","signedManifestChunk","closureDigest")
+ROLES={PRIMARY,"motion","original","conformance"}
 
 
 def fail(message):
@@ -43,11 +45,12 @@ def _number(x):
 def recipe(b):
     fields={"sources","attachment","operation","inputs","system","component","originals","constructionRoots",
         "maximumOutputBytes","maximumFrames","maximumPixels","maximumMarkerPixels","minimumMarkerTravel","motionProfile"}
-    if not isinstance(b,dict) or set(b)!=fields or set(b["sources"])!={"producer","motion","original"}:
-        fail("exact separately signed producer, newly constructed K06 and withheld original roles are mandatory")
+    if not isinstance(b,dict) or set(b)!=fields or not isinstance(b["sources"],dict) or set(b["sources"])!=ROLES:
+        fail("exact separately signed producer, newly constructed K06, independent conformance and withheld original roles are mandatory")
     sources=b["sources"]
     if (any(not isinstance(row,dict) or set(row)!=set(PINS) or not row["namespace"] or not all(_sha(row[k]) for k in PINS[1:])
-            for row in sources.values()) or len({r["namespace"] for r in sources.values()})!=3):
+            for row in sources.values()) or len({r["namespace"] for r in sources.values()})!=len(ROLES)
+            or len({r["revision"] for r in sources.values()})!=len(ROLES)):
         fail("signed owner/revision/manifest/complete closure pins cannot name equivalent-role aliases")
     fit=b["constructionRoots"]
     if not isinstance(fit,list) or len(fit)<4 or len(set(fit))!=len(fit) or not all(map(_sha,fit)):
@@ -60,6 +63,8 @@ def recipe(b):
             or a["namespace"]!=motion["namespace"] or a["revision"]!=motion["revision"] or a["manifestChunk"]!=motion["signedManifestChunk"]
             or not isinstance(a["policy"],dict) or not a["policy"].get("activeLease")):
         fail("ordinary E04 must adopt the actual exact signed Motion offer")
+    if not _binding_evaluator(a,SAMPLE,sources["conformance"]):
+        fail("Motion sampling must pin the separately owned signed conformance file")
     if (not isinstance(b["operation"],str) or not b["operation"].startswith("produce/finite-spatial-motion/")
             or not all(isinstance(b[k],str) and b[k] for k in ("component","system"))
             or not isinstance(b["inputs"],dict) or "finiteMotionSource" in b["inputs"]
@@ -279,10 +284,10 @@ def finite_hinge_measurement_input(task,frozen,observed):
 def validate_hinge_host(session,binding):
     from pathlib import Path
     files=session.files
-    if (session.primary!=PRIMARY or set(files)!={PRIMARY,"motion","original"} or files[PRIMARY].profile!="E04" or
+    if (session.primary!=PRIMARY or set(files)!=ROLES or files[PRIMARY].profile!="E04" or
             files["motion"].profile!="K06" or files["original"].profile=="E09"):
         fail("producer/portable Motion/untouched original must use their actual distinct native host roles")
-    if len({file.path.resolve() for file in files.values()})!=3:
+    if len({file.path.resolve() for file in files.values()})!=len(ROLES):
         fail("immutable signed originals and playable producer must be genuinely distinct files")
     for role,file in files.items():
         if (file.namespace,file.revision)!=(binding["sources"][role]["namespace"],binding["sources"][role]["revision"]):
@@ -293,7 +298,8 @@ def validate_hinge_host(session,binding):
         if role!=PRIMARY and (file.allowed_effects or options.get("edit") or options.get("dependencies")):
             fail("the exact K06 and original must be immutable clean standalone sources")
     deps=session.options[PRIMARY].get("dependencies")
-    if (files[PRIMARY].allowed_effects!=frozenset({"clipAttach"}) or not isinstance(deps,list) or len(deps)!=1 or
-            not isinstance(deps[0],dict) or deps[0].get("revision")!=files["motion"].revision or
-            Path(deps[0]["path"]).resolve(strict=True)!=files["motion"].path.resolve(strict=True)):
-        fail("E04 may mount only the actual native K06 under a private exact owner clip; not the held-out source")
+    if (files[PRIMARY].allowed_effects!=frozenset({"clipAttach"}) or not isinstance(deps,list) or len(deps)!=2 or
+            any(not isinstance(dep,dict) or not isinstance(dep.get("path"),str) for dep in deps)
+            or {(Path(dep["path"]).resolve(strict=True),dep.get("revision")) for dep in deps}
+                != {(files[k].path.resolve(strict=True),files[k].revision) for k in ("motion","conformance")}):
+        fail("E04 must mount only K06 and its exact independent conformance file, never the held-out source")

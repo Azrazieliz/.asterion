@@ -17,6 +17,7 @@ from .conformance import NativeIndependentInstrument, rational, reserved
 from .contracts import OwnedFault
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
+from .wp04_instrument_enrollment import _binding_evaluator
 from .native_experiments import exact_pointer
 from .wp04_depth_observation import dot, projection, sub
 from .wp04_finite_concurrent_qualification import _measure_markers, _numerical, _ref, _token
@@ -61,16 +62,6 @@ def _attachment(a, pin, operation):
             and a["manifestChunk"] == pin["signedManifestChunk"] and isinstance(a["policy"], dict)
             and bool(a["policy"].get("activeLease")) and isinstance(a["policy"].get("bindings"), dict)
             and isinstance(a["policy"]["bindings"].get(operation), dict))
-
-
-def _binding_evaluator(attachment, operation, evaluator):
-    """The native router reads the witness's independently owned signed file."""
-    bindings = attachment.get("policy",{}).get("bindings",{})
-    declaration = bindings.get(operation) if isinstance(bindings,dict) else None
-    if not isinstance(declaration,dict) or declaration.get("evaluatorNamespace") != evaluator["namespace"]:
-        return False
-    witness = declaration.get("witness")
-    return isinstance(witness,dict) and witness.get("evaluator_revision") == evaluator["revision"]
 
 
 def _roots(roots, count):

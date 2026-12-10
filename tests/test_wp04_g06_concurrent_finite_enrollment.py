@@ -50,7 +50,7 @@ def test_future_ordinary_concurrent_e04_replays_each_original_and_untouched_sign
         shutil.copyfile(producer["path"], target)
         files = {role: ExperimentFile(Path(f["path"]), f["namespace"], f["revision"], f["profile"], f["opening"])
                  for role, f in frozen.items() if role != "producer"}
-        dependencies = [{"path": f["path"], "revision": f["revision"]} for role, f in frozen.items() if role.startswith("motion-")]
+        dependencies = [{"path": f["path"], "revision": f["revision"]} for role, f in frozen.items() if role.startswith("motion-") or role=="conformance"]
         files["producer"] = ExperimentFile(target, producer["namespace"], producer["revision"], "E04",
             {**producer["opening"], "dependencies": dependencies}, writable_root=scratch, allowed_effects=frozenset({"clipAttach"}))
         backend = SessionBackend(independent, expected_namespace=evaluator["namespace"], expected_revision=evaluator["revision"])

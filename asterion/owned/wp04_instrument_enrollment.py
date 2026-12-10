@@ -26,6 +26,16 @@ def _fail(detail):
     raise OwnedFault("incompatible_instrument","WP04 independent native evaluator: "+detail)
 
 
+def _binding_evaluator(attachment, operation, evaluator):
+    """The native router reads the witness's independently owned signed file."""
+    bindings = attachment.get("policy",{}).get("bindings",{})
+    declaration = bindings.get(operation) if isinstance(bindings,dict) else None
+    if not isinstance(declaration,dict) or declaration.get("evaluatorNamespace") != evaluator["namespace"]:
+        return False
+    witness = declaration.get("witness")
+    return isinstance(witness,dict) and witness.get("evaluator_revision") == evaluator["revision"]
+
+
 def _identity(raw):
     return ":".join(str(UUID(bytes=raw[i:i+16])) for i in (0,16))
 

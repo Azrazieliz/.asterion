@@ -34,20 +34,19 @@ def test_future_ordinary_exact_finite_hinge_holds_out_signed_original_playback()
     compiled=compile_finite_hinge(**case["recipe"])
     frozen=case["files"]
     evaluator=case["instrumentFile"]
-    assert set(frozen)=={"producer","motion","original"}
-    assert len({row["namespace"] for row in [*frozen.values(),evaluator]})==4
+    assert set(frozen)=={"producer","motion","original","conformance"}
+    assert len({row["namespace"] for row in [*frozen.values(),evaluator]})==5
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-finite-g06-") as temporary, library.open(
             evaluator["path"],**{**evaluator["openOptions"],"revision":evaluator["revision"],"edit":False}) as independent:
         scratch=Path(temporary)
         producer=frozen["producer"]
-        motion=frozen["motion"]
         target=scratch/"fixture-e04.asterion"
         assert producer["opening"].get("edit") is True and not producer["opening"].get("dependencies")
         shutil.copyfile(producer["path"],target)
         files={role:ExperimentFile(Path(f["path"]),f["namespace"],f["revision"],f["profile"],f["opening"])
                for role,f in frozen.items() if role!="producer"}
         files["producer"]=ExperimentFile(target,producer["namespace"],producer["revision"],"E04",
-            {**producer["opening"],"dependencies":[{"path":motion["path"],"revision":motion["revision"]}]},
+            {**producer["opening"],"dependencies":[{"path":frozen[k]["path"],"revision":frozen[k]["revision"]} for k in ("motion","conformance")]},
             writable_root=scratch,allowed_effects=frozenset({"clipAttach"}))
         assert all(file.profile!="E09" for file in files.values())
         backend=SessionBackend(independent,expected_namespace=evaluator["namespace"],expected_revision=evaluator["revision"])

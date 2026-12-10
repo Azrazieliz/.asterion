@@ -20,12 +20,13 @@ from .contracts import OwnedFault
 from .independent_glb import IndependentGLB
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
+from .wp04_instrument_enrollment import _binding_evaluator
 from .native_experiments import exact_pointer
 from .wp04_depth_observation import dot, projection, sub
 from .wp04_finite_concurrent_qualification import _numerical, _ref, _token
 from .wp04_finite_hinge_qualification import PINS, SAMPLE, _positive, _sha
 from .wp04_finite_rig_qualification import (
-    PROBE_SCHEMA, _attachment, _binding_evaluator, _construction, _handle, _invoke, _owned, _probe, _roots, _skin_corners,
+    PROBE_SCHEMA, _attachment, _construction, _handle, _invoke, _owned, _probe, _roots, _skin_corners,
 )
 from .wp04_motion_fit_observation import intersect_stereo
 

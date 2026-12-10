@@ -1,6 +1,6 @@
 """Independent G06 acceptance for simultaneous nonperiodic, separately owned Motion.
 
-The receiver gets only the exact K06 dependencies. A separate observer opens
+The receiver gets only the exact K06 dependencies and their signed conformance. A separate observer opens
 held-out original display evidence after production and checks every native
 knot against the corresponding standalone source's real native operation.
 This does not certify mechanical interaction or cyclic D05 coupling.
@@ -17,6 +17,7 @@ from .conformance import NativeIndependentInstrument, rational, reserved
 from .contracts import OwnedFault
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
+from .wp04_instrument_enrollment import _binding_evaluator
 from .spatial_retained_scene_native import INPUT as RETAINED_SCENE
 from .wp04_finite_hinge_qualification import PINS, _positive, _sha
 
@@ -61,7 +62,7 @@ def recipe(b):
         fail("a bounded independently captured allocation with at least two signed Motion tracks is required")
     tracks, sources = b["tracks"], b["sources"]
     roles = [_role(i) for i in range(len(tracks))]
-    if (set(sources) != {PRODUCER, ORIGINALS, *roles} or any(not isinstance(p, dict) or set(p) != set(PINS)
+    if (set(sources) != {PRODUCER, ORIGINALS, "conformance", *roles} or any(not isinstance(p, dict) or set(p) != set(PINS)
             or not _token(p["namespace"]) or not all(_sha(p[k]) for k in PINS[1:]) for p in sources.values())
             or len({p["namespace"] for p in sources.values()}) != len(sources)
             or len({p["revision"] for p in sources.values()}) != len(sources)):
@@ -89,6 +90,8 @@ def recipe(b):
                 or attachment["revision"] != pin["revision"] or attachment["manifestChunk"] != pin["signedManifestChunk"]
                 or not isinstance(attachment["policy"], dict) or not attachment["policy"].get("activeLease")):
             fail("each receiver clip must use the sealed exact Motion grant")
+        if not _binding_evaluator(attachment, OPERATION, sources["conformance"]):
+            fail("each signed Motion binding must pin the independent conformance file")
         used_components.add(track["component"])
         used_roots.update(roots)
         used_colors.add(tuple(color))
@@ -171,15 +174,15 @@ def validate_host(session, binding):
                 or file.operation_capabilities or any(options.get(k) for k in ("construct", "signingKeyFile", "publication", "taskRuntime"))):
             fail("actual files must match the signed frozen authority, with no construction or signing")
         if role != PRODUCER and (file.allowed_effects or options.get("edit") or options.get("dependencies")
-                or (role != ORIGINALS and file.profile != "K06")):
+                or (role not in (ORIGINALS, "conformance") and file.profile != "K06")):
             fail("independent Motion and original sources must be clean immutable standalone files")
     dependencies = session.options[PRODUCER].get("dependencies")
-    if (not isinstance(dependencies, list) or len(dependencies) != len(binding["tracks"])
+    if (not isinstance(dependencies, list) or len(dependencies) != len(binding["tracks"]) + 1
             or any(not isinstance(dep, dict) or not _token(dep.get("path")) for dep in dependencies)
             or files[PRODUCER].allowed_effects != frozenset({"clipAttach"})
             or {(Path(dep["path"]).resolve(strict=True), dep.get("revision")) for dep in dependencies}
             != {(paths[role], files[role].revision) for role in sources if role not in (PRODUCER, ORIGINALS)}):
-        fail("receiver may access only the exact Motion clips, never the independent originals")
+        fail("receiver may access only the exact Motion clips and conformance, never the independent originals")
 
 
 def _numerical(values, n):
