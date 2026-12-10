@@ -133,7 +133,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
             "numeric_policy":contract.numeric_policy,"effects":contract.effects,"continuation_protocol":payload["continuationProtocol"],
             "acquisition_state":payload["acquisitionState"],"source":"actual authorized native export"});b.output(&result)?;return Ok(result);
     }
-    let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"receipt"|"events"|"storage");
+    let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"resolveArtifact"|"receipt"|"events"|"storage");
     if !readonly{mutation(q)?;}
     crate::host::report_completed_operation(q,effect,&mut b,|b|{
         let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,!readonly,b)?;
@@ -144,6 +144,8 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
         "specification"=>serde_json::to_value(journal.specification(operative::field(q,"task")?,b)?)?,
         "checkpoint"=>{let(digest,checkpoint)=journal.historical_checkpoint(operative::field(q,"task")?,q["stage"].as_u64(),b)?;json!({"digest":digest,"checkpoint":checkpoint,"historical":q.get("stage").is_some()})},
         "artifactInfo"=>serde_json::to_value(journal.artifact_info(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,b)?)?,
+        "resolveArtifact"=>journal.resolve_artifact(operative::field(q,"task")?,q["stage"].as_u64(),
+            operative::field(q,"name")?,operative::field(q,"sha256")?,b)?,
         "receipt"=>journal.receipt(operative::field(q,"task")?,q["stage"].as_u64(),q["artifact"].as_str(),b)?,
         "events"=>journal.events(operative::field(q,"task")?,q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,b)?,
         "readArtifact"=>{let bytes=journal.read_artifact_at(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,q["start"].as_u64().ok_or("E_TYPE: artifact start")?,q["end"].as_u64().ok_or("E_TYPE: artifact end")?,b)?;

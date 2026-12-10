@@ -84,8 +84,10 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
                 scene_archives.append((stage_number, record))
                 if record["state"] == "available":
                     pin = record["pin"]
+                    selected = library.task({**host, "operation": "resolveArtifact", "task": task,
+                                             "name": pin["name"], "sha256": pin["sha256"], "stage": stage_number})
                     details = library.task({**host, "operation": "artifactInfo", "task": task,
-                                           "artifact": pin["name"], "stage": stage_number})
+                                           "artifact": selected["artifact"], "stage": selected["stage"]})
                     assert details["bytes"] > 20
                 else:
                     assert record["pin"] is None
@@ -112,7 +114,9 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
         exported = next(row for row in state["artifacts"] if row["filename"].endswith(".apng"))
         artifact = exported["taskArtifactName"] if "taskArtifactName" in exported else (
             spec["entry"]["namespace"] + "@" + spec["entry"]["revision"] + "/" + exported["id"])
-        query = {**host, "task": task, "artifact": artifact, "stage": stage_number}
+        selected = library.task({**host, "operation": "resolveArtifact", "task": task,
+                                 "name": artifact, "sha256": exported["sha256"], "stage": stage_number})
+        query = {**host, "task": task, "artifact": selected["artifact"], "stage": selected["stage"]}
         info = library.task({**query, "operation": "artifactInfo"})
         size = info["bytes"]
         data = bytearray()

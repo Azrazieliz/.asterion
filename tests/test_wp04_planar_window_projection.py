@@ -13,8 +13,10 @@ from test_artwork_motion_native import read_apng_clock
 from test_wp04_phase_learned_high_rate import intact_still_pngs
 
 
-def _read(library, host, task, name, stage, maximum):
-    base = {**host, "task":task, "artifact":name, "stage":stage}
+def _read(library, host, task, name, digest, stage, maximum):
+    base = {**host, "task":task, "stage":stage}
+    selected = library.task({**base,"operation":"resolveArtifact","name":name,"sha256":digest})
+    base["artifact"] = selected["artifact"]
     info = library.task({**base,"operation":"artifactInfo"})
     assert 0 < info["bytes"] <= maximum
     data = bytearray()
@@ -74,7 +76,7 @@ def _run(library, host, case, spec, staged):
                 assert len(pending["locators"]) == window["frameCount"]
                 # The exact native artifact already exists; no corresponding
                 # PNG has been emitted, and a fresh reader must recover it.
-                source_bytes = _read(library,host,task,window["taskArtifactName"],stage,case["maximumWindowBytes"])
+                source_bytes = _read(library,host,task,window["taskArtifactName"],window["sha256"],stage,case["maximumWindowBytes"])
                 assert sha256(source_bytes).hexdigest() == window["sha256"]
                 encoded = json.loads(source_bytes)
                 for local,spans in enumerate(pending["locators"]):
@@ -103,7 +105,7 @@ def _run(library, host, case, spec, staged):
     metadata = next(row["payload"] for row in result["objects"] if row["id"] == result["construction"])
     assert metadata["checkpointedFrameProjection"] == staged
     rendered = next(row for row in result["artifacts"] if row["filename"].endswith(".apng"))
-    media = _read(library,host,task,rendered["taskArtifactName"],stage,case["maximumPlayableBytes"])
+    media = _read(library,host,task,rendered["taskArtifactName"],rendered["sha256"],stage,case["maximumPlayableBytes"])
     (declared,_),frame_hashes = intact_still_pngs(media)
     assert declared == len(frame_hashes) == len(metadata["frameJournal"])
     assert frame_hashes == [row["sha256"] for row in metadata["frameJournal"]]
@@ -112,7 +114,7 @@ def _run(library, host, case, spec, staged):
     from PIL import Image
     with Image.open(io.BytesIO(media)) as decoded:
         for content in metadata["nativeWindows"]:
-            raw = _read(library,host,task,content["taskArtifactName"],stage,case["maximumWindowBytes"])
+            raw = _read(library,host,task,content["taskArtifactName"],content["sha256"],stage,case["maximumWindowBytes"])
             assert sha256(raw).hexdigest() == content["sha256"]
             window = json.loads(raw)
             if staged:

@@ -102,7 +102,10 @@ def test_late_material_reveal_survives_a_closed_host_with_exact_original_protect
         assert probe["layer"] in known
         assert any(row["firstFrame"]>0 and probe["layer"] in row["learnedRestMaterialDemand"]["introduced"] for row in windows)
         artifact,=[row for row in product["artifacts"] if row["filename"].endswith(".apng")]
-        address={**host,"task":task,"stage":current["task"]["stage"],"artifact":artifact["taskArtifactName"]}
+        address={**host,"task":task,"stage":current["task"]["stage"]}
+        resolved=library.task({**address,"operation":"resolveArtifact","name":artifact["taskArtifactName"],
+                               "sha256":artifact["sha256"]})
+        address["artifact"]=resolved["artifact"]
         info=library.task({**address,"operation":"artifactInfo"})
         assert 0<info["bytes"]<=observer["maximumBytes"]
         budget=Budget(**observer["budget"])
