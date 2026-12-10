@@ -457,10 +457,13 @@ impl Journal {
             }
             b.check()?;
             durable_new(&decision,&serde_json::to_value(receipt)?,b)?;
-            self.finish_unlocked(&p,receipt,b)
+            self.finish_unlocked(&p,receipt,|_|Ok(()),b)
         })
     }
-    fn finish_unlocked(&self,p:&Proposal,r:&DecisionReceipt,b:&mut Budget<'_>)->Result<HeadVector> {
+    /// Recovery can repair a completion marker for an already visible commit
+    /// after a trust change. That write only describes the exact CURRENT;
+    /// moving CURRENT or releasing an unpublished abort still needs authority.
+    fn finish_unlocked(&self,p:&Proposal,r:&DecisionReceipt,verify_unpublished:impl FnOnce(&mut Budget<'_>)->Result<()>,b:&mut Budget<'_>)->Result<HeadVector> {
         b.check()?;
         let done=self.root.join(format!("done-{}.json",p.id));
         if done.try_exists()?{
@@ -471,14 +474,16 @@ impl Journal {
             return self.current_budgeted(b);
         }
         let current=self.current_budgeted(b)?;
-        if r.decision==Decision::Abort{
+        if current.transaction.as_deref()==Some(p.id.as_str()){
+            if r.decision!=Decision::Commit||current.epoch<=p.parent.epoch||
+                p.heads.iter().any(|(namespace,revision)|current.heads.get(namespace)!=Some(revision)){
+                return Err("E_INTEGRITY: interrupted commit does not match the actual current vector".into());
+            }
             self.record_done(r,&current,b)?;
             return Ok(current);
         }
-        if current.transaction.as_deref()==Some(p.id.as_str()){
-            if current.epoch<=p.parent.epoch||p.heads.iter().any(|(namespace,revision)|current.heads.get(namespace)!=Some(revision)){
-                return Err("E_INTEGRITY: interrupted commit does not match the actual current vector".into());
-            }
+        verify_unpublished(b)?;
+        if r.decision==Decision::Abort{
             self.record_done(r,&current,b)?;
             return Ok(current);
         }
@@ -595,10 +600,9 @@ impl Journal {
             if pending_delivery{
                 let recorded=read_json_bounded(&common,64<<20,b)?;
                 let free=recovery_free(b,recovery_value_bytes(&recorded,b)?)?;
-                b.with_memory_cap(free,|b|a.verify_common_delivery(&recorded,&receipt,b))
-            }else{
-                a.verify_decision(&receipt,b)
+                b.with_memory_cap(free,|b|a.verify_common_delivery(&recorded,&receipt,b))?;
             }
+            Ok(())
         })?;
         let proposal_bytes=raw_bytes.checked_mul(2).ok_or("E_LIMIT: typed recovery proposal")?;
         recovery_free(b,raw_bytes.checked_add(proposal_bytes).and_then(|bytes|bytes.checked_add(receipt_bytes))
@@ -613,7 +617,9 @@ impl Journal {
                 b.check()?;
                 durable_new(&decision,&serde_json::to_value(&receipt)?,b)?;
             }
-            self.finish_unlocked(&proposal,&receipt,b)
+            self.finish_unlocked(&proposal,&receipt,|b|{
+                if pending_delivery{Ok(())}else{a.verify_decision(&receipt,b)}
+            },b)
         })?;
         drop(proposal);
         let decision=receipt.decision.clone();drop(receipt);

@@ -268,6 +268,51 @@ fn completion_history_survives_another_commit_after_pointer_replacement()->Resul
 }
 
 #[test]
+fn visible_commit_recovery_repairs_only_its_exact_completion_after_coordinator_revocation()->Result<()>{
+    let root=tempfile::tempdir()?;
+    let a=fixture(&root.path().join("visible.asterion"),172)?;
+    let b=fixture(&root.path().join("pending.asterion"),173)?;
+    let coordinator=fixture(&root.path().join("coordinator.asterion"),174)?;
+    let path=root.path().join("journal");
+    let journal=Journal::open(&path)?;
+    let mut authority=admission(&[&a,&b,&coordinator],&coordinator);
+    journal.initialize(BTreeMap::from([(a.namespace.to_string(),a.old.to_string()),
+        (b.namespace.to_string(),b.old.to_string())]),|_|Ok(()))?;
+    let cancel=AtomicBool::new(false);
+    let mut budget=Budget::new(Limits::default(),&cancel);
+    let p=proposal("visible-before-revocation",journal.current()?,&a,&[&a],&coordinator)?;
+    let vote=journal.prepare(&p,&authority,&mut budget)?;
+    let receipt=decision(&p,&vote,&coordinator,Decision::Commit)?;
+    let visible=journal.decide_bounded(&receipt,&authority,&mut budget)?;
+    let next=proposal("unpublished-before-revocation",visible.clone(),&b,&[&b],&coordinator)?;
+    let next_vote=journal.prepare(&next,&authority,&mut budget)?;
+    let next_receipt=decision(&next,&next_vote,&coordinator,Decision::Commit)?;
+    // Model interruption after CURRENT replacement but before its completion record.
+    std::fs::remove_file(path.join(format!("done-{}.json",p.id)))?;
+    drop(journal);
+
+    authority.trust.revoked.insert(coordinator.key.verifying_key().to_bytes());
+    let reopened=Journal::open(&path)?;
+    let reports=reopened.recover(&authority)?;
+    assert!(reports.iter().any(|entry|entry["transaction"]==p.id&&entry["decision"]=="commit"));
+    assert!(reopened.finished_bounded(&receipt,&mut budget)?);
+    assert_eq!(reopened.current()?,visible);
+    // Finalizing the existing commit did not grant new decisions or access
+    // to historical evidence under a revoked read/admission configuration.
+    assert!(reopened.completion_vector_bounded(&receipt,&authority,&mut budget).is_err());
+    assert!(reopened.decide_bounded(&next_receipt,&authority,&mut budget).is_err());
+    let next_path=path.join(format!("decision-{}.json",next.id));
+    assert!(!next_path.exists());
+    // Bare signed bytes at the pre-CURRENT cut cannot prove when admission
+    // occurred. Do not silently roll forward under an old coordinator key.
+    std::fs::write(next_path,operative::canonical(&serde_json::to_value(&next_receipt)?)?)?;
+    assert!(reopened.recover(&authority).is_err());
+    assert!(!reopened.finished_bounded(&next_receipt,&mut budget)?);
+    assert_eq!(reopened.current()?,visible);
+    Ok(())
+}
+
+#[test]
 fn signed_local_delivery_rolls_forward_only_after_its_exact_common_decision()->Result<()>{
     let root=tempfile::tempdir()?;let file=fixture(&root.path().join("local.asterion"),106)?;
     let path=root.path().join("journal");let journal=Journal::open(&path)?;let mut authority=admission(&[&file],&file);
