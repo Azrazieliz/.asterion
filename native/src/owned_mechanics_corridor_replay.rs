@@ -32,7 +32,7 @@ fn physical_geometry<'a>(definition:&'a Value,program:&Value,b:&mut Budget,c:&At
     let law=&definition["discoverContactImpact"];
     let contacts=law["contacts"].as_array().filter(|v|v.len()==2).ok_or("E_SCOPE: two authored elastic corridor laws")?;
     if source["schema"]!="asterion.mechanical-collision-geometry/1"||source["frame"]!="world"||source["positionUnit"]!="m"
-        ||source.as_object().is_none_or(|v|v.len()!=5)||
+        ||!stationary_open_sheet_roster(source,b,c)?||
         law["schema"]!="asterion.native-initial-frictionless-impact-manifold/1"||
         contacts[0]["constraint"]==contacts[1]["constraint"]{
         return Err("E_SCOPE: unique finite elastic physical corridor authority".into());

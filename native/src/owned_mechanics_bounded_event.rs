@@ -790,6 +790,43 @@ impl ReferenceLane{
         Ok(Self{anchor,slope,acceleration,hit_coordinate,gap_slope:(normal_projection,&dyadic*&dyadic)})
     }
 }
+// The stationary replay observer consumes the same explicit physical-domain
+// and vertex provenance as the independently checked swept source. Reject
+// other domains and fields instead of treating them as inert metadata.
+fn stationary_open_sheet_roster(geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(fields)=geometry.as_object()else{return Ok(false);};
+    if fields.len()!=6||!["schema","frame","positionUnit","vertices","triangles","surfacePhysics"].iter().all(|key|fields.contains_key(*key)){
+        return Ok(false);
+    }
+    let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: original replay vertices")?;
+    let faces=geometry["triangles"].as_array().ok_or("E_BINDING: original replay triangles")?;
+    let domains=geometry["surfacePhysics"].as_object().ok_or("E_BINDING: original replay physical domains")?;
+    if domains.len()!=faces.len(){return Ok(false);}
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(faces.len())?.checked_mul(192).ok_or("E_LIMIT: original replay sheet roster")?)?;
+        let mut observed=std::collections::BTreeSet::new();
+        for face in faces{
+            b.charge(96,c)?;
+            let component=face["source"]["component"].as_str().ok_or("E_BINDING: original replay component")?;
+            if !observed.insert(component){return Ok(false);}
+            let Some(domain)=domains.get(component)else{return Ok(false);};
+            if domain["domain"]!="surface"||domain.as_object().is_none_or(|v|v.len()!=2)||
+                real(&domain["thickness"])?!=real(&face["thickness"])?{
+                return Ok(false);
+            }
+            let ids=face["vertices"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: original replay triangle incidence")?;
+            let mut local=[false;3];
+            for id in ids{
+                let Some(vertex)=vertices.get(size(id)?)else{return Ok(false);};
+                if vertex["source"]["component"]!=component{return Ok(false);}
+                let index=size(&vertex["source"]["vertex"])?;
+                if index>=3||local[index]{return Ok(false);}
+                local[index]=true;
+            }
+        }
+        Ok(true)
+    })
+}
 fn planar_gap(definition:&Value,initial:&[f64],lane:&ReferenceLane,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
     let geom=&definition["collisionGeometry"];
     let rows=geom["triangles"].as_array().filter(|v|v.len()==2).ok_or("E_SCOPE: one physical finite triangle pair")?;
@@ -798,7 +835,7 @@ fn planar_gap(definition:&Value,initial:&[f64],lane:&ReferenceLane,limits:[usize
     let relation=&relations[0];
     let sources=&relation["friction"]["geometryBinding"];
     if geom["schema"]!="asterion.mechanical-collision-geometry/1"||geom["frame"]!="world"||geom["positionUnit"]!="m"
-        ||geom.as_object().is_none_or(|v|v.len()!=5){
+        ||!stationary_open_sheet_roster(geom,b,c)?{
         return Err("E_SCOPE: complete stationary world triangle-pair geometry".into());
     }
     let mut used=[false;6];

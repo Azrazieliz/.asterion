@@ -126,8 +126,6 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let timed=if include_frames&&manifold&&policy["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
         Some(super::collision::contact_windows(&program["collision"],inputs,b,c)?)
     }else{None};
-    let manifold_affine=manifold&&previous.len()<=size(&policy["forceBalance"]["maximumCoordinates"])?
-        &&source.len()<=size(&policy["forceBalance"]["maximumConstraints"])?;
     b.reserve(bytes(source.len(),std::mem::size_of::<Value>())?.checked_add(bytes(previous.len(),512)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual continuous proof output")?)?;
     let geometry=if let Some(interface)=interface{
         super::collision::verify_floating(program,inputs,&path,start,footprints,interface,b,c)?
@@ -190,7 +188,9 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
                 queue.push(Segment{low:window[0],high:window[1],depth:0});
             }
             let mut output=Vec::new();output.try_reserve_exact(extent)?;let mut visited=0usize;
-            let affine=if manifold_affine{super::reactions::manifold::predicate(&constraint["expression"],&path,start,program,b,c)?}else{None};
+            // Exact affine predicate enclosure is independent of whether the
+            // caller additionally requests a continuous force manifold.
+            let affine=super::reactions::manifold::predicate(&constraint["expression"],&path,start,program,b,c)?;
             while let Some(segment)=queue.pop(){b.charge(1,c)?;let u=Range::interval(segment.low,segment.high);
                 let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
                 let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(dt))))};

@@ -31,33 +31,86 @@ fn exact_sum(a:f64,z:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     let [lo,hi]=exact_affine_enclosure(&[1.,1.],&[a,z],0.,b,c)?;
     Ok((lo==hi).then_some(lo))
 }
+// Prove a closed scalar obtained by cancelling identical affine source
+// drivers before independently enclosing the contact equation. Only total
+// linear operations on admitted coordinates/time participate: a singular
+// or nonlinear expression is never eliminated just because it repeats.
+fn closed_additive(value:&Value,n:usize,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    struct Sum{coefficients:BTreeMap<usize,f64>,constant:f64,n:usize,nodes:usize,limits:[usize;2]}
+    impl Sum{
+        fn visit(&mut self,v:&Value,factor:f64,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+            b.charge(8,c)?;
+            self.nodes=self.nodes.checked_add(1).ok_or("E_LIMIT: exact additive normal source")?;
+            if self.nodes>self.limits[0]||depth>self.limits[1]{return Ok(false);}
+            if let Some(value)=literal(v)?{
+                let Some(term)=exact_product(factor,value,b,c)?else{return Ok(false);};
+                let Some(next)=exact_sum(self.constant,term,b,c)?else{return Ok(false);};
+                self.constant=next;return Ok(true);
+            }
+            if matches!(v["op"].as_str(),Some("coordinate"|"time")){
+                let index=if v["op"]=="time"{self.n}else{
+                    let i=size(&v["index"])?;
+                    if i>=self.n{return Err("E_BINDING: exact additive normal coordinate outside state".into());}i
+                };
+                if !self.coefficients.contains_key(&index){b.reserve(96)?;}
+                let slot=self.coefficients.entry(index).or_default();
+                let Some(next)=exact_sum(*slot,factor,b,c)?else{return Ok(false);};*slot=next;
+                return Ok(true);
+            }
+            let Some(args)=v["args"].as_array()else{return Ok(false);};
+            match v["op"].as_str(){
+                Some("add") if !args.is_empty()=>{
+                    for arg in args{if !self.visit(arg,factor,depth+1,b,c)?{return Ok(false);}}Ok(true)
+                }
+                Some("sub") if args.len()==2=>Ok(self.visit(&args[0],factor,depth+1,b,c)?&&self.visit(&args[1],-factor,depth+1,b,c)?),
+                Some("neg") if args.len()==1=>self.visit(&args[0],-factor,depth+1,b,c),
+                Some("mul") if args.len()==2=>{
+                    let (scale,term)=if let Some(v)=literal(&args[0])?{(v,&args[1])}
+                        else if let Some(v)=literal(&args[1])?{(v,&args[0])}else{return Ok(false);};
+                    self.nodes=self.nodes.checked_add(1).ok_or("E_LIMIT: exact additive factor")?;
+                    let Some(next)=exact_product(scale,factor,b,c)?else{return Ok(false);};
+                    self.visit(term,next,depth+1,b,c)
+                }
+                _=>Ok(false)
+            }
+        }
+    }
+    b.with_live_scope(|b|{
+        let mut sum=Sum{coefficients:BTreeMap::new(),constant:0.,n,nodes:0,limits};
+        if !sum.visit(value,1.,0,b,c)?||sum.coefficients.values().any(|v|*v!=0.){return Ok(None);}
+        Ok(Some(sum.constant))
+    })
+}
 // A statically normalized geometry normal is usually expressed as
 // cross/sqrt(cross·cross), not a literal. Fold only exactly representable
 // closed scalars so a normal column comparison is algebraic, not sampled.
-fn closed_exact(v:&Value,limits:[usize;2],depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+fn closed_exact(v:&Value,n:usize,limits:[usize;2],depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     b.charge(6,c)?;
     *visited=visited.checked_add(1).ok_or("E_LIMIT: exact normal constant nodes")?;
     if *visited>limits[0]||depth>limits[1]{return Ok(None);}
     if let Some(value)=literal(v)?{return Ok(Some(value));}
     let Some(args)=v["args"].as_array()else{return Ok(None);};
     let op=v["op"].as_str().unwrap_or("");
+    if op=="sub"&&args.len()==2{
+        if let Some(value)=closed_additive(v,n,[limits[0].saturating_sub(*visited).saturating_add(1),limits[1].saturating_sub(depth)],b,c)?{return Ok(Some(value));}
+    }
     if op=="add"&&!args.is_empty(){
         let mut sum=0.;
         for arg in args{
-            let Some(value)=closed_exact(arg,limits,depth+1,visited,b,c)?else{return Ok(None);};
+            let Some(value)=closed_exact(arg,n,limits,depth+1,visited,b,c)?else{return Ok(None);};
             let Some(next)=exact_sum(sum,value,b,c)?else{return Ok(None);};sum=next;
         }
         return Ok(Some(sum));
     }
     if (op=="neg"||op=="sqrt")&&args.len()==1{
-        let Some(value)=closed_exact(&args[0],limits,depth+1,visited,b,c)?else{return Ok(None);};
+        let Some(value)=closed_exact(&args[0],n,limits,depth+1,visited,b,c)?else{return Ok(None);};
         if op=="neg"{return Ok(Some(-value));}
         let root=libm::sqrt(value);
         return Ok(if root.is_finite()&&exact_product(root,root,b,c)?==Some(value){Some(root)}else{None});
     }
     if matches!(op,"sub"|"mul"|"div")&&args.len()==2{
-        let Some(x)=closed_exact(&args[0],limits,depth+1,visited,b,c)?else{return Ok(None);};
-        let Some(z)=closed_exact(&args[1],limits,depth+1,visited,b,c)?else{return Ok(None);};
+        let Some(x)=closed_exact(&args[0],n,limits,depth+1,visited,b,c)?else{return Ok(None);};
+        let Some(z)=closed_exact(&args[1],n,limits,depth+1,visited,b,c)?else{return Ok(None);};
         return match op{
             "sub"=>exact_sum(x,-z,b,c),
             "mul"=>exact_product(x,z,b,c),
@@ -100,13 +153,20 @@ impl Affine{
                     Some("neg") if args.len()==1=>self.walk(&args[0],-factor,depth+1,b,c),
                     Some("mul") if args.len()==2=>{
                         let mut constant_nodes=0;
-                        let (literal,nonlinear)=if let Some(k)=closed_exact(&args[0],self.limits,depth+1,&mut constant_nodes,b,c)?{(k,&args[1])}
-                            else if let Some(k)=closed_exact(&args[1],self.limits,depth+1,&mut constant_nodes,b,c)?{(k,&args[0])}
+                        let (literal,nonlinear)=if let Some(k)=closed_exact(&args[0],self.coefficients.len(),self.limits,depth+1,&mut constant_nodes,b,c)?{(k,&args[1])}
+                            else if let Some(k)=closed_exact(&args[1],self.coefficients.len(),self.limits,depth+1,&mut constant_nodes,b,c)?{(k,&args[0])}
                             else{return Ok(false);};
                         self.visited=self.visited.checked_add(1).ok_or("E_LIMIT: actual affine factor node")?;
                         if self.visited>self.limits[0]||depth+1>self.limits[1]{return Err("E_BUDGET: admitted affine product coordinate".into());}
                         let Some(next)=exact_product(factor,literal,b,c)?else{return Ok(false);};
                         self.walk(nonlinear,next,depth+1,b,c)
+                    }
+                    Some("div"|"sqrt")=>{
+                        let mut nodes=0;
+                        let Some(value)=closed_exact(v,self.coefficients.len(),self.limits,depth,&mut nodes,b,c)?else{return Ok(false);};
+                        let Some(term)=exact_product(factor,value,b,c)?else{return Ok(false);};
+                        let Some(next)=exact_sum(*self.offset,term,b,c)?else{return Ok(false);};
+                        *self.offset=next;Ok(true)
                     }
                     _=>Ok(false),
                 }
@@ -159,9 +219,11 @@ impl AffinePath{
 /// caused by separately boxing two coordinates on one exact moving plane.
 pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f64,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<impl Fn(Range)->Range>>{
-    let Some(affine)=Affine::read(value,path.previous.len(),false,program,b,c)?else{return Ok(None);};
-    let form=affine.path(path,start,b,c)?;
-    Ok(Some(move|u|form.range(u)))
+    let form=b.with_live_scope(|b|{
+        let Some(affine)=Affine::read(value,path.previous.len(),true,program,b,c)?else{return Ok(None);};
+        Ok(Some(affine.path(path,start,b,c)?))
+    })?;
+    Ok(form.map(|form|move|u|form.range(u)))
 }
 struct Tangent{affine:[Affine;2],path:[AffinePath;2],coefficient:f64,basis_error:f64}
 struct MovingTangent<'a>{frame:super::super::friction::MovingMaterialFrame<'a>,support:[Vec<usize>;2]}
