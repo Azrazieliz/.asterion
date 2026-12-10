@@ -16,7 +16,7 @@ Actual retained evidence, not authored-test claims:
 | [48539182445](https://github.com/Azrazieliz/.asterion/actions/runs/48539182445) | aa1a9d86 | 1265 | 123 | 300 / 199 |
 | [48539915366](https://github.com/Azrazieliz/.asterion/actions/runs/48539915366) | 57874399 | 1277 | 112 | native-phase observation only |
 | [48540112145](https://github.com/Azrazieliz/.asterion/actions/runs/48540112145) | e3f5045d | 1283 | 107 | native-phase observation only |
-| [48540220561](https://github.com/Azrazieliz/.asterion/actions/runs/48540220561) | c188ff95 | 1284 | 106 | native-phase observation only |
+| [48540220561](https://github.com/Azrazieliz/.asterion/actions/runs/48540220561) | c188ff95 | 1284 | 106 | 300 / 199 |
 
 The first full run collected duplicate imported cases; later Python counts
 use deduplicated collection. At aa1a9d86 the actual JUnit records are 510:
@@ -27,6 +27,17 @@ count missing independently enrolled material as a source pass or a proved
 missing implementation. The full aa1a9d86 and successive native-phase ZIPs
 were recovered and their GitHub SHA-256 digests verified. Exact artifact IDs
 and checksums are recorded in the machine-readable defect ledger.
+
+The complete subsequent c188ff95 artifact 16403955672 was downloaded and
+its SHA-256 verified against GitHub: `74469ae47a22920961aab4cdc2861dc0cd793a0b112886a275e54e4a72ef3002`.
+The actual full run records 1284 native passes, 106 native failures,
+24 synthetic Knowledge errors, and 300 ordinary Python passes, 199
+failures, 11 passing subtests. Structured events distinguish 96
+`unacquired_acceptance_case` failures from 103 other failures. Of the latter,
+95 report the exact signed contract integrity error directly and five
+additional failure descriptions reference it. No passing result is inferred
+for subsequent source commits. The latest source head observed while
+reconciling this full artifact was `6974ba34556974dd6d93ec59f8bddc0b2090b56c`.
 
 The c188ff95 correction independently distinguishes a measured lateral
 hydraulic aperture from a sealed wall or overtopping crest. The actual

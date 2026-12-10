@@ -5341,7 +5341,7 @@
       "sourceClosure": false,
       "remaining": [
         "106 failed native tests at last checksum-verified executed native phase; exact failure inventory retained in artifact 16402553694. Later commits not fully verified.",
-        "103 other Python failed stages and 24 synthetic Knowledge errors at last checksum-verified full run; 96 separately identified empirical cases lack enrolled evidence. No counts claimed for later Python phases.",
+        "103 other Python failed stages and 24 synthetic Knowledge errors at checksum-verified full run 48540220561; 96 separately identified empirical cases lack enrolled evidence. The later exact contract corrections and mechanics parity correction are not yet certified by a full clean execution.",
         "Unresolved K01 reconstruction and articulation",
         "K06 broader acquisition/retargeting",
         "E03 nonlinear geometry/deformation and appearance",
@@ -5451,11 +5451,30 @@
             "sha256": "284abb333b8e7ae3717a7eb2d6f01d8982ab81afd76d7132de8ae88f16aa0536",
             "downloadedAndVerified": true
           },
-          "scope": "Native phase complete. Driven crest and lateral aperture regression passed; submerged tracer exchange still failed. Later Python phases not certified by native-phase summary."
+          "scope": "Full native and native-backed Python phases executed. Driven crest and lateral aperture regression passed; submerged tracer exchange still failed. Python typed event records identify 96 unacquired acceptance cases and 103 other failures; 95 direct contract integrity failures and five additional related assertion/failure references. Later contract and mechanics corrections remain unvalidated for closure.",
+          "syntheticKnowledge": {
+            "executed": 24,
+            "errors": 24
+          },
+          "nativeBackedPython": {
+            "passed": 300,
+            "failed": 199,
+            "passedSubtests": 11,
+            "junitRecords": 510,
+            "unacquiredEmpiricalCases": 96,
+            "otherFailedStages": 103,
+            "exactContractIntegrityFailures": 95,
+            "contractIntegrityFailureReferences": 100
+          },
+          "fullArtifact": {
+            "id": 16403955672,
+            "sha256": "74469ae47a22920961aab4cdc2861dc0cd793a0b112886a275e54e4a72ef3002",
+            "downloadedAndVerified": true
+          }
         }
       ],
       "integrationCandidate": {
-        "sourceHeadObserved": "dd6f978c9166cc9b7eb64955ea0ad3cd5d349389",
+        "sourceHeadObserved": "6974ba34556974dd6d93ec59f8bddc0b2090b56c",
         "validatedForClosure": false,
         "sourceWorkPackage": "WP04",
         "scope": "Source candidate only. Do not mark WP09 integration or any ASRC row complete. Preserve revision and original/held-out evidence pins; no receiver adaptation or substituted evidence. Reopen older pressure journals from their originals where per-circuit proof is absent. New native signing preserves exact owned contract representation; compatibility is limited to the exact typed serialization used by the earlier constructor."
