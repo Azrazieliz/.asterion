@@ -43,7 +43,7 @@ def temporal_reference(truth):
     if ref is None:
         return None
     required={"schema","id","capture","features"}
-    if (not isinstance(ref,dict) or set(ref) not in (required,required|{"reappearingPaint"}) or ref["schema"]!=SCHEMA
+    if (not isinstance(ref,dict) or not required<=ref.keys()<=required|{"reappearingPaint","paintVisibilityCycles"} or ref["schema"]!=SCHEMA
             or not _label(ref["id"]) or ref["id"]=="none"):
         _fail("a distinct typed protected motion capture and bounded observed regions are required")
     capture=ref["capture"]
@@ -104,7 +104,71 @@ def temporal_reference(truth):
             if last is not None and address<=last:
                 _fail("independent reappearance checks need distinct ordered actual addresses")
             seen_ids.add(probe["id"]);last=address
+    _visibility_cycles(ref)
     return ref
+
+
+def _original_index(point):
+    if (not isinstance(point,list) or len(point)!=2 or any(type(v) is not int for v in point)
+            or not 0<=point[0]<1600 or not 0<=point[1]<2400):
+        _fail("controlled visibility cycle needs a bounded independently chosen original pixel")
+    return point[1]*1600+point[0]
+
+
+def _visibility_cycles(reference):
+    rows=reference.get("paintVisibilityCycles",())
+    if not rows and "paintVisibilityCycles" not in reference:
+        return ()
+    known={row["id"]:row for row in reference.get("reappearingPaint",())}
+    fields={"reappearanceId","openingFrame","openingOriginalPixel","openingOutputPixelIndex","knownPlatePixelIndex",
+            "hiddenOutputPixelIndex","occluderOriginalPixel","occluderOutputPixelIndex","controlOriginalPixel",
+            "controlOutputPixelIndex","maximumReturnRgbaDrift","maximumOccluderRgbaError","maximumControlRgbaError"}
+    if not isinstance(rows,list) or not 2<=len(rows)<=64 or not known:
+        _fail("nominate multiple controlled paint visibility cycles joined to actual native reappearances")
+    originals=set();outputs=set();controls=set();regions=set();ids=set()
+    for row in rows:
+        if (not isinstance(row,dict) or set(row)!=fields or not _label(row["reappearanceId"])
+                or row["reappearanceId"] not in known or row["reappearanceId"] in ids):
+            _fail("each controlled visibility cycle must select one unique enrolled native material reappearance")
+        probe=known[row["reappearanceId"]]
+        u,v,w=row["openingFrame"],probe["hiddenFrame"],probe["frame"]
+        if type(u) is not int or not 0<=u<v<w<120:
+            _fail("known opening paint must precede its real disappearance and measured return")
+        for key in ("openingOutputPixelIndex","hiddenOutputPixelIndex","controlOutputPixelIndex",
+                    "knownPlatePixelIndex","occluderOutputPixelIndex"):
+            if type(row[key]) is not int or not 0<=row[key]<1600*2400:
+                _fail("bounded actual output/plate pixel is required for a controlled visibility cycle")
+        for key in ("maximumReturnRgbaDrift","maximumOccluderRgbaError","maximumControlRgbaError"):
+            if (type(row[key]) is not int or not 0<=row[key]<=32 or
+                    2*row[key]>=probe["minimumOriginalColorChange"]):
+                _fail("independent control tolerances must distinguish stable pigment from actual loss")
+        original_control=_original_index(row["controlOriginalPixel"])
+        output_control=row["controlOutputPixelIndex"]
+        if output_control==row["knownPlatePixelIndex"]:
+            _fail("the known opening pigment cannot substitute the protected control")
+        source_samples=((u,_original_index(row["openingOriginalPixel"])),
+            (v,_original_index(probe["originalPixel"])),(w,_original_index(probe["originalPixel"])),
+            (v,_original_index(row["occluderOriginalPixel"])),*((t,original_control) for t in (u,v,w)))
+        output_samples=((u,row["openingOutputPixelIndex"]),(v,row["hiddenOutputPixelIndex"]),
+            (w,probe["pixelIndex"]),(v,row["occluderOutputPixelIndex"]),*((t,output_control) for t in (u,v,w)))
+        if (len(set(source_samples))!=len(source_samples) or len(set(output_samples))!=len(output_samples)
+                or originals.intersection(source_samples) or outputs.intersection(output_samples) or output_control in controls):
+            _fail("opening, real occluder, return and unaffected controls need distinct observed sample addresses")
+        originals.update(source_samples);outputs.update(output_samples);controls.add(output_control)
+        regions.add(probe["region"]);ids.add(row["reappearanceId"])
+    if len(regions)<2:
+        _fail("one material role cannot substitute both independently affected source regions")
+    return tuple((row,known[row["reappearanceId"]]) for row in rows)
+
+
+def validate_visibility_cycle_mask(reference,mask):
+    """Check actual independently decoded edit authority, not a producer mask."""
+    for row,probe in _visibility_cycles(reference):
+        allowed=(row["openingOutputPixelIndex"],row["hiddenOutputPixelIndex"],
+                 row["occluderOutputPixelIndex"],probe["pixelIndex"])
+        if (len(mask)!=1600*2400 or mask[row["controlOutputPixelIndex"]]
+                or any(not mask[pixel] for pixel in allowed)):
+            _fail("controlled reveal and occluder must be in the actual motion domain; untouched control must be protected")
 
 
 def projector(reference,original,budget):
@@ -161,6 +225,24 @@ def paint_projector(reference,original,budget):
             index.setdefault(row["frame"],[]).append((f"{ordinal}/visible",source))
         else:
             index.setdefault(row["frame"],[]).append((f"{ordinal}/visible",row["pixelIndex"]))
+    for ordinal,(row,probe) in enumerate(_visibility_cycles(reference)):
+        def add(t,key,p):
+            index.setdefault(t,[]).append((f"cycle/{ordinal}/{key}",p))
+        start,hidden,visible=row["openingFrame"],probe["hiddenFrame"],probe["frame"]
+        if original:
+            add(start,"opening",_original_index(row["openingOriginalPixel"]))
+            add(hidden,"hidden",_original_index(probe["originalPixel"]))
+            add(visible,"return",_original_index(probe["originalPixel"]))
+            add(hidden,"occluder",_original_index(row["occluderOriginalPixel"]))
+            control=_original_index(row["controlOriginalPixel"])
+        else:
+            add(start,"opening",row["openingOutputPixelIndex"])
+            add(hidden,"hidden",row["hiddenOutputPixelIndex"])
+            add(visible,"return",probe["pixelIndex"])
+            add(hidden,"occluder",row["occluderOutputPixelIndex"])
+            control=row["controlOutputPixelIndex"]
+        for k,t in enumerate((start,hidden,visible)):
+            add(t,f"control/{k}",control)
     def actual(frame_number,frame):
         nominated=index.get(frame_number,())
         if not nominated:
@@ -197,7 +279,64 @@ def compare_reappearing_paint(reference,original,apng,ugoira,budget):
     return result
 
 
-def observe_temporal_reference(reference,apng,ugoira,budget):
+def compare_visibility_cycles(reference,original,apng,ugoira,plate,budget):
+    cycles=_visibility_cycles(reference)
+    if not cycles:
+        return []
+    if (not isinstance(plate,dict) or (plate["width"],plate["height"])!=(1600,2400) or
+            len(plate["rgba"])!=1600*2400*4):
+        _fail("known opening paint must reopen from the actual accepted independent PNG")
+    def sample(frames,frame,key):
+        row=frames[frame].get("wp04ReappearingPaintRgba",{}).get(key)
+        if not isinstance(row,list) or len(row)!=4 or not all(map(_byte,row)) or row[3]!=255:
+            _fail("controlled visibility cycle did not independently observe opaque physical paint")
+        return row
+    distance=lambda a,b:max(abs(x-y) for x,y in zip(a,b,strict=True))
+    observations=[]
+    rgba=memoryview(plate["rgba"])
+    for ordinal,(row,probe) in enumerate(cycles):
+        budget.charge(work=384)
+        opening,hidden,visible=row["openingFrame"],probe["hiddenFrame"],probe["frame"]
+        sites=((opening,"opening"),(hidden,"hidden"),(visible,"return"),(hidden,"occluder"),
+               *((t,f"control/{i}") for i,t in enumerate((opening,hidden,visible))))
+        if any(len(frames)<=visible for frames in (original,apng,ugoira)):
+            _fail("controlled visibility cycle fell outside the complete actual independent frame schedule")
+        def capture(frames):
+            return {k:sample(frames,t,f"cycle/{ordinal}/{k}") for t,k in sites}
+        expected,a,z=(capture(frames) for frames in (original,apng,ugoira))
+        known_at=4*row["knownPlatePixelIndex"]
+        known=list(rgba[known_at:known_at+4])
+        control_at=4*row["controlOutputPixelIndex"]
+        protected=list(rgba[control_at:control_at+4])
+        contrast=probe["minimumOriginalColorChange"]
+        if (known[3]!=255 or protected[3]!=255 or
+                max(distance(known,expected[k]) for k in ("opening","return"))>row["maximumReturnRgbaDrift"]
+                or distance(expected["opening"],expected["return"])>row["maximumReturnRgbaDrift"]
+                or min(distance(expected["hidden"],expected[k]) for k in ("opening","return"))<contrast
+                or distance(expected["hidden"],expected["occluder"])>row["maximumOccluderRgbaError"]):
+            _fail("original must really lose previously known paint to the independently observed occluder and recover it")
+        if a!=z:
+            _fail("actual APNG and Ugoira disagree during loss, return or protected control")
+        if (distance(a["opening"],expected["opening"])>probe["maximumVisibleRgbaError"]
+                or distance(a["return"],expected["return"])>probe["maximumVisibleRgbaError"]
+                or distance(a["hidden"],expected["hidden"])>row["maximumOccluderRgbaError"]
+                or distance(a["occluder"],expected["occluder"])>row["maximumOccluderRgbaError"]
+                or distance(a["hidden"],a["occluder"])>2*row["maximumOccluderRgbaError"]
+                or min(distance(a["hidden"],a[k]) for k in ("opening","return"))
+                   < contrast-probe["maximumVisibleRgbaError"]-row["maximumOccluderRgbaError"]):
+            _fail("actual decoded output did not reproduce both visibility loss and return")
+        controls=tuple(f"control/{k}" for k in range(3))
+        if (any(a[k]!=protected or distance(expected[k],protected)>row["maximumControlRgbaError"] for k in controls)
+                or max(distance(expected[k],expected[controls[0]]) for k in controls)>row["maximumControlRgbaError"]):
+            _fail("actual protected paint must remain byte-stable and agree with independent raw original controls")
+        observations.append({"id":probe["id"],"region":probe["region"],"openingFrame":opening,
+            "hiddenFrame":hidden,"returnFrame":visible,"actualProtectedControlRgba":protected,
+            "actualOpeningRgba":a["opening"],"actualOccluderRgba":a["hidden"],"actualReturnedRgba":a["return"],
+            "unseenMaterialRecovered":False,"canonicalAuthorityCreated":False})
+    return observations
+
+
+def observe_temporal_reference(reference,apng,ugoira,budget,*,plate=None):
     capture=reference["capture"]
     inspect=projector(reference,True,budget)
     paint=paint_projector(reference,True,budget)
@@ -239,5 +378,7 @@ def observe_temporal_reference(reference,apng,ugoira,budget):
                     "originalDisplacement":[[v.numerator,v.denominator] for v in expected],
                     "bothPlaybackDisplacements":[[v.numerator,v.denominator] for v in a]})
             reappearance=compare_reappearing_paint(reference,original,apng,ugoira,budget)
+            visibility=compare_visibility_cycles(reference,original,apng,ugoira,plate,budget)
     return {"witnessId":reference["id"],"captureSha256":capture["sha256"],"independentTransitions":evidence,
-        "independentlyObservedReappearingPaint":reappearance}
+        "independentlyObservedReappearingPaint":reappearance,
+        **({"independentlyObservedVisibilityCycles":visibility} if visibility else {})}

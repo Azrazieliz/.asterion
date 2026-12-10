@@ -2,7 +2,9 @@
 import unittest
 
 from asterion.owned.contracts import Budget, OwnedFault
-from asterion.owned.wp04_d24_temporal_witness import compare_reappearing_paint, paint_projector, projector
+from asterion.owned.wp04_d24_temporal_witness import (
+    compare_reappearing_paint, compare_visibility_cycles, paint_projector, projector, validate_visibility_cycle_mask,
+)
 
 
 class D24MotionMarkerTest(unittest.TestCase):
@@ -60,3 +62,82 @@ class D24MotionMarkerTest(unittest.TestCase):
             compare_reappearing_paint(paint,original,apng,wrong,self.budget)
         with self.assertRaisesRegex(OwnedFault,"not the occluder"):
             compare_reappearing_paint(paint,original,wrong,wrong,self.budget)
+
+
+    def _controlled_cycle(self):
+        # Synthetic independent reader boundary fixture only. Production
+        # qualification instead uses authorized raw original capture bytes.
+        ref={"reappearingPaint":[],"paintVisibilityCycles":[]}
+        local_bases=(0,30)
+        for i,k in enumerate(local_bases):
+            identity=f"region-{i}"
+            ref["reappearingPaint"].append({"id":identity,"region":identity,"originalOccluder":"moving-sheet",
+                "hiddenFrame":1,"frame":2,"originalPixel":[k+2,0],"pixelIndex":k+12,
+                "minimumOriginalColorChange":50,"maximumVisibleRgbaError":2})
+            ref["paintVisibilityCycles"].append({"reappearanceId":identity,"openingFrame":0,"openingOriginalPixel":[k+1,0],
+                "openingOutputPixelIndex":k+11,"knownPlatePixelIndex":k+10,"hiddenOutputPixelIndex":k+13,
+                "occluderOriginalPixel":[k+3,0],"occluderOutputPixelIndex":k+14,"controlOriginalPixel":[k+4,0],
+                "controlOutputPixelIndex":k+15,"maximumReturnRgbaDrift":2,"maximumOccluderRgbaError":2,
+                "maximumControlRgbaError":2})
+        ink=bytes([15,110,220,255]);sheet=bytes([240,15,20,255]);stable=bytes([40,70,100,255])
+        reader=paint_projector(ref,True,self.budget)
+        export=paint_projector(ref,False,self.budget)
+        def put(index,value):
+            self.raw[4*index:4*index+4]=value
+        original=[]
+        for phase in range(3):
+            for k in local_bases:
+                put(k+1,ink)
+                put(k+2,sheet if phase==1 else ink)
+                put(k+3,sheet)
+                put(k+4,stable)
+            original.append({"wp04ReappearingPaintRgba":reader(phase,self.actual)})
+        encoded=[]
+        for phase in range(3):
+            for k in local_bases:
+                put(k+10,ink)
+                put(k+11,ink)
+                put(k+12,ink)
+                put(k+13,sheet)
+                put(k+14,sheet)
+                put(k+15,stable)
+            encoded.append({"wp04ReappearingPaintRgba":export(phase,self.actual)})
+        protected={**self.actual,"rgba":bytes(self.raw)}
+        return ref,original,encoded,protected
+
+    def test_controlled_paint_must_disappear_behind_original_occluder_then_return_without_touching_other_paint(self):
+        from copy import deepcopy
+
+        ref,original,actual,plate=self._controlled_cycle()
+        observed=compare_visibility_cycles(ref,original,actual,actual,plate,self.budget)
+        assert [row["region"] for row in observed]==["region-0","region-1"]
+        assert observed[0]["actualOpeningRgba"]==observed[0]["actualReturnedRgba"]
+        assert observed[0]["actualOccluderRgba"]!=observed[0]["actualReturnedRgba"]
+
+        still_visible=deepcopy(actual)
+        still_visible[1]["wp04ReappearingPaintRgba"]["cycle/0/hidden"]=observed[0]["actualOpeningRgba"]
+        with self.assertRaisesRegex(OwnedFault,"both visibility loss and return"):
+            compare_visibility_cycles(ref,original,still_visible,still_visible,plate,self.budget)
+
+        corrupted_control=deepcopy(actual)
+        corrupted_control[1]["wp04ReappearingPaintRgba"]["cycle/0/control/1"]=observed[0]["actualOpeningRgba"]
+        with self.assertRaisesRegex(OwnedFault,"protected paint must remain byte-stable"):
+            compare_visibility_cycles(ref,original,corrupted_control,corrupted_control,plate,self.budget)
+
+        false_original=deepcopy(original)
+        false_original[1]["wp04ReappearingPaintRgba"]["cycle/0/hidden"]=observed[0]["actualOpeningRgba"]
+        with self.assertRaisesRegex(OwnedFault,"original must really lose"):
+            compare_visibility_cycles(ref,false_original,actual,actual,plate,self.budget)
+        with self.assertRaisesRegex(OwnedFault,"APNG and Ugoira disagree"):
+            compare_visibility_cycles(ref,original,actual,still_visible,plate,self.budget)
+
+    def test_cycle_visibility_stays_in_real_editable_mask_and_untouched_controls_are_outside_it(self):
+        ref,_,_,_=self._controlled_cycle()
+        mask=bytearray(1600*2400)
+        for k in (0,30):
+            for i in (11,12,13,14):
+                mask[k+i]=255
+        validate_visibility_cycle_mask(ref,mask)
+        mask[15]=255
+        with self.assertRaisesRegex(OwnedFault,"untouched control must be protected"):
+            validate_visibility_cycle_mask(ref,mask)

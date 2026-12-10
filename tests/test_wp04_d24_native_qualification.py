@@ -152,6 +152,47 @@ def test_d24_exact_ribbon_core_has_independent_raw_source_and_euclidean_support(
             maximum_band_distance_squared(area,allowed,width,height,budget)
 
 
+def test_d24_actual_loss_and_return_observables_are_sealed_separately_from_producer_controls():
+    from asterion.owned.wp04_d24_temporal_witness import SCHEMA
+
+    case=_source_recipe()
+    temporal={"schema":SCHEMA,"id":"signed-original-controlled-cycle",
+        "capture":{"resource":"original:raw-temporal","mediaType":"video/quicktime",
+                   "sha256":"9"*64,"base64":"A"*44,"maximumBytes":33},
+        "features":[],"reappearingPaint":[],"paintVisibilityCycles":[]}
+    for i,role in enumerate(("hair","ribbon")):
+        pixel=i*20
+        temporal["features"].append({"role":role,"nativeRole":role,"fromFrame":0,"toFrame":80,
+            "originalRegions":[[5,5,11,11],[5,5,11,11]],"outputRegions":[[5,5,11,11],[5,5,11,11]],
+            "marker":[20,140,220],"maximumChannelError":1,"minimumAlpha":255,"minimumPixels":2,
+            "maximumPixels":4,"maximumDisplacementError":1})
+        temporal["reappearingPaint"].append({"id":role,"region":role,"originalOccluder":"moving-plate",
+            "hiddenFrame":20,"frame":80,"pixelIndex":pixel+4,"originalPixel":[pixel+1,0],
+            "minimumOriginalColorChange":50,"maximumVisibleRgbaError":2})
+        temporal["paintVisibilityCycles"].append({"reappearanceId":role,"openingFrame":0,"openingOriginalPixel":[pixel,0],
+            "openingOutputPixelIndex":pixel+2,"knownPlatePixelIndex":pixel+5,"hiddenOutputPixelIndex":pixel+3,
+            "occluderOriginalPixel":[pixel+6,0],"occluderOutputPixelIndex":pixel+7,
+            "controlOriginalPixel":[pixel+8,0],"controlOutputPixelIndex":pixel+9,
+            "maximumReturnRgbaDrift":2,"maximumOccluderRgbaError":2,"maximumControlRgbaError":2})
+    for name in E04:
+        case["stages"][name][0]["request"]["spec"]["request"]["temporalFlowWitness"]=temporal["id"]
+    case["truth"]["wp04OriginalTemporalAcceptance"]=temporal
+    compiled=compile_d24_qualification(**case)
+    assert compiled["truth"]["wp04D24Admission"]["controlledVisibilityCycleIds"]==["hair","ribbon"]
+    descriptors={i["specification"]["metric"]:i["specification"] for i in compiled["independent_measurements"]}
+    assert any("verifiedVisibilityCycleIds" in r["actual"]
+               for r in descriptors["G14/D24/new_disocclusion"]["checks"])
+    assert any("verifiedProtectedVisibilityControlIds" in r["actual"]
+               for r in descriptors["G14/D24/protected_pixels"]["checks"])
+    candidate=compiled["request"]["experiments"]["candidate"]
+    assert "paintVisibilityCycles" not in repr(candidate)
+    dirty=deepcopy(case)
+    cycle=dirty["truth"]["wp04OriginalTemporalAcceptance"]["paintVisibilityCycles"][0]
+    cycle["controlOutputPixelIndex"]=cycle["hiddenOutputPixelIndex"]
+    with pytest.raises(OwnedFault,match="distinct observed sample addresses"):
+        compile_d24_qualification(**dirty)
+
+
 def _hosts(original,case,root):
     locations={}
     for role,record in original.items():
@@ -189,8 +230,12 @@ def _hosts(original,case,root):
     return files
 
 
-def test_actual_d24_signed_exact_case_replays_ordinarily_and_reopens_originals_and_both_playbacks():
-    envelope=os.environ.get("ASTERION_WP04_D24_NATIVE_QUALIFICATION_CASE")
+@pytest.mark.parametrize(("environment","require_cycles"),[
+    ("ASTERION_WP04_D24_NATIVE_QUALIFICATION_CASE",False),
+    ("ASTERION_WP04_D24_CONTROLLED_VISIBILITY_CASE",True),
+])
+def test_actual_d24_signed_exact_case_replays_ordinarily_and_reopens_originals_and_both_playbacks(environment,require_cycles):
+    envelope=os.environ.get(environment)
     if not envelope:
         raise OwnedFault("unacquired_acceptance_case","Freeze the actual original and masks, exact E01 edit reuse, both K06 files, K01/K03/K04, E04 and held-out registered paint evidence.")
     case=json.loads(Path(envelope).read_text(encoding="utf-8"))
@@ -200,6 +245,8 @@ def test_actual_d24_signed_exact_case_replays_ordinarily_and_reopens_originals_a
         raise OwnedFault("execution_not_authorized","The exact ordinary D24 trial belongs to the later authorized qualification phase.")
     if "wp04D24LocalEditSupport" not in case["recipe"]["truth"]:
         raise OwnedFault("unacquired_acceptance_case","Freeze the independent raw ribbon-core mask and visible mark contrast, not only the editable union mask.")
+    if require_cycles and not case["recipe"]["truth"].get("wp04OriginalTemporalAcceptance",{}).get("paintVisibilityCycles"):
+        raise OwnedFault("unacquired_acceptance_case","Freeze actual separately witnessed opening, lost and returned material and untouched controls.")
     library=NativeLibrary(case["nativeLibrary"])
     budget=Budget(**case["observationBudget"])
     compiled=compile_d24_qualification(**case["recipe"])
@@ -229,6 +276,13 @@ def test_actual_d24_signed_exact_case_replays_ordinarily_and_reopens_originals_a
                 assert proof["actualIndependentPNGs"]==7 and proof["actualSampledMotionReceipts"]==4
                 assert proof["actualDecodedMotionArtifacts"]==2
                 assert proof["actualRegisteredInferredPaintSamples"]>0
+                if require_cycles:
+                    visibility=proof["independentOriginalTemporalMotion"]
+                    ids=compiled["truth"]["wp04D24Admission"]["controlledVisibilityCycleIds"]
+                    assert visibility["verifiedVisibilityCycleIds"]==visibility["verifiedProtectedVisibilityControlIds"]==ids
+                    assert visibility["verifiedVisibilityCyclesAcrossWindows"]>=1
+                    assert all(row["unseenMaterialRecovered"] is False and row["canonicalAuthorityCreated"] is False
+                               for row in visibility["independentlyObservedVisibilityCycles"])
                 locality=proof["independentRibbonSupport"]
                 grant=case["recipe"]["truth"]["wp04D24LocalEditSupport"]
                 assert locality["actualCoreMaskSha256"]==grant["sha256"]

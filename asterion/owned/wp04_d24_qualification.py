@@ -11,7 +11,7 @@ from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
 from .native_experiments import exact_pointer, resolve_observed
 from .wp04_d24_registered_paint import d24_registered_paint_reference
-from .wp04_d24_temporal_witness import temporal_reference, observe_temporal_reference
+from .wp04_d24_temporal_witness import temporal_reference, observe_temporal_reference, validate_visibility_cycle_mask
 
 SCHEMA="asterion.wp04.d24-signed-native-qualification/1"
 OUTPUT="wp04-worked-observation"
@@ -260,6 +260,14 @@ def compile_d24_qualification(*,native,stages,exports,readers,truth,equation_tol
                 _assert(path+"/independentOriginalTemporalMotion/actualIndependentPaintProbeCount","equal",
                     truth="/independentPaintReappearanceCount"),
                 _assert(path+"/independentOriginalTemporalMotion/unobservedAppearanceWasNotPromoted","equal",literal=True)])
+        if temporal.get("paintVisibilityCycles"):
+            admission["controlledVisibilityCycleIds"]=sorted(row["reappearanceId"] for row in temporal["paintVisibilityCycles"])
+            checks["new_disocclusion"].extend([
+                _assert(path+"/independentOriginalTemporalMotion/verifiedVisibilityCycleIds","exact-set",truth="/controlledVisibilityCycleIds"),
+                _assert(path+"/independentOriginalTemporalMotion/verifiedVisibilityCyclesAcrossWindows","greater-or-equal",literal=1)])
+            checks["protected_pixels"].append(_assert(
+                path+"/independentOriginalTemporalMotion/verifiedProtectedVisibilityControlIds","exact-set",
+                truth="/controlledVisibilityCycleIds"))
     instruments=[]
     for name in OBSERVABLES:
         descriptor={"operation":"evaluation.measure/"+METRICS[name],"export_policy":deepcopy(owner_policy),
@@ -487,6 +495,8 @@ def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
     temporal_crossings=[]
     with reserved(budget,width*height):
         allowed_motion=_mask(_frames(records,"motion-mask")[0],(width,height),budget)
+        if temporal is not None:
+            validate_visibility_cycle_mask(temporal,allowed_motion)
         for name in E04:
             basis=exact_pointer(steps[name]["result"],CONSTRUCTION+"/animationSourceState/basisEditable")
             budget.charge(work=len(allowed_motion))
@@ -548,13 +558,26 @@ def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
         shared_crossings=set.intersection(*temporal_crossings)
         if not shared_crossings:
             _fail("both independent conventional exports must prove the same cross-window original Motion transitions")
-        independent=observe_temporal_reference(temporal,_frames(records,"apng"),_frames(records,"ugoira"),budget)
+        independent=observe_temporal_reference(temporal,_frames(records,"apng"),_frames(records,"ugoira"),budget,
+                                               plate=_frames(records,"edited-plate")[0])
         paint=independent["independentlyObservedReappearingPaint"]
+        visibility=independent.get("independentlyObservedVisibilityCycles",())
+        visibility_scope={}
+        if visibility:
+            starts=[{window["firstFrame"] for window in exact_pointer(steps[name]["result"],CONSTRUCTION+"/nativeWindows")}
+                    for name in E04]
+            crossings=sum(all(any(row["hiddenFrame"]<start<=row["returnFrame"] for start in boundaries)
+                              for boundaries in starts) for row in visibility)
+            if not crossings:
+                _fail("real disappear/return samples must span committed native windows in both actual codec tasks")
+            ids=sorted(row["id"] for row in visibility)
+            visibility_scope={"verifiedVisibilityCycleIds":ids,"verifiedProtectedVisibilityControlIds":ids,
+                              "verifiedVisibilityCyclesAcrossWindows":crossings}
         temporal_value={"independentOriginalTemporalMotion":{
-            **independent,"actualTransitionCount":len(independent["independentTransitions"]),
+            **independent,**visibility_scope,"actualTransitionCount":len(independent["independentTransitions"]),
             "verifiedCrossWindowTransitionCount":len(shared_crossings),"actualIndependentPaintProbeCount":len(paint),
             "unobservedAppearanceWasNotPromoted":all(row["unseenMaterialRecovered"] is False
-                and row["canonicalAuthorityCreated"] is False for row in paint)}}
+                and row["canonicalAuthorityCreated"] is False for row in (*paint,*visibility))}}
     ribbon=truth.get("wp04D24LocalEditSupport")
     local={}
     if ribbon is not None:
