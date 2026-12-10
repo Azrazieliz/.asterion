@@ -21,6 +21,12 @@ KERNELS = ("tensor.program", "tensor.flow", "tensor.acquire", "native.program", 
 LEARNED = ("tensor.program", "tensor.flow", "sequence.encode", "sequence.decode")
 
 
+def _projected_record(**fields):
+    # Keep computed fields as expressions until native execution. The same
+    # shapes in literal records denote typed chunks or native byte strings.
+    return {"op": "object", "entries": array(*(array(const(key), value) for key, value in fields.items()))}
+
+
 def file_candidate_schema(derivative, **limits):
     """Reuse the lossless value transport; the actual domain stays independent."""
     from ..knowledge_providers import native_candidate_schema
@@ -81,7 +87,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             record(name=var("name"),kind=var("kind"))),"stream":"E09-fitted-native-resource"})
     characters = {character: ord(character) for character in "0123456789abcdef-:"}
     functions["closure.ascii-id"] = function(["identity"], require(compare("eq", length(var("identity")), const(73)),
-        record(nativeBytes=map_({"op": "text.chars", "value": var("identity")}, "character", at(const(characters), var("character")))), "actual-neutral-semantic-id"))
+        _projected_record(nativeBytes=map_({"op": "text.chars", "value": var("identity")}, "character", at(const(characters), var("character")))), "actual-neutral-semantic-id"))
     emitted = require(const(False), const(None), "unknown-portable-kernel")
     for kernel in reversed(KERNELS):
         relocation = native_dispatch_relocation(max_input_bytes=maximum_input_bytes, kernel=kernel)
@@ -153,7 +159,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
         ("digest",{"op":"chunk.digest","kind":const(6),"bytes":var("bytes")}),
         ("resource",call("closure.fit-resource-id",var("name"),const("resource"))),("asset",call("closure.fit-resource-id",var("name"),const("asset"))),
     ],record(records=array(record(id=var("resource"),kind=const("Object"),type=const("native:resource"),payload=record(
-            mime=get(var("sample"),"/mime"),size=var("size"),sha256=var("sha"),chunks=array(record(chunk=var("digest"),kind=const(6),bytes=var("size"))))),
+            mime=get(var("sample"),"/mime"),size=var("size"),sha256=var("sha"),chunks=array(_projected_record(chunk=var("digest"),kind=const(6),bytes=var("size"))))),
         record(id=var("asset"),kind=const("Object"),type=const("knowledge:representation"),payload=record(
             resource=var("resource"),mime=get(var("sample"),"/mime"),bytes=var("size"),sha256=var("sha"),title=get(var("sample"),"/name"),
             attribution=get(var("sample"),"/attribution"),source=get(var("sample"),"/source"),evidence=get(var("sample"),"/evidence"),
@@ -218,7 +224,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
         ("size", {"op": "bytes.length", "bytes": var("body")}),
     ], record(program=record(id=var("program_id"), kind=const("Object"), type=const("owned:constructed-program"), payload=var("program")),
         mechanism=record(id=var("id"), kind=const("Mechanism"), type=branch(var("learned"), const("owned:learned-closure"), const("owned:program-closure")),
-            payload=record(contract=var("contract"), program=var("program_id"), body=record(chunk=var("digest"), kind=const(6), bytes=var("size")),
+            payload=record(contract=var("contract"), program=var("program_id"), body=_projected_record(chunk=var("digest"), kind=const(6), bytes=var("size")),
                 bodySha256=var("sha256"), entry=const("run"), abi=const("asterion.native/1"), imports=const(["length", "read", "allocate", "write", "request"]),
                 numericalPolicy=const("strict-reference-v1"), mode=get(var("row"), "/mode"), effects=get(var("contract"), "/effects"),
                 nativeKernel=get(var("row"), "/kernel"),

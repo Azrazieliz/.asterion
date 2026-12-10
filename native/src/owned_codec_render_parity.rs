@@ -355,7 +355,7 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
         let compositing=policy.get("appearanceCompositingObservation").map(|raw|appearance::Observation::read(raw,&profile)).transpose()?;
         let anchors=policy.get("appearanceSurfaceObservation")
             .map(|raw|b.with_live_scope(|b|anchors::Observation::read(raw,&profile,b,c))).transpose()?;
-        let anchor_bytes=anchors.as_ref().map_or(0,anchors::Observation::count).checked_mul(24*1024)
+        let anchor_bytes=anchors.as_ref().map_or(0,anchors::Observation::count).checked_mul(64*1024)
             .ok_or("E_LIMIT: retained source and reopened surface anchor receipts per pose")?;
         let ordinary_receipt_bytes=match (camera_check.is_some(),compositing.is_some()){(true,true)=>12288,(true,false)=>8192,(false,true)=>6144,(false,false)=>1024};
         let receipt_bytes=u64::try_from(anchor_bytes)?.checked_add(ordinary_receipt_bytes)

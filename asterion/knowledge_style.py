@@ -254,7 +254,7 @@ def compile_cage(rule, identity, functions):
                 weight=G(V("target"), "/weight", C(1.0)), source=V("target")), "target"))), "controlIndex")
     unit_row = lambda index: Map(Range(C(0), V("count")), T(Q("eq", V("item"), index), C(1.0), C(0.0)))
     protected_controls = Map(Filter(Range(C(0), V("count")), Q("in", G(At(V("controls"), V("item")), "/feature", C(None)), I("/protectedFeatures"))),
-        R(coefficients=unit_row(V("index")), displacement=zero, source=R(control=G(At(V("controls"), V("index")), "/id"))), "index")
+        R(coefficients=unit_row(V("protectedIndex")), displacement=zero, source=R(control=G(At(V("controls"), V("protectedIndex")), "/id"))), "protectedIndex")
     hard_targets = Map(Filter(V("targets"), Q("eq", G(V("item"), "/mode"), C("hard"))),
         R(coefficients=unit_row(G(V("target"), "/index")), displacement=G(V("target"), "/displacement"), source=G(V("target"), "/source")), "target")
     protected_paths = Fold(Concat(records("paths"), records("regions")), C([]), T(Q("in", G(V("item"), "/feature", C(None)), I("/protectedFeatures")),
@@ -567,8 +567,22 @@ def curve_functions(functions):
     define("curve", ["knots", "coordinate", "mode"], T(Q("le", V("coordinate"), At(At(V("knots"), C(0)), C(0))), At(At(V("knots"), C(0)), C(1)),
         T(Q("ge", V("coordinate"), At(At(V("knots"), Z("sub", Len(V("knots")), C(1))), C(0))),
             At(At(V("knots"), Z("sub", Len(V("knots")), C(1))), C(1)), interpolate)))
-    index = Fold(Range(C(1), Len(G(V("measure"), "/lengths"))), C(1), T(Q("lt", At(G(V("measure"), "/lengths"), Z("sub", V("item"), C(1))), V("distance")), V("item"), V("acc")))
-    point = L([("index", index), ("a", At(V("points"), Z("sub", V("index"), C(1)))), ("b", At(V("points"), V("index"))),
+    # Cumulative lengths are nondecreasing. Find the first segment whose
+    # lower endpoint is not below the requested distance, then use its
+    # predecessor. This keeps the earlier segment at an exact shared vertex.
+    bounds = V("bounds")
+    lower, upper = G(bounds, "/lower"), G(bounds, "/upper")
+    middle = Z("add", lower, Z("div", Z("sub", upper, lower), C(2)))
+    search = {"op": "iterate", "stateName": "bounds",
+        "initial": R(lower=C(1), upper=Len(V("lengths"))),
+        "condition": Q("lt", lower, upper), "maximum": Len(V("lengths")),
+        "body": L([("middle", middle)], T(Q("lt", At(V("lengths"), Z("sub", V("middle"), C(1))), V("distance")),
+            R(lower=Z("add", V("middle"), C(1)), upper=upper), R(lower=lower, upper=V("middle"))))}
+    index = Z("sub", G(V("search"), "/state/lower"), C(1))
+    point = L([("lengths", G(V("measure"), "/lengths")), ("search", search),
+        ("index", Require(G(V("search"), "/complete"), T(Q("lt", index, C(1)), C(1), index),
+            "complete-native-path-segment-search")),
+        ("a", At(V("points"), Z("sub", V("index"), C(1)))), ("b", At(V("points"), V("index"))),
         ("lower", At(G(V("measure"), "/lengths"), Z("sub", V("index"), C(1)))), ("upper", At(G(V("measure"), "/lengths"), V("index"))),
         ("direction", Call("style.sub", V("b"), V("a"))), ("fraction", A("div", A("sub", V("distance"), V("lower")), A("sub", V("upper"), V("lower"))))],
         R(point=Call("style.add", V("a"), Call("style.scale", V("direction"), V("fraction"))),

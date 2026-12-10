@@ -271,7 +271,9 @@ impl<'a> Observation<'a>{
             }
             matches&=matched;
             let held=crate::native_program::value_bytes(reference,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-            b.reserve(held.checked_add(1024).ok_or("E_LIMIT: retained original and reopened anchor receipts")?)?;
+            let reopened=crate::native_program::value_bytes(&wire,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(held.checked_add(reopened).and_then(|n|n.checked_add(8192))
+                .ok_or("E_LIMIT: retained original and reopened anchor receipts")?)?;
             records.push(json!({"pointId":request["id"],"originalSemanticRole":request["role"],"component":probe.component,
                 "matched":matched,"worldErrorMetres":world,"uvError":uv,"transformedSamplerCoordinateError":sampler,
                 "materialFactorError":factors,"raster":raster,"original":reference,"reopened":wire}));

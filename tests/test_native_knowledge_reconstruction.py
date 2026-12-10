@@ -84,7 +84,8 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
             return session.request({"method":"nativeInvoke","operation":"fit","inputs":inputs})["result"]
 
     def test_native_period_selection_scores_actual_originals_without_retuning_the_candidate(self):
-        f=motion_functions(policy())
+        p=policy()
+        f={**common_functions(p,"K06"),**motion_functions(p)}
         program=Program(R(
             correct=Call("motion.compare-original-track",I("/original"),C(1.0),I("/coefficients")),
             wrong=Call("motion.compare-original-track",I("/original"),C(0.5),I("/coefficients"))),f)
@@ -94,7 +95,7 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         contract=ordinary_contract("motion","independent-original-period-score",["original","coefficients"],["correct","wrong"])
         measured=self.invoke(program,{"original":original,"coefficients":[[0.,1.,0.],[0.,0.,0.]]},contract)
         self.assertAlmostEqual(measured["correct"]["meanSquare"],0.,places=10)
-        self.assertGreater(measured["wrong"]["meanSquare"],0.4)
+        self.assertAlmostEqual(measured["wrong"]["meanSquare"],0.4,places=12)
         self.assertEqual([row["observedCoordinates"] for row in measured["correct"]["checks"]],[[0]]*5)
 
     def reconstruct(self,derivative,evidence):
@@ -110,18 +111,27 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
             source("selection-source","work-B","K04",rows("selection-source","selection",[(.2,.3),(-.5,.4)]))]
 
     def test_period_aliases_require_complete_independent_selection_evidence(self):
-        program=Program(R(ranking=Call("motion.select-period",I("/candidates"),I("/selection"))),motion_functions(policy()))
-        track={"sourceWork":"independent-period-observation","phaseOrigin":0,
-            "samples":[{"time":i/8,"value":[math.sin(2*math.pi*i/8)],"visible":[True],"sigma":0.1} for i in range(33)]}
-        def candidate(seconds):
-            return {"period":seconds,"score":0.0}
-        contract=ordinary_contract("regression","period-selection",["candidates","selection"],["ranking"])
-        chosen=self.invoke(program,{"candidates":[candidate(.5),candidate(1.0)],"selection":[track]},contract)["ranking"]
-        self.assertEqual(chosen["chosen"]["period"],1.0)
+        p=policy()
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        program=Program(R(ranking=Call("motion.select-period",I("/fit"),I("/candidates"),I("/selection"))),functions)
+
+        def original(work,steps,duration):
+            return {"id":work,"sourceWork":work,"phaseOrigin":0,
+                "samples":[{"time":i/steps,"value":[math.sin(2*math.pi*i/steps)],"visible":[True],"sigma":0.1}
+                    for i in range(duration*steps+1)]}
+
+        def candidate(numerator,denominator=1):
+            return {"clock":{"numerator":numerator,"denominator":denominator},
+                "period":numerator/denominator,"score":0.0}
+
+        tracks={"fit":[original("fit-period-observation",8,2)],"selection":[original("independent-period-observation",16,4)]}
+        contract=ordinary_contract("regression","period-selection",["fit","candidates","selection"],["ranking"])
+        chosen=self.invoke(program,{**tracks,"candidates":[candidate(1,2),candidate(1)]},contract)["ranking"]
+        self.assertEqual(chosen["chosen"]["candidate"]["period"],1.0)
         self.assertEqual(len(chosen["evaluations"]),2)
         self.assertFalse(chosen["independentProducedCycleAcceptance"])
         with self.assertRaisesRegex(Exception,"ambiguous-period-alternative-lacks-independent-visible-support"):
-            self.invoke(program,{"candidates":[candidate(1.0),candidate(3.0)],"selection":[track]},contract)
+            self.invoke(program,{**tracks,"candidates":[candidate(1),candidate(3)]},contract)
 
     def test_known_character_metric_root_does_not_authorize_an_invented_boundary_position(self):
         from asterion.knowledge_character_surface_completion import completion_program

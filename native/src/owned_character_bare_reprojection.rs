@@ -116,7 +116,7 @@ mod tests{
         let faces=[[0,2,1],[0,3,4]];
         let mesh=Mesh{vertices:points.into_iter().enumerate().map(|(pixel,xyz)|Backprojected{
             xyz,uncertainty:0.,pixel,depth:[xyz[2];2],
-        }).collect(),faces:faces.into_iter().map(|vertices|Face{vertices,region:0,complete_fit_cell_depth_bound:0.}).collect()};
+        }).collect(),faces:faces.into_iter().map(|vertices|Face{vertices,region:0,complete_fit_cell_depth_bound:0.,complete_fit_rays:0}).collect()};
         let mut rows=BTreeMap::from([(0,vec![Pixel{x:0,depth:[0.9999,1.0001],rgb:None,semantic:None,
             nearest:None,other_lower:f64::INFINITY}])]);
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<25);

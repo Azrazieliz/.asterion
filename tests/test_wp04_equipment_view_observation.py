@@ -108,8 +108,45 @@ class NativeEquipmentCardSwitch(unittest.TestCase):
                 {"subject":feature,"ports":{"plate":plate,"mesh":mesh}})
             cards.append((card,plate,mesh,feature))
 
-        assembly.object("asterion.profile","asterion:profile",{"content":{"character.equipment":[c[0] for c in cards]},
-            "data":{"character":{"features":features,"correspondences":edges}},"operations":{}})
+        assembly.object("subject/model", "native:representation", {
+            "vertices": [[0, 0, 0], [0, 2, 0], [1, 1, 1], [1, 1, -1]],
+            "faces": [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        }, role="character.model")
+        for role, points, rgb in (
+            ("canonical", [[1, 1], [13, 1], [7, 13]], [76, 80, 95]),
+            ("clinical", [[3, 2], [13, 6], [3, 13]], [118, 110, 97]),
+            ("details", [[2, 5], [12, 4], [10, 12]], [85, 104, 119]),
+        ):
+            assembly.object(f"subject/{role}", "native:representation", {
+                "kind": "native-illustration", "independent": True, "width": 16, "height": 16,
+                "paths": [{"id": role, "points": points, "closed": True,
+                           "fill": [component / 255 for component in rgb] + [1.0]}],
+                "palette": [{"id": role, "label": role, "rgb": rgb}],
+                "legend": [{"text": f"Authored subject {role}"}],
+            }, role=f"character.{role}")
+        canonical = "authored-equipment-fixture"
+        assembly.object("subject/identity", "character:identity", {
+            "canonicalForm": canonical, "name": "Authored equipment subject",
+            "voice": {"availability": {
+                "schema": "asterion.character-vocal-availability/1",
+                "canonicalIdentity": canonical, "scope": "currently-retained-authorized-knowledge",
+                "state": "missing-evidence", "sampleObjects": [], "mechanismObjects": [],
+                "sampleCount": 0, "playbackAvailable": False, "identityRealizationAvailable": False,
+                "identityMechanism": None, "constructionComplete": False,
+                "missingObligations": [
+                    {"role": "character.voice.samples", "state": "missing-evidence"},
+                    {"role": "character.voice.mechanisms", "state": "not-acquired"},
+                ],
+            }},
+        }, role="character.identity")
+        assembly.content["character.equipment"] = [card for card, _, _, _ in cards]
+        assembly.content["character.voice.samples"] = []
+        assembly.content["character.voice.mechanisms"] = []
+        assembly.object("asterion.profile", "asterion:profile", {
+            "content": assembly.content,
+            "data": {"character": {"features": features, "correspondences": edges}},
+            "operations": {},
+        })
         native=assembly.finish()
         profile_export={"object":self.profile_id,"contract":ordinary_contract("future-regression","profile",[],["native"]),
             "policy":{},"closureRoots":[{"table":"objects","id":self.profile_id}]}

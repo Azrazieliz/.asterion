@@ -15,7 +15,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from asterion.native_host import NativeLibrary
-from asterion.owned.contracts import Budget
+from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.creator import WorkItem
 from asterion.knowledge_providers import (
     Assembly, Program, C, V, I, G, R, Q, A, At, List, Require, Call, L, Map,

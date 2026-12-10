@@ -109,7 +109,7 @@ fn unproject(pair:&Pair<'_>,inverse:&[[Interval;3];3],pixel:usize,depth:[f64;2],
     (extent.finite()&&extent.hi<=limit).then_some(Backprojected{xyz,uncertainty:extent.hi,pixel,depth})
 }
 #[derive(Clone,Copy)]
-struct Face{vertices:[usize;3],region:usize,complete_fit_cell_depth_bound:f64}
+struct Face{vertices:[usize;3],region:usize,complete_fit_cell_depth_bound:f64,complete_fit_rays:usize}
 struct Mesh{vertices:Vec<Backprojected>,faces:Vec<Face>}
 // Complete qualified parent faces retain their original region seed. Each
 // connected partial element instead receives a separate reconstruction-local
@@ -240,7 +240,7 @@ fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,b
             let [Some(p),Some(q),Some(r)]=points.map(|v|project(&pair.matrix,v,0.))else{continue;};
             let lo=p.axial.lo.min(q.axial.lo).min(r.axial.lo);
             let hi=p.axial.hi.max(q.axial.hi).max(r.axial.hi);
-            allowed[face]=Some((a.0,Interval::enclosing(lo,hi),f64::INFINITY,f64::NEG_INFINITY));
+            allowed[face]=Some((a.0,Interval::enclosing(lo,hi),f64::INFINITY,f64::NEG_INFINITY,0usize));
         }}
         // Each candidate requires complete measured coverage of its own
         // footprint, including edges. No interpolation across an unobserved
@@ -251,25 +251,25 @@ fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,b
             let sample=cloud.get(&((y+j)*pair.width+x+i)).and_then(|r|Some((regions.resolve(r)?,r.bare)));
             for (face,included) in raster_support(i,j,w,h).into_iter().enumerate(){
                 if !included{continue;}
-                let Some((region,axial,lo,hi))=allowed[face]else{continue;};
+                let Some((region,axial,lo,hi,rays))=allowed[face]else{continue;};
                 allowed[face]=sample.filter(|(source,_)|*source==region)
-                    .map(|(_,depth)|(region,axial,lo.min(depth[0]),hi.max(depth[1])));
+                    .map(|(_,depth)|(region,axial,lo.min(depth[0]),hi.max(depth[1]),rays+1));
             }
         }}
         for (i,row) in allowed.into_iter().enumerate(){
-            let Some((region,axial,lo,hi))=row else{continue;};
+            let Some((region,axial,lo,hi,rays))=row else{continue;};
             if Interval::exact(hi).sub(Interval::exact(lo)).hi>spec.max_span{continue;}
             let error=axial.sub(Interval::enclosing(lo,hi));let bound=error.lo.abs().max(error.hi.abs());
-            if error.finite()&&bound<=spec.max_disagreement{valid[i]=Some((region,bound));}
+            if error.finite()&&bound<=spec.max_disagreement{valid[i]=Some((region,bound,rays));}
         }
         let score=|diagonal:usize|{
             let rows=&valid[diagonal*2..diagonal*2+2];
-            (rows.iter().flatten().count(),rows.iter().flatten().map(|(_,bound)|*bound).fold(0f64,f64::max))
+            (rows.iter().flatten().count(),rows.iter().flatten().map(|(_,bound,_)|*bound).fold(0f64,f64::max))
         };
         let (a,z)=(score(0),score(1));
         let chosen=usize::from(z.0>a.0||z.0==a.0&&z.1<a.1);
         for (side,&tri) in RASTER_DIAGONALS[chosen].iter().enumerate(){
-            let Some((region,full_cell_fit))=valid[chosen*2+side]else{continue;};
+            let Some((region,full_cell_fit,complete_fit_rays))=valid[chosen*2+side]else{continue;};
             if mesh.faces.len()>=spec.max_faces{return Err("E_LIMIT: actual editable bare counterpart faces".into());}
             let mut ids=[0;3];
             for (k,i) in tri.into_iter().enumerate(){
@@ -280,7 +280,7 @@ fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,b
                 };
             }
             if outward{ids.swap(1,2);}
-            b.reserve(192)?;mesh.faces.push(Face{vertices:ids,region,complete_fit_cell_depth_bound:full_cell_fit});
+            b.reserve(208)?;mesh.faces.push(Face{vertices:ids,region,complete_fit_cell_depth_bound:full_cell_fit,complete_fit_rays});
         }
     }
     Ok(mesh)
@@ -381,7 +381,11 @@ fn extract(mesh:&Mesh,counts:&[FitCheck],s:&Settings,frame:&Value,b:&mut Budget,
     b.reserve(u64::try_from(mesh.faces.len())?.checked_mul(1536).ok_or("E_LIMIT: admitted actual reconstructed open-region topology")?)?;
     let mut edges=BTreeMap::<(usize,[usize;2]),(usize,Option<usize>)>::new();
     let mut links=vec![[None;3];mesh.faces.len()];
-    let accepted=|i:usize|!counts[i].contradicted&&counts[i].fit_count>=s.min_fit_pixels&&counts[i].heldout_pairs>=s.min_check_pairs;
+    // A small original raster triangle can have complete measured coverage
+    // and no strict interior lattice point. Count its verified original fit
+    // footprint separately from independent heldout observations.
+    let fit_rays=|i:usize|counts[i].fit_count.max(mesh.faces[i].complete_fit_rays);
+    let accepted=|i:usize|!counts[i].contradicted&&fit_rays(i)>=s.min_fit_pixels&&counts[i].heldout_pairs>=s.min_check_pairs;
     for (i,face) in mesh.faces.iter().enumerate().filter(|(i,_)|accepted(*i)){
         for k in 0..3{
             b.charge(48,c)?;
@@ -427,7 +431,9 @@ fn extract(mesh:&Mesh,counts:&[FitCheck],s:&Settings,frame:&Value,b:&mut Budget,
             }
             triangles.push(row);
             proof.push(json!({"sourceCandidateFace":face,"independentHeldoutPairs":counts[face].heldout_pairs,
-                "fitRayComparisons":counts[face].fit_count,"worstFitAxialDisagreementMetres":counts[face].max_fit,
+                "fitRayComparisons":fit_rays(face),"strictInteriorFitRayComparisons":counts[face].fit_count,
+                "completeFitFootprintRayComparisons":mesh.faces[face].complete_fit_rays,
+                "worstFitAxialDisagreementMetres":counts[face].max_fit.max(mesh.faces[face].complete_fit_cell_depth_bound),
                 "completeFitCellAxialDisagreementBoundMetres":mesh.faces[face].complete_fit_cell_depth_bound,
                 "worstHeldoutAxialDisagreementMetres":counts[face].max_check}));
         }
@@ -480,13 +486,32 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                     b.reserve(retained)?;
                     let mut next=original.as_array().ok_or("E_BINDING: actual unmodified primary original charts")?.clone();
                     let mut locators=Vec::new();let mut remeshed=false;
+                    let mut consumed_alternates=BTreeSet::new();
                     for (primary,patch) in groups{
+                        for original in patch["checkedSurfaceFusion"]["originalFitLocators"].as_array()
+                            .ok_or("E_BINDING: actual fused chart original locators")?{
+                            b.charge(32,c)?;
+                            if let Some(chart)=original.get("alternateChart"){
+                                b.reserve(96)?;
+                                if !consumed_alternates.insert((count(chart)?,count(&original["alternatePatch"])?)){
+                                    return Err("E_BINDING: one accepted fusion per alternate body chart patch".into());
+                                }
+                            }
+                        }
                         remeshed|=patch["checkedSurfaceFusion"]["schema"]=="asterion.character-checked-metric-surface-fusion/1";
                         b.reserve(1024)?;
                         locators.push(json!({"primaryPatch":primary,"originalFitLocators":patch["checkedSurfaceFusion"]["originalFitLocators"],
                             "unchangedOriginalRepresentative":patch["checkedSurfaceFusion"]["originalRepresentativeGeometryUnchanged"]==true}));
                         next[primary]=patch;
                     }
+                    let direct=supplemental["patches"].as_array_mut()
+                        .ok_or("E_BINDING: actual independently separated supplemental patches")?;
+                    for locator in direct.iter(){
+                        b.charge(u64::from(usize::BITS-consumed_alternates.len().leading_zeros())*16+32,c)?;
+                        count(&locator["chart"])?;count(&locator["patch"])?;
+                    }
+                    direct.retain(|locator| !locator["chart"].as_u64().zip(locator["patch"].as_u64())
+                        .is_some_and(|(chart,patch)| consumed_alternates.contains(&(chart as usize,patch as usize))));
                     output["patches"]=Value::Array(next);
                     output["unmodifiedPrimaryPatches"]=original;
                     supplemental["state"]=json!("independently-checked-nonmatching-surface-fusion");
@@ -531,9 +556,11 @@ fn fuse_competing_charts(primary:&Value,charts:&[Value],supplemental:&Value,pair
             }
         }
         let mut eligible=BTreeSet::new();
-        for row in supplemental["overlappingAlternatives"].as_array().into_iter().flatten(){
+        let direct=supplemental["patches"].as_array().into_iter().flatten();
+        let overlapping=supplemental["overlappingAlternatives"].as_array().into_iter().flatten().map(|row|&row["candidate"]);
+        for locator in direct.chain(overlapping){
             b.charge(32,c)?;b.reserve(96)?;
-            eligible.insert((count(&row["candidate"]["chart"])?,count(&row["candidate"]["patch"])?));
+            eligible.insert((count(&locator["chart"])?,count(&locator["patch"])?));
         }
         if primary.is_empty()||eligible.is_empty(){return Ok(Vec::new());}
         let mut reserved_primary=BTreeSet::new();
@@ -1222,6 +1249,7 @@ mod tests{
         let mapping=RegionMap{whole:vec![Some(0),Some(1)],partial:BTreeMap::new(),partial_groups:BTreeMap::new()};
         let mut b=Budget::new(1<<33,1<<30);let c=AtomicBool::new(false);
         let unresolved=select_supplement(&primary,&alternate,256,2048,0.0001,None,false,0,0.,&mut b,&c).unwrap();
+        assert_eq!(unresolved["patches"].as_array().unwrap().len(),2);
         let actual=fuse_competing_charts(&primary,&alternate,&unresolved,&pairs,&clouds,&mapping,&s,&limits,
             0.001,8,&json!("body"),&mut b,&c).unwrap();
         assert_eq!(actual.iter().map(|(primary,_)|*primary).collect::<Vec<_>>(),vec![0,1]);
@@ -1247,7 +1275,7 @@ mod tests{
         let triangles=[[0,2,1]];
         let mesh=Mesh{vertices:[[0.,0.,1.],[0.75,0.,1.],[0.,0.75,1.]].into_iter().enumerate().map(|(pixel,xyz)|
             Backprojected{xyz,uncertainty:0.,pixel,depth:[1.,1.]}).collect(),
-            faces:vec![Face{vertices:triangles[0],region:0,complete_fit_cell_depth_bound:0.}]};
+            faces:vec![Face{vertices:triangles[0],region:0,complete_fit_cell_depth_bound:0.,complete_fit_rays:0}]};
         let original=|d:f64|BTreeMap::from([(9,BareRay{source_face:1,source_subcell:None,bare:[d-0.00001,d+0.00001]})]);
         let mut b=Budget::new(1<<28,1<<26);let c=AtomicBool::new(false);
         let mut counts=[FitCheck::default()];
@@ -1389,6 +1417,7 @@ mod tests{
         let retained=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":[a],
             "alternateFitCharts":[{"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64),"patches":[z]}],
             "multiViewSupplement":{"partialExactSupportMerges":[{"primary":{"primaryPatch":0,"sourceFitPair":"primary","sourceFitBareSha256":"a".repeat(64)},
+                "extension":{"chart":0,"patch":0,"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64)},
                 "extensions":[{"chart":0,"patch":0,"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64)}],"evidence":proof}]}});
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
             "maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,
@@ -1508,6 +1537,7 @@ mod tests{
     fn exact_originals_can_reuse_a_real_midpoint_at_a_t_junction_without_welding_near_points(){
         let mut a=verified_patch(0.,2,"one",'a',false);
         a["geometry"]["vertices"]=json!([[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]]);
+        a["actualFaceEvidence"][0]["sourceCandidateFace"]=json!(7);
         let mut z=verified_patch(0.,2,"two",'b',false);
         z["geometry"]["vertices"]=json!([[1.,0.,1.],[0.5,0.,1.],[0.,0.,1.],[1.,-1.,1.25]]);
         z["geometry"]["triangles"]=json!([[0,1,3],[1,2,3]]);
