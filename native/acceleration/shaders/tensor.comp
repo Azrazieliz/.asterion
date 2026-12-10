@@ -56,7 +56,7 @@ float matmul(uint id){uint batch=p[19], rows=p[20], k=p[21], cols=p[22];float su
 }
 // NCHW/D channels, one to three spatial axes. Unused axes have size one.
 uint xyz(uint i,uvec3 n,uint axis){if(axis==2)return i%n.z;if(axis==1)return i/n.z%n.y;return i/(n.y*n.z);}
-uint flat(ivec3 q,uvec3 n){return (uint(q.x)*n.y+uint(q.y))*n.z+uint(q.z);}
+uint spatial_index(ivec3 q,uvec3 n){return (uint(q.x)*n.y+uint(q.y))*n.z+uint(q.z);}
 float convolution(uint id){
     uint ic=p[20],oc=p[21];uvec3 ni=uvec3(p[22],p[23],p[24]),no=uvec3(p[25],p[26],p[27]);
     uvec3 ks=uvec3(dim(1,2),dim(1,3),dim(1,4));uint dims=p[19];
@@ -68,17 +68,17 @@ float convolution(uint id){
             if(tr){ivec3 tmp=oq+pad-kq;if(any(lessThan(tmp,ivec3(0)))||any(notEqual(tmp%stride,ivec3(0))))continue;iq=tmp/stride;}
             else iq=oq*stride+kq-pad;
             if(any(lessThan(iq,ivec3(0)))||any(greaterThanEqual(iq,ivec3(ni))))continue;
-            uint wi=tr?(ci*oc+ch)*kn+ki:(ch*ic+ci)*kn+ki;sum+=a[(bb*ic+ci)*ins+flat(iq,ni)]*b[wi];}}
+            uint wi=tr?(ci*oc+ch)*kn+ki:(ch*ic+ci)*kn+ki;sum+=a[(bb*ic+ci)*ins+spatial_index(iq,ni)]*b[wi];}}
     else if(p[2]==0){uint bb=id/(ic*ins),ci=id/ins%ic,ii=id%ins;ivec3 iq=ivec3(xyz(ii,ni,0),xyz(ii,ni,1),xyz(ii,ni,2));
         for(uint ch=0;ch<oc;++ch)for(uint ki=0;ki<kn;++ki){ivec3 kq=ivec3(xyz(ki,ks,0),xyz(ki,ks,1),xyz(ki,ks,2));ivec3 oq;
             if(tr)oq=iq*stride+kq-pad;else{ivec3 tmp=iq+pad-kq;if(any(lessThan(tmp,ivec3(0)))||any(notEqual(tmp%stride,ivec3(0))))continue;oq=tmp/stride;}
             if(any(lessThan(oq,ivec3(0)))||any(greaterThanEqual(oq,ivec3(no))))continue;
-            uint wi=tr?(ci*oc+ch)*kn+ki:(ch*ic+ci)*kn+ki;sum+=e[(bb*oc+ch)*outs+flat(oq,no)]*b[wi];}}
+            uint wi=tr?(ci*oc+ch)*kn+ki:(ch*ic+ci)*kn+ki;sum+=e[(bb*oc+ch)*outs+spatial_index(oq,no)]*b[wi];}}
     else if(p[2]==1){uint ki=id%kn,ci=tr?id/(oc*kn):id/kn%ic,ch=tr?id/kn%oc:id/(ic*kn);ivec3 kq=ivec3(xyz(ki,ks,0),xyz(ki,ks,1),xyz(ki,ks,2));
         for(uint bb=0;bb<dim(0,0);++bb)for(uint oi=0;oi<outs;++oi){ivec3 oq=ivec3(xyz(oi,no,0),xyz(oi,no,1),xyz(oi,no,2)),iq;
             if(tr){ivec3 tmp=oq+pad-kq;if(any(lessThan(tmp,ivec3(0)))||any(notEqual(tmp%stride,ivec3(0))))continue;iq=tmp/stride;}
             else iq=oq*stride+kq-pad;if(any(lessThan(iq,ivec3(0)))||any(greaterThanEqual(iq,ivec3(ni))))continue;
-            sum+=e[(bb*oc+ch)*outs+oi]*a[(bb*ic+ci)*ins+flat(iq,ni)];}}
+            sum+=e[(bb*oc+ch)*outs+oi]*a[(bb*ic+ci)*ins+spatial_index(iq,ni)];}}
     else for(uint bb=0;bb<dim(0,0);++bb)for(uint oi=0;oi<outs;++oi)sum+=e[(bb*oc+id)*outs+oi];return sum;
 }
 float rms(uint id){uint width=p[19];

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the native runtime AAR using the installed Android NDK, Android platform and JDK.
 set -euo pipefail
+python_bin=${ASTERION_PYTHON:-python3}
+windows_ndk=0
 here=$(cd "$(dirname "$0")" && pwd)
 # The phone profile uses the qualified ARM64/Bionic host, not a Linux x86_64
 # NDK executable. No network resolution, device installation or signing here.
@@ -42,11 +44,12 @@ if [[ "$profile" == phone ]]; then
  glslc=${GLSLC:-"$tool_bin/glslc"}
  qnn_sdk="$stage/qairt"
  # Only the owner's exact local archive; no SDK material enters the repository.
- python3 "$here/package_qairt.py" extract "${QNN_SDK_ARCHIVE:-/sdcard/Download/v2.50.40.260831.zip}" "$qnn_sdk"
+ "$python_bin" "$here/package_qairt.py" extract "${QNN_SDK_ARCHIVE:-/sdcard/Download/v2.50.40.260831.zip}" "$qnn_sdk"
 else
  tool_bin="$ndk/toolchains/llvm/prebuilt/${ANDROID_NDK_HOST:-linux-x86_64}/bin"
  glslc=${GLSLC:-$ndk/shader-tools/${ANDROID_NDK_HOST:-linux-x86_64}/glslc}
  qnn_sdk=${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}
+ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows_ndk=1 ;; esac
 fi
 # The final WP09 integrated dependency closure must already be resolved and
 # available locally. Never edit Cargo.lock or install dependencies here.
@@ -61,18 +64,35 @@ fi
 # Numerical qualifications bind the actual Rust toolchain and flags as well as
 # the owned source digest. These are captured only by this future build.
 rust_build_identity=$(rustc --version --verbose)
-[ -x "$glslc" ] || { echo "Set GLSLC to the installed Vulkan shader compiler" >&2; exit 2; }
-"$glslc" --target-env=vulkan1.1 -O "$here/../acceleration/shaders/tensor.comp" -o "$stage/tensor.spv"
+# The installed NDK compiler may predate GL_KHR_cooperative_matrix.
+# An explicitly selected Khronos glslang executable is an alternative compiler,
+# never a request to drop the cooperative variants. The generated SPIR-V bytes
+# remain part of the driver fingerprint.
+if [[ -n "${ASTERION_GLSLANG:-}" ]]; then
+ [ -x "$ASTERION_GLSLANG" ] || { echo "Selected glslang executable is unavailable" >&2; exit 2; }
+else
+ [ -x "$glslc" ] || { echo "Set GLSLC to the installed Vulkan shader compiler" >&2; exit 2; }
+fi
+compile_shader(){
+ local target=$1 input=$2 output=$3
+ shift 3
+ if [[ -n "${ASTERION_GLSLANG:-}" ]]; then
+   "$ASTERION_GLSLANG" -V --target-env "$target" -Os "$@" "$input" -o "$output"
+ else
+   "$glslc" --target-env="$target" -O "$@" "$input" -o "$output"
+ fi
+}
+compile_shader vulkan1.1 "$here/../acceleration/shaders/tensor.comp" "$stage/tensor.spv"
 cooperative=()
 if [[ "${ASTERION_COOPERATIVE_SHADERS:-1}" == 1 ]]; then
  for mode in 0 1 2; do
-   "$glslc" --target-env=vulkan1.2 -O -DMODE="$mode" "$here/../acceleration/shaders/cooperative.comp" -o "$stage/coop$mode.spv"
+   compile_shader vulkan1.2 "$here/../acceleration/shaders/cooperative.comp" "$stage/coop$mode.spv" -DMODE="$mode"
    cooperative+=("$stage/coop$mode.spv")
  done
- "$glslc" --target-env=vulkan1.2 -O -DPADDED=1 "$here/../acceleration/shaders/cooperative.comp" -o "$stage/coop-padded.spv"
+ compile_shader vulkan1.2 "$here/../acceleration/shaders/cooperative.comp" "$stage/coop-padded.spv" -DPADDED=1
  cooperative+=("$stage/coop-padded.spv")
 fi
-python3 "$here/../acceleration/embed_spirv.py" "$stage/tensor.spv" "$stage/tensor_spv.h" "${cooperative[@]}"
+"$python_bin" "$here/../acceleration/embed_spirv.py" "$stage/tensor.spv" "$stage/tensor_spv.h" "${cooperative[@]}"
 for abi in "${abis[@]}"; do
  case "$abi" in arm64-v8a) triple=aarch64-linux-android ;; x86_64) triple=x86_64-linux-android ;; *) echo "Unsupported ABI $abi" >&2; exit 2 ;; esac
  if [[ "$profile" == phone ]]; then
@@ -94,10 +114,20 @@ for abi in "${abis[@]}"; do
    "$here/../acceleration/driver.cpp" "$here/../acceleration/qnn.cpp" \
    -lvulkan -ldl -llog -o "$stage/jni/$abi/libasterion_accel.so"
  if [[ "$abi" == arm64-v8a ]]; then
-   python3 "$here/package_qairt.py" package "$qnn_sdk" "$stage"
+   "$python_bin" "$here/package_qairt.py" package "$qnn_sdk" "$stage"
  fi
  cargo_key=${triple//-/_}
- env "RUSTFLAGS=${RUSTFLAGS:-} -L native=$stage/jni/$abi -C link-arg=-Wl,-z,max-page-size=16384" "ASTERION_NUMERIC_RUST_BUILD=$rust_build_identity" "ASTERION_NUMERIC_RUST_FLAGS=${RUSTFLAGS:-};target=$triple;profile=release" "CC_$cargo_key=$cc" "AR_$cargo_key=$tool_bin/llvm-ar" "CXX_$cargo_key=$cxx" "CARGO_TARGET_${cargo_key^^}_LINKER=$cc" \
+ cargo_cc=$cc; cargo_cxx=$cxx; cargo_ar="$tool_bin/llvm-ar"; native_link_dir="$stage/jni/$abi"
+ if (( windows_ndk )); then
+   # Bash can invoke the NDK shell wrappers, but Windows Rust/cc spawn
+   # native processes and require the actual Windows command wrappers.
+   cargo_cc=$(cygpath -m "$cc.cmd")
+   cargo_cxx=$(cygpath -m "$cxx.cmd")
+   cargo_ar=$(cygpath -m "$tool_bin/llvm-ar.exe")
+   native_link_dir=$(cygpath -m "$native_link_dir")
+   test -f "$cargo_cc" && test -f "$cargo_cxx" && test -f "$cargo_ar"
+ fi
+ env "RUSTFLAGS=${RUSTFLAGS:-} -L native=$native_link_dir -C link-arg=-Wl,-z,max-page-size=16384" "ASTERION_NUMERIC_RUST_BUILD=$rust_build_identity" "ASTERION_NUMERIC_RUST_FLAGS=${RUSTFLAGS:-};target=$triple;profile=release" "CC_$cargo_key=$cargo_cc" "AR_$cargo_key=$cargo_ar" "CXX_$cargo_key=$cargo_cxx" "CARGO_TARGET_${cargo_key^^}_LINKER=$cargo_cc" \
    cargo build "${cargo_flags[@]}" --release --lib --target "$triple" --manifest-path "$here/../Cargo.toml"
  mkdir -p "$stage/jni/$abi"
  cp "${CARGO_TARGET_DIR:-$here/../target}/$triple/release/libasterion_store.so" "$stage/jni/$abi/"
@@ -109,7 +139,9 @@ javac --release 8 -classpath "$jar_file" -d "$stage/classes" "$here"/src/org/ast
 cp "$here/AndroidManifest.xml" "$stage/"
 # The ELF closure is checked against packaged files and public Android
 # libraries; a Termux-private library or vendor namespace bypass is refused.
-python3 "$here/package_qairt.py" receipt "$stage" "$tool_bin/llvm-readelf" "$profile" "$api" "$here/../Cargo.lock" "$jar_file"
+readelf="$tool_bin/llvm-readelf"
+if (( windows_ndk )); then readelf=$(cygpath -m "$tool_bin/llvm-readelf.exe"); fi
+"$python_bin" "$here/package_qairt.py" receipt "$stage" "$readelf" "$profile" "$api" "$here/../Cargo.lock" "$jar_file"
 (cd "$stage" && jar cf "$stage/sdk.aar" AndroidManifest.xml classes.jar jni assets)
 mv "$stage/sdk.aar" "$out/asterion-runtime.aar"
 cp "$stage/assets/asterion/native-build-receipt.json" "$out/native-build-receipt.json"
