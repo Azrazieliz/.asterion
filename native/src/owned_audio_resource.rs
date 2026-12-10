@@ -17,7 +17,18 @@ fn pair(v:&Value)->Result<[usize;2]>{
     Ok([usize::try_from(a[0].as_u64().ok_or("E_TYPE: audio channel coordinate")?)?,usize::try_from(a[1].as_u64().ok_or("E_TYPE: audio sample coordinate")?)?])
 }
 #[derive(Clone,Copy)]
-struct Window{origin:[usize;2],extent:[usize;2]}
+struct Window{origin:[usize;2],extent:[usize;2],exact:bool}
+impl Window{
+    fn with_actual_channels(mut self,channels:usize)->Result<Self>{
+        // Only exact-window admits zero in the channel extent, meaning
+        // all actual source channels from channel zero, not profile padding.
+        if self.exact&&self.extent[0]==0{self.extent[0]=channels;}
+        if self.exact&&self.origin[0].checked_add(self.extent[0]).is_none_or(|stop|stop>channels){
+            return Err("E_SCOPE: exact source audio channel interval".into());
+        }
+        Ok(self)
+    }
+}
 #[derive(Clone,Copy)]
 struct Profile{frames:usize,channels:usize,packet_frames:usize,packet_bytes:usize,metadata:usize,metadata_workspace:usize}
 fn product(a:usize,z:usize)->Result<usize>{a.checked_mul(z).ok_or_else(||"E_LIMIT: audio extent".into())}
@@ -31,7 +42,9 @@ fn result(window:Option<Window>,channels:usize,frames:usize,rate:u32,sha:&str,va
     let audio=if let Some(w)=window{
         if w.origin[0]>=channels||w.origin[1]>=frames{return Err("E_SCOPE: actual original audio window origin".into());}
         let valid=[w.extent[0].min(channels-w.origin[0]),w.extent[1].min(frames-w.origin[1])];
-        native["conditioning"]=json!({"origin":w.origin,"extent":w.extent,"validExtent":valid,"padding":"zero-outside-original-sample-clock"});
+        if w.exact&&valid!=w.extent{return Err("E_SCOPE: exact source audio interval cannot require synthetic padding".into());}
+        native["conditioning"]=json!({"origin":w.origin,"extent":w.extent,"validExtent":valid,
+            "padding":if w.exact{"none-exact-source-interval"}else{"zero-outside-original-sample-clock"}});
         json!({"shape":[1,w.extent[0],w.extent[1]],"values":values,"dtype":"f32"})
     }else{json!({"shape":source_shape,"dtype":"f32"})};
     Ok(json!({"audio":audio,"sampleRate":rate,"sourceSha256":sha,"native":native}))
@@ -140,7 +153,12 @@ fn wave_sample(raw:&[u8],w:&Wave)->Result<f32>{
 fn decode_wave(source:&mut impl ImageByteSource,profile:Profile,window:Option<Window>,track:Option<u32>,sha:&str,
     b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
     if track.is_some_and(|id|id!=0){return Err("E_NOT_FOUND: original WAVE track".into());}
-    let w=wave_header(source,profile,b,c)?;let mut values=window_buffer(window,b)?;
+    let w=wave_header(source,profile,b,c)?;
+    let window=window.map(|v|v.with_actual_channels(w.channels)).transpose()?;
+    if window.is_some_and(|v|v.exact&&v.origin[1].checked_add(v.extent[1]).is_none_or(|stop|stop>w.frames)){
+        return Err("E_SCOPE: exact source audio interval exceeds the original WAVE clock".into());
+    }
+    let mut values=window_buffer(window,b)?;
     let (start,end)=if w.floating{(0,w.frames)}else if let Some(win)=window{(win.origin[1].min(w.frames),win.origin[1].saturating_add(win.extent[1]).min(w.frames))}else{(0,0)};
     let block_frames=profile.packet_frames.min((64*1024/w.align).max(1));
     let bytes=product(block_frames,w.align)?;
@@ -193,9 +211,9 @@ impl Seek for RangeSource{
 }
 impl MediaSource for RangeSource{fn is_seekable(&self)->bool{true}fn byte_len(&self)->Option<u64>{Some(self.size as u64)}}
 
-fn decode_compressed(source:RangeSource,profile:Profile,window:Option<Window>,track:Option<u32>,sha:&str,
+fn decode_compressed(source:RangeSource,profile:Profile,mut window:Option<Window>,track:Option<u32>,sha:&str,
     b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
-    let mut values=window_buffer(window,b)?;
+    let mut values=Vec::new();
     let scratch=(profile.packet_frames as u64).checked_mul(profile.channels as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: compressed audio packet scratch")?;
     b.reserve(scratch.checked_add(profile.packet_bytes as u64).and_then(|v|v.checked_add((profile.metadata_workspace as u64).checked_mul(8)?)).and_then(|v|v.checked_add(2<<20)).ok_or("E_LIMIT: original audio decoder workspace")?)?;
     let stream=MediaSourceStream::new(Box::new(source),Default::default());
@@ -226,7 +244,11 @@ fn decode_compressed(source:RangeSource,profile:Profile,window:Option<Window>,tr
         if packet.track_id()!=id{continue;}
         let decoded=decoder.decode(&packet)?;let spec=*decoded.spec();let count=decoded.frames();let capacity=decoded.capacity();let ch=spec.channels.count();
         if capacity>profile.packet_frames||ch==0||ch>profile.channels||spec.rate==0{return Err("E_BUDGET: actual decoded audio packet extent".into());}
-        if channels==0{channels=ch;rate=spec.rate;}
+        if channels==0{
+            channels=ch;rate=spec.rate;
+            window=window.map(|v|v.with_actual_channels(channels)).transpose()?;
+            values=window_buffer(window,b)?;
+        }
         if channels!=ch||rate!=spec.rate{return Err("E_TYPE: changing audio clock/channel layouts require distinct native segments".into());}
         let end=frames.checked_add(count).filter(|n|*n<=profile.frames).ok_or("E_BUDGET: actual original audio sample clock")?;
         b.charge(product(count,channels)? as u64,c)?;
@@ -345,10 +367,16 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
     let metadata=usize::try_from(optional_positive(q,"maximumMetadataBytes",numeric_cap/16)?)?;
     let mut profile=Profile{frames,channels,packet_frames,packet_bytes,metadata,metadata_workspace:0};
     let track=q.get("track").filter(|v|!v.is_null()).map(|v|->Result<u32>{Ok(u32::try_from(v.as_u64().ok_or("E_TYPE: explicit original audio track")?)?)}).transpose()?;
-    let window=match q["mode"].as_str(){Some("describe")=>None,Some("window")=>{
+    let window=match q["mode"].as_str(){Some("describe")=>None,Some("window"|"exact-window")=>{
         let origin=pair(&q["origin"])?;let extent=pair(&q["conditioningExtent"])?;
-        if extent.contains(&0)||extent[0]>channels||extent[1]>frames||origin[0]>=channels||origin[1]>=frames{return Err("E_SCOPE: bounded original audio window".into());}
-        Some(Window{origin,extent})},_=>return Err("E_TYPE: actual audio source projection mode".into())};
+        let exact=q["mode"]=="exact-window";
+        if extent[1]==0||(extent[0]==0&&(!exact||origin[0]!=0))||extent[0]>channels||extent[1]>frames
+            ||origin[0]>=channels||origin[1]>=frames
+            ||exact&&(origin[0].checked_add(extent[0]).is_none_or(|stop|stop>channels)
+                ||origin[1].checked_add(extent[1]).is_none_or(|stop|stop>frames)){
+            return Err("E_SCOPE: bounded original audio window".into());
+        }
+        Some(Window{origin,extent,exact})},_=>return Err("E_TYPE: actual audio source projection mode".into())};
     let work_limit=b.limits.work;let remaining=work_limit.checked_sub(b.work).ok_or("E_LIMIT: original audio work")?;
     let read_work=remaining/2;let numeric_work=remaining-read_work;let cancel=b.cancellation();
     let mut numeric=owned_inference::Budget::new(numeric_cap,numeric_work);
@@ -414,6 +442,26 @@ mod future_tests{
         assert_eq!(tile["native"]["conditioning"]["validExtent"],json!([2,2]));
         assert_eq!(tile["audio"]["values"],json!([0.,32767.0f32/32768.,0.,0.,-0.5,0.,0.,0.]));
         assert_eq!(tile["native"]["packetClockDigest"],desc["native"]["packetClockDigest"]);
+
+        // The observed original channel count, not the granted maximum,
+        // determines the one-pass all-channel result and exact sample shape.
+        q["mode"]=json!("exact-window");q["maximumChannels"]=json!(4);
+        q["conditioningExtent"]=json!([0,2]);
+        let exact=condition(&q,&info,&mut b,read)?;
+        assert_eq!(exact["native"]["sourceShape"],json!([1,2,3]));
+        assert_eq!(exact["native"]["conditioning"]["validExtent"],json!([2,2]));
+        assert_eq!(exact["native"]["conditioning"]["padding"],"none-exact-source-interval");
+        assert_eq!(exact["audio"]["shape"],json!([1,2,2]));
+        assert_eq!(exact["audio"]["values"],json!([0.,32767.0f32/32768.,-0.5,0.]));
+        assert_eq!(exact["native"]["packetClockDigest"],desc["native"]["packetClockDigest"]);
+        assert_eq!(exact["sourceSha256"],desc["sourceSha256"]);
+        q["origin"]=json!([1,1]);q["conditioningExtent"]=json!([1,2]);
+        assert_eq!(condition(&q,&info,&mut b,read)?["audio"]["values"],json!([-0.5,0.]));
+        q["conditioningExtent"]=json!([1,3]);
+        assert!(condition(&q,&info,&mut b,read).is_err());
+        q["conditioningExtent"]=json!([0,2]);
+        assert!(condition(&q,&info,&mut b,read).is_err());
+        q["origin"]=json!([0,1]);
         let mut wrong=info.clone();wrong["sha256"]=json!("0".repeat(64));
         assert!(condition(&q,&wrong,&mut b,read).is_err());Ok(())
     }

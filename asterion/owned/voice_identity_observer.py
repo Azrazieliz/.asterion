@@ -83,14 +83,13 @@ def identity_observer_program(namespace, plan, operations):
     limits["maximumFrames"] = min(limits["maximumFrames"], policy["maximumSamples"])
     interval = audio_interval_functions(limits, policy["maximumAudioBytes"])
     get_capture = function(["capture", "handle"], bind([
-        ("description",call("audio.resource.describe",authority,get(authority,"/track",None))),
-        ("content_bound",require(compare("eq",get(var("description"),"/sourceSha256"),get(capture,"/sha256")),
-            const(True),"verified-independent-vocal-comparison-waveform")),
         ("spans",require(and_(compare("gt",length(spans),const(0)),
             compare("le",length(spans),const(policy["maximumSpans"]))),spans,"bounded-independent-vocal-spans")),
         ("start",get(at(var("spans"),const(0)),"/startSample")),
         ("end",get(at(var("spans"),integer("sub",length(var("spans")),const(1))),"/endSample")),
-        ("decoded",call("audio.resource.interval",authority,var("description"),get(capture,"/channel"),const(1),var("start"),var("end"))),
+        ("decoded",call("audio.resource.exact_interval",authority,get(authority,"/track",None),get(capture,"/channel"),const(1),var("start"),var("end"))),
+        ("content_bound",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(capture,"/sha256")),
+            const(True),"verified-independent-vocal-comparison-waveform")),
         ("relativeSpans",map_(var("spans"),"span",merge(span,record(
             startSample=integer("sub",get(span,"/startSample"),var("start")),
             endSample=integer("sub",get(span,"/endSample"),var("start")))))),

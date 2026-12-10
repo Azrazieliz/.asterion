@@ -24,12 +24,14 @@ def reference_functions(namespace,plan,entries):
             ("role",branch(compare("eq",role,const(None)),at(available,const(0)),role)),
             ("local",require({"op":"not","value":compare("in",var("role"),keys(var("bindings")))},const(True),
                 "reference-condition-an-owned-Sound-role-not-a-clipped-producer")),
-            ("description",call("audio.resource.describe",source,get(source,"/track",None))),
-            ("hash",get(var("description"),"/sourceSha256")),
             ("start",branch(compare("eq",var("window"),const(None)),const(0),get(var("window"),"/startSample"))),
-            ("end",branch(compare("eq",var("window"),const(None)),get(var("description"),"/audio/shape/2"),get(var("window"),"/endSample"))),
-            ("audio",call("audio.resource.interval",source,var("description"),const(0),
-                get(var("description"),"/audio/shape/1"),var("start"),var("end"))),
+            ("audio",branch(compare("eq",var("window"),const(None)),bind([
+                ("description",call("audio.resource.describe",source,get(source,"/track",None))),
+            ],call("audio.resource.interval",source,var("description"),const(0),
+                get(var("description"),"/audio/shape/1"),const(0),get(var("description"),"/audio/shape/2"))),
+                call("audio.resource.exact_interval",source,get(source,"/track",None),const(0),const(0),
+                    var("start"),get(var("window"),"/endSample")))),
+            ("end",branch(compare("eq",var("window"),const(None)),get(var("audio"),"/native/sourceShape/2"),get(var("window"),"/endSample"))),
             ("padded",invoke("reference_window",signal=get(var("audio"),"/audio"),sampleRate=get(var("audio"),"/sampleRate"),
                 window=const(None))),
             ("resampled",branch(compare("eq",get(var("audio"),"/sampleRate"),const(plan["sample_rate"])),get(var("padded"),"/signal"),
@@ -37,9 +39,9 @@ def reference_functions(namespace,plan,entries):
                     sampleRate=const(plan["sample_rate"])),"/signal"))),
             ("native",invoke("reference_pad",signal=var("resampled"),sampleRate=const(plan["sample_rate"]),window=const(None))),
             ("latent",get(invoke("source_codec",media=get(var("native"),"/signal")),"/outputs/latent")),
-        ],record(owner=source,sourceRole=var("role"),sourceSha256=var("hash"),originalRate=get(var("audio"),"/sampleRate"),
+        ],record(owner=source,sourceRole=var("role"),sourceSha256=get(var("audio"),"/sourceSha256"),originalRate=get(var("audio"),"/sampleRate"),
             originalSelection=merge(get(var("padded"),"/measurement"),record(startSample=var("start"),endSample=var("end"),
-                originalPacketClockDigest=get(var("description"),"/native/packetClockDigest"))),codecSelection=get(var("native"),"/measurement"),sourceLatent=var("latent")))),
+                originalPacketClockDigest=get(var("audio"),"/native/packetClockDigest"))),codecSelection=get(var("native"),"/measurement"),sourceLatent=var("latent")))),
     }
 
 

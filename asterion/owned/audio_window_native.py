@@ -90,7 +90,24 @@ def audio_interval_functions(limits, maximum_source_bytes):
     channel, channels, start, end = (var(k) for k in ("channel","channels","start","end"))
     extent = array(channels,integer("sub",end,start))
     origin = array(channel,start)
+    # Exact intervals do not need a preliminary full decode. The same
+    # authorized native query verifies the entire resource and clock while
+    # retaining only the requested sample span; zero channels requests all
+    # actual channels from origin zero.
+    observed_channels=branch(compare("eq",channels,const(0)),get(tile,"/native/sourceShape/1"),channels)
+    observed_extent=array(observed_channels,integer("sub",end,start))
     return {
+        "audio.resource.exact_interval":function(["handle","track","channel","channels","start","end"],bind([
+            ("bounds",require(and_(compare("ge",channel,const(0)),compare("ge",channels,const(0)),
+                branch(compare("eq",channels,const(0)),compare("eq",channel,const(0)),const(True)),
+                compare("ge",start,const(0)),compare("gt",end,start)),
+                const(True),"bounded-one-pass-original-audio-interval")),
+            ("tile",project("exact-window",var("track"),origin=origin,conditioningExtent=extent)),
+        ],require(and_(compare("gt",get(tile,"/sampleRate"),const(0)),
+            compare("eq",get(tile,"/native/conditioning/origin"),origin),
+            compare("eq",get(tile,"/native/conditioning/validExtent"),observed_extent),
+            compare("eq",get(tile,"/audio/shape"),array(const(1),observed_channels,integer("sub",end,start)))),
+            tile,"actual-unpadded-one-pass-source-interval"))),
         "audio.resource.describe":function(["handle","track"],bind([
             ("info",get(query("resourceInfo"),"/info")),("desc",project("describe",var("track"))),
         ],require(and_(compare("eq",get(desc,"/sourceSha256"),get(info,"/sha256")),
