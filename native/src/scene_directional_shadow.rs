@@ -1395,7 +1395,8 @@ mod future_directional_shadow_source{
         let mut dynamic=mesh.clone();
         let start=json!({"numerator":0,"denominator":1});
         let end=json!({"numerator":1,"denominator":1});
-        dynamic["timeline"]=json!({"times":[start,end],"duration":end,"channels":[],"materialChannels":{
+        dynamic["timeline"]=json!({"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+            "times":[start,end],"duration":end,"channels":[],"materialChannels":{
             "schema":"asterion.native-material-timeline/1","times":[start,end],"channels":[{
                 "component":"clear-absorber","material":1,"property":"volume-density-scale",
                 "interpolation":"linear","values":[[0.5],[2.0]]}]}});
@@ -1806,13 +1807,27 @@ mod future_directional_shadow_source{
                 "diffuseEnvironment":{"schema":"asterion.native-cosine-sampled-diffuse-environment/1","worldUp":[0.,0.,1.],
                     "skyRadiance":[0.,0.,0.],"groundRadiance":[0.,0.,0.],"samples":4}}}});
         let zenith=[0.,0.,1.];
-        for (depth,expected) in [(1,0.375f32),(2,0.4375f32)]{
+        // Under the retained four-sample lattice, (primary 0, reflection 0)
+        // retraces to the opaque receiver at the origin. The other 15 paths
+        // reach the floor; all four continuations from each reach the ceiling.
+        // Each emitting plate supplies 1/4 and each reflection multiplies by 1/2.
+        let direct=1.0f32/4.;
+        let first=15./16.*direct/2.;
+        let second=60./64.*direct/4.;
+        for (depth,expected,rays,emissive,reflected) in [
+            (1,direct+first,20,19,4),
+            (2,direct+first+second,80,79,19),
+        ]{
             let view=NativeView::from_value(&setting(depth)).unwrap();
             let retained=NativeView::from_value(&view.value()).unwrap();
             let mut trace=Shadow::new(&asset.asset,&retained,retained.directional_shadow.unwrap(),1<<25,&mut work,1<<30,&c).unwrap();
             let actual=trace.diffuse_environment(&asset.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap();
             assert_eq!(actual,[expected;3]);
-            assert_eq!(trace.observation().value()["maximumActualDiffuseBounceDepth"],depth);
+            let receipt=trace.observation().value();
+            assert_eq!(receipt["maximumActualDiffuseBounceDepth"],depth);
+            assert_eq!(receipt["tracedRays"],rays);
+            assert_eq!(receipt["emissiveHitEvents"],emissive);
+            assert_eq!(receipt["reflectedHitEvents"],reflected);
         }
         assert!(NativeView::from_value(&setting(129)).is_err());
     }

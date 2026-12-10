@@ -406,6 +406,14 @@ mod future_original_radiometry{
         let replay=verify_saved(&result["asset"],&exact,&mut b,&c)?;
         assert_eq!(replay["heldoutOriginalsReopened"],1);
         assert_eq!(replay["fitOriginalsReopened"],2);
+        let mut reassigned=result["asset"].clone();
+        let authored_slot=reassigned["components"][0]["material"].as_u64().unwrap();
+        assert_ne!(authored_slot,0);
+        let mut assignments=vec![authored_slot;12];
+        assignments[0]=0;
+        reassigned["components"][0]["faceMaterials"]=json!(assignments);
+        let failure=load(&reassigned,&mut b,&c).err().expect("face must retain the measured medium");
+        assert!(failure.to_string().contains("actual measured participating medium must retain"));
         let damaged=original("invalid perpendicular","heldout",[1.,0.,0.],0.01)?;
         let aliased=original("invalid repeated angle","heldout",[0.,0.,1.],0.)?;
         for replacement in [damaged,aliased]{

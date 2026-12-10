@@ -360,8 +360,18 @@ mod future_stream_regressions{
         let inventory=binding.describe();
         for (start,origin,expected) in [(0,0,[0.125,-0.25]),(2,1,[2.125,1.75])]{
             let name=format!("planar-window-{start}");
-            let info=journal.artifact_info("animation-stream",None,&name,&mut b)?;
-            let bytes=journal.read_artifact_at("animation-stream",None,&name,0,info.bytes,&mut b)?;
+            let rows=inventory["artifacts"].as_array().ok_or("actual retained artifact inventory")?;
+            let mut matching=rows.iter().filter(|row|row["name"]==name);
+            let handle=matching.next().ok_or("actual retained native window")?;
+            assert!(matching.next().is_none(),"native window name must be unique in the checkpoint");
+            // Names locate a captured handle, not a journal record. Bind the
+            // historic read to the exact resumed checkpoint and immutable ID.
+            let record=crate::operative::field(handle,"artifact")?;
+            let stage=Some(final_claim.call.prior.stage);
+            assert!(journal.artifact_info("animation-stream",stage,&name,&mut b).is_err());
+            let info=journal.artifact_info("animation-stream",stage,record,&mut b)?;
+            assert_eq!(handle["sha256"],info.sha256);
+            let bytes=journal.read_artifact_at("animation-stream",stage,record,0,info.bytes,&mut b)?;
             let native:Value=serde_json::from_slice(&bytes)?;
             assert_eq!(native["productionLatent"]["originFrame"],origin);
             assert_eq!(native["productionLatent"]["values"],json!(expected));

@@ -321,16 +321,29 @@ mod authored_fixture {
             "maximumExportNormalError":1.0e-6,"maximumExportUVError":1.0e-6,"maximumExportWeightError":1.0e-6,
             "exportEditRatio":0.01,"maximumEditTrials":32});
         let designed=construct(&recipe,&limits,&mut b,&cancel)?;
-        // The authorized tessellation has up to 1024 triangles and
-        // therefore no more than 3072 directed edge incidences. Preserve
-        // the bounded resource policy instead of imposing a 32-edge grant
-        // unrelated to the selected rational patch refinement.
+        // The constraint grant counts welded open boundaries of this
+        // smooth, single-label/material patch, not all triangle incidences.
+        // Count original uses independently from the authored face roster;
+        // a fixed budget of 32 is no longer an adverse grant after refinement.
+        let panel=&designed["asset"]["components"][0];
+        let topology=panel["topologyVertices"].as_array().unwrap();
+        let mut edge_uses=BTreeMap::new();
+        for face in panel["triangles"].as_array().unwrap(){
+            let ids:[u64;3]=std::array::from_fn(|i|
+                topology[face[i].as_u64().unwrap() as usize].as_u64().unwrap());
+            for (a,z) in [(ids[0],ids[1]),(ids[1],ids[2]),(ids[2],ids[0])]{
+                *edge_uses.entry([a.min(z),a.max(z)]).or_insert(0usize)+=1;
+            }
+        }
+        let measured_boundary=edge_uses.values().filter(|&&uses|uses==1).count();
+        assert!(measured_boundary>1);
         let mut restricted=policy.clone();
-        restricted["maximumConstraintEdges"]=json!(32);
+        restricted["maximumConstraintEdges"]=json!(measured_boundary-1);
         let denied=crate::owned_surface::prepare_retained(&designed["asset"],&restricted,&mut b,&cancel).err()
             .ok_or("restricted rational edge budget accepted")?;
         assert!(denied.to_string().contains("edge constraints"));
-        let prepared=crate::owned_surface::prepare_retained(&designed["asset"],&policy,&mut b,&cancel)?;
+        restricted["maximumConstraintEdges"]=json!(measured_boundary);
+        let prepared=crate::owned_surface::prepare_retained(&designed["asset"],&restricted,&mut b,&cancel)?;
         let asset=&prepared["asset"];
         let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
         let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;

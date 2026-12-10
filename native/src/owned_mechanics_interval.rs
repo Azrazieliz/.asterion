@@ -375,31 +375,43 @@ fn exact_product_identity(a:&Value,z:&Value,subtract:bool)->Option<f64>{
 }
 pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     fn walk(e:&Value,state:&State<'_>,depth:usize,nodes:&mut usize,max_depth:usize,max_nodes:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        let preceding_nodes=*nodes;
         b.charge(1,c)?;*nodes=nodes.checked_add(1).ok_or("E_LIMIT: interval expression extent")?;if depth>max_depth||*nodes>max_nodes{return Err("E_BUDGET: actual interval expression extent".into());}
         if e.is_number(){return Ok(Range::exact(real(e)?));}let op=e["op"].as_str().ok_or("E_TYPE: actual interval expression opcode")?;
         match op{"constant"=>return Ok(Range::exact(real(&e["value"])?)),"coordinate"=>{b.charge(144,c)?;return (state.coordinate)(size(&e["index"])?);},
             "velocity"=>{b.charge(144,c)?;return (state.velocity)(size(&e["index"])?);},"time"=>return state.time.ok_or_else(||"E_TYPE: continuous expression requires its actual source time".into()),_=>{}}
         let source=e["args"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual interval operands")?;
-        b.reserve(bytes(source.len(),std::mem::size_of::<Range>())?)?;let mut values=Vec::new();values.try_reserve_exact(source.len())?;for child in source{values.push(walk(child,state,depth+1,nodes,max_depth,max_nodes,b,c)?);}
+        b.reserve(bytes(source.len(),std::mem::size_of::<Range>())?)?;
+        let mut values=Vec::new();values.try_reserve_exact(source.len())?;
+        let mut first_operand_nodes=0;
+        for (index,child) in source.iter().enumerate(){
+            let child_start=*nodes;
+            values.push(walk(child,state,depth+1,nodes,max_depth,max_nodes,b,c)?);
+            if index==0{first_operand_nodes=*nodes-child_start;}
+        }
         let one=||->Result<Range>{if values.len()!=1{Err("E_TYPE: interval unary arity".into())}else{Ok(values[0])}};
         let two=||->Result<(Range,Range)>{if values.len()!=2{Err("E_TYPE: interval binary arity".into())}else{Ok((values[0],values[1]))}};
+        // A structural identity inspects only this operation's operands.
+        // Charging the full enclosing traversal prefix here repeatedly
+        // charges unrelated older siblings and exhausts linear wide laws.
+        let comparison_extent=u64::try_from(*nodes-preceding_nodes)?;
         let result=match op{
             "add"=>{
                 let mut live=source.iter().zip(&values).filter(|(_,r)|!r.defined||r.low!=0.||r.high!=0.);
                 let identity=match (live.next(),live.next(),live.next()){
                     (Some((a,x)),Some((z,y)),None) if x.defined&&y.defined=>{
-                        b.charge(*nodes as u64,c)?;exact_product_identity(a,z,false)
+                        b.charge(comparison_extent,c)?;exact_product_identity(a,z,false)
                     },_=>None,
                 };
                 if let Some(value)=identity{Range::exact(value)}else{
                     let mut result=Range::exact(0.);for value in &values{b.charge(1,c)?;result=result.add(*value);}result
                 }
             },
-            "mul"=>{if values.len()==2{b.charge(*nodes as u64,c)?;}
+            "mul"=>{if values.len()==2{b.charge(comparison_extent,c)?;}
                 if values.len()==2&&source[0]==source[1]&&values[0].defined{values[0].square()}
                 else{let mut result=Range::exact(1.);for value in &values{b.charge(1,c)?;result=result.mul(*value);}result}},
             "sub"=>{
-                let(a,z)=two()?;b.charge(*nodes as u64,c)?;
+                let(a,z)=two()?;b.charge(comparison_extent,c)?;
                 if a.defined&&z.defined{
                     if source[0]==source[1]{Range::exact(0.)}
                     else if let Some(value)=exact_product_identity(&source[0],&source[1],true){Range::exact(value)}
@@ -409,7 +421,7 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
             "div"=>{
                 let(a,z)=two()?;
                 if a.defined&&z.defined&&(z.low>0.||z.high<0.){
-                    b.charge(*nodes as u64,c)?;
+                    b.charge(comparison_extent,c)?;
                     if source[0]==source[1]{Range::exact(1.)}
                     else if z.low>0.&&(a.low>0.||a.high<0.)&&source[1]["op"]=="sqrt"{
                         let radicand=source[1]["args"].as_array().filter(|v|v.len()==1).map(|v|&v[0]);
@@ -417,7 +429,11 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
                         if let Some(r)=radicand{
                             let terms=if r["op"]=="add"{r["args"].as_array().map(Vec::as_slice)}else{Some(std::slice::from_ref(r))};
                             if let Some(terms)=terms{for term in terms{
-                                b.charge(*nodes as u64,c)?;
+                                // At most two factor comparisons, each
+                                // bounded by the numerator's own tree.
+                                let term_checks=u64::try_from(first_operand_nodes)?.checked_mul(2)
+                                    .and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: normalized operand comparison work")?;
+                                b.charge(term_checks,c)?;
                                 if term["op"]=="mul"&&term["args"].as_array().is_some_and(|v|v.len()==2&&v[0]==source[0]&&v[1]==source[0]){
                                     matches+=1;
                                 }else{
@@ -436,6 +452,30 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
         };let amount=bytes(values.capacity(),std::mem::size_of::<Range>())?;drop(values);b.release(amount);Ok(result)
     }
     let mut nodes=0;walk(e,state,0,&mut nodes,size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?,b,c)
+}
+
+#[cfg(test)]
+mod comparison_budget_fixtures{
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unrelated_siblings_are_not_charged_again_for_local_interval_identities()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let no_coordinates=|_|->Result<Range>{unreachable!()};
+        let state=State{coordinate:&no_coordinates,velocity:&no_coordinates,time:Some(Range::interval(0.,1.))};
+        let zero=json!({"op":"constant","value":0.});
+        let time=json!({"op":"time"});
+        let identity=json!({"op":"sub","args":[time,time]});
+        let expression=json!({"op":"add","args":vec![zero;96].into_iter().chain(vec![identity;96]).collect::<Vec<_>>()});
+        let mut program=json!({"maximumExpressionDepth":3,"maximumExpressionNodes":512});
+        let result=evaluate(&expression,&state,&program,&mut Budget::new(1<<20,2048),&cancel)?;
+        assert!(result.defined&&result.low==0.&&result.high==0.);
+        program["maximumExpressionNodes"]=json!(128);
+        assert!(matches!(evaluate(&expression,&state,&program,&mut Budget::new(1<<20,2048),&cancel),
+            Err(error) if error.to_string()=="E_BUDGET: actual interval expression extent"));
+        Ok(())
+    }
 }
 
 #[path="owned_mechanics_second_derivative.rs"]mod second;

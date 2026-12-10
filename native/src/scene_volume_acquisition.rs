@@ -288,9 +288,12 @@ mod fixtures{
     fn original(id:&str,partition:&str,rays:Value)->Value{
         let value=json!({"schema":"asterion.calibrated-isolated-transmission-original/1","frame":"world","component":"glass",
             "partition":partition,"calibrationSha256":hash(id.as_bytes()),"scatteringRefractionAndSurfaceLossAbsent":true,"rays":rays});
-        let sha=hash(crate::canonical(&value).unwrap().as_bytes());
+        // Fractional radiometry belongs in the pinned native byte payload, not the
+        // integer-only portable JSON wire canonicalizer.
+        let bytes=serde_json::to_vec(&value).unwrap();
+        let sha=hash(&bytes);
         json!({"sha256":sha,"partition":partition,"resourcePin":{"sha256":sha,"revision":sha},
-            "handle":{"namespace":"original","object":"source:calibrated-through-measurement","revision":sha},"value":value})
+            "handle":{"namespace":"original","object":"source:calibrated-through-measurement","revision":sha},"bytes":{"nativeBytes":bytes}})
     }
     #[test]
     fn exact_shell_originals_fit_native_transparency_and_render_original_backdrop()->Result<()>{
