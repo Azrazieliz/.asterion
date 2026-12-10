@@ -335,8 +335,9 @@ def _desired_angle(row, root, reference):
     return angle
 
 
-def _skin_corners(scene, part, indices, root_index, angle, budget):
+def _skin_corners(scene, part, indices, root_index, angle, budget, *, orientation_overrides=None, exclude_index=None):
     """Independently apply inverse binds and retained local transforms to real vertex blends."""
+    orientation_overrides = orientation_overrides or {}
     joints, inverse = scene["joints"], scene["inverse_bind_matrices"]
     if len(inverse) != len(joints) or scene["matrixConvention"] != "row-major" or part.get("morphWeights") or part.get("morph_weights"):
         fail("independent skin cohort requires the exact affine copied bind roster without extra unobserved morphs")
@@ -371,8 +372,9 @@ def _skin_corners(scene, part, indices, root_index, angle, budget):
                         if not _numerical(t,3) or not _numerical(s,3):
                             fail("signed joint must supply a finite local transform")
                         raw = joint.get("rotation")
-                        q = (_quat(joint["axis"],angle) if child == root_index else raw if raw is not None else
-                             _quat(joint["axis"],joint["angle"]) if "angle" in joint else [0,0,0,1])
+                        q = (orientation_overrides[child] if child in orientation_overrides else
+                             _quat(joint["axis"],angle) if child == root_index else raw if raw is not None else
+                             _quat(joint["axis"],joint["angle"]) if joint.get("angle") is not None else [0,0,0,1])
                         chain.append((child,t,s,q))
                         parent = joint.get("parent")
                         child = by_name.get(parent, -1) if isinstance(parent,str) else parent
@@ -381,6 +383,8 @@ def _skin_corners(scene, part, indices, root_index, angle, budget):
                     # already retained. Shared rooted paths need no refit.
                     chains.clear()
                     chains[j] = chain
+                if exclude_index is not None and any(index == exclude_index for index,*_ in chain):
+                    fail("parent-only control surface has a positive influence from the selected child")
                 observed_root_used |= any(index == root_index for index,*_ in chain)
                 bind = inverse[j]
                 if (not isinstance(bind,list) or len(bind)!=4 or any(not _numerical(row,4) for row in bind)
