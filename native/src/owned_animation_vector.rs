@@ -623,8 +623,10 @@ fn resolve_paint_knockout(layers:&[Value],motions:&[Motion],rows:&[Value],region
 }
 #[derive(Clone,Copy)]
 struct OwnedFill{layer:usize,key:CurveKey}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum FillTag{Visible,Intrinsic,Geometry}
 #[derive(Clone,Copy)]
-enum PaintMode<'a>{Full,None,Without(&'a PaintKnockout),Tag(OwnedFill)}
+enum PaintMode<'a>{Full,None,Without(&'a PaintKnockout),Tag(OwnedFill,FillTag)}
 
 // White marks only the chosen fill; black marks every other contributor,
 // including its stroke. Keep the actual alpha, antialiasing, layer order,
@@ -633,8 +635,15 @@ enum PaintMode<'a>{Full,None,Without(&'a PaintKnockout),Tag(OwnedFill)}
 // the artificial colors. The tag is geometric visibility, not an RGB
 // share under multiply/screen/etc.; the real render and targeted pigment
 // counterfactual still run with their authored artistic blends.
-fn tag_fill(scene:&mut Value,owner:OwnedFill,b:&mut Budget,c:&AtomicBool)->Result<()>{
-    fn tag(node:&mut Value,owner:Option<CurveKey>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn tag_fill(scene:&mut Value,owner:OwnedFill,kind:FillTag,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn tag(node:&mut Value,owner:Option<CurveKey>,kind:FillTag,root:bool,
+        b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if kind==FillTag::Geometry&&(root||owner.is_some()){
+            // Geometry-only auxiliary pass. Never used as original
+            // radiometric evidence or as the measured visibility weight.
+            b.reserve(64)?;
+            node["opacity"]=json!(1.);
+        }
         match node["blend"].as_str(){
             None|Some("normal")=>{},
             // tiny-skia 0.11.4 pipeline highp uses source-over alpha for
@@ -649,35 +658,47 @@ fn tag_fill(scene:&mut Value,owner:OwnedFill,b:&mut Budget,c:&AtomicBool)->Resul
             for (index,part) in node[field].as_array_mut().into_iter().flatten().enumerate(){
                 b.charge(32,c)?;
                 let white=owner==Some(CurveKey{region,index});
+                if white&&kind==FillTag::Geometry{
+                    b.reserve(64)?;
+                    part["opacity"]=json!(1.);
+                }
                 let keys=inks(part,region).collect::<Vec<_>>();
                 for key in keys{
                     let color=&mut part[key];
                     let ink=crate::neutral_view::illustration_paint_color(color)?;
-                    let level=if white&&matches!(key,"fill"|"color"){1.}else{0.};
+                    let selected=white&&matches!(key,"fill"|"color");
+                    let level=if selected{1.}else{0.};
+                    let alpha=match kind{
+                        FillTag::Visible=>f64::from(ink.alpha()),
+                        FillTag::Intrinsic if selected=>f64::from(ink.alpha()),
+                        FillTag::Geometry if selected=>1.,
+                        _=>0.,
+                    };
                     b.reserve(128)?;
-                    *color=json!([level,level,level,f64::from(ink.alpha())]);
+                    *color=json!([level,level,level,alpha]);
                 }
             }
         }
         if let Some(children)=node["layers"].as_array_mut(){
-            for child in children{b.charge(4,c)?;tag(child,None,b,c)?;}
+            for child in children{b.charge(4,c)?;tag(child,None,kind,false,b,c)?;}
         }
         Ok(())
     }
     // Move the graph aside to tag top-level and each child exactly once.
     let mut children=std::mem::take(&mut scene["layers"]);
-    tag(scene,None,b,c)?;
+    tag(scene,None,kind,true,b,c)?;
     if let Some(layers)=children.as_array_mut(){
         for (index,layer) in layers.iter_mut().enumerate(){
             b.charge(4,c)?;
-            tag(layer,(index==owner.layer).then_some(owner.key),b,c)?;
+            tag(layer,(index==owner.layer).then_some(owner.key),kind,false,b,c)?;
         }
     }
     scene["layers"]=children;
     if let Some(background)=scene.get_mut("background"){
         let ink=crate::neutral_view::illustration_paint_color(background)?;
         b.reserve(128)?;
-        *background=json!([0.,0.,0.,f64::from(ink.alpha())]);
+        let alpha=if kind==FillTag::Visible{f64::from(ink.alpha())}else{0.};
+        *background=json!([0.,0.,0.,alpha]);
     }
     Ok(())
 }
@@ -721,7 +742,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
                     }
                 }
                 multiply_opacity(part,local_opacity,b)?;
-                if !matches!(paint,PaintMode::None|PaintMode::Tag(_))&&matched.iter().any(|m|m.effect==Effect::Pigment){
+                if !matches!(paint,PaintMode::None|PaintMode::Tag(..))&&matched.iter().any(|m|m.effect==Effect::Pigment){
                     let omitted=match paint{
                         PaintMode::Without(target) if target.layer==layer_index&&target.scope.contains(key)=>Some(&target.drivers),
                         _=>None,
@@ -738,7 +759,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
         whole.release(b);
         drop(universal);drop(matched);b.release(shared_scratch);
     }
-    if let PaintMode::Tag(owner)=paint{tag_fill(&mut value,owner,b,c)?;}
+    if let PaintMode::Tag(owner,kind)=paint{tag_fill(&mut value,owner,kind,b,c)?;}
     if let Some(scope)=selection {
         let layers=std::mem::take(&mut value["layers"]).as_array_mut().map(std::mem::take)
             .ok_or("E_INVARIANT: exact editable source layer partition")?;
@@ -763,6 +784,13 @@ fn render(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selectio
     let image=b.with_live_scope(|b|materialize(source,actions,motions,frame,selection,max_shift,PaintMode::Full,b,c))?;
     b.reserve((image.as_raw().capacity()as u64).checked_add(128).ok_or("E_LIMIT: retained vector sample")?)?;
     Ok(image)
+}
+
+// Neutral projection outputs floor(255 * premultiplied / alpha).
+// At byte precision an opacity in 1..=255 makes that map injective,
+// so applying ceil to the inverse recovers the actual compositor byte.
+fn visible_tag_weight(px:[u8;4])->u16{
+    (u16::from(px[0])*u16::from(px[3])).div_ceil(255)
 }
 
 fn observe_rest_fill(source:&Value,layers:&[Value],actions:&[Action],motions:&[Motion],target:&PaintKnockout,
@@ -797,24 +825,37 @@ fn observe_rest_fill(source:&Value,layers:&[Value],actions:&[Action],motions:&[M
             };
             if !inside(projected[0],x)||!inside(projected[1],y){return Ok(None);}
             let owner=OwnedFill{layer:target.layer,key};
-            let rest_supported=b.with_live_scope(|b|{
-                let image=materialize(source,&[],&[],0,None,max_shift,PaintMode::Tag(owner),b,c)?;
-                let px=image.get_pixel(u32::try_from(rx)?,u32::try_from(ry)?).0;
-                Ok(px==[255,255,255,255])
-            })?;
-            if !rest_supported{return Ok(None);}
+            let rest_tag=|kind:FillTag,b:&mut Budget|->Result<u16>{
+                b.with_live_scope(|b|{
+                    let image=materialize(source,&[],&[],0,None,max_shift,PaintMode::Tag(owner,kind),b,c)?;
+                    Ok(visible_tag_weight(image.get_pixel(u32::try_from(rx)?,u32::try_from(ry)?).0))
+                })
+            };
+            let rest_weight=rest_tag(FillTag::Visible,b)?;
+            if rest_weight==0{return Ok(None);}
+            // The original opaque case already proves maximal weight. For
+            // translucent marks, compare measured bytes with an independent
+            // isolation pass that preserves all authored fill/element/group
+            // alpha. Separately prove complete geometric pixel support;
+            // otherwise matching tiny edge contributions could pass.
+            let (intrinsic,interior)=if rest_weight==255{(None,None)}else{
+                let intrinsic=rest_tag(FillTag::Intrinsic,b)?;
+                if intrinsic!=rest_weight{return Ok(None);}
+                let interior=rest_tag(FillTag::Geometry,b)?;
+                if interior!=255{return Ok(None);}
+                (Some(intrinsic),Some(interior))
+            };
             let coverage=b.with_live_scope(|b|{
-                let image=materialize(source,actions,motions,frame,None,max_shift,PaintMode::Tag(owner),b,c)?;
-                let px=image.get_pixel(u32::try_from(x)?,u32::try_from(y)?).0;
-                // The native renderer exposes straight alpha. Convert the
-                // white tag to a conservative premultiplied byte weight.
-                Ok(u16::from(px[0])*u16::from(px[3])/255)
+                let image=materialize(source,actions,motions,frame,None,max_shift,PaintMode::Tag(owner,FillTag::Visible),b,c)?;
+                Ok(visible_tag_weight(image.get_pixel(u32::try_from(x)?,u32::try_from(y)?).0))
             })?;
             if coverage==0{return Ok(None);}
             Ok(Some(json!({"schema":"asterion.native-vector-rest-fill-projection/1",
                 "sourceFill":{"layer":original["id"],"collection":if key.region{"regions"}else{"paths"},"index":key.index},
                 "restPixel":rest,"projectedCenterPx":projected,"targetPixel":out,
-                "observedSourceFillWeightByte":coverage,"restFillFullyObserved":true})))
+                "observedSourceFillWeightByte":coverage,"restFillFullyObserved":true,
+                "restFillSupport":{"visibleOriginalWeightByte":rest_weight,
+                    "isolatedIntrinsicWeightByte":intrinsic,"auxiliaryGeometricInteriorByte":interior}})))
         })?;
         if let Some(result)=derived{
             if matched.is_some(){return Err("E_UNIDENTIFIED: no unique original vector fill for this material point".into());}
@@ -1311,6 +1352,31 @@ mod future {
         layered["paintObservation"][0]["restPixel"]=json!([4,5]);
         layered["source"]["layers"][1]["regions"][0]["points"]=json!([[8.,3.],[11.,3.],[11.,8.],[8.,8.]]);
         assert!(run(&program,&layered,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
+
+        let mut translucent=signed.clone();
+        translucent["paintObservation"][0]["restPixel"]=json!([4,5]);
+        translucent["source"]["layers"][0]["opacity"]=json!(0.75);
+        translucent["source"]["layers"][0]["regions"][0]["fill"]=json!("#80000080");
+        translucent["source"]["layers"][0]["regions"][0]["opacity"]=json!(0.5);
+        let reopened_support=run(&program,&translucent,&mut Budget::new(16<<20,16<<20),&cancel)?;
+        let projection=&reopened_support["observation"]["paintSamples"][0]["restFillProjection"];
+        let support=&projection["restFillSupport"];
+        let visible=support["visibleOriginalWeightByte"].as_u64().unwrap();
+        assert!(visible>0&&visible<128);
+        assert_eq!(support["isolatedIntrinsicWeightByte"],json!(visible));
+        assert_eq!(support["auxiliaryGeometricInteriorByte"],json!(255));
+        assert_eq!(projection["observedSourceFillWeightByte"],json!(visible));
+
+        let mut occluded_rest=translucent.clone();
+        occluded_rest["source"]["layers"][1]["regions"][0]=json!({
+            "points":[[4.,3.],[6.,3.],[6.,8.],[4.,8.]],
+            "fill":"#ffffff","opacity":0.5,"closed":true});
+        assert!(run(&program,&occluded_rest,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
+        translucent["source"]["layers"][0]["regions"][0]=json!({
+            "feature":"target-ink","fill":"#80000080","opacity":0.5,
+            "points":[[4.875,3.],[6.,3.],[6.,8.],[4.875,8.]],"closed":true});
+        assert!(run(&program,&translucent,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
+
         signed["paintObservation"][0]["materialRegion"]=json!("other-stroke");
         assert!(run(&program,&signed,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
         assert_eq!(output["observation"]["closed"],true);

@@ -80,6 +80,17 @@ impl<'a> PaintPair<'a>{
             let rest_projection=row.get("restFillProjection").filter(|v|!v.is_null());
             if let Some(projection)=rest_projection{
                 let [x,y]=[pixel%canvas.0 as usize,pixel/canvas.0 as usize];
+                let support=&projection["restFillSupport"];
+                let visible=byte(&support["visibleOriginalWeightByte"])?;
+                let rest_verified=if visible==255{
+                    support["isolatedIntrinsicWeightByte"].is_null()&&support["auxiliaryGeometricInteriorByte"].is_null()
+                }else{
+                    visible!=0&&byte(&support["isolatedIntrinsicWeightByte"])?==visible
+                        &&byte(&support["auxiliaryGeometricInteriorByte"])?==255
+                };
+                if !rest_verified{
+                    return Err("E_EVIDENCE: vector playback lacks measured intrinsic rest-fill support".into());
+                }
                 let projected=projection["projectedCenterPx"].as_array().filter(|v|v.len()==2)
                     .ok_or("E_EVIDENCE: exact derived vector material point")?;
                 if without_target.is_none()||projection["schema"]!="asterion.native-vector-rest-fill-projection/1"
