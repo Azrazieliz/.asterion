@@ -82,61 +82,72 @@ fn extend_enclosure((lo,hi):&mut (V3,V3),point:V3){
     }
 }
 const EMPTY_ENCLOSURE:(V3,V3)=([f64::INFINITY;3],[f64::NEG_INFINITY;3]);
-fn span((lo,hi):(V3,V3))->f64{length(sub(hi,lo))}
+fn fits_enclosure((lo,hi):(V3,V3),extent:f64)->bool{
+    use crate::owned_mechanics::interval::Range;
+    let bound=(0..3).fold(Range::exact(0.),|radius,k|
+        radius.add(Range::exact(hi[k]).sub(Range::exact(lo[k])).square()));
+    let maximum=Range::exact(extent).square();
+    bound.defined&&maximum.defined&&bound.high<=maximum.low
+}
 
 fn measure_point(cameras:&[Camera],active:&[Option<&Value>],marker:&str,
     geometry:Geometry,b:&mut Budget,c:&AtomicBool)->Result<Option<(V3,u16)>>{
-    let mut support=[None;16];
-    let mut count=0usize;
-    let mut mask=0u16;
-    for (index,row) in active.iter().enumerate(){
-        b.charge(96,c)?;
-        let Some(row)=row else{continue};
-        if row[marker].is_null(){continue;}
-        let pixel=finite_row::<2>(&row[marker])?;
-        let ray=normal(cameras[index].ray(pixel[0],pixel[1]))?;
-        support[count]=Some(CameraSample{index,pixel,ray});
-        count+=1;
-        mask|=1u16<<index;
-    }
-    let candidates=&support[..count];
-    // Pairs are bounded by the signed <=16-camera roster. Retain their
-    // finite point candidates once and prove when exploring every other
-    // candidate cannot widen the set of possible accepted positions.
-    let mut proposals=[([0.;3],0.);120];
-    let mut n=0usize;
-    let mut maximum=0usize;
-    let mut possible=EMPTY_ENCLOSURE;
-    for (i,u) in candidates.iter().flatten().enumerate(){
-        for v in candidates[i+1..].iter().flatten(){
-            b.charge(640,c)?;
-            let (a,z)=(cameras[u.index],cameras[v.index]);
-            let angle=length(cross(u.ray,v.ray));
-            if length(sub(a.origin,z.origin))<geometry.baseline||angle<geometry.leverage{continue;}
-            let Ok(point)=triangulate(a,z,u.pixel,v.pixel,geometry.leverage,geometry.gap,geometry.pixels)
-                else{continue};
-            extend_enclosure(&mut possible,point);
-            proposals[n]=(point,angle);
-            if angle>proposals[maximum].1{maximum=n;}
-            n+=1;
+    b.with_live_scope(|b|{
+        if cameras.len()!=active.len()||cameras.len()>16{return Err("E_LIMIT: exact original camera sample roster".into());}
+        b.reserve(u64::try_from(std::mem::size_of::<[Option<CameraSample>;16]>()+
+            std::mem::size_of::<[(V3,f64);120]>())?)?;
+        let mut support=[None;16];
+        let mut count=0usize;
+        let mut mask=0u16;
+        for (index,row) in active.iter().enumerate(){
+            b.charge(96,c)?;
+            let Some(row)=row else{continue};
+            if row[marker].is_null(){continue;}
+            let pixel=finite_row::<2>(&row[marker])?;
+            let ray=normal(cameras[index].ray(pixel[0],pixel[1]))?;
+            support[count]=Some(CameraSample{index,pixel,ray});
+            count+=1;
+            mask|=1u16<<index;
         }
-    }
-    if n==0{return Ok(None);}
-    let tight=span(possible)<=geometry.gap;
-    if tight&&corroborated(cameras,candidates,proposals[maximum].0,geometry,b,c)?{
-        return Ok(Some((proposals[maximum].0,mask)));
-    }
-    let mut proven=EMPTY_ENCLOSURE;
-    let mut best:Option<(V3,f64)>=None;
-    for (i,&(point,angle)) in proposals[..n].iter().enumerate(){
-        if tight&&i==maximum{continue;} // this candidate was actually rejected above
-        if corroborated(cameras,candidates,point,geometry,b,c)?{
-            extend_enclosure(&mut proven,point);
-            if span(proven)>geometry.gap{return Ok(None);}
-            if best.is_none_or(|(_,prior_angle)|angle>prior_angle){best=Some((point,angle));}
+        let candidates=&support[..count];
+        // Pairs are bounded by the signed <=16-camera roster. Retain their
+        // finite point candidates once and prove when exploring every other
+        // candidate cannot widen the set of possible accepted positions.
+        let mut proposals=[([0.;3],0.);120];
+        let mut n=0usize;
+        let mut maximum=0usize;
+        let mut possible=EMPTY_ENCLOSURE;
+        for (i,u) in candidates.iter().flatten().enumerate(){
+            for v in candidates[i+1..].iter().flatten(){
+                b.charge(640,c)?;
+                let (a,z)=(cameras[u.index],cameras[v.index]);
+                let angle=length(cross(u.ray,v.ray));
+                if length(sub(a.origin,z.origin))<geometry.baseline||angle<geometry.leverage{continue;}
+                let Ok(point)=triangulate(a,z,u.pixel,v.pixel,geometry.leverage,geometry.gap,geometry.pixels)
+                    else{continue};
+                extend_enclosure(&mut possible,point);
+                proposals[n]=(point,angle);
+                if angle>proposals[maximum].1{maximum=n;}
+                n+=1;
+            }
         }
-    }
-    Ok(best.map(|(point,_)|(point,mask)))
+        if n==0{return Ok(None);}
+        let tight=fits_enclosure(possible,geometry.gap);
+        if tight&&corroborated(cameras,candidates,proposals[maximum].0,geometry,b,c)?{
+            return Ok(Some((proposals[maximum].0,mask)));
+        }
+        let mut proven=EMPTY_ENCLOSURE;
+        let mut best:Option<(V3,f64)>=None;
+        for (i,&(point,angle)) in proposals[..n].iter().enumerate(){
+            if tight&&i==maximum{continue;} // this candidate was actually rejected above
+            if corroborated(cameras,candidates,point,geometry,b,c)?{
+                extend_enclosure(&mut proven,point);
+                if !fits_enclosure(proven,geometry.gap){return Ok(None);}
+                if best.is_none_or(|(_,prior_angle)|angle>prior_angle){best=Some((point,angle));}
+            }
+        }
+        Ok(best.map(|(point,_)|(point,mask)))
+    })
 }
 
 pub(super) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
