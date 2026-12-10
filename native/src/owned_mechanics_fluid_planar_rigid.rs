@@ -198,8 +198,8 @@ impl Binding{
         let mut shift=h.translate(state.position);shift[h.vertical]=p.vertical;
         Ok(occupancy::RigidPose{centre:self.policy.centre,chart:p.chart,shift})
     }
-    pub(super) fn transport_face_openings(&self,h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)
-        ->Result<std::collections::BTreeMap<(usize,usize),Range>>{
+    pub(super) fn transport_face_openings(&self,h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],baffles:&grid::BarrierMap,b:&mut Budget,c:&AtomicBool)
+        ->Result<grid::HullOpenings>{
         let Some(policy)=self.policy.free_surface else{return Ok(Default::default());};
         let pose=self.pose(h,state)?;
         let (original,_,_)=h.geometry.cross_column_authority();
@@ -239,8 +239,26 @@ impl Binding{
                 Range::interval(open.low.max(0.),open.high.min(1.))
             };
             if !directed.defined{return Err("E_EVIDENCE: independently cut original hull section cannot certify a valid conservative open fraction".into());}
+            let key=(face.lane,h.cells[face.a]);
+            let lateral=if let Some(wall)=baffles.get(&key){
+                let partial=wall.bypass.filter(|shape|shape.exact_plane==Some(face.level))
+                    .ok_or("E_EVIDENCE: joint wet-face transport needs an exact original partial stationary baffle")?;
+                let [lo,hi]=partial.blocked;
+                if wall.allows_overflow||lo<face.strip[0]||hi>face.strip[1]||width.low!=partial.face_width||
+                    width.high!=partial.face_width||[face.a,face.z].into_iter().any(|i|bed[h.cells[i]]<wall.bottom)||
+                    head.high>wall.top{
+                    return Err("E_EVIDENCE: actual baffle and rigid hull do not share one verified full-height wet ribbon".into());
+                }
+                // Cutting the ACTUAL original shell over the baffle's
+                // exact strip at the upper wet-head enclosure bounds every
+                // admitted common wetted area, not only an intersection
+                // of their smoothed scalar flow fractions.
+                let common=occupancy::rigid_wet_section_area(original,k,face.level,(t,partial.blocked),pose,
+                    h.vertical,floor,head.high,b,c)?;
+                Some((partial,common))
+            }else{None};
             b.reserve(160)?;
-            result.insert((face.lane,h.cells[face.a]),directed);
+            result.insert(key,grid::HullOpening::verified(directed,lateral)?);
         }
         Ok(result)
     }

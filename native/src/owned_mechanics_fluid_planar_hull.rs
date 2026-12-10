@@ -277,10 +277,10 @@ impl<'a> Hull<'a>{
     pub(super) fn has_rigid_transport_apertures(&self)->bool{
         self.spec.rigid.is_some_and(|r|r.free_surface_error().is_some())
     }
-    pub(super) fn transport_face_openings(&self,state:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)
-        ->Result<std::collections::BTreeMap<(usize,usize),Range>>{
+    pub(super) fn transport_face_openings(&self,state:State,water:&[[f64;4]],bed:&[f64],baffles:&grid::BarrierMap,b:&mut Budget,c:&AtomicBool)
+        ->Result<grid::HullOpenings>{
         if !self.has_rigid_transport_apertures(){return Ok(Default::default());}
-        self.rigid.as_ref().ok_or("E_BINDING: original free rigid body aperture owner")?.transport_face_openings(self,state,water,bed,b,c)
+        self.rigid.as_ref().ok_or("E_BINDING: original free rigid body aperture owner")?.transport_face_openings(self,state,water,bed,baffles,b,c)
     }
     pub(super) fn free_surface_transport_potential(&self,state:State,cell:usize,floor:f64,depth:[f64;2],datum:f64,
         b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
