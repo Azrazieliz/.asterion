@@ -631,7 +631,8 @@ mod fixtures{
         let norm=expr("sqrt",vec![expr("add",cross.iter().map(|n|expr("mul",vec![n.clone(),n.clone()])).collect())]);
         let first=json!({"component":"cloth","triangle":0});let second=json!({"component":"body","triangle":0});
         let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
-            "vertices":a.iter().chain(&z).map(|p|json!({"position":p})).collect::<Vec<_>>(),
+            "vertices":a.iter().chain(&z).enumerate().map(|(i,p)|json!({"position":p,"source":{"component":if i<3{"cloth"}else{"body"},"vertex":i%3}})).collect::<Vec<_>>(),
+            "surfacePhysics":{"cloth":{"domain":"surface","thickness":0.25},"body":{"domain":"surface","thickness":0.75}},
             "triangles":[{"source":first,"vertices":[0,1,2],"thickness":0.25},{"source":second,"vertices":[3,4,5],"thickness":0.75}]});
         let normal=cross.iter().map(|n|expr("div",vec![n.clone(),norm.clone()])).collect::<Vec<_>>();
         let displacement=(0..3).map(|k|expr("sub",vec![anchor(&a,k),anchor(&z,k)])).collect::<Vec<_>>();
@@ -721,6 +722,19 @@ mod fixtures{
         }
     }
 
+    // The following composite regression fixtures consist exclusively of
+    // disjoint authored open triangular sheets, never enclosed solids. Each
+    // separately named original keeps its explicit thickness declaration.
+    // Test-only enrollment; production may not infer physical authority.
+    fn declare_composite_fixture_surfaces(geometry:&mut Value){
+        let mut physics=serde_json::Map::new();
+        for row in geometry["triangles"].as_array().unwrap(){
+            let name=row["source"]["component"].as_str().unwrap();
+            assert!(physics.insert(name.into(),json!({"domain":"surface","thickness":row["thickness"]})).is_none());
+        }
+        geometry["surfacePhysics"]=Value::Object(physics);
+    }
+
     fn mixed_moving_support_fixture()->(Value,Value){
         let(mut input,mut program)=restitution_fixture(true);
         let(mut constraints,mut vertices,mut triangles)=(vec![],vec![],vec![]);
@@ -742,6 +756,7 @@ mod fixtures{
         }
         input["collisionGeometry"]["vertices"]=Value::Array(vertices);
         input["collisionGeometry"]["triangles"]=Value::Array(triangles);
+        declare_composite_fixture_surfaces(&mut input["collisionGeometry"]);
         input["constraints"]=Value::Array(constraints);
         input["coordinateUnits"]=json!(vec!["m";6]);input["forceUnits"]=json!(vec!["N";6]);
         let mut inverse=[[0.;6];6];
@@ -818,6 +833,7 @@ mod fixtures{
         }
         input["collisionGeometry"]["vertices"]=Value::Array(vertices);
         input["collisionGeometry"]["triangles"]=Value::Array(triangles);
+        declare_composite_fixture_surfaces(&mut input["collisionGeometry"]);
         input["constraints"]=Value::Array(constraints);
         input["coordinateUnits"]=json!(vec!["m";27]);input["forceUnits"]=json!(vec!["N";27]);
         input["inverseMass"]["diagonal"]=json!(vec![0.5;27]);
@@ -1197,6 +1213,7 @@ mod fixtures{
         // slack sqrt(2)/2. Both original modes are strictly valid.
         input["collisionGeometry"]["vertices"]=Value::Array(vertices);
         input["collisionGeometry"]["triangles"]=Value::Array(triangles);
+        declare_composite_fixture_surfaces(&mut input["collisionGeometry"]);
         input["constraints"]=Value::Array(constraints);
         input["discoverContactImpact"]=json!({"schema":"asterion.native-initial-coulomb-impact-manifold/1",
             "contacts":[{"constraint":"competing:0","restitution":0.},{"constraint":"competing:1","restitution":0.}],
@@ -1268,6 +1285,7 @@ mod fixtures{
         // nonzero 1/4 off-diagonal. Sequential jumps cannot pass this.
         input["collisionGeometry"]["vertices"]=Value::Array(vertices);
         input["collisionGeometry"]["triangles"]=Value::Array(triangles);
+        declare_composite_fixture_surfaces(&mut input["collisionGeometry"]);
         input["constraints"]=Value::Array(constraints);
         input["discoverContactImpact"]=json!({"schema":"asterion.native-initial-frictionless-impact-manifold/1",
             "contacts":[{"constraint":"nonrational:0","restitution":0.5},{"constraint":"nonrational:1","restitution":0.5}],

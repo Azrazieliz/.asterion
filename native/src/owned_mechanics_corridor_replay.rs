@@ -379,7 +379,10 @@ mod deferred{
         let weights=[0.25,0.25,0.5];
         let anchor=|i:usize,j:usize|e("add",(0..3).map(|p|e("mul",vec![k(weights[p]),faces[i][p][j].clone()])).collect());
         let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
-            "vertices":faces.iter().flatten().enumerate().map(|(i,p)|json!({"id":format!("vertex-{i}"),"position":p})).collect::<Vec<_>>(),
+            "vertices":faces.iter().flatten().enumerate().map(|(i,p)|json!({"id":format!("vertex-{i}"),"position":p,
+                "source":{"component":names[i/3],"vertex":i%3}})).collect::<Vec<_>>(),
+            "surfacePhysics":{"floor":{"domain":"surface","thickness":0.75},"moving":{"domain":"surface","thickness":0.25},
+                "ceiling":{"domain":"surface","thickness":0.75}},
             "triangles":(0..3).map(|i|json!({"id":names[i],"source":body(i),"vertices":[3*i,3*i+1,3*i+2],
                 "thickness":if i==1{0.25}else{0.75}})).collect::<Vec<_>>()});
         let relation=|id:&str,first:usize,second:usize|{

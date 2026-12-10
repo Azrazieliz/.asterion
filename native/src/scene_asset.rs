@@ -3010,7 +3010,8 @@ mod tests{
         let solved=crate::owned_mechanics::execute(&program,&values,&mut numeric,&cancel).unwrap();
         assert_eq!(solved["converged"],true);
         let position_policy=json!({"maximumExpressionNodes":128,"maximumExpressionDepth":16,"absoluteMetres":1e-5,"relative":4e-6});
-        let mut timeline=json!({"channels":[],"cloth":[],"times":[a,z],"duration":z,"periodic":false,
+        let mut timeline=json!({"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+            "channels":[],"cloth":[],"times":[a,z],"duration":z,"periodic":false,
             "coordinatePath":{"schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"linear","bindings":bindings,
                 "retainedExpressionPositionPolicy":position_policy,"states":[pose,solved["state"]],
                 "segments":[{"startTime":0.,"dt":1.,"sourceClock":clock}]}});

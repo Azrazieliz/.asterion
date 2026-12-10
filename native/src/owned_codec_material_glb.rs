@@ -935,7 +935,8 @@ mod fixtures{
         let mut source=json!({"joints":[],"components":[{"id":"water","material":0,
             "vertices":[[-1,-1,0],[1,-1,0],[0,1,0]],"triangles":[[0,1,2]]}],
             "materials":[{"id":"dye","base_color":[0,0,0,1],"doubleSided":true,"roughness":0.5}],
-            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+                "channels":[],"cloth":[],"times":[a,z],"duration":z,
                 "closure":{"conservation":{"initialState":[[1.,0.,0.5]],"frames":[{"time":z,"state":[[3.,0.,0.]]}]}},
                 "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
                     {"component":"water","material":0,"property":"base-color-linear-rgb",

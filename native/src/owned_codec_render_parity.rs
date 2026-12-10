@@ -582,7 +582,8 @@ mod future_raster_parity_source{
             "explicitNativeViewCamera":{"width":32,"height":32,"background":[0,0,0,0],
                 "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
                     "near":0.01,"far":10.,"verticalFovDegrees":55.}},
-            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+                "channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
                 "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"linear","bindings":bindings,
                 "states":[{"coordinates":[-1,-1,0,1,-1,0,0,1,0],"velocity":[0,0,0,0,0,0,0,0,0]},
                     {"coordinates":[-1,-1,0.125,1,-1,0.125,0,1,0.125],"velocity":[0,0,0,0,0,0,0,0,0]}],

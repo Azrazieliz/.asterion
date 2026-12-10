@@ -1183,7 +1183,10 @@ mod deferred{
             e("mul",vec![direction[i].clone(),displacement[i].clone()])).collect())).collect::<Vec<_>>();
         let a=json!({"component":"upper","triangle":0});let z=json!({"component":"lower","triangle":0});
         let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
-            "vertices":first.iter().chain(&second).enumerate().map(|(i,p)|json!({"id":format!("vertex-{i}"),"position":p})).collect::<Vec<_>>(),
+            "vertices":first.iter().chain(&second).enumerate().map(|(i,p)|json!({"id":format!("vertex-{i}"),"position":p,
+                "source":{"component":if i<3{"upper"}else{"lower"},"vertex":i%3}})).collect::<Vec<_>>(),
+            "surfacePhysics":{"upper":{"domain":"surface","thickness":if deforming{0.}else{0.25}},
+                "lower":{"domain":"surface","thickness":if deforming{0.}else{0.75}}},
             "triangles":[{"id":"upper-triangle","source":a,"vertices":[0,1,2],"thickness":if deforming{0.}else{0.25}},
                          {"id":"lower-triangle","source":z,"vertices":[3,4,5],"thickness":if deforming{0.}else{0.75}}]});
         let input=json!({"constraints":[{"id":"boundary","kind":"nonnegative","unit":"m","compliance":0.,
