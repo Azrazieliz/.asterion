@@ -86,7 +86,7 @@ def closure_functions(functions):
     # A purely absolute tolerance never needs a lossy magnitude conversion.
     # Keep arbitrary native integers in the exact sum comparator, including
     # values outside the exact binary64 integer range.
-    tolerance = T(Q("eq", V("relative"), C(0.0)), V("absolute"),
+    tolerance = T(Both(Q("ge", V("relative"), C(0.0)), Q("le", V("relative"), C(0.0))), V("absolute"),
         A("add", V("absolute"), A("mul", V("relative"), A("max", A("abs", V("left")), A("abs", V("right"))))))
     # Acceptance uses exact dyadic sums of the actual represented numbers;
     # subtracting a wide integer through binary64 could erase a real seam.

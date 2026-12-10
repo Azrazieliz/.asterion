@@ -1,5 +1,5 @@
 """Play-once E04 native spatial motion driven by a clipped finite K06."""
-from ..knowledge_motion import _rational
+from ..knowledge_motion import _rational, _constructed_fraction
 from ..knowledge_motion_finite_rotation import (QUANTITY as JOINT_ORIENTATION,UNITS as QUATERNION,
     functions as quaternion_functions,call as quaternion_call)
 from ..knowledge_motion_native_finite import OPERATION as SAMPLE,contract as sample_contract
@@ -337,7 +337,7 @@ def build(namespace,plan,operations):
         renew=Call("finite.read-authority",primary,V("system"))
         return continuation(namespace,plan,entries,f,prepared,renew)
     body=L(setup+[
-        ("renderTimes",Map(Range(C(0),C(frames)),_rational(span,scale=R(numerator=row,denominator=C(frames))))),
+        ("renderTimes",Map(Range(C(0),C(frames)),_rational(span,scale=_constructed_fraction(row,C(frames))))),
         ("rendered",Map(V("renderTimes"),render(row))),("endpoint",render(span)),
         ("durations",Map(Range(C(0),C(frames)),_rational(span,scale=C({"numerator":1,"denominator":frames})))),
         ("encoded",selected_export(namespace,entries,inputs,

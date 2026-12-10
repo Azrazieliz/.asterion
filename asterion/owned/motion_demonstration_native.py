@@ -1,5 +1,5 @@
 """E09-generated playable K06 studies of an exact acquired periodic law."""
-from ..knowledge_motion import _rational
+from ..knowledge_motion import _rational, _constructed_fraction
 from ..knowledge_motion_variation import phase_functions
 from ..knowledge_providers import A,At,Both,C,Call,Filter,G,I,L,Len,List,Map,Merge,Q,R,Range,Require,T,V
 from .production_native import native_invocation
@@ -12,7 +12,7 @@ def functions(namespace,operation,limits):
     driver=V("driver")
     period=V("period")
     n=G(spec,"/frameCount")
-    time=lambda ordinal:_rational(period,scale=R(numerator=ordinal,denominator=n))
+    time=lambda ordinal:_rational(period,scale=_constructed_fraction(ordinal,n))
     duration=time(C(1))
     scope=G(fit,"/sourceScope")
     roots=G(scope,"/sourceRoots")

@@ -1675,7 +1675,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                 return Err(format!("E_EVIDENCE: no independently admitted impulse-free affine flight cell after the actual signed jump (converged={}, impact={}, velocity={}, impulse-free={}; discrete-force={}, continuous={}, geometry={};{})",
                     converged,impact_matches,velocity_matches,impulse_free,result["forceVerification"]["state"],
                     result["continuousVerification"]["state"],result["continuousVerification"]["geometry"]["state"],
-                    continuous::failure_location(&result["continuousVerification"])).into());
+                    super::continuous::failure_location(&result["continuousVerification"])).into());
             }
             result["integration"]["affineDiscoveryOriginalWindow"]=copy(clock,b,c)?;
             result["integration"]["constantForceBallisticDiscovery"]=json!(ballistic&&affine_time.is_none());

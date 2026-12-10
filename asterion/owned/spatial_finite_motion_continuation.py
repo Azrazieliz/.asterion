@@ -1,5 +1,5 @@
 """Finite E04 journals ordinary frames through the existing native task protocol."""
-from ..knowledge_motion import _rational
+from ..knowledge_motion import _rational, _constructed_fraction
 from ..knowledge_providers import A,At,Both,C,Call,Concat,Either,Filter,Fold,G,I,L,Len,List,Map,Merge,Program,Q,R,Range,Require,T,V,Z
 from .production_native import native_invocation,native_result
 from .spatial_finite_motion_native import CHARACTER,ELEMENTS,EXTRA,GLB_OPTION
@@ -72,7 +72,7 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
     render_duration=G(state,"/prepared/duration")
     journal_rows=G(state,"/frames")
     index=Len(journal_rows)
-    local=_rational(render_duration,scale=R(numerator=index,denominator=G(state,"/frameCount")))
+    local=_rational(render_duration,scale=_constructed_fraction(index,G(state,"/frameCount")))
     identity_scope=R(operation=C(operation),revision=G(captured,"/revision"),input=captured)
     construction_id=Call("identity",C(namespace),G(captured,"/seed"),R(scope=identity_scope,role=C("construction")))
     step=L([

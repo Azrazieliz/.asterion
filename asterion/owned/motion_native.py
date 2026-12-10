@@ -9,6 +9,7 @@ recorded separately from physical-model validity and independent quality.
 """
 from __future__ import annotations
 
+from ..knowledge_motion import _constructed_fraction
 from .contracts import OwnedFault
 from .resolver import object_schema
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
@@ -1441,7 +1442,7 @@ def spatial_motion_program(namespace,plan,operations):
     inputs={"op":"input","path":""}
     decoded_scene=get(native_invocation(namespace,entries["spatial_scene"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result")
     scene=get(call("choose",decoded_scene,get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")
-    times=map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":record(numerator=var("frame"),denominator=const(frame_count))})
+    times=map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":_constructed_fraction(var("frame"),const(frame_count))})
     # The owned production has exactly one native timeline. An inspection
     # camera request must not silently select rest pose or another animation.
     def render_view(time):

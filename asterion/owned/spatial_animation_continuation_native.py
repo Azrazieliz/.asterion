@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
     Require, T, V, Z)
+from ..knowledge_motion import _constructed_fraction
 from .contracts import OwnedFault
 from .production_native import native_invocation, native_result
 from .visual_tiling_native import _request
@@ -43,7 +44,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     define = lambda name,args,body: functions.update({"spatialTask."+name:{"parameters":args,"body":body}})
     call = lambda name,*args: Call("spatialTask."+name,*args)
     rat = lambda value, numerator, denominator: {"op":"rational","value":value,
-        "scale":R(numerator=numerator,denominator=denominator)}
+        "scale":_constructed_fraction(numerator,denominator)}
     mov=Q("eq",G(V("captured"),"/outputFormat"),C("mov"))
     ugoira=Q("eq",G(V("captured"),"/outputFormat"),C("ugoira"))
     single_pass=Q("ne",G(V("captured"),"/outputFormat"),C("apng"))

@@ -26,6 +26,31 @@ def _rational(value, *, scale=None, offset=None, floating=False):
         **({"offset": offset} if offset is not None else {}), **({"float": True} if floating else {})}
 
 
+def _constructed_fraction(numerator, denominator):
+    """Reduce an internally constructed integer ratio before strict admission.
+
+    Input rational records still pass through the canonical decoder unchanged.
+    Euclid's algorithm requires at most 94 divisions for two uint64 operands;
+    the bounded native loop allows 128 and explicitly requires completion.
+    """
+    n, d = V("fractionNumerator"), V("fractionDenominator")
+    state = V("fractionGcd")
+    a, b = G(state, "/a"), G(state, "/b")
+    gcd = {"op": "iterate", "initial": R(a=n, b=d),
+           "condition": Q("ne", b, C(0)),
+           "body": R(a=b, b=Z("rem", a, b)), "maximum": C(128),
+           "stateName": "fractionGcd", "indexName": "fractionIteration"}
+    return L([("fractionNumerator", numerator), ("fractionDenominator", denominator)],
+        Require(Both(Q("gt", d, C(0)), Q("eq", Z("rem", d, C(1)), C(0)),
+                     Q("eq", Z("rem", n, C(1)), C(0))),
+            L([("fractionResult", gcd),
+               ("fractionDivisor", Require(G(V("fractionResult"), "/complete"),
+                   G(V("fractionResult"), "/state/a"), "native-fraction-Euclidean-completion"))],
+                R(numerator=Z("div", n, V("fractionDivisor")),
+                  denominator=Z("div", d, V("fractionDivisor")))),
+            "internally-constructed-integer-fraction-with-positive-denominator"))
+
+
 def period_functions(functions):
     """Search exact frame-aligned cycles inside every admitted period interval.
 
@@ -433,20 +458,20 @@ def nonlinear_functions(functions, mechanism):
     # The exact rational source clock is retained beside the derived floating
     # integration time. End constraints use the actual sampled end phase;
     # same-state force laws remain expressions throughout the step solve.
-    definition = L([("startTime", _rational(V("period"), scale=R(numerator=V("sample"), denominator=V("frames")), floating=True)),
+    definition = L([("startTime", _rational(V("period"), scale=_constructed_fraction(V("sample"), V("frames")), floating=True)),
         ("sampleTime", A("add", V("startTime"), V("dt"))), ("fields", fields)],
         Merge(Obj(Filter(Entries(V("dynamics")), Q("in", At(V("item"), C(0)),
             C(["inverseMass", "massMatrix", "potentialExpression", "stateScale", "forceScale", "coordinateUnits", "velocityUnits", "forceUnits", "trajectory"])) )),
             R(time=V("startTime"), dt=V("dt"), damping=G(V("dynamics"), "/stepDamping"), forceExpressions=forces,
                 constraints=Concat(G(V("dynamics"), "/constraints"), contacts), controlReceipts=V("fields"),
-                clock=R(start=_rational(V("period"), scale=R(numerator=V("sample"), denominator=V("frames"))),
-                    end=_rational(V("period"), scale=R(numerator=Z("add", V("sample"), C(1)), denominator=V("frames"))), units=C("s")))))
+                clock=R(start=_rational(V("period"), scale=_constructed_fraction(V("sample"), V("frames"))),
+                    end=_rational(V("period"), scale=_constructed_fraction(Z("add", V("sample"), C(1)), V("frames"))), units=C("s")))))
     invoked = {"op": "native.invoke", "request": R(operation=C(mechanism), revision=C("self"), inputs=R(
         initial=G(V("dynamics"), "/initial"), stateScale=G(V("dynamics"), "/stateScale"), fixed=G(V("dynamics"), "/fixed"), steps=V("definitions")))}
     trajectory = Map(Range(C(0), V("frames")), L([("state", T(Q("eq", V("sample"), C(0)), G(V("response"), "/initial"),
         G(At(G(V("response"), "/frames"), Z("sub", V("sample"), C(1))), "/state")))],
         R(value=G(V("state"), "/coordinates"), derivative=G(V("state"), "/velocity"),
-            mechanicalState=V("state"), time=_rational(V("period"), scale=R(numerator=V("sample"), denominator=V("frames"))))), "sample")
+            mechanicalState=V("state"), time=_rational(V("period"), scale=_constructed_fraction(V("sample"), V("frames"))))), "sample")
     dynamics_fields = ["schema", "initial", "inverseMass", "massMatrix", "potentialExpression", "stateScale", "forceScale", "coordinateUnits", "velocityUnits", "forceUnits",
         "stiffnessUnits", "dampingUnits", "forces", "forceExpressions", "constraints", "fixed", "stepDamping", "trajectory", "unresolved", "source", "evidence", "metadata"]
     shape = Both(Q("gt", V("extent"), C(0)), Q("gt", V("frames"), C(0)),

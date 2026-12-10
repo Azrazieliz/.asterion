@@ -7,6 +7,8 @@ Separately enrolled APNG repeat is limited to the exact observed lattice.
 """
 from __future__ import annotations
 
+from ..knowledge_motion import _constructed_fraction
+
 from ..knowledge_providers import At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Require, T, V, Z
 from .animation_exports import exact_ugoira_clock
 from .animation_phase_repeat_native import signed_cut_function
@@ -155,7 +157,7 @@ def high_rate_program(namespace,plan,operations):
     least=Z("div",V("frameIndex"),step_by)
     original_frame=At(G(frozen,"/frames"),least)
     right_original=At(G(frozen,"/frames"),Z("rem",Z("add",least,C(1)),G(state,"/originalFrameCount")))
-    fractional={"op":"rational","value":R(numerator=Z("rem",V("frameIndex"),step_by),denominator=step_by)}
+    fractional={"op":"rational","value":_constructed_fraction(Z("rem",V("frameIndex"),step_by),step_by)}
     ordered=Both(Q("eq",G(final_frame,"/index"),V("frameIndex")),Q("eq",G(final_frame,"/duration"),G(state,"/delay")),
         Q("eq",G(final_frame,"/time"),{"op":"rational","value":G(state,"/delay"),"scale":V("frameIndex")}),
         Q("eq",G(final_frame,"/sourceLeftSha256"),G(original_frame,"/sha256")),
@@ -188,7 +190,7 @@ def high_rate_program(namespace,plan,operations):
     current_period=G(state,"/originalFrameCount")
     original_cell=T(Q("lt",ordinal,C(2)),Z("sub",current_period,C(1)),current_period)
     fraction_numerator=T(Q("lt",ordinal,C(2)),Z("add",Z("sub",step_by,C(2)),ordinal),Z("sub",ordinal,C(2)))
-    witnessed_offset={"op":"rational","value":R(numerator=fraction_numerator,denominator=step_by)}
+    witnessed_offset={"op":"rational","value":_constructed_fraction(fraction_numerator,step_by)}
     target_frame=At(chosen,ordinal)
     witness_origin=G(cut,"/terminalWindowOrigin")
     projection_row=At(saved_projections,ordinal)
