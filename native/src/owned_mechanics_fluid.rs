@@ -938,7 +938,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             }})?;
             let retained=super::held(&continuous,b,c)?;b.reserve(retained)?;
             if continuous["state"]!="proved"||continuous["geometry"]["coverageComplete"]!=true{
-                return Err("E_UNIDENTIFIED: actual liquid height movement failed the independent native swept-shell gate".into());
+                // Retain a bounded locator of the independent failing
+                // predicate rather than discarding the physical reason.
+                b.charge(4096,c)?;
+                return Err(format!("E_UNIDENTIFIED: actual liquid height movement failed the independent native swept-shell gate at source window {i}:{}",super::continuous::failure_location(&continuous)).into());
             }
             b.reserve(bytes(dimension,128)?.checked_add(3072).ok_or("E_LIMIT: actual native liquid motion frame")?)?;
             let mut row=json!({"state":{"coordinates":end,"velocity":velocity},"converged":true,
