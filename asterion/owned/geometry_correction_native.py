@@ -4,6 +4,58 @@ from .production_native import length, scoped_request
 from .resolver_native import at, bind, branch, compare, const, filter_, function, get, map_, record, require, var
 
 
+CHARACTER_RIG_MATERIAL_STATE="material-only-exact-inherited-character-rig"
+
+
+def inherited_character_rig_functions(character_producer):
+    """No new fit or independent pose is manufactured for a material-only change."""
+    old,current,edit,scope=map(var,("original","current","edit","scope"))
+    prior_asset=get(old,"/asset")
+    old_source=get(prior_asset,"/nativeCharacterSource",None)
+    current_source=get(current,"/nativeCharacterSource",None)
+    evidence=get(old,"/postRetopologyRigVerification",None)
+    exact_scene_core=lambda source: {"op":"object","entries":filter_(
+        {"op":"entries","value":source},"pair",
+        compare("eq",compare("in",at(var("pair"),const(0)),const(["materials","components"])),const(False)))}
+    exact_component_core=lambda component:{"op":"object","entries":filter_(
+        {"op":"entries","value":component},"pair",
+        compare("eq",compare("in",at(var("pair"),const(0)),const(["material","faceMaterials"])),const(False)))}
+    parts=get(prior_asset,"/components")
+    current_parts=get(current,"/components")
+    listed=lambda source:map_(source,"part",exact_component_core(var("part")))
+    adopted=and_(
+        compare("eq",get(scope,"/mode",None),const("material")),
+        compare("ne",old_source,const(None)),
+        compare("gt",length(get(prior_asset,"/joints",[])),const(0)),
+        compare("eq",length(get(old,"/rigRequirements/poses",[])),const(0)),
+        or_(compare("eq",get(old,"/surfaceProducer",None),const(character_producer)),
+            compare("eq",get(evidence,"/state",None),const(CHARACTER_RIG_MATERIAL_STATE))))
+    comparison=and_(
+        compare("eq",get(old,"/exportVerification/state",None),const("verified-structure")),
+        compare("eq",get(old,"/exportVerification/explicitGeometryReopened",None),const(True)),
+        compare("eq",get(old_source,"/receiverTrainingRequired",None),const(False)),
+        compare("eq",length(get(old_source,"/candidateDigest","")),const(64)),
+        compare("eq",length(get(old_source,"/bindingGeometryDigest","")),const(64)),
+        compare("eq",old_source,current_source),
+        compare("eq",get(edit,"/changedVertices",None),const(0)),
+        compare("gt",length(get(edit,"/materialChanges",[])),const(0)),
+        compare("eq",get(edit,"/untargetedState",None),const("exactly-retained")),
+        compare("eq",exact_scene_core(prior_asset),exact_scene_core(current)),
+        compare("eq",listed(parts),listed(current_parts)))
+    witness=require(comparison,record(state=const(CHARACTER_RIG_MATERIAL_STATE),
+        inheritedCharacterCandidateDigest=get(old_source,"/candidateDigest"),
+        inheritedGeometryDigest=get(old_source,"/bindingGeometryDigest"),
+        unchangedNativeGeometryAndRigDigest={"op":"digest","domain":"E03-material-edit-unchanged-k01-geometry-and-rig/v1",
+            "value":record(scene=exact_scene_core(current),components=listed(current_parts))},
+        scopedMaterialsChanged=const(True),originalRigAndSkinAreUnchanged=const(True),
+        newPoseEvidenceClaimed=const(False),acquisitionPerformed=const(False),canonicalWrite=const(False)),
+        "only a proved material-only correction can retain an unmodified exact signed Character rig")
+    return {
+        "surface.inherited-character-rig-material-applies":function(["original","current","edit","scope"],adopted),
+        "surface.verify-unchanged-character-rig-material":function(["original","current","edit","scope"],witness),
+    }
+
+
 def edit_source_functions(namespace, operation, *, staged_depth=None, stereo=None, character=None, assembly=None):
     edit, handle, prior = map(var, ("edit","handle","prior"))
     ordinary=compare("eq",get(prior,"/surfaceProducer"),const(operation))

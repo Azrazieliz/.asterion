@@ -110,3 +110,29 @@ def test_future_direct_character_save_preserves_the_editable_object_without_reta
                     assert mesh["vertices"]>0 and mesh["triangles"]>0
             finally:
                 budget.release(size*3)
+
+        # The next ordinary E03 edit no longer needs a source clip or any
+        # new K01 training/pose cohort. Its surface scope points at the exact
+        # freshly published editable E03 construction.
+        editor={k:v for k,v in case["ownerOptions"].items() if k!="dependencies"}
+        with library.open(path,revision=saved["revision"],**editor) as session:
+            edit=case["materialCorrection"]
+            scope={"schema":"asterion.surface-correction/1","mode":"material",
+                "source":{"namespace":case["namespace"],"revision":saved["revision"],"object":ids["construction"]},
+                "regions":edit["regions"],"materialEdits":edit["materialEdits"]}
+            corrected=session.request({"method":"derivativeAction","operation":"invoke","action":"produce",
+                "object":edit["ordinaryE03SurfaceCard"],"inputs":{**edit["inputs"],"nativeSurfaceCorrection":scope}})
+            changed=get(session,corrected["construction"])
+            assert changed["exportVerification"]["state"]=="verified-structure"
+            retained=changed["postRetopologyRigVerification"]
+            assert retained["state"]=="material-only-exact-inherited-character-rig"
+            assert retained["newPoseEvidenceClaimed"] is False
+            assert retained["inheritedCharacterCandidateDigest"]==original["candidateDigest"]
+            assert changed["surfaceCorrection"]["changedVertices"]==0 and changed["surfaceCorrection"]["materialChanges"]
+            assert changed["asset"]["materials"]!=signed["asset"]["materials"]
+            for field in ("joints","inverse_bind_matrices","nativeCharacterSource"):
+                assert changed["asset"][field]==signed["asset"][field]
+            ignore={"faceMaterials","material"}
+            assert [{k:v for k,v in p.items() if k not in ignore} for p in changed["asset"]["components"]]==[
+                {k:v for k,v in p.items() if k not in ignore} for p in signed["asset"]["components"]]
+            assert corrected["nativeSceneSaveOffer"]["revision"]==saved["revision"]

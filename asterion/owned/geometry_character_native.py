@@ -76,6 +76,7 @@ def inherited_character_geometry_program(namespace,plan,operations):
                 surfacePreparation=R(state=C("native-source-retained-without-conventional-UV-reparameterization"))
                     if preview else G(V("prepared"),"/observations"),
                 surfaceRequirements=V("requirements"),exportVerification=V("observed"),
+                openDepthEvidence=G(V("original"),"/originalOpenDepthEvidence",C(None)),
                 rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),nativeCharacterSource=source,
                 nativeCharacterSupplements=G(chosen,"/nativeCharacterSupplements",C([])),depthSources=C([]),
                 receiverTrainingRequired=C(False),canonicalMutation=C(False),learnedProposalUsed=C(False),

@@ -20,7 +20,7 @@ def surface_program(namespace,plan,operations):
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
         **imported_geometry_functions(namespace,plan,entries),**reference_functions(plan["reference_acquisition"]),**surface_functions(),**poisson_functions(namespace,plan,entries),
         **skin_functions(plan["rig_acquisition"],plan["surface_limits"])}
-    from .geometry_correction_native import edit_source_functions
+    from .geometry_correction_native import edit_source_functions,inherited_character_rig_functions
     # The same immutable owned E03 file can also produce a staged measured
     # scene. Admit its exact signed sibling operation as an editable source.
     staged="produce/recoverable-measured-scene/"+plan["operation"].rsplit("/",1)[-1]
@@ -30,6 +30,7 @@ def surface_program(namespace,plan,operations):
     assembly="produce/axis-assembly/"+plan["operation"].rsplit("/",1)[-1]
     functions.update(edit_source_functions(namespace,plan["operation"],staged_depth=staged if enabled else None,stereo=stereo,
         character=inherited,assembly=plan.get("axis_assembly_producers",[assembly])))
+    functions.update(inherited_character_rig_functions(inherited))
     acquisition=reference_policy(plan["reference_acquisition"])
     bundle_policy=acquisition.get("bundle_adjustment")
     if bundle_policy is not None:
@@ -288,7 +289,11 @@ def surface_program(namespace,plan,operations):
             compare("ne",get(var("source"),"/value/registeredLinearRgb",None),const(None)))),const(0))),
             get({"op":"geometry.recover-depth-color","asset":var("asset"),"reconstruction":var("solid_reconstruction"),
                 "sources":var("depth_sources"),"policy":const(solid_policy)},"/asset"),var("asset"))),
-        ("rig_verification",{"op":"geometry.verify-skin","asset":var("asset"),"requirements":var("rig_requirements"),"policy":const(rig_policy)}),
+        ("retains_inherited_rig_material",branch(edited,call("surface.inherited-character-rig-material-applies",
+            prior,var("asset"),var("native_edit"),scope),const(False))),
+        ("rig_verification",branch(var("retains_inherited_rig_material"),
+            call("surface.verify-unchanged-character-rig-material",prior,var("asset"),var("native_edit"),scope),
+            {"op":"geometry.verify-skin","asset":var("asset"),"requirements":var("rig_requirements"),"policy":const(rig_policy)})),
         ("encoded_output",get(native_invocation(namespace,entries["export"],record(media=var("asset"))),"/result")),
         ("decoded_output",get(native_invocation(namespace,entries["export_decode"],record(bytes=get(var("encoded_output"),"/bytes"))),"/result")),
         ("output_binding",require(compare("eq",get(var("decoded_output"),"/sourceSha256"),get(var("encoded_output"),"/sha256")),const(True),"actual-conventional-byte-digest-required")),
