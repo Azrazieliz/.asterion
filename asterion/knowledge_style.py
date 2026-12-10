@@ -649,7 +649,12 @@ def compile_stroke(rule, identity, functions):
         displacement = A("mul", Call("style.curve", C(roughness["envelope"]), V("coordinate"), C(roughness["interpolation"])),
             _sum(Map(C(roughness["harmonics"]), A("mul", G(V("item"), "/amplitude"), A("sin", A("add", phase, G(V("item"), "/phase"),
                 A("mul", C(math.tau), G(V("item"), "/cycles"), V("coordinate"))))))))
-        displacement = T(Q("in", V("coordinate"), G(V("path"), "/protectedEndpoints", C([]))), C(0.0), displacement)
+        # Protection is an exact coordinate relation, not JSON integer/float
+        # identity. A native 0.0 is the same endpoint as an authored 0.
+        endpoints = G(V("path"), "/protectedEndpoints", C([]))
+        protected = Filter(endpoints, Both(Q("le", V("endpoint"), V("coordinate")),
+            Q("ge", V("endpoint"), V("coordinate"))), "endpoint")
+        displacement = T(Q("gt", Len(protected), C(0)), C(0.0), displacement)
     point = L([("sample", sample_native), ("displacement", displacement), ("width", width)], Require(Q("ge", V("width"), C(0.0)),
         R(point=Call("style.add", G(V("sample"), "/point"), Call("style.scale", List(A("neg", G(V("sample"), "/tangent/1")), G(V("sample"), "/tangent/0")), V("displacement"))),
             width=V("width"), coordinate=V("coordinate"), sourceSegment=G(V("sample"), "/sourceSegment"), fraction=G(V("sample"), "/fraction")),

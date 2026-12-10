@@ -46,7 +46,8 @@ class TestNativeMixedLoadAlgebra(unittest.TestCase):
 
     def evaluate(self,name,inputs):
         body = R(result=Call(name,*(I("/"+key) for key in inputs)))
-        return self.invoke(Program(body,reachable_functions(name)),inputs,["result"])["result"]
+        return self.invoke(Program(body,reachable_functions(name)),inputs,["result"],
+            nullable=("loads",) if name=="artwork.placeForce.verify-cycle" else ())["result"]
 
     def test_one_mixed_clip_separates_two_authorities_and_refuses_cross_grants(self):
         case = _same_clip()

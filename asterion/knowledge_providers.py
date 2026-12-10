@@ -738,10 +738,15 @@ def T(condition, yes, no): return {"op": "if", "condition": condition, "then": y
 def At(value, key): return {"op": "at", "value": value, "key": key}
 def List(*items): return {"op": "array", "items": list(items)}
 def Call(name, *args): return {"op": "call", "name": name, "args": list(args)}
-def Map(value, body, name="item"): return {"op": "map", "value": value, "body": body, "itemName": name}
-def Filter(value, body, name="item"): return {"op": "filter", "value": value, "body": body, "itemName": name}
+# The runtime preserves historical signed explicit aliases. Newly compiled
+# source that calls its iteration VALUE "index" must not shadow it with
+# the default enumeration ordinal (in particular Range(1,n) is not Range(0,n)).
+def _collection_item(name):
+    return {"itemName": name, **({"indexName": "$asterion-ordinal"} if name == "index" else {})}
+def Map(value, body, name="item"): return {"op": "map", "value": value, "body": body, **_collection_item(name)}
+def Filter(value, body, name="item"): return {"op": "filter", "value": value, "body": body, **_collection_item(name)}
 def Fold(value, initial, body, name="item", accumulator="acc"):
-    return {"op": "fold", "value": value, "initial": initial, "body": body, "itemName": name, "accumulatorName": accumulator}
+    return {"op": "fold", "value": value, "initial": initial, "body": body, **_collection_item(name), "accumulatorName": accumulator}
 def Len(value): return {"op": "length", "value": value}
 def Merge(*args): return {"op": "merge", "args": list(args), "replace": True}
 def Concat(*args): return {"op": "concat", "args": list(args)}

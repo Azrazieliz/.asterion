@@ -114,7 +114,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
         self.profile_id = self.assembly.identity("asterion.profile")
 
-    def invoke(self, program, inputs, outputs, *, data=None, setup=None):
+    def invoke(self, program, inputs, outputs, *, data=None, setup=None, nullable=()):
         # Each independent future call starts from the actual authored source
         # fixture, not a mutable previously published package with a reused
         # "regression" operation. Stable IDs are retained where tests pin them.
@@ -126,7 +126,7 @@ class PortableKnowledgeTests(unittest.TestCase):
             setup(assembly)
         dependencies = [{"table": kind, "id": identity} for kind, records in assembly.records.items() for identity in records]
         dependencies.append({"table": "objects", "id": self.profile_id})
-        assembly.program("regression", program, ordinary_contract("regression", "law", inputs.keys(), outputs), dependencies=dependencies)
+        assembly.program("regression", program, ordinary_contract("regression", "law", inputs.keys(), outputs, nullable=nullable), dependencies=dependencies)
         path, trust = self.write_fixture(data, assembly=assembly)
         with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs})["result"]
@@ -919,7 +919,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertEqual(result["components"][1]["faceMaterials"],[2])
         self.assertEqual(result["nativeCharacterSupplement"]["independentAdditionalComponentIds"],["cloth"])
         self.assertFalse(result["nativeCharacterSupplement"]["canonicalMutation"])
-        self.assertEqual(self.invoke(program,{"body":body,"cloth":None},["composed"])["composed"],body)
+        self.assertEqual(self.invoke(program,{"body":body,"cloth":None},["composed"],nullable=("cloth",))["composed"],body)
         accessory=deepcopy(cloth)
         accessory["components"][0]["id"]="equipment"
         accessory["materials"][0]["id"]="equipment-shell"
@@ -1804,7 +1804,7 @@ class PortableKnowledgeTests(unittest.TestCase):
                 "pointBindings": [[{"control": identity, "weight": 1.0}] for identity in ("a", "b", "c")]}]}
         original = deepcopy(native)
         result = self.invoke(compile_style({"rules": {"authored-cage": rule}}),
-            {"native": native, "protectedFeatures": ["anchor"], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+            {"native": native, "protectedFeatures": ["anchor"], "seed": None}, ["native", "protectedFeatures", "receiverModified"], nullable=("seed",))
         self.assertEqual(native, original)
         self.assertEqual(result["native"]["controlPoints"][0], native["controlPoints"][0])
         self.assertEqual(result["native"]["semanticAnchors"], native["semanticAnchors"])
@@ -1849,7 +1849,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         native = {"width": 4, "height": 4, "paths": [{"id": "actual-cubic", "commands": controls,
             "role": "outline", "protectedEndpoints": [0, 1]}]}
         result = self.invoke(compile_style({"rules": {"curve-width": rule}}),
-            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"], nullable=("seed",))
         paths = result["native"]["paths"]
         self.assertEqual(len(paths), 1)
         path = paths[0]
@@ -1870,7 +1870,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         native = {"width": 16, "height": 8, "paths": [{"id": "curve", "commands": commands}],
             "regions": [{"id": "region", "commands": commands, "fill": "#224466"}]}
         result = self.invoke(compile_style({"rules": {"authored-affine": rule}}),
-            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"], nullable=("seed",))
         expected = [{"op": "move", "point": [3, -1]},
             {"op": "quadratic", "control": [5, 1], "point": [7, -1]}, {"op": "close"}]
         self.assertEqual(result["native"]["paths"][0]["commands"], expected)
@@ -1886,7 +1886,7 @@ class PortableKnowledgeTests(unittest.TestCase):
             {"op": "move", "point": [0, 0]}, {"op": "quadratic", "control": [1, 2], "point": [2, 0]}]}]}
         with self.assertRaises(Exception):
             self.invoke(compile_style({"rules": {"authored-curve": rule}}),
-                {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+                {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"], nullable=("seed",))
 
     def test_acquired_rule_tree_controls_the_same_native_role_predicate(self):
         fit = [{"sourceWork": f"fit-{index}", "applicable": bool(index % 2), "features": {"salience": float(index % 2)}} for index in range(8)]
@@ -2096,7 +2096,9 @@ class MotionAcquisitionSourceTests(unittest.TestCase):
             "sourceRoots":["fit-alias"],"observation":observation}}},
             {"id":"test-alias","sha256":"same-actual-original"}]
         test = {"id":"heldout","sourceWork":"claimed-different-work","partition":"test","evidence":["test-alias"]}
-        with self.assertRaisesRegex(Exception, "One original capture cannot cross"):
+        # Either the duplicate evidence identity is rejected during admission
+        # or its conflicting partition is rejected at the independence gate.
+        with self.assertRaisesRegex(OwnedFault, "One original capture cannot cross|One evidence identity addresses different actual sources"):
             grounded_motion_evidence([record,test], evidence, schema="asterion.motion-observation/1",
                                      context=None, budget=Budget(1 << 20, 1000, 1 << 20))
 

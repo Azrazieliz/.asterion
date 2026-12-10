@@ -90,12 +90,12 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
             wrong=Call("motion.compare-original-track",I("/original"),C(0.5),I("/coefficients"))),f)
         original={"id":"independent","sourceWork":"untouched-selection","phaseOrigin":0.,"samples":[
             {"time":frame/4,"value":[value,99.],"visible":[True,False],"sigma":1.}
-            for frame,value in enumerate([0.,1.,0.,-1.])]}
+            for frame,value in enumerate([0.,1.,0.,-1.,0.])]}
         contract=ordinary_contract("motion","independent-original-period-score",["original","coefficients"],["correct","wrong"])
         measured=self.invoke(program,{"original":original,"coefficients":[[0.,1.,0.],[0.,0.,0.]]},contract)
         self.assertAlmostEqual(measured["correct"]["meanSquare"],0.,places=10)
         self.assertGreater(measured["wrong"]["meanSquare"],0.4)
-        self.assertEqual([row["observedCoordinates"] for row in measured["correct"]["checks"]],[[0]]*4)
+        self.assertEqual([row["observedCoordinates"] for row in measured["correct"]["checks"]],[[0]]*5)
 
     def reconstruct(self,derivative,evidence):
         program=compile_reconstruction(self.namespace,{"derivative":derivative,"reconstruction_policy":policy()}, {})
@@ -125,7 +125,7 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
 
     def test_known_character_metric_root_does_not_authorize_an_invented_boundary_position(self):
         from asterion.knowledge_character_surface_completion import completion_program
-        functions=completion_program({"maximumVertices":8}, {})["functions"]
+        functions=completion_program({"maximumVertices":8,"maximumFaces":8}, {})["functions"]
         args={"source":{"schema":"asterion.character-metric-observations/1","evidenceRoot":"approved-root",
             "sourceWork":"fit-work","captureLineage":["camera-a"],"acquisitionRevision":"metric-v1",
             "epistemic":"triangulated-from-pinned-observations","frame":"part","units":"m",
@@ -159,7 +159,7 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
     def test_discovery_catalog_excludes_unselected_transient_rows_not_other_actual_constraints(self):
         from asterion.owned.mechanical_contact_binding import binding_functions
         body=Program(R(rows=Call("contact.scope-discovery-catalog",I("/catalog"),I("/discovery"))),binding_functions())
-        contract=ordinary_contract("regression","native-contact-discovery-catalog",["catalog","discovery"],["rows"])
+        contract=ordinary_contract("regression","native-contact-discovery-catalog",["catalog","discovery"],["rows"],nullable=("discovery",))
         def template(name, frame):
             return {"id":name,"friction":{"frame":{"schema":frame}}}
         rows=[template("ordinary","asterion.native-co-rotating-deforming-bearing/1"),

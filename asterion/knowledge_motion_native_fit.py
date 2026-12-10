@@ -112,14 +112,14 @@ def motion_functions(policy):
         Map(Range(C(0),Len(left_value)),value_at_axis,"axis"),"exact-retained-source-cubic-tangent-pair")
     mode=G(V("track"),"/originalInterpolation",C("LINEAR"))
     rotation=Q("eq",G(V("track"),"/sourceChannelPath",C(None)),C("rotation"))
-    produced=T(Either(Q("eq",V("dt"),C(0.)),Q("eq",mode,C("STEP"))),left_value,
+    produced=T(Either(Q("le",V("dt"),C(0.)),Q("eq",mode,C("STEP"))),left_value,
         T(Q("eq",mode,C("CUBICSPLINE")),curve,
             T(rotation,Call("motion.slerp",left_value,right_value,u),lerp(left_value,right_value,u))))
     define("motion.interpolate",["track","time"],L([("before",before),("after",after)],
         Require(Both(Q("gt",Len(V("before")),C(0)),Q("gt",Len(V("after")),C(0))),L([
             ("left",At(V("before"),Z("sub",Len(V("before")),C(1)))),("right",At(V("after"),C(0))),
             ("dt",A("sub",G(V("right"),"/time"),G(V("left"),"/time"))),
-            ("fraction",T(Q("eq",V("dt"),C(0)),C(0.0),A("div",A("sub",V("time"),G(V("left"),"/time")),V("dt"))))],
+            ("fraction",T(Q("le",V("dt"),C(0.)),C(0.0),A("div",A("sub",V("time"),G(V("left"),"/time")),V("dt"))))],
             Require(Both(Q("in",mode,C(["LINEAR","STEP","CUBICSPLINE"])),
                 Q("le",V("dt"),C(policy["maximumInterpolationGap"])),All(G(V("left"),"/visible"),Q("eq",V("item"),C(True))),
                 All(G(V("right"),"/visible"),Q("eq",V("item"),C(True)))),R(time=V("time"),value=T(rotation,Call("motion.unit-quaternion",produced),produced),
