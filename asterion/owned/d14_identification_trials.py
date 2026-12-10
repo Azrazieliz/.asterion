@@ -89,7 +89,7 @@ def _runs(rows,pixels,budget=None):
 
 
 def _plan(binding):
-    if not isinstance(binding,dict) or set(binding)!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
+    if not isinstance(binding,dict) or set(binding)-{"candidateReplay"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
         fail("D14 needs the exact ordinary production action, pinned K07/K01 clips and independently frozen original")
     prod=binding["producer"]
     if (not isinstance(prod,dict) or set(prod)!={"namespace","revision"} or not _owner(prod["namespace"])
@@ -114,7 +114,7 @@ def _plan(binding):
 
 
 def _truth(annotation,budget=None):
-    if not isinstance(annotation,dict) or set(annotation)!={"grid","supports","minimumIoU","families","terms"}:
+    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay"}!={"grid","supports","minimumIoU","families","terms"}:
         fail("D14 requires frozen independent support and taxonomy evidence, not product screenshots")
     grid=annotation["grid"]
     supports=annotation["supports"]
@@ -147,6 +147,9 @@ def _structure(binding):
     complete["artifacts"]=[]
     readers={ORIGINAL:{"mediaTypes":["image/png"],"maximumFrames":1,"maximumPixels":source["maximumPixels"],
                        "maximumBytes":source["maximumBytes"]}}
+    if "candidateReplay" in binding:
+        from .d14_candidate_replay import extend_candidate_recipe
+        extend_candidate_recipe(experiment,readers,binding)
     return {"experiments":{"candidate":experiment},"outputObservations":{"candidate":readers}}
 
 
@@ -168,8 +171,22 @@ def d14_subject_trial(*,binding,annotation,export_policy,max_input_bytes,maximum
             eq(root+"/A/hairAccepted",True),eq(root+"/A/eyeAccepted",True),
             eq(root+"/A/heightUnsupported",True),eq(root+"/B/eyeOccludedUnaccepted",True)],**args),
     }
+    worked={"actual_subject_masks":"subject_masks"}
+    _candidate_evidence(binding,annotation)
+    if "candidateReplay" in binding:
+        from .d14_candidate_replay import candidate_instruments
+        instruments.update(candidate_instruments(**args,output=OUTPUT))
+        worked.update({"canonical_order":"canonical_order","indexed_candidate_sets":"indexed_exhaustive_equivalence"})
     return {"fixture":"D14","request":request,"truth":{"D14":{"binding":deepcopy(binding),"annotation":deepcopy(annotation)}},
-            "instruments":instruments,"workedObservations":{"actual_subject_masks":"subject_masks"}}
+            "instruments":instruments,"workedObservations":worked}
+
+
+def _candidate_evidence(binding,annotation,budget=None):
+    if ("candidateReplay" in binding)!=("candidateReplay" in annotation):
+        fail("D14 actual candidate replay and independent canonical truth must be allocated together")
+    if "candidateReplay" in binding:
+        from .d14_candidate_replay import candidate_plan,candidate_truth
+        candidate_truth(annotation["candidateReplay"],candidate_plan(binding["candidateReplay"]),budget)
 
 
 def freeze_d14_subject_task(trial,**allocation):
@@ -200,6 +217,11 @@ def verify_d14_request(request,frozen,truth,budget):
     if any(request.get(key)!=value for key,value in expected.items()):
         fail("D14 retained-source, native production or independent reader path differs from the frozen recipe")
     _truth(d14["annotation"],budget)
+    _candidate_evidence(declaration,d14["annotation"],budget)
+    candidate_coverage={key:observed[key] for key in ("indexed_candidate_sets","canonical_order") if key in observed}
+    expected_coverage={"indexed_candidate_sets":"indexed_exhaustive_equivalence","canonical_order":"canonical_order"} if "candidateReplay" in declaration else {}
+    if candidate_coverage!=expected_coverage or not set(expected_coverage.values())<=set(frozen["instruments"]):
+        fail("D14 candidate frontier and canonical-order gates require the actual paired native routes")
     return d14
 
 
@@ -329,4 +351,7 @@ def observe_d14(native,records,enrollment,budget):
             "heightUnsupported":height.get("applicability")=="applicable" and height.get("status")=="deferred-review",
             "eyeOccludedUnaccepted":eye.get("visibility") in {"occluded","not-visible"}
                 and eye.get("status")!="accepted"}
+    if "candidateReplay" in binding:
+        from .d14_candidate_replay import observe_candidates
+        result["candidateReplay"]=observe_candidates(native,records,binding,annotation,output,members,matched,budget)
     return result

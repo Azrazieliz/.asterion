@@ -136,6 +136,34 @@ fn proof(profile:&Value,snapshot:&PackageSnapshot,q:&Value,family:&str,observati
         }
     }Ok(matched)
 }
+fn interval(attribute:&Value,index:usize,held:&mut u64,cap:u64,intervals:&mut Vec<Value>)->Result<()> {
+    if let Some(range)=attribute.get("range").filter(|v|v.is_object()){
+        if let (Some(low),Some(high),Some(unit),Some(frame))=(range["lower"].as_f64(),range["upper"].as_f64(),range["unit"].as_str(),range["frame"].as_str()){
+            if low.is_finite()&&high.is_finite()&&low<=high{
+                add_bytes(held,(unit.len()+frame.len()+1024)as u64,cap)?;
+                intervals.push(json!({"lower":low,"upper":high,"unit":unit,"frame":frame,"index":index}));
+            }
+        }
+    }
+    Ok(())
+}
+fn sort_intervals(intervals:&mut [Value],b:&mut Budget<'_>)->Result<()>{
+    b.charge((intervals.len()as u64).saturating_mul(u64::from(usize::BITS-intervals.len().max(1).leading_zeros())+1),0)?;
+    intervals.sort_unstable_by(|a,c|a["lower"].as_f64().unwrap_or(0.0).total_cmp(&c["lower"].as_f64().unwrap_or(0.0))
+        .then_with(||a["upper"].as_f64().unwrap_or(0.0).total_cmp(&c["upper"].as_f64().unwrap_or(0.0)))
+        .then_with(||a["index"].as_u64().cmp(&c["index"].as_u64())));
+    Ok(())
+}
+fn sequential_intervals(rows:&[(String,Value)],cap:u64,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let mut held=0;let mut intervals=Vec::new();
+    for(index,(_,attribute))in rows.iter().enumerate(){
+        b.branch()?;
+        if attribute["status"]=="known"&&attribute["evidence"].as_array().is_some_and(|v|!v.is_empty()){
+            interval(attribute,index,&mut held,cap,&mut intervals)?;
+        }
+    }
+    sort_intervals(&mut intervals,b)?;Ok(intervals)
+}
 fn derive(rows:&[(String,Value)],family:&str,terms:&Value,cap:u64,b:&mut Budget<'_>)->Result<Posting>{
     let words=rows.len().div_ceil(64);
     let mut held=(words as u64).checked_mul(16).ok_or("E_LIMIT: knownness bitmap")?;
@@ -163,20 +191,10 @@ fn derive(rows:&[(String,Value)],family:&str,terms:&Value,cap:u64,b:&mut Budget<
                     set(posting.values.get_mut(term).ok_or("E_INTERNAL: derived posting")?,index);
                 }
             }
-            if let Some(range)=attribute.get("range").filter(|v|v.is_object()){
-                if let (Some(low),Some(high),Some(unit),Some(frame))=(range["lower"].as_f64(),range["upper"].as_f64(),range["unit"].as_str(),range["frame"].as_str()){
-                    if low.is_finite()&&high.is_finite()&&low<=high{
-                        add_bytes(&mut held,(unit.len()+frame.len()+1024)as u64,cap)?;
-                        posting.intervals.push(json!({"lower":low,"upper":high,"unit":unit,"frame":frame,"index":index}));
-                    }
-                }
-            }
+            interval(attribute,index,&mut held,cap,&mut posting.intervals)?;
         }
     }
-    b.charge((posting.intervals.len()as u64).saturating_mul(u64::from(usize::BITS-posting.intervals.len().max(1).leading_zeros())+1),0)?;
-    posting.intervals.sort_unstable_by(|a,c|a["lower"].as_f64().unwrap_or(0.0).total_cmp(&c["lower"].as_f64().unwrap_or(0.0))
-        .then_with(||a["upper"].as_f64().unwrap_or(0.0).total_cmp(&c["upper"].as_f64().unwrap_or(0.0)))
-        .then_with(||a["index"].as_u64().cmp(&c["index"].as_u64())));
+    sort_intervals(&mut posting.intervals,b)?;
     Ok(posting)
 }
 
@@ -295,21 +313,23 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         if key_size>working/2{return Err("E_RESOURCE_EXHAUSTED: canonical posting key projection".into());}
         b.charge(key_size.div_ceil(16)+1,0)?;
         let key=operative::digest("disposable-k07-postings/v1",&key_value)?;drop(key_value);
-        let cached=match cache{Some(cache)=>cache.lookup(&key,working/2,b)?,None=>None};
-        let posting=if let Some(posting)=cached{posting}else{
-            let posting=derive(&rows,family,terms,working/2,b)?;
-            if let Some(cache)=cache{cache.retain(&key,&posting,working/2,b)?;}
-            posting
-        };
-        if posting.unknown.len()!=words||posting.not_exact.len()!=words{return Err("E_INTEGRITY: attested posting word extent".into());}
-        let (supported,unknown,incomplete,possible)=if sequential{
+        let (supported,unknown,incomplete,possible,intervals)=if sequential{
             let audit_bytes=(words as u64).checked_mul(32).ok_or("E_LIMIT: exhaustive audit words")?;
             if audit_bytes>working/4{return Err("E_RESOURCE_EXHAUSTED: exhaustive audit words".into());}
-            sequential_words(&rows,family,terms,&ids,b)?
+            let(supported,unknown,incomplete,possible)=sequential_words(&rows,family,terms,&ids,b)?;
+            let intervals=sequential_intervals(&rows,working/4,b)?;
+            (supported,unknown,incomplete,possible,intervals)
         }else{
+            let cached=match cache{Some(cache)=>cache.lookup(&key,working/2,b)?,None=>None};
+            let posting=if let Some(posting)=cached{posting}else{
+                let posting=derive(&rows,family,terms,working/2,b)?;
+                if let Some(cache)=cache{cache.retain(&key,&posting,working/2,b)?;}
+                posting
+            };
+            if posting.unknown.len()!=words||posting.not_exact.len()!=words{return Err("E_INTEGRITY: attested posting word extent".into());}
             let mut supported=vec![0u64;words];for term in &ids{if let Some(values)=posting.values.get(term){union(&mut supported,values,b)?;}}
             let mut possible=supported.clone();union(&mut possible,&posting.unknown,b)?;union(&mut possible,&posting.not_exact,b)?;
-            (supported,posting.unknown,posting.not_exact,possible)
+            (supported,posting.unknown,posting.not_exact,possible,posting.intervals)
         };
         drop(rows);
         let proof=proof(&profile,snapshot,q,family,observation,lease,b)?;
@@ -326,7 +346,7 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         }
         let row=json!({"family":family,"key":key,"alternatives":alternatives,"supportedWords":supported,
             "unknownWords":unknown,"incompleteOrUncertifiedWords":incomplete,"viableWords":possible,
-            "intervalPostings":posting.intervals,"wordOrder":"first-candidate-is-bit-zero",
+            "intervalPostings":intervals,"wordOrder":"first-candidate-is-bit-zero",
             "hardExclusionAuthorized":proof.is_some(),
             "semanticSource":"signed-K07-canonical-attributes"});
         add_bytes(&mut output_held,crate::native_program::value_bytes(&row,cap,0)?.checked_mul(2).ok_or("E_LIMIT: retained posting audit")?,cap/2)?;

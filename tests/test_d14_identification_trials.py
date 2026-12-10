@@ -71,3 +71,28 @@ def test_d14_independent_mask_matching_is_not_based_on_e08_return_order():
     overlap["supports"]["scene"]=[[1,1]]
     with pytest.raises(OwnedFault,match="disjoint"):
         _match([b,a],overlap,n,budget)
+
+
+def test_d14_retained_candidate_evidence_and_native_sequential_query_do_not_depend_on_held_out_roster():
+    binding,annotation=fixture()
+    binding["candidateReplay"]={"pageSize":4,"pageCount":2,"evidencePageCount":5,"maximumEvidencePageBytes":10000}
+    roster=[f"CH{i:06d}" for i in range(1,9)]
+    annotation["candidateReplay"]={"canonicalRoster":roster,"frontiers":{"A":roster[:3],"B":roster[2:]}}
+    trial=d14_subject_trial(binding=binding,annotation=annotation,export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+    experiment=trial["request"]["experiments"]["candidate"]
+    steps={step["id"]:step for step in experiment["steps"]}
+    assert experiment["immutableReceivers"]==["identification","taxonomy"]
+    assert steps["canonical-page-1"]["request"]["inputs"]["cursor"]=={
+        "observedStep":"canonical-page-0","pointer":"/result/next_cursor"}
+    assert steps["candidate-sequential-0-1"]["request"]["mode"]=="sequential"
+    assert steps["candidate-indexed-0-1"]["request"]["candidates"]==steps["candidate-sequential-0-1"]["request"]["candidates"]
+    assert steps["candidate-indexed-0-1"]["request"]["observations"]=={
+        "observedStep":"construction","pointer":"/records/0/payload/regionSubjects/1/observations"}
+    assert steps["complete"]["artifactSets"][0]["maximumCount"]==5
+    assert "canonicalRoster" not in repr(experiment)
+    assert trial["workedObservations"]["indexed_candidate_sets"]=="indexed_exhaustive_equivalence"
+    assert trial["workedObservations"]["canonical_order"]=="canonical_order"
+    wrong=deepcopy(annotation)
+    wrong["candidateReplay"]["frontiers"]["B"]=roster[1:]  # Unknown is not a seventh canonical CH ID.
+    with pytest.raises(OwnedFault,match="three/six"):
+        d14_subject_trial(binding=binding,annotation=wrong,export_policy={},max_input_bytes=1<<20,maximum_elements=64)
