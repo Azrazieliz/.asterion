@@ -23,6 +23,8 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
     role=T(Q("eq",G(vertex,"/visibility"),C("revealed")),C("revealed-counterpart"),
         T(Q("eq",G(vertex,"/visibility"),C("check")),C("independent-check"),C("boundary")))
     counterpart_media=G(source,"/sourceMediaSha256",C(None))
+    signed_chart=G(row,"/chart",C(None))
+    offered_chart=G(vertex,"/chart",C(None))
     define("validate",["vertex","source","request"],L([
         ("sourceScope",Require(Both(Q("eq",G(source,"/schema"),C("asterion.character-metric-observations/1")),
             Q("eq",G(source,"/evidenceRoot"),G(vertex,"/evidence")),Q("eq",G(source,"/frame"),G(request,"/frame")),
@@ -41,7 +43,14 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         ("same",Require(Both(Q("eq",G(row,"/vertex"),G(vertex,"/id")),Q("eq",G(row,"/visibility"),C("observed")),
             Q("eq",Len(G(row,"/position")),C(3)),T(Q("eq",G(vertex,"/position",C(None)),C(None)),C(True),
                 Q("eq",G(vertex,"/position"),G(row,"/position")))),C(True),"caller-position-is-not-the-actual-authorized-metric-observation")),
-    ],Merge(vertex,R(position=G(row,"/position"),sourceWork=G(source,"/sourceWork"),captureLineage=G(source,"/captureLineage"),
+        # Select already observed chart members by ID. An old world-only record
+        # can still be placed in an explicitly authored chart; an actual
+        # signed chart may not be replaced by a caller's parameterization.
+        ("chart",T(Q("eq",signed_chart,C(None)),offered_chart,
+            Require(Both(Q("eq",Len(signed_chart),C(2)),
+                T(Q("eq",offered_chart,C(None)),C(True),Q("eq",offered_chart,signed_chart))),
+                signed_chart,"caller-chart-is-not-the-actual-authorized-metric-chart"))),
+    ],Merge(vertex,R(position=G(row,"/position"),chart=V("chart"),sourceWork=G(source,"/sourceWork"),captureLineage=G(source,"/captureLineage"),
         sourceMediaSha256=counterpart_media,measurementRole=G(source,"/measurementRole",C(None)),
         observationCharacterForm=G(source,"/characterForm",C(None)),observationComponent=G(source,"/component",C(None)),
         observationRegisteredState=G(source,"/registeredStateSha256",C(None)),observationFrame=G(source,"/frame"),
@@ -152,7 +161,7 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 id=get(pinned,"/object"),pointer=const("/payload"))}),
             ("referenceRecord",G(At(Require(Both(G(V("found"),"/complete"),Q("eq",Len(G(V("found"),"/records")),C(1))),
                 G(V("found"),"/records"),"exact-independent-owned-native-reference-surface"),C(0)),"/value")),
-        ],Call("completion.attach-reference",reference_record,request))
+        ],Call("completion.attach-reference",reference_record,V("chartedRequest")))
     attach=Q("eq",G(request,"/attachToIndependentBody",C(False)),C(True))
     pose_requested=Q("eq",G(request,"/sampleAttachedBodyPose",C(False)),C(True))
     pose_observation=C(None)
@@ -278,13 +287,14 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                     C(policy.get("hiddenTexture",{}).get("maximumChartQueries",0)))))),C(True),
             "enrolled-original-hidden-patch-texture-and-optional-native-preview-or-query")),
         ("measuredVertices",Map(G(request,"/vertices"),Call("completion.bind",V("item"),request))),
+        ("chartedRequest",Merge(request,R(vertices=V("measuredVertices")))),
         ("observedOccluder",verified_occluder),
         ("textureCaptures",visual_captures),
         ("shapeReference",T(use_shape,Require(C(shape_prior is not None),reference,
             "native-reference-differential-needs-enrolled-source-not-caller-coordinates"),C(None))),
         ("retainedBodyAttachment",T(attach,Require(C(body_attachment is not None),body,
             "native-inferred-body-composition-needs-exact-prior-measured-geometry"),C(None))),
-        ("bound",Merge(request,R(vertices=V("measuredVertices"),occlusionCapture=V("observedOccluder"),
+        ("bound",Merge(V("chartedRequest"),R(occlusionCapture=V("observedOccluder"),
             textureCaptures=V("textureCaptures"),shapeReference=V("shapeReference"),retainedBodyAttachment=V("retainedBodyAttachment")))),
         ("measured",{"op":"geometry.complete-character-surface","request":V("bound"),"policy":C(policy)}),
         ("samples",G(request,"/appearanceSamples",C([]))),

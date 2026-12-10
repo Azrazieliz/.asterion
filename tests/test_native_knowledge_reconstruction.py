@@ -145,6 +145,20 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         body=Program(R(bound=Call("completion.validate",I("/vertex"),I("/source"),I("/request"))),functions)
         contract=ordinary_contract("regression","binding-character-metric-witness",["source","request","vertex"],["bound"])
         self.assertEqual(self.invoke(body,args,contract)["bound"]["position"],[1,2,3])
+        observation=args["source"]["observations"]["vertex-a"]
+        # Older position-only observations preserve an explicit authored chart.
+        args["vertex"]["chart"]=[0.25,0.75]
+        self.assertEqual(self.invoke(body,args,contract)["bound"]["chart"],[0.25,0.75])
+        # Ordinary selections need only the ID once the registry has a chart.
+        observation["chart"]=[0.125,0.875]
+        del args["vertex"]["chart"]
+        self.assertEqual(self.invoke(body,args,contract)["bound"]["chart"],[0.125,0.875])
+        args["vertex"]["chart"]=[0.125,0.875]
+        self.assertEqual(self.invoke(body,args,contract)["bound"]["chart"],observation["chart"])
+        args["vertex"]["chart"]=[0.875,0.125]
+        with self.assertRaisesRegex(Exception,"caller-chart-is-not-the-actual-authorized-metric-chart"):
+            self.invoke(body,args,contract)
+        del args["vertex"]["chart"]
         args["vertex"]["position"]=[1,2,4]
         with self.assertRaisesRegex(Exception,"caller-position-is-not-the-actual-authorized-metric-observation"):
             self.invoke(body,args,contract)
