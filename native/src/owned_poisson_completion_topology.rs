@@ -371,16 +371,28 @@ fn shell_capture_sources(h:&Bvh,mesh:&Mesh,base:&Evidence,domain:Domain,limit:f6
     }else{Ok(Some(sources))}
 }
 
+// Evidence status records the actual missing class, not the maximum shell
+// depth allowed by the caller's hypothesis family.
+enum NestedCapture{
+    Complete(Value),AwaitingCavity,AwaitingIsland,NotCompared,
+}
+impl NestedCapture{
+    fn into_receipt(self)->Option<Value>{
+        match self{Self::Complete(value)=>Some(value),_=>None}
+    }
+}
 /// A nested wall is positively evidenced by first hits from the adjacent
 /// material-free region: within the void for a negative wall and outside a
 /// positive island but within its negative parent for an island wall.
 fn nested_capture_sources(h:&Bvh,mesh:&ShellGeometry<'_>,originals:&[&Evidence],domain:Domain,limit:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)
-    ->Result<Option<Value>>{
+    ->Result<NestedCapture>{
     b.with_live_scope(|b|{
         let mut cavities=Vec::new();let mut islands=Vec::new();
-        for (i,shell) in mesh.shells.iter().enumerate(){
+        // Every cavity prerequisite must be established before reporting
+        // that only positive island boundary observations remain.
+        for negative in [true,false]{for (i,shell) in mesh.shells.iter().enumerate(){
             let Some(parent)=shell.parent else{continue};
-            let negative=shell.depth%2==1;
+            if (shell.depth%2==1)!=negative{continue;}
             let void=&mesh.shells[if negative{i}else{parent}];
             let volume=Bvh::build(void.faces.len(),8,|f|Ok(mesh.faces[void.faces[f]].map(|v|mesh.vertices[v])),b,c)?;
             let island=if negative{None}else{
@@ -416,7 +428,9 @@ fn nested_capture_sources(h:&Bvh,mesh:&ShellGeometry<'_>,originals:&[&Evidence],
                     break 'pairs;
                 }
             }
-            let Some(witnesses)=pair else{return Ok(None);};
+            let Some(witnesses)=pair else{
+                return Ok(if negative{NestedCapture::AwaitingCavity}else{NestedCapture::AwaitingIsland});
+            };
             b.reserve(2048)?;
             if negative{
                 cavities.push(json!({"shellIndex":i,"parentExteriorShellIndex":parent,"shellDepth":shell.depth,
@@ -425,8 +439,8 @@ fn nested_capture_sources(h:&Bvh,mesh:&ShellGeometry<'_>,originals:&[&Evidence],
                 islands.push(json!({"shellIndex":i,"parentCavityShellIndex":parent,"shellDepth":shell.depth,
                     "independentOriginalAdjacentVoidFirstHits":witnesses}));
             }
-        }
-        Ok(Some(json!({"cavities":cavities,"islands":islands})))
+        }}
+        Ok(NestedCapture::Complete(json!({"cavities":cavities,"islands":islands})))
     })
 }
 
@@ -446,7 +460,7 @@ pub(super) fn observe_extracted_shells(points:&[Point],faces:&[[usize;3]],h:&Bvh
         let nested=shells.iter().filter(|s|s.parent.is_some()).count();
         let geometry=ShellGeometry{vertices:points,faces,shells:&shells,face_shells:&face_shells};
         let proof=if let (true,Some(limit))=(nested>0,p.closed_heldout_first_hit_sigma){
-            nested_capture_sources(h,&geometry,originals,domain,limit,p,b,c)?
+            nested_capture_sources(h,&geometry,originals,domain,limit,p,b,c)?.into_receipt()
         }else{None};
         let state=if nested==0{"no-nested-boundary"}else if proof.is_some(){"matched-independent-original-boundaries"}
             else{"unresolved-missing-independent-original-boundary-views"};
@@ -633,7 +647,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
             b.reserve(u64::try_from(id.len())?.checked_mul(4).and_then(|n|n.checked_add(768)).ok_or("E_LIMIT: retained topology outcome")?)?;
             if !seen.insert(id.clone()){return Err("E_SCOPE: duplicate topology candidate identity".into());}
             let prior=b.live_bytes;
-            let candidate=(||->Result<Option<(Mesh,OriginalCheck,OriginalCheck,Value,Value)>>{
+            let candidate=(||->Result<Option<(Mesh,OriginalCheck,OriginalCheck,Value,NestedCapture)>>{
                 let Some(mesh)=proposed(row,&base_points,&base_faces,&replacement,&permitted,&seam,domain,max_depth,p,b,c)? else{return Ok(None);};
                 let h=Bvh::build(mesh.faces.len(),8,|i|Ok(mesh.faces[i].map(|v|mesh.vertices[v])),b,c)?;
                 let common=original_checks(&h,Some(&reference),Some(&mesh.face_sources),base,domain,limit,b,c)?;
@@ -644,17 +658,19 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
                         // A shell lacking its own distinct witnesses is not
                         // ruled out by the originals. Do not select another
                         // assembly merely because this one is underobserved.
-                        return Ok(Some((mesh,OriginalCheck::Unresolved,extra,Value::Null,Value::Null)));
+                        return Ok(Some((mesh,OriginalCheck::Unresolved,extra,Value::Null,NestedCapture::NotCompared)));
                     };
                     json!(sources.into_iter().map(|(fit,heldout)|json!({"fitOriginalSourceIndices":fit,
                         "heldoutOriginalSourceIndices":heldout})).collect::<Vec<_>>())
                 }else{Value::Null};
                 let interior=if mesh.cavities()>0&&matches!(&common,OriginalCheck::Compatible(_))&&matches!(&extra,OriginalCheck::Compatible(_)){
                     let shape=ShellGeometry{vertices:&mesh.vertices,faces:&mesh.faces,shells:&mesh.shells,face_shells:&mesh.face_shells};
-                    let actual=nested_capture_sources(&h,&shape,&[selection],domain,limit,p,b,c)?.unwrap_or(Value::Null);
-                    b.reserve(crate::native_program::value_bytes(&actual,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                    let actual=nested_capture_sources(&h,&shape,&[selection],domain,limit,p,b,c)?;
+                    if let NestedCapture::Complete(value)=&actual{
+                        b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                    }
                     actual
-                }else{json!([])};
+                }else{NestedCapture::Complete(json!([]))};
                 Ok(Some((mesh,common,extra,support,interior)))
             })();
             b.live_bytes=prior;
@@ -669,12 +685,15 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
                 (OriginalCheck::Unresolved,_)|(_,OriginalCheck::Unresolved)=>{
                     unresolved_count+=1;"unresolved-original-comparison"
                 }
-                (OriginalCheck::Compatible(_),OriginalCheck::Compatible(_)) if interior.is_null()&&max_depth>1=>
-                    "compatible-awaiting-independent-nested-originals",
-                (OriginalCheck::Compatible(_),OriginalCheck::Compatible(_)) if interior.is_null()=>
+                (OriginalCheck::Compatible(_),OriginalCheck::Compatible(_)) if matches!(&interior,NestedCapture::AwaitingCavity)=>
                     "compatible-awaiting-independent-cavity-originals",
+                (OriginalCheck::Compatible(_),OriginalCheck::Compatible(_)) if matches!(&interior,NestedCapture::AwaitingIsland)=>
+                    "compatible-awaiting-independent-nested-originals",
+                (OriginalCheck::Compatible(_),OriginalCheck::Compatible(_)) if matches!(&interior,NestedCapture::NotCompared)=>
+                    return Err("E_INVARIANT: compatible nested topology lacks original comparison".into()),
                 _=>"compatible"
             };
+            let interior=interior.into_receipt().unwrap_or(Value::Null);
             outcomes.push(json!({"id":id,"state":state,
                 "topology":mesh.topology,"cavityCount":topology.1,"materialIslandCount":mesh.islands(),
                 "laminarTopologyDigest":if mesh.forest_digest.is_empty(){None}else{Some(mesh.forest_digest.as_str())},"checkedPairCount":mesh.pairs,"worldSignedVolume":mesh.volume}));

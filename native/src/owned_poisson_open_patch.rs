@@ -1103,7 +1103,11 @@ mod tests{
         edge_only.push(sample([0.3,0.3,0.5],7,1,true));
         let shared_edge_only=Evidence{samples:edge_only,rays:Vec::new(),reports:evidence.reports.clone()};
         assert!(surface(&shared_edge_only,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).is_err());
-        evidence.samples[4].point[2]=0.58;
+        // A contradictory depth on the same calibrated original pixel must
+        // travel along its viewing ray. Moving z alone shifts this off-axis
+        // ray outside the observed patch (at z=0.5, y is then below 0.2).
+        // Preserve the original direction and measurement uncertainty.
+        evidence.samples[4].point=scale(evidence.samples[4].point,0.58/0.5);
         assert!(surface(&evidence,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).is_err());
     }
 }

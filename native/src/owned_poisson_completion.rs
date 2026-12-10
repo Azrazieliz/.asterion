@@ -94,13 +94,22 @@ pub(super) fn split(
         }
     }
     drop(lineages);
+    // Validate the retained held-out authority before mutating either
+    // partition. A rejected split must leave the original bank intact.
+    let mut retained_heldout=0usize;
+    for sample in &evidence.samples{
+        b.charge(4,c)?;
+        if sample.heldout&&!ids.contains(&sample.source){
+            retained_heldout=retained_heldout.checked_add(1).ok_or("E_LIMIT: retained original held-out count")?;
+        }
+    }
+    if retained_heldout<p.minimum_heldout{
+        return Err("E_EVIDENCE: selection cannot remove the required original base held-out support".into());
+    }
     let mut selection=Evidence{samples:vec![],rays:vec![],reports:vec![]};
     evidence.samples.retain(|s|{if ids.contains(&s.source){selection.samples.push(s.clone());false}else{true}});
     evidence.rays.retain(|r|{if ids.contains(&r.source){selection.rays.push(r.clone());false}else{true}});
     evidence.reports.retain(|r|{if count(&r["source"]).is_ok_and(|i|ids.contains(&i)){selection.reports.push(r.clone());false}else{true}});
-    if evidence.samples.iter().filter(|s|s.heldout).count()<p.minimum_heldout{
-        return Err("E_EVIDENCE: selection cannot remove the required original base held-out support".into());
-    }
     Ok(selection)
 }
 
@@ -826,15 +835,33 @@ mod future_hidden_completion_fixtures{
     fn shared_original_work_cannot_select_a_hidden_wall_hypothesis()->Result<()>{
         let mut p=Policy::read(&tests::policy())?;
         p.closed_heldout_first_hit_sigma=Some(3.);p.minimum_heldout=1;
-        let desc=|id:usize,work:&str|json!({"source":id,"partition":"heldout","sourceGroup":format!("source:{id}"),
+        let desc=|id:usize,work:&str|json!({"source":id,"partition":"heldout","state":"source-asserted-measured","sourceGroup":format!("source:{id}"),
             "independentCaptureScope":{"sourceWork":work,"captureLineage":[format!("capture:{id}")] }});
         let mut e=Evidence{samples:vec![depth(0,true,[0.,0.,-1.],[0.,0.,0.2]),depth(1,true,[0.,0.,2.],[0.,0.,0.8])],
             rays:vec![],reports:vec![desc(0,"same"),desc(1,"same")]};
         let spec=json!({"schema":"asterion.hidden-solid-completions/1","selectionDepthSources":[1]});
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<24,1<<25);
-        assert!(split(&mut e,&spec,&p,&mut b,&c).is_err());
+        match split(&mut e,&spec,&p,&mut b,&c){
+            Err(e)=>assert!(e.to_string().contains("shares original work or capture lineage"),"{e}"),
+            Ok(_)=>panic!("dependent original must not be used for selection"),
+        }
         e.reports[1]=desc(1,"different");
+        // Separate negative case: independence cannot stand in for measurement.
+        e.reports[1]["state"]=json!("owned-inferred");
+        match split(&mut e,&spec,&p,&mut b,&c){
+            Err(e)=>assert!(e.to_string().contains("needs measured first-hit depth"),"{e}"),
+            Ok(_)=>panic!("inferred depth must not authorize selection"),
+        }
+        e.reports[1]=desc(1,"different");
+        p.minimum_heldout=2;
+        match split(&mut e,&spec,&p,&mut b,&c){
+            Err(e)=>assert!(e.to_string().contains("cannot remove the required original base held-out support"),"{e}"),
+            Ok(_)=>panic!("selection must preserve base authority"),
+        }
+        assert_eq!(e.samples.iter().map(|s|s.source).collect::<Vec<_>>(),vec![0,1]);
+        assert_eq!(e.reports.len(),2);
+        p.minimum_heldout=1;
         let selected=split(&mut e,&spec,&p,&mut b,&c)?;
         assert_eq!(selected.samples[0].source,1);
         assert_eq!(e.samples[0].source,0);
