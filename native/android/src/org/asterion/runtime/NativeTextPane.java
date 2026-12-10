@@ -82,6 +82,27 @@ final class NativeTextPane implements AutoCloseable {
         for(String key:new String[]{"lease","lease_epoch","generation","hostView","outputView"})if(page.has(key))q.put(key,page.get(key));
         return q;
     }
+    private static void verifyPinnedReply(JSONObject q,JSONObject reply)throws Exception{
+        if(!"asterion.native-text/1".equals(reply.getString("protocol"))||!q.getString("operation").equals(reply.getString("operation")))
+            throw new IOException("Unexpected native document operation.");
+        for(String key:new String[]{"namespace","revision","object"})
+            if(!q.getString(key).equals(reply.getString(key)))throw new IOException("Native document identity changed.");
+        for(String key:new String[]{"hostView","outputView","lease","lease_epoch","generation"})
+            if(q.has(key)&&!q.get(key).equals(reply.opt(key)))throw new IOException("Native document inspection route changed.");
+        if("read".equals(q.getString("operation"))){
+            if(q.getLong("start")!=reply.getLong("start")||
+                q.has("textPath")&&!q.getString("textPath").equals(reply.getString("textPath"))||
+                q.has("sha256")&&!q.getString("sha256").equals(reply.getString("sha256")))
+                throw new IOException("Native document cursor or digest changed.");
+        }else if("select".equals(q.getString("operation"))){
+            JSONObject chosen=reply.getJSONObject("selection"),range=chosen.getJSONObject("textRange");
+            for(String key:new String[]{"namespace","revision","object","hostView","outputView","lease","lease_epoch","generation"})
+                if(q.has(key)&&!q.get(key).equals(chosen.opt(key)))throw new IOException("Native passage source changed.");
+            if(!q.getString("textPath").equals(range.getString("path"))||!q.getString("sha256").equals(range.getString("sha256"))||
+                q.getLong("start")!=range.getLong("start")||q.getLong("end")!=range.getLong("end")||!q.getString("text").equals(range.getString("text")))
+                throw new IOException("The native answer selected a different literal interval.");
+        }
+    }
     private void display(JSONObject actual)throws Exception{
         if(!"asterion.native-text/1".equals(actual.getString("protocol"))||!"unicode-scalar".equals(actual.getString("offsetUnit")))throw new IOException("The native document range is unavailable.");
         String literal=actual.getString("text");long start=actual.getLong("start"),end=actual.getLong("end");
@@ -106,12 +127,12 @@ final class NativeTextPane implements AutoCloseable {
         load(request("read").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256")).put("start",start).put("maximumCharacters",CHARACTERS));
     }catch(Exception error){failure(error);}}
     private void compare(){if(disposed||dialog==null||busy)return;try{JSONObject q=request("compare").put("open",true);final long ticket=++generation;busy=true;
-        worker.execute(()->{try{JSONObject actual=new JSONObject(file.request(q.toString()));host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;show(actual);});}
+        worker.execute(()->{try{JSONObject actual=new JSONObject(file.request(q.toString()));verifyPinnedReply(q,actual);host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;show(actual);});}
             catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
     }catch(Exception error){failure(error);}}
     private void load(JSONObject q){
         if(disposed||dialog==null||busy)return;busy=true;final long ticket=++generation;previous.setEnabled(false);next.setEnabled(false);ask.setEnabled(false);correct.setEnabled(false);
-        worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));result.put("structureAfter",q.optLong("structureAfter",0));
+        worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));verifyPinnedReply(q,result);result.put("structureAfter",q.optLong("structureAfter",0));
             host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;try{display(result);}catch(Exception error){failure(error);}});
         }catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
     }
@@ -128,7 +149,7 @@ final class NativeTextPane implements AutoCloseable {
                 .put("start",page.getLong("start")+literal.codePointCount(0,a)).put("end",page.getLong("start")+literal.codePointCount(0,z))
                 .put("text",literal.substring(a,z)).put("ask",askQuestion).put("prepareRevision",revision);
             final long ticket=++generation;busy=true;
-            worker.execute(()->{try{JSONObject reply=new JSONObject(file.request(q.toString()));host.post(()->{
+            worker.execute(()->{try{JSONObject reply=new JSONObject(file.request(q.toString()));verifyPinnedReply(q,reply);host.post(()->{
                 if(disposed||dialog==null||ticket!=generation)return;busy=false;
                 try{if(askQuestion){JSONObject prompt=reply.getJSONObject("commandPrompt");dialog.dismiss();conversation.open(prompt);}
                     else if(revision){chooseCorrection(reply.getJSONArray("revisionChoices"),reply.getJSONObject("selection"));}
@@ -154,10 +175,16 @@ final class NativeTextPane implements AutoCloseable {
     private void showContext(JSONObject range)throws Exception{
         JSONArray links=range.getJSONArray("links");LinearLayout content=new LinearLayout(host.getContext());content.setOrientation(LinearLayout.VERTICAL);int[] used={0,0};
         if(links.length()>1024)throw new IOException("Select a narrower passage to inspect its complete semantic context.");
+        TextView excerpt=new TextView(host.getContext());excerpt.setText(range.getString("text"));excerpt.setTextIsSelectable(true);content.addView(excerpt);
         if(links.length()==0){TextView label=new TextView(host.getContext());label.setText("No semantic correspondence is recorded for this selected interval.");content.addView(label);}
         for(int i=0;i<links.length();i++){JSONObject link=links.getJSONObject(i);TextView label=new TextView(host.getContext());
-            label.setText(link.getString("kind")+" · "+link.getLong("start")+"–"+link.getLong("end"));label.setTextIsSelectable(true);content.addView(label);
-            appendContext(content,link.getJSONObject("native"),0,used);}
+            String kind=link.getString("kind");
+            label.setText(label(kind)+" · "+link.getLong("start")+"–"+link.getLong("end")+"\n"+link.getString("path"));label.setTextIsSelectable(true);content.addView(label);
+            if("attributed-source-evidence".equals(kind)||"conditional-source-inference".equals(kind)){
+                TextView distinction=new TextView(host.getContext());
+                distinction.setText("conditional-source-inference".equals(kind)?"Conditional inference, not an asserted source fact.":"Attributed source record, not a finding of truth.");content.addView(distinction);
+            }
+            appendContext(content,link.get("native"),0,used);}
         ScrollView scroll=new ScrollView(host.getContext());scroll.addView(content);
         if(contextDialog!=null)contextDialog.dismiss();contextDialog=new AlertDialog.Builder(host.getContext()).setTitle("Passage context").setView(scroll).setPositiveButton("Close",null).create();contextDialog.show();
     }

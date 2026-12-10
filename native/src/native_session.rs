@@ -133,6 +133,55 @@ mod result_consumption_projection_fixtures{
     }
 }
 
+// Strip routing metadata before entering the already restricted child,
+// then return the exact read-only route with its document cursor/selection.
+// Without it, a subsequent page request goes to the receiver as a foreign
+// query instead of to the retained-output session that owns these text bytes.
+fn retain_forwarded_text_route(request:&Value,result:&mut Value)->Result<()>{
+    if result["protocol"]!="asterion.native-text/1"||result["operation"]!=request["operation"].as_str().unwrap_or("read")||
+        result["conversationAvailable"]!=false||result["retainedCorrectionAvailable"]!=false||result.get("commandPrompt").is_some(){
+        return Err("E_PERMISSION: retained written result is an inspection route only".into());
+    }
+    for key in ["namespace","revision","object"]{
+        if request[key].as_str().is_none_or(str::is_empty)||result[key]!=request[key]{
+            return Err("E_SCOPE: retained written result changed its exact source pin".into());
+        }
+    }
+    if result["operation"]=="select"{
+        let selected=result["selection"].as_object_mut().ok_or("E_INTEGRITY: exact retained text selection")?;
+        for key in ["namespace","revision","object"]{
+            if selected.get(key)!=request.get(key){return Err("E_SCOPE: forwarded selection changed its exact written source".into());}
+        }
+        selected.insert("outputView".into(),json!(true));
+    }
+    result["outputView"]=json!(true);
+    Ok(())
+}
+
+#[cfg(test)]
+mod forwarded_text_route_fixtures{
+    use super::*;
+    #[test]
+    fn retained_text_read_and_selected_passage_keep_read_only_route_without_extra_rights(){
+        let mut request=json!({"namespace":"owner","revision":"exact","object":"document","outputView":true,"operation":"read"});
+        let mut page=json!({"protocol":"asterion.native-text/1","operation":"read","namespace":"owner",
+            "revision":"exact","object":"document","conversationAvailable":false,"retainedCorrectionAvailable":false});
+        retain_forwarded_text_route(&request,&mut page).unwrap();
+        assert_eq!(page["outputView"],true);
+        request["operation"]=json!("select");
+        page["operation"]=json!("select");
+        page["selection"]=json!({"namespace":"owner","revision":"exact","object":"document"});
+        retain_forwarded_text_route(&request,&mut page).unwrap();
+        assert_eq!(page["selection"]["outputView"],true);
+        let mut wrong=page.clone();
+        wrong["selection"]["revision"]=json!("other");
+        assert!(retain_forwarded_text_route(&request,&mut wrong).is_err());
+        let mut privileged=page;
+        privileged["conversationAvailable"]=json!(true);
+        assert!(retain_forwarded_text_route(&request,&mut privileged).is_err());
+    }
+}
+
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
 }
@@ -979,6 +1028,7 @@ impl NativeSession {
             let mut result=target.request_after_host(&selected,cancel,host_work,false)?;
             if matches!(q["method"].as_str(),Some("derivativeDescribe"|"derivativeSelect"|"derivativeValidate")){result["readLease"]=json!({"outputView":true});}
             if q["method"]=="resultPick"&&result["target"].is_object(){result["target"]["outputView"]=json!(true);}
+            if q["method"]=="nativeText"{retain_forwarded_text_route(&q,&mut result)?;}
             return Ok(result);
         }
         // A newly constructed target is an independently authorized native

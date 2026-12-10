@@ -538,7 +538,6 @@ async function mesh(card, expanded) {
     const play = button("Play", node => { playing = !playing; node.textContent = playing ? "Pause" : "Play"; cancelAnimationFrame(playback); if (playing) { lastTick = performance.now(); playback = requestAnimationFrame(tick); } });
     looping.onchange = () => { loopAnimation = looping.checked; schedule(); }; clipPicker.onchange = setClip; seek.oninput = () => { time = Number(seek.value); clock.textContent = timeLabel(time); state.selection = { ...card.handle, animation: animationIndex, time }; selectionCaption(); schedule(); };
     timeline.append(clipPicker, play, seek, clock, label); box.append(timeline); setClip(); }
-  const pin=nativePin(card);
   if(state.file.profile==="E03"&&card.native.role==="executable.results"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
     try{const offer=await rpc("nativeRetainedSurfaceCorrection",{...pin,operation:"prepare",object:card.id});
       if(offer.available)box.append(button("Correct selected native surface",()=>retainedSurfaceCorrection(card,offer,box,expanded)));
@@ -961,12 +960,79 @@ function controls(card) {
     input.oninput = () => { draft.controls[control.id] = Number(input.value); output.textContent = input.value; }; row.append(label, input, output); box.append(row); if (control.description) box.append(el("p", control.description, "copy"));
   } return box;
 }
+function requirePinnedNativeText(request, reply) {
+  if(reply.protocol!=="asterion.native-text/1"||reply.operation!==request.operation||
+      ["namespace","revision","object"].some(key=>reply[key]!==request[key])||
+      ["lease","lease_epoch","generation","hostView","outputView"].some(key=>request[key]!=null&&reply[key]!==request[key]))
+    throw Error("The native document response changed its exact source or inspection route.");
+  if(request.operation==="select"){
+    const selected=reply.selection, range=selected?.textRange;
+    if(!range||["namespace","revision","object"].some(key=>selected[key]!==request[key])||
+        ["lease","lease_epoch","generation","hostView","outputView"].some(key=>request[key]!=null&&selected[key]!==request[key])||
+        range.path!==request.textPath||range.sha256!==request.sha256||range.start!==request.start||range.end!==request.end||range.text!==request.text||
+        !Array.isArray(range.links)||range.links.length>1024)
+      throw Error("The selected text changed its exact literal interval or native context.");
+  }else if(request.operation==="read"){
+    if(reply.offsetUnit!=="unicode-scalar"||reply.start!==(request.start??0)||
+        (request.textPath!=null&&reply.textPath!==request.textPath)||(request.sha256!=null&&reply.sha256!==request.sha256)||
+        !Array.isArray(reply.structure)||reply.structure.length>128)
+      throw Error("The native document page changed its cursor, digest or structure scope.");
+  }
+  return reply;
+}
+function textContextFields(value,depth=0){
+  if(value===null||typeof value!=="object")return el("p",display(value),"copy");
+  if(depth===24) return el("p","This field exceeds the interface’s nesting bound.","caption");
+  const box=el("div"), list=el("div"), nav=el("div",null,"actions");
+  const keys=Object.keys(value).filter(key=>!["tokens","seed","contextDigest","sourceRevision","candidateRevision"].includes(key));
+  const page=after=>{
+    list.replaceChildren();nav.replaceChildren();
+    for(const key of keys.slice(after,after+16)){
+      const item=value[key], label=Array.isArray(value)?String(Number(key)+1):words(key);
+      if(item!==null&&typeof item==="object"){
+        const branch=el("details",null,"native-details");
+        branch.append(el("summary",label));
+        branch.ontoggle=()=>{if(branch.open&&branch.children.length===1)branch.append(textContextFields(item,depth+1));};
+        list.append(branch);
+      }else{
+        const row=el("p",null,"copy");row.append(el("strong",label+": "),document.createTextNode(display(item)));list.append(row);
+      }
+    }
+    if(after>0)nav.append(button("Previous fields",()=>page(after-16)));
+    if(after+16<keys.length)nav.append(button("More fields",()=>page(after+16)));
+  };
+  box.append(list,nav);page(0);return box;
+}
+function nativeSelectedTextContext(range){
+  const block=el("section",null,"detail-section"), rows=el("div"), nav=el("div",null,"actions");
+  block.append(el("h3","Selected passage"),el("blockquote",range.text),el("h3","Recorded semantic context"),rows,nav);
+  const links=range.links;
+  if(!links.length){rows.append(el("p","No semantic correspondence is recorded for this interval.","caption"));return block;}
+  const page=after=>{
+    rows.replaceChildren();nav.replaceChildren();
+    for(const entry of links.slice(after,after+12)){
+      const observed=el("details",null,"native-details");
+      observed.append(el("summary",words(entry.kind)+" · "+entry.start+"–"+entry.end));
+      observed.ontoggle=()=>{
+        if(!observed.open||observed.children.length!==1)return;
+        observed.append(el("p",entry.path,"caption"));
+        if(entry.kind==="attributed-source-evidence")observed.append(el("p","An attributed source record, not a finding of truth.","caption"));
+        if(entry.kind==="conditional-source-inference")observed.append(el("p","A conditional inference, not an asserted source fact.","caption"));
+        observed.append(textContextFields(entry.native));
+      };
+      rows.append(observed);
+    }
+    if(after>0)nav.append(button("Previous semantic links",()=>page(after-12)));
+    if(after+12<links.length)nav.append(button("More semantic links",()=>page(after+12)));
+  };
+  page(0);return block;
+}
 async function textView(card) {
   const box = el("div", null, "native-document"), text = el("pre", null, "document native-document-text"), navigation = el("nav", null, "document-nav"),
     toolbar = el("div", null, "view-controls"), position = el("output"), selected = el("output", null, "caption"), scope = card.viewScope;
   navigation.setAttribute("aria-label", "Written work structure"); text.tabIndex = 0; text.setAttribute("aria-label", "Actual authored text; select a passage");
   position.setAttribute("aria-live", "polite"); selected.setAttribute("aria-live", "polite"); let page = null, generation = 0, selectionTicket = 0;
-  let correctionSelection = null;
+  let correctionSelection = null, shownSelection = null;
   const correctionForm = el("section",null,"production-form"), corrections = el("div",null,"operation-result");
   const correct = button("Correct selected text",async node=>{
     if(!correctionSelection)return;
@@ -974,6 +1040,7 @@ async function textView(card) {
     try{
       const prepared=await rpc("nativeText",{...captured.request,prepareRevision:true},request.signal);
       if(scope.disposed||ticket!==selectionTicket||revision!==generation)return;
+      requirePinnedNativeText(captured.request,prepared);
       if(JSON.stringify(prepared.selection)!==JSON.stringify(captured.selection))throw new Error("The native correction no longer points to the exact selected passage.");
       const choices=prepared.revisionChoices||[];
       if(!choices.length)throw new Error("No compatible protected Writing action is available.");
@@ -1019,11 +1086,12 @@ async function textView(card) {
       text: captured.text.slice(start, end) };
     const result = await rpc("nativeText",selectionRequest,request.signal);
     if (scope.disposed || revision !== generation || ticket !== selectionTicket) return;
-    state.selection = { ...result.selection, ...nativePin(card) }; state.card = card; selectionCaption();
+    requirePinnedNativeText(selectionRequest,result);
+    state.selection = { ...result.selection, ...nativePin(card) }; shownSelection=state.selection; state.card = card; selectionCaption();
     selected.textContent = `Selected ${result.selection.textRange.end - result.selection.textRange.start} characters`;
     if(result.retainedCorrectionAvailable){correctionSelection={request:selectionRequest,selection:result.selection};correct.hidden=false;correct.disabled=false;}
     else correct.hidden=true;
-    await showContext(card, { selectedText: result.selection.textRange.text, semanticLinks: result.selection.textRange.links });
+    await showContext(card, { textRange: result.selection.textRange });
   };
   const read = async changes => {
     const ticket = ++generation; selectionTicket++;
@@ -1032,6 +1100,9 @@ async function textView(card) {
       ...(page ? { textPath: page.textPath, sha256: page.sha256, start: page.start, structureAfter: page.structureAfter || 0 } : {}), ...changes };
     if (changes?.textPath && changes.textPath !== page?.textPath) delete q.sha256;
     const value = await rpc("nativeText", q, request.signal); if (scope.disposed || ticket !== generation) return;
+    requirePinnedNativeText(q,value);
+    if(shownSelection&&state.selection===shownSelection){state.selection=card.handle;state.card=card;selectionCaption();by("context").hidden=true;}
+    shownSelection=null;
     page = { ...value, structureAfter: q.structureAfter || 0 }; text.textContent = page.text; selected.textContent = "";
     position.textContent = `${page.start + (page.characters ? 1 : 0)}–${page.end} of ${page.characters} characters`;
     previous.disabled = page.start === 0; next.disabled = page.next == null;
@@ -2627,6 +2698,7 @@ async function expand(card) { dispose(true); const scope = viewScope(true); card
 function selectionCaption() { const selected = state.selection, parts = [state.card?.title || state.file?.title || "This file"]; if (selected?.feature) parts.push(selected.feature); if (selected?.time !== undefined) parts.push(timeLabel(selected.time)); const quote = selected?.textRange?.text || selected?.text; if (quote) parts.push(`“${quote.slice(0, 100)}”`); by("selection-caption").textContent = parts.join(" · "); }
 async function showContext(card, context, related = []) {
   by("context-title").textContent = card.title; by("context-content").replaceChildren();
+  if(context.textRange)by("context-content").append(nativeSelectedTextContext(context.textRange));
   for (const key of ["requirements", "dependencies", "variation", "interaction", "verification", "evidence", "provenance"]) { const value = context[key] ?? card.native?.[key]; if (value == null) continue; const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(value)); by("context-content").append(section); }
   if (context.correspondences?.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Corresponding representations")); for (const relation of context.correspondences) section.append(sourceButton(relation.representation, relation.native?.title, card)); by("context-content").append(section); }
   if (card.relations?.length || context.relations?.length) by("context-content").append(relationships(context.relations || card.relations, card));
