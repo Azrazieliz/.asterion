@@ -7,6 +7,7 @@ use super::learning_cycle::Work;
 
 #[path="native_corpus_assets.rs"]mod assets;
 #[path="native_nexus_corpus.rs"]mod nexus;
+#[path="native_corpus_prepared_cache.rs"]mod prepared_cache;
 
 fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut result=json!({"protocol":"asterion.native-corpus-acquisition/1","job":state["id"],"sourceNamespace":state["owner"],
@@ -399,7 +400,7 @@ impl NativeSession{
         }
         Ok(json!({"namespace":result["namespace"],"revision":result["revision"],"object":result["object"],"count":result["count"],"indexDigest":result["indexDigest"]}))
     }
-    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,mut cache:Option<&mut prepared_cache::Cache<'_>>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
         let metric=character_identity.is_some();
         let purpose=if metric{"construct_owned_file"}else{"train_owned_candidate"};
@@ -547,51 +548,125 @@ impl NativeSession{
         }
         let prepared=profile["payload"]["data"]["nativePreparationOperations"].as_object().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
         let _sources=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: actual source preparation ownership")?)?;
+        let preparations=row["preparations"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual paired source transformations required")?;
+        let cache_key=if let Some(cache)=cache.as_deref().filter(|cache|cache.maximum_entry()>=1024&&
+            row["memoryRights"]["remember"]!=false&&sources.values().all(|source|source["memoryRights"]["remember"]!=false)){
+            Some(cache.key(&json!({"producer":self.source.namespace(),"revision":self.source.revision(),"corpus":corpus,
+                "ordinal":ordinal,"index":result["indexDigest"],"sample":result["sampleDigest"],"purpose":purpose,
+                "rights":row["rightsReceipt"],"sources":handles.iter().map(|(name,handle)|(name,prepared_cache::resource_pin(handle))).collect::<BTreeMap<_,_>>(),
+                "preparations":preparations}),b)?)
+        }else{None};
+        let cached=match (cache_key.as_deref(),cache.as_deref()){
+            (Some(key),Some(bank))=>bank.load(key,self,b)?,
+            _=>None,
+        };
         let mut fields=serde_json::Map::new();let mut receipts=Vec::new();let mut used=BTreeSet::new();let mut bytes=0u64;let mut field_retention=Vec::new();
-        for preparation in row["preparations"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual paired source transformations required")?{
-            b.branch()?;let operation=operative::field(preparation,"operation")?;let enrolled=prepared.get(operation).ok_or("E_PERMISSION: raw preparation is not an actual owned mechanism")?;
-            let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual raw preparation export")?;
-            if enrolled["mechanism"]!=export.object.to_string(){return Err("E_INTEGRITY: source preparation enrollment differs from actual signed export".into());}
-            let source=operative::field(preparation,"source")?;let handle=handles.get(source).ok_or("E_PERMISSION: preparation source outside actual paired evidence")?;used.insert(source.to_owned());
-            if (enrolled["modality"]=="native-record")!=(sources[source]["kind"]=="native-record"){return Err("E_TYPE: native labels and original media need their actual source preparation path".into());}
-            let selection=select(&preparation["selection"],&Value::Object(originals.clone()),b,0)?;
-            let request=json!({"operation":operation,"revision":self.source.revision(),"inputs":{"resource":handle,"selection":selection,"revision":self.source.revision()}});
-            require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
-            let output=self.invoke_metered(&request,b,cancel.clone())?;
-            require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
-            // These exact observations become independently portable learned
-            // parameters and owned evidence. Local-only temporary clipping
-            // cannot be widened into an exported acquisition artifact.
-            self.check_output_retention(&output["dependencies"],"export",cancel)?;
-            if output["result"]["canonicalWrite"]!=false||output["result"]["empiricalTruthNotInvented"]!=true||output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["source"]["resource"]!=*handle{
-                return Err("E_INTEGRITY: actual raw preparation lost original authority, source or selection".into());
-            }
-            // Bind the consumed observation to the independent source query,
-            // not merely the preparation provider's asserted authority flags.
-            let observed=&output["result"]["source"];
-            if output["receipt"].is_null(){return Err("E_INTEGRITY: actual raw preparation receipt absent".into());}
-            if sources[source]["kind"]=="original-media"{
-                let original=&originals[source];
-                if observed["sha256"]!=original["sha256"]||observed["bytes"]!=original["size"]||
-                    observed["mime"]!=original["mime"]||observed["selection"]!=selection||
-                    observed["modality"]!=enrolled["modality"]||
-                    observed.get("decodedSourceSha256").is_some_and(|digest|digest!=&original["sha256"]){
-                    return Err("E_INTEGRITY: prepared observation differs from actual pinned original or selection".into());
+        if let Some((mut cached,resident))=cached{
+            // A historical projection is not a source lease. Reestablish
+            // live export retention on each exact consumed source and
+            // reconstruct receipts with *current* transient handles.
+            field_retention.push(resident);
+            receipts=std::mem::take(cached["preparation"].as_array_mut().filter(|rows|rows.len()==preparations.len())
+                .ok_or("E_INTEGRITY: retained preparation incidence")?);
+            fields=std::mem::take(cached["fields"].as_object_mut().filter(|rows|!rows.is_empty())
+                .ok_or("E_INTEGRITY: retained prepared fields")?);
+            for (record,preparation) in receipts.iter_mut().zip(preparations){
+                b.branch()?;
+                let source=operative::field(preparation,"source")?;let operation=operative::field(preparation,"operation")?;
+                let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual raw preparation export")?;
+                let enrolled=prepared.get(operation).ok_or("E_PERMISSION: retained preparation is outside current owned enrollment")?;
+                if enrolled["mechanism"]!=export.object.to_string()||record["operation"]!=operation||
+                    record["source"]!=source||record["fields"]!=preparation["fields"]{
+                    return Err("E_INTEGRITY: retained projection no longer obeys its exact signed preparation".into());
                 }
-            }else if output["result"]["fields"]["native"]!=originals[source]{
-                return Err("E_INTEGRITY: prepared native label differs from actual signed source record".into());
+                Digest::from_str(operative::field(record,"execution")?)?;
+                let handle=handles.get(source).ok_or("E_PERMISSION: retained projection original is outside actual source scope")?;
+                if used.insert(source.to_owned()){
+                    require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+                    let mut query=handle.clone();query["id"]=handle["object"].clone();
+                    let actual=if sources[source]["kind"]=="native-record"{
+                        query["operation"]=json!("get");
+                        let current=self.query_metered_retained(&query,b,cancel.clone(),"export")?;
+                        let row=current["records"].as_array().filter(|rows|rows.len()==1)
+                            .ok_or("E_INTEGRITY: actual renewed original record scope")?;
+                        row[0]==originals[source]
+                    }else{
+                        query["operation"]=json!("resourceInfo");
+                        let current=self.query_metered_retained(&query,b,cancel.clone(),"export")?;
+                        current["info"]==originals[source]
+                    };
+                    if !actual{return Err("E_STALE: exact original changed while refreshing cached preparation authority".into());}
+                }
+                let observed=record["sourceObservation"].as_object_mut().ok_or("E_INTEGRITY: retained preparation source observation")?;
+                observed.insert("resource".into(),handle.clone());
             }
-            let held=crate::native_program::value_bytes(&output,b.limits.memory_bytes,0)?;let _output=self.reserve_external(held)?;
-            for(name,pointer)in preparation["fields"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual prepared field bindings")?{
-                let pointer=pointer.as_str().filter(|value|value.starts_with('/')).ok_or("E_TYPE: exact observed preparation field pointer")?;
-                let value=output["result"]["fields"].pointer(pointer).ok_or("E_EVIDENCE: requested actual training field is absent")?;
-                let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;bytes=bytes.checked_add(extent).ok_or("E_LIMIT: actual paired training fields")?;
-                if bytes>maximum||bytes>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: actual complete prepared sample grant".into());}
-                field_retention.push(self.reserve_external(extent.checked_add(1024).ok_or("E_LIMIT: retained preparation field")?)?);
-                if fields.insert(name.clone(),value.clone()).is_some(){return Err("E_CONFLICT: actual paired field would be overwritten by another source".into());}
+        }else{
+            let mut transferable=cache_key.is_some();
+            for preparation in preparations{
+                b.branch()?;let operation=operative::field(preparation,"operation")?;let enrolled=prepared.get(operation).ok_or("E_PERMISSION: raw preparation is not an actual owned mechanism")?;
+                let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual raw preparation export")?;
+                if enrolled["mechanism"]!=export.object.to_string(){return Err("E_INTEGRITY: source preparation enrollment differs from actual signed export".into());}
+                let source=operative::field(preparation,"source")?;let handle=handles.get(source).ok_or("E_PERMISSION: preparation source outside actual paired evidence")?;used.insert(source.to_owned());
+                if (enrolled["modality"]=="native-record")!=(sources[source]["kind"]=="native-record"){return Err("E_TYPE: native labels and original media need their actual source preparation path".into());}
+                let selection=select(&preparation["selection"],&Value::Object(originals.clone()),b,0)?;
+                let request=json!({"operation":operation,"revision":self.source.revision(),"inputs":{"resource":handle,"selection":selection,"revision":self.source.revision()}});
+                require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+                let output=self.invoke_metered(&request,b,cancel.clone())?;
+                require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+                // These exact observations become independently portable learned
+                // parameters and owned evidence. Local-only temporary clipping
+                // cannot be widened into an exported acquisition artifact.
+                self.check_output_retention(&output["dependencies"],"export",cancel)?;
+                transferable&=prepared_cache::original_only(&output["dependencies"],handle);
+                if output["result"]["canonicalWrite"]!=false||output["result"]["empiricalTruthNotInvented"]!=true||output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["source"]["resource"]!=*handle{
+                    return Err("E_INTEGRITY: actual raw preparation lost original authority, source or selection".into());
+                }
+                // Bind the consumed observation to the independent source query,
+                // not merely the preparation provider's asserted authority flags.
+                let observed=&output["result"]["source"];
+                if output["receipt"].is_null(){return Err("E_INTEGRITY: actual raw preparation receipt absent".into());}
+                if sources[source]["kind"]=="original-media"{
+                    let original=&originals[source];
+                    if observed["sha256"]!=original["sha256"]||observed["bytes"]!=original["size"]||
+                        observed["mime"]!=original["mime"]||observed["selection"]!=selection||
+                        observed["modality"]!=enrolled["modality"]||
+                        observed.get("decodedSourceSha256").is_some_and(|digest|digest!=&original["sha256"]){
+                        return Err("E_INTEGRITY: prepared observation differs from actual pinned original or selection".into());
+                    }
+                }else if output["result"]["fields"]["native"]!=originals[source]{
+                    return Err("E_INTEGRITY: prepared native label differs from actual signed source record".into());
+                }
+                let held=crate::native_program::value_bytes(&output,b.limits.memory_bytes,0)?;let _output=self.reserve_external(held)?;
+                for(name,pointer)in preparation["fields"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual prepared field bindings")?{
+                    let pointer=pointer.as_str().filter(|value|value.starts_with('/')).ok_or("E_TYPE: exact observed preparation field pointer")?;
+                    let value=output["result"]["fields"].pointer(pointer).ok_or("E_EVIDENCE: requested actual training field is absent")?;
+                    let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;bytes=bytes.checked_add(extent).ok_or("E_LIMIT: actual paired training fields")?;
+                    if bytes>maximum||bytes>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: actual complete prepared sample grant".into());}
+                    field_retention.push(self.reserve_external(extent.checked_add(1024).ok_or("E_LIMIT: retained preparation field")?)?);
+                    if fields.insert(name.clone(),value.clone()).is_some(){return Err("E_CONFLICT: actual paired field would be overwritten by another source".into());}
+                }
+                receipts.push(json!({"operation":operation,"source":source,"sourceObservation":output["result"]["source"],
+                    "execution":operative::digest("native-acquisition-preparation-execution",&output["receipt"])?,"fields":preparation["fields"]}));
             }
-            receipts.push(json!({"operation":operation,"source":source,"sourceObservation":output["result"]["source"],
-                "execution":operative::digest("native-acquisition-preparation-execution",&output["receipt"])?,"fields":preparation["fields"]}));
+            require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+            if transferable&&used==sources.keys().cloned().collect(){
+                if let (Some(key),Some(bank))=(cache_key.as_deref(),cache.as_deref_mut()){
+                    let held=receipts.iter().try_fold(0u64,|sum,row|->Result<u64>{
+                        sum.checked_add(crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?)
+                            .ok_or_else(||"E_LIMIT: retained preparation receipts".into())
+                    })?;
+                    if bytes.checked_add(held).is_some_and(|extent|extent<=bank.maximum_entry()){
+                        let _cache_scope=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: prepared receipt copy")?)?;
+                        let mut stripped=receipts.clone();let mut allowed=true;
+                        for row in &mut stripped{
+                            row["sourceObservation"].as_object_mut().ok_or("E_INTEGRITY: native preparation source observation")?.remove("resource");
+                            allowed&=prepared_cache::transferable(row,b,0)?;
+                        }
+                        for value in fields.values(){allowed&=prepared_cache::transferable(value,b,0)?;}
+                        if allowed{bank.save(key,&fields,&stripped,self,b)?;}
+                    }
+                }
+            }
         }
         require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
         if used!=sources.keys().cloned().collect(){return Err("E_EVIDENCE: claimed acquisition source was never actually consumed".into());}
@@ -828,7 +903,7 @@ impl NativeSession{
                     if !metric&&metric_exclusion.is_null()&&!metric_roots.is_empty(){
                         metric_exclusion=json!({"groups":metric_groups,"evidence":metric_roots});
                     }
-                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,b,&cancel)?;
+                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,b,&cancel)?;
                     initial_bindings.insert((corpus,ordinal),json!({"corpus":corpus,"ordinal":ordinal,"sampleDigest":sample["sampleDigest"],
                         "use":reference["use"],"requestedRoots":reference_roots(reference)?.map(|roots|roots.into_iter().collect::<Vec<_>>()),
                         "observedRoots":sample["evidence"]}));
@@ -925,6 +1000,7 @@ impl NativeSession{
                 let checkpoint=&state["acquisitionCheckpoint"];let requested=expected_window(&checked.recipe,checkpoint,&counts)?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
                 let mut prepared=BTreeMap::<(&str,u64),Arc<Value>>::new();
+                let mut preparation_cache=prepared_cache::Cache::open(work,configuration,state,b)?;
                 let maximum_sample_bytes=state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"]
                     .as_u64().ok_or("E_MODEL: actual owned sample extent")?;
                 for(name,ordinal)in requested{
@@ -942,7 +1018,7 @@ impl NativeSession{
                     let actual=if let Some(row)=prepared.get(&(corpus,ordinal)){
                         Arc::clone(row)
                     }else{
-                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],b,&cancel)?;
+                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],Some(&mut preparation_cache),b,&cancel)?;
                         let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
                         if sample_bytes>maximum_sample_bytes{
                             return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
@@ -980,6 +1056,7 @@ impl NativeSession{
                 }
                 state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"sampleCursors":outcome["result"]["checkpoint"]["cursors"],"last":outcome["result"]["last"],"dispatch":outcome["result"]["dispatch"],"receipt":outcome["receipt"]});
                 state["corpora"]=json!(banks);
+                state["preparedObservationCache"]=preparation_cache.index();
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}
             }
             "fitting"=>{

@@ -1,0 +1,179 @@
+//! Disposable, scoped preparation projections. The signed acquisition Work
+//! checkpoint admits exact slot digests; the sidecar is never source authority.
+use super::*;
+use sha2::{Digest as HashDigest,Sha256};
+use std::io::{Read,Write};
+
+const DEFAULT_SLOTS:usize=32;
+const CACHE_SCHEMA:&str="asterion.scoped-preparation-cache/1";
+
+pub(super) struct Cache<'a>{work:&'a Work,scope:String,slots:usize,limit:u64,entries:serde_json::Map<String,Value>}
+impl<'a> Cache<'a>{
+    pub(super) fn open(work:&'a Work,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<Self>{
+        // Half of each slot's share leaves room for atomic replacement
+        // inside the already granted private journal.
+        let maximum=configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: current acquisition journal extent")?;
+        let configured=configuration.get("preparedObservationCache");
+        let (slots,capacity)=if let Some(option)=configured{
+            let count=option["maximumEntries"].as_u64().filter(|n|*n>0&&*n<=8192&&n.saturating_mul(512)<=maximum/4)
+                .ok_or("E_RESOURCE: actual prepared observation slot grant exceeds journal metadata")?;
+            let capacity=option["maximumBytes"].as_u64().filter(|n|*n<=work.storage/4)
+                .ok_or("E_RESOURCE: actual prepared observation cache exceeds its private journal share")?;
+            (usize::try_from(count)?,capacity)
+        }else{(DEFAULT_SLOTS,work.storage/8)};
+        let limit=(capacity/(2*slots as u64)).min(maximum).min(b.limits.memory_bytes/32);
+        let raw=&state["preparedObservationCache"];
+        let entries=if raw.is_null(){serde_json::Map::new()}else{
+            if raw["schema"]!=CACHE_SCHEMA{return Err("E_INTEGRITY: unknown signed prepared observation cache scope".into());}
+            let entries=raw["slots"].as_object().filter(|rows|rows.len()<=slots).ok_or("E_INTEGRITY: bounded signed preparation slot table")?;
+            for(name,row)in entries{
+                b.branch()?;
+                if name!=&slot(operative::field(row,"key")?,slots)?||row["bytes"].as_u64().is_none_or(|n|n==0)||
+                    row["sha256"].as_str().is_none_or(|v|Digest::from_str(v).is_err()){
+                    return Err("E_INTEGRITY: signed prepared observation slot identity".into());
+                }
+            }
+            entries.clone()
+        };
+        let scope=operative::digest("native-preparation-work-scope",&json!({
+            "job":state["id"],"scope":state["scope"],"baseline":state["baseline"],"requestDigest":state["requestDigest"]
+        }))?;
+        Ok(Self{work,scope,slots,limit,entries})
+    }
+    pub(super) fn index(self)->Value{if self.entries.is_empty(){Value::Null}else{json!({"schema":CACHE_SCHEMA,"slots":self.entries})}}
+    pub(super) fn key(&self,source:&Value,b:&mut Budget<'_>)->Result<String>{
+        let extent=crate::native_program::value_bytes(source,b.limits.memory_bytes,0)?;
+        b.charge(extent.checked_mul(4).ok_or("E_LIMIT: exact preparation key work")?,0)?;
+        operative::digest("native-scoped-preparation-input",&json!({"scope":self.scope,"source":source,
+            "runtime":[env!("CARGO_PKG_VERSION"),std::env::consts::ARCH,std::env::consts::OS],
+            "numericCompiler":option_env!("ASTERION_NUMERIC_RUST_BUILD"),"numericFlags":option_env!("ASTERION_NUMERIC_RUST_FLAGS")}))
+    }
+    pub(super) fn maximum_entry(&self)->u64{self.limit.saturating_mul(3)}
+    pub(super) fn load(&self,key:&str,session:&NativeSession,b:&mut Budget<'_>)->Result<Option<(Value,memory::Reservation)>>{
+        let name=slot(key,self.slots)?;
+        let Some(row)=self.entries.get(&name).filter(|r|r["key"]==key)else{return Ok(None);};
+        let size=row["bytes"].as_u64().ok_or("E_INTEGRITY: exact signed prepared observation extent")?;
+        if size>self.limit||size>b.limits.read_bytes.saturating_sub(b.read_bytes){return Ok(None);}
+        let path=self.work.root.join(format!("prepared-observation-{name}.json"));
+        let metadata=match std::fs::symlink_metadata(&path){
+            Ok(m)=>m,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(e.into())
+        };
+        if !metadata.file_type().is_file(){return Err("E_PERMISSION: private preparation slot must be a regular file".into());}
+        // Recovery can find a complete but uncommitted replacement under
+        // the same slot name. Neither it nor corrupt bytes are admitted.
+        if metadata.len()!=size{return Ok(None);}
+        let working=size.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: preparation cache input workspace")?;
+        let _raw=session.reserve_external(working)?;
+        let mut file=std::fs::File::open(&path)?;
+        let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size)?)?;
+        let mut block=[0u8;8192];
+        while (bytes.len()as u64)<size{
+            let part=usize::try_from(size-bytes.len()as u64)?.min(block.len());
+            b.charge(part as u64,part as u64)?;
+            file.read_exact(&mut block[..part])?;
+            bytes.extend_from_slice(&block[..part]);
+        }
+        if file.metadata()?.len()!=size||format!("{:x}",Sha256::digest(&bytes))!=row["sha256"].as_str().unwrap_or_default(){return Ok(None);}
+        // The verified signed digest binds the encoded bytes. Measure
+        // their exact JSON shape before decoding and carry the admitted
+        // reservation with the returned value until its consumer releases it.
+        let extent=operative::transactions::json_extent(&bytes,b)?;
+        let mut resident=session.reserve_external(extent)?;
+        let parsed:Value=serde_json::from_slice(&bytes)?;
+        resident.shrink(crate::native_program::value_bytes(&parsed,b.limits.memory_bytes,0)?)?;
+        if parsed["schema"]!=CACHE_SCHEMA||parsed["key"]!=key{return Err("E_INTEGRITY: committed preparation payload scope".into());}
+        Ok(Some((parsed,resident)))
+    }
+    pub(super) fn save(&mut self,key:&str,fields:&serde_json::Map<String,Value>,receipts:&[Value],session:&NativeSession,b:&mut Budget<'_>)->Result<()>{
+        if self.limit<1024{return Ok(());}
+        let name=slot(key,self.slots)?;
+        let mut size=1024u64;
+        for value in fields.values().chain(receipts){
+            b.branch()?;
+            size=size.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
+                .ok_or("E_LIMIT: exact prepared cache value size")?;
+            if size>self.maximum_entry()||size>b.limits.memory_bytes/16{return Ok(());}
+        }
+        let _body=session.reserve_external(size.checked_mul(2).ok_or("E_LIMIT: preparation cache projection workspace")?)?;
+        let body=json!({"schema":CACHE_SCHEMA,"key":key,"fields":fields,"preparation":receipts});
+        let (scratch,encoded)=crate::native_program::canonical_extent(&body,b.limits.memory_bytes,0)?;
+        if encoded>self.limit||encoded>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(());}
+        let _encoding=session.reserve_external(scratch.checked_mul(2).and_then(|n|n.checked_add(encoded))
+            .ok_or("E_LIMIT: exact preparation cache encoding workspace")?)?;
+        let bytes=operative::canonical(&body)?;
+        let length=u64::try_from(bytes.len())?;
+        if length==0||length>encoded{return Err("E_INTEGRITY: preparation cache encoding exceeded its measured extent".into());}
+        let label=format!("prepared-observation-{name}");
+        let path=self.work.root.join(format!("{label}.json"));
+        let scratch=self.work.root.join(format!("{label}.pending"));
+        for (file,discard) in [(&path,false),(&scratch,true)]{
+            match std::fs::symlink_metadata(file){
+                Ok(meta) if !meta.file_type().is_file()=>return Err("E_PERMISSION: private preparation slot must be a regular file".into()),
+                Ok(_) if discard=>std::fs::remove_file(file)?,
+                Ok(_)=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>return Err(e.into()),
+            }
+        }
+        match self.work.admit_growth(length,b){
+            Ok(())=>{},
+            Err(error) if error.to_string()=="E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant"=>return Ok(()),
+            Err(error)=>return Err(error),
+        }
+        b.charge(length.checked_mul(4).ok_or("E_LIMIT: prepared cache integrity work")?,0)?;
+        input_store::retain_output(b,length)?;
+        let digest=format!("{:x}",Sha256::digest(&bytes));
+        let result=(||->Result<()>{
+            let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&scratch)?;
+            file.write_all(&bytes)?;file.sync_all()?;drop(file);b.check()?;
+            operative::durable::replace(&scratch,&path)
+        })();
+        if result.is_err(){let _=std::fs::remove_file(&scratch);}
+        result?;
+        self.entries.insert(name,json!({"key":key,"bytes":length,"sha256":digest}));
+        Ok(())
+    }
+}
+fn slot(key:&str,slots:usize)->Result<String>{
+    let raw=Digest::from_str(key)?.0;
+    let prefix=u32::from_be_bytes(raw[..4].try_into()?);
+    Ok(format!("{:04}",usize::try_from(prefix)?%slots))
+}
+
+pub(super) fn resource_pin(handle:&Value)->Value{
+    json!({"namespace":handle["namespace"],"revision":handle["revision"],"object":handle["object"],"selector":handle["selector"]})
+}
+/// Only a prepared original, not an independently clipped provider, may
+/// contribute to a projection that is reused without a new invocation.
+pub(super) fn original_only(dependencies:&Value,handle:&Value)->bool{
+    dependencies.as_array().is_some_and(|rows|rows.iter().all(|row|
+        row["leaseOperation"]=="query"&&row["consistency"]=="historically_verified"&&
+        ["namespace","revision","object"].into_iter().all(|key|handle[key].is_string()&&row[key]==handle[key])))
+}
+pub(super) fn transferable(value:&Value,b:&mut Budget<'_>,depth:u32)->Result<bool>{
+    b.charge(1,0)?;
+    if depth>b.limits.depth{return Ok(false);}
+    if let Some(fields)=value.as_object(){
+        for (key,next) in fields{
+            if matches!(key.as_str(),"lease"|"lease_epoch"|"generation"|"uri"|"assetToken"|"path")||
+                !transferable(next,b,depth+1)?{return Ok(false);}
+        }
+    }else if let Some(rows)=value.as_array(){for next in rows{if !transferable(next,b,depth+1)?{return Ok(false);}}}
+    Ok(true)
+}
+
+#[cfg(test)]mod source_fixtures{
+    use super::*;
+    #[test]fn renewable_authority_is_never_the_content_pin_or_a_second_source(){
+        let handle=json!({"namespace":"owner","revision":"exact","object":"source","lease":"old"});
+        let mut renewed=handle.clone();renewed["lease"]=json!("new");
+        assert_eq!(resource_pin(&handle),resource_pin(&renewed));
+        let deps=json!([{"namespace":"owner","revision":"exact","object":"source","leaseOperation":"query","consistency":"historically_verified"}]);
+        assert!(original_only(&deps,&renewed));
+        renewed["object"]=json!("different-source");
+        assert_ne!(resource_pin(&handle),resource_pin(&renewed));
+        assert!(!original_only(&deps,&renewed));
+    }
+}
