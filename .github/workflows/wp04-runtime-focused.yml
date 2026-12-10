@@ -1,0 +1,54 @@
+name: WP04 focused runtime and animation verification
+on:
+  push:
+    branches:
+      - verify/wp04-runtime-animation-20261210
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q asterion
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Verify generated durable vector manifest
+        run: |
+          python -m pip install -r requirements.txt
+          PYTHONPATH=.:tests python -c "from test_wp04_durable_vector_task_source import test_frame_journal_retains_source_lease_and_exact_independently_sampled_terminal as check; check()"
+      - name: Compile exact source
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib --no-run
+      - name: Rational axis resource admission and conventional re-opening
+        if: success()
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib native_program::axis_assembly::authored_fixture::original_tensor_controls_are_checked_against_the_actual_conventional_patch -- --exact 2>&1 | tee axis.log
+          grep -F '1 passed; 0 failed' axis.log
+      - name: Recovered animation windows and compact conventional export
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib operative::tasks::stream::future_stream_regressions::native_animation_windows_resume_without_replacing_frames_and_stream_the_complete_apng -- --exact 2>&1 | tee animation.log
+          grep -F '1 passed; 0 failed' animation.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp04-focused-runtime-logs
+          path: |
+            axis.log
+            animation.log
+          if-no-files-found: warn
