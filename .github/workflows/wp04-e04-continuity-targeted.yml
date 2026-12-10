@@ -1,0 +1,35 @@
+name: WP04 E04 isolated continuity regression
+on:
+  push:
+    branches:
+      - implementation/wp04-e04-continuity-acceptance
+permissions:
+  contents: read
+jobs:
+  continuity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Native E04 continuity positive and negative regression
+        run: |
+          set -o pipefail
+          mkdir -p e04-continuity-results
+          cargo test --locked --manifest-path native/Cargo.toml --lib owned_animation_windows:: -- --nocapture 2>&1 | tee e04-continuity-results/native.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e04-continuity-targeted-results
+          path: e04-continuity-results/
+          if-no-files-found: error
