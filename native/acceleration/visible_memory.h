@@ -148,6 +148,7 @@ public:
         held=bytes;return true;
     }
     void reset(){release_visible(held);held=0;}
+    void swap(VisibleAllocation& other) noexcept {std::swap(held,other.held);}
     ~VisibleAllocation(){reset();}
 };
 class ImportedCache {
@@ -161,13 +162,18 @@ public:
     int replace(const void* input,uint64_t extent){
         static constexpr uint64_t cache_limit=64ull<<20;
         if(extent>cache_limit||extent>SIZE_MAX||(!input&&extent))return AST_LIMIT;
-        clear();if(extent==0)return AST_OK;
-        if(!held.reserve(extent,cache_limit))return AST_LIMIT;
-        try{
-            bytes.reset(new uint8_t[static_cast<size_t>(extent)]);
-            std::memcpy(bytes.get(),input,static_cast<size_t>(extent));
-            length=static_cast<size_t>(extent);
-        }catch(...){clear();throw;}
+        if(extent==0){clear();return AST_OK;}
+        // Old and candidate bytes coexist until allocation and copying both
+        // succeed. A denied replacement cannot destroy the admitted cache.
+        // Destroy the retired buffer before releasing its reservation.
+        VisibleAllocation next_held;
+        // Keep the existing 64 MiB retained limit after replacement; the
+        // active dispatch and process grants still see the true overlap.
+        if(!next_held.reserve(extent,cache_limit+length))return AST_LIMIT;
+        std::unique_ptr<uint8_t[]> next_bytes(new uint8_t[static_cast<size_t>(extent)]);
+        std::memcpy(next_bytes.get(),input,static_cast<size_t>(extent));
+        bytes.swap(next_bytes);held.swap(next_held);
+        length=static_cast<size_t>(extent);
         return AST_OK;
     }
 };

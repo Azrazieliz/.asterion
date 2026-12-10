@@ -314,8 +314,8 @@ fn transfer_ceiling(r:&Request)->Result<u64>{
     sum.checked_mul(width).and_then(|bytes|bytes.checked_add(metadata)).ok_or_else(||"E_LIMIT: accelerator transfer bytes".into())
 }
 fn settle_driver_receipt(b:&mut Budget,r:&Request,receipt:&Receipt,transfer:u64,admitted:u64)->Result<()>{
-    if receipt.submitted_work>r.maximum_work||receipt.transfer_bytes>transfer{
-        return Err("E_INTEGRITY: accelerator work or byte receipt exceeds its admission".into());
+    if receipt.submitted_work>r.maximum_work||receipt.transfer_bytes>transfer||receipt.allocated_bytes>r.maximum_bytes{
+        return Err("E_INTEGRITY: accelerator work, transfer or allocation receipt exceeds its admission".into());
     }
     let used=receipt.submitted_work.checked_add(receipt.transfer_bytes).ok_or("E_LIMIT: measured accelerator work")?;
     // The global explicit backend peak was observed alongside the live Rust
@@ -348,6 +348,15 @@ fn observe_probe(op:&str,phase:&str,attrs:&Value,args:&[&Tensor],out:&Tensor,ref
     b.charge(elements.checked_mul(16).ok_or("E_LIMIT: numerical held-out comparison work")?,c)?;
     let scope=b.acceleration.parameter_scope.clone();b.acceleration.qualifications.observe(op,phase,attrs,args,out,reference,&device,[rule.absolute,rule.relative],&rule.boundaries,&scope,originals)
 }
+// The return value also covers early ABI exits in which the vendor bridge
+// has not initialized its receipt. A preinitialized OK receipt never wins.
+#[cfg(any(test,target_os="android"))]
+fn validate_dispatch_status(returned:c_int,receipt:&Receipt)->Result<()>{
+    if !(0..=7).contains(&returned)||receipt.status!=returned as u32{
+        return Err("E_INTEGRITY: accelerator ABI status and receipt disagree".into());
+    }
+    Ok(())
+}
 fn dispatch(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor)->Result<Receipt>{dispatch_timed(r,op,args,out,None)}
 fn dispatch_timed(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor,timing:Option<&mut Timing>)->Result<Receipt>{let mut receipt=Receipt{backend:r.backend,precision:r.precision,..Receipt::default()};
     if r.backend==3{
@@ -374,7 +383,8 @@ fn dispatch_timed(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor,timing:Opti
     }
     #[cfg(target_os="android")]{
         crate::host::ensure_acceleration_process_admission()?;
-        let _=unsafe{if let Some(timing)=timing{asterion_accel_dispatch_timed_v1(r,&mut receipt,timing)}else{asterion_accel_dispatch_v1(r,&mut receipt)}};
+        let status=unsafe{if let Some(timing)=timing{asterion_accel_dispatch_timed_v1(r,&mut receipt,timing)}else{asterion_accel_dispatch_v1(r,&mut receipt)}};
+        validate_dispatch_status(status,&receipt)?;
     }
     #[cfg(not(target_os="android"))]{receipt.status=1;}
     if receipt.abi!=1||receipt.backend!=r.backend||receipt.precision!=r.precision{return Err("E_INTEGRITY: actual backend receipt identity mismatch".into());}Ok(receipt)
@@ -865,6 +875,26 @@ mod source_authored_tests {
         assert_eq!(b.work,admitted);
         assert!(b.charge(b.max_work,&cancel).is_err());
         assert_eq!(b.work,admitted,"rejected future work was never admitted");
+    }
+    #[test]
+    fn driver_status_and_scoped_peak_are_checked_before_accounting_or_promotion(){
+        let unset=Receipt{backend:1,..Receipt::default()};
+        assert!(validate_dispatch_status(6,&unset).is_err()); // timed ABI rejected before writing
+        let admitted_cancel=Receipt{backend:1,status:4,..Receipt::default()};
+        validate_dispatch_status(4,&admitted_cancel).unwrap();
+        assert!(validate_dispatch_status(0,&admitted_cancel).is_err());
+        assert!(validate_dispatch_status(-1,&admitted_cancel).is_err());
+
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let x=Tensor::new(vec![2],vec![1.0,2.0]).unwrap();
+        let route=Route{backend:1,precision:1,quantization:Value::Null};
+        let mut r=request("relu",&[&x],&x,&json!({}),&route,0,0,&rule(),&b,&cancel).unwrap();
+        r.maximum_work=100;r.maximum_bytes=64;
+        let transfer=transfer_ceiling(&r).unwrap();let admitted=r.maximum_work+transfer;
+        b.charge(admitted+1,&cancel).unwrap();b.reserve(128).unwrap();
+        let receipt=Receipt{backend:1,submitted_work:20,transfer_bytes:12,allocated_bytes:65,..Receipt::default()};
+        assert!(settle_driver_receipt(&mut b,&r,&receipt,transfer,admitted).is_err());
+        assert_eq!(b.work,admitted+1);assert_eq!(b.live_bytes,128);assert_eq!(b.peak_bytes,128);
     }
     #[test]
     fn no_reference_receipt_can_be_confused_with_a_device_dispatch(){

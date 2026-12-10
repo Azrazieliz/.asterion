@@ -52,6 +52,25 @@ int main(){
     }
     assert(ast::bind_visible_process(&p,claim,release));
     {
+        ast::ImportedCache cache;
+        uint8_t stable[64]{},replacement[48]{};
+        std::memset(stable,0xa5,sizeof(stable));
+        std::memset(replacement,0x4c,sizeof(replacement));
+        assert(cache.replace(stable,sizeof(stable))==AST_OK);
+        p.maximum=96; // each cache alone fits; replacing while both live does not
+        assert(cache.replace(replacement,sizeof(replacement))==AST_LIMIT);
+        assert(cache.size()==sizeof(stable) && std::memcmp(cache.data(),stable,sizeof(stable))==0);
+        assert(p.held==sizeof(stable));
+        p.maximum=128;
+        assert(cache.replace(replacement,sizeof(replacement))==AST_OK);
+        assert(cache.size()==sizeof(replacement) && std::memcmp(cache.data(),replacement,sizeof(replacement))==0);
+        assert(p.held==sizeof(replacement));
+        assert(cache.replace(cache.data(),cache.size())==AST_OK); // source lives through the copy
+        assert(cache.size()==sizeof(replacement) && std::memcmp(cache.data(),replacement,sizeof(replacement))==0);
+        assert(cache.replace(nullptr,0)==AST_OK && p.held==0);
+        p.maximum=512;
+    }
+    {
         AstReceiptV1 receipt{};
         ast::VisibleDispatch dispatch(&receipt);
         assert(dispatch.enter(512));
