@@ -328,6 +328,21 @@ mod authored_fixture {
         let result=&proof["components"][0]["authoredRationalSurfaceReplay"];
         assert_eq!(result["state"],"independently-reopened-rational-control-surface");
         assert!(result["actualGridTriangles"].as_u64().unwrap()>2);
+        let scope=json!({"schema":"asterion.surface-correction/1","mode":"material",
+            "regions":[{"component":"panel","faceLabels":null}],"materialEdits":[{"component":"panel","roughness":0.4}]});
+        let painted=crate::owned_surface_edit::apply(&json!({"source":asset,"scope":scope}),&mut b,&cancel)?;
+        assert_eq!(painted["asset"]["components"][0]["profileTessellation"],asset["components"][0]["profileTessellation"]);
+        let mut moved=asset.clone();
+        let aliases=asset["components"][0]["topologyVertices"].as_array().unwrap();
+        for (i,key) in aliases.iter().enumerate(){
+            if key.as_u64()==Some(0){moved["components"][0]["vertices"][i][2]=json!(0.01);}
+        }
+        let exclusive=json!({"schema":"asterion.surface-correction/1","mode":"geometry",
+            "regions":[{"component":"panel","faceLabels":null}]});
+        let edited=crate::owned_surface_edit::apply(&json!({"source":asset,"scope":exclusive,"proposal":moved}),&mut b,&cancel)?;
+        assert_eq!(edited["retiredAnalyticSurfaceCount"],1);
+        assert!(edited["asset"]["components"][0]["profileTessellation"].is_null());
+        assert_eq!(edited["asset"]["extras"]["asterionAxisAssembly"]["nativeInputs"],recipe);
         // Change only the purported retained continuous source. The encoded
         // accessors stay untouched. Check that rewriting conventional extras
         // to the same claim cannot defeat the independent mathematical check.
