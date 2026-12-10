@@ -589,6 +589,10 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
     assert!(request(&coherent,&cancel).unwrap_err().to_string().contains("E_PENDING"));
     stage_b["delivery"]=db;request(&stage_b,&cancel)?;
     let recover_b=base("recover",&path_b,"store-b",json!(files_b));
+    let mut exact_recovery=recover_b.clone();
+    exact_recovery["acceptedTransaction"]=json!("remote-common");
+    assert_eq!(request(&exact_recovery,&cancel)?["recovery"][0]["status"],"participant_acceptance_pending");
+    assert!(!path_b.join("decision-remote-common.json").exists());
     let mut revoked=recover_b.clone();
     revoked["revokedKeys"]=json!([hex(&a.key.verifying_key().to_bytes())]);
     assert!(request(&revoked,&cancel).unwrap_err().to_string().contains("E_AUTHORITY"));
@@ -620,8 +624,16 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
     assert!(!path_b.join("decision-remote-common.json").exists());
     let offline=root.path().join("coordinator-offline");std::fs::rename(&coordinator,&offline)?;
     drop(jb);
-    let completed=request(&revoked,&cancel)?;
+    exact_recovery["revokedKeys"]=revoked["revokedKeys"].clone();
+    let mut unrelated=exact_recovery.clone();unrelated["acceptedTransaction"]=json!("other-task");
+    assert_eq!(request(&unrelated,&cancel)?["recovery"][0]["status"],"participant_acceptance_pending");
+    assert!(!path_b.join("decision-remote-common.json").exists());
+    let completed=request(&exact_recovery,&cancel)?;
     assert_eq!(completed["recovery"][0]["decision"],"commit");
+    let retry=request(&exact_recovery,&cancel)?;
+    assert_eq!(retry["recovery"][0]["status"],"participant_completion_already_durable");
+    assert_eq!(retry["recovery"][0]["claimsCurrent"],false);
+    assert!(retry["recovery"][0].get("vector").is_none());
     let jb=Journal::open(&path_b)?;let visible=jb.current()?;
     assert_eq!(visible.heads[&b.namespace.to_string()],b.new.to_string());
     let mut historical=revoked.clone();historical["operation"]=json!("completion");

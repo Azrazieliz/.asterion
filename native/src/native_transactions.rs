@@ -947,7 +947,14 @@ fn request_admitted(q:&Value,cancel:&AtomicBool,limits:Limits)->Result<Value>{
             let receipt:DecisionReceipt=serde_json::from_value(q["receipt"].clone())?;
             Ok(json!({"status":"decided","vector":journal.decide_bounded(&receipt,&authority,&mut budget)?}))
         }
-        "recover"=>Ok(json!({"recovery":journal.recover_bounded(&authority,&mut budget)?})),
+        "recover"=>{
+            let recovery=if q.get("acceptedTransaction").is_some(){
+                journal.recover_accepted_bounded(operative::field(q,"acceptedTransaction")?,&authority,&mut budget)?
+            }else{
+                journal.recover_bounded(&authority,&mut budget)?
+            };
+            Ok(json!({"recovery":recovery}))
+        }
         "signProposal"|"signDecision"|"signCoordinator"=>{
             use std::io::Read;use ed25519_dalek::Signer;
             let namespace=operative::field(q,"namespace")?;let namespace_id=NamespaceId::from_str(namespace)?;

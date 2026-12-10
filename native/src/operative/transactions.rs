@@ -517,8 +517,28 @@ impl Journal {
         let cancel=AtomicBool::new(false);self.recover_bounded(a,&mut Budget::new(Limits::default(),&cancel))
     }
     pub fn recover_bounded(&self,a:&dyn Admission,b:&mut Budget<'_>)->Result<Vec<Value>>{
+        self.recover_selected_bounded(None,a,b)
+    }
+    /// An exact host retry may touch its own anchored decision only. A
+    /// missing anchor is pending and never retries other preparations.
+    pub(crate) fn recover_accepted_bounded(&self,id:&str,a:&dyn Admission,b:&mut Budget<'_>)->Result<Vec<Value>>{
+        identifier(id)?;
+        self.recover_selected_bounded(Some(id),a,b)
+    }
+    fn recover_selected_bounded(&self,selected:Option<&str>,a:&dyn Admission,b:&mut Budget<'_>)->Result<Vec<Value>>{
         self.exclusive(b,|b|{
             let mut paths=Vec::new();let mut path_bytes=0u64;
+            if let Some(id)=selected{
+                if !self.acceptance_path(id).try_exists()?{
+                    let pending=json!({"transaction":id,"status":"participant_acceptance_pending","durableCompletion":false});
+                    b.output(&pending)?;return Ok(vec![pending]);
+                }
+                let path=self.root.join(format!("prepare-{id}.json"));
+                if !path.try_exists()?{return Err("E_INTEGRITY: accepted decision has no retained prepare".into());}
+                path_bytes=(path.as_os_str().len() as u64).checked_mul(2).and_then(|n|n.checked_add(128))
+                    .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: exact recovery path")?;
+                paths.push(path);
+            }else{
             for entry in std::fs::read_dir(&self.root)?{
                 b.charge(1,0)?;let path=entry?.path();
                 if path.file_name().and_then(|x|x.to_str()).and_then(Self::prepare_id).is_none(){continue;}
@@ -529,11 +549,19 @@ impl Journal {
                 paths.try_reserve(1)?;paths.push(path);
             }
             paths.sort();
+            }
             let mut reports=Vec::new();let mut report_bytes=0u64;
             for path in paths{
                 let id=path.file_name().and_then(|x|x.to_str()).and_then(Self::prepare_id).ok_or("E_INTEGRITY: recovery path")?;
                 identifier(id)?;
-                if self.root.join(format!("done-{id}.json")).try_exists()?{continue;}
+                let done=self.root.join(format!("done-{id}.json"));
+                if done.try_exists()?{
+                    if selected.is_some(){
+                        let report=self.report_accepted_completion(&path,id,&done,a,b)?;
+                        return Ok(vec![report]);
+                    }
+                    continue;
+                }
                 let free=recovery_free(b,path_bytes.checked_add(report_bytes).ok_or("E_LIMIT: recovery retained state")?)?;
                 // Reserve one small deferred-report notice across the attempt;
                 // a full observational response cannot consume this margin.
@@ -567,6 +595,35 @@ impl Journal {
                 }
             }
             Ok(reports)
+        })
+    }
+    fn report_accepted_completion(&self,path:&Path,id:&str,done:&Path,a:&dyn Admission,b:&mut Budget<'_>)->Result<Value>{
+        let raw=read_json_bounded(path,64<<20,b)?;
+        let raw_bytes=recovery_value_bytes(&raw,b)?;
+        let free=recovery_free(b,raw_bytes)?;
+        let (r,r_bytes)=b.with_memory_cap(free,|b|->Result<(DecisionReceipt,u64)>{
+            let value=read_json_bounded(&self.root.join(format!("decision-{id}.json")),64<<20,b)?;
+            let typed=recovery_value_bytes(&value,b)?.checked_mul(2).ok_or("E_LIMIT: exact completion receipt")?;
+            recovery_free(b,typed.checked_mul(2).ok_or("E_LIMIT: exact completion parse")?)?;
+            Ok((serde_json::from_value(value)?,typed))
+        })?;
+        let typed=raw_bytes.checked_mul(2).ok_or("E_LIMIT: exact completion prepare")?;
+        let required=typed.checked_add(r_bytes).ok_or("E_LIMIT: exact completion workset")?;
+        recovery_free(b,required.checked_add(raw_bytes).ok_or("E_LIMIT: exact completion parsing")?)?;
+        Self::require_decision_matches(&raw,id,&r)?;
+        let p:Proposal=serde_json::from_value(raw)?;
+        let free=recovery_free(b,required)?;
+        b.with_memory_cap(free,|b|{
+            self.verify_accepted_unlocked(&p,&r,a,b)?;
+            let completion=read_json_bounded(done,4096,b)?;
+            if completion["proposal"]!=r.proposal_digest||completion["decision"]!=serde_json::to_value(&r.decision)?{
+                return Err("E_INTEGRITY: accepted completion differs from exact durable decision".into());
+            }
+            // Report the outcome under the participant's acceptance grant,
+            // not historical content or a claim that the head is still current.
+            let result=json!({"transaction":id,"decision":r.decision,"status":"participant_completion_already_durable",
+                "durableCompletion":true,"claimsCurrent":false});
+            b.output(&result)?;Ok(result)
         })
     }
     fn prepare_id(name:&str)->Option<&str>{
