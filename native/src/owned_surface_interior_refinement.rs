@@ -267,6 +267,11 @@ fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n
         b.reserve(u64::try_from(palettes[0].len())?.checked_mul(96).ok_or("E_LIMIT: original interior skin coefficients")?)?;
         let mut palette=palettes[0].clone();
         if palettes[1]!=palette||palettes[2]!=palette{
+            // Varying corner weights must be proved against the actual bind
+            // transforms; an absent bank cannot authorize any synthesized weight.
+            if !source["inverse_bind_matrices"].is_array(){
+                return Err("E_BINDING: nonuniform skin palette requires the original inverse-bind matrix bank for exact refinement".into());
+            }
             let support=[indices[0],indices[1],indices[2],indices[0]];
             match diagonal_skin::native(source,part,support,b,c){
                 Ok(true)=>{

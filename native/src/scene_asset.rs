@@ -1533,7 +1533,7 @@ fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&Atom
 }
 fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
     let mut work=0;
-    render_native_observed(asset,width,height,view,budget,c,&mut work)
+    render_native_observed(asset,width,height,view,budget,c,1,&mut work)
 }
 // Exact Asterion semantic selection is a native face address, not a
 // display-only highlight for every triangle of the named component.
@@ -1565,7 +1565,8 @@ impl SemanticMarks{
             .is_some_and(|scope|scope.as_ref().is_none_or(|faces|faces.contains(&triangle))))
     }
 }
-fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,work:&mut u64)->Result<Rendered>{
+fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<Rendered>{
+    if fragment_cost==0{return Err("E_LIMIT: positive cost per raster fragment".into());}
     if asset.description["renderSupported"]!=true{return Err(format!("E_CAPABILITY: unsupported glTF features {}",asset.description["unsupported"]).into());}
     let lighting=&asset.description["portableDirectionalLighting"];
     let lit;
@@ -1639,12 +1640,15 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             let miny=a.xy[1].min(b.xy[1]).min(d.xy[1]).floor().max(top as f32)as u32;let maxy=a.xy[1].max(b.xy[1]).max(d.xy[1]).ceil().min(bottom as f32)as u32;
             if minx>=maxx||miny>=maxy{continue;}
             let width_work=u64::from(maxx-minx);
-            work.checked_add(width_work*u64::from(maxy-miny)).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: asset raster work")?;
+            let box_work=(width_work*u64::from(maxy-miny)).checked_mul(fragment_cost).ok_or("E_LIMIT: asset raster work")?;
+            work.checked_add(box_work).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: asset raster work")?;
             let derivative_x=[(d.xy[1]-b.xy[1])/area,(a.xy[1]-d.xy[1])/area,(b.xy[1]-a.xy[1])/area];
             let derivative_y=[(b.xy[0]-d.xy[0])/area,(d.xy[0]-a.xy[0])/area,(a.xy[0]-b.xy[0])/area];
             let triangle=Triangle{screen,indices,geometry,instance,material,derivative_x,derivative_y,front,basis};
             for y in miny..maxy{if y%32==0{check(c)?;}for x in minx..maxx{
-                *work=work.checked_add(1).filter(|n|*n<=budget.fragment_work)
+                // Ray-kernel and other independently metered work already uses
+                // the shared units; only a raster candidate pays the fragment tariff.
+                *work=work.checked_add(fragment_cost).filter(|n|*n<=budget.fragment_work)
                     .ok_or("E_LIMIT: actual native visible raster work")?;
                 let p=[x as f32+0.5,y as f32+0.5];let lambda=[edge(b.xy,d.xy,p)/area,edge(d.xy,a.xy,p)/area,edge(a.xy,b.xy,p)/area];
                 if lambda.iter().any(|v|*v< -1e-6){continue;}
@@ -2426,7 +2430,7 @@ impl NativeAsset{
             }
         }
         let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(*work)
-            .ok_or("E_RESOURCE_EXHAUSTED: posed and raster work")?/fragment_cost;
+            .ok_or("E_RESOURCE_EXHAUSTED: posed and raster work")?;
         bounded.decoded_bytes=bounded.decoded_bytes.min(view_budget.decoded_bytes);
         if self.asset.rig.as_ref().is_some_and(|rig|rig.samples_material(view)){
             let mut original=RetainedScene(0);original.asset(&self.asset)?;
@@ -2436,10 +2440,9 @@ impl NativeAsset{
             bounded.decoded_bytes=bounded.decoded_bytes.checked_sub(usize::try_from(original.0)?)
                 .ok_or("E_RESOURCE_EXHAUSTED: original scene retained during animated material raster")?;
         }
-        let mut fragments=0;
-        let rendered=render_native_observed(&evaluated,width,height,view,&bounded,c,&mut fragments);
-        *work=work.checked_add(fragments.checked_mul(fragment_cost).ok_or("E_LIMIT: cost per raster fragment")?)
-            .ok_or("E_LIMIT: posed and raster work")?;
+        let mut raster_work=0;
+        let rendered=render_native_observed(&evaluated,width,height,view,&bounded,c,fragment_cost,&mut raster_work);
+        *work=work.checked_add(raster_work).ok_or("E_LIMIT: posed and raster work")?;
         let rendered=rendered?;check(c)?;
         Ok(NativeRendered{rendered,source:self.source.clone(),view:view.clone(),evaluated})
     }
@@ -3299,6 +3302,39 @@ mod tests{
         },&c,&mut work);
         assert!(result.err().ok_or("cancelled scene promoted a buffer")?.to_string().starts_with("E_CANCELLED:"));
         assert_eq!(work,encoded*4+32768+3*512+1024+2048+texture*4+64);
+        Ok(())
+    }
+    #[test]
+    fn native_fragment_tariff_does_not_scale_independently_metered_environment_rays()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=RenderBudget::default();
+        let asset=NativeAsset::from_mesh(&json!({"vertices":[[-0.375,-0.375,0],[0.375,-0.375,0],[0,0.375,0]],
+            "triangles":[[0,1,2]]}),json!({}),&budget,&cancel)?;
+        let view=NativeView::from_value(&json!({
+            "camera":{"position":[0,0,3],"target":[0,0,0],"up":[0,1,0],
+                "projection":"orthographic","height":1,"near":0.1,"far":5},
+            "lighting":{"ambient":[0,0,0],"exposure":1,"toneMap":"linear","directional":[],
+                "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1",
+                    "maximumRays":16,"maximumIntersectionsPerRay":1,"surfaceBiasMetres":0,
+                    "diffuseEnvironment":{"schema":"asterion.native-cosine-sampled-diffuse-environment/1",
+                        "worldUp":[0,0,1],"skyRadiance":[1,1,1],"groundRadiance":[0,0,0],"samples":16}}}
+        }))?;
+        let mut baseline=0;
+        let first=asset.render_observed(1,1,&view,&budget,&cancel,1,&mut baseline)?;
+        let receipt=first.rendered.light_transport.ok_or("expected actual environment transport")?.value();
+        assert_eq!(first.face_ids(),&[0]);
+        assert_eq!(receipt["tracedRays"],16);
+        assert_eq!(receipt["actualRayTriangleHits"],0);
+        budget.fragment_work=baseline+384;
+        let mut billed=0;
+        let second=asset.render_observed(1,1,&view,&budget,&cancel,385,&mut billed)?;
+        assert_eq!(billed,budget.fragment_work);
+        assert_eq!(second.rgba(),first.rgba());
+        assert_eq!(second.rendered.light_transport.ok_or("expected metered environment transport")?.value(),receipt);
+        budget.fragment_work-=1;
+        let mut underspent=0;
+        assert!(asset.render_observed(1,1,&view,&budget,&cancel,385,&mut underspent).is_err());
+        assert!(underspent<=budget.fragment_work);
         Ok(())
     }
     #[test]

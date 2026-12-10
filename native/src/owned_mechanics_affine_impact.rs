@@ -24,6 +24,9 @@ fn variable_divisor(error:&dyn std::error::Error)->bool{
 pub(super) use auto_features::{corners as original_signed_finite_corners,rebound as rebind_signed_finite_corner};
 
 pub(super) use bounded_event::verify_cycle as verify_bounded_cycle;
+pub(super) fn admits_bounded_event_policy(program:&Value)->Result<bool>{
+    Ok(bounded_event::Policy::read(&program["continuous"])?.is_some())
+}
 pub(super) use bounded_event::observe_finite_bracket;
 type Quadratic=[BigInt;3];
 type Polynomial=[BigInt;7];

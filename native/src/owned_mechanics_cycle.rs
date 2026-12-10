@@ -89,6 +89,9 @@ impl Schedule<'_>{
         let response=if self.hybrid&&super::optional(&input,"discoverContactImpact").is_some(){
             if !retain{return Err("E_INVARIANT: exact hybrid cycle cannot substitute an unverified trial for an event flight".into());}
             super::affine_impact::solve(self.program,&input,b,c)?
+        }else if self.hybrid&&retain&&self.program["shooting"]["allowBoundedInwardEventCycle"]==true&&
+            super::affine_impact::admits_bounded_event_policy(self.program)?{
+            integration::bounded_hybrid_window(self.program,&input,b,c)?
         }else if retain{integration::step(self.program,&input,b,c)?}else{integration::trial(self.program,&input,b,c)?};
         Ok((response,next))
     }

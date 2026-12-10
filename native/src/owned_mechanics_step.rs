@@ -281,7 +281,11 @@ fn force_yield(digest:&str,guess:&[f64],guess_velocity:&[f64],trace:&[(usize,f64
 }
 #[derive(Clone,Copy)]struct StageLimits{force_iterations:usize,projection_sweeps:Option<usize>}
 enum ForceWork{Complete(Projection,Vec<f64>,Vec<f64>,f64,f64),Yielded(Value)}
-pub(super) fn step(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,true,None,None)}
+pub(super) fn step(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,true,None,None,false)}
+// An ordinary sibling of an admitted exact hybrid impact, never an authored override.
+pub(super) fn bounded_hybrid_window(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    integrate(program,inputs,b,c,true,None,None,true)
+}
 pub(super) fn step_timed_window(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let result=b.with_live_scope(|b|timed_projection::split(program,inputs,b,c))?;
     if let Some(value)=result.as_ref(){let amount=super::held(value,b,c)?;b.reserve(amount)?;}
@@ -292,21 +296,21 @@ pub(super) fn stage_timed_window(program:&Value,inputs:&Value,b:&mut Budget,c:&A
     if let Some(value)=result.as_ref(){let amount=super::held(value,b,c)?;b.reserve(amount)?;}
     Ok(result)
 }
-pub(super) fn trial(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,false,None,None)}
+pub(super) fn trial(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,false,None,None,false)}
 pub(super) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let force=super::optional(&program["forceSolve"],"maximumForceIterationsPerStage").map(size).transpose()?;
     let projection_sweeps=super::optional(&program["forceSolve"],"maximumProjectionSweepsPerStage").map(size).transpose()?;
     if force==Some(0)||projection_sweeps==Some(0)||force.is_none()&&projection_sweeps.is_none(){
         return Err("E_TYPE: positive staged actual force/projection solver work grant".into());
     }
-    integrate(program,inputs,b,c,true,Some(StageLimits{force_iterations:force.unwrap_or(1),projection_sweeps}),None)
+    integrate(program,inputs,b,c,true,Some(StageLimits{force_iterations:force.unwrap_or(1),projection_sweeps}),None,false)
 }
 // Internal only: a separately certified bounded physical event may propose
 // its exact spatial contact coordinate. No authored JSON can override drift.
 pub(super) fn event_flight(program:&Value,inputs:&Value,terminal:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    integrate(program,inputs,b,c,true,None,Some(terminal))
+    integrate(program,inputs,b,c,true,None,Some(terminal),false)
 }
-fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>,event_terminal:Option<&[f64]>)->Result<Value>{
+fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>,event_terminal:Option<&[f64]>,bounded_hybrid:bool)->Result<Value>{
     use super::deformable_surface::rediscovery;
     if focal_selection::enrolled(program){
         if !verify_continuous||event_terminal.is_some()||rediscovery::enrolled(inputs){
@@ -315,7 +319,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         let result=b.with_live_scope(|b|{
             let selected=focal_selection::prepare(program,inputs,b,c)?;
             let effective=selected.as_ref().map_or(inputs,|v|&v.input);
-            let mut solved=integrate_owned_rows(program,effective,b,c,true,staged,None)?;
+            let mut solved=integrate_owned_rows(program,effective,b,c,true,staged,None,false)?;
             if solved["state"]!="yielded"{
                 if let Some(selected)=selected.as_ref(){
                     let frame=if staged.is_some(){&mut solved["solution"]}else{&mut solved};
@@ -328,13 +332,13 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         })?;
         let retained=super::held(&result,b,c)?;b.reserve(retained)?;return Ok(result);
     }
-    if !rediscovery::enrolled(inputs){return integrate_owned_rows(program,inputs,b,c,verify_continuous,staged,event_terminal);}
+    if !rediscovery::enrolled(inputs){return integrate_owned_rows(program,inputs,b,c,verify_continuous,staged,event_terminal,bounded_hybrid);}
     if !verify_continuous||event_terminal.is_some(){
         return Err("E_SCOPE: moving garment/body rediscovery requires verified original path, not unobserved trial or bounded event override".into());
     }
     let result=b.with_live_scope(|b|{
         let (actual,receipt)=rediscovery::prepare(inputs,program,b,c)?;
-        let mut solved=integrate_owned_rows(program,&actual,b,c,true,staged,None)?;
+        let mut solved=integrate_owned_rows(program,&actual,b,c,true,staged,None,false)?;
         if solved["state"]!="yielded"{
             let retained=if staged.is_some(){&mut solved["solution"]}else{&mut solved};
             if retained["continuousVerification"]["geometry"]["state"]!="proved"{retained["converged"]=Value::Bool(false);}
@@ -345,7 +349,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     let retained=super::held(&result,b,c)?;b.reserve(retained)?;Ok(result)
 }
 
-fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>,event_terminal:Option<&[f64]>)->Result<Value>{
+fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>,event_terminal:Option<&[f64]>,bounded_hybrid:bool)->Result<Value>{
     b.charge(1,c)?;let rows=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual mechanical coordinate state")?;let n=rows.len();
     if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;
@@ -371,11 +375,13 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     let damping_factor=libm::exp(-damping*dt);let start_time=inputs.get("time").map(real).transpose()?;let time=start_time.map(|t|t+dt);if time.is_some_and(|t|!t.is_finite()){return Err("E_CLOCK: mechanical end time overflow".into());}
     let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual coupled constraints")?;b.reserve(bytes(source.len(),std::mem::size_of::<Constraint<'_>>()+128)?)?;
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut identities=BTreeSet::new();
+    let mut signed_impact_template=false;
     for constraint in source{b.charge(1,c)?;let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual constraint identity")?;if !identities.insert(id){return Err("E_TYPE: duplicate actual constraint identity".into());}
         let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: actual constraint relation".into())};
         let declared=real(&constraint["compliance"])?;
         let finite=timed.as_ref().and_then(|windows|windows.get(id)).copied();
         let impact_template=super::cartesian_face_slide::impact_chart(&constraint["friction"])?;
+        signed_impact_template|=impact_template.is_some();
         if impact_template.is_some()&&finite.is_some(){
             return Err("E_SCOPE: a signed rotating impact template cannot enroll as a sustained force clock".into());
         }
@@ -456,7 +462,26 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     let detached_flight=constraints.iter().any(|row|matches!(row.finite_transition,Some(Transition::Approach|Transition::Release)));
     let exact_detached_drift=detached_flight&&!dependent&&damping==0.&&
         constraints.iter().all(|row|row.finite_window&&!row.projection_active);
-    let ballistic=caller_ballistic||exact_detached_drift;
+    // An ordinary window inside a signed physical replay, or a separately
+    // reopened rotating impact departure, must preserve the same analytic
+    // constant-force phase as an automatic-impact child. Keep projection
+    // and continuous collision/constraint verification on the real rows.
+    let original_constant_force_window=verify_continuous&&timed.is_none()&&!dependent&&damping==0.&&
+        program["warmStart"]!=true&&program["continuous"]["allowConstantForceBallisticDiscovery"]==true&&
+        inputs["trajectory"]["interpolation"]=="cubic-hermite"&&inputs["clock"]["units"]=="s"&&
+        super::optional(inputs,"initialContactImpact").is_none()&&super::optional(inputs,"contactImpactBoundary").is_none()&&
+        !inputs["controlReceipts"].as_array().is_some_and(|rows|!rows.is_empty())&&
+        [("coordinateUnits","m"),("forceUnits","N")].into_iter().all(|(key,unit)|
+            inputs[key].as_array().is_some_and(|rows|rows.len()==n&&rows.iter().all(|row|row==unit)));
+    let rotating_departure=signed_impact_template&&constraints.iter().all(|row|!row.projection_active)&&
+        program["continuous"]["automaticFiniteFaceFeatures"].is_object();
+    let bounded_replay_window=bounded_hybrid&&!constraints.is_empty()&&
+        super::optional(inputs,"massMatrix").is_none()&&inputs["inverseMass"]["diagonal"].is_array()&&
+        constraints.iter().all(|row|row.unilateral&&row.alpha==0.&&
+            row.source["friction"]["coefficient"].as_f64()==Some(0.)&&
+            row.source["friction"]["geometryBinding"].is_object());
+    let ballistic=caller_ballistic||exact_detached_drift||
+        original_constant_force_window&&(rotating_departure||bounded_replay_window);
     if let Some(q)=event_terminal{
         let independently_admitted_affine=affine_time.is_some()&&timed.is_none()&&
             super::optional(inputs,"inverseMass").is_some()&&

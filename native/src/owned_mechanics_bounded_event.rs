@@ -1492,17 +1492,25 @@ mod deferred{
         definitions[2].as_object_mut().unwrap().remove("discoverContactImpact");
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<29,1<<34);
-        let mut frames=Vec::new();
-        let mut state=json!({"coordinates":[5.],"velocity":[-3.]});
         for (window,(start,dt)) in definitions.iter_mut().zip([(0.25,0.5),(0.75,0.5),(1.25,1.)]){
             window["time"]=json!(start);
             window["dt"]=json!(dt);
-            window["state"]=state;
-            let response=super::super::super::execute(&program,window,&mut b,&c)?;
-            state=json!({"coordinates":response["state"]["coordinates"],"velocity":response["state"]["velocity"]});
-            frames.push(response);
         }
-        let proof=verify_cycle(&program,&definitions,&[5.,-3.],&frames,&mut b,&c)?;
+        // Carrying the policy in an ordinary step is not hybrid authority.
+        let ordinary=super::super::super::execute(&program,&definitions[0],&mut b,&c)?;
+        assert_eq!(ordinary["state"]["coordinates"],json!([1.25]));
+        let mut periodic=program.clone();
+        periodic["operation"]=json!("periodic-cycle");
+        periodic["shooting"]=json!({"maximumIterations":4,"maximumLineSearch":4,"residualTolerance":1e-8,
+            "differenceStep":1e-5,"pivotTolerance":1e-9,"allowExactHybridCycle":true,"allowBoundedInwardEventCycle":true});
+        let input=json!({"time":0.25,"initial":{"coordinates":[5.],"velocity":[-3.]},
+            "stateScale":[1.,1.],"fixed":[],"steps":definitions});
+        let replay=super::super::super::execute(&periodic,&input,&mut b,&c)?;
+        assert_eq!(replay["method"],"bounded-inward-event-hybrid-cycle-replay");
+        let frames=replay["frames"].as_array().ok_or("actual periodic replay frames")?;
+        assert_eq!(frames[0]["state"]["coordinates"],json!([2.375]));
+        let proof=verify_cycle(&program,&definitions,&[5.,-3.],frames,&mut b,&c)?;
+        assert_eq!(replay["continuousVerification"]["hybridSeam"]["physicalReplay"],proof);
         assert_eq!(proof["verifiedAuthoredWindows"],3);
         assert_eq!(proof["verifiedCells"],4);
         assert_eq!(proof["boundedEventWindow"],1);
