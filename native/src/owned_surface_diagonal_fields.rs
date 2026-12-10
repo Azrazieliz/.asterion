@@ -177,7 +177,16 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
                 vector::<3>(&native[v])?!=vector::<3>(&original[i])?{
                 return Err("E_BINDING: actual diagonal source geometry or ancestry changed".into());
             }
+            // The generic scene coordinate tolerance is insufficient here:
+            // a coherent planar translation or shear can preserve every
+            // affine/rank predicate but change the protected posed domain.
+            // Compare against the actual binary32 POSITION representation
+            // of each original retained render vertex, just as for fields.
+            let expected=vector::<3>(&original[i])?.map(|value|f64::from(value as f32));
             points[i]=vector::<3>(&actual[v])?;
+            if expected.iter().any(|value|!value.is_finite())||points[i]!=expected{
+                return Err("E_EXPORT: actual decoded diagonal position differs from retained binary32 projection".into());
+            }
         }
         let plane=projection(points,b,c)?;
         // Compare the actual decoded field law, not the native coefficients
@@ -422,6 +431,14 @@ mod fixtures{
         decoded["morphTargets"][0]["positions"][3][2]=json!(0.25);
         decoded["vertices"][3][2]=json!(0.00001);
         assert!(observe(&envelope,&part,&decoded,&requirements,None,None,&[],&[],&mut b,&c).is_err());
+        decoded["vertices"][3][2]=json!(0.);
+        // Uniform planar translation preserves convexity and all affine
+        // coefficients, but is not the encoded original protected domain.
+        for point in decoded["vertices"].as_array_mut().unwrap(){
+            point[0]=json!(point[0].as_f64().unwrap()+0.125);
+        }
+        let error=observe(&envelope,&part,&decoded,&requirements,None,None,&[],&[],&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("retained binary32 projection"));
     }
     #[test]
     fn actual_binary32_projection_of_diagonal_coefficients_cannot_hide_default_morph_collapse(){
