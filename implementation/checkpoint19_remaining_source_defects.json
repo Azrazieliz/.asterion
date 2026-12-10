@@ -5312,25 +5312,154 @@
           "sha": "13f4a91040444c789feb0f4ba267ff54e8f0e3a8",
           "scope": "Absent empty conventional material catalog; exact nonempty counts retained",
           "run": 48538431808,
-          "result": "Not yet completed at this observation."
+          "result": "Native regression executed: 1253 passed, 134 failed; new empty-material and APNG cases passed."
         },
         {
           "sha": "fc7a75aa695f4dab93817bc214a5d3f96e63200e",
           "scope": "Exact binary64 dyadic square-root bracket including subnormal and overflow-prone values",
           "run": 48538873427,
-          "result": "Not yet completed at this observation."
+          "result": "Native compilation and regression execution observed; suite failed, subsequent full observation on aa1a9d8."
+        },
+        {
+          "sha": "aa1a9d863a6c7204d632a634ad734e4613b163c8",
+          "scope": "Publish checksum-verifiable native-phase diagnostics before Python phases and record actual executed results.",
+          "run": 48539182445
+        },
+        {
+          "sha": "c188ff954fea1bed3f61afdd42ce31453ca66702",
+          "scope": "Independent hydraulic topology admits a measured lateral aperture below a full wall height while retaining actual flux, mass and tracer checks.",
+          "run": 48540220561,
+          "result": "Existing combined driven-crest/lateral-aperture case executed successfully."
+        },
+        {
+          "sha": "acd4e523d355ab5062482b0d3d07c80c90a734a8",
+          "scope": "Direct and clipped invocation accept exact owned or exact typed-constructor contract representation, rejecting changed role/status/effect/predicate/owner. Compatibility for legacy normalized signed export bytes.",
+          "run": 48540642408,
+          "result": "Workflow in progress at evidence capture; not counted as passed."
         }
       ],
       "sourceClosure": false,
       "remaining": [
-        "Actual native regression failures and Python implementation failures after corrected grants",
+        "106 failed native tests at last checksum-verified executed native phase; exact failure inventory retained in artifact 16402553694. Later commits not fully verified.",
+        "103 other Python failed stages and 24 synthetic Knowledge errors at last checksum-verified full run; 96 separately identified empirical cases lack enrolled evidence. No counts claimed for later Python phases.",
         "Unresolved K01 reconstruction and articulation",
         "K06 broader acquisition/retargeting",
         "E03 nonlinear geometry/deformation and appearance",
         "E04 contact and fluid-solid coupling, continuity and independent verification",
         "Applicable ASRC-008/012/013 source obligations and full acceptance coverage"
       ],
-      "empiricalAcceptance": "Not performed; independently enrolled missing evidence is distinct from source regression failure."
+      "empiricalAcceptance": "Not performed; independently enrolled missing evidence is distinct from source regression failure.",
+      "completedRegressionObservations": [
+        {
+          "run": 48537870506,
+          "head": "75725670b9b60ecf5fb064c68c3288180edc43d5",
+          "native": {
+            "passed": 1235,
+            "failed": 150
+          },
+          "syntheticKnowledge": {
+            "executed": 24,
+            "errors": 24
+          },
+          "nativeBackedPython": {
+            "passed": 297,
+            "failed": 200,
+            "passedSubtests": 11
+          },
+          "scope": "Deduplicated inventory; structural fixture admission failure exposed."
+        },
+        {
+          "run": 48538431808,
+          "head": "13f4a91040444c789feb0f4ba267ff54e8f0e3a8",
+          "native": {
+            "passed": 1253,
+            "failed": 134
+          },
+          "syntheticKnowledge": {
+            "executed": 24,
+            "errors": 24
+          },
+          "nativeBackedPython": {
+            "passed": 297,
+            "failed": 200,
+            "passedSubtests": 11
+          },
+          "scope": "APNG streaming and empty material regression cases passed."
+        },
+        {
+          "run": 48539182445,
+          "head": "aa1a9d863a6c7204d632a634ad734e4613b163c8",
+          "native": {
+            "passed": 1265,
+            "failed": 123
+          },
+          "syntheticKnowledge": {
+            "executed": 24,
+            "errors": 24
+          },
+          "nativeBackedPython": {
+            "passed": 300,
+            "failed": 199,
+            "passedSubtests": 11,
+            "junitRecords": 510,
+            "unacquiredEmpiricalCases": 96,
+            "otherFailedStages": 103
+          },
+          "artifact": {
+            "id": 16402338291,
+            "sha256": "46e72b1431cd260a96a9a2c50cb77e10758bd4a6dd38386ca6b005aeb4eec9c2",
+            "downloadedAndVerified": true
+          }
+        },
+        {
+          "run": 48539915366,
+          "head": "5787439973caf6a0beb9733a30bc241f4dba1db7",
+          "native": {
+            "passed": 1277,
+            "failed": 112
+          },
+          "nativePhaseArtifact": {
+            "id": 16401429513,
+            "sha256": "cb3e67334b1c4f29df6ca475c943af5d842ea7d219a88fdaa316a7da59264b58",
+            "downloadedAndVerified": true
+          }
+        },
+        {
+          "run": 48540112145,
+          "head": "e3f5045d12332673cc8221b6988a7a90b426d407",
+          "native": {
+            "passed": 1283,
+            "failed": 107
+          },
+          "nativePhaseArtifact": {
+            "id": 16403490483,
+            "sha256": "3078070b1518cb4c67cbca71327a172ec85065753bf248e55d06cf93b08c8d2a",
+            "downloadedAndVerified": true
+          }
+        },
+        {
+          "run": 48540220561,
+          "head": "c188ff954fea1bed3f61afdd42ce31453ca66702",
+          "native": {
+            "passed": 1284,
+            "failed": 106,
+            "ignored": 0,
+            "filtered": 0
+          },
+          "nativePhaseArtifact": {
+            "id": 16402553694,
+            "sha256": "284abb333b8e7ae3717a7eb2d6f01d8982ab81afd76d7132de8ae88f16aa0536",
+            "downloadedAndVerified": true
+          },
+          "scope": "Native phase complete. Driven crest and lateral aperture regression passed; submerged tracer exchange still failed. Later Python phases not certified by native-phase summary."
+        }
+      ],
+      "integrationCandidate": {
+        "sourceHeadObserved": "dd6f978c9166cc9b7eb64955ea0ad3cd5d349389",
+        "validatedForClosure": false,
+        "sourceWorkPackage": "WP04",
+        "scope": "Source candidate only. Do not mark WP09 integration or any ASRC row complete. Preserve revision and original/held-out evidence pins; no receiver adaptation or substituted evidence. Reopen older pressure journals from their originals where per-circuit proof is absent. New native signing preserves exact owned contract representation; compatibility is limited to the exact typed serialization used by the earlier constructor."
+      }
     }
   }
 }

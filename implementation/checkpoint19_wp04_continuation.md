@@ -4,6 +4,55 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
+## Executed source-regression results and integration hold (2026-12-10)
+
+Actual retained evidence, not authored-test claims:
+
+| Run | Source commit | Native passed | Native failed | Python passed / failed (ordinary cases) |
+| --- | --- | ---: | ---: | --- |
+| [48528185121](https://github.com/Azrazieliz/.asterion/actions/runs/48528185121) | cf73dd14 | 1235 | 150 | 291 / 804 |
+| [48537870506](https://github.com/Azrazieliz/.asterion/actions/runs/48537870506) | 75725670 | 1235 | 150 | 297 / 200 |
+| [48538431808](https://github.com/Azrazieliz/.asterion/actions/runs/48538431808) | 13f4a910 | 1253 | 134 | 297 / 200 |
+| [48539182445](https://github.com/Azrazieliz/.asterion/actions/runs/48539182445) | aa1a9d86 | 1265 | 123 | 300 / 199 |
+| [48539915366](https://github.com/Azrazieliz/.asterion/actions/runs/48539915366) | 57874399 | 1277 | 112 | native-phase observation only |
+| [48540112145](https://github.com/Azrazieliz/.asterion/actions/runs/48540112145) | e3f5045d | 1283 | 107 | native-phase observation only |
+| [48540220561](https://github.com/Azrazieliz/.asterion/actions/runs/48540220561) | c188ff95 | 1284 | 106 | native-phase observation only |
+
+The first full run collected duplicate imported cases; later Python counts
+use deduplicated collection. At aa1a9d86 the actual JUnit records are 510:
+300 ordinary passes, 199 failures and 11 passed subtests. The structured
+classification finds 96 unacquired empirical cases and 103 other failed
+stages. Native synthetic Knowledge executed 24 tests with 24 errors. Do not
+count missing independently enrolled material as a source pass or a proved
+missing implementation. The full aa1a9d86 and successive native-phase ZIPs
+were recovered and their GitHub SHA-256 digests verified. Exact artifact IDs
+and checksums are recorded in the machine-readable defect ledger.
+
+The c188ff95 correction independently distinguishes a measured lateral
+hydraulic aperture from a sealed wall or overtopping crest. The actual
+combined driven-crest and lateral-bypass regression passes, but the
+submerged-tracer exchange case still fails. No fluid-general closure.
+
+acd4e523 corrects the incompatible raw/typed contract comparison in ordinary
+and clipped invocation, preserving exact owner, role, effect, numeric and
+predicate equality. The prior writer's typed serialization remains a
+specific compatibility path, not an authority adapter. A subsequent
+concurrent native constructor change preserves the exact authored owned
+contract at signing and rejects a divergent declaration. These changes have
+not yet completed their regression runs at this observation.
+
+Latest observed source head: `dd6f978c9166cc9b7eb64955ea0ad3cd5d349389`. The following record update itself
+does not change operative source. No source-closure or WP09 acceptance claim.
+ASRC-008 and the WP04-dependent portions of ASRC-012/013 remain open.
+WP09 must retain exact K01 scene and independently signed original/held-out
+pins, K06 rational clocks and native law/retarget scope, E03 editable
+geometry/UV/material/rig and native/conventional alternates, and E04
+authenticated temporal windows, actual contact/pressure and independent
+decode/geometry observations. Preserve existing lease and resource
+obligations. Older authenticated pressure journals without per-circuit
+proof must restart from original inputs rather than receive invented
+proof. A pinned candidate is not a validated final integration handoff.
+
 ## Executed WP04 regression recovery and correction (2026-12-10)
 
 This entry supersedes the earlier source-only statements **only for WP04
