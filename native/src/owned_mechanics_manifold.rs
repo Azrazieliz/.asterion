@@ -843,7 +843,7 @@ impl Problem<'_,'_>{
         let mut possible=true;
         for law in &self.laws{
             b.charge(8,c)?;
-            if self.finite.as_ref().is_some_and(|s|s.outside_step(law.id)){
+            if self.finite.as_ref().is_some_and(|s|s.outside_cell(law.id,u)){
                 // The absent finite chart has no active infinite-plane
                 // predicate or normal dual on this retained clock.
                 gaps.push(Range::interval(f64::NAN,f64::NAN));continue;
