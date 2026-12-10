@@ -12,6 +12,7 @@ from .knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,
 from .owned.knowledge_reconstruction_native import G,All,Flat,Sum,Unique
 from .owned.construction_native import kind_is
 from .knowledge_motion_finite_rotation import QUANTITY as JOINT_ORIENTATION,UNITS as QUATERNION,call as quaternion_call
+from .knowledge_motion_component_scale import QUANTITY as COMPONENT_SCALE, UNITS as SCALE_UNITS, CHART_SCHEMA as SCALE_CHART, valid_scale
 from .knowledge_motion import _rational
 from .owned.production_native import resource_functions,native_invocation
 
@@ -368,11 +369,39 @@ def motion_source_functions(namespace,plan,operations):
             quaternion_call("unit",G(V("item"),"/value")))))),
         extraction=Merge(G(fitted,"/extraction"),R(signedLocalOrientationDomain=V("domain"),
             state=C("actual-original-local-skeleton-orientation-reopened"))))))
+    scale_chart=G(V("pin"),"/componentScaleChart",None)
+    scale_node=V("selectedScaleNode")
+    scale_fit=V("curveSource")
+    scale_role=G(V("row"),"/domain/component")
+    scale_domain=V("scaleDomain")
+    scale=L([
+        ("selectedScaleNode",decoded_node),
+        ("scaleDomain",R(quantity=C(COMPONENT_SCALE),component=scale_role,originalNode=G(scale_node,"/name"),
+            restScale=G(scale_node,"/scale"),restQuaternion=quaternion_call("canonical",
+                quaternion_call("unit",G(scale_node,"/rotation"))))),
+        ("scaleAuthority",Require(Both(Q("eq",G(scale_chart,"/schema"),C(SCALE_CHART)),
+            Q("eq",G(scale_chart,"/authority"),C("independently-registered-original-component-local-scale")),
+            Q("eq",G(scale_chart,"/component"),scale_role),kind_is(scale_role,"string"),Q("gt",Len(scale_role),C(0)),
+            Q("eq",G(scale_chart,"/frame"),G(V("row"),"/frame")),
+            Q("eq",G(scale_chart,"/originalNode"),G(scale_node,"/name")),
+            kind_is(G(scale_node,"/name"),"string"),Q("gt",Len(G(scale_node,"/name")),C(0)),
+            Q("eq",G(scale_node,"/index"),G(V("channel"),"/target/node")),Q("ne",G(scale_node,"/mesh"),C(None)),
+            Q("eq",G(V("channel"),"/target/path"),C("scale")),Q("eq",G(V("channel"),"/interpolation"),C("LINEAR")),
+            Q("eq",G(V("channel"),"/sampleWidth"),C(3)),Q("eq",G(V("row"),"/kind"),C("finite-observed-field")),
+            Q("eq",G(V("row"),"/units"),C(SCALE_UNITS)),
+            All(G(scale_fit,"/samples"),valid_scale(G(scale_domain,"/restScale"),G(V("item"),"/value"),
+                G(V("item"),"/sigma")))),C(True),
+            "actual-original-component-local-scale-mesh-node-clock-and-identified-handedness")),
+    ],Merge(scale_fit,R(domain=scale_domain,extraction=Merge(G(scale_fit,"/extraction"),R(
+        signedComponentScaleDomain=scale_domain,state=C("actual-original-component-local-scale-reopened"),
+        forceEvidence=C(False))))))
     define("animation",["row","decoded"],L([("pin",G(V("row"),"/originalMotion")),
         ("authoredClips",Filter(G(V("decoded"),"/animations"),Q("eq",G(V("item"),"/index"),G(V("pin"),"/animation")))),
         ("channel",channel)],
         Require(Both(Q("eq",G(V("channel"),"/target"),G(V("pin"),"/target")),
-            Q("le",Len(G(V("channel"),"/times")),C(policy["maximumObservations"])),Q("gt",G(V("row"),"/measurementSigma"),C(0.0))),
+            Q("le",Len(G(V("channel"),"/times")),C(policy["maximumObservations"])),Q("gt",G(V("row"),"/measurementSigma"),C(0.0)),
+            T(Q("in",G(V("row"),"/domain/quantity",None),C(["translation-displacement","component-origin-translation"])),
+                Q("eq",G(V("channel"),"/target/path"),C("translation")),C(True))),
             L([("curveSource",Merge(V("row"),R(samples=Map(Range(C(0),Len(G(V("channel"),"/times"))),animation_sample,"index"),
                 representation=C("native-3d"),originalInterpolation=G(V("channel"),"/interpolation"),
                 sourceChannelPath=G(V("channel"),"/target/path"),
@@ -381,8 +410,11 @@ def motion_source_functions(namespace,plan,operations):
                 T(Q("eq",G(V("row"),"/domain/quantity",None),C(JOINT_ORIENTATION)),
                     Require(Both(Q("eq",angles,C(None)),Q("ne",orientation_chart,C(None))),orientation,
                         "signed original local orientation source cannot be replaced by an arbitrary target"),
-                    T(Q("eq",angles,C(None)),fitted,Require(C(angular is not None),angular_body,
-                        "actual original hinge chart is outside this signed Motion reconstruction policy")))),
+                    T(Q("eq",G(V("row"),"/domain/quantity",None),C(COMPONENT_SCALE)),
+                        Require(Both(Q("eq",angles,C(None)),Q("eq",orientation_chart,C(None)),Q("ne",scale_chart,C(None))),
+                            scale,"original scale requires its exact independent local chart, not a rotation chart"),
+                        T(Q("eq",angles,C(None)),fitted,Require(C(angular is not None),angular_body,
+                            "actual original hinge chart is outside this signed Motion reconstruction policy"))))),
             "actual-native-animation-target-clock-and-measurement-resolution")))
 
     # Group all semantic selections on one admitted source and real track.

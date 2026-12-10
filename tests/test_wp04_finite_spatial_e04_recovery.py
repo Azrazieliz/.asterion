@@ -62,6 +62,14 @@ def _observe_glb(raw,budget,case,timeline):
             observed=[row[0] for row in reader.accessor(definition["input"])]
             assert len(observed)==len(knots) and all(a<b for a,b in zip(observed,observed[1:]))
             assert all(abs(a-b)<=proof["maximumClockErrorSeconds"] for a,b in zip(observed,knots,strict=True))
+        if "componentScale" in case:
+            expected=case["componentScale"]
+            lane=lanes[(expected["component"],"scale")]
+            definition=clip["samplers"][lane["sampler"]]
+            keys=reader.accessor(definition["output"])
+            assert len(keys)==len(expected["independentKeys"]) and all(len(row)==3 for row in keys)
+            assert all(abs(actual-wanted)<=expected["maximumRatioError"] for row,reference in
+                       zip(keys,expected["independentKeys"],strict=True) for actual,wanted in zip(row,reference,strict=True))
         assert len(proof["observedPoses"])>=3
         assert any(rational(p["time"]) not in {rational(k) for k in timeline["times"]} for p in proof["observedPoses"])
         for row in proof["observedPoses"]:
@@ -122,6 +130,16 @@ def _observe(library,case,root,budget,*,interrupt):
     assert construction["playback"]["repeat"] is False and construction["collisionClaimed"] is False
     timeline=construction["scene"]["timeline"]
     assert timeline["periodic"] is False
+    if "componentScale" in case:
+        expected=case["componentScale"]
+        lane,=timeline["channels"]
+        assert construction["motionInterpretation"]=="kinematic-observed-component-local-scale"
+        assert lane["target"]=={"kind":"component","id":expected["component"]}
+        assert lane["path"]=="scale" and lane["interpolation"]=="LINEAR"
+        assert len(lane["samples"])==len(expected["independentKeys"])
+        assert all(len(row)==3 and all(abs(a-w)<=expected["maximumRatioError"] for a,w in zip(row,truth,strict=True))
+                   for row,truth in zip(lane["samples"],expected["independentKeys"],strict=True))
+        assert wants_glb, "this cohort independently reopens the editable conventional scale animation"
     source,=construction["sourcePins"]
     assert source["revision"]==case["independentlyEnrolledMotion"]["revision"]
     assert source["namespace"]==case["independentlyEnrolledMotion"]["namespace"]

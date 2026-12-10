@@ -2,6 +2,8 @@
 from ..knowledge_motion import _rational, _constructed_fraction
 from ..knowledge_motion_finite_rotation import (QUANTITY as JOINT_ORIENTATION,UNITS as QUATERNION,
     functions as quaternion_functions,call as quaternion_call)
+from ..knowledge_motion_component_scale import (QUANTITY as COMPONENT_SCALE, UNITS as SCALE_UNITS,
+    valid_scale, exact_rest_scale)
 from ..knowledge_motion_native_finite import OPERATION as SAMPLE,contract as sample_contract
 from ..knowledge_providers import A,At,Both,C,Call,Concat,Filter,Fold,G,I,L,Len,List,Map,Merge,Q,R,Range,Require,T,V,Z
 from .animation_exports import selected_export
@@ -86,7 +88,7 @@ def build(namespace,plan,operations):
         r=G(reply,"/result")
         return Require(Both(Q("eq",G(reply,"/namespace"),G(motion,"/namespace")),Q("eq",G(reply,"/revision"),G(motion,"/revision")),
             Q("eq",G(r,"/state"),C("native-finite-observation")),Q("eq",G(r,"/clockUnits"),C("s")),
-            Q("in",G(r,"/units"),C(["m",["m","m","m"],"rad",["rad"],QUATERNION])),Q("eq",G(r,"/wrap"),C(False)),Q("eq",G(r,"/receiverModified"),C(False))),
+            Q("in",G(r,"/units"),C(["m",["m","m","m"],"rad",["rad"],QUATERNION,SCALE_UNITS])),Q("eq",G(r,"/wrap"),C(False)),Q("eq",G(r,"/receiverModified"),C(False))),
             r,"actual pinned K06 finite metric source")
     clip_response=V("sample")
     selected=Filter(G(clip_response,"/supportedSegments"),Both(Q("gt",G(row,"/end"),start),Q("lt",G(row,"/start"),end)))
@@ -226,11 +228,23 @@ def build(namespace,plan,operations):
                         ("sineScale",A("div",A("sin",V("halfAngle")),A("sqrt",axis_norm(signed_axis))))],
         mul(List(*(A("mul",lane(signed_axis,i),V("sineScale")) for i in range(3)),
                  A("cos",V("halfAngle"))),T(on_joint,C([0,0,0,1]),rest_quaternion))))
-    motion_kind=T(orientation,C("kinematic-observed-local-joint-orientation"),T(on_joint,T(relative_joint,C("kinematic-measured-parent-relative-joint-hinge"),
+    scale=Q("eq",G(frame_domain,"/quantity"),C(COMPONENT_SCALE))
+    held_scale=G(frame_domain,"/restScale")
+    actual_rest_scale=g(output_component,"/nodeTransform/scale",[1,1,1])
+    scale_binding=Both(Q("eq",G(frame_domain,"/component"),target),
+        Q("eq",G(V("sampled"),"/units"),C(SCALE_UNITS)),
+        exact_rest_scale(actual_rest_scale,held_scale),
+        Q("le",quaternion_call("distance",G(frame_domain,"/restQuaternion"),rest_quaternion),C(1e-6)),
+        Q("eq",g(output_component,"/finalWorldDeformation"),C(None)),
+        *[Q("in",g(output_component,"/"+key),C([None,[]])) for key in ("joints","weights","joint_indices")],
+        Q("eq",g(output_component,"/skin"),C(None)),
+        every(plot,valid_scale(held_scale,G(row,"/value"))))
+    motion_kind=T(scale,C("kinematic-observed-component-local-scale"),T(orientation,C("kinematic-observed-local-joint-orientation"),T(on_joint,T(relative_joint,C("kinematic-measured-parent-relative-joint-hinge"),
         T(root_joint,C("kinematic-fixed-root-joint-hinge"),C("kinematic-stationary-chain-joint-hinge"))),
-        T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only"))))
-    channel=Merge(R(target=R(kind=T(on_joint,C("joint"),C("component")),id=target),path=T(T(orientation,C(True),angular),C("rotation"),C("translation")),
-        interpolation=C("LINEAR"),samples=T(orientation,Map(plot,G(row,"/value")),T(angular,rotation,translation))),
+        T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only")))))
+    channel=Merge(R(target=R(kind=T(on_joint,C("joint"),C("component")),id=target),
+        path=T(scale,C("scale"),T(T(orientation,C(True),angular),C("rotation"),C("translation"))),
+        interpolation=C("LINEAR"),samples=T(T(scale,C(True),orientation),Map(plot,G(row,"/value")),T(angular,rotation,translation))),
         T(on_joint,R(nativeBinding=T(orientation,C("observed-local-orientation-skin"),
             T(relative_joint,C("observed-relative-joint-skin"),
                 T(root_joint,C("observed-root-joint-skin"),C("observed-stationary-joint-skin"))))),C({})))
@@ -298,10 +312,10 @@ def build(namespace,plan,operations):
             Q("eq",G(V("sampled"),"/domain"),G(clip_response,"/domain")),Q("eq",G(V("sampled"),"/units"),G(clip_response,"/units")),
             Q("eq",Map(plot,G(row,"/time")),V("knots")),every(plot,Both(
             Q("eq",G(row,"/state"),C("supported-finite-observation")),Q("eq",Len(G(row,"/value")),T(orientation,C(4),T(angular,C(1),C(3)))))),
-            T(orientation,orientation_binding,T(angular,angular_domain,
+            T(scale,scale_binding,T(orientation,orientation_binding,T(angular,angular_domain,
                 Both(Q("in",G(frame_domain,"/quantity"),C(["translation-displacement","component-origin-translation"])),
-                    Q("in",G(V("sampled"),"/units"),C(["m",["m","m","m"]])))))),
-            C(True),"compatible original translation, hinge, or native joint orientation in the exact scene frame and clock")),
+                    Q("in",G(V("sampled"),"/units"),C(["m",["m","m","m"]]))))))),
+            C(True),"compatible original translation, component local scale, hinge, or native joint orientation in the exact scene frame and clock")),
     ],R(knots=V("knots"),sampled=V("sampled"),channel=channel,pin=source_pin,interpretation=motion_kind,stationaryAncestors=T(relative_joint,C([]),ancestors)))
     f["finite.observe-track"]={"parameters":["driver","requestedSystem","requestedTarget","sourceScene","start","end","selectedSignedCharacter"],"body":track}
     f["finite.read-authority"]={"parameters":["driver","system"],"body":admitted(actual_ordinary(C([]),V("system")))}

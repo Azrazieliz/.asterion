@@ -1,6 +1,7 @@
 """Finite observed K06 fields. No modular phase, extrapolation or hidden motion."""
 from .knowledge_providers import A,At,Both,C,Call,Filter,Fold,I,L,Len,List,Map
 from .knowledge_providers import Concat,Merge,Program,Q,R,Range,Require,T,V,Z,ordinary_contract
+from .knowledge_motion_component_scale import QUANTITY as COMPONENT_SCALE, UNITS as SCALE_UNITS, valid_scale
 from .knowledge_motion import _rational
 from .owned.knowledge_reconstruction_native import All,Flat,G as DefaultG,Max,Not,Unique
 from .knowledge_motion_finite_rotation import QUANTITY as JOINT_ORIENTATION,functions as quaternion_functions,call as quaternion_call
@@ -168,6 +169,12 @@ def finite_motion_functions(policy):
     local_sources=T(rotation_fit,All(rows,Both(
             Q("eq",g(V("item"),"/extraction/state",None),C("actual-original-local-skeleton-orientation-reopened")),
             Q("eq",g(V("item"),"/extraction/signedLocalOrientationDomain",None),g(V("item"),"/domain")))),C(True))
+    scale_fit=Q("eq",g(first_fit,"/domain/quantity",None),C(COMPONENT_SCALE))
+    scale_sources=T(scale_fit,All(rows,Both(
+        Q("eq",g(V("item"),"/extraction/state",None),C("actual-original-component-local-scale-reopened")),
+        Q("eq",g(V("item"),"/sourceChannelPath",None),C("scale")),
+        Q("eq",g(V("item"),"/extraction/signedComponentScaleDomain",None),g(V("item"),"/domain")),
+        Q("eq",g(V("item"),"/units"),C(SCALE_UNITS)))),C(True))
     # Periodic fitting still needs a binary64 absolute-time representation,
     # but a finite field only needs exact source order and local elapsed
     # seconds. Do not reject distinct rational original keys merely because
@@ -193,9 +200,12 @@ def finite_motion_functions(policy):
     exact_observations=Map(rows,call("track",V("track")),"track")
     define("reconstruct",["rows"],L([
         ("rows",exact_observations),("fits",select("fit")),("selection",select("selection")),
-        ("admitted",Require(Both(independent,fixed_sources,local_sources),C(True),"finite-Motion-needs-separate-commensurable-observed-works")),
+        ("admitted",Require(Both(independent,fixed_sources,local_sources,scale_sources),C(True),"finite-Motion-needs-separate-commensurable-observed-works")),
         ("fit",T(Q("eq",Len(V("fits")),C(1)),first_fit,joint)),
         ("pieces",Filter(intervals,Q("ne",V("item"),C(None)))),
+        ("pieces",T(scale_fit,Filter(V("pieces"),Both(
+            valid_scale(g(fit,"/domain/restScale"),g(V("item"),"/first")),
+            valid_scale(g(fit,"/domain/restScale"),g(V("item"),"/last")))),V("pieces"))),
         ("pieces",Filter(Map(V("pieces"),qualified,"segment"),Q("ne",V("item"),C(None)))),
     ],Require(Q("gt",Len(V("pieces")),C(0)),R(schema=C(SCHEMA),basis=T(rotation_fit,C("observed-quaternion-shortest-arc"),C("observed-piecewise-affine")),starts=g(At(V("pieces"),C(0)),"/start"),
         ends=g(At(V("pieces"),Z("sub",Len(V("pieces")),C(1))),"/end"),segments=V("pieces"),
@@ -208,6 +218,9 @@ def finite_motion_functions(policy):
             orientationObservation=g(V("item"),"/extraction/orientationObservation",None),
             sha256=g(V("item"),"/extraction/sourceSha256"),pixelOriginals=g(V("item"),"/extraction/pixelOriginals",[]),
             target=g(V("item"),"/extraction/target"))),C([])),
+        componentScaleOriginalWitnesses=T(scale_fit,Map(rows,R(work=g(V("item"),"/sourceWork"),
+            partition=g(V("item"),"/partition"),root=g(V("item"),"/extraction/sourceRoot"),
+            sha256=g(V("item"),"/extraction/sourceSha256"),target=g(V("item"),"/extraction/target"))),C([])),
         wrap=C(False),extrapolation=C(False),forceEvidence=C(False),clockUnits=C("s")),
         "finite-Motion-needs-actual-supported-unseen-between-knot-observations")))
     return f
