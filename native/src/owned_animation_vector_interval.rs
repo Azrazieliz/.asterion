@@ -182,16 +182,20 @@ struct Group<'a> {
     deltas: Vec<XY>,
     bands: Vec<f64>,
     shared_direction: Option<[f64; 2]>,
+    max_shift: f64,
 }
 
-fn base_angle(action: Option<&Action>, frame: usize, u: Range) -> Range {
+// Every component of the original authored pose uses the same monotone
+// smoothstep. Enclose its actual subinterval, not merely the frame keys.
+fn authored_component(action: Option<&Action>, frame: usize, u: Range,
+    field: impl Fn(super::Pose) -> f64) -> Range {
     let Some(a) = action else { return ZERO; };
     let (begin, end, left, right) = if (a.start..a.reach).contains(&frame) {
-        (a.start, a.reach, 0., a.target.angle)
+        (a.start, a.reach, 0., field(a.target))
     } else if (a.release..a.end).contains(&frame) {
-        (a.release, a.end, a.target.angle, a.terminal.angle)
+        (a.release, a.end, field(a.target), field(a.terminal))
     } else {
-        return point(if frame < a.start { 0. } else if frame >= a.end { a.terminal.angle } else { a.target.angle });
+        return point(if frame < a.start { 0. } else if frame >= a.end { field(a.terminal) } else { field(a.target) });
     };
     let t = point((frame - begin) as f64).add(u).div(point((end - begin) as f64));
     let smooth = |s: f64| {
@@ -204,15 +208,25 @@ fn base_angle(action: Option<&Action>, frame: usize, u: Range) -> Range {
 impl Group<'_> {
     fn dispatch(&mut self, frame: usize, u: Range, b: &mut Budget, c: &AtomicBool) -> Result<bool> {
         let mut perturbation = ZERO;
+        // Match GeometryFrame's composed displacement admission, but on
+        // the complete directed clock slab. Uniform translation contributes
+        // to the displacement grant even though its Jacobian is zero.
+        let norm = |xy: XY, b: &mut Budget| crate::owned_mechanics::interval::sqrt_range(
+            xy[0].square().add(xy[1].square()), b, c);
+        let mut displacement = norm([
+            authored_component(self.action, frame, u, |p| p.x),
+            authored_component(self.action, frame, u, |p| p.y)], b)?;
         for (drive, delta) in self.drivers.iter().zip(self.deltas.iter_mut()) {
             b.charge(48, c)?;
             *delta = drive.law.envelope(frame, u, b, c)?;
-            // Squared norm does not cross a square root per spatial band.
-            let norm = |xy: XY, b: &mut Budget| crate::owned_mechanics::interval::sqrt_range(
-                xy[0].square().add(xy[1].square()), b, c);
-            perturbation = perturbation.add(norm(*delta, b)?.mul(norm(drive.chart.direction.map(point), b)?)
-                .mul(point(abs(drive.slope))));
+            let magnitude = norm(*delta, b)?;
+            displacement = displacement.add(magnitude.mul(point(drive.chart.extent())));
+            if drive.chart.direction != [0., 0.] {
+                perturbation = perturbation.add(magnitude.mul(norm(drive.chart.direction.map(point), b)?)
+                    .mul(point(abs(drive.slope))));
+            }
         }
+        if !displacement.defined || displacement.high > self.max_shift { return Ok(false); }
         // Compose true rigid components first. Their singular values are
         // exactly 1 even when a finite hinge angle is not reconstructed by
         // this observer between frames, so the perturbation bound still
@@ -223,7 +237,8 @@ impl Group<'_> {
             // hinge intervals. Allow every rigid attitude for this proof.
             (Range::interval(-1., 1.), Range::interval(-1., 1.))
         } else {
-            let theta = base_angle(self.action, frame, u).mul(point(std::f64::consts::PI).div(point(180.)));
+            let theta = authored_component(self.action, frame, u, |p| p.angle)
+                .mul(point(std::f64::consts::PI).div(point(180.)));
             (sine_cosine(theta, false, b, c)?, sine_cosine(theta, true, b, c)?)
         };
         let rotate_back = |[x, y]: XY| [cos.mul(x).add(sin.mul(y)), cos.mul(y).sub(sin.mul(x))];
@@ -295,7 +310,7 @@ impl Group<'_> {
         // regime is not necessary for soundness. A bounded subdivision
         // preserves unresolved status if strict positivity cannot be shown.
         if hi - lo <= 1. / 4096. {
-            return Err(format!("E_UNIDENTIFIED: continuous editable paint nonfolding unresolved in clock interval {frame}").into());
+            return Err(format!("E_UNIDENTIFIED: continuous editable paint nonfolding or composed displacement envelope unresolved in clock interval {frame}").into());
         }
         let mid = 0.5 * (lo + hi);
         Ok(self.sweep(frame, lo, mid, b, c)? + self.sweep(frame, mid, hi, b, c)?)
@@ -303,7 +318,7 @@ impl Group<'_> {
 }
 
 pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions: &[Motion<'_>],
-    frames: usize, sample: Option<usize>, b: &mut Budget, c: &AtomicBool) -> Result<Value> {
+    frames: usize, sample: Option<usize>, max_shift: f64, b: &mut Budget, c: &AtomicBool) -> Result<Value> {
     b.reserve(1024)?;
     b.with_live_scope(|b| {
         let (start, end) = sample.map_or((0, frames), |k| (k.min(frames), (k + 1).min(frames)));
@@ -313,7 +328,7 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
         for (i, motion) in motions.iter().enumerate() {
             b.charge(u64::try_from(motion.influence.knots.len())?.saturating_mul(64) + 32, c)?;
             let chart = &motion.influence;
-            laws.push(if motion.effect == Effect::Displacement && chart.direction != [0., 0.] {
+            laws.push(if motion.effect == Effect::Displacement {
                 Some(Driver { chart, law: Law::new(&raw[i])?, slope: chart_slope_hull(chart) })
             } else { None });
         }
@@ -323,7 +338,7 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
             b.charge(motions.len() as u64 + actions.len() as u64 + 1, c)?;
             if !motions.iter().zip(&laws).any(|(m, law)| m.layer == layer && law.is_some()) { continue; }
             b.with_live_scope(|b| {
-                let mut seen: BTreeSet<Vec<usize>> = BTreeSet::new();
+                let mut seen: BTreeSet<(Vec<usize>, bool)> = BTreeSet::new();
                 let mut selected = Vec::new();
                 b.reserve((motions.len() as u64).checked_mul(24).ok_or("E_LIMIT: scoped paint lookup residency")?)?;
                 selected.try_reserve_exact(motions.len())?;
@@ -344,10 +359,15 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
                     }
                     if selected.is_empty() { return Ok(()); }
                     b.charge((selected.len() as u64).saturating_mul(u64::from(seen.len().max(1).ilog2()) + 2), c)?;
-                    if seen.contains(&selected) { return Ok(()); }
                     b.reserve((selected.len() as u64).checked_mul(8).and_then(|n| n.checked_add(128))
                         .ok_or("E_LIMIT: distinct paint scope residency")?)?;
-                    seen.insert(selected.clone());
+                    // A distinct rigid law is a distinct deformation proof.
+                    // Do not reuse the no-hinge result for a hinged scope.
+                    let key = (selected.clone(), hinge);
+                    if !seen.insert(key) {
+                        b.release((selected.len() as u64)*8+128);
+                        return Ok(());
+                    }
                     scopes += 1;
                     b.with_live_scope(|b| {
                         b.reserve((selected.len() as u64).checked_mul(192).ok_or("E_LIMIT: directed paint scratch")?)?;
@@ -356,9 +376,13 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
                             let d = laws[i].as_ref().ok_or("E_INVARIANT: exact paint law incidence")?;
                             drivers.push(Driver { chart: d.chart, law: d.law, slope: d.slope });
                         }
-                        let chart = drivers[0].chart;
-                        let same = drivers.iter().all(|d| d.chart.direction == chart.direction
-                            && (d.chart.knots.is_empty() || d.chart.origin == chart.origin));
+                        // Uniform translations do not change the material
+                        // Jacobian and must not hide a common nonuniform chart.
+                        let chart = drivers.iter().find(|d| d.chart.direction != [0., 0.])
+                            .map_or(drivers[0].chart, |d| d.chart);
+                        let same = drivers.iter().all(|d| d.chart.direction == [0., 0.] ||
+                            (d.chart.direction == chart.direction &&
+                            (d.chart.knots.is_empty() || d.chart.origin == chart.origin)));
                         let mut bands = Vec::new();
                         if same {
                             let count = drivers.iter().try_fold(1usize, |n, d| n.checked_add(d.chart.knots.len()))
@@ -377,7 +401,7 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
                         }
                         let len = drivers.len();
                         let mut group = Group { action, hinge, drivers, deltas: vec![[ZERO; 2]; len], bands,
-                            shared_direction: same.then_some(chart.direction) };
+                            shared_direction: same.then_some(chart.direction), max_shift };
                         for frame in start..end {
                             group.bind_samples(frame, b, c)?;
                             slabs = slabs.checked_add(group.sweep(frame, 0., 1., b, c)?)
@@ -394,6 +418,8 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
             "startInterval":start,"endInterval":end,"scopedDisplacementCombinations":scopes,
             "certifiedSlabs":slabs,
             "predicate":"injective-original-material-coordinate-map-within-each-bound-painted-scope",
+            "continuousComposedDisplacementBound":max_shift,
+            "uniformDisplacementIncluded":true,
             "scope":"analytic-native-law; independent layer occlusion and raster sampling remain separate"}))
     })
 }
