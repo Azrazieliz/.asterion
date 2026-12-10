@@ -15,6 +15,29 @@ struct Scope<'a>{
     durable:bool,
     format:&'a str,
 }
+fn spatial_export_mime(format:&str,durable:bool)->Option<&'static str>{
+    match format{
+        "apng"=>Some("image/apng"),"mov"=>Some("video/quicktime"),
+        "ugoira"=>Some("application/zip"),"gif" if !durable=>Some("image/gif"),_=>None,
+    }
+}
+fn spatial_playback_request<'a>(requested:&'a Value,format:&str,durable:bool)->Option<&'a str>{
+    let choice=requested.as_str()?;
+    if !matches!(choice,"auto"|"once"|"repeat"){return None;}
+    // The durable renderer admits repeats only for APNG. For MOV and Ugoira
+    // both supported choices are rendered once, including the default Auto.
+    if durable&&format!="apng"{return (choice!="repeat").then_some("once");}
+    Some(choice)
+}
+fn primary_spatial_format<'a>(native:&'a Value,resource:&str,durable:bool)->Result<&'a str>{
+    let exports=native["exports"].as_array().ok_or("E_INTEGRITY: actual spatial export")?;
+    let mut selected=exports.iter().filter(|row|row["resource"]==resource);
+    let format=operative::field(selected.next().ok_or("E_INTEGRITY: exact spatial artifact export")?,"format")?;
+    if selected.next().is_some()||spatial_export_mime(format,durable).is_none_or(|mime|native["mime"]!=mime){
+        return Err("E_INTEGRITY: unsupported or ambiguous retained spatial export".into());
+    }
+    Ok(format)
+}
 fn interval(q:&Value,count:usize)->Result<(usize,usize)>{
     let first=usize::try_from(q["firstStep"].as_u64().ok_or("E_TYPE: exact first mechanical interval")?)?;
     let end=usize::try_from(q["lastStepExclusive"].as_u64().ok_or("E_TYPE: exact exclusive mechanical interval")?)?;
@@ -80,12 +103,7 @@ impl NativeSession{
         for(identity,record)in [(id,native),(construction,retained),(resource,&info)]{
             self.retained_output_right(identity,record,"local")?;self.check_output_retention(&record["consumption"],"local",cancel)?;
         }
-        let exports=native["exports"].as_array().ok_or("E_INTEGRITY: actual spatial export")?;
-        let mut selected=exports.iter().filter(|row|row["resource"]==resource);
-        let format=operative::field(selected.next().ok_or("E_INTEGRITY: exact spatial artifact export")?,"format")?;
-        if selected.next().is_some()||!matches!(format,"apng"|"gif"|"ugoira"|"mov")||durable&&!matches!(format,"apng"|"mov"){
-            return Err("E_INTEGRITY: unsupported or ambiguous retained spatial export".into());
-        }
+        let format=primary_spatial_format(native,resource,durable)?;
         Ok(Some(Scope{native,construction,resource,retained,operation,steps,frames,durable,format}))
     }
     // Freeze only the original presentation descriptor for the result
@@ -104,7 +122,7 @@ impl NativeSession{
         }
         let result=json!({"source":id,"construction":original.construction,"frameCount":original.native["frameCount"],
             "width":original.native["width"],"height":original.native["height"],"duration":original.native["duration"],
-            "mime":original.native["mime"]});
+            "mime":original.native["mime"],"format":original.format});
         b.output(&result)?;Ok(result)
     }
     pub(super) fn retained_spatial_animation_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -156,8 +174,10 @@ impl NativeSession{
             let namespace=operative::field(source,"namespace")?;let revision=operative::field(source,"revision")?;
             self.source_at(namespace,revision)?;
         }
+        let playback=spatial_playback_request(&previous["playback"],scope.format,scope.durable)
+            .ok_or("E_INTEGRITY: original playback request is not admitted for this format")?;
         if previous["outputFormat"]!=scope.format||previous["frameCount"]!=scope.frames as u64||
-            previous["playback"]!=scope.retained["playback"]["requested"]||!matches!(previous["playback"].as_str(),Some("auto"|"once"|"repeat")){
+            scope.retained["playback"]["requested"]!=playback{
             return Err("E_INTEGRITY: retained request disagrees with actual export or playback clock".into());
         }
         let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Animation profile")?;
@@ -242,12 +262,40 @@ pub(super) fn verify_spatial_task_result(spec:&TaskSpec,result:&Value,b:&mut Bud
     for field in ["frameCount","width","height","duration","mime"]{
         if native["payload"][field]!=original_output[field]{return Err("E_SCOPE: corrected spatial animation changed the retained presentation clock or extent".into());}
     }
+    let body=&native["payload"];
+    let resource=operative::field(body,"resource")?;
+    let format=primary_spatial_format(body,resource,true)?;
+    let previous_format=original_output["format"].as_str().or_else(||spec.request["outputFormat"].as_str())
+        .ok_or("E_INTEGRITY: captured spatial export format")?;
+    if format!=previous_format||spec.request["outputFormat"]!=format{
+        return Err("E_SCOPE: corrected spatial animation changed the retained conventional format".into());
+    }
     correction_witness(prior,&current["payload"],edit,b)?;Ok(())
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn retained_spatial_archives_and_default_movie_playback_reopen()->Result<()>{
+        for (format,mime) in [("ugoira","application/zip"),("mov","video/quicktime")]{
+            let mut native=json!({"mime":mime,"exports":[{"resource":"primary","format":format},
+                {"resource":"scene","format":"glb"}]});
+            assert_eq!(primary_spatial_format(&native,"primary",true)?,format);
+            assert_eq!(spatial_playback_request(&json!("auto"),format,true),Some("once"));
+            assert_eq!(spatial_playback_request(&json!("once"),format,true),Some("once"));
+            assert_eq!(spatial_playback_request(&json!("repeat"),format,true),None);
+            native["mime"]=json!("image/apng");
+            assert!(primary_spatial_format(&native,"primary",true).is_err());
+        }
+        let apng=json!({"mime":"image/apng","exports":[{"resource":"primary","format":"apng"}]});
+        assert_eq!(primary_spatial_format(&apng,"primary",true)?,"apng");
+        assert_eq!(spatial_playback_request(&json!("auto"),"apng",true),Some("auto"));
+        assert_eq!(spatial_playback_request(&json!("repeat"),"apng",true),Some("repeat"));
+        let ambiguous=json!({"mime":"application/zip","exports":[{"resource":"primary","format":"ugoira"},
+            {"resource":"primary","format":"ugoira"}]});
+        assert!(primary_spatial_format(&ambiguous,"primary",true).is_err());
+        Ok(())
+    }
     #[test]fn interval_selects_actual_mechanical_steps(){
         assert_eq!(interval(&json!({"firstStep":1,"lastStepExclusive":3}),4).unwrap(),(1,3));
         assert!(interval(&json!({"firstStep":3,"lastStepExclusive":5}),4).is_err());
