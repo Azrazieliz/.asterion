@@ -2,7 +2,7 @@
 from ..knowledge_motion import _rational
 from ..knowledge_providers import A,At,Both,C,Call,Concat,Either,Filter,Fold,G,I,L,Len,List,Map,Merge,Program,Q,R,Range,Require,T,V,Z
 from .production_native import native_invocation,native_result
-from .spatial_finite_motion_native import CHARACTER,EXTRA,GLB_OPTION
+from .spatial_finite_motion_native import CHARACTER,ELEMENTS,EXTRA,GLB_OPTION
 from .spatial_retained_scene_native import INPUT as SAVED
 from .visual_tiling_native import _request
 
@@ -58,9 +58,12 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
                 C(True),"every exact concurrent finite original Motion authority must remain live on resume")))
     character_pin=G(state,"/prepared/characterSource",C(None))
     character_selection=G(captured,"/"+CHARACTER,C(None))
-    character_renewal=L([("renewedCharacter",Call("finite.read-character",character_selection))],
-        Require(Q("eq",G(V("renewedCharacter"),"/nativeCharacterSource"),character_pin),
-            C(True),"same live K01 Character provenance, measured body and rig on every resumed stage"))
+    element_selection=G(captured,"/"+ELEMENTS,C(None))
+    element_pins=G(state,"/prepared/characterElements",C([]))
+    character_renewal=L([("renewedCharacter",Call("finite.character-and-elements",character_selection,element_selection))],
+        Require(Both(Q("eq",G(V("renewedCharacter"),"/nativeCharacterSource"),character_pin),
+            Q("eq",Call("finite.element-receipts",V("renewedCharacter")),element_pins)),
+            C(True),"same live Character body, rig and original element ownership on every resumed stage"))
     character_lease=T(Q("eq",first,C(True)),C(True),
         T(Q("eq",character_selection,C(None)),Require(Q("eq",character_pin,C(None)),C(True),
             "same Character authority roster while finite E04 was suspended"),
@@ -116,7 +119,7 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
         construction=R(scene=G(state,"/prepared/scene"),sourceTimes=G(state,"/prepared/knots"),
             sourceClocks=G(state,"/prepared/sourceClocks",C([])),
             characterSource=G(state,"/prepared/scene/nativeCharacterSource",C(None)),
-            retainedE03Scene=saved_pin,frameJournal=journal_rows,
+            retainedE03Scene=saved_pin,characterElements=element_pins,frameJournal=journal_rows,
             sourcePins=G(state,"/prepared/scene/timeline/sourcePins"),playback=playback,collisionClaimed=C(False),
             motionInterpretation=G(state,"/prepared/motionInterpretation",C("kinematic-translation-only")),empiricalAcceptance=C("pending"),
             alternateExportStatus=R(glb=R(state=G(portable,"/state",C("not-requested")),detail=G(portable,"/status",C(None)))),

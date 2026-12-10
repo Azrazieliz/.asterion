@@ -13,6 +13,7 @@ from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT
 CLIP="finiteMotionSource"
 EXTRA="additionalFiniteMotionSources"
 CHARACTER="nativeCharacterScene"
+ELEMENTS="nativeCharacterElements"
 GLB_OPTION="includeAnimatedGlb"
 KIND="native-finite-spatial-motion"
 TASK="native-finite-spatial-motion-task"
@@ -28,7 +29,7 @@ def clip_slot(*,additional=False):
 
 
 def defaults():
-    return {CLIP:None,EXTRA:[],SAVED:None,SAVED_OBJECT:"",CHARACTER:None,GLB_OPTION:False,"nativeScene":None,"motionSystem":"","motionComponent":"",
+    return {CLIP:None,EXTRA:[],SAVED:None,SAVED_OBJECT:"",CHARACTER:None,ELEMENTS:None,GLB_OPTION:False,"nativeScene":None,"motionSystem":"","motionComponent":"",
         "motionStartMillis":0,"motionDurationMillis":1000,"outputFormat":"apng","playback":"once","view":None}
 
 
@@ -39,9 +40,25 @@ def build(namespace,plan,operations):
     f["finite.read-character"]=invoke_character_cooperation()
     environment_limits=plan.get("character_scene_limits")
     if environment_limits is not None:
-        from .motion_native import character_scene_supplement_function
+        from .motion_native import (character_element_selection_set_function,character_scene_supplement_function,
+            retained_character_element_functions)
         f["motion.compose-character-supplement"]=character_scene_supplement_function(environment_limits)
+        f["motion.compose-character-element-set"]=character_element_selection_set_function(environment_limits["components"])
+        f.update(retained_character_element_functions())
         f["retained-scene.environment"]=environment_function()
+    selection=V("elements")
+    clipped_body=V("clippedBody")
+    owned_elements=Require(Q("in",G(selection,"/schema",C(None)),C([
+        "asterion.e04-k01-native-element-selection/1","asterion.e04-k01-native-element-selection-set/1"])),
+        selection,"finite E04 accepts only actual clipped independently owned Character elements")
+    f["finite.character-and-elements"]={"parameters":["clip","elements"],"body":
+        L([("clippedBody",Call("finite.read-character",V("clip")))],
+            T(Q("eq",selection,C(None)),clipped_body,
+                Call("motion.compose-character-element-set",clipped_body,owned_elements) if environment_limits is not None else
+                Require(C(False),C(None),"this older finite E04 file does not publish an isolated element grant")))}
+    f["finite.element-receipts"]={"parameters":["scene"],"body":
+        Filter(G(V("scene"),"/nativeCharacterSupplements",C([])),
+            Q("eq",G(V("item"),"/originalIsolation/schema",C(None)),C("asterion.element-isolation/1")))}
     if "spatial_finite_glb" in entries:
         archive_view=V("archiveView")
         f["finite.scene-file"]={"parameters":["archiveScene","archiveView"],"body":
@@ -85,17 +102,18 @@ def build(namespace,plan,operations):
     candidate=Filter(T(on_joint,joints,parts),T(Q("eq",V("targetId"),C(None)),C(True),Q("eq",G(row,"/id"),V("targetId"))))
     unanimated=Q("eq",g(scene,"/timeline"),C(None))
     character=g(inputs,"/"+CHARACTER)
+    elements=g(inputs,"/"+ELEMENTS)
     raw_scene=g(inputs,"/nativeScene")
     saved_scene=g(inputs,"/"+SAVED)
     has_character=Q("ne",character,C(None))
     has_saved=Q("ne",saved_scene,C(None))
     has_raw=Q("ne",raw_scene,C(None))
-    character_scene=Call("finite.read-character",character)
+    character_scene=Call("finite.character-and-elements",character,elements)
     environment_scene=G(Call("retained-scene.read",saved_scene,g(inputs,"/"+SAVED_OBJECT,"")),"/scene")
     combined=Call("retained-scene.environment",character_scene,environment_scene) if environment_limits is not None else Require(
         C(False),C(None),"this older finite E04 file does not publish an authorized composed-scene grant")
-    scene_choice=Require(T(has_raw,Both(Q("eq",has_character,C(False)),Q("eq",has_saved,C(False))),
-        T(has_character,C(True),has_saved)),
+    scene_choice=Require(Both(T(Q("eq",elements,C(None)),C(True),has_character),
+        T(has_raw,Both(Q("eq",has_character,C(False)),Q("eq",has_saved,C(False))),T(has_character,C(True),has_saved))),
         T(has_raw,raw_scene,T(has_character,T(has_saved,combined,character_scene),environment_scene)),
         "use one explicit raw scene or exact signed K01 and/or E03 spatial sources")
     from_clock=G(V("range"),"/last")
@@ -251,7 +269,8 @@ def build(namespace,plan,operations):
             return native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=C(frames),duration=span,scene=V("animated")),construction=R(scene=V("animated"),sourcePins=G(V("timeline"),"/sourcePins"),
         samples=V("renderTimes"),sourceTimes=primary_knots,sourceClocks=original_clocks,characterSource=g(V("sourceScene"),"/nativeCharacterSource"),
-        retainedE03Scene=g(V("sourceScene"),"/nativeRetainedScene"),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
+        retainedE03Scene=g(V("sourceScene"),"/nativeRetainedScene"),
+        characterElements=T(has_character,Call("finite.element-receipts",V("sourceScene")),C([])),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
         trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=G(first,"/sampled"),motionInterpretation=interpretation,
         cooperatingFiniteMotions=Map(tracks,R(source=G(row,"/pin"),component=T(Q("eq",G(row,"/channel/target/kind"),C("component")),G(row,"/channel/target/id"),C(None)),
             target=G(row,"/channel/target"),kind=G(row,"/interpretation"))),
@@ -309,7 +328,8 @@ def build(namespace,plan,operations):
     if staged:
         from .spatial_finite_motion_continuation import continuation
         prepared=L(setup,R(scene=V("animated"),scenePin=g(V("sourceScene"),"/nativeRetainedScene"),
-            characterSource=T(has_character,g(V("sourceScene"),"/nativeCharacterSource"),C(None)),knots=primary_knots,sourceClocks=original_clocks,duration=span,
+            characterSource=T(has_character,g(V("sourceScene"),"/nativeCharacterSource"),C(None)),
+            characterElements=T(has_character,Call("finite.element-receipts",V("sourceScene")),C([])),knots=primary_knots,sourceClocks=original_clocks,duration=span,
             system=G(first,"/sampled/system"),frame=G(first,"/sampled/frame"),
             units=G(first,"/sampled/units"),domain=G(first,"/sampled/domain"),motionInterpretation=interpretation,
             sourceAuthorities=Map(tracks,R(system=G(row,"/sampled/system"),frame=G(row,"/sampled/frame"),

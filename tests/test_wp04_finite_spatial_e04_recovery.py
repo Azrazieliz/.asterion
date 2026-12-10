@@ -138,6 +138,17 @@ def _observe(library,case,root,budget,*,interrupt):
         assert ret["nativeCharacterGeometryUnchanged"] is True and ret["nativeCharacterRigUnchanged"] is True
         assert set(ret["independentAdditionalComponentIds"])==set(authority["originalSceneComponentIds"])
         assert {"kind":"joint","id":authority["movingJoint"]} in [row["target"] for row in timeline["channels"]]
+        if "measuredElement" in authority:
+            element=authority["measuredElement"]
+            assert request["nativeCharacterElements"] is not None
+            receipt,=tuple(p for p in construction["characterElements"] if
+                element["component"] in p["independentAdditionalComponentIds"])
+            source=receipt["independentCharacterElementSource"]
+            assert (source["namespace"],source["revision"])==(element["namespace"],element["revision"])
+            assert receipt["measuredElementPoseProvenance"]["bodyRigCatalogDigest"]==authority["rigDigest"]
+            assert receipt["nativeCharacterGeometryUnchanged"] is True and receipt["nativeCharacterRigUnchanged"] is True
+            cloth,=tuple(p for p in construction["scene"]["components"] if p["id"]==element["component"])
+            assert len(cloth["joint_indices"])==len(cloth["weights"])==len(cloth["vertices"])
         for frame in construction["frameJournal"]:
             points={p["id"]:p for p in frame["sampledSurfacePointObservation"]["points"]}
             original=points[authority["stationaryEnvironmentProbe"]]
