@@ -23,6 +23,14 @@ pub(crate) fn assemble(plan:&Value,parts:&Value,policy:&Value,b:&mut Budget,c:&A
         let parts=array(parts)?;
         if rows.len()!=parts.len()||rows.is_empty()||rows.len()>p.components{return Err("E_SCOPE: require every authenticated measured region in the exact captured scene plan".into());}
         let frame=&plan["scope"]["frame"];
+        let protection=&plan["calibrationProtection"];
+        let roster=if protection.is_null(){None}else{
+            if protection["schema"]!="asterion.e03-depth-task-global-calibration-protection/1"||
+                protection["requiredRegisteredFrames"].as_object().is_none(){
+                return Err("E_EVIDENCE: compact protected original whole-scene reopening roster".into());
+            }
+            Some(array(&protection["sources"])?)
+        };
         let mut ids=BTreeSet::new();let mut ordinals=BTreeSet::new();
         let(mut components,mut requirements,mut reports,mut open,mut closed)=(Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
         let mut spent=[0usize;6];
@@ -62,6 +70,29 @@ pub(crate) fn assemble(plan:&Value,parts:&Value,policy:&Value,b:&mut Budget,c:&A
                     count(&actual_sources[index]["source"])?!=index{
                     return Err("E_BINDING: measured stages substituted or reused an original source ordinal".into());
                 }
+                if let Some(roster)=roster{
+                    let member=roster.get(global_ordinal).ok_or("E_BINDING: exact staged original absent from whole-scene roster")?;
+                    let observed=&actual_sources[index];
+                    if observed["resourcePin"]!=member["resourcePin"]||observed["sourceGroup"]!=member["sourceGroup"]||
+                        observed["sha256"]!=member["sha256"]||observed["independentCaptureScope"]!=member["independentPartition"]||
+                        observed["partition"]!=member["independentPartition"]["role"]||observed["frame"]!=*frame{
+                        return Err("E_BINDING: saved region no longer has its exact protected original depth or independent partition".into());
+                    }
+                    let source=super::digest(&member["sha256"])?;
+                    let required=&protection["requiredRegisteredFrames"][source];
+                    let registration=&observed["calibrationRegistration"];
+                    if !required.is_null()&&(
+                        registration["schema"]!="asterion.verified-depth-frame-registration/1"||
+                        registration["exactOriginalSha256"]!=source||registration["sourceFrame"]!=required["localFrame"]||
+                        registration["targetFrame"]!=required["targetFrame"]||required["targetFrame"]!=*frame||
+                        required["component"]!=row["component"]||registration["registeredProjection"]!=observed["camera"]||
+                        registration["heldoutWorldLandmarksUsedForFitting"]!=false||
+                        registration["calibrationPixelsExcludedFromSurfaceAndFreeSpaceEvidence"]!=true||
+                        required["automaticFeatureFit"]!=json!(!registration["automaticMatching"].is_null())
+                        )||required.is_null()&&!registration.is_null(){
+                        return Err("E_BINDING: saved region did not reopen its exact admitted camera registration".into());
+                    }
+                }
                 ownership["sources"][index]["componentLocalSource"]=json!(index);
                 ownership["sources"][index]["source"]=global.clone();
             }
@@ -97,7 +128,7 @@ pub(crate) fn assemble(plan:&Value,parts:&Value,policy:&Value,b:&mut Budget,c:&A
             extend(&mut closed,&part["closedDepthEvidence"],&row["component"],b,c)?;
             components.push(instances[0].clone());requirements.push(traits[0].clone());reports.push(ownership);
         }
-        if ordinals.iter().copied().ne(0..ordinals.len()){
+        if ordinals.iter().copied().ne(0..ordinals.len())||roster.is_some_and(|rows|rows.len()!=ordinals.len()){
             return Err("E_BINDING: retained measured scene original ordinal roster is incomplete".into());
         }
         let open=if open.is_empty(){Value::Null}else{json!({"schema":"asterion.open-depth-export-evidence/1","components":open})};

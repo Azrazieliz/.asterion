@@ -2542,7 +2542,15 @@ class ExecutableNativeConstructor:
                 if (item.derivative=="E03" and plan["solid_reconstruction"].get("requireExplicitDepthPartition")
                         and plan["solid_reconstruction"].get("maximumClosedHeldoutFirstHitSigma") is not None):
                     staged="produce/recoverable-measured-scene/"+label
+                    from .geometry_depth_task_native import staged_depth_presets
+                    scene_presets=staged_depth_presets(plan)
                     depth_defaults={"nativeInputs":{},"instruction":""}
+                    depth_controls=[]
+                    if scene_presets:
+                        depth_defaults["directDepthPreset"]="selected-depth"
+                        depth_controls.append({"id":"directDepthPreset","label":"Original reconstruction scope","type":"choice",
+                            "default":"selected-depth","options":[{"value":"selected-depth","label":"Use registered depth captures"},
+                                *[{"value":key,"label":key} for key in scene_presets]]})
                     plans.append({**plan,"operation":staged,"kind":"native-editable-depth-task",
                         "mode":"creative","continuation_protocol":"asterion.continuation/1",
                         "request_contract":contract(staged+"/request",["seed","revision",*depth_defaults],
@@ -2558,7 +2566,7 @@ class ExecutableNativeConstructor:
                             "continuationProtocol":"asterion.continuation/1"}},
                         "actionLabels":{"produce":"Reconstruct selected captures"},
                         "inputSlots":[{**depth_slot(profile["maximum_source_bytes"]),"required":True}],
-                        "parameterControls":[],"inputDefaults":depth_defaults,"nativeStateRetained":True},role="executable.production")
+                        "parameterControls":depth_controls,"inputDefaults":depth_defaults,"nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     from ..knowledge_providers import artist_development_contract
                     from .music_study_native import artist_study_program, study_contract, ARTIST_DEVELOPMENT_EXPORT

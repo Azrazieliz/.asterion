@@ -350,10 +350,11 @@ def test_selected_rgbd_scene_reopens_colored_components_without_a_prompt_or_scen
     assert {ray["component"] for ray in expected["independentRays"]}==set(expected["sourceComponents"])
 
 
-def test_measured_scene_task_reopens_each_completed_region_before_ordinary_glb(surface_case):
+@pytest.mark.parametrize("fixture_key",["recoverableMeasuredScene","recoverableCalibratedMeasuredScene"])
+def test_measured_scene_task_reopens_each_completed_region_before_ordinary_glb(surface_case,fixture_key):
     """Run only under later authorization with actual E03 and signed originals."""
     case=surface_case
-    enrollment=case.get("recoverableMeasuredScene")
+    enrollment=case.get(fixture_key)
     if not isinstance(enrollment,dict):
         raise OwnedFault("unacquired_acceptance_case",
             "Measured-scene task needs its actual signed native operation, retained input and owner scheduler grant")
@@ -386,4 +387,19 @@ def test_measured_scene_task_reopens_each_completed_region_before_ordinary_glb(s
         assert actual["recoverabilityEvidence"]["resumableRegionCount"]==len(expected)
         assert [row["component"] for row in actual["solidReconstruction"]["components"]]==expected
         assert actual["exportVerification"]["state"]=="verified-structure"
+        if fixture_key=="recoverableCalibratedMeasuredScene":
+            assert actual["recoverabilityEvidence"]["wholeSceneCalibrationProtection"] is True
+            assert actual["recoverabilityEvidence"]["perStageLiveOriginalPinsRechecked"] is True
+            assert actual["automaticDepthSourcePlan"]["separateCalibrationOriginalCount"]>=2
+            observed_calibrations={source["sha256"]:source["calibrationRegistration"]
+                for region in actual["solidReconstruction"]["components"] for source in region["sources"]
+                if source["calibrationRegistration"] is not None}
+            assert observed_calibrations.keys()==enrollment["independentCameraObservations"].keys()
+            for digest,expected_camera in enrollment["independentCameraObservations"].items():
+                receipt=observed_calibrations[digest]
+                assert receipt["heldoutWorldLandmarksUsedForFitting"] is False
+                assert receipt["calibrationPixelsExcludedFromSurfaceAndFreeSpaceEvidence"] is True
+                assert receipt["automaticMatching"]["initialization"]=="original-depth-invariant-fit-only"
+                assert all(lo<=actual<=hi for row,limits in zip(receipt["registeredProjection"],
+                    expected_camera["projectionBands"],strict=True) for actual,(lo,hi) in zip(row,limits,strict=True))
         assert len(state["artifacts"])==1 and state["artifacts"][0]["retainedBytes"] is True

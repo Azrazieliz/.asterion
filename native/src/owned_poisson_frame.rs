@@ -142,7 +142,7 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
                 return Err("E_EVIDENCE: a world calibration original is not disjoint from depth and independent roles".into());
             }
             b.charge(32,c)?;
-            for label in [&mark["evidence"],&mark["sourceWork"]].into_iter().chain(mark.get("sourceGroup")).chain(lineage){
+            for label in [&mark["evidence"],&mark["sourceWork"]].into_iter().chain(mark.get("sourceGroup").filter(|v|!v.is_null())).chain(lineage){
                 b.charge(32,c)?;
                 let id=original_depth_label(label,p)?;
                 if related.contains(id)||other_originals.contains(id)||provenance.insert(id,heldout).is_some_and(|prior|prior!=heldout){

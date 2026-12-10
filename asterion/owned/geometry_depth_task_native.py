@@ -1,13 +1,20 @@
 """Recoverable ordinary E03 production from exact selected depth originals."""
-from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Filter, G, I, L, Len, List, Map, Merge,
+from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Entries, Filter, G, I, L, Len, List, Map, Merge, Obj,
     Program, Q, R, Range, Require, T, V, Z)
 from .geometry_poisson_native import poisson_functions, poisson_policy
 from .geometry_surface_native import surface_policy
-from .production_native import native_invocation, native_result, resource_functions, uuid_functions, value_functions
+from .production_native import native_invocation, native_result, resource_functions, scoped_request, uuid_functions, value_functions
+from .resolver_native import const, get
 from .visual_tiling_native import _request
 
 RESUME="asterion.measured-depth-scene-continuation/1"
 FRONTIER="asterion.measured-depth-scene-frontier/1"
+
+
+def staged_depth_presets(plan):
+    """The staged unrigged solver does not replace the ordinary bearing operation."""
+    return {name:preset for name,preset in plan.get("direct_depth_presets",{}).items()
+        if preset["scope"].get("measuredBearing") is None}
 
 
 def measured_depth_task_program(namespace,plan,operations):
@@ -32,7 +39,16 @@ def measured_depth_task_program(namespace,plan,operations):
         return G(native_invocation(namespace,entries[name],value),"/result")
     def roster(value):
         return Map(value,R(handle=G(V("item"),"/handle"),sha256=G(V("item"),"/sha256"),
+            resourcePin=G(V("item"),"/resourcePin"),
             color=Q("ne",G(V("item"),"/value/registeredLinearRgb",C(None)),C(None))))
+    def comparable(old):
+        # Earlier automatic tasks have the original handle and digest but
+        # no separate resourcePin field. Retain their strict original check.
+        row=V("entry")
+        return Map(old,R(handle=G(row,"/handle"),sha256=G(row,"/sha256"),color=G(row,"/color")),"entry")
+    def same_roster(actual,retained):
+        return T(Q("in",C("resourcePin"),{"op":"keys","value":At(retained,C(0))}),Q("eq",actual,retained),
+            Q("eq",comparable(actual),comparable(retained)))
     policy=C(p)
     handles=G(V("request"),"/nativeInputs/depth",C([]))
     state=V("state")
@@ -42,20 +58,75 @@ def measured_depth_task_program(namespace,plan,operations):
     frontier=G(state,"/roster")
     original_input=V("originals")
     source_rows=G(row,"/depthSources")
-    declare("initialize",["request"],L([
+    presets=C(staged_depth_presets(plan))
+    selected=G(V("request"),"/directDepthPreset",C(None))
+    preset=V("preset")
+    def registry(value):
+        return G(value,"/scope/frameRegistrations",C({}))
+    def recheck(handle,pin,size=C(None)):
+        query={"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),id=get(handle,"/object"))}
+        return L([("resource",query)],Require(Both(
+            Q("eq",G(V("resource"),"/namespace"),G(pin,"/namespace")),
+            Q("eq",G(V("resource"),"/revision"),G(pin,"/revision")),
+            Q("eq",G(V("resource"),"/info/sha256"),G(pin,"/sha256")),
+            T(Q("eq",size,C(None)),C(True),Q("eq",G(V("resource"),"/info/size"),size))),
+            C(True),"live-exact-measured-stage-original-not-revoked-or-replaced"))
+    reg=V("frameEnrollment")
+    mark=V("calibrationMark")
+    aux=V("worldOriginal")
+    source_pin=At(V("entry"),C(1))
+    root_id=At(V("entry"),C(0))
+    def frame_scope(value):
+        return R(frame=G(value,"/targetFrame"),component=G(value,"/component"),registeredSubject=G(value,"/registeredSubject"))
+    def automatic(value):
+        return Q("eq",G(value,"/schema"),C("asterion.depth-rigid-original-feature-registration/1"))
+    declare("calibration-identity",["frameEnrollment"],T(automatic(reg),
+        Map(Entries(G(reg,"/worldDepthOriginals")),L([
+            ("worldOriginal",Call("solid.world-registration-original",source_pin,reg,root_id)),
+        ],R(depthSha256=G(reg,"/depthOriginalSha256"),root=root_id,sha256=G(aux,"/sha256"),
+            role=G(source_pin,"/role"),sourceGroup=G(aux,"/value/sourceGroup"),
+            sourceWork=G(aux,"/value/independentPartition/sourceWork"),
+            captureLineage=G(aux,"/value/independentPartition/captureLineage"))),"entry"),
+        L([("world",Call("metric.frame-register",reg,frame_scope(reg)))],
+            Map(G(V("world"),"/landmarks"),R(depthSha256=G(reg,"/depthOriginalSha256"),
+                root=G(mark,"/evidence"),sha256=G(mark,"/sourceMediaSha256"),role=G(mark,"/role"),
+                sourceWork=G(mark,"/sourceWork"),sourceGroup=G(mark,"/sourceGroup",C(None)),
+                captureLineage=G(mark,"/captureLineage")),"calibrationMark"))))
+    declare("calibration-live",["frameEnrollment"],T(automatic(reg),
+        Map(Entries(G(reg,"/worldDepthOriginals")),recheck(source_pin,source_pin,G(source_pin,"/encodedBytes")),"entry"),
+        Map(Entries(G(reg,"/worldCaptures")),Call("metric.frame-landmark-capture",
+            source_pin,frame_scope(reg),root_id),"entry")))
+    declare("live",["state","preset"],L([
+        ("primaries",Map(frontier,T(Q("in",C("resourcePin"),{"op":"keys","value":V("entry")}),
+            recheck(G(V("entry"),"/handle"),G(V("entry"),"/resourcePin")),C(True)),"entry")),
+        ("calibration",Map(Entries(registry(preset)),call("calibration-live",At(V("row"),C(1))),"row")),
+    ],C(True)))
+    declare("regional-sources",["state","row","request","preset"],L([
+        ("originals",Call("solid.depth-sources",Map(source_rows,At(handles,V("item"))))),
+        ("pinned",Require(same_roster(roster(original_input),Map(source_rows,At(frontier,V("item")))),
+            original_input,"depth-task-source-revision-and-hash-changed-between-stages")),
+        ("regional",Obj(Filter(Entries(registry(preset)),Q("in",root_id,Map(V("pinned"),G(V("item"),"/sha256"))),"entry"))),
+    ],Call("solid.register-direct-depth-frames",V("pinned"),V("regional"))))
+    declare("initialize",["request","preset"],L([
         ("inputScope",Require(Both(Q("gt",Len(handles),C(1)),Q("le",Len(handles),C(p["maximumSources"])),
             Q("eq",Len(G(V("request"),"/nativeInputs/source",C([]))),C(0)),
             Q("eq",Len(G(V("request"),"/nativeInputs/geometry",C([]))),C(0))),
             C(True),"measured-scene-task-needs-only-its-signed-original-depth-sources")),
         ("originals",Call("solid.depth-sources",handles)),
-        ("planned",{"op":"geometry.plan-depth-surface","sources":original_input,"policy":policy}),
+        ("planned",{"op":"geometry.plan-depth-surface","sources":T(Q("eq",preset,C(None)),original_input,
+            R(schema=C("asterion.e03-depth-task-preset-source-bank/1"),sources=original_input,preset=preset,
+                calibrationOriginals={"op":"fold","value":Entries(registry(preset)),"initial":C([]),
+                    "itemName":"row","body":Concat(V("acc"),call("calibration-identity",At(V("row"),C(1))))})),
+            "policy":policy}),
     ],R(schema=C(FRONTIER),plan=p0,roster=roster(original_input),completed=C([]),provisional=C(None))))
-    declare("record",["state","request"],L([
+    bound_row=V("retainedSource")
+    identity_pin=G(bound_row,"/resourcePin",G(bound_row,"/handle"))
+    public_sources=Map(frontier,R(handle=R(namespace=G(identity_pin,"/namespace"),revision=G(identity_pin,"/revision"),
+        object=G(identity_pin,"/object")),sha256=G(bound_row,"/sha256"),color=G(bound_row,"/color")),"retainedSource")
+    declare("record",["state","request","preset"],L([
         ("index",Len(G(state,"/completed"))),
         ("row",At(G(root,"/solidReconstruction/components"),V("index"))),
-        ("originals",Call("solid.depth-sources",Map(source_rows,At(handles,V("item"))))),
-        ("pinned",Require(Q("eq",roster(original_input),Map(source_rows,At(frontier,V("item")))),
-            original_input,"depth-task-source-revision-and-hash-changed-between-stages")),
+        ("pinned",call("regional-sources",state,row,V("request"),preset)),
         ("localIndex",Range(C(0),Len(source_rows))),
         ("primary",G(row,"/topologySource",C(None))),
         ("localRow",Merge(row,R(depthSources=V("localIndex")),T(Q("eq",V("primary"),C(None)),C({}),
@@ -63,11 +134,13 @@ def measured_depth_task_program(namespace,plan,operations):
                 Filter(V("localIndex"),Q("eq",At(source_rows,V("item")),V("primary"))),
                 "depth-task-primary-topology-original-is-missing"),C(0)))))),
         ("new",{"op":"geometry.reconstruct-solid",
-            "asset":R(frame=G(root,"/scope/frame"),lengthUnit=C("m"),joints=C([]),materials=C([
-                {"id":"unmeasured-diagnostic-surface","base_color":[.5,.5,.5,1.],"metallic":0.,"roughness":1.}]),
+            "asset":R(frame=G(root,"/scope/frame"),lengthUnit=C("m"),joints=C([]),materials=List(
+                R(id=C("unmeasured-diagnostic-surface"),base_color=Concat(G(root,"/scope/diagnosticLinearRgb",C([.5,.5,.5])),List(C(1.))),
+                    metallic=C(0.),roughness=C(1.))),
                 components=List(R(id=G(row,"/component"),material=C(0),weights=C([]),joint_indices=C([]))),
                 surfaceConstruction=R(components=List(R(component=G(row,"/component"),protectedVertices=C([]),featureEdges=C([]))))),
-            "request":R(components=List(V("localRow"))),"sources":V("pinned"),"policy":policy}),
+            "request":R(components=List(V("localRow")),
+                calibrationProtection=G(root,"/calibrationProtection",C(None))),"sources":V("pinned"),"policy":policy}),
     ],T(Q("eq",G(V("new"),"/state"),C("reconstructed")),
         Merge(state,R(completed=Concat(G(state,"/completed"),List(V("new"))))),
         Merge(state,R(provisional=Require(Q("eq",G(V("new"),"/state"),C("provisional-hidden-completion")),
@@ -80,9 +153,11 @@ def measured_depth_task_program(namespace,plan,operations):
             closedDepthEvidence=G(V("reconstruction"),"/closedDepthEvidence"),exportVerification=V("verified"),
             capturedAppearance=G(V("asset"),"/extras/asterionCapturedAppearance",C(None)),
             automaticDepthSourcePlan=G(root,"/sourcePlan"),nativeConstruction=G(root,"/scope"),
-            depthSources=frontier,rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),
+            depthSources=public_sources,rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),
             learnedProposalUsed=C(False),directOriginalDepthConstruction=C(True),
-            recoverabilityEvidence=R(taskBound=C(True),scope=V("taskScope"),resumableRegionCount=Len(G(state,"/completed"))),
+            recoverabilityEvidence=R(taskBound=C(True),scope=V("taskScope"),resumableRegionCount=Len(G(state,"/completed")),
+                wholeSceneCalibrationProtection=Q("ne",G(root,"/calibrationProtection",C(None)),C(None)),
+                perStageLiveOriginalPinsRechecked=Q("in",C("resourcePin"),{"op":"keys","value":At(frontier,C(0))})),
             empiricalAcceptance=C("pending")),
         encoded=V("encoded"),format_="glb",medium="media:mesh",acquisition_state=C("original_depth_reconstructed_candidate"))
     declare("finish",["state","request","taskScope"],L([
@@ -95,7 +170,7 @@ def measured_depth_task_program(namespace,plan,operations):
             "completed-signed-depth-task-must-produce-editable-geometry")),
         ("captureOriginals",T(Q("gt",Len(Filter(frontier,G(V("item"),"/color"))),C(0)),L([
             ("originals",Call("solid.depth-sources",handles)),
-            ("pinned",Require(Q("eq",roster(original_input),frontier),original_input,
+            ("pinned",Require(same_roster(roster(original_input),frontier),original_input,
                 "depth-task-color-must-read-same-pinned-capture-roster")),
         ],V("pinned")),C(None))),
         ("asset",T(Q("ne",V("captureOriginals"),C(None)),G({"op":"geometry.recover-depth-color","asset":V("mesh"),
@@ -117,20 +192,22 @@ def measured_depth_task_program(namespace,plan,operations):
     provisional_result=native_result("E03",namespace,plan,payload=R(nativeStateRetained=C(True),
         reconstructionStatus=C("provisional-hidden-completion"),exportAvailable=C(False),
         hiddenCompletionStudies=G(state,"/provisional/hiddenCompletionStudies")),
-        construction=R(solidReconstruction=G(state,"/provisional"),depthSources=frontier,
+        construction=R(solidReconstruction=G(state,"/provisional"),depthSources=public_sources,
             empiricalAcceptance=C("pending")),acquisition_state=C("provisional-hidden-completion"))
     declare("withhold",["state","request"],_request(provisional_result,V("request")))
     stage=L([
         ("scope",identity),
         ("request",request),
-        ("state",T(first,call("initialize",V("request")),Require(Both(
+        ("preset",T(Q("in",selected,C([None,"selected-depth"])),C(None),At(presets,selected))),
+        ("state",T(first,call("initialize",V("request"),preset),Require(Both(
             Q("eq",G(prior,"/schema"),C(RESUME)),Q("eq",G(prior,"/scope"),V("scope")),
             Q("eq",G(prior,"/surface/schema"),C(FRONTIER))),
             G(prior,"/surface"),"authenticated-measured-scene-task-and-exact-dependency-scope"))),
+        ("permissions",T(first,C(True),call("live",state,preset))),
         ("total",Len(G(root,"/solidReconstruction/components"))),
         ("complete",Both(Q("eq",first,C(False)),Either(Q("eq",Len(G(state,"/completed")),V("total")),
             Q("ne",G(state,"/provisional"),C(None))))),
-        ("next",T(Either(first,V("complete")),state,call("record",state,V("request")))),
+        ("next",T(Either(first,V("complete")),state,call("record",state,V("request"),preset))),
         ("native",T(V("complete"),T(Q("eq",G(state,"/provisional"),C(None)),
             call("finish",state,V("request"),V("scope")),call("withhold",state,V("request"))),
             R(state=C("measured-depth-scene-in-progress"),objects=C([]),outputs=C([]),artifacts=C([]),

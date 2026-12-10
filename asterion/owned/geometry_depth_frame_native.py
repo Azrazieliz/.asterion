@@ -207,7 +207,7 @@ def metric_frame_functions():
         Q("eq",G(V("original"),"/visibility"),C("observed")),Q("eq",Len(G(V("original"),"/position")),C(3))),
         R(pixel=G(V("selection"),"/pixel"),role=G(V("selection"),"/role"),evidence=G(V("selection"),"/evidence"),
             worldPointMetres=G(V("original"),"/position"),sourceWork=G(V("capture"),"/sourceWork"),
-            sourceMediaSha256=G(V("capture"),"/sourceMediaSha256"),captureLineage=G(V("capture"),"/captureLineage"),
+            sourceGroup=G(V("capture"),"/sourceGroup",C(None)),sourceMediaSha256=G(V("capture"),"/sourceMediaSha256"),captureLineage=G(V("capture"),"/captureLineage"),
             witnessRevision=G(V("world"),"/witnessRevision"),witnessObject=G(V("world"),"/witnessObject"),
             landmark=G(V("selection"),"/landmark")), "actual-observed-calibration-landmark-not-a-prediction")),"selection"))))}
     return functions

@@ -162,17 +162,22 @@ fn admitted_depth_partitions(sources:&[Value],p:&Policy,b:&mut Budget,c:&AtomicB
 fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,one_sided_signal:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
     let sources=array(sources)?;
     let admitted=admitted_depth_partitions(sources,p,b,c)?;
-    selected_evidence(selected,sources,domain,p,one_sided_signal,&admitted,b,c)
+    selected_evidence(selected,sources,domain,p,one_sided_signal,&admitted,&Value::Null,b,c)
 }
 
-fn selected_evidence(selected:&Value,sources:&[Value],domain:Domain,p:&Policy,one_sided_signal:Option<f64>,admitted:&(Partitions,Vec<bool>),b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
+fn selected_evidence(selected:&Value,sources:&[Value],domain:Domain,p:&Policy,one_sided_signal:Option<f64>,
+    admitted:&(Partitions,Vec<bool>),protection:&Value,b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
     let selected=array(selected)?;
     if selected.is_empty()||selected.len()>p.sources||sources.len()>p.sources||admitted.1.len()!=sources.len(){
         return Err("E_EVIDENCE: bounded original depth source set".into());
     }
     let (partition,roles)=admitted;
+    let (extra,extra_bytes)=direct_plan::extra_protection(protection,sources,p,b,c)?;
     let mut calibration_protected=BTreeSet::new();
     if sources.iter().any(|source|source.get("frameRegistration").is_some_and(|x|!x.is_null())){
+        for id in &extra{
+            b.charge(32,c)?;b.reserve(112)?;calibration_protected.insert(id.as_str());
+        }
         // A registered camera cannot use *any* enrolled reconstruction
         // original (including a heldout view outside this component)
         // as its independent world reference or via a shared lineage.
@@ -289,6 +294,7 @@ fn selected_evidence(selected:&Value,sources:&[Value],domain:Domain,p:&Policy,on
     }
     let blocked_bytes=u64::try_from(calibration_protected.len())?.checked_mul(112).ok_or("E_LIMIT: actual calibration exclusion ledger")?;
     drop(calibration_protected);b.release(blocked_bytes);
+    drop(extra);b.release(extra_bytes);
     let fitting=samples.iter().filter(|s|!s.heldout).count();if fitting<p.minimum_fit||samples.len()-fitting<p.minimum_heldout{return Err("E_EVIDENCE: actual independent depth support is below its declared requirement".into());}
     if reports.iter().map(|r|r["frame"].as_str()).collect::<BTreeSet<_>>().len()!=1{return Err("E_FRAME: depth sources require one explicit calibrated world frame".into());}
     Ok(Evidence{samples,rays,reports})
@@ -452,7 +458,8 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 if !open{return Err("E_SCOPE: one-sided measured normals only apply to explicitly registered open-sheet geometry".into());}
                 positive(&spec["minimumTangentSignalSigma"])
             }).transpose()?;
-            let mut evidence=selected_evidence(&row["depthSources"],sources_catalog,domain,&remaining,one_sided,&admitted,b,c)?;
+            let mut evidence=selected_evidence(&row["depthSources"],sources_catalog,domain,&remaining,one_sided,&admitted,
+                &request["calibrationProtection"],b,c)?;
             let completion_spec=row.get("hiddenCompletions").filter(|v|!v.is_null());
             let selection=if let Some(spec)=completion_spec{
                 if open{return Err("E_SCOPE: hidden wall completion is a scoped closed native solid operation".into());}
