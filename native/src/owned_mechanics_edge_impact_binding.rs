@@ -99,7 +99,7 @@ pub(super) fn normalized(corners:Corners<'_>,binding:EdgeBinding,b:&mut Budget,c
     }
     Ok(Value::Array(ratios))
 }
-fn unit_axes(raw:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+pub(super) fn unit_axes(raw:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     b.reserve(bytes(raw.len(),1024)?)?;
     let mut squares=Vec::new();squares.try_reserve_exact(raw.len())?;
     for component in &raw{
@@ -113,15 +113,14 @@ fn unit_axes(raw:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     }
     Ok(unit)
 }
-/// Actual oriented crossing tangent frame; pinned by the exact source
-/// edge endpoints. The second tangent follows the rebuilt cross normal,
-/// not whichever face normal nominated a different material feature.
-pub(super) fn tangents(corners:Corners<'_>,binding:EdgeBinding,normal:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+/// A rebound source frame may use any admitted physical source edge, but
+/// the second tangent is always the actual normal crossed with the first.
+pub(super) fn tangent_frame(edge_source:[&[Value];3],edge_index:usize,normal:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.reserve(8192)?;
     let mut edge=Vec::new();edge.try_reserve_exact(3)?;
-    for axis in 0..3{edge.push(direction(corners[0],binding.starts[0],axis,b,c)?);}
+    for axis in 0..3{edge.push(direction(edge_source,edge_index,axis,b,c)?);}
     let first=unit_axes(edge,b,c)?;
-    let norm=normal.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual original moving edge normal axes")?;
+    let norm=normal.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual original support normal axes")?;
     let mut second=Vec::new();second.try_reserve_exact(3)?;
     for k in 0..3{
         let i=(k+1)%3;let j=(k+2)%3;
@@ -131,6 +130,10 @@ pub(super) fn tangents(corners:Corners<'_>,binding:EdgeBinding,normal:&Value,b:&
         second.push(term("sub",vec![a,z],b)?);
     }
     Ok(json!([first,second]))
+}
+/// Actual oriented crossing tangent frame derived from the exact endpoints.
+pub(super) fn tangents(corners:Corners<'_>,binding:EdgeBinding,normal:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    tangent_frame(corners[0],binding.starts[0],normal,b,c)
 }
 pub(super) fn verifies_tangents(law:&Value,corners:Corners<'_>,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let Some(binding)=EdgeBinding::from_source(geometry)?else{return Ok(false);};

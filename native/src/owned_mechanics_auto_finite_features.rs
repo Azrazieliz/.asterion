@@ -4,7 +4,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-pub(super) struct Policy{pub maximum_features:usize,pub maximum_edges:usize,pub maximum_roots:usize}
+pub(super) struct Policy{pub maximum_features:usize,pub maximum_edges:usize,pub maximum_roots:usize,reciprocal_vertices:bool}
 impl Policy{
     pub(super) fn read(program:&Value)->Result<Option<Self>>{
         let Some(row)=optional(&program["continuous"],"automaticFiniteFaceFeatures")else{return Ok(None);};
@@ -13,8 +13,10 @@ impl Policy{
         let edges=optional(row,"maximumEdgePairs").map(size).transpose()?.unwrap_or(0);
         let coulomb=optional(row,"allowCoulombMovingEdgeImpacts").map(|v|v.as_bool()
             .ok_or("E_BINDING: exact signed decision for moving edge impulse material")).transpose()?.unwrap_or(false);
+        let reciprocal=optional(row,"allowReciprocalVertexFace").map(|v|v.as_bool()
+            .ok_or("E_BINDING: exact signed decision for reciprocal finite vertex/face search")).transpose()?.unwrap_or(false);
         if row.as_object().is_none_or(|v|v.keys().any(|k|!matches!(k.as_str(),"maximumPointFeatures"|"maximumPlaneRoots"|
-            "maximumEdgePairs"|"allowCoulombMovingEdgeImpacts")))||
+            "maximumEdgePairs"|"allowCoulombMovingEdgeImpacts"|"allowReciprocalVertexFace")))||
             coulomb&&(edges==0||program["warmStart"]==true)||
             features==0||features>12_288||roots==0||roots>73_728||
             row.get("maximumEdgePairs").is_some()&&!(1..=36_864).contains(&edges)||
@@ -22,7 +24,7 @@ impl Policy{
             program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
             return Err("E_SCOPE: signed independent finite-feature discovery needs bounded original plane isolation, not a simultaneous sustained clock policy".into());
         }
-        Ok(Some(Self{maximum_features:features,maximum_edges:edges,maximum_roots:roots}))
+        Ok(Some(Self{maximum_features:features,maximum_edges:edges,maximum_roots:roots,reciprocal_vertices:reciprocal}))
     }
 }
 
@@ -109,6 +111,48 @@ pub(in crate::owned_mechanics) fn rebound(source:&Value,geometry:&Value,corners:
     Ok(actual)
 }
 
+/// Reverse only the search convention for an independently enrolled
+/// isotropic pair. Surface authority, material, thickness, restitution
+/// and exact constraint identity remain on the same immutable originals.
+fn reciprocal_template(source:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let original=&source["friction"]["geometryBinding"];
+    let [a,z]=corners(geometry,original,b,c)?;
+    let material=[z,a];
+    let edge=|i:usize,k:usize,b:&mut Budget|->Result<Value>{
+        let z=copy(&a[i][k],b,c)?;let a=copy(&a[0][k],b,c)?;
+        arithmetic("sub",vec![z,a],b)
+    };
+    let mut cross=Vec::new();cross.try_reserve_exact(3)?;
+    for k in 0..3{
+        let (i,j)=((k+1)%3,(k+2)%3);
+        let x=edge(1,i,b)?;let y=edge(2,j,b)?;
+        let term=arithmetic("mul",vec![x,y],b)?;
+        let x=edge(1,j,b)?;let y=edge(2,i,b)?;
+        let other=arithmetic("mul",vec![x,y],b)?;
+        cross.push(arithmetic("sub",vec![term,other],b)?);
+    }
+    let normal=Value::Array(super::super::edge_impact_binding::unit_axes(cross,b,c)?);
+    let tangent=super::super::edge_impact_binding::tangent_frame(a,0,&normal,b,c)?;
+    let displacement=displacement(material,0,[1.,0.,0.],b,c)?;
+    let tangent_equations=[projected(&tangent[0],&displacement,b,c)?,projected(&tangent[1],&displacement,b,c)?];
+    let mut changed=copy(source,b,c)?;
+    let law=&mut changed["friction"];
+    law["normalVector"]=normal;law["relativeDisplacement"]=Value::Array(displacement);
+    law["basisVectors"]=tangent;law["expressions"]=json!(tangent_equations);
+    for (new,old) in [("first","second"),("second","first")]{
+        law["geometryBinding"][new]=copy(&original[old],b,c)?;
+        law["geometryBinding"]["anchors"][new]=copy(&original["anchors"][old],b,c)?;
+        law["geometryBinding"]["anchors"][new]["barycentric"]=json!([1.,0.,0.]);
+    }
+    let displacement=law["relativeDisplacement"].as_array().ok_or("E_INVARIANT: actual reciprocal finite displacement")?;
+    let expression=gap(law,displacement,b,c)?;
+    changed["expression"]=expression;
+    if !super::super::friction::independently_admits_boundary(&changed,geometry,b,c)?{
+        return Err("E_BINDING: actual signed opposite face could not reopen its original material geometry".into());
+    }
+    Ok(changed)
+}
+
 fn time_offset(start:&Value,at:&Value)->Result<(BigInt,BigInt)>{
     let a=cycle::rational(start)?;let z=cycle::rational(at)?;
     Ok((BigInt::from(z.numerator)*BigInt::from(a.denominator)-BigInt::from(a.numerator)*BigInt::from(z.denominator),
@@ -174,7 +218,7 @@ pub(super) struct Feature<'a>{pub clock:Value,pub request:&'a Value,pub constrai
 #[allow(clippy::too_many_arguments)]
 fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&Value,preview:&Value,
     acceleration:&[f64],jerk:&[f64],clock:[&Value;2],limits:[usize;2],plan:(usize,usize,usize),
-    roots:&mut usize,also_edges:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
+    roots:&mut usize,also_edges:bool,reciprocal_competition:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
     let law=&source["friction"];let binding=&law["geometryBinding"];
     if binding["normal"]!="oriented-second-face"||binding["first"]["component"]==binding["second"]["component"]||
         real(&law["normalOffset"]["value"])?!=0.{
@@ -273,7 +317,7 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                         super::super::rotating_face::exact_local_impact_pose(original_world,chart,state,program,b,c)?
                     }else{[source_triangle(material[0],state,program,b,c)?,source_triangle(material[1],state,program,b,c)?]};
                     if let Some(bounds)=crate::native_geometry::exact_triangle_weights(a[corner],z,b,c)?
-                        .filter(|weights|!also_edges||weights.iter().all(|w|w[1]>0.)){
+                        .filter(|weights|!also_edges&&!reciprocal_competition||weights.iter().all(|w|w[1]>0.)){
                         if bounds.iter().any(|v|v[0]<=0.||v[0]!=v[1]){
                             return Err("E_UNIDENTIFIED: finite feature changes to an edge/vertex or requires nonrepresentable original face weights".into());
                         }
@@ -296,7 +340,7 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                     // physical contact. Only independently separated
                     // entire finite sheets permit discarding this pass.
                     let envelope=crate::native_geometry::exact_triangle_envelopes(a,z,[0.;2],None,None,b,c)?;
-                    if !also_edges&&envelope.thickness!=std::cmp::Ordering::Greater&&
+                    if !also_edges&&!reciprocal_competition&&envelope.thickness!=std::cmp::Ordering::Greater&&
                         selected.as_ref().is_none_or(|proved|proved.clock!=at){
                         return Err("E_UNIDENTIFIED: actual sheets meet at an unsupported or ambiguous feature of the nominated plane pass".into());
                     }
@@ -333,7 +377,18 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
 pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str,&Value>,interval:&Value,
     program:&Value,preview:&Value,acceleration:&[f64],jerk:&[f64],limits:[usize;2],plan:(usize,usize,usize),
     policy:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Vec<Feature<'a>>>{
-    if authored.len().checked_mul(3).is_none_or(|size|size>policy.maximum_features){
+    let actual_eligible=|source:&Value|->Result<bool>{
+        Ok(policy.reciprocal_vertices&&super::super::cartesian_face_slide::impact_chart(&source["friction"])?.is_none())
+    };
+    let mut feature_extent=0usize;
+    for &(request,_) in authored{
+        b.charge(16,c)?;
+        let id=request["constraint"].as_str().ok_or("E_BINDING: exact independently signed finite pair id")?;
+        let source=*catalog.get(id).ok_or("E_BINDING: exact original signed finite pair")?;
+        feature_extent=feature_extent.checked_add(if actual_eligible(source)?{6}else{3})
+            .ok_or("E_LIMIT: actual finite vertex roster")?;
+    }
+    if feature_extent>policy.maximum_features{
         return Err("E_LIMIT: complete original finite feature roster exceeds its signed work bound".into());
     }
     let coulomb_edges=super::super::edge_impact_binding::coulomb_authorized(program);
@@ -379,9 +434,32 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
     let mut observe=|request:&'a Value,end:&Value,b:&mut Budget|->Result<Option<Feature<'a>>>{
         let id=request["constraint"].as_str().ok_or("E_BINDING: original finite material law id")?;
         let source=*catalog.get(id).ok_or("E_BINDING: original finite material law")?;
-        nearest_feature(request,source,&interval["collisionGeometry"],program,preview,acceleration,jerk,
-            [&interval["clock"]["start"],end],limits,plan,&mut remaining,
-            include_edges(source),b,c)
+        let geometry=&interval["collisionGeometry"];
+        let start=&interval["clock"]["start"];
+        let reciprocal=actual_eligible(source)?;
+        let forward=nearest_feature(request,source,geometry,program,preview,acceleration,jerk,
+            [start,end],limits,plan,&mut remaining,include_edges(source),reciprocal,b,c)?;
+        if !reciprocal{return Ok(forward);}
+        let prefix=forward.as_ref().map_or(end,|v|&v.clock);
+        let reverse=b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
+            let template=reciprocal_template(source,geometry,b,c)?;
+            let Some(mut found)=nearest_feature(request,&template,geometry,program,preview,acceleration,jerk,
+                [start,prefix],limits,plan,&mut remaining,false,true,b,c)?else{return Ok(None);};
+            found.witness["reciprocalOriginalVertexFace"]=json!(true);
+            Ok(Some(found))
+        })?;
+        let Some(reverse)=reverse else{return Ok(forward);};
+        if let Some(prior)=&forward{
+            match cycle::rational(&reverse.clock)?.compare(&cycle::rational(&prior.clock)?)?{
+                std::cmp::Ordering::Greater=>return Ok(forward),
+                std::cmp::Ordering::Equal=>return Err("E_UNIDENTIFIED: simultaneous distinct reciprocal finite contact features require separate signed allocation".into()),
+                std::cmp::Ordering::Less=>{},
+            }
+        }
+        let retained=super::super::held(&reverse.constraint,b,c)?.checked_add(super::super::held(&reverse.witness,b,c)?)
+            .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained original reciprocal vertex witness")?;
+        b.reserve(retained)?;
+        Ok(Some(reverse))
     };
     for &(request,_) in authored{
         b.charge(64,c)?;
@@ -867,6 +945,62 @@ mod future_owned_workflow {
         corrupt["frontier"]["frames"][0]["integration"]["independentlyReboundFiniteContactFeatures"][0]
             ["orientation"]=json!(-1);
         assert!(super::super::super::execute(&program,&corrupt,&mut b,&cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn original_reciprocal_vertex_hits_a_moving_first_face_and_reopens_under_original_authority()->Result<()>{
+        let (mut program,mut inputs)=edge_workflow_fixture();
+        let k=|v:f64|json!({"op":"constant","value":v});
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let height=json!({"op":"coordinate","index":0});
+        // The large descending plate's own 3 vertices never hit the
+        // narrow upright stationary wedge. Its original reciprocal tip
+        // hits inside the moving plate, which is wound downward.
+        let first=[[k(0.),k(0.),height.clone()],[k(0.),k(2.),height.clone()],[k(2.),k(0.),height]];
+        let second=[[k(0.5),k(0.5),k(0.)],[k(0.5),k(0.25),k(-1.)],[k(0.5),k(0.75),k(-1.)]];
+        for (i,p) in first.iter().chain(&second).enumerate(){inputs["collisionGeometry"]["vertices"][i]["position"]=json!(p);}
+        let edge=|i:usize,j:usize|e("sub",vec![second[i][j].clone(),second[0][j].clone()]);
+        let cross=(0..3).map(|k|{
+            let (i,j)=((k+1)%3,(k+2)%3);
+            e("sub",vec![e("mul",vec![edge(1,i),edge(2,j)]),e("mul",vec![edge(1,j),edge(2,i)])])
+        }).collect::<Vec<_>>();
+        let norm=e("sqrt",vec![e("add",cross.iter().map(|x|e("mul",vec![x.clone(),x.clone()])).collect())]);
+        let normal=cross.into_iter().map(|x|e("div",vec![x,norm.clone()])).collect::<Vec<_>>();
+        let point=|face:&[[Value;3];3],j:usize|e("add",(0..3).map(|i|
+            e("mul",vec![k(if i==0{1.}else{0.}),face[i][j].clone()])).collect());
+        let delta=(0..3).map(|j|e("sub",vec![point(&first,j),point(&second,j)])).collect::<Vec<_>>();
+        let tangent=[[k(0.),k(1.),k(0.)],[k(0.),k(0.),k(1.)]];
+        let dot=|axes:&[Value]|e("add",(0..3).map(|i|e("mul",vec![axes[i].clone(),delta[i].clone()])).collect());
+        let expression=e("add",vec![dot(&normal),k(0.)]);
+        let tangents=[dot(&tangent[0]),dot(&tangent[1])];
+        let row=&mut inputs["constraints"][0];row["expression"]=expression;
+        row["friction"]["normalVector"]=json!(normal);row["friction"]["relativeDisplacement"]=json!(delta);
+        row["friction"]["basisVectors"]=json!(tangent);row["friction"]["expressions"]=json!(tangents);
+        inputs["state"]=json!({"coordinates":[2.],"velocity":[-4.]});
+        let config=program["continuous"]["automaticFiniteFaceFeatures"].as_object_mut().unwrap();
+        config.remove("maximumEdgePairs");config.insert("allowReciprocalVertexFace".into(),json!(true));
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<33);
+        let direct=super::super::super::execute(&program,&inputs,&mut b,&c)?;
+        let pieces=direct["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual original reciprocal flight cells")?;
+        assert!(pieces.iter().all(|v|v["continuousVerification"]["geometry"]["state"]=="proved"));
+        let hit=&pieces[0]["integration"]["independentlyReboundFiniteContactFeatures"][0];
+        assert_eq!(hit["reciprocalOriginalVertexFace"],true);
+        assert_eq!(hit["constraint"],"signed-0");
+        assert_eq!(hit["first"]["component"],"support-0");
+        assert_eq!(hit["second"]["component"],"body-0");
+        assert_eq!(hit["clock"],json!({"numerator":1,"denominator":2}));
+        assert_eq!(hit["actualSecondFaceWeights"],json!([0.5,0.25,0.25]));
+        assert_eq!(pieces[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([4.]));
+        let mut bad=program.clone();bad["continuous"]["automaticFiniteFaceFeatures"]["maximumPointFeatures"]=json!(3);
+        assert!(super::super::super::execute(&bad,&inputs,&mut b,&c).is_err());
+        bad=program.clone();bad["continuous"]["automaticFiniteFaceFeatures"]["allowReciprocalVertexFace"]=json!(false);
+        assert!(super::super::super::execute(&bad,&inputs,&mut b,&c).is_err());
+        program["operation"]=json!("constrained-step-stage");
+        let yielded=super::super::super::execute(&program,&inputs,&mut b,&c)?;
+        inputs["frontier"]=yielded["frontier"].clone();
+        let resumed=super::super::super::execute(&program,&inputs,&mut b,&c)?;
+        assert_eq!(resumed["solution"]["segmentFrames"],direct["segmentFrames"]);
         Ok(())
     }
 
