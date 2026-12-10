@@ -1,0 +1,36 @@
+name: WP04 focused indexed journal range verification
+on:
+  push:
+    branches:
+      - verify/wp04-journal-range-20261210
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Run journal streaming and animation recovery regressions
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib operative::tasks::stream:: 2>&1 | tee journal.log
+          grep -F 'recovered_artifact_ranges_address_only_real_intersected_chunks_and_reject_bad_layout ... ok' journal.log
+          grep -F 'native_animation_windows_resume_without_replacing_frames_and_stream_the_complete_apng ... ok' journal.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: journal-range-log
+          path: journal.log
+          if-no-files-found: warn
