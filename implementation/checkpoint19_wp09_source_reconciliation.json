@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "439e69aa0a5738785d71b4add1a4cd6e0740cf33",
+  "sourceAnchor": "ecb5ec2aef101e9d17665aa3a7be51a5c8d27a63",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -531,6 +531,30 @@
     [
       "439e69aa0a5738785d71b4add1a4cd6e0740cf33",
       "Observe actual paired D14 crop exchange and independently attribute native results [skip ci]"
+    ],
+    [
+      "94cbd81e49761aaeb4b022a3ac1217e394fe48b6",
+      "Reconcile integrated WP09 source fixes and separate remaining qualification [skip ci]"
+    ],
+    [
+      "40470457094413e009d39cf5f5c95d4b60be2411",
+      "Recheck exact task and source authority inside the cache retention transaction [skip ci]"
+    ],
+    [
+      "1b7633d24a5890a43e09148b6866abd6455b9334",
+      "Preserve the exact saved duration and periodic policy through protected E04 correction [skip ci]"
+    ],
+    [
+      "aa8f924b7ea101f58ab16734041a46ec25701890",
+      "Revalidate and reopen an authorized portable candidate after original scratch is retired [skip ci]"
+    ],
+    [
+      "6855f3cc33103019b018b398ce308be1c45cf1f8",
+      "Pair exact original and corrected E04 outputs in the Android comparison pane [skip ci]"
+    ],
+    [
+      "ecb5ec2aef101e9d17665aa3a7be51a5c8d27a63",
+      "Retain verified QNN affine matrix gradients with exact independent host bias accumulation [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -2105,7 +2129,9 @@
         "nexusTouched": false,
         "register": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
         "provisionalGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
-        "next": "Final audited integration pin and authorized partner build and qualification only after WP09 source closure."
+        "next": "Final audited integration pin and authorized partner build and qualification only after WP09 source closure.",
+        "nexusObservedPartnerCommit": "4a27ddf648c04c3806c01b876255333c95ae85fa",
+        "afterRetiredScratch": "Known captured-work withdrawal and current owner grant checks remain enforced. A provider-side Nexus withdrawal not reported by the host after original handles are retired needs independently scoped live partner authority; static retained pins do not claim new provider observation."
       },
       "qualification": {
         "unavailableWP04EmpiricalInputs": 96,
