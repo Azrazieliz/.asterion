@@ -14,6 +14,49 @@ pub(super) struct Registered{
     pub receipt:Value,
     pub retained_bytes:u64,
 }
+// Independent consumers reopen the exact local aperture used to derive a
+// camera. Fit and camera-check stencils are not fresh geometry or radiometry.
+pub(super) fn camera_aperture(landmarks:&[Value],raster:Option<[usize;2]>,b:&mut Budget,c:&AtomicBool)
+    ->Result<(BTreeSet<usize>,u64)>{
+    let pixels=b.with_live_scope(|b|{
+        let extent=raster.map(|[w,h]|w.checked_mul(h).filter(|n|*n>0).ok_or("E_LIMIT: actual calibration image extent")).transpose()?;
+        let mut centres=BTreeSet::new();let mut pixels=BTreeSet::new();
+        for row in landmarks{
+            b.charge(32,c)?;
+            let pixel=count(&row["pixel"])?;
+            if extent.is_some_and(|extent|pixel>=extent)||centres.contains(&pixel){
+                return Err("E_EVIDENCE: duplicate or out-of-image original calibration centre".into());
+            }
+            b.reserve(96)?;centres.insert(pixel);
+            if !pixels.contains(&pixel){b.reserve(96)?;pixels.insert(pixel);}
+            if let Some(raw)=row.get("localCalibrationStencilPixels"){
+                let stencil=array(raw)?;
+                if stencil.len()!=9{return Err("E_EVIDENCE: a derived depth camera must retain the complete original 3x3 aperture".into());}
+                let mut actual=[0usize;9];
+                for (i,p) in stencil.iter().enumerate(){b.charge(16,c)?;actual[i]=count(p)?;}
+                actual.sort_unstable();
+                if actual.windows(2).any(|p|p[0]==p[1])||actual.binary_search(&pixel).is_err(){
+                    return Err("E_EVIDENCE: incomplete or repeated original automatic calibration stencil".into());
+                }
+                if let Some([w,h])=raster{
+                    let (x,y)=(pixel%w,pixel/w);
+                    if x==0||x+1>=w||y==0||y+1>=h||
+                        actual!=[pixel-w-1,pixel-w,pixel-w+1,pixel-1,pixel,pixel+1,pixel+w-1,pixel+w,pixel+w+1]{
+                        return Err("E_EVIDENCE: calibration stencil is not the exact original neighboring image pixels".into());
+                    }
+                }
+                for p in actual{
+                    if !pixels.contains(&p){b.reserve(96)?;pixels.insert(p);}
+                }
+            }
+        }
+        Ok(pixels)
+    })?;
+    let retained=u64::try_from(pixels.len())?.checked_mul(96).ok_or("E_LIMIT: actual calibration aperture")?;
+    b.reserve(retained)?;
+    Ok((pixels,retained))
+}
+
 pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeSet<&str>,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<Registered>>{
     let Some(registration)=source.get("frameRegistration").filter(|v|!v.is_null())else{return Ok(None);};
     let prepared=b.with_live_scope(|b|->Result<Registered>{

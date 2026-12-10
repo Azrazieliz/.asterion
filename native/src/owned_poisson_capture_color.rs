@@ -119,22 +119,13 @@ impl<'a> Capture<'a>{
     }
     fn observe(&self,faces:&[SceneFace],owner:usize,tree:&Bvh,p:&Policy,b:&mut Budget,c:&AtomicBool,
         mut use_sample:impl FnMut(Sample,&mut Budget)->Result<()>) -> Result<usize>{
-        let memory=u64::try_from(self.calibration_pixels.len())?.checked_mul(16).ok_or("E_LIMIT: exact captured optical calibration exclusion")?;
-        b.reserve(memory)?;
+        let (excluded,memory)=super::frame_registration::camera_aperture(self.calibration_pixels,
+            Some([self.width,self.rgb.len()/self.width]),b,c)?;
         let result=(||{
-            let mut excluded=Vec::new();excluded.try_reserve_exact(self.calibration_pixels.len())?;
-            for pixel in self.calibration_pixels{
-                b.charge(32,c)?;
-                let word=count(&pixel["pixel"])?;
-                if word>=self.rgb.len(){return Err("E_EVIDENCE: protected original calibration row lies outside measured optics".into());}
-                excluded.push(word);
-            }
-            excluded.sort_unstable();
-            if excluded.windows(2).any(|w|w[0]==w[1]){return Err("E_EVIDENCE: ambiguous repeated original calibration pixel".into());}
             let mut accepted=0;
             for i in 0..self.rgb.len(){
                 b.charge(96,c)?;
-                if excluded.binary_search(&i).is_ok()||self.rgb[i].is_null()||self.valid[i]!=true{continue;}
+                if excluded.contains(&i)||self.rgb[i].is_null()||self.valid[i]!=true{continue;}
                 if let Some(gloss)=&self.gloss{
                     if !gloss.clipped[i].as_bool().ok_or("E_EVIDENCE: independently calibrated unclipped angular pixel")?{continue;}
                 }
@@ -168,6 +159,7 @@ impl<'a> Capture<'a>{
             }
             Ok(accepted)
         })();
+        drop(excluded);
         b.release(memory);
         result
     }
@@ -565,6 +557,44 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         json!({"source":index,"sha256":source["sha256"],"handle":source["handle"],"resourcePin":source["resourcePin"],
             "frame":"world","state":"source-asserted-measured","explicitOriginalPartition":true,"partition":role,
             "camera":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]})
+    }
+    #[test]
+    fn original_rgbd_optics_cannot_observe_a_neighbour_that_fit_its_metric_camera()->Result<()>{
+        let mut original=original(&"a".repeat(64),[0.3;3]);
+        // A 4x4 capture has seven non-calibration pixels. Every pixel
+        // inside the retained 3x3 camera aperture is deliberately invalid
+        // radiance; one reused neighbor would fail native sample decoding.
+        let stencil=[0,1,2,4,5,6,8,9,10];
+        for (field,values) in [("depth",json!(vec![1.;16])),("valid",json!(vec![true;16])),
+            ("confidence",json!(vec![1.;16])),("sigma",json!(vec![0.01;16]))]{
+            original["value"][field]=values;
+        }
+        original["value"]["width"]=json!(4);original["value"]["height"]=json!(4);
+        original["value"]["registeredLinearRgb"]["pixels"]=json!((0..16).map(|p|{
+            if stencil.contains(&p){[-1.;3]}else{[0.3;3]}
+        }).collect::<Vec<_>>());
+        let mut receipt=receipt(0,&original,"fit");
+        receipt["calibrationRegistration"]=json!({"actualCalibrationWorldLandmarks":[
+            {"pixel":5,"localCalibrationStencilPixels":stencil}]});
+        let mut policy=crate::owned_poisson::tests::policy();
+        policy["maximumClosedHeldoutFirstHitSigma"]=json!(2.);
+        let p=Policy::read(&policy)?;
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let faces=[SceneFace{owner:0,local:[0,1,2],points:[[-1.,-1.,1.],[-1.,9.,1.],[9.,-1.,1.]],normals:None}];
+        let tree=Bvh::build(1,8,|i|Ok(faces[i].points),&mut b,&c)?;
+        let capture=Capture::read(&original,&receipt,&json!("world"),&p,&mut b,&c)?
+            .ok_or("actual original RGB-D capture")?;
+        let mut observed=Vec::new();
+        let hits=capture.observe(&faces,0,&tree,&p,&mut b,&c,|sample,_|{
+            observed.push(sample.pixel);Ok(())
+        })?;
+        assert_eq!(hits,7);
+        assert!(observed.iter().all(|pixel|!stencil.contains(pixel)));
+        receipt["calibrationRegistration"]["actualCalibrationWorldLandmarks"][0]["localCalibrationStencilPixels"][0]=json!(15);
+        let invalid=Capture::read(&original,&receipt,&json!("world"),&p,&mut b,&c)?
+            .ok_or("actual original RGB-D capture")?;
+        assert!(invalid.observe(&faces,0,&tree,&p,&mut b,&c,|_,_|Ok(())).is_err());
+        Ok(())
     }
     #[test]
     fn separate_capture_lighting_recovers_editable_diffuse_instead_of_one_baked_exposure()->Result<()>{

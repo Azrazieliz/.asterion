@@ -277,7 +277,8 @@ fn registered_chart_witness(evidence:&Evidence,sources:&Value,domain:Domain,orig
         let row=json!({"source":id,"partition":report["partition"],"resourcePin":report["resourcePin"],
             "measurementState":report["state"],"registeredCamera":registered.then(||json!({
                 "originalSha256":report["sha256"],"positiveCameraRankThreshold":p.rank,
-                "registeredProjection":report["camera"],"calibrationLandmarks":report["calibrationRegistration"]["actualCalibrationWorldLandmarks"]
+                "registeredProjection":report["camera"],"rasterExtent":[report["width"],report["height"]],
+                "calibrationLandmarks":report["calibrationRegistration"]["actualCalibrationWorldLandmarks"]
             }))});
         b.reserve(crate::native_program::value_bytes(&row,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         pins.push(row);
@@ -731,7 +732,8 @@ fn surface_impl(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,
                 "resourcePin":report["resourcePin"],"measurementState":report["state"],
                 "registeredCamera":(!report["calibrationRegistration"].is_null()).then(||json!({
                     "originalSha256":report["sha256"],"positiveCameraRankThreshold":p.rank,
-                    "registeredProjection":report["camera"],"calibrationLandmarks":report["calibrationRegistration"]["actualCalibrationWorldLandmarks"]
+                    "registeredProjection":report["camera"],"rasterExtent":[report["width"],report["height"]],
+                "calibrationLandmarks":report["calibrationRegistration"]["actualCalibrationWorldLandmarks"]
                 }))})).collect::<Vec<_>>()},
         "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"threeCornerObservedCells":triangular_cells,
         "boundaryEdges":boundary_edges,"verifiedObservedCharacterTopology":retained_topology.map(|[components,boundaries,genus]|json!({
@@ -755,17 +757,17 @@ pub(crate) fn observe_reopened_texture(witness:&Value,component:&Value,decoded_u
     }
     let depth_hash=digest(&registration["depthSourceSha256"])?;
     let primary=count(&source["fitDepthSource"])?;
-    let mut original_authority=false;
+    let mut original_authority=None;
     for capture in array(&witness["pinnedCaptures"])?{
         b.charge(32,c)?;
         if count(&capture["source"])?!=primary{continue;}
-        if original_authority||capture["partition"]!="fit"||capture["measurementState"]!="source-asserted-measured"
+        if original_authority.is_some()||capture["partition"]!="fit"||capture["measurementState"]!="source-asserted-measured"
             ||capture["resourcePin"]["sha256"].as_str()!=Some(depth_hash){
             return Err("E_EXPORT: original texture camera no longer matches its retained measured depth authority".into());
         }
-        original_authority=true;
+        original_authority=Some(capture);
     }
-    if !original_authority{return Err("E_EXPORT: exact registered original depth capture is missing".into());}
+    let authority=original_authority.ok_or("E_EXPORT: exact registered original depth capture is missing")?;
     let registered_hash=digest(&registration["textureRgbaSha256"])?;
     let material=count(&registration["materialIndex"])?;
     if decoded_material_hashes.get(material).and_then(Value::as_str)!=Some(registered_hash){
@@ -777,14 +779,22 @@ pub(crate) fn observe_reopened_texture(witness:&Value,component:&Value,decoded_u
     let pixels=width.checked_mul(height).filter(|v|*v>0).ok_or("E_LIMIT: actual original registered texture extent")?;
     let source_pixels=array(&source["fitPixels"])?;
     b.with_live_scope(|b|->Result<()>{
+        let registered=&authority["registeredCamera"];
+        let excluded=if registered.is_null(){BTreeSet::new()}else{
+            if registered["originalSha256"].as_str()!=Some(depth_hash){
+                return Err("E_EXPORT: retained original texture camera is not for its exact decoded original".into());
+            }
+            frame_registration::camera_aperture(array(&registered["calibrationLandmarks"])?,
+                Some([width,height]),b,c)?.0
+        };
         let mut seen=BTreeSet::new();
         for original in source_pixels{
             b.charge(16,c)?;
             let index=count(original)?;
-            if index>=pixels||!seen.insert(index){
-                return Err("E_BINDING: original registered pixel incidence is repeated or out of bounds".into());
+            if index>=pixels||excluded.contains(&index)||seen.contains(&index){
+                return Err("E_BINDING: original registered pixel incidence is repeated, used in camera calibration or out of bounds".into());
             }
-            b.reserve(96)?;
+            b.reserve(96)?;seen.insert(index);
         }
         Ok(())
     })?;
@@ -876,23 +886,13 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
             if !measured||registered["originalSha256"]!=pin["sha256"]{return Err("E_BINDING: registered ray source lost its exact original measurement".into());}
             let rank=positive(&registered["positiveCameraRankThreshold"])?;
             if rank>=1.{return Err("E_SCOPE: original camera rank admission".into());}
-            let mut centres=BTreeSet::new();
-            for landmark in array(&registered["calibrationLandmarks"])?{
-                b.charge(32,c)?;b.reserve(192)?;
-                let pixel=count(&landmark["pixel"])?;
-                if !centres.insert(pixel){return Err("E_BINDING: duplicate independent calibration pixel on reopened source".into());}
-                calibration_pixels.insert(pixel);
-                if let Some(stencil)=landmark.get("localCalibrationStencilPixels"){
-                    let stencil=array(stencil)?;
-                    if stencil.len()!=9||!stencil.iter().any(|id|id.as_u64()==Some(pixel as u64)){
-                        return Err("E_BINDING: original automatic calibration stencil omitted its measured pixel".into());
-                    }
-                    for value in stencil{
-                        b.charge(16,c)?;
-                        if calibration_pixels.insert(count(value)?){b.reserve(96)?;}
-                    }
-                }
-            }
+            let raster=registered.get("rasterExtent").filter(|v|!v.is_null()).map(|value|->Result<_>{
+                let values=array(value)?;
+                if values.len()!=2{return Err("E_BINDING: exact source camera raster dimensions".into());}
+                Ok([count(&values[0])?,count(&values[1])?])
+            }).transpose()?;
+            calibration_pixels=frame_registration::camera_aperture(array(&registered["calibrationLandmarks"])?,
+                raster,b,c)?.0;
             if calibration_pixels.is_empty(){return Err("E_BINDING: registered camera omitted its original calibration aperture".into());}
             Some(camera_center(&registered["registeredProjection"],rank)?)
         };
@@ -987,6 +987,10 @@ mod tests{
         assert!(observe_reopened_texture(&witness,&component,&json!([[0.375,0.125]]),&actual_bytes,1e-6,&mut b,&c).unwrap().is_some());
         assert!(observe_reopened_texture(&witness,&component,&json!([[0.625,0.125]]),&actual_bytes,1e-6,&mut b,&c).is_err());
         assert!(observe_reopened_texture(&witness,&component,&json!([[0.375,0.125]]),&json!(["e".repeat(64)]),1e-6,&mut b,&c).is_err());
+        let mut contaminated=witness.clone();
+        contaminated["pinnedCaptures"][0]["registeredCamera"]=json!({"originalSha256":"a".repeat(64),
+            "calibrationLandmarks":[{"pixel":5,"localCalibrationStencilPixels":[0,1,2,4,5,6,8,9,10]}]});
+        assert!(observe_reopened_texture(&contaminated,&component,&json!([[0.375,0.125]]),&actual_bytes,1e-6,&mut b,&c).is_err());
         let unchanged=json!({"material":0,"uvMode":"preserved","sourceVertexWeights":[[[0,1.]]]});
         assert!(observe_reopened_texture(&witness,&unchanged,&json!([[0.275,0.125]]),&actual_bytes,0.2,&mut b,&c).is_err());
     }
