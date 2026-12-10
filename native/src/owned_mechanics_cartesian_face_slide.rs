@@ -883,10 +883,15 @@ mod future_sustained_friction{
             "collision":{"maximumVertices":12,"maximumTriangles":4,"maximumPairs":6,"maximumCoverageCells":16,
                 "leafTriangles":2,"maximumIntervals":64,"maximumDepth":10,"minimumParameterWidth":1e-6,
                 "allowBoundSurfaceContact":true,"contactLawWindows":windows}});
+        // This fixture reverses angular motion, not the signed material
+        // slip needed by its constant left drive. The extra linear speed
+        // keeps the off-pivot contact sliding forward even at peak
+        // backward rotor speed. Other authored motion cases are unchanged.
+        let left_speed=if off_pivot&&matches!(clock,CarrierClock::Reversing){0.28125}else{0.25};
         let inputs=json!({"dt":0.25,"time":0.,"damping":0.,"clock":{"start":start,"end":end,"units":"s"},
             "trajectory":{"interpolation":"linear"},"inverseMass":{"diagonal":[1.,1.,1.,1.]},"coordinateUnits":vec!["m";4],
             "forceUnits":vec!["N";4],"forces":if oblique{[5.,-10.,-7.5,-15.]}else{[1.,-2.,-1.5,-3.]},
-            "state":{"coordinates":[0.5,0.,4.75,0.],"velocity":[0.25,0.,-0.125,0.]},
+            "state":{"coordinates":[0.5,0.,4.75,0.],"velocity":[left_speed,0.,-0.125,0.]},
             "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world",
                 "vertices":vertices,"triangles":triangles,"surfacePhysics":physics},"constraints":constraints});
         (program,inputs)
@@ -978,49 +983,71 @@ mod future_sustained_friction{
             (CarrierClock::Reversing,1,true,false,super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND),
             (CarrierClock::Reversing,1,false,true,super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND),
         ]{
-            let (mut program,inputs)=scene_with_carrier_clock(false,false,true,independent,local_rotor,clock);
-            let direct=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
-            assert_eq!(direct["converged"],true);
-            let proof=&direct["continuousVerification"]["continuousManifoldForceBalance"];
-            assert_eq!(proof["solverMultipliersUsed"],false);
-            assert_eq!(proof["loadedFiniteCoulombProved"],true);
-            for row in proof["intervals"].as_array().unwrap(){
-                let slots=row["actualFiniteLoadSupport"].as_array().unwrap();
-                assert_eq!(slots.len(),2);
-                for (seat,(force,tangent)) in slots.iter().zip([(2.,-1.),(3.,1.5)]){
-                    assert_eq!(seat["kind"],kind);
-                    assert_eq!(seat["actualCoRotatingMaterialAxes"],json!([axis,2]));
-                    let contains=|v:&Value,x:f64|v[0].as_f64().zip(v[1].as_f64()).is_some_and(|(lo,hi)|lo<=x&&x<=hi);
-                    assert!(contains(&seat["normalLoadNewtons"],force)&&contains(&seat["tangentLoadNewtons"][0],tangent));
+            // The retained states are compared within this trial and then
+            // dropped. Keep cumulative work but discard their live charge.
+            budget.with_live_scope(|budget|->Result<()>{
+                let (mut program,inputs)=scene_with_carrier_clock(false,false,true,independent,local_rotor,clock);
+                let direct=super::super::execute(&program,&inputs,budget,&cancel)?;
+                assert_eq!(direct["converged"],true);
+                let proof=&direct["continuousVerification"]["continuousManifoldForceBalance"];
+                assert_eq!(proof["solverMultipliersUsed"],false);
+                assert_eq!(proof["loadedFiniteCoulombProved"],true);
+                for row in proof["intervals"].as_array().unwrap(){
+                    let slots=row["actualFiniteLoadSupport"].as_array().unwrap();
+                    assert_eq!(slots.len(),2);
+                    for (seat,(force,tangent)) in slots.iter().zip([(2.,-1.),(3.,1.5)]){
+                        assert_eq!(seat["kind"],kind);
+                        assert_eq!(seat["actualCoRotatingMaterialAxes"],json!([axis,2]));
+                        let contains=|v:&Value,x:f64|v[0].as_f64().zip(v[1].as_f64()).is_some_and(|(lo,hi)|lo<=x&&x<=hi);
+                        assert!(contains(&seat["normalLoadNewtons"],force)&&contains(&seat["tangentLoadNewtons"][0],tangent));
+                    }
                 }
-            }
-            let rates=|field:&str|->Vec<[f64;2]>{
-                direct["continuousVerification"]["geometry"]["pairs"].as_array().unwrap().iter()
-                    .flat_map(|pair|pair["intervals"].as_array().unwrap())
-                    .filter_map(|cell|{
-                        let rate=&cell["exactFiniteLoadSupport"]["actualCoRotatingMaterialFrame"][field];
-                        Some([rate[0].as_f64()?,rate[1].as_f64()?])
-                    }).collect()
-            };
-            let reversal=|field:&str|{
-                let data=rates(field);
-                assert!(data.iter().any(|[lo,_]|*lo<0.));
-                assert!(data.iter().any(|[_,hi]|*hi>0.));
-                assert!(data.iter().any(|[lo,hi]|*lo<=0.&&*hi>=0.));
-            };
-            reversal("angleRateRadiansPerSecond");
-            if independent{reversal("independentBodyAngleRateRadiansPerSecond");}
-            if local_rotor{reversal("actualRotorAngularRateRadiansPerSecond");}
-            program["operation"]=json!("constrained-step-stage");
-            let stage=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
-            assert_eq!(stage["state"],"completed");
-            assert_eq!(stage["solution"]["continuousVerification"],direct["continuousVerification"]);
+                let rates=|field:&str|->Vec<[f64;2]>{
+                    direct["continuousVerification"]["geometry"]["pairs"].as_array().unwrap().iter()
+                        .flat_map(|pair|pair["intervals"].as_array().unwrap())
+                        .filter_map(|cell|{
+                            let rate=&cell["exactFiniteLoadSupport"]["actualCoRotatingMaterialFrame"][field];
+                            Some([rate[0].as_f64()?,rate[1].as_f64()?])
+                        }).collect()
+                };
+                let reversal=|field:&str|{
+                    let data=rates(field);
+                    assert!(data.iter().any(|[lo,_]|*lo<0.));
+                    assert!(data.iter().any(|[_,hi]|*hi>0.));
+                    assert!(data.iter().any(|[lo,hi]|*lo<=0.&&*hi>=0.));
+                };
+                reversal("angleRateRadiansPerSecond");
+                if independent{reversal("independentBodyAngleRateRadiansPerSecond");}
+                if local_rotor{reversal("actualRotorAngularRateRadiansPerSecond");}
+                program["operation"]=json!("constrained-step-stage");
+                let stage=super::super::execute(&program,&inputs,budget,&cancel)?;
+                assert_eq!(stage["state"],"completed");
+                assert_eq!(stage["solution"]["continuousVerification"],direct["continuousVerification"]);
+                Ok(())
+            })?;
         }
         let (program,mut inputs)=scene_with_carrier_clock(false,false,true,false,false,CarrierClock::AxialReversing);
         // The extra geometric domain cannot silently turn a wrong authored
         // material tangent into a valid frame.
         inputs["constraints"][0]["friction"]["basisVectors"][0][0]=json!({"op":"constant","value":1.});
         assert!(!matches!(super::super::execute(&program,&inputs,&mut budget,&cancel),Ok(v) if v["converged"]==true));
+        Ok(())
+    }
+
+    #[test]
+    fn off_pivot_actual_slip_reversal_does_not_certify_the_wrong_constant_traction()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
+        let (program,mut inputs)=scene_with_carrier_clock(false,false,true,false,true,CarrierClock::Reversing);
+        // At t=1/4 the actual left point speed is
+        // .25 − .09375*cos(.0625), below the actual support point's
+        // .125 + .125*barycentric[1]. The unchanged constant forward
+        // drive cannot be balanced by Coulomb friction after that reversal.
+        inputs["state"]["velocity"][0]=json!(0.25);
+        let actual=super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(actual["continuousVerification"]["geometry"]["state"],"proved");
+        assert_eq!(actual["forceVerification"]["state"],"converged");
+        assert_ne!(actual["continuousVerification"]["continuousManifoldForceBalance"]["state"],"proved");
+        assert_eq!(actual["converged"],false);
         Ok(())
     }
 
