@@ -23,8 +23,11 @@ jobs:
           restore-keys: |
             wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
       - name: Native owned element isolation
-        run: cargo test --locked --manifest-path native/Cargo.toml --lib owned_element:: -- --nocapture
+        run: |
+          cargo test --locked --manifest-path native/Cargo.toml --lib owned_element -- --nocapture
       - name: Native independently observed garment skin
-        run: cargo test --locked --manifest-path native/Cargo.toml --lib separately_captured_garment_acquires_and_reopens_a_native_skin_without_body_geometry -- --nocapture
+        run: |
+          cargo test --locked --manifest-path native/Cargo.toml --lib separately_captured_garment_acquires_and_reopens_a_native_skin_without_body_geometry -- --nocapture
       - name: Native diagonal posed reopen
-        run: cargo test --locked --manifest-path native/Cargo.toml --lib owned_surface_diagonal -- --nocapture
+        run: |
+          cargo test --locked --manifest-path native/Cargo.toml --lib diagonal -- --nocapture
