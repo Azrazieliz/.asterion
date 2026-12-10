@@ -5,11 +5,13 @@ from math import isfinite
 import unittest
 
 try:
-    from asterion.owned.wp04_wet_footprint_geometry import reconstruct, observe_phase
+    from asterion.owned.wp04_wet_footprint_geometry import (reconstruct, observe_phase,
+        bind_open_liquid_source, verify_fixed_liquid_bed)
 except ModuleNotFoundError as e:
     if e.name != "asterion":
         raise
-    from wp04_wet_footprint_geometry import reconstruct, observe_phase
+    from wp04_wet_footprint_geometry import (reconstruct, observe_phase,
+        bind_open_liquid_source, verify_fixed_liquid_bed)
 
 
 class EvidenceError(ValueError):
@@ -109,6 +111,42 @@ class FootprintTests(unittest.TestCase):
             self.assertEqual(active, [2*c, 2*c+1])
             self.assertEqual(totals, [1, 0])
         self.assertGreater(budget.work, 0)
+
+    def test_open_conservation_reference_cannot_substitute_initial_storage(self):
+        config = {"initialState": [[1.0, 0.125, 0.25, -0.5], [0, 0, 0, 0]]}
+        fluid = {"initialState": deepcopy(config["initialState"]), "actualCellBedLevelsMetres": [0, 0]}
+        original_beds = [0, 0]
+        self.assertEqual(bind_open_liquid_source(config, fluid, original_beds, Budget(), number, fail), (0, 0))
+        for lane in range(4):
+            changed = deepcopy(fluid)
+            changed["initialState"][0][lane] += 0.000001
+            with self.subTest(lane=lane), self.assertRaisesRegex(EvidenceError, "changed the original conserved state"):
+                bind_open_liquid_source(config, changed, original_beds, Budget(), number, fail)
+
+    def test_fixed_bed_cannot_shift_with_coordinated_replacement_elevations(self):
+        config = {"initialState": [[1, 0, 0, 0], [0, 0, 0, 0]]}
+        fluid = {"initialState": deepcopy(config["initialState"]), "actualCellBedLevelsMetres": [0.125, -0.25]}
+        expected = bind_open_liquid_source(config, fluid, [0.125, -0.25], Budget(), number, fail)
+        verify_fixed_liquid_bed(expected, [0.125, -0.25], Budget(), number, fail)
+        with self.assertRaisesRegex(EvidenceError, "changed the original elevation authority"):
+            verify_fixed_liquid_bed(expected, [0.25, -0.25], Budget(), number, fail)
+        changed = deepcopy(fluid)
+        changed["initialActualBedLevelsMetres"] = [0.125, -0.5]
+        with self.assertRaisesRegex(EvidenceError, "changed the original elevation authority"):
+            bind_open_liquid_source(config, changed, [0.125, -0.25], Budget(), number, fail)
+        changed = deepcopy(fluid)
+        changed["actualCellBedLevelsMetres"] = [0.125]
+        with self.assertRaisesRegex(EvidenceError, "original cell roster"):
+            bind_open_liquid_source(config, changed, [0.125, -0.25], Budget(), number, fail)
+
+    def test_dynamic_bed_preserves_separate_native_authority_but_not_initial_substitution(self):
+        config = {"initialState": [[1, 0, 0.125, 0]], "movingBottomCoupling": {}}
+        fluid = {"initialState": [[1, 0, 0.125, 0]], "actualCellBedLevelsMetres": [0],
+                 "initialActualBedLevelsMetres": [0.25]}
+        self.assertIsNone(bind_open_liquid_source(config, fluid, [0], Budget(), number, fail))
+        fluid["initialState"][0][0] = 2
+        with self.assertRaisesRegex(EvidenceError, "changed the original conserved state"):
+            bind_open_liquid_source(config, fluid, [0], Budget(), number, fail)
 
     def test_foreign_horizontal_coordinate(self):
         data = fixture()
