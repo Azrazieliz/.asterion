@@ -25,7 +25,26 @@ use sha2::{Digest,Sha256};
 #[path="native_nasal_fit.rs"]mod nasal_fit;
 #[path="native_recognition_calibration.rs"]mod recognition_calibration;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
-type Scope=BTreeMap<String,Value>;
+type Bindings=BTreeMap<String,Value>;
+/// A child scope owns only the bindings it introduces. Its immutable lexical
+/// parent and borrowed values remain charged in their original live roots.
+struct Scope<'a>{
+    parent:Option<&'a Scope<'a>>,
+    values:BTreeMap<String,Cow<'a,Value>>,
+}
+impl<'a> Scope<'a>{
+    fn new(parent:Option<&'a Scope<'a>>)->Self{Self{parent,values:BTreeMap::new()}}
+    fn insert(&mut self,key:String,value:Value){self.values.insert(key,Cow::Owned(value));}
+    fn insert_borrowed(&mut self,key:String,value:&'a Value){self.values.insert(key,Cow::Borrowed(value));}
+    fn get(&self,key:&str,budget:&mut Budget<'_>)->Result<&Value>{
+        let mut frame=self;
+        loop{
+            if let Some(value)=frame.values.get(key){return Ok(value.as_ref());}
+            frame=frame.parent.ok_or("E_TYPE: unbound native variable")?;
+            budget.charge(1,0)?;
+        }
+    }
+}
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,
 /// resource exhaustion or malformed program is never a search counterexample.
@@ -61,10 +80,13 @@ pub(crate) fn value_bytes(value:&Value,limit:u64,depth:u32)->Result<u64>{
     if bytes>limit{return Err("E_RESOURCE_EXHAUSTED: symbolic value memory".into());}Ok(bytes)
 }
 struct Memory{live:u64,peak:u64,limit:u64,work:u64,reported:u64,work_limit:u64}
-fn scope_bytes(scope:&Scope,limit:u64)->Result<u64>{
-    let mut bytes=(scope.len()as u64).checked_mul(MAP_ENTRY).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: scope entries")?;
-    for(key,value)in scope{bytes=bytes.checked_add(key.capacity()as u64).and_then(|n|n.checked_add(value_bytes(value,limit,0).ok()?))
-        .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: scope memory")?;}Ok(bytes)
+fn scope_bytes(scope:&Scope<'_>,limit:u64)->Result<u64>{
+    let mut bytes=(scope.values.len()as u64).checked_mul(MAP_ENTRY).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: scope entries")?;
+    for(key,value)in &scope.values{
+        let owned=match value{Cow::Owned(value)=>value_bytes(value,limit,0)?,Cow::Borrowed(_)=>0};
+        bytes=bytes.checked_add(key.capacity()as u64).and_then(|n|n.checked_add(owned))
+            .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: scope memory")?;
+    }Ok(bytes)
 }
 impl Memory{
     fn reserve(&mut self,bytes:u64)->Result<()>{
@@ -75,10 +97,8 @@ impl Memory{
     }
     fn retain(&mut self,bytes:u64)->Result<()>{self.live=self.live.checked_add(bytes).filter(|n|*n<=self.limit).ok_or("E_RESOURCE_EXHAUSTED: aggregate symbolic live memory")?;self.peak=self.peak.max(self.live);Ok(())}
     fn copy(&mut self,value:&Value)->Result<Value>{self.reserve(value_bytes(value,self.limit,0)?)?;Ok(value.clone())}
-    fn scope(&mut self,scope:&Scope)->Result<Scope>{
-        let mut bytes=(scope.len()as u64).checked_mul(MAP_ENTRY).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: scope entries")?;
-        for(key,value)in scope{bytes=bytes.checked_add(key.len()as u64).and_then(|n|n.checked_add(value_bytes(value,self.limit,0).ok()?)).ok_or("E_RESOURCE_EXHAUSTED: scope copy memory")?;}
-        self.reserve(bytes)?;Ok(scope.clone())
+    fn scope<'a>(&mut self,parent:Option<&'a Scope<'a>>)->Result<Scope<'a>>{
+        self.reserve(MAP_BASE)?;Ok(Scope::new(parent))
     }
     fn slot(&mut self,name:&str)->Result<()>{self.reserve(MAP_ENTRY.checked_add(name.len()as u64).ok_or("E_LIMIT: scope binding")?)}
 }
@@ -170,7 +190,7 @@ fn sort_values(rows:&mut[(SortKey,usize,Value)],budget:&mut Budget<'_>)->Result<
     let length=rows.len();for root in(0..length/2).rev(){sift(rows,root,length,budget)?;}
     for tail in(1..length).rev(){rows.swap(0,tail);sift(rows,0,tail,budget)?;}Ok(())
 }
-fn pattern(pattern:&Value,value:&Value,bindings:&mut Scope,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{
+fn pattern(pattern:&Value,value:&Value,bindings:&mut Bindings,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{
     b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: pattern depth".into());}
     if let Some(variable)=pattern["$var"].as_str(){
         if variable.is_empty(){return Err("E_TYPE: empty pattern variable".into());}
@@ -193,7 +213,7 @@ fn pattern(pattern:&Value,value:&Value,bindings:&mut Scope,b:&mut Budget<'_>,mem
         _=>Ok(pattern==value),
     }
 }
-fn pattern_match(p:&Value,v:&Value,s:&mut Scope,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{pattern(p,v,s,b,memory,depth)}
+fn pattern_match(p:&Value,v:&Value,s:&mut Bindings,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{pattern(p,v,s,b,memory,depth)}
 fn replace_pointer(target:&mut Value,pointer:&str,replacement:Value)->Result<()> {
     if pointer.is_empty(){*target=replacement;return Ok(());}
     let at=target.pointer_mut(pointer).ok_or("E_PATH: program patch target absent")?;*at=replacement;Ok(())
@@ -291,7 +311,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
         let before=self.memory.live;let bytes=self.canonical(value)?;let mut hash=Sha256::new();hash.update(b"ASTERION/request/v1\0");hash.update((domain.len()as u64).to_le_bytes());hash.update(domain.as_bytes());
         hash.update((bytes.len()as u64).to_le_bytes());hash.update(bytes);self.memory.live=before;self.memory.reserve(64+VALUE_BYTES)?;Ok(format!("{:x}",hash.finalize()))
     }
-    fn arguments(&mut self,e:&Value,scope:&Scope,depth:u32)->Result<Vec<Value>>{
+    fn arguments(&mut self,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Vec<Value>>{
         let items=list(&e["args"])?;self.memory.reserve((items.len()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: argument slots")?)?;
         items.iter().map(|x|self.eval(x,scope,depth+1)).collect()
     }
@@ -359,7 +379,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
     // Immutable input, constants and live lexical bindings are already
     // admitted in the retained workspace. Read-only selection does not
     // allocate another copy of their complete trees.
-    fn read_operand<'v>(&mut self,e:&'v Value,scope:&'v Scope,depth:u32)->Result<Cow<'v,Value>> where 'a:'v{
+    fn read_operand<'v>(&mut self,e:&'v Value,scope:&'v Scope<'_>,depth:u32)->Result<Cow<'v,Value>> where 'a:'v{
         let op=name(e,"op")?;
         if !matches!(op,"input"|"const"|"var"){return Ok(Cow::Owned(self.eval(e,scope,depth)?));}
         self.account_memory_work()?;self.budget.charge(1,0)?;
@@ -372,27 +392,27 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.input.pointer(path).ok_or("E_PATH: native input selection")?
             },
             "const"=>e.get("value").ok_or("E_TYPE: constant body")?,
-            "var"=>scope.get(name(e,"name")?).ok_or("E_TYPE: unbound native variable")?,
+            "var"=>scope.get(name(e,"name")?,self.budget)?,
             _=>unreachable!(),
         };
         Ok(Cow::Borrowed(borrowed))
     }
-    fn eval(&mut self,e:&Value,scope:&Scope,depth:u32)->Result<Value>{
+    fn eval(&mut self,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
         self.account_memory_work()?;
         let before=self.memory.live;let trace_before=self.trace_bytes;let result=self.eval_inner(e,scope,depth);
         self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: symbolic retained trace")?;
         let value=match result{Ok(value)=>value,Err(error)=>{self.settle_memory_work()?;return Err(error);}};
         self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok(value)
     }
-    fn eval_inner(&mut self,e:&Value,scope:&Scope,depth:u32)->Result<Value>{
+    fn eval_inner(&mut self,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
         self.budget.charge(1,0)?;
         if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: native program depth".into());}
         let value=match name(e,"op")?{
             "input"=>self.memory.copy(self.input.pointer(e["path"].as_str().unwrap_or("")).ok_or("E_PATH: native input selection")?)?,
             "const"=>self.memory.copy(e.get("value").ok_or("E_TYPE: constant body")?)?,
-            "var"=>self.memory.copy(scope.get(name(e,"name")?).ok_or("E_TYPE: unbound native variable")?)?,
+            "var"=>self.memory.copy(scope.get(name(e,"name")?,self.budget)?)?,
             "let"=>{
-                let mut local=self.memory.scope(scope)?;for binding in list(&e["bindings"])?{
+                let mut local=self.memory.scope(Some(scope))?;for binding in list(&e["bindings"])?{
                     let value=self.eval(&binding["value"],&local,depth+1)?;
                     let name=name(binding,"name")?;self.memory.slot(name)?;local.insert(name.into(),value);
                 }self.eval(&e["body"],&local,depth+1)?
@@ -565,7 +585,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;
                 let state=self.eval(&e["initial"],scope,depth+1)?;
                 let maximum=self.eval(&e["maximum"],scope,depth+1)?.as_u64().ok_or("E_TYPE: iterate maximum must be a nonnegative exact integer")?;
-                let mut local=self.memory.scope(scope)?;
+                let mut local=self.memory.scope(Some(scope))?;
                 self.memory.slot(state_name)?;self.memory.slot(index_name)?;
                 local.insert(state_name.into(),state);local.insert(index_name.into(),json!(0u64));
                 let mut iterations=0u64;
@@ -584,7 +604,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     iterations=iterations.checked_add(1).ok_or("E_LIMIT: exact iterate counter")?;
                     local.insert(index_name.into(),json!(iterations));
                 };
-                let state=local.remove(state_name).ok_or("E_INVARIANT: retained iterate state")?;drop(local);
+                let state=match local.values.remove(state_name){Some(Cow::Owned(state))=>state,_=>return Err("E_INVARIANT: retained iterate state".into())};drop(local);
                 self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: iterate result trace")?;
                 self.memory.retain(value_bytes(&state,self.memory.limit,0)?)?;
                 self.memory.reserve(MAP_BASE+3*MAP_ENTRY+3*VALUE_BYTES+64)?;
@@ -625,18 +645,18 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 // introduce a nonexistent accumulator.
                 let mut accumulator=if folding{self.eval(&e["initial"],scope,depth+1)?}else{Value::Null};
                 for(i,item)in list(&items)?.iter().enumerate(){
-                    self.budget.charge(1,0)?;let mut local=self.memory.scope(scope)?;
+                    self.budget.charge(1,0)?;let mut local=self.memory.scope(Some(scope))?;
                     for name in [item_name,index_name]{self.memory.slot(name)?;}
-                    local.insert(item_name.into(),self.memory.copy(item)?);
+                    local.insert_borrowed(item_name.into(),item);
                     local.insert(index_name.into(),json!(i));
                     // A map/filter declares only an item and an index. Do not
                     // overwrite an enclosing fold's live accumulator with null.
                     if folding{self.memory.slot(accumulator_name)?;
-                        local.insert(accumulator_name.into(),self.memory.copy(&accumulator)?);}
+                        local.insert_borrowed(accumulator_name.into(),&accumulator);}
                     let result=self.eval(&e["body"],&local,depth+1)?;
+                    drop(local);
                     if e["op"]=="fold"{accumulator=result;}else if e["op"]=="filter"{if boolean(&result)?{output_heap=output_heap.checked_add(value_bytes(item,self.memory.limit,0)?.saturating_sub(VALUE_BYTES)).ok_or("E_LIMIT: filter retained memory")?;self.memory.reserve(VALUE_BYTES)?;output.try_reserve_exact(1)?;output.push(self.memory.copy(item)?);}}
                     else{output_heap=output_heap.checked_add(value_bytes(&result,self.memory.limit,0)?.saturating_sub(VALUE_BYTES)).ok_or("E_LIMIT: map retained memory")?;self.memory.reserve(VALUE_BYTES)?;output.try_reserve_exact(1)?;output.push(result);}
-                    drop(local);
                     self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: iteration memory")?;
                     self.memory.reserve(value_bytes(&accumulator,self.memory.limit,0)?)?;
                     self.memory.retain((output.capacity()as u64).checked_mul(VALUE_BYTES).and_then(|n|n.checked_add(output_heap)).ok_or("E_LIMIT: iteration result extent")?)?;
@@ -652,8 +672,8 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let mut groups:BTreeMap<Vec<u8>,(Value,Vec<Value>)>=BTreeMap::new();
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=MAP_BASE;self.memory.reserve(MAP_BASE)?;
                 for(index,item)in items.iter().enumerate(){
-                    self.budget.charge(1,0)?;let mut local=self.memory.scope(scope)?;
-                    self.memory.slot(item_name)?;self.memory.slot(index_name)?;local.insert(item_name.into(),self.memory.copy(item)?);local.insert(index_name.into(),json!(index));
+                    self.budget.charge(1,0)?;let mut local=self.memory.scope(Some(scope))?;
+                    self.memory.slot(item_name)?;self.memory.slot(index_name)?;local.insert_borrowed(item_name.into(),item);local.insert(index_name.into(),json!(index));
                     let key=self.eval(&e["key"],&local,depth+1)?;let encoded=self.canonical(&key)?;
                     let comparisons=u64::from(usize::BITS-groups.len().max(1).leading_zeros());
                     self.budget.charge((encoded.len()as u64).checked_add(1).and_then(|n|n.checked_mul(comparisons)).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: canonical group ordering work")?,0)?;
@@ -707,7 +727,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let value=self.read_operand(&e["value"],scope,depth+1)?;let mut indexed=Vec::new();let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=0u64;
                 for(i,value)in list(&value)?.iter().enumerate(){
                     let key=if let Some(key)=e.get("key"){
-                        let mut local=self.memory.scope(scope)?;self.memory.slot("item")?;local.insert("item".into(),self.memory.copy(value)?);self.eval(key,&local,depth+1)?
+                        let mut local=self.memory.scope(Some(scope))?;self.memory.slot("item")?;local.insert_borrowed("item".into(),value);self.eval(key,&local,depth+1)?
                     }else{self.memory.copy(value)?};
                     let ordered=if numeric_order{
                         // Validate even a singleton sort key. Exact native rational clocks,
@@ -1518,14 +1538,20 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.eval(&e["value"],scope,depth+1)?
             }
             "call"=>{
-                let function=self.memory.copy(self.program["functions"].get(name(e,"name")?).ok_or("E_TYPE: owned function unavailable")?)?;
-                let parameters=list(&function["parameters"])?;let args=self.arguments(e,scope,depth)?;
+                let program=self.program;
+                let function=program["functions"].get(name(e,"name")?).ok_or("E_TYPE: owned function unavailable")?;
+                let parameters=list(&function["parameters"])?;let arguments=list(&e["args"])?;
+                let mut local=self.memory.scope(None)?;
+                // Preserve caller argument evaluation and its errors before
+                // reporting arity/name errors, with no inherited caller scope.
+                self.memory.reserve((arguments.len()as u64).checked_mul(std::mem::size_of::<Cow<'_,Value>>()as u64).ok_or("E_LIMIT: argument slots")?)?;
+                let args=arguments.iter().map(|arg|self.read_operand(arg,scope,depth+1)).collect::<Result<Vec<_>>>()?;
                 if parameters.len()!=args.len(){return Err("E_TYPE: owned function arity".into());}
-                self.memory.reserve(MAP_BASE)?;let mut local=Scope::new();for(parameter,value)in parameters.iter().zip(args){let parameter=parameter.as_str().ok_or("E_TYPE: parameter name")?;self.memory.slot(parameter)?;local.insert(parameter.into(),value);}
+                for(parameter,value)in parameters.iter().zip(args){let parameter=parameter.as_str().ok_or("E_TYPE: parameter name")?;self.memory.slot(parameter)?;local.values.insert(parameter.into(),value);}
                 self.eval(&function["body"],&local,depth+1)?
             }
             "match"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;self.memory.reserve(2*MAP_BASE+2*MAP_ENTRY)?;let mut bindings=Scope::new();
+                let value=self.eval(&e["value"],scope,depth+1)?;self.memory.reserve(2*MAP_BASE+2*MAP_ENTRY)?;let mut bindings=Bindings::new();
                 let matched=pattern(&e["pattern"],&value,&mut bindings,self.budget,&mut self.memory,depth+1)?;
                 let mut out=serde_json::Map::new();out.insert("matched".into(),json!(matched));
                 self.memory.reserve(MAP_BASE+(bindings.len()as u64)*MAP_ENTRY)?;
@@ -1582,13 +1608,13 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
             _=>return Err("E_UNSUPPORTED: file-owned native program instruction".into()),
         };self.result(value)
     }
-    fn rewrite_node(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope,depth:u32)->Result<(Value,bool)>{
+    fn rewrite_node(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope<'_>,depth:u32)->Result<(Value,bool)>{
         self.account_memory_work()?;let before=self.memory.live;let trace_before=self.trace_bytes;
         let result=self.rewrite_inner(value,rules,scope,depth);self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: rewrite retained memory")?;
         let(value,changed)=match result{Ok(value)=>value,Err(error)=>{self.settle_memory_work()?;return Err(error);}};
         self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok((value,changed))
     }
-    fn rewrite_inner(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope,depth:u32)->Result<(Value,bool)>{
+    fn rewrite_inner(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope<'_>,depth:u32)->Result<(Value,bool)>{
         if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: rewrite tree depth".into());}
         self.budget.branch()?;let mut changed=false;
         let mut candidate=match value{
@@ -1598,9 +1624,9 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
         };
         for rule in rules{
             let before=self.memory.live;let trace_before=self.trace_bytes;
-            self.budget.branch()?;self.memory.reserve(MAP_BASE)?;let mut bindings=Scope::new();
+            self.budget.branch()?;self.memory.reserve(MAP_BASE)?;let mut bindings=Bindings::new();
             if !pattern(&rule["pattern"],&candidate,&mut bindings,self.budget,&mut self.memory,depth+1)?{drop(bindings);self.memory.live=before;continue;}
-            let mut local=self.memory.scope(scope)?;self.memory.reserve((bindings.len()as u64)*MAP_ENTRY)?;local.extend(bindings);self.memory.slot("matched")?;local.insert("matched".into(),self.memory.copy(&candidate)?);
+            let mut local=self.memory.scope(Some(scope))?;self.memory.reserve((bindings.len()as u64)*MAP_ENTRY)?;local.values.extend(bindings.into_iter().map(|(key,value)|(key,Cow::Owned(value))));self.memory.slot("matched")?;local.insert_borrowed("matched".into(),&candidate);
             if let Some(guard)=rule.get("guard"){
                 if !boolean(&self.eval(guard,&local,depth+1)?)?{drop(local);self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: rewrite guard trace")?;continue;}
             }
@@ -1611,7 +1637,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let trace=json!({"rule":name(rule,"id")?,"before":before,"after":after});
                 let bytes=value_bytes(&trace,self.memory.limit,0)?;self.memory.reserve(bytes)?;self.trace.try_reserve_exact(1)?;
                 self.trace_bytes=self.trace_bytes.checked_add(bytes).ok_or("E_LIMIT: retained rewrite trace")?;self.trace.push(trace);
-                candidate=result;changed=true;break;
+                drop(local);candidate=result;changed=true;break;
             }
             drop(result);drop(local);self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: rewrite rule trace")?;
         }Ok((candidate,changed))
@@ -1623,7 +1649,7 @@ pub fn execute<'a>(program:&'a Value,input:&'a Value,budget:&mut Budget<'_>,nati
     let work_limit=budget.limits.work.saturating_sub(budget.work);
     let mut machine=Machine{program,input,budget,native,trace:Vec::new(),trace_bytes:0,memory:Memory{live,peak:live,limit,work:0,reported:0,work_limit},pure_depth:0};
     let outcome=(||->Result<Value>{
-        let result=machine.eval(&program["body"],&Scope::new(),0)?;
+        let result=machine.eval(&program["body"],&Scope::new(None),0)?;
         // Trace is returned only when requested by the owning program contract;
         // deterministic nested operation receipts remain in the Wasm host receipt.
         let result=if program["returnTrace"]==true{
@@ -1763,6 +1789,25 @@ mod tests{
         }
         let literal=program(json!({"op":"attempt","value":{"op":"const","value":{"op":"native.invoke","request":"data only"}}}));
         assert_eq!(run(&literal,&Value::Null,limits(),&AtomicBool::new(false))?["value"]["op"],"native.invoke");Ok(())
+    }
+    #[test]
+    fn lexical_iterations_borrow_retained_enclosing_values_without_copying_their_trees()->Result<()>{
+        // A modest Boolean-only step must not deep-copy the large, still-live
+        // earlier binding on every nested let inside a fold.
+        let source=program(json!({"op":"let","bindings":[
+            {"name":"retained","value":{"op":"input","path":"/retained"}},
+            {"name":"count","value":{"op":"fold","value":{"op":"range",
+                "start":{"op":"const","value":0},"end":{"op":"const","value":200}},
+                "body":{"op":"let","bindings":[{"name":"element","value":{"op":"var","name":"item"}}],
+                    "body":{"op":"integer","operator":"add",
+                        "args":[{"op":"var","name":"acc"},{"op":"const","value":1}]}},
+                "initial":{"op":"const","value":0}}}],
+            "body":{"op":"record","fields":{"count":{"op":"var","name":"count"},
+                "last":{"op":"at","value":{"op":"var","name":"retained"},"key":{"op":"const","value":2047}}}}}));
+        let input=json!({"retained":vec![true;2048]});
+        let mut bounded=limits();bounded.work=131_072;
+        assert_eq!(run(&source,&input,bounded,&AtomicBool::new(false))?,json!({"count":200,"last":true}));
+        Ok(())
     }
     #[test]
     fn bounded_iteration_distinguishes_completion_from_exhaustion_without_allocating_a_range()->Result<()>{
