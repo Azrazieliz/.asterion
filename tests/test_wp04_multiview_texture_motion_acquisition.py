@@ -82,6 +82,16 @@ def test_future_unmarked_camera_banks_reconstruct_and_reuse_only_actually_suppor
     assert samples
     intervals=[(rational(s["startClock"]),rational(s["endClock"])) for s in motion["segments"]]
     assert intervals
+    if case.get("requireAsynchronousFitWorkClock"):
+        fit_works={row["work"] for row in witnesses if row["partition"]=="fit"}
+        selection_works={row["work"] for row in witnesses if row["partition"]=="selection"}
+        assert len(fit_works)>=2
+        corroborated=[entry for segment in motion["segments"] for entry in segment["originalFitSupport"]
+            if entry["constrainedBetweenVisibleWorks"]>0]
+        assert corroborated and all(0<entry["actualWorks"]<len(fit_works) for entry in corroborated)
+        assert any(segment["fitBetweenKnotObservations"] for segment in motion["segments"])
+        assert all({p["work"] for p in segment["fitBetweenKnotObservations"]}<=fit_works and
+            {p["work"] for p in segment["selectionObservations"]}<=selection_works for segment in motion["segments"])
     for gap in case["fullyHiddenClocks"]:
         t=rational(gap)
         assert not any(start<t<end for start,end in intervals)

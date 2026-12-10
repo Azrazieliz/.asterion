@@ -1,9 +1,10 @@
 """Finite observed K06 fields. No modular phase, extrapolation or hidden motion."""
 from .knowledge_providers import A,At,Both,C,Call,Filter,Fold,I,L,Len,List,Map
-from .knowledge_providers import Merge,Program,Q,R,Range,Require,T,V,Z,ordinary_contract
+from .knowledge_providers import Concat,Merge,Program,Q,R,Range,Require,T,V,Z,ordinary_contract
 from .knowledge_motion import _rational
 from .owned.knowledge_reconstruction_native import All,Flat,G as DefaultG,Max,Not,Unique
 from .knowledge_motion_finite_rotation import QUANTITY as JOINT_ORIENTATION,functions as quaternion_functions,call as quaternion_call
+from .knowledge_motion_native_orientation_fit import original_orientation_fit_functions,orientation_fit_call
 
 FIT_KIND="finite-observed-field"
 OPERATION="motion.sample-observed-interval"
@@ -15,6 +16,7 @@ def finite_motion_functions(policy):
     """Use the actual original measurements already admitted to Motion fitting."""
     g=DefaultG
     f=quaternion_functions()
+    f.update(original_orientation_fit_functions(policy))
     define=lambda name,args,body:f.update({"motion.finite."+name:{"parameters":args,"body":body}})
     call=lambda name,*args:Call("motion.finite."+name,*args)
     fit,selection,segment,knot,time,coordinate=(V(v) for v in ("fit","selection","segment","knot","time","coordinate"))
@@ -48,7 +50,9 @@ def finite_motion_functions(policy):
         T(Both(call("visible",a),call("visible",b),Q("gt",g(b,"/time"),g(a,"/time")),close,T(rotation,safe_arc,C(True))),
             Merge(R(start=g(a,"/time"),end=g(b,"/time"),startClock=g(a,"/exactTime"),endClock=g(b,"/exactTime"),
                 first=qa,last=qb,sigma=A("max",g(a,"/sigma"),g(b,"/sigma"))),
-                T(rotation,R(interpolation=C("quaternion-shortest-arc")),C({}))),C(None))),"i")
+                T(rotation,R(interpolation=C("quaternion-shortest-arc"),
+                    originalFitSupport=List(R(actualWorks=g(a,"/fitObservations",1),constrainedBetweenVisibleWorks=g(a,"/boundedFitWorks",0)),
+                        R(actualWorks=g(b,"/fitObservations",1),constrainedBetweenVisibleWorks=g(b,"/boundedFitWorks",0)))),C({}))),C(None))),"i")
     normalized=A("div",A("abs",A("sub",At(g(knot,"/value"),V("i")),At(V("prediction"),V("i")))),
                  A("max",g(knot,"/sigma"),g(segment,"/sigma")))
     residual=Fold(Range(C(0),Len(V("prediction"))),C(0.0),A("max",V("acc"),normalized),"i")
@@ -62,11 +66,18 @@ def finite_motion_functions(policy):
     checks=Fold(selection,C([]),L([("work",V("item"))],
         {"op":"concat","args":[V("acc"),Map(selected_knots,measured,"knot")]}))
     within=All(V("checks"),Q("le",g(V("item"),"/maximumNormalizedError"),C(policy["maximumSelectionRms"])))
+    # Previously asynchronous fitted works had to share every clock and no
+    # actual intermediate fit sample could check the resulting shortest arc.
+    # Those samples now recheck the model without counting as holdout.
+    other_fit_checks=Fold(V("fits"),C([]),L([("work",V("item"))],
+        Concat(V("acc"),Map(selected_knots,measured,"knot"))))
+    within_fit=All(V("fitChecks"),Q("le",g(V("item"),"/maximumNormalizedError"),C(policy["maximumSelectionRms"])))
     selection_floor=T(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),
         Q("ge",Len(Unique(Map(V("checks"),g(V("item"),"/work")))),C(policy["minimumSelectionWorks"])),
         Q("gt",Len(V("checks")),C(0)))
-    qualified=L([("checks",checks)],T(Both(selection_floor,within),
-        Merge(segment,R(selectionObservations=V("checks"))),C(None)))
+    qualified=L([("checks",checks),
+        ("fitChecks",T(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),other_fit_checks,C([])))],
+        T(Both(selection_floor,within,within_fit),Merge(segment,R(selectionObservations=V("checks"),fitBetweenKnotObservations=V("fitChecks"))),C(None)))
     rows=V("rows")
     select=lambda partition:Filter(rows,Q("eq",g(V("item"),"/partition"),C(partition)))
     fits=V("fits")
@@ -84,9 +95,8 @@ def finite_motion_functions(policy):
         All(Call("fit.works",selection),Not(Q("in",V("item"),Call("fit.works",fits)))),
         All(Call("fit.roots",selection),Not(Q("in",V("item"),Call("fit.roots",fits)))),
         All(fits,same_domain(V("item"))),All(selection,same_domain(V("item"))))
-    # Fit only actual shared clocks. Independent source uncertainties
-    # are intersected, not averaged into false agreement. A hole or a
-    # disagreement remains an unobserved fit knot and splits the interval.
+    # Additive scalar/vector coordinates still require actual shared
+    # clocks. Their uncertainty boxes are intersected, not averaged.
     track=V("track")
     matching=Flat(Map(fits,Filter(g(track,"/samples"),
         Both(Q("eq",g(V("item"),"/exactTime"),V("exactTime")),call("visible",V("item")))),"track"))
@@ -109,18 +119,17 @@ def finite_motion_functions(policy):
                 sigma=A("max",C(1e-12),Max(radii)),originalFitState=C("intersected-independent-originals"),
                 fitObservations=Len(matched)),empty))
     rotation_fit=Q("eq",g(first_fit,"/domain/quantity",None),C(JOINT_ORIENTATION))
-    # Preserve one authentic original quaternion, never average across the
-    # double cover. All independently fit rigs must agree at the exact knot
-    # or the segment is left unsupported. Include their actual uncertainty.
-    geodesic_match=All(matched,Q("le",quaternion_call("distance",g(earlier,"/value"),g(V("item"),"/value")),
-        A("add",g(earlier,"/sigma"),g(V("item"),"/sigma"))))
-    fit_error=A("add",g(V("item"),"/sigma"),quaternion_call("distance",g(earlier,"/value"),g(V("item"),"/value")))
-    fit_uncertainty=Fold(matched,g(earlier,"/sigma"),A("max",V("acc"),fit_error))
-    q_fit=T(geodesic_match,Merge(earlier,R(sigma=fit_uncertainty,
-        originalFitState=C("independent-original-rotations-agree"),fitObservations=Len(matched))),empty)
-    define("joint-knot",["fits","exactTime"],L([("time",_rational(V("exactTime"),floating=True)),("matched",matching)],
-        T(Q("ge",Len(matched),T(rotation_fit,Len(fits),C(policy["minimumFitWorks"]))),T(rotation_fit,q_fit,combined),empty)))
-    clock={"op":"sort","order":"numeric","value":Unique(Flat(Map(fits,Map(g(V("track"),"/samples"),g(V("item"),"/exactTime")),"track"))),
+    # The reference work supplies observed quaternion knot times. Other
+    # works contribute exact observations or conservative intervening
+    # constraints. Any explicit source occlusion remains a barrier.
+    define("joint-knot",["fits","exactTime"],L([("time",_rational(V("exactTime"),floating=True))],
+        T(rotation_fit,orientation_fit_call("knot",fits,V("exactTime"),empty),
+            L([("matched",matching)],T(Q("ge",Len(matched),C(policy["minimumFitWorks"])),combined,empty)))))
+    all_clock=Flat(Map(fits,Map(g(V("track"),"/samples"),g(V("item"),"/exactTime")),"track"))
+    first_clock=Map(g(first_fit,"/samples"),g(V("item"),"/exactTime"))
+    barriers=Flat(Map(fits,Map(Filter(g(V("track"),"/samples"),Not(call("visible",V("item")))),
+        g(V("item"),"/exactTime")),"track"))
+    clock={"op":"sort","order":"numeric","value":Unique(T(rotation_fit,Concat(first_clock,barriers),all_clock)),
         "key":_rational(V("item"),floating=True)}
     joint=L([("clock",Require(Q("le",Len(clock),C(policy["maximumObservations"])),clock,"bounded actual union of finite Motion clocks"))],
         Merge(first_fit,R(samples=Map(V("clock"),call("joint-knot",fits,V("item"))))))
