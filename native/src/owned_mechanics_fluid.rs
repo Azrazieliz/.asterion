@@ -2024,7 +2024,7 @@ mod future_liquid_source_fixtures{
         let mut intersecting=geometric_float.clone();
         install_baffle(&mut intersecting,[0.4375,0.5]);
         let error=animate(&combined_program,&intersecting,&mut budget(),&c).unwrap_err();
-        assert!(error.to_string().contains("stationary baffle strip or separation is unproved"),"{error}");
+        assert!(error.to_string().contains("continuous physical hold may intersect an original stationary baffle"),"{error}");
 
         // Independent finite water-cell motion plus rotating rigid
         // support exchanges actual horizontal discharges and torque.

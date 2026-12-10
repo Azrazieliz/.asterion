@@ -99,6 +99,82 @@ pub(super) struct Hull<'a>{
     pub name:&'a str,pub entry:State,axes:[usize;2],vertical:usize,cells:Vec<usize>,columns:Vec<Column>,faces:Vec<Face>,
     geometry:displacement::Proof,bindings:Vec<(usize,usize,f64)>,extent:[[f64;2];3],limits:[[f64;2];2],
     area:f64,spec:Spec,spacing:[f64;2],bearing:Option<bearing::Binding>,rigid:Option<rigid::Binding>,
+    stationary_obstacles:Vec<[Range;3]>,
+}
+// Only complete, independently signed static lateral baffle primitives
+// can become physical hold obstacles. The separate hydraulic binding still
+// verifies their original rectangles against the exact shared grid faces.
+fn bind_stationary_obstacles(geometry:&Value,baffles:&Value,hull:&str,liquid:&str,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<[Range;3]>>{
+    use std::collections::BTreeSet;
+    let triangles=array(&geometry["triangles"])?;
+    let vertices=array(&geometry["vertices"])?;
+    let result=b.with_live_scope(|b|->Result<_>{
+        let mut wanted=BTreeSet::new();
+        if !baffles.is_null(){
+            if triangles.len()>size(&program["collision"]["maximumTriangles"])?||
+                vertices.len()>size(&program["collision"]["maximumVertices"])?{
+                return Err("E_BUDGET: original stationary physical hold obstacle geometry".into());
+            }
+            for row in array(baffles)?{
+                let component=row["component"].as_str().filter(|v|!v.is_empty()&&*v!=hull&&*v!=liquid)
+                    .ok_or("E_BINDING: independent stationary physical obstacle owner")?;
+                if geometry["surfacePhysics"][component]["domain"]!="surface"{
+                    return Err("E_SCOPE: stationary lateral obstacles require an original surface domain".into());
+                }
+                let faces=array(&row["triangles"])?;
+                if faces.len()!=2{return Err("E_BINDING: original stationary obstacle face pair".into());}
+                for face in faces{
+                    b.charge(72,c)?;b.reserve(96)?;
+                    if !wanted.insert((component,size(face)?)){
+                        return Err("E_BINDING: original stationary physical obstacle face is reused".into());
+                    }
+                }
+            }
+        }
+        let mut seen=BTreeSet::new();let mut result=Vec::new();
+        b.reserve(bytes(wanted.len(),std::mem::size_of::<[Range;3]>())?)?;
+        result.try_reserve_exact(wanted.len())?;
+        for face in triangles{
+            b.charge(48,c)?;
+            let component=face["source"]["component"].as_str().ok_or("E_BINDING: original planar hull collision component")?;
+            if component==hull||component==liquid{continue;}
+            if !wanted.remove(&(component,size(&face["source"]["triangle"])?))||real(&face["thickness"])?!=0.{
+                return Err("E_SCOPE: planar hull cannot ignore original obstructing collision surfaces".into());
+            }
+            let corners=array(&face["vertices"])?;
+            if corners.len()!=3{return Err("E_BINDING: exact stationary physical obstacle triangle".into());}
+            let mut low=[f64::INFINITY;3];let mut high=[f64::NEG_INFINITY;3];
+            for index in corners{
+                b.charge(128,c)?;
+                let index=size(index)?;
+                let vertex=vertices.get(index).ok_or("E_BINDING: original stationary physical obstacle corner")?;
+                let xyz=array(&vertex["position"])?;
+                if vertex["source"]["component"]!=component||xyz.len()!=3{
+                    return Err("E_BINDING: exact independent original stationary obstacle XYZ source".into());
+                }
+                // Initially admit only finite literal world metres, never
+                // a sampled position of a driven or time-based expression.
+                for k in 0..3{
+                    let q=real(&xyz[k])?;
+                    low[k]=low[k].min(q);high[k]=high[k].max(q);
+                }
+                if !seen.contains(&index){b.reserve(64)?;seen.insert(index);}
+            }
+            result.push(std::array::from_fn(|k|Range::interval(low[k],high[k])));
+        }
+        if !wanted.is_empty(){return Err("E_BINDING: missing signed original stationary physical obstacle face".into());}
+        for (i,v) in vertices.iter().enumerate(){
+            b.charge(48,c)?;
+            let component=v["source"]["component"].as_str().ok_or("E_BINDING: original planar hull collision component")?;
+            if component!=hull&&component!=liquid&&!seen.contains(&i){
+                return Err("E_SCOPE: planar hull cannot ignore original obstructing collision surfaces".into());
+            }
+        }
+        Ok(result)
+    })?;
+    b.reserve(bytes(result.capacity(),std::mem::size_of::<[Range;3]>())?)?;
+    Ok(result)
 }
 impl<'a> Hull<'a>{
     pub(super) fn read(input:&'a Value,program:&Value,vertical:usize,bindings:&[Value],positions:&[f64],velocity:&[f64],
@@ -150,13 +226,7 @@ impl<'a> Hull<'a>{
             if cells.last().is_some_and(|p|*p>=cell){return Err("E_BINDING: complete strictly ordered native planar cell rectangle".into());}
             cells.push(cell);
         }
-        for kind in ["vertices","triangles"]{
-            for v in array(&input["collisionGeometry"][kind])?{
-                b.charge(48,c)?;
-                let body=v["source"]["component"].as_str().ok_or("E_BINDING: original planar hull collision component")?;
-                if body!=name&&body!=liquid{return Err("E_SCOPE: planar hull cannot ignore original obstructing collision surfaces".into());}
-            }
-        }
+        let stationary_obstacles=bind_stationary_obstacles(&input["collisionGeometry"],baffles,name,liquid,program,b,c)?;
         let baseline=resume.as_ref().map(|r|r.originals);
         let mut entry=if let Some(row)=&resume{
             if row.originals.len()!=positions.len(){return Err("E_BINDING: exact original planar hull source extent".into());}
@@ -214,7 +284,7 @@ impl<'a> Hull<'a>{
                 geometry.cross_column_authority().0,spec.mass,&raw["spatialRigidResponse"],b,c)?)
         }else{None};
         Ok(Some(Self{name,entry,axes,vertical,cells,columns:Vec::new(),faces:Vec::new(),geometry,bindings:route,
-            extent,limits:[[0.;2];2],area:0.,spec,spacing:[0.;2],bearing,rigid}))
+            extent,limits:[[0.;2];2],area:0.,spec,spacing:[0.;2],bearing,rigid,stationary_obstacles}))
     }
     pub(super) fn locate(&mut self,grid:&Value,origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
         let columns=size(&grid["columns"])?;let rows=size(&grid["rows"])?;
