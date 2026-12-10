@@ -89,6 +89,31 @@ class NativeCoordinator:
                                     coordinatorJournal=self.journal.options["journal"],
                                     participants=bindings)
 
+    def _current_assessment(self, transaction, decision, participants, pending):
+        # Finished delivery says an outcome was applied, not that those same
+        # revisions are still selected. Resolve actual signed participants
+        # and witnesses separately, without undoing any successful delivery.
+        if decision != "commit":
+            return {"status": "not_applicable", "claimsCurrent": False}
+        if pending:
+            return {"status": "reconciliation_pending", "claimsCurrent": False, "code": "E_PENDING"}
+        try:
+            current = self.coherent_current(transaction, participants)
+        except Fault as error:
+            status = {"E_UNAVAILABLE": "source_unavailable", "E_AUTHORITY": "authority_unverified",
+                      "E_PERMISSION": "authority_unverified", "E_CONFLICT": "reconciliation_conflict",
+                      "E_INTEGRITY": "invalid", "E_STALE": "stale"}.get(error.code, "reconciliation_pending")
+            return {"status": status, "claimsCurrent": False, "code": error.code}
+        except OSError:
+            return {"status": "source_unavailable", "claimsCurrent": False, "code": "E_UNAVAILABLE"}
+        if (not isinstance(current,dict) or current.get("status") != "coherent_current"
+                or current.get("transaction") != transaction or current.get("claimsCurrent") is not True
+                or not isinstance(current.get("heads"),dict) or not current["heads"]
+                or not isinstance(current.get("commonDecisionDigest"),str) or not current["commonDecisionDigest"]):
+            return {"status": "invalid", "claimsCurrent": False, "code": "E_INTEGRITY"}
+        return {"status": "current_verified", "claimsCurrent": True,
+                "heads": current["heads"], "commonDecisionDigest": current["commonDecisionDigest"]}
+
     def publish(self, proposals, participants):
         participants = dict(participants)
         require(set(proposals) == set(participants) and proposals,
@@ -138,10 +163,12 @@ class NativeCoordinator:
                 results[key] = participants[key].apply_decision(receipt)
             except (Fault, OSError) as error:
                 pending.append({"participant": key, "stage": "decision_delivery", "error": str(error)})
-        return {"transaction": transaction, "decision": record["body"]["decision"],
+        decision = record["body"]["decision"]
+        assessment = self._current_assessment(transaction, decision, participants, pending)
+        return {"transaction": transaction, "decision": decision,
                 "durableDecision": record, "participants": results, "pending": pending,
                 "prepareFailures": failures, "complete": not pending,
-                "currentCoherent": record["body"]["decision"] == "commit" and not pending}
+                "currentCoherent": assessment["claimsCurrent"], "currentConsistency": assessment}
 
     def recover(self, transaction, participants):
         """Roll forward a durable decision without repeating a training or edit."""
@@ -163,5 +190,8 @@ class NativeCoordinator:
                 results[key] = participants[key].apply_decision(receipt)
             except (Fault, OSError) as error:
                 pending.append({"participant": key, "reason": str(error)})
-        return {"transaction": transaction, "decision": record["body"]["decision"],
-                "participants": results, "pending": pending, "complete": not pending}
+        decision = record["body"]["decision"]
+        assessment = self._current_assessment(transaction, decision, participants, pending)
+        return {"transaction": transaction, "decision": decision,
+                "participants": results, "pending": pending, "complete": not pending,
+                "currentCoherent": assessment["claimsCurrent"], "currentConsistency": assessment}
