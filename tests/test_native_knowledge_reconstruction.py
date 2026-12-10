@@ -47,6 +47,14 @@ def source(root,work,derivative,rows):
                 for index,row in enumerate(rows)]}}}
 
 
+def native_fixture_budget():
+    # Match the existing authored acquisition assembly grant, without modifying
+    # native metering or production admission defaults.
+    return {"work": 10_000_000_000, "read_bytes": 1 << 30,
+            "output_bytes": 1 << 30, "memory_bytes": 1 << 30,
+            "depth": 128, "branches": 1_000_000}
+
+
 class NativeKnowledgeReconstruction(unittest.TestCase):
     def setUp(self):
         self.assertIn("ASTERION_NATIVE_LIBRARY",os.environ,"Authorized execution requires the actual separately built native library")
@@ -61,10 +69,10 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
             {"export_policy":{},"maximum_input_bytes":64<<20},7)
         assembly=Assembly(item,Budget(1<<30,10_000_000_000,1<<30),self.namespace)
         assembly.program("fit",program,contract);native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
-        self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"E09",
+        self.library.construct({"construct":True,"edit":True,"budget":native_fixture_budget(),"path":str(path),"namespace":self.namespace,"profile":"E09",
             "signingKeyFile":str(self.key),"trustedKeys":self.trust,"records":native["records"],"chunks":native["chunks"],
             "exports":native["exports"],"ownedRoots":native["ownedRoots"],"evidenceRoots":["equations"],"validationReceipts":[]})
-        with self.library.open(path,trustedKeys=self.trust,compute=True) as session:
+        with self.library.open(path,trustedKeys=self.trust,compute=True,budget=native_fixture_budget()) as session:
             return session.request({"method":"nativeInvoke","operation":"fit","inputs":inputs})["result"]
 
     def test_native_period_selection_scores_actual_originals_without_retuning_the_candidate(self):

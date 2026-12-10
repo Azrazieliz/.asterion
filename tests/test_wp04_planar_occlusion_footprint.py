@@ -4,15 +4,15 @@ import unittest
 from asterion.knowledge_providers import Call, I, L, Program, R, V
 from asterion.knowledge_style import style_math
 from asterion.owned.artwork_motion_native import _appearance_functions, _raster_functions
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 class PlanarOcclusionFootprint(unittest.TestCase):
-    _seed=PortableKnowledgeTests._seed
-    _public=PortableKnowledgeTests._public
-    setUp=PortableKnowledgeTests.setUp
-    invoke=PortableKnowledgeTests.invoke
-    write_fixture=PortableKnowledgeTests.write_fixture
+    _seed=portable_fixtures.PortableKnowledgeTests._seed
+    _public=portable_fixtures.PortableKnowledgeTests._public
+    setUp=portable_fixtures.PortableKnowledgeTests.setUp
+    invoke=portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture=portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_original_footprint_has_its_own_occlusion_authority(self):
         functions=style_math()
@@ -220,7 +220,8 @@ class PlanarOcclusionFootprint(unittest.TestCase):
             _appearance_functions(functions,define,call)
             authority={"schema":"asterion.native-revealed-material-continuity-policy/11","isolatedBackings":originals,
                 "registeredBackingConsensus":{"schema":"asterion.native-registered-backing-consensus/1",
-                    "minimumViews":2,"maximumViews":3,"maximumPremultipliedDisagreement":0.02}}
+                    "minimumViews":2,"maximumViews":3,"maximumPremultipliedDisagreement":0.02,
+                    "maximumBackedLayersPerRay":2}}
             _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
                 "animation_windows":{"revealedMaterialContinuity":authority}},{"minimumArea":0.01})
             for name in ("cells","render-frame","render-window","render-terminal","render"):

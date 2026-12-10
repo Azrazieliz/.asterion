@@ -9,7 +9,7 @@ import os
 from asterion.owned.animation_phase_native import compile_continuous_seam_observer, compile_phase_features
 from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import OwnedFault
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 POLICY = {"schema": "asterion.planar-phase-policy/1", "maximumPeriodFrames": 120,
@@ -21,11 +21,11 @@ def exact(numerator, denominator=1):
 
 
 class NativePlanarPhase(unittest.TestCase):
-    _seed = PortableKnowledgeTests._seed
-    _public = PortableKnowledgeTests._public
-    setUp = PortableKnowledgeTests.setUp
-    invoke = PortableKnowledgeTests.invoke
-    write_fixture = PortableKnowledgeTests.write_fixture
+    _seed = portable_fixtures.PortableKnowledgeTests._seed
+    _public = portable_fixtures.PortableKnowledgeTests._public
+    setUp = portable_fixtures.PortableKnowledgeTests.setUp
+    invoke = portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture = portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_exact_overlap_after_crossing_the_cycle_has_the_same_phase_bits(self):
         body = compile_phase_features(POLICY)

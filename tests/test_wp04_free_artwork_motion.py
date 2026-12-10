@@ -3,15 +3,15 @@ import unittest
 
 from asterion.knowledge_providers import C, Call, I, L, Program, R, V
 from test_artwork_motion_native import reachable_functions
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 class AuthoredFreeArtworkMotion(unittest.TestCase):
-    _seed=PortableKnowledgeTests._seed
-    _public=PortableKnowledgeTests._public
-    setUp=PortableKnowledgeTests.setUp
-    invoke=PortableKnowledgeTests.invoke
-    write_fixture=PortableKnowledgeTests.write_fixture
+    _seed=portable_fixtures.PortableKnowledgeTests._seed
+    _public=portable_fixtures.PortableKnowledgeTests._public
+    setUp=portable_fixtures.PortableKnowledgeTests.setUp
+    invoke=portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture=portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_owner_timed_native_role_solves_open_trajectory_without_k06_or_unaffected_edits(self):
         names=("artwork.admit","artwork.free.request","artwork.free.timeline","artwork.solve")

@@ -10,15 +10,15 @@ from asterion.knowledge_providers import Call, I, Program, R
 from asterion.knowledge_style import style_math
 from asterion.owned.animation_original_layers import observed_artwork_layouts, observed_layer_functions
 from asterion.owned.contracts import Budget, OwnedFault
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 class OriginalArtworkLayers(unittest.TestCase):
-    _seed=PortableKnowledgeTests._seed
-    _public=PortableKnowledgeTests._public
-    setUp=PortableKnowledgeTests.setUp
-    invoke=PortableKnowledgeTests.invoke
-    write_fixture=PortableKnowledgeTests.write_fixture
+    _seed=portable_fixtures.PortableKnowledgeTests._seed
+    _public=portable_fixtures.PortableKnowledgeTests._public
+    setUp=portable_fixtures.PortableKnowledgeTests.setUp
+    invoke=portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture=portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_disjoint_original_alpha_drives_editable_geometry_and_actual_motion_roles(self):
         def png(rows):

@@ -109,14 +109,24 @@ def test_d15_exact_e09_fit_replay_cannot_substitute_a_signed_k06():
     pin=dict(namespace="private-K06",revision="a"*64,object="profile-object",manifestChunk="b"*64,
              closureDigest="c"*64,creatorNamespace="actual-E09",creatorRevision="d"*64,
              fitOperation="reconstruct/native/K06/fixture",fitMechanism="exact-owned-fit",
-             fitEnvelopeDigest=observed_fingerprint(fit,budget))
+             fitEnvelopeDigest=observed_fingerprint(fit,budget),
+             fitRoots=["1"*64,"2"*64],selectionRoots=["3"*64,"4"*64],heldoutRoots=["5"*64,"6"*64])
     stage={"namespace":pin["namespace"],"revision":pin["revision"],"signedManifestChunk":pin["manifestChunk"],
            "closureDigest":pin["closureDigest"],"materialized":True}
-    native={"steps":{"d15-prepared-motion":{"observation":{"operation":"independent_closure_read"},"result":stage},
+    native={"executionScope":{"schema":"asterion.wp04.d15-clean-portable-motion/1"},
+            "receiversBefore":{"motion":{"requiredManifestProfiles":[{"profile":"K06"}]},
+                               "receiver":{"requiredManifestProfiles":[{"profile":"E04"}]}},
+            "steps":{"d15-retire-creator":{"observation":{"operation":"closed_creator_before_ordinary_reuse"},
+                                             "result":{"revision":pin["creatorRevision"]}},
+                     "d15-prepared-motion":{"observation":{"operation":"independent_closure_read"},"result":stage},
                      "reconstruct-motion":{"observation":{"operation":"nativeInvoke"},"result":{
                          "namespace":pin["creatorNamespace"],"revision":pin["creatorRevision"],"mechanism":pin["fitMechanism"]}}}}
     sampled={key:pin[key] for key in ("namespace","revision","object")}
     assert observe_prepared_d15(native,fit,sampled,pin,budget)["actualCandidateManifest"]=="b"*64
+    with pytest.raises(OwnedFault,match="Creator retirement"):
+        observe_prepared_d15({**native,"executionScope":{}},fit,sampled,pin,budget)
+    with pytest.raises(OwnedFault,match="requires Creator"):
+        observe_prepared_d15({**native,"receiversBefore":{**native["receiversBefore"],"motion":{"requiredManifestProfiles":[{"profile":"E09"}]}}},fit,sampled,pin,budget)
     with pytest.raises(OwnedFault,match="differs from the enrolled"):
         observe_prepared_d15(native,fit,{**sampled,"revision":"e"*64},pin,budget)
     with pytest.raises(OwnedFault,match="exact native E09 fit"):

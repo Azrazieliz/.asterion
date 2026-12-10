@@ -5,15 +5,15 @@ import unittest
 from asterion.knowledge_providers import Call, I, Program, R
 from asterion.owned.mechanical_contact_binding import binding_functions
 from asterion.owned.spatial_action_constraints_native import constraint_functions
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 class SpatialActionConstraintSource(unittest.TestCase):
-    _seed = PortableKnowledgeTests._seed
-    _public = PortableKnowledgeTests._public
-    setUp = PortableKnowledgeTests.setUp
-    invoke = PortableKnowledgeTests.invoke
-    write_fixture = PortableKnowledgeTests.write_fixture
+    _seed = portable_fixtures.PortableKnowledgeTests._seed
+    _public = portable_fixtures.PortableKnowledgeTests._public
+    setUp = portable_fixtures.PortableKnowledgeTests.setUp
+    invoke = portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture = portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_exact_owned_window_drives_real_metric_constraint_with_signed_margin(self):
         time = lambda n: {"numerator": n, "denominator": 1}

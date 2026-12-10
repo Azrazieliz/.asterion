@@ -3,22 +3,22 @@ import unittest
 
 from asterion.knowledge_providers import At, C, Call, G, I, List, Program, R, V
 from asterion.owned.spatial_animation_continuation_native import spatial_continuation
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 class GeneratedSpatialFrontier(unittest.TestCase):
-    _seed = PortableKnowledgeTests._seed
-    _public = PortableKnowledgeTests._public
-    setUp = PortableKnowledgeTests.setUp
-    invoke = PortableKnowledgeTests.invoke
-    write_fixture = PortableKnowledgeTests.write_fixture
+    _seed = portable_fixtures.PortableKnowledgeTests._seed
+    _public = portable_fixtures.PortableKnowledgeTests._public
+    setUp = portable_fixtures.PortableKnowledgeTests.setUp
+    invoke = portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture = portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_generated_candidate_has_a_recoverable_native_solver_before_any_assessment(self):
         plan = {"extent": [4, 8, 8], "spatial_long_render": {"maximumFrames": 16, "maximumEncodedFrameBytes": 4096},
                 "operation": "fixture/long-spatial", "mechanism_identity": "fixture", "request_defaults": {}}
         entries = {name: "fixture/" + name for name in (
             "mechanical_cycle_stage", "mechanical_fluid_stage", "mechanical_step", "spatial_render", "spatial_frame_png",
-            "spatial_frames_mov", "spatial_frames_ugoira", "spatial_frames_apng")}
+            "spatial_frames_mov", "spatial_frames_ugoira", "spatial_frames_apng", "spatial_glb")}
         def fn(parameters, body):
             return {"parameters": parameters, "body": body}
         motion = {"periodic":False,"steps":[{"id":"one"},{"id":"two"}]}
@@ -49,7 +49,7 @@ class GeneratedSpatialFrontier(unittest.TestCase):
                 "operation":"fixture/long-spatial","mechanism_identity":"fixture","request_defaults":{}}
         entries = {name:"fixture/"+name for name in (
             "mechanical_cycle_stage","mechanical_fluid_stage","mechanical_step","spatial_render","spatial_frame_png",
-            "spatial_frames_mov","spatial_frames_ugoira","spatial_frames_apng")}
+            "spatial_frames_mov","spatial_frames_ugoira","spatial_frames_apng","spatial_glb")}
         def fn(parameters,body):
             return {"parameters":parameters,"body":body}
         current=At(V("requirements"),C(0))

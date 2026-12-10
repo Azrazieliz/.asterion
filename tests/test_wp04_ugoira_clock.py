@@ -3,15 +3,15 @@ import unittest
 
 from asterion.knowledge_providers import I, Program, R
 from asterion.owned.animation_exports import exact_ugoira_clock
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 class RetainedUgoiraClock(unittest.TestCase):
-    _seed = PortableKnowledgeTests._seed
-    _public = PortableKnowledgeTests._public
-    setUp = PortableKnowledgeTests.setUp
-    invoke = PortableKnowledgeTests.invoke
-    write_fixture = PortableKnowledgeTests.write_fixture
+    _seed = portable_fixtures.PortableKnowledgeTests._seed
+    _public = portable_fixtures.PortableKnowledgeTests._public
+    setUp = portable_fixtures.PortableKnowledgeTests.setUp
+    invoke = portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture = portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_exact_millisecond_schedule_has_no_rounding_fallback(self):
         program = Program(R(exact=exact_ugoira_clock(I("/delay"))), {})

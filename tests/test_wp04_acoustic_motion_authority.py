@@ -5,19 +5,19 @@ import unittest
 from asterion.knowledge_providers import Call, I, Program, R
 from asterion.owned.mechanical_surface import surface_functions
 from asterion.owned.motion_native import realization_functions
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 class AcousticMotionAuthority(unittest.TestCase):
-    _seed = PortableKnowledgeTests._seed
-    _public = PortableKnowledgeTests._public
-    setUp = PortableKnowledgeTests.setUp
-    invoke = PortableKnowledgeTests.invoke
-    write_fixture = PortableKnowledgeTests.write_fixture
+    _seed = portable_fixtures.PortableKnowledgeTests._seed
+    _public = portable_fixtures.PortableKnowledgeTests._public
+    setUp = portable_fixtures.PortableKnowledgeTests.setUp
+    invoke = portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture = portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_authored_pressure_can_select_cubic_without_a_competing_generic_mass(self):
         profile = {"operation": "produce/spatial/authored-acoustic",
-                   "spatial_profile": {"mechanics": {}, "mechanical_limits": {"constraints": 1}}}
+                   "spatial_profile": {"mechanics": {"maximumExpressionNodes": 4096, "maximumExpressionDepth": 64}, "mechanical_limits": {"constraints": 1}}}
         entries = {name: "unselected/" + name for name in ("mechanical_step", "mechanical_cycle", "mechanical_fluid")}
         compiled = realization_functions(self.namespace, profile, entries)
         functions = {name: compiled[name] for name in ("motion.binding", "motion.validate", "motion.mass")}

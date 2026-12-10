@@ -81,6 +81,17 @@ def authored_musical_factors():
         "originality": {"kind": "transposition-tempo-relative", "calibration": "authored-mathematical-policy"}}
 
 
+def native_fixture_budget():
+    """Explicit host grant for the existing bounded authored regression assembly.
+
+    Production defaults and explicit smaller negative-test budgets are not
+    modified. Construction and subsequent native reads are separately metered.
+    """
+    return {"work": 1_000_000_000, "read_bytes": 512 << 20,
+            "output_bytes": 512 << 20, "memory_bytes": 512 << 20,
+            "depth": 128, "branches": 1_000_000}
+
+
 class PortableKnowledgeTests(unittest.TestCase):
     # Published Ed25519 test-vector material, exclusively for local test files.
     # It is never a user credential or a production authority.
@@ -117,7 +128,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         dependencies.append({"table": "objects", "id": self.profile_id})
         assembly.program("regression", program, ordinary_contract("regression", "law", inputs.keys(), outputs), dependencies=dependencies)
         path, trust = self.write_fixture(data, assembly=assembly)
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs})["result"]
 
     def write_fixture(self, data=None, *, assembly=None):
@@ -129,7 +140,7 @@ class PortableKnowledgeTests(unittest.TestCase):
             "closureRoots": [{"table": "objects", "id": self.profile_id}]}}
         path = self.root / ("mathematical-regression-" + str(uuid.uuid4()) + ".asterion")
         trust = {self.namespace: [self._public]}
-        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
+        self.library.construct({"construct": True, "edit": True, "budget": native_fixture_budget(), "path": str(path), "namespace": self.namespace,
             "profile": "K07", "signingKeyFile": str(self.key), "trustedKeys": trust,
             "records": native["records"], "chunks": native["chunks"], "exports": exports,
             "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
@@ -306,7 +317,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         old_knowledge = {"shapeControl": 0.0, "nativeShape": shape, "articulation": articulation, "correspondences": []}
         changed_knowledge = {**old_knowledge, "shapeControl": 0.5}
         path, trust = self.write_fixture({"character": old_knowledge})
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             proposal = session.request({"method": "nativeInvoke", "operation": "shape-rebuild", "inputs": {
                 "before": old_knowledge, "candidate": changed_knowledge, "records": list(before_records.values()),
                 "affected": ["/shapeControl"], "allocated": {}, "seed": 7}})["result"]
@@ -1661,7 +1672,7 @@ class PortableKnowledgeTests(unittest.TestCase):
                 "candidates": {"authored-entry": {"canonical": {"authored-kind": "authored-term"}, "authority": self.namespace}}}}
         path, trust = self.write_fixture(data)
         program_id = self.assembly.identity("program/coherence")
-        with self.library.open(path, trustedKeys=trust, compute=True, edit=True, signingKeyFile=str(self.key)) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget(), edit=True, signingKeyFile=str(self.key)) as session:
             original_revision = session.request({"method": "capabilities"})["revision"]
             old_result = session.request({"method": "nativeInvoke", "operation": "coherence", "inputs": {"before": {}, "candidate": {}, "affected": []}})["result"]
             self.assertTrue(old_result["valid"])
@@ -1691,7 +1702,7 @@ class PortableKnowledgeTests(unittest.TestCase):
             "filename": "authored-retention-regression.txt", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             "construction": {"scope": "future-mathematical-regression"}}
         path, trust = self.write_fixture()
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             revision = session.request({"method": "capabilities"})["revision"]
 
             def observed(identity):

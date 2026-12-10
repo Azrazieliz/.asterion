@@ -7,15 +7,15 @@ from asterion.knowledge_motion_retarget import compile_motion_retarget
 from asterion.knowledge_motion_samples import compile_motion_samples, sample_contract
 from asterion.knowledge_providers import C, Call, G, I, L, List, Program, R, V, ordinary_contract
 from asterion.owned.animation_vector_motion import vector_motion_functions
-from test_knowledge_portable import PortableKnowledgeTests
+import test_knowledge_portable as portable_fixtures
 
 
 class VectorMotionCorrespondence(unittest.TestCase):
-    _seed=PortableKnowledgeTests._seed
-    _public=PortableKnowledgeTests._public
-    setUp=PortableKnowledgeTests.setUp
-    invoke=PortableKnowledgeTests.invoke
-    write_fixture=PortableKnowledgeTests.write_fixture
+    _seed=portable_fixtures.PortableKnowledgeTests._seed
+    _public=portable_fixtures.PortableKnowledgeTests._public
+    setUp=portable_fixtures.PortableKnowledgeTests.setUp
+    invoke=portable_fixtures.PortableKnowledgeTests.invoke
+    write_fixture=portable_fixtures.PortableKnowledgeTests.write_fixture
 
     def test_live_required_rotation_uses_real_source_and_receiver_anchors_before_sampling(self):
         prototype=self.assembly.object("source-ribbon-chart","native:illustration",{
