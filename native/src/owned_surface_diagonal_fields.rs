@@ -305,7 +305,7 @@ mod fixtures{
                 "interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,1.,0.]]}]}]});
         let part=json!({"id":"panel","vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
             "topologyVertices":[10,11,12,13],"sourceVertexWeights":[[[10,1]],[[11,1]],[[12,1]],[[13,1]]],
-            "normals":vec![[0.,0.,1.];4]});
+            "normals":vec![[0.,0.,1.];4],"joint_indices":[[0,2],[1,2],[0,2],[1,2]],"weights":vec![[0.75,0.25];4]});
         let mut decoded=part.clone();decoded["texcoords"]=json!({});decoded["colors"]=json!({});decoded["morphTargets"]=json!([]);
         decoded["jointSets"]=json!({"0":[[0,2,0,0],[1,2,0,0],[0,2,0,0],[1,2,0,0]]});
         decoded["weightSets"]=json!({"0":vec![[0.75,0.25,0.,0.];4]});
@@ -320,8 +320,9 @@ mod fixtures{
         assert!(read(&decoded,&native,&glb,&mut b).is_err());
         // Equal group totals are not enough: two half-weight opposing
         // rotations collapse the patch at the terminal half-turn.
+        let mut balanced=part.clone();balanced["weights"]=json!(vec![[0.5,0.5];4]);
         decoded["weightSets"]=json!({"0":vec![[0.5,0.5,0.,0.];4]});
-        assert!(read(&decoded,&native,&glb,&mut b).is_err());
+        assert!(observe(&envelope,&balanced,&decoded,&requirements,None,Some((&native,&glb)),&[],&[],&mut b,&c).is_err());
         decoded["weightSets"]=json!({"0":vec![[0.75,0.25,0.,0.];4]});
         glb["animations"][0]["channels"][0]["samples"][1]=json!([0.,1.,0.,0.]);
         assert!(read(&decoded,&native,&glb,&mut b).is_err());
@@ -336,8 +337,8 @@ mod fixtures{
         let q=json!([0.,0.,0.25,0.9682458639144897]);
         native["timeline"]["channels"][0]["samples"][1]=q.clone();
         glb["animations"][0]["channels"][0]["samples"][1]=q;
-        assert!(read(&decoded,&native,&glb,&mut b).is_err()); // wrong proof class cannot be claimed
-        let cone_read=|n:&Value,g:&Value,b:&mut Budget|observe(&cone,&part,&decoded,&requirements,None,Some((n,g)),&[],&[],b,&c);
+        assert!(observe(&envelope,&balanced,&decoded,&requirements,None,Some((&native,&glb)),&[],&[],&mut b,&c).is_err()); // wrong proof class cannot be claimed
+        let cone_read=|n:&Value,g:&Value,b:&mut Budget|observe(&cone,&balanced,&decoded,&requirements,None,Some((n,g)),&[],&[],b,&c);
         assert_eq!(cone_read(&native,&glb,&mut b).unwrap().0["actualDecodedPrincipalAxisRelativeRotationGroups"],2);
         // Both actual retained keys lie in the cone. The cubic z tangent
         // controls leave it between the keys, without ever losing quaternion norm.
@@ -353,7 +354,7 @@ mod fixtures{
         let domain=&mut shared["domains"][0];
         domain.as_object_mut().unwrap().remove("principalAxisRelativeRotationSkin");
         domain["sharedQuaternionConeRelativeRotationSkin"]=json!(true);
-        let shared_read=|n:&Value,g:&Value,b:&mut Budget|observe(&shared,&part,&decoded,&requirements,None,Some((n,g)),&[],&[],b,&c);
+        let shared_read=|n:&Value,g:&Value,b:&mut Budget|observe(&shared,&balanced,&decoded,&requirements,None,Some((n,g)),&[],&[],b,&c);
         // Different authored x and y quaternion tangent directions create
         // varying non-principal angular motion inside the shared cone.
         native["timeline"]["channels"][0]["samples"]=json!([[[0.,0.,0.,0.],[0.,0.,0.,1.],[0.25,0.,0.,0.]],
@@ -383,7 +384,8 @@ mod fixtures{
         glb["animations"][0]["channels"][0]["interpolation"]=json!("LINEAR");
         glb["animations"][0]["channels"][0]["samples"]=keys;
         decoded["weightSets"]=json!({"0":[[0.875,0.125,0.,0.],[0.25,0.75,0.,0.],[0.25,0.75,0.,0.],[0.875,0.125,0.,0.]]});
-        let hinge_read=|d:&Value,n:&Value,g:&Value,b:&mut Budget|observe(&hinge,&part,d,&requirements,None,Some((n,g)),&[],&[],b,&c);
+        let mut rail=part.clone();rail["weights"]=json!([[0.875,0.125],[0.25,0.75],[0.25,0.75],[0.875,0.125]]);
+        let hinge_read=|d:&Value,n:&Value,g:&Value,b:&mut Budget|observe(&hinge,&rail,d,&requirements,None,Some((n,g)),&[],&[],b,&c);
         assert_eq!(hinge_read(&decoded,&native,&glb,&mut b).unwrap().0["actualDecodedHingeRailRotationGroups"],2);
         decoded["weightSets"]["0"][3]=json!([0.75,0.25,0.,0.]);
         assert!(hinge_read(&decoded,&native,&glb,&mut b).is_err());

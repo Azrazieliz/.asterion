@@ -326,7 +326,15 @@ mod future_stream_regressions{
         // Recreate the storage reader and run the next claim only from the
         // actual durable checkpoint. A wrong overlap must not spend any frame output.
         let mut b=Budget::new(limits(),&cancel);
-        let mut journal=Journal::open(directory.path(),Policy::default(),false,&mut b)?;
+        // A read-only reopen can inspect the durable checkpoint, but
+        // only the authorized scheduler writer may claim its next stage.
+        let mut reader=Journal::open(directory.path(),Policy::default(),false,&mut b)?;
+        let (_,readback)=reader.historical_checkpoint("animation-stream",None,&mut b)?;
+        assert_eq!(readback.stage,checkpoint.stage);
+        assert!(reader.claim_task("unit","animation-stream",&Boundary,&mut b).is_err());
+        drop(reader);
+        let mut b=Budget::new(limits(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
         let next=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("resumed actual window claim")?;
         let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&next.call);
         let tail=&next.call.prior.continuation["nativeTail"];

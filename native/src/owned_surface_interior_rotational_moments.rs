@@ -61,6 +61,36 @@ fn verify_position_field(field:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,r
     Ok(())
 }
 
+// A supported parent can itself carry weight alongside its direct
+// children. Factor its *actual* world transform out of every skin map,
+// rather than rejecting the palette solely because its joints are not
+// siblings. The carrier contributes its own inverse bind in that frame.
+// Its original TRS and tracks are still checked in the common-ancestor
+// walk, and its inverse bind is checked by the ordinary reopened reader.
+fn common_carrier(rig:&Rig<'_>,support:&BTreeSet<usize>,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    if support.len()<2{return Ok(None);}
+    let Some(&first)=support.first()else{return Ok(None);};
+    let bank=rows(&rig.native_value()["joints"])?;
+    let mut all_children=true;
+    for &id in support.iter().skip(1){
+        b.charge(16,c)?;
+        let joint=bank.get(id).ok_or("E_BINDING: actual rotational interior joint")?;
+        if joint["parent"].as_u64()!=Some(u64::try_from(first)?){all_children=false;break;}
+    }
+    Ok(all_children.then_some(first))
+}
+fn relative_joint<'a>(rig:&Rig<'a>,id:usize,carrier:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Joint<'a>>{
+    if carrier==Some(id){
+        // General admission permits the original parent scale/rotation
+        // tracks, which are factored, not discarded from the certificate.
+        let original=rig.read_joint_policy(id,true,true,true,b,c)?;
+        Ok(Joint{parent:Some(id),inverse:original.inverse,translation:[0.;3],scale:[1.;3],
+            rotation:[0.,0.,0.,1.],path:None,rotation_path:None,scale_path:None})
+    }else{
+        rig.read_joint(id,true,true,b,c)
+    }
+}
+
 pub(super) fn certify(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     common_interior_partition(palette,b,c)?;
     let mut support=BTreeSet::new();
@@ -69,9 +99,10 @@ pub(super) fn certify(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&P
         support.extend(row.keys().copied());
     }
     b.reserve(u64::try_from(support.len())?.checked_mul(1024).ok_or("E_LIMIT: actual rotational interior controls")?)?;
+    let carrier=common_carrier(&rig,&support,b,c)?;
     let mut joints=Vec::new();joints.try_reserve_exact(support.len())?;
     for id in support{
-        let joint=rig.read_joint(id,true,true,b,c)?;
+        let joint=relative_joint(&rig,id,carrier,b,c)?;
         if let Some(first)=joints.first(){common_linear(first,&joint,b,c)?;}
         joints.push(joint);
     }
@@ -369,8 +400,9 @@ pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bar
     b.reserve(u64::try_from(support.len())?.checked_mul(1280).ok_or("E_LIMIT: independently rotating interior control bank")?)?;
     let mut domains=Vec::new();let mut joints=Vec::new();
     domains.try_reserve_exact(support.len())?;joints.try_reserve_exact(support.len())?;
+    let carrier=common_carrier(&rig,&support,b,c)?;
     for id in support{
-        let joint=rig.read_joint(id,true,true,b,c)?;
+        let joint=relative_joint(&rig,id,carrier,b,c)?;
         if let Some(first)=joints.first(){common_linear(first,&joint,b,c)?;}
         domains.push((id,axis(&joint,b,c)?));joints.push(joint);
     }
@@ -407,6 +439,27 @@ pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bar
 mod tests{
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn weighted_carrier_retains_bind_and_original_ancestor_law()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let joint=|name:&str,parent:Value|json!({"id":name,"parent":parent,"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        let identity=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        let source=json!({"joints":[joint("carrier",Value::Null),joint("a",json!(0)),joint("b",json!(0)),joint("foreign",Value::Null)],
+            "inverse_bind_matrices":vec![identity;4]});
+        let rig=Rig::Native(&source);
+        let support=BTreeSet::from([0,1,2]);
+        assert_eq!(common_carrier(&rig,&support,&mut b,&c)?,Some(0));
+        let base=relative_joint(&rig,0,Some(0),&mut b,&c)?;
+        let child=relative_joint(&rig,1,Some(0),&mut b,&c)?;
+        assert_eq!(base.inverse,Some(identity));
+        common_linear(&base,&child,&mut b,&c)?;
+        assert_eq!(rig.joint(0,false,&mut b,&c)?.parent,None);
+        assert_eq!(common_carrier(&rig,&BTreeSet::from([0,1,3]),&mut b,&c)?,None);
+        assert!(common_linear(&base,&relative_joint(&rig,3,Some(0),&mut b,&c)?,&mut b,&c).is_err());
+        Ok(())
+    }
 
     #[test]
     fn lit_normal_requires_both_actual_skin_direction_conventions(){
