@@ -35,6 +35,14 @@ fn step_ok(a:Pose,z:Pose,t:&Track<'_>)->bool{
     a.center.into_iter().zip(z.center).all(|(a,z)|a.abs_diff(z)<=t.step)&&
         t.affine_step.is_none_or(|max|transform_close(a.transform,z.transform,max))
 }
+// Necessary displacement bound from the actual last visible anchor. This
+// is not a hidden-trajectory certificate; the retained exact set is still
+// the authenticated frontier from the prior committed window.
+fn within_elapsed(a:Pose,z:Pose,t:&Track<'_>,elapsed:usize)->bool{
+    a.center.into_iter().zip(z.center).all(|(a,z)|a.abs_diff(z)<=t.step.saturating_mul(elapsed))
+        &&t.affine_step.is_none_or(|bound|transform_close(a.transform,z.transform,
+            bound.saturating_mul(u64::try_from(elapsed).unwrap_or(u64::MAX))))
+}
 fn occupancy(occupied:&mut BTreeSet<(usize,Pixel)>,frame:usize,p:Pose)->Result<()>{
     if !occupied.insert((frame,p.center)){return Err("E_UNACCEPTED: independently observed features share one actual raster correspondence".into());}Ok(())
 }
@@ -50,8 +58,14 @@ impl State{
             return Err("E_BINDING: visibility recovery changed original independent calibration".into());
         }
         let raw=&v["visibilityRecovery"];
-        if raw["schema"]!="asterion.native-feature-reachability/1"{return Err("E_BINDING: actual retained visibility recovery state is required".into());}
         let gap=count(&raw["unobservedFrames"])?;let last_observed_frame=count(&raw["lastObservedFrame"])?;
+        // Legacy unresolved frontiers may have discarded hidden histories on
+        // an ambiguous raster. Resume them only by replaying the authentic
+        // earlier committed windows, not by accepting a truncated set.
+        if raw["schema"]!="asterion.native-feature-reachability/2"
+            &&!(raw["schema"]=="asterion.native-feature-reachability/1"&&gap==0){
+            return Err("E_BINDING: unresolved legacy feature frontier requires authenticated replay; full reachability state required".into());
+        }
         if gap>limits.gap||last_observed_frame.checked_add(gap).and_then(|x|x.checked_add(1))!=Some(offset){
             return Err("E_BINDING: resumed visibility recovery changed its actual observation clock".into());
         }
@@ -60,7 +74,10 @@ impl State{
         let current=read_optional(&raw["currentObserved"])?;let previous=read_optional(&raw["previousObserved"])?;
         if current.is_some()!=(gap==0)||current.is_some_and(|p|p!=last_observed)||
             current.map(|p|json!(p.center)).unwrap_or(Value::Null)!=v["lastLattice"]||
-            previous.map(|p|json!(p.center)).unwrap_or(Value::Null)!=v["olderLattice"]{
+            previous.map(|p|json!(p.center)).unwrap_or(Value::Null)!=v["olderLattice"]||
+            (gap==1&&previous!=Some(last_observed))||(gap>1&&previous.is_some())||
+            (t.affine_step.is_some()&&(current.map(|p|json!(p.transform)).unwrap_or(Value::Null)!=v["lastAffine"]||
+                previous.map(|p|json!(p.transform)).unwrap_or(Value::Null)!=v["olderAffine"])){
             return Err("E_BINDING: retained feature visibility cannot substitute a hidden position".into());
         }
         let rows=raw["histories"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits.hypotheses).ok_or("E_BINDING: retained full reachable feature histories")?;
@@ -69,7 +86,10 @@ impl State{
             b.charge(96,0)?;
             let h=History{older:read_optional(&row["older"])?,last:read_pose(&row["last"],t)?};
             if h.older.is_some_and(|p|!step_ok(p,h.last,t))||current.is_some_and(|p|h.last!=p)||
-                previous.is_some_and(|p|h.older!=Some(p))||!histories.insert(h){
+                previous.is_some_and(|p|h.older!=Some(p))||
+                (gap>0&&(!within_elapsed(last_observed,h.last,t,gap)||
+                    h.older.is_none_or(|p|!within_elapsed(last_observed,p,t,gap-1))))||
+                !histories.insert(h){
                 return Err("E_BINDING: incomplete or conflicting retained feature reachability history".into());
             }
         }
@@ -78,7 +98,7 @@ impl State{
     fn frontier(&self,t:&Track<'_>)->Value{
         let mut v=json!({"role":t.label,"feature":t.feature,"independentCalibration":t.pin,"pixelSubdivisions":t.subdivisions,
             "olderLattice":self.previous.map(|p|p.center),"lastLattice":self.current.map(|p|p.center),
-            "visibilityRecovery":{"schema":"asterion.native-feature-reachability/1","unobservedFrames":self.gap,
+            "visibilityRecovery":{"schema":"asterion.native-feature-reachability/2","unobservedFrames":self.gap,
                 "lastObservedFrame":self.last_observed_frame,"lastObserved":wire_pose(self.last_observed),
                 "currentObserved":self.current.map(wire_pose),"previousObserved":self.previous.map(wire_pose),
                 "histories":self.histories.iter().map(|h|json!({"older":h.older.map(wire_pose),"last":wire_pose(h.last)})).collect::<Vec<_>>()}});
@@ -130,9 +150,11 @@ fn transition(r:&Raster<'_>,frame:usize,state:&State,t:&Track<'_>,anchor:&[f64],
     // occluder geometry. Preserve the full reachable set and distinguish it
     // from ambiguous visible evidence. No positions are published as seen.
     if appearance.values().any(|e|e.is_some_and(|v|v.low<=t.limit)){
-        let upper=best.map_or(t.limit,|(_,e)|Range::exact(e.high).add(Range::exact(t.margin)).high.max(t.limit));
-        reachable.retain(|h|appearance.get(&h.last).is_some_and(|e|e.is_some_and(|e|e.low<=upper)));
-        if reachable.is_empty(){return Err("E_INTEGRITY: actual possible appearance lost all histories".into());}
+        // Ambiguous visible patches can be distractors while the original
+        // is occluded. A bad or absent match at another reachable position
+        // is not independent evidence that the hidden original is absent.
+        // Preserve the full motion-admitted set, including nonmatching and
+        // alpha-invisible positions; never prune on an unassigned raster.
         Ok((reachable,None,"ambiguous-visible"))
     }else{Ok((reachable,None,"no-admissible-visible-match"))}
 }
