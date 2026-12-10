@@ -264,7 +264,7 @@ impl NativeSession{
         }Ok(())
     }
 
-    fn prior_vector_options(&self,operation:&str,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    pub(super) fn prior_vector_options(&self,operation:&str,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let mut options=vec![json!({"label":"Create a new animation","value":""})];
         let mut seen=BTreeSet::new();let mut cursor=Value::Null;let mut live=8192u64;
         let memory=b.limits.memory_bytes;

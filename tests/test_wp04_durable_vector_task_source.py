@@ -86,6 +86,40 @@ def test_future_native_vector_journal_reopens_every_phase_and_retains_same_actua
             assert clip["method"]=="clipAttach"
             assert session.request(deepcopy(clip))["receiverUnchanged"] is True
 
+    if form:=case.get("actionControl"):
+        # Exercise the same signed recoverable form as the Android/web
+        # production card, not the standalone journal-only fixture route.
+        assert request.get("previousVectorAnimation")
+        options={**case["openOptions"],"taskRuntime":form["host"]}
+        port={"method":"derivativeTask","namespace":spec["entry"]["namespace"],"revision":spec["entry"]["revision"]}
+        card={**port,"object":form["card"],"action":form.get("action","produce")}
+        with library.open(case["executable"],**options) as session:
+            connect(session)
+            if baseline:=form.get("baselineTask"):
+                restored=session.request({**port,"operation":"result","task":baseline})
+                assert restored["construction"]==request["previousVectorAnimation"]
+            prompt=session.request({**card,"operation":"prepare"})["taskPrompt"]
+            control,=[row for row in prompt["parameterControls"] if row["id"]=="previousVectorAnimation"]
+            offered={row["value"] for row in control["options"]}
+            assert "" in offered and request["previousVectorAnimation"] in offered
+            assert prompt["hideInstruction"] is True
+            assert not offered.intersection(form.get("incompatibleConstructions",[]))
+            submission={**card,"operation":"start","inputs":deepcopy(request),"selection":prompt["selection"]}
+            import pytest
+            with pytest.raises(Exception,match="actual saved editable vector construction|another producer"):
+                session.request({**submission,"inputs":{**request,"previousVectorAnimation":form["unavailableConstruction"]}})
+            queued=session.request(submission)
+            task_id=queued["task"]["id"]
+            actual=library.task({**case["hostOptions"],"journal":form["host"]["journal"],
+                "operation":"specification","task":task_id})
+            assert actual["entry"]["operation"]==spec["entry"]["operation"]
+            assert actual["request"]["previousVectorAnimation"]==request["previousVectorAnimation"]
+            assert actual["request"]["drawingSource"]==request["drawingSource"]
+            session.request({**port,"operation":"run","task":task_id})
+            observed=library.task({**case["hostOptions"],"journal":form["host"]["journal"],
+                "operation":"state","task":task_id})
+            assert observed["checkpoint"]["continuation"]["state"]["previous"]["id"]==request["previousVectorAnimation"]
+
     def one_run(journal_root,*,interrupt):
         host={**case["hostOptions"],"journal":str(journal_root)}
         library.task({**host,"operation":"submit","spec":deepcopy(spec)})

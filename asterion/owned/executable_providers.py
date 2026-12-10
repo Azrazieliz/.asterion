@@ -643,6 +643,7 @@ class ExecutableNativeConstructor:
                                     "actions":{"produce":{"operation":vector_task,"taskOperation":vector_task,
                                         "mode":"creative","continuationProtocol":"asterion.continuation/1"}},
                                     "actionLabels":{"produce":"Start recoverable vector animation"},"inputSlots":[],"hideInstruction":True,
+                                    "nativeVectorPrevious":True,
                                     "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
                                         "requiredContract":vector_source_contract(),"requiredProfile":"E01","operation":vector_source_export,
                                     "requiresQuery":True,"multiple":False,"required":True,

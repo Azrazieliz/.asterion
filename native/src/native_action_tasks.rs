@@ -596,6 +596,35 @@ impl NativeSession{
         if choices.is_empty(){return Err("E_CAPABILITY: this Writing revision has no compatible protected document task".into());}
         Ok(json!(choices))
     }
+    fn validate_vector_task_prior(&self,source:&PackageSnapshot,operation:&str,inputs:&serde_json::Map<String,Value>,
+        b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
+        let id=match inputs.get("previousVectorAnimation"){
+            None|Some(Value::Null)=>return Ok(()),
+            Some(Value::String(id)) if id.is_empty()=>return Ok(()),
+            Some(Value::String(id))=>id,
+            _=>return Err("E_TYPE: actual retained editable vector result".into()),
+        };
+        if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||self.output_only||
+            !operation.starts_with("produce/planar-vector-task/"){
+            return Err("E_SCOPE: reopen a saved vector result in its exact producing workspace".into());
+        }
+        let persisted=if self.generated.contains_key(id){None}else{self.source.record("objects",id,b)?};
+        let original=self.generated.get(id).or(persisted.as_ref()).ok_or("E_REFERENT: actual saved editable vector construction")?;
+        let native=&original["payload"];
+        self.retained_output_right(id,native,"local")?;
+        self.check_output_retention(&native["consumption"],"local",cancel)?;
+        let drawing=inputs.get("drawingSource").ok_or("E_BINDING: exact original editable artwork is required")?;
+        let chosen=inputs.get("drawingObject").and_then(Value::as_str).filter(|id|!id.is_empty());
+        let frames=inputs.get("frameCount").and_then(Value::as_u64).ok_or("E_TYPE: editable vector frame count")?;
+        if original["type"]!="owned:E04-construction"||native["schema"]!="asterion.native-vector-animation-state/2"||
+            native["producer"]!=operation||!native["vectorTimeline"].is_array()||
+            native["rendererObservation"]["frameCount"].as_u64()!=Some(frames)||
+            native["sourcePin"]["namespace"]!=drawing["namespace"]||native["sourcePin"]["revision"]!=drawing["revision"]||
+            chosen.is_some_and(|id|native["sourcePin"]["object"]!=id){
+            return Err("E_BINDING: the chosen result has another producer, original artwork or frame clock".into());
+        }
+        Ok(())
+    }
     pub(super) fn action_task(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=q["operation"].as_str().unwrap_or("start");
         if operation=="prepare"{
@@ -635,7 +664,17 @@ impl NativeSession{
             }
             let request_contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"].get("requestContract").or_else(||action.get("requestContract")).ok_or("E_INCOMPLETE: owned task request contract")?.clone())?;
             let study=self.visual_study_form(&source,payload,&name,b)?;
-            let parameter_controls=if study.is_null(){super::action_forms::contextual_parameter_controls(payload,&request_contract,&defaults,&action["inputs"],b)?}else{study["pairedControls"].clone()};
+            let mut parameter_controls=if study.is_null(){super::action_forms::contextual_parameter_controls(payload,&request_contract,&defaults,&action["inputs"],b)?}else{study["pairedControls"].clone()};
+            if payload["nativeVectorPrevious"]==true{
+                if !name.starts_with("produce/planar-vector-task/")||!request_contract.inputs.contains_key("previousVectorAnimation"){
+                    return Err("E_BINDING: editable vector correction needs its owned task input".into());
+                }
+                if source.namespace()==self.source.namespace()&&source.revision()==self.source.revision()&&!self.output_only&&
+                    action["inputs"].get("previousVectorAnimation").is_none(){
+                    parameter_controls.as_array_mut().ok_or("E_TYPE: recoverable vector animation controls")?
+                        .push(self.prior_vector_options(&name,b,cancel.clone())?);
+                }
+            }
             let input_slots=if study.is_null(){payload["inputSlots"].clone()}else{study["inputSlots"].clone()};
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"hideInstruction":payload["hideInstruction"]==true,"inputDefaults":defaults,
@@ -699,6 +738,9 @@ impl NativeSession{
             }
             super::action_forms::validate_contextual_parameter_choices(&object["payload"],&supplied,b)?;
             self.validate_action_cooperation(&object["payload"],&supplied,&contract,b,&cancel)?;
+            if object["payload"]["nativeVectorPrevious"]==true{
+                self.validate_vector_task_prior(&source,&name,&supplied,b,&cancel)?;
+            }
             self.materialize_style_subject(&object["payload"],&mut supplied,b,&cancel)?;
             if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{if supplied.get(name)!=Some(value){return Err("E_PERMISSION: contextual Style selection changed signed input".into());}}}
             let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
