@@ -136,7 +136,8 @@ def vector_program(namespace,plan,operations):
     # native driver. Keep their original sampled-track binding compatible;
     # the added transport projection is checked by the new codec separately.
     sampled_binding=Map(V("motions"),{"op":"object","entries":Filter(
-        {"op":"entries","value":V("track")},Q("ne",At(V("entry"),C(0)),C("continuousDisplacement")),"entry")},"track")
+        {"op":"entries","value":V("track")},Both(*(Q("ne",At(V("entry"),C(0)),C(key))
+            for key in ("continuousDisplacement","continuousAppearance"))),"entry")},"track")
     motion_digest={"op":"digest","domain":"owned-E04-live-vector-Motion-set/1","value":sampled_binding}
     unbound_digest={"op":"digest","domain":"owned-E04-live-vector-Motion-set/1","value":C([])}
     source_reply=Call("vector.read",handle,wanted)
