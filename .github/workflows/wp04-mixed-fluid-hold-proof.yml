@@ -1,0 +1,41 @@
+name: WP04 focused experimental mixed-fluid hold proof
+on:
+  push:
+    branches:
+      - verify/wp04-mixed-fluid-hold-proof
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 19f0d0c679f8407db67b63b374586347ab72e0a6
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 19f0d0c679f8407db67b63b374586347ab72e0a6 && git rev-parse HEAD
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-19f0d0c679f8407db67b63b374586347ab72e0a6
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Prove the hold guard and the actual fluid fixture
+        run: |
+          set -uo pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib --no-run || exit 1
+          failed=0
+          for selector in 'owned_mechanics::fluid::planar::rigid::original_stationary_baffle_checks_whole_rigid_hold_not_only_both_keys' 'owned_mechanics::fluid::future_liquid_source_fixtures::submerged_tracer_and_water_exchange_actual_momentum_and_resume_native_geometry'; do
+            log="/tmp/${selector##*::}.log"
+            if ! cargo test --locked --manifest-path native/Cargo.toml --lib "$selector" -- --exact 2>&1 | tee "$log"; then
+              echo "RED: $selector"; failed=1; continue
+            fi
+            if ! grep -Fx "test $selector ... ok" "$log" || ! grep -F '1 passed; 0 failed; 0 ignored' "$log"; then
+              echo "INVALID OR EMPTY: $selector"; failed=1
+            fi
+          done
+          exit "$failed"
