@@ -145,6 +145,34 @@ def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximu
         **({"mode":const("exact-source-tile"),"origin":exact_origin,"linearSourcePixels":const(linear_source)} if exact_origin is not None else {})))
 
 
+def bounded_artwork_original(handle, plan):
+    """E04 fixed source raster from authenticated ranges, retaining its exact locator."""
+    height,width=plan["extent"][-2:]
+    channels=plan["artwork_profile"]["channels"]
+    def query(operation, **fields):
+        return {"op":"native.query","request":scoped_request(handle,operation=const(operation),id=get(handle,"/object"),**fields)}
+    description=var("artwork_description")
+    info=get(description,"/info")
+    decoded=var("artwork_decoded")
+    pin=record(namespace=get(description,"/namespace"),revision=get(description,"/revision"),
+        object=get(handle,"/object"),sha256=get(info,"/sha256"))
+    return bind([
+        ("artwork_description",query("resourceInfo")),
+        ("artwork_pin",require({"op":"and","items":[
+            compare("eq",get(description,"/namespace"),get(handle,"/namespace")),
+            compare("ne",get(description,"/revision"),const("self")),
+            branch(compare("eq",get(handle,"/revision"),const("self")),const(True),
+                compare("eq",get(description,"/revision"),get(handle,"/revision")))]},
+            pin,"resolved-exact-signed-original-resource-locator")),
+        ("artwork_decoded",query("conditionImage",mode=const("native-artwork-canvas"),
+            codec=bounded_image_codec(get(info,"/mime")),maximumSourceBytes=const(plan["max_input_bytes"]),
+            maximumPixels=const(width*height),conditioningExtent=const([width,height]),conditioningChannels=const(channels))),
+    ],require({"op":"and","items":[
+        compare("eq",get(decoded,"/sourceSha256"),get(var("artwork_pin"),"/sha256")),
+        compare("eq",get(decoded,"/pixels/shape"),const([1,channels,height,width]))]},
+        record(decoded=decoded,resourcePin=var("artwork_pin")),"actual-decoded-artwork-binds-signed-original-bytes"))
+
+
 def length(value):
     return {"op": "length", "value": value}
 
@@ -509,10 +537,9 @@ def visual_program(profile, namespace, plan, operations):
                         compare("eq",get(var("decoded"),"/native/height"),const(height)),
                         compare("eq",get(var("decoded"),"/native/otherColorMetadata"),const(False)))),
                     const(True),"exact-correction-needs-original-oriented-extent-use-high-resolution-task-for-other-extents"))] if profile in ("E01","E02") else [
-                ("resource", call("read_bounded_animation_original",var("selected"),const(plan["max_input_bytes"]))),
-                ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
-                ("resource_pin",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("resource"),"/resourcePin/sha256")),
-                    get(var("resource"),"/resourcePin"),"actual-decoded-short-artwork-binds-signed-original-bytes")),
+                ("resource", bounded_artwork_original(var("selected"),plan)),
+                ("decoded", get(var("resource"),"/decoded")),
+                ("resource_pin", get(var("resource"),"/resourcePin")),
             ])),
             ("localization",branch(var("selective"),get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs"),const(None))),
             ("locality",branch(var("selective"),call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None)),const(None))),

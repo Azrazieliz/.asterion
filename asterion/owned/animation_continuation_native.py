@@ -6,7 +6,7 @@ from ..knowledge_providers import (A, At, Both, C, Call, Concat, Either, Filter,
 from .artwork_motion_native import artwork_plan
 from .artwork_free_actions import PORT as FREE_ACTIONS
 from .contracts import OwnedFault
-from .production_native import native_invocation, native_result, scoped_request
+from .production_native import native_invocation, native_result, scoped_request, bounded_artwork_original
 from .visual_tiling_native import _request
 
 
@@ -1103,10 +1103,9 @@ def window_program(namespace, plan, entries, functions):
         ("sources",G(defer,"/nativeInputs/source",C([]))),
         ("artwork",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
             ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-original-planar-animation-source"),C(0))),
-            ("resource",Call("read_bounded_animation_original",V("handle"),C(plan["max_input_bytes"]))),
-            ("decoded",invoke("source_decode",R(bytes=G(V("resource"),"/bytes")))),
-            ("resourcePin",Require(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("resource"),"/resourcePin/sha256")),
-                G(V("resource"),"/resourcePin"),"actual-decoded-long-artwork-binds-signed-original-bytes")),
+            ("resource",bounded_artwork_original(V("handle"),plan)),
+            ("decoded",G(V("resource"),"/decoded")),
+            ("resourcePin",G(V("resource"),"/resourcePin")),
             ("local",G(invoke("edit_localization",R(image=G(V("decoded"),"/pixels"),native=G(V("encoded"),"/context"),
                 native_mask=G(V("encoded"),"/mask"))),"/outputs")),
             ("locality",Call("visual.locality",V("local"),G(defer,"/nativeProtection",C(None))))],

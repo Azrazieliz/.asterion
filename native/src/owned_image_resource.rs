@@ -83,6 +83,13 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let mode=match q.get("mode"){None=>"conditioning",Some(v)=>v.as_str().ok_or("E_TYPE: actual image source projection mode")?};
     let exact=mode=="exact-source-tile";
     let source_window=mode=="native-source-window";
+    let artwork_canvas=mode=="native-artwork-canvas";
+    if artwork_canvas&&(window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
+        return Err("E_TYPE: actual artwork canvas is the whole original oriented raster".into());
+    }
+    // Ordinary E04 previously used unconditioned code values for these
+    // formats, not the managed conditioning route used by E01/E02.
+    let artwork_codes=artwork_canvas&&matches!(codec,"png"|"jpeg"|"webp");
     let native_tile=exact||source_window;
     let linear_source=q.get("linearSourcePixels").map(|v|v.as_bool().ok_or("E_TYPE: linear source pixel request")).transpose()?.unwrap_or(false);
     if linear_source&&!exact{return Err("E_TYPE: linear source samples require an exact source tile".into());}
@@ -93,7 +100,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         if canvas.contains(&0)||area>u64::try_from(maximum)?||origin[0]>=canvas[0]||origin[1]>=canvas[1]||window.is_some(){
             return Err("E_SCOPE: actual global reference output tile and canvas".into());}
         Some(ProjectionGrid{canvas,origin})
-    }else if native_tile||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
+    }else if native_tile||artwork_canvas||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
     let origin=if native_tile{Some(extent::<2>(&q["origin"],"oriented native source tile origin")?)}else{None};
     if native_tile&&window.is_some(){return Err("E_TYPE: native source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
@@ -123,8 +130,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let outcome=(||->Result<Value>{
         let mut source=CachedResource{length:usize::try_from(size)?,block,cache_start:0,cache:Vec::new(),
             read_cap,budget:b,read};
-        let profile=image_color::read_profile(&mut source,codec,&mut numeric,cancel)?;
-        let png_color=if codec=="png"&&profile.is_none(){image_color::read_png_color(&mut source,&mut numeric,cancel)?}else{None};
+        let profile=if artwork_codes{None}else{image_color::read_profile(&mut source,codec,&mut numeric,cancel)?};
+        let png_color=if !artwork_codes&&codec=="png"&&profile.is_none(){image_color::read_png_color(&mut source,&mut numeric,cancel)?}else{None};
         let transform=if let Some(raw)=&profile{
             numeric.reserve(image_color::PROFILE_WORKSPACE)?;
             numeric.charge(u64::try_from(raw.len())?.checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: actual ICC initialization work")?,cancel)?;
@@ -193,13 +200,19 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             drop(tile);numeric.release(retained_bytes);return result;
         }
         let(image,(width,height),selected,digest)=if codec=="png"{
-            decode_png_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?
-        }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
-        else if codec=="webp"{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
+            decode_png_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?
+        }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?}
+        else if codec=="webp"{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?}
         else if codec=="gif"{decode_gif_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?}
         else if codec=="bmp"{decode_bmp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
         else{decode_tiff_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?};
         let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
+        if artwork_canvas&&[width,height]!=output{
+            // The producer has a fixed sample grid. A successful result
+            // must not advertise an implicitly resampled original.
+            drop(image);numeric.release(rgba_bytes);
+            return Err("E_SCOPE: exact source artwork dimensions must match the admitted animation canvas".into());
+        }
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);
             return Err("E_INTEGRITY: authenticated original SHA-256 mismatch".into());
@@ -219,7 +232,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 "originalResourcePreserved":true,"presentationOrientationApplied":true,
                 "colorSpace":if transform.is_some(){"sRGB from authenticated original complete color authority; linear-light premultiplied filtering"}else{"actual decoded source code values; original color-profile bytes retained"},
                 "iccProfileSha256":profile_digest,"pngColorSha256":png_color.map(|v|v.digest()),
-                "conditioning":{"width":output[0],"height":output[1],"channels":channels,"filter":"lanczos3",
+                "conditioning":{"width":output[0],"height":output[1],"channels":channels,
+                    "filter":if artwork_canvas{"identity"}else{"lanczos3"},
                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
                     "globalOutputGrid":grid.map(|g|json!({"canvas":g.canvas,"origin":g.origin,"padding":"replicated-edge-outside-canvas"})),
                     "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
@@ -266,6 +280,38 @@ mod future_tests{
         let mut forged=info.clone();forged["sha256"]=json!("0".repeat(64));
         assert!(condition(&q,&forged,&mut b,read).is_err());
         let mut wrong=info;wrong["mime"]=json!("image/png");
+        assert!(condition(&q,&wrong,&mut b,read).is_err());
+        Ok(())
+    }
+    #[test]
+    fn native_artwork_canvas_keeps_source_codes_alpha_and_fixed_extent()->Result<()>{
+        use image::ImageEncoder;
+        let mut bytes=Vec::new();
+        // Keep the color even in a fully transparent source pixel; unmanaged
+        // code preservation is not the premultiplied/ICC conditioning path.
+        let pixels=[13,71,200,0,39,113,209,127];
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(&pixels,2,1,image::ExtendedColorType::Rgba8)?;
+        let info=json!({"size":bytes.len(),"mime":"image/png","sha256":format!("{:x}",Sha256::digest(&bytes))});
+        let mut q=json!({"codec":"png","mode":"native-artwork-canvas","maximumSourceBytes":65536,
+            "maximumPixels":2,"conditioningExtent":[2,1],"conditioningChannels":4,"window":null});
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:8<<20,
+            depth:32,branches:1000},&cancel);
+        let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{
+            assert!(z-a<=MAX_BLOCK as u64);
+            b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+        };
+        let observed=condition(&q,&info,&mut b,read)?;
+        let planar=[13u8,39,71,113,200,209,0,127].map(|v|f32::from(v)/127.5-1.);
+        assert_eq!(observed["sourceSha256"],info["sha256"]);
+        assert_eq!(observed["pixels"]["shape"],json!([1,4,1,2]));
+        assert_eq!(observed["pixels"]["values"],json!(planar));
+        assert_eq!(observed["native"]["conditioning"]["filter"],"identity");
+        assert_eq!(observed["native"]["conditioning"]["fullOriginalCompressedProjectionRetained"],false);
+        q["conditioningExtent"]=json!([1,1]);
+        assert!(condition(&q,&info,&mut b,read).is_err());
+        q["conditioningExtent"]=json!([2,1]);
+        let mut wrong=info.clone();wrong["sha256"]=json!("0".repeat(64));
         assert!(condition(&q,&wrong,&mut b,read).is_err());
         Ok(())
     }
