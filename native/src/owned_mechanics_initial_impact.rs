@@ -90,6 +90,30 @@ fn oriented_exact_anchor(first:[[f64;3];3],second:[[f64;3];3],anchors:[[f64;3];2
 }
 
 #[path="owned_mechanics_impact_lcp.rs"]mod complementarity;
+/// Only numerical complementarity is shared with the impact solver;
+/// endpoint position multipliers confer no impulse or restitution authority.
+pub(super) fn project_finite_normal_block(matrix:&[f64],demand:&[f64],tolerance:f64,iterations:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
+    let n=demand.len();
+    if n<2||matrix.len()!=n.checked_mul(n).ok_or("E_LIMIT: actual finite normal block")?||
+        tolerance<=0.||!tolerance.is_finite()||iterations==0{
+        return Err("E_TYPE: actual bounded positional complementarity data".into());
+    }
+    if !complementarity::strongly_monotone(matrix,n,b,c)?{return Ok(None);}
+    if demand.iter().all(|v|*v<=tolerance){
+        b.reserve(bytes(n,8)?)?;
+        return Ok(Some(vec![0.;n]));
+    }
+    match complementarity::solve_admitted(matrix,demand,tolerance,iterations,b,c){
+        Ok(loads)=>Ok(Some(loads)),
+        Err(error) if {
+            let code=error.to_string();
+            code.starts_with("E_EVIDENCE:")||code.starts_with("E_UNIDENTIFIED:")
+        }=>Ok(None),
+        Err(error)=>Err(error),
+    }
+}
+
 #[path="owned_mechanics_impact_work_metric.rs"]mod work_metric;
 #[path="owned_mechanics_impact_contraction.rs"]mod impact_contraction;
 

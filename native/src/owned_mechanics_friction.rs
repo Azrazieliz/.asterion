@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 pub(super) struct Update{pub gradients:[Vec<(usize,f64)>;2],pub directions:[Vec<(usize,f64)>;2],pub delta:[f64;2],pub multipliers:[f64;2]}
 #[derive(Clone,Copy)]pub(super) struct Residual{pub stationarity:f64,pub complementarity:f64,pub cone_violation:f64,pub maximum:f64,pub radius:f64,pub multiplier:[f64;2],pub basis_residual:f64}
 impl Update{pub fn bytes(&self)->Result<u64>{let mut amount=0u64;for vector in self.gradients.iter().chain(&self.directions){amount=amount.checked_add(bytes(vector.capacity(),std::mem::size_of::<(usize,f64)>())?).ok_or("E_LIMIT: actual friction update retention")?;}Ok(amount)}}
-fn sparse_dot(a:&[(usize,f64)],z:&[(usize,f64)],b:&mut Budget,c:&AtomicBool)->Result<f64>{let(mut first,mut second)=(0,0);let mut sum=0.;
+pub(super) fn sparse_dot(a:&[(usize,f64)],z:&[(usize,f64)],b:&mut Budget,c:&AtomicBool)->Result<f64>{let(mut first,mut second)=(0,0);let mut sum=0.;
     while first<a.len()&&second<z.len(){b.charge(1,c)?;if a[first].0<z[second].0{first+=1;}else if z[second].0<a[first].0{second+=1;}else{sum+=a[first].1*z[second].1;first+=1;second+=1;if !sum.is_finite(){return Err("E_NUMERIC: actual tangent-metric pairing".into());}}}Ok(sum)}
 fn norm(value:[f64;2])->f64{libm::hypot(value[0],value[1])}
 fn same(a:&Value,z:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{let extent=super::held(a,b,c)?.checked_add(super::held(z,b,c)?).ok_or("E_LIMIT: actual friction equation binding")?;b.charge(extent/16+1,c)?;Ok(a==z)}

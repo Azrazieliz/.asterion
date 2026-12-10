@@ -75,7 +75,7 @@ fn symmetric_entry(matrix:&[f64],n:usize,i:usize,j:usize)->super::interval::Rang
 /// Verify positive definiteness of the actual matrix's symmetric part.
 /// This establishes uniqueness of an exact complementarity solution where
 /// it exists; it does not itself accept the numerically proposed impulses.
-fn strongly_monotone(matrix:&[f64],n:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+pub(super) fn strongly_monotone(matrix:&[f64],n:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     use super::interval::Range;
     let mut dominant=true;
     for i in 0..n{

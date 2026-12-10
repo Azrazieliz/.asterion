@@ -915,6 +915,44 @@ mod future_sustained_friction{
     }
 
     #[test]
+    fn actual_distinct_moving_supports_share_one_kinetically_coupled_finite_normal_projection()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<33);
+        let (mut program,mut inputs)=scene_with_carrier(false,false,true,false,false);
+        // Both actual normal generalized coordinates interact through the
+        // physical dense inverse inertia. Unrelated x/slope and material
+        // velocities are still the two original moving source surfaces.
+        inputs["inverseMass"]=json!({"matrix":[[1.,0.,0.,0.],[0.,2.,0.,1.],[0.,0.,1.,0.],[0.,1.,0.,2.]]});
+        program["maximumIterations"]=json!(1);
+        let direct=super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        assert_eq!(direct["state"]["coordinates"],json!([0.5625,0.,4.71875,0.]));
+        assert_eq!(direct["state"]["multipliers"],json!([0.125,0.1875]));
+        let projection=&direct["forceVerification"]["finiteContactProjection"];
+        assert_eq!(projection["lastProjectionSweepUsedJointNormalSolve"],true);
+        assert_eq!(projection["jointCandidateVerifiedByIndependentManifold"],true);
+        let witness=&direct["continuousVerification"]["continuousManifoldForceBalance"];
+        assert_eq!(witness["solverMultipliersUsed"],false);
+        for p in witness["intervals"].as_array().unwrap(){
+            let actual=p["actualFiniteLoadSupport"].as_array().unwrap();
+            assert_eq!(actual.len(),2);
+            assert_ne!(actual[0]["actualTriangles"],actual[1]["actualTriangles"]);
+            for (lane,exact_load) in actual.iter().zip([2.,3.]){
+                let bounds=&lane["normalLoadNewtons"];
+                assert!(bounds[0].as_f64().zip(bounds[1].as_f64()).is_some_and(|(lo,hi)|lo<=exact_load&&exact_load<=hi));
+            }
+        }
+        let mut scalar=program.clone();
+        scalar["forceSolve"]["jointFiniteNormalProjection"]=json!(false);
+        assert!(!matches!(super::super::execute(&scalar,&inputs,&mut b,&cancel),Ok(v) if v["converged"]==true));
+        program["operation"]=json!("constrained-step-stage");
+        let staged=super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(staged["state"],"completed");
+        assert_eq!(staged["solution"]["continuousVerification"],direct["continuousVerification"]);
+        assert_eq!(staged["solution"]["state"],direct["state"]);
+        Ok(())
+    }
+
+    #[test]
     fn loaded_rotating_support_stays_seated_through_independent_angular_reversals()->Result<()>{
         let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<29,1<<32);
         for (clock,axis,independent,local_rotor,kind) in [

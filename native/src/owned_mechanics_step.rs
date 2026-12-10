@@ -6,6 +6,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_force_acceleration.rs"]mod acceleration;
 #[path="owned_mechanics_timed_projection.rs"]mod timed_projection;
 #[path="owned_mechanics_focal_selection.rs"]mod focal_selection;
+#[path="owned_mechanics_joint_finite_projection.rs"]mod joint_finite_projection;
 
 use super::deformable_surface::terminal_friction;
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool,
@@ -22,7 +23,7 @@ impl Constraint<'_>{
     }
 }
 #[derive(Clone,Copy)]struct Residual{value:f64,compliant:f64,scaled:f64,satisfied:bool,friction:Option<super::friction::Residual>}
-struct Projection{coordinates:Vec<f64>,velocity:Vec<f64>,velocity_change:Vec<f64>,multipliers:Vec<f64>,friction:Vec<[f64;2]>,impulses:Vec<f64>,residuals:Vec<Residual>,trace:Vec<f64>,converged:bool}
+struct Projection{coordinates:Vec<f64>,velocity:Vec<f64>,velocity_change:Vec<f64>,multipliers:Vec<f64>,friction:Vec<[f64;2]>,impulses:Vec<f64>,residuals:Vec<Residual>,trace:Vec<f64>,converged:bool,joint_normals:bool}
 impl Projection{
     fn bytes(&self)->Result<u64>{let numeric=self.coordinates.capacity().checked_add(self.velocity.capacity()).and_then(|v|v.checked_add(self.velocity_change.capacity())).and_then(|v|v.checked_add(self.multipliers.capacity())).and_then(|v|v.checked_add(self.impulses.capacity())).and_then(|v|v.checked_add(self.trace.capacity())).ok_or("E_LIMIT: retained physical projection extent")?;
         bytes(numeric,8)?.checked_add(bytes(self.residuals.capacity(),std::mem::size_of::<Residual>())?).and_then(|v|v.checked_add(bytes(self.friction.capacity(),16).ok()?)).ok_or_else(||"E_LIMIT: retained mechanical projection".into())}
@@ -154,14 +155,20 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             }
         }
     }
+    let joint=joint_finite_projection::Plan::read(program,constraints,n,b,c)?;
+    let mut joint_normals=false;
     let mut converged=false;
     let from=trace.len();
     let until=journal.as_ref().map_or(iterations,|stage|from.saturating_add(*stage.remaining).min(iterations));
     for _ in from..until{
         b.charge(1,c)?;
         if let Some(stage)=journal.as_mut(){*stage.remaining-=1;}
+        joint_normals=if let Some(plan)=&joint{
+            plan.project(constraints,&mut coordinates,&mut velocity,&mut multipliers,&mut impulses,
+                previous,predicted,ballistic,time,dt,metric,program,tolerance,b,c)?
+        }else{false};
         for(index,constraint)in constraints.iter().enumerate(){
-            if !constraint.projection_active{b.charge(1,c)?;continue;}
+            if !constraint.projection_active||joint_normals&&joint.as_ref().is_some_and(|plan|plan.includes(index)){b.charge(1,c)?;continue;}
             let(value,gradient)=constraint.actual_gap(expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,true,program,b,c)?;
             let(weight,direction)=metric.direction(&gradient,b,c)?;let denominator=weight+constraint.alpha;let desired=-value-constraint.alpha*multipliers[index];
             if !denominator.is_finite()||!desired.is_finite(){return Err("E_NUMERIC: actual compliant projection denominator or residual".into());}
@@ -218,7 +225,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
     }
     let mut velocity_change=Vec::new();velocity_change.try_reserve_exact(n)?;
     for (actual,prediction) in velocity.iter().zip(predicted){b.charge(1,c)?;let value=actual-prediction;if !value.is_finite(){return Err("E_NUMERIC: retained constraint velocity change".into());}velocity_change.push(value);}
-    Ok(ProjectionOutcome::Complete(Projection{coordinates,velocity,velocity_change,multipliers,friction,impulses,residuals,trace,converged}))
+    Ok(ProjectionOutcome::Complete(Projection{coordinates,velocity,velocity_change,multipliers,friction,impulses,residuals,trace,converged,joint_normals}))
 }
 fn same_state_verification(inputs:&Value,program:&Value,state:expression::State<'_>,previous_velocity:&[f64],damping_factor:f64,dt:f64,impulses:&[f64],scale:&[f64],initial_force:Option<&[f64]>,
     b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<f64>,f64)>{
@@ -674,7 +681,9 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         result["forceVerification"]["finiteContactProjection"]=json!({"state":if !verify_continuous{"trial-not-certified"}
                 else if timed_projection_bound{"proved"}else{"unresolved"},
             "scope":"absolute-clock endpoint projection and independent retained-path finite geometry",
-            "inactiveMultipliersCarried":false});
+            "inactiveMultipliersCarried":false,
+            "lastProjectionSweepUsedJointNormalSolve":selected.joint_normals,
+            "jointCandidateVerifiedByIndependentManifold":selected.joint_normals&&selected.converged&&verify_continuous&&continuous_converged});
     }
     if coupled{result["forceVerification"]["nonlinearCorrection"]=accelerator.receipt();}
     if let Some(viscous)=&viscous{
