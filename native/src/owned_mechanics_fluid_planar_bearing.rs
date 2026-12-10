@@ -220,7 +220,7 @@ pub(super) fn beds(h:&Hull<'_>,route:&Binding,phase:Phase,water:&[[f64;4]],bed:&
     })?;
     b.reserve(bytes(floors.len(),8)?)?;
     let out=h.bed_for(&floors,bed,b,c)?;
-    b.release(bytes(floors.len(),8)?)?;
+    b.release(bytes(floors.len(),8)?);
     Ok(out)
 }
 pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],bed:&[f64],gravity:f64,dt:f64,

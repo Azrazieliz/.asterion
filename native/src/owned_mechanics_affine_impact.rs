@@ -18,7 +18,7 @@ pub(super) fn dyadic_scaled(value:f64)->BigInt{
 #[path="owned_mechanics_bounded_event.rs"]mod bounded_event;
 #[path="owned_mechanics_auto_finite_features.rs"]mod auto_features;
 #[path="owned_mechanics_rational_flight.rs"]mod rational_flight;
-fn variable_divisor(error:&(dyn std::error::Error+Send+Sync))->bool{
+fn variable_divisor(error:&dyn std::error::Error)->bool{
     error.to_string()=="E_SCOPE: automatic contact requires a nonzero fixed divisor"
 }
 pub(super) use auto_features::{corners as original_signed_finite_corners,rebound as rebind_signed_finite_corner};
@@ -1756,8 +1756,8 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                 .ok_or("E_LIMIT: actual next affine contact boundary grant")?;
             b.reserve(clock_and_law)?;
             let next_bytes=retained_values([&next_state,&next_clock,&next_law],b)?;
-            let bytes=outgoing_features.iter().try_fold(0u64,|size,value|
-                size.checked_add(super::held(value,b,c)?).ok_or_else(||"E_LIMIT: retained original point features".into()))?;
+            let bytes=outgoing_features.iter().try_fold(0u64,|size,value|->Result<u64>{
+                size.checked_add(super::held(value,b,c)?).ok_or_else(||"E_LIMIT: retained original point features".into())})?;
             b.reserve(bytes)?;
             pending_features=outgoing_features;
             b.release(retained_feature_bytes);retained_feature_bytes=bytes;

@@ -186,14 +186,14 @@ mod tests{
         let mut inputs=json!({"damping":1.,"inverseMass":{"diagonal":[0.5]},"coordinateUnits":["m"],"forceUnits":["N"],
             "forces":[-9.],"constraints":[{"id":"support","kind":"nonnegative","unit":"m","compliance":0.,
                 "expression":{"op":"sub","args":[{"op":"coordinate","index":0},2.]}}]});
-        let witness=observe(&p,&inputs,&path,0.,&mut b,&c).unwrap().unwrap();
+        let witness=observe(&p,&inputs,&path,0.,None,&mut b,&c).unwrap().unwrap();
         assert_eq!(witness["state"],"proved");
         let reaction=&witness["coordinates"][0]["intervals"][0]["reactionNewtons"];
         assert!(reaction[0].as_f64().unwrap()<=9.&&reaction[1].as_f64().unwrap()>=9.);
         inputs["forces"][0]=json!(9.);
-        assert_eq!(observe(&p,&inputs,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"violating");
+        assert_eq!(observe(&p,&inputs,&path,0.,None,&mut b,&c).unwrap().unwrap()["state"],"violating");
         inputs["constraints"][0]["friction"]=json!({"coefficient":0.5});
-        assert_eq!(observe(&p,&inputs,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"unresolved");
+        assert_eq!(observe(&p,&inputs,&path,0.,None,&mut b,&c).unwrap().unwrap()["state"],"unresolved");
     }
 
     #[test]
@@ -207,8 +207,8 @@ mod tests{
         let mut inputs=json!({"damping":0.,"inverseMass":{"diagonal":[0.5]},"coordinateUnits":["m"],"forceUnits":["N"],
             "forces":[4.],"constraints":[{"id":"outside","kind":"nonnegative","unit":"m","compliance":0.,
                 "expression":{"op":"coordinate","index":0}}]});
-        assert_eq!(observe(&p,&inputs,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"proved");
+        assert_eq!(observe(&p,&inputs,&path,0.,None,&mut b,&c).unwrap().unwrap()["state"],"proved");
         inputs["forces"][0]=json!(1.);
-        assert_eq!(observe(&p,&inputs,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"violating");
+        assert_eq!(observe(&p,&inputs,&path,0.,None,&mut b,&c).unwrap().unwrap()["state"],"violating");
     }
 }

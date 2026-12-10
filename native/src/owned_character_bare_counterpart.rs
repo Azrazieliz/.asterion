@@ -1295,7 +1295,7 @@ mod tests{
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
             "maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,
             "maximumCrossIntersectionPairs":8192,"maximumConflictPairs":32});
-        let bind=|value:&Value,b:&mut Budget|super::super::super::independent_body::compose(&json!([]),value,
+        let bind=|value:&Value,b:&mut Budget|super::super::independent_body::compose(&json!([]),value,
             &json!({"frame":"body"}),&json!({"characterForm":"observed"}),&policy,b,&c);
         let actual=bind(&observed,&mut b).unwrap();
         assert_eq!(actual["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),
@@ -1349,7 +1349,7 @@ mod tests{
             "maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,
             "maximumCrossIntersectionPairs":8192,"maximumConflictPairs":32});
         let authority=json!({"characterForm":"observed","bareCounterpart":{"maximumExactPlanarProjectionErrorMetres":1e-8}});
-        let bind=|v:&Value,grant:&Value,b:&mut Budget|super::super::super::independent_body::compose(&json!([]),v,
+        let bind=|v:&Value,grant:&Value,b:&mut Budget|super::super::independent_body::compose(&json!([]),v,
             &json!({"frame":"body"}),grant,&policy,b,&c);
         let body=bind(&retained,&authority,&mut b).unwrap();
         assert_eq!(body["bodyContainsIndependentlyRetainedRationalSource"],true);
@@ -1397,7 +1397,7 @@ mod tests{
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":16,
             "maximumSourceVertices":64,"maximumSourceFaces":64,"maximumOutputParts":16,"maximumCrossIntersectionPairs":128,
             "maximumConflictPairs":16});
-        let run=|candidate:&Value,b:&mut Budget|super::super::super::independent_body::compose(&json!([]),candidate,&json!({"frame":"body"}),
+        let run=|candidate:&Value,b:&mut Budget|super::super::independent_body::compose(&json!([]),candidate,&json!({"frame":"body"}),
             &json!({"characterForm":"measured-component"}),&policy,b,&c);
         let result=run(&observed,&mut b).unwrap();
         assert_eq!(result["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),7);
@@ -1440,7 +1440,7 @@ mod tests{
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
             "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
             "maximumConflictPairs":16});
-        let compose=|candidate:&Value,b:&mut Budget|super::super::super::independent_body::compose(&json!([]),candidate,
+        let compose=|candidate:&Value,b:&mut Budget|super::super::independent_body::compose(&json!([]),candidate,
             &json!({"frame":"body"}),&json!({"characterForm":"observed"}),&policy,b,&c);
         let result=compose(&observed,&mut b).unwrap();
         let native=&result["nativeBody"]["components"][0];
@@ -1483,7 +1483,7 @@ mod tests{
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
             "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
             "maximumConflictPairs":16});
-        let body=super::super::super::independent_body::compose(&json!([]),&retained,&json!({"frame":"body"}),
+        let body=super::super::independent_body::compose(&json!([]),&retained,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
         assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),4);
         let mut wrong=alternatives;
@@ -1514,7 +1514,7 @@ mod tests{
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
             "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
             "maximumConflictPairs":16});
-        let body=super::super::super::independent_body::compose(&json!([]),&observed,&json!({"frame":"body"}),
+        let body=super::super::independent_body::compose(&json!([]),&observed,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
         assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),2);
         assert_eq!(body["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["sourceFitPair"],"alternate");
@@ -1532,7 +1532,7 @@ mod tests{
         assert_eq!(tessellation["exactSharedOrientedFaces"],0);
         let retessellated=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
             "alternateFitCharts":refined,"multiViewSupplement":complete});
-        let composed=super::super::super::independent_body::compose(&json!([]),&retessellated,&json!({"frame":"body"}),
+        let composed=super::super::independent_body::compose(&json!([]),&retessellated,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
         assert_eq!(composed["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),3);
         let competitor=[alternate[0].clone(),json!({"sourceFitPair":"third","sourceFitBareSha256":"c".repeat(64),
@@ -1566,13 +1566,13 @@ mod tests{
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
             "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
             "maximumConflictPairs":16});
-        let body=super::super::super::independent_body::compose(&json!([]),&observed,&json!({"frame":"body"}),
+        let body=super::super::independent_body::compose(&json!([]),&observed,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut budget,&c).unwrap();
         assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),3);
         assert_eq!(body["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][2][0]["sourceFitPair"],"third");
         let mut forged=observed.clone();
         forged["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["actualIndependentFaceSources"][1][1]["actualPatchFace"]=json!(1);
-        assert!(super::super::super::independent_body::compose(&json!([]),&forged,&json!({"frame":"body"}),
+        assert!(super::super::independent_body::compose(&json!([]),&forged,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut budget,&c).is_err());
 
         let mut refined=observed.clone();
@@ -1588,7 +1588,7 @@ mod tests{
             128,128,0.001,None,true,0,0.,&mut budget,&c).unwrap();
         assert_eq!(rebuilt["partialExactSupportMerges"][0]["evidence"]["independentlyRetessellatedSourceDomains"],1);
         refined["multiViewSupplement"]=rebuilt;
-        let body=super::super::super::independent_body::compose(&json!([]),&refined,&json!({"frame":"body"}),
+        let body=super::super::independent_body::compose(&json!([]),&refined,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut budget,&c).unwrap();
         assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),5);
         assert_eq!(body["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["relation"],
@@ -1619,7 +1619,7 @@ mod tests{
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
             "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
             "maximumConflictPairs":16});
-        let actual=super::super::super::independent_body::compose(&json!([]),&input,&json!({"frame":"body"}),
+        let actual=super::super::independent_body::compose(&json!([]),&input,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
         assert_eq!(actual["nativeBody"]["components"][0]["vertices"][0],json!([0.,0.,1.]));
         assert_eq!(actual["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][0][1]["relation"],
@@ -1643,23 +1643,23 @@ mod tests{
         let mut rebound=input;
         rebound["alternateFitCharts"][0]["patches"][0]=changed;
         rebound["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]=revised;
-        let checked=super::super::super::independent_body::compose(&json!([]),&rebound,&json!({"frame":"body"}),
+        let checked=super::super::independent_body::compose(&json!([]),&rebound,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
         assert_eq!(checked["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["relation"],
             "reciprocal-registered-seam-rebound-triangle");
         let mut omitted=rebound.clone();
         omitted["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["reciprocalPartialMatch"]["seamRebinding"]
             ["affectedPrimaryFaces"]=json!([]);
-        assert!(super::super::super::independent_body::compose(&json!([]),&omitted,&json!({"frame":"body"}),
+        assert!(super::super::independent_body::compose(&json!([]),&omitted,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).is_err());
         let mut replaced=rebound.clone();
         replaced["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["reciprocalPartialMatch"]["seamRebinding"]
             ["newlyObservedPrimaryOriginalView"]["sourceBareSha256"]=json!("b".repeat(64));
-        assert!(super::super::super::independent_body::compose(&json!([]),&replaced,&json!({"frame":"body"}),
+        assert!(super::super::independent_body::compose(&json!([]),&replaced,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).is_err());
         rebound["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["reciprocalPartialMatch"]["seamRebinding"]
             ["newlyObservedOriginalViews"][1]["sourceBareSha256"]=json!("b".repeat(64));
-        assert!(super::super::super::independent_body::compose(&json!([]),&rebound,&json!({"frame":"body"}),
+        assert!(super::super::independent_body::compose(&json!([]),&rebound,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).is_err());
     }
     #[test]

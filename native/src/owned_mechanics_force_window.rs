@@ -4,7 +4,7 @@
 use super::{bytes,clock_projection,interval::{evaluate_with_rate,Range,State},real,size,Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
-#[path="owned_mechanics_force_cubic.rs"]mod cubic;
+#[path="owned_mechanics_force_cubic.rs"]pub(super) mod cubic;
 #[path="owned_mechanics_feedback_curve.rs"]mod feedback_curve;
 
 pub(super) fn observe_feedback(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{

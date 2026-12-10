@@ -393,7 +393,8 @@ pub(in super::super) fn apply(program:&Value,inputs:&Value,collision:&Value,coor
             "contacts":rows,"continuousFrictionForceCertified":false,"empiricalAcceptance":"pending"});
         Ok((after,receipt))
     })?;
-    b.reserve(bytes(output.0.capacity(),8)?.checked_add(held(&output.1,b,c)?).ok_or("E_LIMIT: retained terminal material friction")?)?;
+    let retained=bytes(output.0.capacity(),8)?.checked_add(held(&output.1,b,c)?).ok_or("E_LIMIT: retained terminal material friction")?;
+    b.reserve(retained)?;
     Ok(Some(output))
 }
 

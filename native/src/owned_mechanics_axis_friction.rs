@@ -207,23 +207,23 @@ mod tests{
         let q=[0.;3];let p=profile();
         let path=Path{previous:&q,previous_velocity:&q,current:&q,current_velocity:&q,dt:1.,cubic:true};
         let mut i=input([1.,0.,-4.]);
-        let good=super::super::observe(&p,&i,&path,0.,&mut b,&c).unwrap().unwrap();
+        let good=super::super::observe(&p,&i,&path,0.,None,&mut b,&c).unwrap().unwrap();
         assert_eq!(good["state"],"proved");
         assert_eq!(good["frames"][0]["contactForceEvidence"]["regime"],"static-cone");
         i["forces"][0]=json!(3.);
-        assert_eq!(super::super::observe(&p,&i,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"violating");
+        assert_eq!(super::super::observe(&p,&i,&path,0.,None,&mut b,&c).unwrap().unwrap()["state"],"violating");
         i["constraints"][0]["friction"]["expressions"][1]=json!({"op":"coordinate","index":0});
-        assert_eq!(super::super::observe(&p,&i,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"unresolved");
+        assert_eq!(super::super::observe(&p,&i,&path,0.,None,&mut b,&c).unwrap().unwrap()["state"],"unresolved");
     }
     #[test]
     fn actual_sliding_force_balances_only_when_opposed_to_the_measured_velocity(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
         let q0=[0.;3];let q1=[1.,0.,0.];let v=[1.,0.,0.];let p=profile();
         let path=Path{previous:&q0,previous_velocity:&v,current:&q1,current_velocity:&v,dt:1.,cubic:false};
-        let good=super::super::observe(&p,&input([2.,0.,-4.]),&path,0.,&mut b,&c).unwrap().unwrap();
+        let good=super::super::observe(&p,&input([2.,0.,-4.]),&path,0.,None,&mut b,&c).unwrap().unwrap();
         assert_eq!(good["state"],"proved");
         assert_eq!(good["frames"][0]["contactForceEvidence"]["regime"],"running-opposed-to-actual-slip");
-        let bad=super::super::observe(&p,&input([-2.,0.,-4.]),&path,0.,&mut b,&c).unwrap().unwrap();
+        let bad=super::super::observe(&p,&input([-2.,0.,-4.]),&path,0.,None,&mut b,&c).unwrap().unwrap();
         assert_eq!(bad["state"],"violating");
     }
 }

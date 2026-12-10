@@ -159,7 +159,7 @@ fn geometry(s:&Source<'_>,pivot:[f64;3],local:&[[f64;3]],b:&mut Budget,c:&Atomic
     if !centre.defined{return Err("E_NUMERIC: finite conventional pivot error".into());}
     for (p,q) in s.points.iter().zip(local){
         b.charge(256,c)?;
-        let rest=std::array::from_fn(|k|e(p[k]).sub(e(s.model.pivot[k])));
+        let rest:[Range;3]=std::array::from_fn(|k|e(p[k]).sub(e(s.model.pivot[k])));
         let difference:[Range;3]=std::array::from_fn(|k|e(q[k]).sub(rest[k]));
         let all=norm(difference,b,c)?;
         let radial=norm(std::array::from_fn(|k|if k==s.model.axis{e(0.)}else{difference[k]}),b,c)?;

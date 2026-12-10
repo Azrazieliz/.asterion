@@ -118,7 +118,7 @@ pub(super) fn independent_depths(z:f64,moving:f64,h:f64,f:f64)->Result<[Range;2]
     if !d.defined||!remainder.defined{return Err("E_NUMERIC: independently resolved partially wet depths".into());}
     Ok([nonnegative(d),nonnegative(remainder)])
 }
-pub(super) fn potential(z:f64,moving:f64,h:f64,f:f64,datum:f64)->Result<Range>{
+pub(in crate::owned_mechanics::fluid) fn potential(z:f64,moving:f64,h:f64,f:f64,datum:f64)->Result<Range>{
     let e=Range::exact;
     let [panel,remainder]=independent_depths(z,moving,h,f)?;
     let height=|d:Range,bed:f64|d.mul(e(bed).sub(e(datum)).add(e(0.5).mul(d)));

@@ -1027,10 +1027,7 @@ mod tests{
         for value in [0.25f32,0.5,0.25,0.5,0.25,0.5]{bin.extend_from_slice(&value.to_le_bytes());}
         let mut picture=Vec::new();
         {
-            let mut encoder=png::Encoder::new(&mut picture,2,1);
-            encoder.set_depth(png::BitDepth::Eight);encoder.set_color(png::ColorType::Rgba);
-            let mut writer=encoder.write_header().unwrap();
-            writer.write_image_data(&[255,0,0,255,0,255,0,0]).unwrap();
+            image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut picture),&[255,0,0,255,0,255,0,0],2,1,image::ExtendedColorType::Rgba8).unwrap();
         }
         let image_start=bin.len();bin.extend_from_slice(&picture);while bin.len()%4!=0{bin.push(0);}
         doc["bufferViews"].as_array_mut().unwrap().extend([

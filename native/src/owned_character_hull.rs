@@ -84,7 +84,7 @@ fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: a
 fn values(v:&Value,n:usize)->Result<&[Value]>{Ok(v.as_array().filter(|v|v.len()==n).ok_or("E_TYPE: actual silhouette coordinate extent")?)}
 fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite silhouette coordinate".into())}
 fn tuple<const N:usize>(v:&Value)->Result<[f64;N]>{let row=values(v,N)?;let mut result=[0.;N];for i in 0..N{result[i]=scalar(&row[i])?;}Ok(result)}
-fn product(grid:Grid)->Result<usize>{grid.into_iter().try_fold(1,|a,q|a.checked_mul(q).ok_or_else(||"E_LIMIT: admitted silhouette grid extent".into()))}
+fn product(grid:Grid)->Result<usize>{grid.into_iter().try_fold(1usize,|a,q|a.checked_mul(q).ok_or_else(||"E_LIMIT: admitted silhouette grid extent".into()))}
 fn cross(a:Point,z:Point)->Point{[a[1]*z[2]-a[2]*z[1],a[2]*z[0]-a[0]*z[2],a[0]*z[1]-a[1]*z[0]]}
 fn dot(a:Point,z:Point)->f64{(0..3).map(|k|a[k]*z[k]).sum()}
 fn normal(a:Point)->Option<Point>{let n=a[0].hypot(a[1]).hypot(a[2]);(n.is_finite()&&n>0.).then(||a.map(|v|v/n))}
@@ -152,7 +152,7 @@ fn projection(matrix:&Matrix,p:Point)->[f64;3]{
 fn centre_ray(matrix:&Matrix,point:Point,near:f64)->Option<Point>{
     let h=projection(matrix,point);
     if h[2]<=near||h.iter().any(|v|!v.is_finite()){return None;}
-    let grad=|row|std::array::from_fn(|axis|matrix[row][axis]-h[row]/h[2]*matrix[2][axis]);
+    let grad=|row:usize|std::array::from_fn(|axis|matrix[row][axis]-h[row]/h[2]*matrix[2][axis]);
     normal(cross(grad(0usize),grad(1usize)))
 }
 fn projection_enclosure(matrix:&Matrix,p:Point)->Option<[[f64;2];3]>{

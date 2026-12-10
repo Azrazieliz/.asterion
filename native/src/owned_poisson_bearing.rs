@@ -261,6 +261,7 @@ pub(crate) fn recover(asset:&Value,surface:&Value,rest:&Value,moved:&Value,reque
             }
             Ok(proof)
         })?;
+        let pose_proof=Value::Array(pose_proof);
         b.reserve(crate::native_program::value_bytes(&pose_proof,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         let q0=if axis[2]<=-1.+f64::EPSILON{[1.,0.,0.,0.]}else{
             let q=[-axis[1],axis[0],0.,1.+axis[2]];let norm=q.iter().fold(0f64,|sum,&v|sum.hypot(v));q.map(|v|v/norm)

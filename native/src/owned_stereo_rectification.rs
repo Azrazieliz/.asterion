@@ -152,9 +152,11 @@ mod future_original_lens{
         assert_eq!(*actual.get_pixel(0,0),Rgba([0,0,0,0]));
         assert!(camera_gauge(&receipt,Camera::new(&json!([[21.,0.,15.,0.],[0.,21.,15.,0.],[0.,0.,1.,0.]])).unwrap()).is_ok());
         assert!(camera_gauge(&receipt,Camera::new(&json!([[23.,0.,15.,0.],[0.,21.,15.,0.],[0.,0.,1.,0.]])).unwrap()).is_err());
-        signed["withheld"][0]["actualOriginalPixel"][0]=json!(5.);
-        assert!(run(&signed).is_err());
-        signed["radial"][0]=json!(-1.);
-        assert!(run(&signed).is_err());
+        let mut wrong_landmark=signed.clone();
+        wrong_landmark["withheld"][0]["actualOriginalPixel"][0]=json!(5.);
+        assert!(run(&wrong_landmark).is_err());
+        let mut wrong_lens=signed.clone();
+        wrong_lens["radial"][0]=json!(-1.);
+        assert!(run(&wrong_lens).is_err());
     }
 }

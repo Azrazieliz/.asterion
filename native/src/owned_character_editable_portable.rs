@@ -69,7 +69,7 @@ impl Color{
                 b.reserve(u64::try_from(controls.len())?.checked_mul(64).ok_or("E_LIMIT: conventional diffuse chart scratch")?)?;
                 let mut current=vec![[0.;3];controls.len()];
                 let mut next=current.clone();
-                super::super::super::super::texture_preview::evaluate(controls,*degree,w,&mut current,&mut next,b,c)
+                super::super::super::super::super::texture_preview::evaluate(controls,*degree,w,&mut current,&mut next,b,c)
             }),
         }
     }

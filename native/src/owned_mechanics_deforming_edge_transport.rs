@@ -48,7 +48,7 @@ impl<'a> EdgeMaterial<'a>{
         }
         b.charge(192,c)?;
         let sub=|a:[f64;3],z:[f64;3]|std::array::from_fn(|i|a[i]-z[i]);
-        let cross=|a:[f64;3],z:[f64;3]|std::array::from_fn(|i|a[(i+1)%3]*z[(i+2)%3]-a[(i+2)%3]*z[(i+1)%3]);
+        let cross=|a:[f64;3],z:[f64;3]|-> [f64;3] {std::array::from_fn(|i|a[(i+1)%3]*z[(i+2)%3]-a[(i+2)%3]*z[(i+1)%3])};
         let a=sub(p[0][1],p[0][0]);let z=sub(p[1][1],p[1][0]);let d=sub(p[1][0],p[0][0]);
         let n=cross(a,z);let denominator=super::dot(&n,&n)?;
         if denominator<=0.{return Err("E_UNIDENTIFIED: current original finite material edges intersect in no unique line point".into());}

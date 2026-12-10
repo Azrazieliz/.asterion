@@ -387,7 +387,7 @@ pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bar
     // inside the per-vertex balance proof; do not impose a second center.
     if lit.is_none()||part["tangents"].is_null(){rotating::shared_quaternion_cone(&joints,b,c)?;}
     if let Some(track)=lit{
-        b.with_live_scope(|b|certify_axial_normal(part,ids,a,first.scale,&domains,track,b,c))?;
+        b.with_live_scope(|b|certify_axial_normal(part,ids,[a[0],a[1],a[2]],first.scale,&domains,track,b,c))?;
         b.with_live_scope(|b|certify_lit_frame(part,ids,&joints,&domains,palette,track,b,c))?;
     }
     b.with_live_scope(|b|verify_independent_moments(&part["vertices"],ids,bary,palette,first,&domains,b,c))?;

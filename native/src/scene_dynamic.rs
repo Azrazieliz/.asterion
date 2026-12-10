@@ -11,6 +11,7 @@ pub(super) struct Deformation{
     morphs:Vec<(Option<Vec<V3>>,Option<Vec<V3>>,Option<Vec<V3>>)>,
 }
 impl Deformation{
+    pub(super) fn has_skin(&self)->bool{!self.influences.is_empty()}
     pub(super) fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64);
         retained.vec(&self.influences)?;for(joints,weights)in &self.influences{retained.vec(joints)?;retained.vec(weights)?;}
         retained.vec(&self.morphs)?;for(positions,normals,tangents)in &self.morphs{for values in [positions,normals,tangents].into_iter().flatten(){retained.vec(values)?;}}

@@ -591,7 +591,7 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,rig_
         if !fit_request.is_null(){
             if !require_final_topology{return Err("E_CAPABILITY: fitted interior requires one independently observed final trim stage".into());}
             let binding=attachment.as_ref().ok_or("E_SCOPE: cap interior deformation fit requires retained articulated authority")?;
-            let pins=cap_fit::fit(fit_request,&cut["cap"],name,source,rig,rig_fit_policy,b,c)?;
+            let pins=cap_fit::fit(fit_request,&cut["cap"],name,source,rig,rig_fit_policy,binding,b,c)?;
             if cap.vertices.len().checked_add(pins.len()).is_none_or(|n|n>max_new.saturating_sub(cut_vertices.len())){
                 return Err("E_LIMIT: fitted cap interior exceeds actual authorized insertion budget".into());
             }

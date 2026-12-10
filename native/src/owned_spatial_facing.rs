@@ -113,6 +113,6 @@ pub(super) fn observe(scope:&Value,request:&Value,geometry:&Value,times:&[Value]
             "scope":"actual posed material face normals; no inferred grasp, load, or optical response"}))
     })();
     b.live_bytes=original;
-    if let Ok(value)=&result{b.reserve(super::super::held(value,b,c)?)?;}
+    if let Ok(value)=&result{let retained=super::super::held(value,b,c)?;b.reserve(retained)?;}
     result
 }

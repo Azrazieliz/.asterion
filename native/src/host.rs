@@ -584,10 +584,10 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
     source_memory:u64,transfer_work:u64)->Result<EncodedReply>{
     if !(1..=6).contains(&transfer_copies){return Err("E_INTERNAL: host response transfer allowance".into());}
     let limits=parse_limits(state)?;
-    let mut parse_limits=limits.clone();
-    parse_limits.memory_bytes=parse_limits.memory_bytes.checked_sub(source_memory).ok_or("E_RESOURCE_EXHAUSTED: FFI input and parser memory")?;
-    parse_limits.work=parse_limits.work.checked_sub(transfer_work).ok_or("E_RESOURCE_EXHAUSTED: FFI input and parser work")?;
-    let(q,parse_work)=parse_json_metered(bytes,parse_limits,&host.cancel)?;
+    let mut decoding_limits=limits.clone();
+    decoding_limits.memory_bytes=decoding_limits.memory_bytes.checked_sub(source_memory).ok_or("E_RESOURCE_EXHAUSTED: FFI input and parser memory")?;
+    decoding_limits.work=decoding_limits.work.checked_sub(transfer_work).ok_or("E_RESOURCE_EXHAUSTED: FFI input and parser work")?;
+    let(q,parse_work)=parse_json_metered(bytes,decoding_limits,&host.cancel)?;
     validate_request_extent(bytes,&q)?;
     let reply_maximum=match q.get("maximumReplyBytes"){
         Some(value)=>value.as_u64().filter(|bytes|*bytes>0).ok_or("E_TYPE: positive host reply transfer grant")?,None=>u64::MAX,

@@ -37,7 +37,7 @@ impl Settings{
         if let Some(bank)=scope.get("orientedLobeAlternatives"){
             for row in bank.as_array().filter(|v|!v.is_empty()&&v.len()<=12).ok_or("E_LIMIT: signed oriented reflectance alternatives")?{
                 let pair=row["attenuation"].as_array().filter(|v|v.len()==2).ok_or("E_SCOPE: two signed tangent attenuation coefficients")?;
-                let lobe=TangentLobe{axis:count(&row["worldAxis"])?,attenuation:[u32::try_from(count(&pair[0]))?,u32::try_from(count(&pair[1]))?]};
+                let lobe=TangentLobe{axis:count(&row["worldAxis"])?,attenuation:[u32::try_from(count(&pair[0])?)?,u32::try_from(count(&pair[1])?)?]};
                 if lobe.axis>2||lobe.attenuation[0]==lobe.attenuation[1]||lobe.attenuation.iter().any(|x|*x>128)
                     ||oriented.contains(&lobe){
                     return Err("E_SCOPE: unique oriented reflectance alternatives with unequal bounded tangent attenuation".into());

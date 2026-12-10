@@ -1589,7 +1589,7 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
                     scope["registeredTargetStateSha256"]!=grant["registeredTargetStateSha256"]||scope["frame"]!=request["frame"]||
                     scope["units"]!="m"||scope["heldoutUsedForFitting"]!=false||scope["canonicalMutation"]!=false||
                     scope["sourceCaptureAuthority"].as_array().is_none_or(Vec::is_empty)||
-                    super::super::body_rig::digest("K01-retained-independent-hidden-completion/v1",record,b,c)?!=expected{
+                    super::body_rig::digest("K01-retained-independent-hidden-completion/v1",record,b,c)?!=expected{
                     return Err("E_BINDING: original independently retained same-target inference and its immutable source authority".into());
                 }
             }
@@ -1610,7 +1610,7 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             if edges.is_empty()||edges.iter().flatten().any(|i|observed[*i]!=true||anchored[*i]!=true){
                 return Ok(json!({"state":"unresolved-inferred-patch-boundary-without-measured-anchors","nativeBody":null,"canonicalMutation":false}));
             }
-            let chart_digest=super::super::body_rig::digest("K01-retained-inferred-source-chart/v1",patch,b,c)?;
+            let chart_digest=super::body_rig::digest("K01-retained-inferred-source-chart/v1",patch,b,c)?;
             b.reserve(2048)?;
             if !chart_digests.insert(chart_digest.clone()){
                 return Err("E_BINDING: the same inferred native chart cannot occur twice in one body".into());
@@ -2080,7 +2080,7 @@ mod tests{
         let mut pose_record=json!({"schema":"asterion.character-attached-body-measured-pose/1",
             "partition":"heldout","epistemic":"measured-metric-native-correspondence","evidenceRoot":"pose-original",
             "sourceWork":"independent-pose-work","captureLineage":"alternate-camera-group","sourceMediaSha256":alternate_source,
-            "registeredPoseSha256":alternate,"registeredRestPoseSha256":pose,"restCandidateDigest":digest,
+            "registeredPoseSha256":alternate,"registeredRestPoseSha256":pose,"restCandidateDigest":grant["candidateDigest"],
             "bareConfigurationSha256":bare,"characterForm":form,"component":"body","frame":"world","units":"m",
             "components":[{"component":"observed","triangles":[[0,2,1],[0,1,3],[0,3,2]],
                 "vertices":pose_points}]});

@@ -750,7 +750,7 @@ fn repeated_material_patch(field:&Field<'_>,source:&Media<'_>,chart:&Cell<'_>,xy
         if fit<4||check<2||!(0..3).any(|k|high[k]-low[k]>=policy.contrast){return Ok(None);}
         let mut lo=[f64::INFINITY;4];let mut hi=[f64::NEG_INFINITY;4];
         let mut sum=[0.;4];let mut accepted=0usize;
-        let mut first=None;let mut disjoint=false;let mut inspected=0usize;
+        let mut first:Option<(isize,isize)>=None;let mut disjoint=false;let mut inspected=0usize;
         let radius=isize::try_from(model.radius)?;
         'donors:for ring in 2..=radius{for dy in -ring..=ring{for dx in -ring..=ring{
             if dx.abs().max(dy.abs())!=ring{continue;}
@@ -1565,10 +1565,10 @@ mod future_indexed_artwork_raster_fixtures{
     #[test]
     fn short_exact_chart_sum_does_not_change_symbolic_source_address_on_cancellation(){
         let reduction=crate::native_program::assignment::sum_three_display;
-        assert_eq!(reduction([1.e16,1.,-1.e16]).unwrap(),1.);
+        assert_eq!(reduction([1.0e16,1.,-1.0e16]).unwrap(),1.);
         assert_eq!(reduction([1.,2f64.powi(-53),0.]).unwrap(),1.);
         assert_eq!(reduction([1.,2f64.powi(-52),2f64.powi(-53)]).unwrap(),1.+2f64.powi(-51));
-        assert_eq!(reduction([-1.e16,-1.,1.e16]).unwrap(),-1.);
+        assert_eq!(reduction([-1.0e16,-1.,1.0e16]).unwrap(),-1.);
     }
 
     #[test]

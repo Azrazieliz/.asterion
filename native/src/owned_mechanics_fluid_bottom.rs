@@ -188,7 +188,7 @@ impl Plan{
         Ok(Some(Self{bodies,density,step,travel,impulse_limit,work_limit,total_work_limit,axis,base,area:0.,links,
             partial_fractions,volume_limit,wetting,partial_support:BTreeMap::new(),partial_body,partial_grid:None}))
     }
-    pub(super) fn owns(&self,id:&Value)->bool{self.bodies.iter().any(|p|id==p.name)}
+    pub(super) fn owns(&self,id:&Value)->bool{self.bodies.iter().any(|p|id.as_str()==Some(p.name.as_str()))}
     pub(super) fn locate(&mut self,geometry:&Value,q:&[f64],origin:[f64;2],spacing:[f64;2],columns:usize,
         b:&mut Budget,c:&AtomicBool)->Result<()>{
         self.area=spacing[0]*spacing[1];

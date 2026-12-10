@@ -43,7 +43,7 @@ pub(super) fn read(raw:&Value,bodies:&[Body],q:&[f64],original:Option<&[Value]>,
     let mut links=Vec::with_capacity(rows.len());
     for r in rows{
         b.charge(bytes(bodies.len(),8)?.checked_add(48).ok_or("E_LIMIT: moving bottom link lookup")?,c)?;
-        let find=|value:&Value|bodies.iter().position(|p|value==p.name).ok_or("E_BINDING: reciprocal link requires actual moving endpoint");
+        let find=|value:&Value|bodies.iter().position(|p|value.as_str()==Some(p.name.as_str())).ok_or("E_BINDING: reciprocal link requires actual moving endpoint");
         let(a,z)=(find(&r["firstComponent"])?,find(&r["secondComponent"])?);
         if a==z||!keys.insert((a.min(z),a.max(z))){return Err("E_BINDING: isolated unique unordered moving-bottom link".into());}
         let k=real(&r["stiffnessNewtonsPerMetre"])?;

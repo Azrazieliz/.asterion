@@ -158,7 +158,7 @@ fn independently_above_crest(bed:f64,depth:f64,top:f64,b:&mut Budget,c:&AtomicBo
     // the finite-volume producer's compensated sum.
     b.with_live_scope(|b|{
         b.charge(384,c)?;b.reserve(3072)?;
-        let unpack=super::super::force_cubic::scaled;
+        let unpack=super::super::force_window::cubic::scaled;
         Ok(unpack(depth)>unpack(top)-unpack(bed))
     })
 }

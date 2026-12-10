@@ -176,7 +176,7 @@ pub(super) fn pressure(h:&Hull<'_>,before:State,water:&[[f64;4]],bed:&[f64],grav
                     }
                 }
                 let mid=summary(&wet);
-                b.release(reserve)?;
+                b.release(reserve);
                 drop(wet);
                 let ([horizontal,vertical,moved],[start,end])=work_parts(h,before,next,water,bed,p,rg,b,c)?;
                 let kinetic=std::array::from_fn::<_,3,_>(|k|e(0.5).mul(impulse[k]).mul(e(v0[k]).add(e(velocity[k]))));
@@ -186,7 +186,7 @@ pub(super) fn pressure(h:&Hull<'_>,before:State,water:&[[f64;4]],bed:&[f64],grav
                     [residual[0],residual[1]],error,s.work)?;
                 return Ok(next);
             }
-            b.release(reserve)?;
+            b.release(reserve);
             drop(wet);
             let candidate=std::array::from_fn::<_,3,_>(|k|v0[k]+representative(loads[k])/s.mass);
             if candidate==velocity||candidate.iter().any(|v|!v.is_finite()){break;}

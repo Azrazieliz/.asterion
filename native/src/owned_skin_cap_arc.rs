@@ -131,7 +131,7 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
     }
     let admission=cap_path::proof_limits(limits,p)?;
     let [_,pair_cells,depth,pairs]=admission;
-    let (cells,leaves)=cap_path::observe_curve(base_faces,faces,caps,p,admission,|a,z,lo,hi,b|{
+    let (cells,leaf_count)=cap_path::observe_curve(base_faces,faces,caps,p,admission,|a,z,lo,hi,b|{
         edge(arcs[a],arcs[z],&angles,lo,hi,b,c)
     },b,c)?;
     let vertices=arcs.iter().copied().enumerate().map(|(i,arc)|json!({"id":i,
@@ -146,7 +146,7 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
         return Err("E_UNIDENTIFIED: analytic relative leaf rotation has unresolved swept decoded cap shell geometry".into());
     }
     Ok(Some(json!({"state":"independently-checked-decoded-local-arc-cap","changingJoints":leaves.iter().map(|leaf|&joints[leaf.index]["id"]).collect::<Vec<_>>(),"angularExtentsRadians":angles,
-        "directedGeometryCells":cells,"coveredCapCells":leaves,"sweptShellCoverage":sweep,
+        "directedGeometryCells":cells,"coveredCapCells":leaf_count,"sweptShellCoverage":sweep,
         "nativeLaw":"independent-local-leaf-shortest-arcs-fixed-scales-and-linear-local-translations",
         "independentDecodedEndpointsReproduced":true})))
 }

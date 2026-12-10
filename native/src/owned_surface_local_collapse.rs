@@ -118,7 +118,7 @@ fn attempt(part:&mut Value,name:&str,command:&Value,selected:&BTreeSet<&str>,req
         return Err("E_SCOPE: collapsed endpoint crosses an authored atlas identity".into());
     }
     b.charge(u64::try_from(n)?,c)?;
-    preserve_features(part,name,removed_id,remove,requirements,b,c)?;
+    preserve_features(part,requirements,name,removed_id,remove,b,c)?;
     let position=vector(&vertices[keep])?;let prior=vector(&vertices[remove])?;
     let deviation=crate::native_geometry::distance_upper_add(0.,prior,position)?;
     if deviation==0.||deviation>maximum{return Err("E_SCOPE: bounded actual simplification displacement".into());}

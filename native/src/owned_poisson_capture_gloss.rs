@@ -261,7 +261,7 @@ fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f
         std::array::from_fn(|k|dot(sample.weights,sample.indices.map(|i|colors[i][k])))
     };
     let [a,z,q]=faces[sample.hit.index].points;
-    let sub=|p:Point,q:Point|std::array::from_fn(|i|p[i]-q[i]);
+    let sub=|p:Point,q:Point|->Point{std::array::from_fn(|i|p[i]-q[i])};
     let e=sub(z,a);let f=sub(q,a);
     let geometric=unit([e[1]*f[2]-e[2]*f[1],e[2]*f[0]-e[0]*f[2],e[0]*f[1]-e[1]*f[0]])?;
     let n=unit(std::array::from_fn(|k|dot(sample.weights,sample.indices.map(|v|normals[v][k]))))?;

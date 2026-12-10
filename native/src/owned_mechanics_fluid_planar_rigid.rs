@@ -435,7 +435,7 @@ pub(super) fn render(h:&Hull<'_>,route:&Binding,phase:State,water:&[[f64;4]],bed
     b.reserve(bytes(floors.len(),8)?)?;
     if !witness.is_null(){b.reserve(bytes(floors.len(),8192)?)?;}
     let out=h.bed_for(&floors,bed,b,c)?;
-    b.release(bytes(floors.len(),8)?)?;
+    b.release(bytes(floors.len(),8)?);
     Ok((out,witness))
 }
 /// Independent staged relation between the original spatial mass-centre
@@ -577,7 +577,7 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&mut [[f64;
                 b.charge(bytes(coupling.updates.len(),48)?,c)?;
                 coupling.apply(water)?;
             }
-            b.release(retained)?;
+            b.release(retained);
             return Ok((next,result));
         }
         if (next_v==velocity&&next_w==omega)||next_v.iter().chain(&next_w).any(|v|!v.is_finite()){break;}

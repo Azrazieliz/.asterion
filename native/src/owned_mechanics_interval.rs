@@ -24,7 +24,7 @@ impl Range{
     pub(crate) fn square(self)->Self{if !self.defined{return Self::unknown();}if self.low==0.&&self.high==0.{return self;}let minimum=if self.low<=0.&&self.high>=0.{0.}else{self.low.abs().min(self.high.abs())};let maximum=self.low.abs().max(self.high.abs());Self::interval(if minimum==0.{0.}else{down(minimum*minimum).max(0.)},up(maximum*maximum))}
     fn power(self,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{let mut result=Self::exact(1.);for _ in 0..n{b.charge(1,c)?;result=result.mul(self);}Ok(result)}
     fn min(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.min(z.low),self.high.min(z.high))}}
-    fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
+    pub(super) fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
 }
 /// Directed Schur pivots for an interval enclosure of a symmetric matrix.
 /// Positive lower bounds certify the actual matrix for all entries in the
@@ -97,7 +97,7 @@ fn logarithm_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
 }
 fn exponential_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !x.is_finite(){return Ok(Range::unknown());}
-    let log_two=logarithm_point(2.,b)?;
+    let log_two=logarithm_point(2.,b,c)?;
     if x<=Range::exact(-1074.).mul(log_two).low{return Ok(Range::interval(0.,f64::from_bits(1)));}
     let k=libm::floor(x/0.6931471805599453);if k>1023.||k< -1075.{return Ok(Range::unknown());}
     let reduced=Range::exact(x).sub(log_two.mul(Range::exact(k)));let radius=reduced.low.abs().max(reduced.high.abs());if !reduced.defined||radius>1.{return Ok(Range::unknown());}

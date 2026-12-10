@@ -513,8 +513,9 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     if independent_body!=model.frame.cartesian_face.and_then(|face|face.independent_body_rotation())||
         seat.is_some_and(|value|value.solved_spatial_body)!=model.frame.cartesian_face.is_some_and(|face|face.solved_spatial_body()){return Ok(None);}
     if rotating!=model.frame.cartesian_face.and_then(|face|face.rotating_scope()){return Ok(None);}
-    if rotating.is_none(){
     let mut basis=[[exact(0.);3];3];
+    let dot=|a:[Range;3],z:[Range;3]|a.into_iter().zip(z).fold(exact(0.),|value,(x,y)|value.add(x.mul(y)));
+    if rotating.is_none(){
     for (i,row) in model.frame.basis.iter().enumerate(){
         if i==2{
             if let Some(direction)=fixed_world_normal{
@@ -522,7 +523,7 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
                 // face orthogonality and directed orientation from original
                 // coefficients. Use that same metric unit normal, not a
                 // decorrelated interval of the source AST normalization.
-                let norm=super::interval::sqrt_range(direction.into_iter().fold(exact(0.),|sum,v|sum.add(exact(v).square())),b,c)?;
+                let norm=sqrt_range(direction.into_iter().fold(exact(0.),|sum,v|sum.add(exact(v).square())),b,c)?;
                 if !norm.defined||norm.low<=0.{return Ok(None);}
                 basis[2]=direction.map(|v|exact(v).div(norm));
                 continue;
@@ -530,7 +531,6 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
         }
         for (j,e) in row.iter().enumerate(){basis[i][j]=evaluate(e,state,program,b,c)?;}
     }
-    let dot=|a:[Range;3],z:[Range;3]|a.into_iter().zip(z).fold(exact(0.),|value,(x,y)|value.add(x.mul(y)));
     for i in 0..3{for j in 0..=i{
         b.charge(32,c)?;
         let reference=if i==j{1.}else{0.};
@@ -570,6 +570,11 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
         b.release(bytes(n,2*std::mem::size_of::<Range>())?);
         columns=directions;
     }else if let Some(displacement)=model.frame.world_anchor_increment{
+        if rotating.is_some(){
+            for (i,row) in model.frame.basis.iter().take(2).enumerate(){
+                for (j,e) in row.iter().enumerate(){basis[i][j]=evaluate(e,state,program,b,c)?;}
+            }
+        }
         // The signed step law projects differences of world anchors. Its
         // continuous limit is T(t)·dr/dt, not d(T(t)·r(t))/dt. Test the same
         // virtual work, T(t)·∂r/∂q, without a fictitious frame-motion term.
@@ -2420,7 +2425,7 @@ pub(in crate::owned_mechanics) mod tests{
         let points=[chart(&t1),chart(&t2)];
         let frame=super::super::super::friction::MovingMaterialFrame{
             basis:[&t1,&t2,&normal],displacement:[&points[0],&points[1]],coefficient:0.75,
-            basis_tolerance:1e-8,configuration_dependent:false,world_anchor_increment:Some(&anchor),
+            basis_tolerance:1e-8,configuration_dependent:false,world_anchor_increment:Some(&anchor),cartesian_face:None,deforming_edges:None,
         };
         let mut model=MovingTangent{frame,support:[vec![0],vec![]]};
         let state=State{coordinate:&|_|Ok(exact(2.)),velocity:&|_|Ok(exact(0.)),time:Some(exact(0.))};

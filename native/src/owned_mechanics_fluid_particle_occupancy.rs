@@ -90,7 +90,7 @@ pub(in super::super::super) fn rigid_drag_moments(triangles:&[Triangle],column:C
             Ok(std::array::from_fn(|k|Range::interval(bounds[k][0],bounds[k][1]).sub(e(pose.centre[k]))))
         };
         let root=point(&shell[0][0],b)?;
-        let relative=|p:[Range;3]|std::array::from_fn(|k|p[k].sub(root[k]));
+        let relative=|p:[Range;3]|-> [Range;3] {std::array::from_fn(|k|p[k].sub(root[k]))};
         for face in shell{
             let a=point(&face[0],b)?;let mut x=point(&face[1],b)?;
             for v in &face[2..]{

@@ -525,7 +525,7 @@ mod deferred{
         let new_clock=flights[1]["integration"]["startTime"].as_f64().unwrap();
         let new_force=&flights[1]["integration"]["boundedInwardEvent"]["physicalAccelerationAtSourceStart"];
         assert!(new_clock>0.);
-        assert_eq!(new_force,json!([-8.*new_clock]));
+        assert_eq!(new_force,&json!([-8.*new_clock]));
         assert!(verify_cycle(&program,std::slice::from_ref(&input),&[1.125,-1.5],std::slice::from_ref(&frame),&mut b,&c).is_err());
         Ok(())
     }

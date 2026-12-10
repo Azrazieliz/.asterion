@@ -331,7 +331,7 @@ fn materialize_mode(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,complete_r
     let originals=rows(whole)?;
     let groups=rows(&mixed["nativeConnectedSubregions"])?;
     b.reserve(u64::try_from(groups.len())?.checked_mul(256).ok_or("E_LIMIT: actual Character mixed chart connection graph")?)?;
-    let mut by_face=BTreeMap::new();let mut adjacent=vec![Vec::new();groups.len()];let mut enabled=vec![false;groups.len()];
+    let mut by_face=BTreeMap::<usize,usize>::new();let mut adjacent=vec![Vec::new();groups.len()];let mut enabled=vec![false;groups.len()];
     for (i,group) in groups.iter().enumerate(){
         b.charge(48,c)?;
         if role.is_some_and(|wanted|group["role"]!=wanted){continue;}

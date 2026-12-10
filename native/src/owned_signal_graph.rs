@@ -80,7 +80,7 @@ fn coefficient_bound(feed:[f64;3],feedback:[f64;3],steps:usize,b:&mut Budget,c:&
     // Bound the complete impulse response, including the infinite stable tail.
     // Stable 2x2 companion powers eventually contract in this induced norm;
     // an exhausted search stays explicitly uncertified for feedback admission.
-    let a=[[-feedback[1],-feedback[2]],[1.,0.]];let mut power=[[1.,0.],[0.,1.]];let mut sum=0.;
+    let a=[[-feedback[1],-feedback[2]],[1.,0.]];let mut power:[[f64;2];2]=[[1.,0.],[0.,1.]];let mut sum=0.;
     for _ in 0..steps{b.charge(16,c)?;let norm=power.iter().map(|row|row[0].abs()+row[1].abs()).fold(0.,f64::max);
         if norm<1.-64.*f64::EPSILON{
             let h0=feed[0];let h1=feed[1]-feedback[1]*h0;let h2=feed[2]-feedback[1]*h1-feedback[2]*h0;

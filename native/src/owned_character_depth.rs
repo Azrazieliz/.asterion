@@ -18,6 +18,11 @@ enum Calibration{
     Cached(Vec<Bounds>),
 }
 impl DepthRaster{
+    pub(super) fn len(&self)->usize{self.codes.len()}
+    #[cfg(test)]
+    pub(super) fn fixture(codes:Vec<u16>,scale:f64,offset:f64,error:f64,no_return:Vec<u16>)->Self{
+        Self{codes,calibration:Calibration::Direct{scale,offset,error,no_return}}
+    }
     pub(super) fn interval(&self,index:usize)->Bounds{
         let code=*self.codes.get(index)?;
         match &self.calibration{

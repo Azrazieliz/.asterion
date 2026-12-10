@@ -9,6 +9,8 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_bare_counterpart.rs"]mod bare_counterpart;
 #[path="owned_character_independent_body.rs"]mod independent_body;
+pub(super) fn export_editable_reconstruction(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{independent_body::export_editable_reconstruction(request,policy,b,c)}
+pub(super) fn edit_hidden_completion(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{independent_body::edit_hidden_completion(request,policy,b,c)}
 #[path="owned_character_independent_equipment.rs"]mod independent_equipment;
 #[path="owned_character_detached_equipment.rs"]mod detached_equipment;
 #[path="owned_character_body_rig.rs"]mod body_rig;

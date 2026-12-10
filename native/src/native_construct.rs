@@ -226,7 +226,7 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
             }
             writer.budget.get_mut().branch()?;
             let data=source_chunk(descriptor,limits,writer.budget.get_mut())?;let digest=writer.put(chunk_kind,&data)?;
-            if descriptor.get("expectedDigest").is_some_and(|v|v!=digest.to_string()){return Err("E_INTEGRITY: native digest mismatch".into());}
+            if descriptor.get("expectedDigest").is_some_and(|v|v!=&Value::String(digest.to_string())){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
         if profile==Profile::Knowledge(7)&&existing.is_some(){
             let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object.to_string();

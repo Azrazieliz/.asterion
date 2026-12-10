@@ -428,7 +428,7 @@ fn render_geometry(target:&Value,model:&Arrangement,skin:&[BoundaryFace],scope:&
     let mut tile=1usize;
     while tile.checked_mul(tile).ok_or("E_LIMIT: actual planar chart dimension")?<skin.len(){
         b.charge(4,c)?;
-        tile=tile.checked_mul(2).filter(|v|*v<=1<<18).ok_or("E_LIMIT: safely representable native Boolean atlas".into())?;
+        tile=tile.checked_mul(2).filter(|v|*v<=1<<18).ok_or("E_LIMIT: safely representable native Boolean atlas")?;
     }
     let(mut coordinates,mut normals,mut uv,mut native,mut tri,mut tri_native,mut weights,mut source_faces,mut labels,
         mut catalog,mut charts,mut address)=(Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),

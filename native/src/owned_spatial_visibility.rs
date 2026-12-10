@@ -275,7 +275,7 @@ fn face_alpha_at(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Op
     let BoundAlpha::Threshold{factor,mut texture,inline,cutoff,blend}=alpha else{
         return Ok(if matches!(alpha,BoundAlpha::Unresolved){AlphaSupport::Unresolved}else{AlphaSupport::Solid});
     };
-    let mut vertex=[1.;2];
+    let mut vertex:[f64;2]=[1.;2];
     let colors=owner.get("colors").filter(|v|!v.is_null()).and_then(|v|if v.is_object(){v.get("0")}else{Some(v)});
     if let Some(colors)=colors{
         let values=colors.as_array().ok_or("E_SHAPE: actual native vertex alpha rows")?;
@@ -882,12 +882,14 @@ mod tests{
             "baseTexture":{"shape":[1,2,4],"values":[255,255,255,octets[0],255,255,255,octets[1]]}});
         let ranges=[[0,0],[255,255],[0,255]];
         for (range,expected) in ranges.into_iter().zip([AlphaSupport::Hidden,AlphaSupport::Solid,AlphaSupport::Unresolved]){
-            let bound=alpha_source(&material(range),&mut b,&c).unwrap();
+            let original=material(range);
+            let bound=alpha_source(&original,&mut b,&c).unwrap();
             assert_eq!(face_alpha(&owner,0,bound,None,&mut b,&c).unwrap(),expected);
         }
         let mut transparent=owner.clone();
         for i in 0..3{transparent["colors"][i][3]=json!(0.);}
-        let bound=alpha_source(&material([255;2]),&mut b,&c).unwrap();
+        let original=material([255;2]);
+        let bound=alpha_source(&original,&mut b,&c).unwrap();
         assert_eq!(face_alpha(&transparent,0,bound,None,&mut b,&c).unwrap(),AlphaSupport::Hidden);
     }
 

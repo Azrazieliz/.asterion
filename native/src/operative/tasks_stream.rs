@@ -300,7 +300,7 @@ mod future_stream_regressions{
             let ns=&call.spec.entry.namespace;let rev=&call.spec.entry.revision;
             let make=|row:&Value,name:String,b:&mut Budget<'_>|->Result<OwnedBytes>{
                 let stream=binding.produced(&row["bytes"],ns,rev,b)?;
-                Ok(OwnedBytes{name,role:"native-export".into(),media_type:super::super::field(row,"mime")?.into(),
+                Ok(OwnedBytes{name,role:"native-export".into(),media_type:crate::operative::field(row,"mime")?.into(),
                     bytes:Vec::new(),receipt:json!({"namespace":ns,"revision":rev,"sha256":stream.sha256()}),stream:Some(stream)})
             };
             let mut outputs=Vec::new();

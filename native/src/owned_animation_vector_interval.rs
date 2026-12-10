@@ -278,7 +278,7 @@ impl Group<'_> {
                 let observed = pair(&drive.law.clock[frame+k]["value"])?;
                 let enclosed = drive.law.envelope(frame, point(k as f64), b, c)?;
                 for (value, range) in observed.into_iter().zip(enclosed) {
-                    let eps = 2.e-11 * abs(range).max(1.);
+                    let eps = 2.0e-11 * abs(range).max(1.);
                     if !range.defined || value < range.low - eps || value > range.high + eps {
                         return Err("E_INTEGRITY: actual emitted paint samples disagree with the retained continuous law".into());
                     }

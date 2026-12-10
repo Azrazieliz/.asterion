@@ -832,7 +832,7 @@ impl OriginalCrop<'_>{
 }
 struct OriginalBacking<'r,'a>{cells:&'r [RayCell<'a>],values:&'r [Value],width:usize,height:usize}
 
-impl OriginalBacking<'_>{
+impl OriginalBacking<'_, '_>{
     fn taps(&self,hit:&RayCell<'_>,asserted:[f64;2],pixel:[f64;2],b:&mut Budget<'_>)
         ->Result<([(usize,usize,Range);4],bool)>{
 

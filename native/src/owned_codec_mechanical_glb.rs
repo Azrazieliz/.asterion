@@ -1214,8 +1214,8 @@ mod tests{
         assert_eq!(appearance["componentBounds"][0]["geometricNormalDerivativesCompared"],true);
         let conventional=gltf::Gltf::from_slice(&cubic_surface).unwrap();
         let blob=conventional.blob.as_deref().unwrap();
-        let mesh=conventional.meshes().next().unwrap();
-        let prim=mesh.primitives().next().unwrap();
+        let decoded_mesh=conventional.meshes().next().unwrap();
+        let prim=decoded_mesh.primitives().next().unwrap();
         let reader=prim.reader(|buffer|if buffer.index()==0{Some(blob)}else{None});
         let (_,rate,_)=reader.read_morph_targets().nth(2).unwrap();
         assert!(rate.unwrap().flatten().any(|component|component!=0.));

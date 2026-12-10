@@ -203,7 +203,8 @@ mod fixtures{
             "hydrostaticPressureRecovery":{"schema":"asterion.native-reciprocal-immersed-solid-pressure/1",
                 "maximumImpulseResidualNewtonSeconds":1e-9,"maximumHalfStepSeconds":0.75,"maximumIterations":16},
             "verticalResponse":{"schema":AUTHORITY,"maximumVerticalWorkResidualJoules":1e-8}});
-        let s=Spec::read(&source,&signed).unwrap();
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let s=Spec::read(&source,&signed,&mut b,&c).unwrap();
         // Twice the mass displaced at g=2: a_y=+2. Initial downward
         // motion turns at .25 s and then rises above its initial datum.
         let volume=e(0.5);let old=Phase{displacement:0.,speed:-0.5};

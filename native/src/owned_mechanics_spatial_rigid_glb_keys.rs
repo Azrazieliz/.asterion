@@ -123,7 +123,7 @@ impl<'a> Source<'a>{
                 }
             }
         }
-        b.release(bytes(points.len(),24)?)?;
+        b.release(bytes(points.len(),24)?);
         Ok(Self{model,holds,points})
     }
 }
@@ -251,7 +251,7 @@ pub(crate) fn build(t:&Value,authorization:&Value,b:&mut Budget,c:&AtomicBool)->
             }
         }
     }
-    drop(stack);b.release(bytes(256,160)?)?;
+    drop(stack);b.release(bytes(256,160)?);
     Ok(json!({"schema":CANDIDATE,"component":source.model.name,"translation":keys[0].translation,
         "localPositions":positions,"keys":keys.into_iter().map(Key::wire).collect::<Vec<_>>() }))
 }

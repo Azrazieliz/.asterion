@@ -1957,7 +1957,7 @@ impl NativeAsset{
                 Some(mapped)
             };
             let world=if has_graph{worlds[index]}else{dynamic::component_rest_matrix(part)?};
-            if attachments.get(index)==Some(&true)&&!deformation.influences.is_empty(){
+            if attachments.get(index)==Some(&true)&&deformation.has_skin(){
                 return Err("E_CONFLICT: explicit object hierarchy cannot parent or be parented by a skinned part".into());
             }
             for p in &positions{let p=position(world,*p);for k in 0..3{bounds[0][k]=bounds[0][k].min(p[k]);bounds[1][k]=bounds[1][k].max(p[k]);}}
@@ -3305,7 +3305,7 @@ mod tests{
         let linear=mipmaps(base.clone(),false,&c).unwrap();let srgb=mipmaps(base,true,&c).unwrap();
         assert_eq!(linear[1].rgba[0],128);assert_eq!(srgb[1].rgba[0],188);
         let mut t=Texture{image:0,texcoord:0,wrap_s:gltf::texture::WrappingMode::Repeat,wrap_t:gltf::texture::WrappingMode::Repeat,
-            mag:gltf::texture::MagFilter::Linear,min:gltf::texture::MinFilter::LinearMipmapLinear};
+            mag:gltf::texture::MagFilter::Linear,min:gltf::texture::MinFilter::LinearMipmapLinear,transform:[[1.,0.,0.],[0.,1.,0.]]};
         assert!((sample_level(&linear[0],[0.5,0.5],&t,true,true)[0]-0.5).abs()<1e-6);
         assert_eq!(sample_level(&linear[0],[1.25,0.5],&t,false,false)[0],0.);
         t.wrap_s=gltf::texture::WrappingMode::MirroredRepeat;

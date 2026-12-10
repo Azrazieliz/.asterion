@@ -161,7 +161,7 @@ fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_s
     let mut momentum=momentum::Ledger::read(config,1)?;
     let momentum_domain=momentum::Domain{bed,barriers:None,rows:1,columns:cells,
         spacing:[dx,real(&config["channelWidthMetres"])?],wrapped:periodic,gravity,drag};
-    let mut worst=[0.;2];
+    let mut worst:[f64;2]=[0.;2];
     let mut frames=Vec::new();
     let mut flux=vec![[[0.;3];2];cells+1];
     let mut updated=vec![[0.;3];cells];
@@ -637,7 +637,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
         "initialTargets":initial_targets,"frames":frames,"exactSourceClock":clock,
         "closureRequired":periodic,"independentPeriodicMaterialSeam":material_seam,"actualCellBedLevelsMetres":bed,"wellBalancedBedPressureSource":true,"wetOnly":config["allowDryCells"]!=true,
         "wetnessObservation":"step-values-at-declared-render-clock; no unsampled dry-front pixel claim","geometryMutated":false});
-    let Value::Object(fields)=evidence else{return Err("E_INTEGRITY: actual independent liquid evidence")};
+    let Value::Object(fields)=evidence else{return Err("E_INTEGRITY: actual independent liquid evidence".into())};
     for (key,value) in fields{result[key.as_str()]=value;}
     if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
     if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());}
@@ -1792,10 +1792,10 @@ mod future_liquid_source_fixtures{
         let mut directed_program=viscous_program.clone();
         directed_program["fluid"]["immersedParticlePolicy"]["spatialRigidDistributedWetDrag"]["directionalCalibration"]=material_grant;
         let actual=animate(&directed_program,&directed,&mut budget(),&c).unwrap();
-        let expected=&actual["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["distributedWetDrag"];
-        assert_eq!(expected["directionalCalibration"]["constructionAndHeldOutObservations"],json!([2,2]));
-        assert_ne!(expected["liquidImpulseNewtonSeconds"],drag["liquidImpulseNewtonSeconds"]);
-        assert_ne!(expected["bodyAngularImpulseNewtonMetreSeconds"],drag["bodyAngularImpulseNewtonMetreSeconds"]);
+        let calibrated_drag=&actual["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["distributedWetDrag"];
+        assert_eq!(calibrated_drag["directionalCalibration"]["constructionAndHeldOutObservations"],json!([2,2]));
+        assert_ne!(calibrated_drag["liquidImpulseNewtonSeconds"],drag["liquidImpulseNewtonSeconds"]);
+        assert_ne!(calibrated_drag["bodyAngularImpulseNewtonMetreSeconds"],drag["bodyAngularImpulseNewtonMetreSeconds"]);
         let half=stage(&directed_program,&json!({"source":directed,"frontier":null}),&mut budget(),&c).unwrap();
         let end=stage(&directed_program,&json!({"source":directed,"frontier":half["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(end["frame"],actual["frames"][1]);

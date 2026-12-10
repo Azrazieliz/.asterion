@@ -42,6 +42,7 @@ pub(crate) use deformable_surface::terminal_friction::matches_phase as matches_m
 
 fn real(value:&Value)->Result<f64>{let number=value.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual mechanical scalar")?;
     if value.as_i64().is_some_and(|i|number as i128!=i as i128)||value.as_u64().is_some_and(|i|number as i128!=i as i128){return Err("E_NUMERIC: mechanical integer is not exactly representable in binary64".into());}Ok(number)}
+fn array(value:&Value)->Result<&Vec<Value>>{value.as_array().ok_or_else(||"E_TYPE: actual mechanical array".into())}
 fn size(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: actual mechanical extent")?)?)}
 fn bytes(count:usize,width:usize)->Result<u64>{Ok(u64::try_from(count.checked_mul(width).ok_or("E_LIMIT: mechanical allocation extent")?)?)}
 fn optional<'a>(value:&'a Value,key:&str)->Option<&'a Value>{value.get(key).filter(|v|!v.is_null())}

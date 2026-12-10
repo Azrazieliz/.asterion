@@ -45,7 +45,7 @@ impl Tally{
         if self.unique(3,&session.leases)?{self.add(session.leases.lock().map_err(|_|"E_INTERNAL: retained lease accounting")?.resident_bytes()?)?;}
         if self.unique(4,&session.clips)?{let clips=session.clips.lock().map_err(|_|"E_INTERNAL: retained clip accounting")?;self.tree(clips.len(),384)?;
             for((caller,caller_revision,namespace,revision),value)in clips.iter(){for key in [caller,caller_revision,namespace,revision]{self.add(key.capacity()as u64)?;}self.value(value)?;}}
-        if self.unique(5,&session.continuations)?{self.values(&session.continuations.lock().map_err(|_|"E_INTERNAL: retained continuation accounting")?)?;}
+        if self.unique(5,&session.continuations)?{self.values(&*session.continuations.lock().map_err(|_|"E_INTERNAL: retained continuation accounting")?)?;}
         if self.unique(6,&session.trust)?{
             self.tree(session.trust.keys.len(),256)?;for keys in session.trust.keys.values(){self.tree(keys.len(),128)?;}
             self.tree(session.trust.revoked.len(),128)?;self.tree(session.trust.minimum_epoch.len(),192)?;

@@ -208,14 +208,14 @@ fn evidence<'a>(row:&'a Value,p:&Value,features:usize,times:usize,channels:usize
     for entry in phase{b.charge(4,c)?;if real(entry)?.abs()>1.{return Err("E_RANGE: actual cyclic feature range".into());}}
     let moments=statistics["moments"].as_array().filter(|v|count(channels,times).ok()==Some(v.len())).ok_or("E_SHAPE: native observed latent moments")?;
     let root=row["root"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: stable phase evidence root")?;
-    let p=row["partition"].as_str().filter(|p|matches!(*p,"fit"|"calibrate"|"check")).ok_or("E_BINDING: actual disjoint capture partition")?;
+    let partition=row["partition"].as_str().filter(|p|matches!(*p,"fit"|"calibrate"|"check")).ok_or("E_BINDING: actual disjoint capture partition")?;
     let transitions=row["observation"]["exactChangingNonuniformFramePairs"].as_array()
         .ok_or("E_BINDING: actual independently decoded temporal transition evidence")?;
     let frames=positive(&p["sourceWindowFrames"])?;
     if positive(&row["observation"]["sourceWindowFrames"])?!=frames||transitions.len()>=frames{
         return Err("E_BINDING: temporal transition evidence disagrees with signed decoded frame count".into());
     }
-    Ok(Rows{phase,moments,root,partition:p,transitions})
+    Ok(Rows{phase,moments,root,partition,transitions})
 }
 fn features(row:&Rows<'_>,time:usize,times:usize,target:&mut[f64])->Result<()>{
     target[0]=1.;

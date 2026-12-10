@@ -142,6 +142,7 @@ impl<'a> Carrier<'a>{
         // rigid motion, is invariant, so only its world component is used
         // for discovery; all finite incidence is reopened in actual world.
         if chart.independent_axial_impact(){
+            let rotation=chart.rotation_axis.ok_or("E_BINDING: independent axial impact needs a source axial direction")?;
             let (body_matrix,body_shift,_)=parts(points[point],b,c)?;
             let body_angle=super::collision::exact_contact_rotation_angle(body_matrix,rotation,b,c)?
                 .ok_or("E_BINDING: independent axial impact needs its actual proper original body rotation")?;

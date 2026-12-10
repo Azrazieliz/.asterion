@@ -420,7 +420,7 @@ impl<'a> Hull<'a>{
             occupancy::represented_column_floor(x.original_floor,Range::interval(u.low.max(0.),u.high),error)
         }).collect::<Result<Vec<_>>>()?;
         let out=self.bed_for(&rows,bed,b,c)?;
-        b.release(bytes(self.cells.len(),16+std::mem::size_of::<Range>())?)?;
+        b.release(bytes(self.cells.len(),16+std::mem::size_of::<Range>())?);
         Ok(out)
     }
     fn heads(&self,source:&[Triangle],volume:Range,x:[f64;2],water:&[[f64;4]],bed:&[f64],datum:f64,
@@ -475,7 +475,7 @@ impl<'a> Hull<'a>{
         let occupancy=if let Some(policy)=float_policy{floating::occupied(self,before,water,bed,policy,b,c)?}
             else{self.occupied(source,volume,before.position,b,c)?};
         if float_policy.is_some()&&occupancy.iter().all(|w|w.high==0.){
-            b.release(bytes(occupancy.len(),std::mem::size_of::<Range>())?)?;
+            b.release(bytes(occupancy.len(),std::mem::size_of::<Range>())?);
             return Ok(before);
         }
         let mut next=before;
@@ -488,7 +488,7 @@ impl<'a> Hull<'a>{
                 [s.mass,s.density,s.drag,s.drag_momentum,s.drag_energy],self.area,cap.low,dt,reverse,float_policy.is_some(),&mut ledger.drag[k],b,c)?.velocity;
             self.check(next)?;
         }
-        b.release(bytes(occupancy.len(),std::mem::size_of::<Range>())?)?;
+        b.release(bytes(occupancy.len(),std::mem::size_of::<Range>())?);
         self.check(next)?;Ok(next)
     }
     pub(super) fn half(&self,start:State,water:&mut [[f64;4]],bed:&[f64],gravity:f64,dt:f64,reverse:bool,

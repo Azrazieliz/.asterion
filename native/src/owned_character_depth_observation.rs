@@ -19,7 +19,7 @@ impl Settings{
         Ok(result)
     }
 }
-fn observe(view:&View<'_>,depth:&[Option<[f64;2]>],vertices:&[Point],triangles:&[[usize;3]],near:f64,
+fn observe(view:&View<'_>,depth:&super::super::depth::DepthRaster,vertices:&[Point],triangles:&[[usize;3]],near:f64,
     settings:&Settings,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let baseline=b.live_bytes;
     let result=(||->Result<Value>{
@@ -28,9 +28,11 @@ fn observe(view:&View<'_>,depth:&[Option<[f64;2]>],vertices:&[Point],triangles:&
         let size=u64::try_from(std::mem::size_of::<Pixel<'static>>())?.checked_mul(4).and_then(|v|v.checked_add(192))
             .ok_or("E_LIMIT: actual heldout depth sample array")?;
         let mut admitted=0usize;
-        for (i,(known,interval)) in view.silhouette.iter().zip(depth).enumerate(){
+        for (i,known) in view.silhouette.iter().enumerate(){
             if i%1024==0{b.charge(u64::try_from((depth.len()-i).min(1024))?.checked_mul(4).ok_or("E_LIMIT: registered depth footprint scan")?,c)?;}
-            let Some(interval)=(*interval).filter(|_|*known)else{continue;};
+            if !*known{continue;}
+            b.charge(depth.interval_work(),c)?;
+            let Some(interval)=depth.interval(i)else{continue;};
             *remaining=remaining.checked_sub(1).ok_or("E_LIMIT: complete heldout depth comparison exceeds the signed sample grant")?;
             b.reserve(size)?;admitted+=1;
             let x=i%view.width;let y=i/view.width;
@@ -120,13 +122,13 @@ mod tests{
     #[test]
     fn separate_depth_proof_rejects_a_shell_behind_the_same_silhouette_and_never_credits_ties(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
-        let mut depth=vec![None;400];let mut known=vec![false;400];
+        let mut depth=vec![0u16;400];let mut known=vec![false;400];
         for (x,y) in [(7,7),(11,7),(7,11)]{
-            depth[y*20+x]=Some([3.99,4.01]);known[y*20+x]=true;
+            depth[y*20+x]=400;known[y*20+x]=true;
         }
         let view=View{width:20,height:20,matrix:[[16.,0.,10.,0.],[0.,16.,10.,0.],[0.,0.,1.,0.]],
             integral:vec![],silhouette:known,unknown:None,mask_provenance:Value::Null,depth_provenance:Value::Null,
-            front_depth:Some(DepthField::Registered(depth)),source:"pinned-independent-depth",heldout:true};
+            front_depth:Some(DepthField::Registered(super::super::depth::DepthRaster::fixture(depth,0.01,0.,0.01,vec![0]))),source:"pinned-independent-depth",heldout:true};
         let profile=json!({"maximumHeldoutDepthPixels":3,"maximumDepthErrorMetres":0.005,"minimumComparableFraction":1.,
             "minimumAgreementFraction":1.,"maximumMismatchFraction":0.});
         let first=[[-1.,-1.,4.],[-1.,1.,4.],[1.,-1.,4.]];

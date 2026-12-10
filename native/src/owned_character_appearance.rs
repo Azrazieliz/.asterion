@@ -19,11 +19,11 @@ pub(super) fn semantic_surface_studies(request:&Value,field:&Value,diffuse:&Valu
 }
 
 pub(super) fn export_editable_reconstruction(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    independent_body::export_editable_reconstruction(request,policy,b,c)
+    equipment_membership::export_editable_reconstruction(request,policy,b,c)
 }
 
 pub(super) fn edit_hidden_completion(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    independent_body::edit_hidden_completion(request,policy,b,c)
+    equipment_membership::edit_hidden_completion(request,policy,b,c)
 }
 
 pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -637,7 +637,7 @@ mod tests{
         let without_depth=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,false,&layer,&mut b,&c).unwrap();
         assert_eq!(without_depth["semanticRegions"]["faceAssignments"],json!([null,null]));
         for view in &mut views{
-            view.front_depth=Some(super::super::DepthField::Registered(vec![Some([3.999,4.001]);view.width*view.height]));
+            view.front_depth=Some(super::super::DepthField::Registered(super::super::depth::DepthRaster::fixture(vec![4000;view.width*view.height],0.001,0.,0.001,vec![0])));
         }
         let supported=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,false,&layer,&mut b,&c).unwrap();
         assert_eq!(supported["semanticRegions"]["faceAssignments"][0]["feature"],"char:feature-cloak");

@@ -402,7 +402,7 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 .ok_or("E_LIMIT: simultaneously retained editable appearance and original checks")?;
             b.reserve(returned)?;
             let gloss=if has_gloss{
-                let got=gloss::fit(&captures,asset,mesh,owner,&colors,&observed,None,&faces,&tree,&p,&policy["directionalGloss"],None,b,c)?;
+                let got=gloss::fit(&captures,asset,mesh,owner,&colors,&observed_vertices,None,&faces,&tree,&p,&policy["directionalGloss"],None,b,c)?;
                 b.reserve(crate::native_program::value_bytes(&got,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;got
             }else{Value::Null};
             let roughness=gloss["roughness"].as_f64().unwrap_or(1.);
