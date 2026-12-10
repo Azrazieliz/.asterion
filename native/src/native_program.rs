@@ -4,7 +4,7 @@
 //! interpreter cannot open a path, acquire data, publish, or fit a receiver.
 use crate::{operative::{self,Budget,contracts::{self,Truth}},Result};
 use serde_json::{json,Value};
-use std::collections::{BTreeMap,BTreeSet};
+use std::{borrow::Cow,collections::{BTreeMap,BTreeSet}};
 use unicode_normalization::UnicodeNormalization;
 use sha2::{Digest,Sha256};
 #[path="native_assignment.rs"]pub(crate) mod assignment;
@@ -254,7 +254,7 @@ pub(crate) fn canonical_extent(value:&Value,limit:u64,depth:u32)->Result<(u64,u6
         Value::Null=>(VALUE_BYTES,4),Value::Bool(true)=>(VALUE_BYTES,4),Value::Bool(false)=>(VALUE_BYTES,5),Value::Number(n)=>(VALUE_BYTES,if n.is_f64()&&n.as_f64()==Some(0.0){3}else{n.to_string().len()as u64}),
     })
 }
-impl Machine<'_,'_,'_>{
+impl<'a,'b,'c> Machine<'a,'b,'c>{
     fn settle_memory_work(&mut self)->Result<()>{
         let observed=self.memory.work.checked_sub(self.memory.reported).ok_or("E_INVARIANT: symbolic allocation work receipt")?;
         let admissible=observed.min(self.budget.limits.work.saturating_sub(self.budget.work));
@@ -356,6 +356,27 @@ impl Machine<'_,'_,'_>{
         if vector{Ok(Value::Array(x.into_iter().map(finite).collect::<Result<_>>()?))}
         else{let mut result=Vec::new();result.try_reserve_exact(n)?;for values in x.chunks_exact(m){result.push(Value::Array(values.iter().map(|v|finite(*v)).collect::<Result<_>>()?));}Ok(Value::Array(result))}
     }
+    // Immutable input, constants and live lexical bindings are already
+    // admitted in the retained workspace. Read-only selection does not
+    // allocate another copy of their complete trees.
+    fn read_operand<'v>(&mut self,e:&'v Value,scope:&'v Scope,depth:u32)->Result<Cow<'v,Value>> where 'a:'v{
+        let op=name(e,"op")?;
+        if !matches!(op,"input"|"const"|"var"){return Ok(Cow::Owned(self.eval(e,scope,depth)?));}
+        self.account_memory_work()?;self.budget.charge(1,0)?;
+        if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: native program depth".into());}
+        let borrowed=match op{
+            "input"=>{
+                let path=e["path"].as_str().unwrap_or("");
+                self.budget.charge(u64::try_from(path.len())?,0)?;
+                self.memory.reserve(u64::try_from(path.len())?.checked_add(64).ok_or("E_LIMIT: input pointer scratch")?)?;
+                self.input.pointer(path).ok_or("E_PATH: native input selection")?
+            },
+            "const"=>e.get("value").ok_or("E_TYPE: constant body")?,
+            "var"=>scope.get(name(e,"name")?).ok_or("E_TYPE: unbound native variable")?,
+            _=>unreachable!(),
+        };
+        Ok(Cow::Borrowed(borrowed))
+    }
     fn eval(&mut self,e:&Value,scope:&Scope,depth:u32)->Result<Value>{
         self.account_memory_work()?;
         let before=self.memory.live;let trace_before=self.trace_bytes;let result=self.eval_inner(e,scope,depth);
@@ -400,7 +421,7 @@ impl Machine<'_,'_,'_>{
                 }Value::Object(result)
             }
             "get"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;
+                let value=self.read_operand(&e["value"],scope,depth+1)?;
                 let evaluated_path;
                 let path=if let Some(path)=e["path"].as_str(){path}else{evaluated_path=self.eval(&e["path"],scope,depth+1)?;evaluated_path.as_str().ok_or("E_TYPE: computed JSON pointer")?};
                 if !path.is_empty()&&!path.starts_with('/'){return Err("E_PATH: JSON pointer must be empty or begin with slash".into());}
@@ -409,18 +430,18 @@ impl Machine<'_,'_,'_>{
                 }}
             }
             "at"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;let key=self.eval(&e["key"],scope,depth+1)?;
-                let result=match (&value,&key){
+                let value=self.read_operand(&e["value"],scope,depth+1)?;let key=self.eval(&e["key"],scope,depth+1)?;
+                let result=match (&*value,&key){
                     (Value::Object(o),Value::String(k))=>o.get(k),
                     (Value::Array(a),Value::Number(n))=>n.as_u64().and_then(|n|usize::try_from(n).ok()).and_then(|n|a.get(n)),_=>None,
                 }.ok_or("E_PATH: program index")?;self.memory.copy(result)?
             }
             "length"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;
-                json!(match value{Value::Array(a)=>a.len(),Value::Object(o)=>o.len(),Value::String(s)=>s.chars().count(),_=>return Err("E_TYPE: length operand".into())})
+                let value=self.read_operand(&e["value"],scope,depth+1)?;
+                json!(match &*value{Value::Array(a)=>a.len(),Value::Object(o)=>o.len(),Value::String(s)=>{self.budget.charge(u64::try_from(s.len())?,0)?;s.chars().count()},_=>return Err("E_TYPE: length operand".into())})
             }
             "keys"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;
+                let value=self.read_operand(&e["value"],scope,depth+1)?;
                 Value::Array(value.as_object().ok_or("E_TYPE: keys operand")?.keys().map(|k|{self.memory.slot(k)?;Ok(json!(k))}).collect::<Result<_>>()?)
             }
             "normalize"=>{
@@ -594,7 +615,7 @@ impl Machine<'_,'_,'_>{
                 }Value::Object(result)
             }
             "map"|"filter"|"fold"=>{
-                let items=self.eval(&e["value"],scope,depth+1)?;let mut output=Vec::new();let mut output_heap=0u64;
+                let items=self.read_operand(&e["value"],scope,depth+1)?;let mut output=Vec::new();let mut output_heap=0u64;
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;
                 let folding=e["op"]=="fold";
                 let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");let accumulator_name=e["accumulatorName"].as_str().unwrap_or("acc");
@@ -625,7 +646,7 @@ impl Machine<'_,'_,'_>{
             "group"=>{
                 // Generic keyed collection processing. Canonical keys order
                 // the groups; source iteration orders each group's actual rows.
-                let items=self.eval(&e["value"],scope,depth+1)?;let items=list(&items)?;
+                let items=self.read_operand(&e["value"],scope,depth+1)?;let items=list(&items)?;
                 let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");
                 if item_name==index_name{return Err("E_TYPE: group item/index bindings must differ".into());}
                 let mut groups:BTreeMap<Vec<u8>,(Value,Vec<Value>)>=BTreeMap::new();
@@ -683,7 +704,7 @@ impl Machine<'_,'_,'_>{
             }
             "sort"|"unique"=>{
                 let numeric_order=match e["order"].as_str(){None if e["order"].is_null()=>false,Some("canonical")=>false,Some("numeric")=>true,_=>return Err("E_TYPE: native sort order must be canonical or numeric".into())};
-                let value=self.eval(&e["value"],scope,depth+1)?;let mut indexed=Vec::new();let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=0u64;
+                let value=self.read_operand(&e["value"],scope,depth+1)?;let mut indexed=Vec::new();let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=0u64;
                 for(i,value)in list(&value)?.iter().enumerate(){
                     let key=if let Some(key)=e.get("key"){
                         let mut local=self.memory.scope(scope)?;self.memory.slot("item")?;local.insert("item".into(),self.memory.copy(value)?);self.eval(key,&local,depth+1)?
@@ -1924,6 +1945,19 @@ mod tests{
         assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());
         let mut permissive=source.clone();permissive["body"]["pivotTolerance"]=json!(1e-16);
         assert_eq!(run(&permissive,&json!({"a":[[1.0,0.0],[0.0,1e-14]],"b":[1.0,1e-14]}),limits(),&AtomicBool::new(false))?,json!([1.0,1.0]));Ok(())
+    }
+    #[test]
+    fn repeated_indexing_borrows_the_admitted_source_without_copying_the_array()->Result<()>{
+        let input=json!({"owned":(0..30000).collect::<Vec<_>>()});
+        let source=program(json!({"op":"map","value":{"op":"range","start":{"op":"const","value":0},"end":{"op":"const","value":512}},
+            "body":{"op":"at","value":{"op":"input","path":"/owned"},"key":{"op":"var","name":"item"}}}));
+        let mut bounded=limits();bounded.work=200_000;
+        assert_eq!(run(&source,&input,bounded.clone(),&AtomicBool::new(false))?,json!((0..512).collect::<Vec<_>>()));
+        let mut invalid=source.clone();invalid["body"]["body"]["key"]=json!({"op":"const","value":30000});
+        assert!(run(&invalid,&input,bounded.clone(),&AtomicBool::new(false)).is_err());
+        let mut insufficient=bounded.clone();insufficient.memory_bytes=64<<10;
+        assert!(run(&source,&input,insufficient,&AtomicBool::new(false)).is_err());
+        assert!(run(&source,&input,bounded,&AtomicBool::new(true)).is_err());Ok(())
     }
     #[test]
     fn computed_pointer_is_scoped_to_the_evaluated_owned_value()->Result<()>{
