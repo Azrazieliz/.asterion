@@ -351,6 +351,21 @@ fn mp4_packet_table(source:&mut impl ImageByteSource,kind:[u8;4],start:usize,end
                 b.charge(1,c)?;mp4_packet_bound(mp4_word(source,first+4*i,end)?,packet)?;
             }}
         },
+        b"stts"|b"stsc"|b"stco"|b"co64"=>{
+            let count=usize::try_from(mp4_word(source,offset(4)?,end)?)?;
+            let (encoded,resident)=match &kind{b"stsc"=>(12,16),b"stco"=>(4,4),_=>(8,8)};
+            if offset(8)?.checked_add(product(count,encoded)?).is_none_or(|z|z>end){
+                return Err("E_TRUNCATED: original MP4 demux resident table declaration".into());
+            }
+            // The complete physical moov extent is already admitted and
+            // retained by the worker's 8x metadata workspace reservation.
+            // These fixed-width tables expand by at most 16/12, so they
+            // cannot exceed that aggregate reservation by declaring a count.
+            if u64::try_from(product(count,resident)?)?>b.max_bytes.saturating_sub(b.live_bytes){
+                return Err("E_BUDGET: original MP4 demux resident table".into());
+            }
+            b.charge(u64::try_from(count)?.checked_mul(2).ok_or("E_LIMIT: original MP4 demux table work")?,c)?;
+        },
         b"trex"=>{mp4_packet_bound(mp4_word(source,offset(16)?,end)?,packet)?;},
         b"tfhd"=>{
             let mut field=8usize;
@@ -413,7 +428,7 @@ fn inspect_mp4_size_authorities(source:&mut impl ImageByteSource,mut at:usize,en
             (b"mdia",b"minf")|(b"minf",b"stbl")|(b"moof",b"traf")=>{
                 inspect_mp4_size_authorities(source,start,next,tag,depth+1,maximum,packet,b,c)?;
             },
-            (b"stbl",b"stsz")|(b"mvex",b"trex")|(b"traf",b"tfhd"|b"trun")=>{
+            (b"stbl",b"stsz"|b"stts"|b"stsc"|b"stco"|b"co64")|(b"mvex",b"trex")|(b"traf",b"tfhd"|b"trun")=>{
                 mp4_packet_table(source,tag,start,next,packet,b,c)?;
             },
             _=>{},
@@ -549,6 +564,23 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
 mod future_tests{
     use super::*;
     use crate::operative::Limits;
+    #[test]
+    fn original_mp4_resident_tables_use_authenticated_rows_and_charge_their_work()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        for (kind,width) in [(*b"stts",8),(*b"stsc",12),(*b"stco",4),(*b"co64",8)]{
+            let mut rows=vec![0u8;8+2*width];
+            rows[4..8].copy_from_slice(&2u32.to_be_bytes());
+            let mut b=owned_inference::Budget::new(1<<20,1<<20);
+            mp4_packet_table(&mut crate::owned_video::SliceSource(&rows),kind,0,rows.len(),1024,&mut b,&cancel)?;
+            assert_eq!(b.work,4);
+            let mut small=owned_inference::Budget::new(1,1<<20);
+            assert!(mp4_packet_table(&mut crate::owned_video::SliceSource(&rows),kind,0,rows.len(),1024,&mut small,&cancel).is_err());
+            let limit=rows.len()-1;
+            assert!(mp4_packet_table(&mut crate::owned_video::SliceSource(&rows[..limit]),kind,0,limit,1024,&mut b,&cancel).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn original_mp4_admits_normal_and_fragment_packet_extents_before_decoder_use()->Result<()>{
         fn atom(tag:&[u8;4],body:Vec<u8>)->Vec<u8>{
