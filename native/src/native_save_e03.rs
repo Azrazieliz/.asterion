@@ -17,6 +17,22 @@ impl ConventionalAuthority{
     }
 }
 
+/// An independently inspectable native mesh deliberately has no primary
+/// media resource. Its single conventional alternate is still saveable.
+/// Never confuse that alternate with the native viewport's authority.
+fn conventional_glb_export(result:&Value)->Result<&Value>{
+    let export=result["exports"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
+        .filter(|row|row["format"]=="glb"&&row["resource"].as_str().is_some_and(|s|!s.is_empty()))
+        .ok_or("E_EVIDENCE: exact single retained producer GLB export")?;
+    if result.get("resource").is_some_and(|value|!value.is_null()&&*value!=export["resource"]){
+        return Err("E_INTEGRITY: primary mesh resource and conventional alternate disagree".into());
+    }
+    if result["resource"].is_null()&&result["nativeStateRetained"]!=true{
+        return Err("E_EVIDENCE: missing native primary media requires actual retained editable scene state".into());
+    }
+    Ok(export)
+}
+
 fn retire_unselected_character_view_offer(value:&mut Value){
     for pointer in ["/nativeCharacterSource","/asset/nativeCharacterSource","/surfaceSourceAsset/nativeCharacterSource"]{
         if let Some(record)=value.pointer_mut(pointer).and_then(Value::as_object_mut){
@@ -266,7 +282,7 @@ impl NativeSession{
         let result=&self.generated.get(id).ok_or("E_REFERENT: exact authorized source-derived output retired")?["payload"];
         let construction=operative::field(result,"construction")?;
         let payload=&self.generated.get(construction).ok_or("E_REFERENT: exact independently verified source-derived geometry retired")?["payload"];
-        if result["resource"]!=resource||actual["construction"]!=construction{
+        if conventional_glb_export(result)?["resource"]!=resource||actual["construction"]!=construction{
             return Err("E_EVIDENCE: the same retained source asset and GLB must still authorize publication".into());
         }
         let authority=self.admit_conventional_save(id,result,construction,payload,resource,actual,cancel)?;
@@ -294,7 +310,7 @@ impl NativeSession{
         }
         self.retained_output_right(id,body,"local").ok()?;
         self.retained_output_right(id,body,"export").ok()?;
-        let resource=body["resource"].as_str()?;
+        let resource=conventional_glb_export(body).ok()?["resource"].as_str()?;
         let construction=body["construction"].as_str()?;
         let (artifact,_)=self.retained_local_e03_media(resource).ok()?;
         let constructed=self.generated.get(construction)?;
@@ -308,8 +324,6 @@ impl NativeSession{
         }
         let cancel=AtomicBool::new(false);
         self.admit_conventional_save(id,body,construction,payload,resource,artifact,&cancel).ok()?;
-        let exports=body["exports"].as_array().filter(|rows|rows.len()==1)?;
-        if exports[0]["format"]!="glb"||exports[0]["resource"]!=resource{return None;}
         Some(json!({"object":id,"namespace":self.source.namespace(),"revision":self.source.revision()}))
     }
 
@@ -431,7 +445,8 @@ impl NativeSession{
         self.retained_output_right(output_id,result,"local")?;
         self.retained_output_right(output_id,result,"export")?;
         let old_construction=operative::field(result,"construction")?;
-        let old_resource=operative::field(result,"resource")?;
+        let export=conventional_glb_export(result)?;
+        let old_resource=operative::field(export,"resource")?;
         let (artifact,buffer)=self.retained_local_e03_media(old_resource)?;
         let construction=self.generated.get(old_construction).ok_or("E_REFERENT: actual verified E03 construction")?;
         let payload=&construction["payload"];
@@ -447,9 +462,6 @@ impl NativeSession{
         let measured_sheet_verification=if producer.strip_prefix("produce/measured-portable-sheet/").is_some_and(|label|!label.is_empty()){
             Some(self.verify_saved_portable_sheet(payload,buffer,b,&cancel)?)
         }else{None};
-        let export=result["exports"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
-            .filter(|row|row["format"]=="glb"&&row["resource"]==old_resource)
-            .ok_or("E_EVIDENCE: exact retained producer GLB export")?;
         let owner=self.source.reader.manifest().manifest.namespace;
         let namespace=owner.to_string();
         let output_id_new=save_id(owner,output_id,"result").to_string();
@@ -510,7 +522,8 @@ impl NativeSession{
                 compatible_retained_root(item,0,b)?;
             }
         }
-        saved_mesh["resource"]=json!(resource_id);saved_mesh["construction"]=json!(construction_id);
+        if !result["resource"].is_null(){saved_mesh["resource"]=json!(resource_id);}
+        saved_mesh["construction"]=json!(construction_id);
         saved_mesh["exports"][0]["resource"]=json!(resource_id);
         let resource=record(&namespace,&resource_id,"native:resource",json!({"size":artifact["size"],"mime":artifact["mime"],
             "sha256":artifact["sha256"],"filename":export["filename"],"construction":construction_id,"chunks":chunks,
@@ -722,5 +735,26 @@ impl NativeSession{
         let mut result=self.publish(&candidate,expected,b)?;
         result["savedScene"]=ids;result["candidateRevision"]=candidate_revision;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod conventional_save_authority_tests{
+    use super::*;
+    #[test]
+    fn exact_alternate_glb_does_not_replace_independent_native_view_authority()->Result<()>{
+        let independent=json!({"nativeStateRetained":true,"exports":[{"format":"glb","resource":"exact"}]});
+        assert_eq!(conventional_glb_export(&independent)?["resource"],"exact");
+        let primary=json!({"resource":"exact","exports":[{"format":"glb","resource":"exact"}]});
+        assert_eq!(conventional_glb_export(&primary)?["resource"],"exact");
+        let mut changed=independent.clone();changed["resource"]=json!("foreign");
+        assert!(conventional_glb_export(&changed).is_err());
+        let mut changed=independent.clone();changed["nativeStateRetained"]=json!(false);
+        assert!(conventional_glb_export(&changed).is_err());
+        let mut changed=independent.clone();changed["exports"][0]["format"]=json!("png");
+        assert!(conventional_glb_export(&changed).is_err());
+        let mut changed=independent.clone();changed["exports"].as_array_mut().unwrap().push(json!({"format":"glb","resource":"another"}));
+        assert!(conventional_glb_export(&changed).is_err());
+        Ok(())
     }
 }
