@@ -111,6 +111,7 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
             b.reserve(crate::native_program::value_bytes(&mark["evidence"],b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             b.reserve(u64::try_from(witness_revision.len()+witness_object.len()+landmark.len())?)?;
             let mut evidence_row=json!({"pixel":index,"role":mark["role"],"evidenceRoot":mark["evidence"],"worldOriginalSha256":original,
+                "worldSourceWork":mark["sourceWork"],"worldCaptureLineage":lineage,
                 "witnessRevision":witness_revision,"witnessObject":witness_object,"landmark":landmark});
             if automatic{
                 if x==0||x+1>=width||y==0||y+1>=height||mark["matchingObservation"].is_null(){

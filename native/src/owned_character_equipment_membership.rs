@@ -41,6 +41,38 @@ pub(super) fn acquire_element_skin(element:&Value,body:&Value,records:&Value,pol
 fn array(value:&Value)->Result<&[Value]>{
     value.as_array().map(Vec::as_slice).ok_or_else(||"E_BINDING: exact original measured metric array".into())
 }
+/// Geometry calibration can consume a different original without making
+/// that original a construction surface or held-out ray. Later appearance,
+/// pose and isolated-element evidence may not reuse that hidden dependency.
+fn metric_original_pins<'a>(candidate:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for label in ["constructiveEvidence","validationEvidence"]{
+        let rows=candidate[label].as_array().filter(|v|!v.is_empty())
+            .ok_or("E_EVIDENCE: complete original metric geometry fitting and validation provenance")?;
+        for row in rows{
+            let capture=&row["capture"];
+            for id in [&row["sourceGroup"],&row["sha256"],&capture["sourceWork"]].into_iter()
+                .chain(capture["captureLineage"].as_array().filter(|v|!v.is_empty())
+                    .ok_or("E_EVIDENCE: actual metric capture lineage")?){
+                b.charge(32,c)?;add(pins,key(id)?,b)?;
+            }
+            if let Some(calibration)=row.get("calibrationSources"){
+                for original in array(calibration)?{
+                    b.charge(64,c)?;
+                    add(pins,key(&original["evidenceRoot"])?,b)?;
+                    add(pins,digest_pin(&original["sourceMediaSha256"])?,b)?;
+                    if let Some(work)=original.get("sourceWork").filter(|v|!v.is_null()){
+                        add(pins,key(work)?,b)?;
+                    }
+                    if let Some(lines)=original.get("captureLineage"){
+                        for id in array(lines)?{b.charge(32,c)?;add(pins,key(id)?,b)?;}
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn bind_metric_body(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let scope=&candidate["scope"];
@@ -63,17 +95,7 @@ pub(super) fn bind_metric_body(candidate:&Value,request:&Value,policy:&Value,b:&
     let _=digest_pin(&candidate["source"]["candidateDigest"])?;
     let fitted=b.with_live_scope(|b|->Result<Value>{
         let mut occupied=BTreeSet::new();
-        for label in ["constructiveEvidence","validationEvidence"]{
-            let admitted=candidate[label].as_array().filter(|v|!v.is_empty())
-                .ok_or("E_EVIDENCE: complete original metric geometry fitting and validation provenance")?;
-            for row in admitted{
-                let capture=&row["capture"];
-                for evidence in [&row["sourceGroup"],&row["sha256"],&capture["sourceWork"]].into_iter()
-                    .chain(capture["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual metric capture lineage")?){
-                    b.charge(32,c)?;add(&mut occupied,key(evidence)?,b)?;
-                }
-            }
-        }
+        metric_original_pins(candidate,&mut occupied,b,c)?;
         let bytes=crate::native_program::value_bytes(representation,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(bytes.checked_add(2048).ok_or("E_LIMIT: actual retained metric rest geometry")?)?;
         b.charge(bytes.div_ceil(16)+1,c)?;

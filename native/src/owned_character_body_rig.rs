@@ -839,6 +839,12 @@ mod tests{
         assert_eq!(result["components"][0]["triangles"],body["components"][0]["triangles"]);
         assert_eq!(result["components"][0]["weights"],rig["nativeRiggedBody"]["components"][0]["weights"]);
         assert_eq!(result["originalOpenDepthEvidence"],candidate["originalOpenDepthEvidence"]);
+        let mut reused_calibration=candidate.clone();
+        let same_original=&request["bodyRigBinding"]["rig"]["sourceMediaSha256"];
+        reused_calibration["constructiveEvidence"][0]["calibrationSources"]=json!([{
+            "evidenceRoot":"separate-labelled-world-calibration","sourceMediaSha256":same_original,
+            "sourceWork":"calibration-only-work","captureLineage":["calibration-only-original"]}]);
+        assert!(super::super::bind_metric_body(&reused_calibration,&request,&policy,&mut b,&c).is_err());
         candidate["originalOpenDepthEvidence"]["components"][0]["heldout"][0]["direction"][2]=json!(1.2);
         assert!(super::super::bind_metric_body(&candidate,&request,&policy,&mut b,&c).is_err());
         Ok(())

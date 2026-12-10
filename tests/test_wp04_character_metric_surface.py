@@ -1080,7 +1080,7 @@ def test_noisy_original_frame_enrollment_needs_complete_fit_search_and_disjoint_
         validate_frame_registration(registration,digest,"world",roots,lambda v:isinstance(v,str) and bool(v))
 
 def test_native_automatic_metric_frame_keeps_calibration_only_originals_out_of_surface_sources():
-    from asterion.knowledge_character_metric_surface import creator_metric_roster,prepare_metric_surface
+    from asterion.knowledge_character_metric_surface import creator_metric_roster,metric_enrollment_occupied,prepare_metric_surface
     from asterion.knowledge_providers import _validate_program
 
     profile,scope=setup_profile()
@@ -1112,6 +1112,7 @@ def test_native_automatic_metric_frame_keeps_calibration_only_originals_out_of_s
     assert set(row["calibrationOriginals"])=={"world-fit","world-check"}
     roster,_=creator_metric_roster(row)
     assert len(roster)==4
+    assert {"fit-root","check-root","world-fit","world-check","c"*64,"d"*64}<=metric_enrollment_occupied(row,roster)
     assembly=Enrollment()
     install_metric_surface(assembly,profile,roots)
     program=assembly.programs["character.surface.infer-metric-solid"]

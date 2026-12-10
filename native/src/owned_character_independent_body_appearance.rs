@@ -823,19 +823,7 @@ pub(super) fn fit_creator_metric_appearance(candidate:&Value,request:&Value,poli
         }
         let _=digest_pin(&candidate["source"]["candidateDigest"])?;
         let mut occupied=BTreeSet::new();
-        for label in ["constructiveEvidence","validationEvidence"]{
-            let originals=candidate[label].as_array().filter(|v|!v.is_empty())
-                .ok_or("E_EVIDENCE: complete independent original geometry roster")?;
-            for original in originals{
-                insert(&mut occupied,&original["sourceGroup"],b,c)?;
-                insert(&mut occupied,&original["sha256"],b,c)?;
-                let capture=&original["capture"];
-                insert(&mut occupied,&capture["sourceWork"],b,c)?;
-                for line in capture["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact metric original lineage")?{
-                    insert(&mut occupied,line,b,c)?;
-                }
-            }
-        }
+        super::metric_original_pins(candidate,&mut occupied,b,c)?;
         if let Some(bank)=request.get("disjointFromRigCaptures").filter(|row|!row.is_null()){
             if bank["rig"].is_null(){return Err("E_EVIDENCE: exact Creator rig source evidence to exclude from material".into());}
             let poses=bank["poses"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact Creator rig pose evidence to exclude from material")?;

@@ -35,9 +35,14 @@ def metric_originals(candidate, role):
     reports=G(candidate,"/diagnostics/sources")
     if role=="heldout":
         reports=Concat(reports,G(candidate,"/diagnostics/hiddenCompletion/selectionCaptures",C([])))
+    mark=V("calibrationMark")
     return Map(Filter(reports,Q("eq",G(V("item"),"/partition"),C(role))),
         R(sourceGroup=G(V("item"),"/sourceGroup"),sha256=G(V("item"),"/sha256"),
-            capture=G(V("item"),"/independentCaptureScope")))
+            capture=G(V("item"),"/independentCaptureScope"),
+            calibrationSources=Map(G(V("item"),"/calibrationRegistration/actualCalibrationWorldLandmarks",C([])),
+                R(evidenceRoot=G(mark,"/evidenceRoot"),sourceMediaSha256=G(mark,"/worldOriginalSha256"),
+                    sourceWork=G(mark,"/worldSourceWork",C(None)),captureLineage=G(mark,"/worldCaptureLineage",C([]))),
+                "calibrationMark")))
 
 
 def install_retained_metric_surfaces(assembly, retained, prepared, authorized):
@@ -170,9 +175,7 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
                 or config is None or isinstance(raw,dict) and "measuredAttachmentRegion" in raw):
             fail("invalid_character_metric_surface","Metric rigging needs the actual exact rest pose and full enrolled bare configuration")
         membership={"registeredPoseSha256":rest,"characterForm":enrolled["canonicalForm"],"bareConfigurationSha256":config}
-        roster,_=creator_metric_roster(prepared[key])
-        already_used={row[field] for row in prepared[key]["originals"] for field in ("evidenceRoot","sha256")}
-        already_used.update(tuple(row["handle"][k] for k in ("namespace","revision","object")) for row in roster)
+        already_used=metric_enrollment_occupied(prepared[key])
         policy,sources=prepare_body_rig(raw,membership,authorized,already_used)
         original=body_rig_functions(policy,sources)
         aliases={name:f"metric.rig.{index}.{name.rsplit('.',1)[-1]}" for name in original}
@@ -865,6 +868,20 @@ def creator_metric_roster(entry):
         add(witness,witness["sha256"],root)
     return roster,add
 
+def metric_enrollment_occupied(entry,roster=None):
+    """Exclude geometry and all its calibration originals from subsequent evidence lanes."""
+    if roster is None:
+        roster,_=creator_metric_roster(entry)
+    used={tuple(pin["handle"][key] for key in ("namespace","revision","object")) for pin in roster}
+    for pin in roster:
+        used.update(pin[field] for field in ("evidenceRoot","sha256") if pin.get(field) is not None)
+    for row in entry["originals"]:
+        used.update((row["evidenceRoot"],row["sha256"]))
+        for root,original in row.get("frameRegistration",{}).get("worldCaptures",{}).items():
+            used.update((root,original["sourceMediaSha256"]))
+    return used
+
+
 def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
     """Compile the real measured reconstruction before the target K01 exists."""
     if enrollment is None:
@@ -900,8 +917,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             scope=entry["scope"]
             enrolled=row["scopes"][key]
             material=rig=None
-            occupied={v for original in entry["originals"] for v in (original["evidenceRoot"],original["sha256"])}
-            occupied.update(tuple(pin["handle"][k] for k in ("namespace","revision","object")) for pin in roster)
+            occupied=metric_enrollment_occupied(entry,roster)
             bindings=[("scope",G(V("metric"),"/scope")),
                 ("retainedCandidate",R(state=T(Q("eq",G(V("metric"),"/state"),C(METRIC_OBSERVED_PATCH)),
                     C("retained-independently-observed-open-metric-surface"),C("retained-supported-metric-surface")),
