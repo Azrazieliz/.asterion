@@ -68,13 +68,15 @@ fn valid_angle(angle:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     }
     Ok(())
 }
-fn valid_spatial(matrix:[[&Value;3];3],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn valid_spatial(matrix:[[&Value;3];3],solved:bool,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let limits=[super::size(&program["maximumExpressionDepth"])?,super::size(&program["maximumExpressionNodes"])?];
     let mut count=0;
+    let mut kind=0;
     for term in matrix.iter().flatten(){
-        if !prescribed(term,0,limits,&mut count,b,c)?{
-            return Err("E_SCOPE: proper 3D material orientation must be prescribed, independent of solved coordinates and velocities".into());
-        }
+        kind|=super::friction::dependencies(term,limits,0,&mut count,b,c)?;
+    }
+    if kind&2!=0||(kind&1!=0)!=solved{
+        return Err("E_SCOPE: proper original orientation must match its signed prescribed/solved position domain, never a velocity-dependent gauge".into());
     }
     Ok(())
 }
@@ -122,7 +124,7 @@ impl<'a> Carrier<'a>{
             valid_angle(value,program,b,c)?;
             Some(value)
         }else if chart.proper_spatial(){
-            valid_spatial(matrix,program,b,c)?;
+            valid_spatial(matrix,false,program,b,c)?;
             None
         }else{return Err("E_BINDING: actual moving support needs a proper carrier".into());};
         let mut locals=[first;6];
@@ -173,7 +175,7 @@ impl<'a> Carrier<'a>{
                     .ok_or("E_BINDING: actual body needs its own proper world rotation")?;
                 valid_angle(value,program,b,c)?;Some(value)
             }else if chart.independent_spatial_body(){
-                valid_spatial(body_matrix,program,b,c)?;None
+                valid_spatial(body_matrix,chart.solved_spatial_body(),program,b,c)?;None
             }else{return Err("E_BINDING: actual independent body needs its own independently signed proper orientation".into());};
             let mut offsets=[offset;3];
             for k in 0..3{
@@ -322,6 +324,10 @@ impl<'a> Carrier<'a>{
                 if !angle.defined||!rate.defined{return Ok(None);}
                 Some(rate)
             }else{
+                // Read the original independent body transform against
+                // the actual retained configuration, not against the
+                // support orientation or a producer-supplied pose. This
+                // matters for every nonfocal corner of a solved-pose body.
                 if !super::collision::proper_contact_rotation(body.matrix,state,program,b,c)?{return Ok(None);}
                 None
             };

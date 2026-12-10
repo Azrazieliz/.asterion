@@ -2779,11 +2779,13 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "areaSquareMetres":bounds.area,"projectionAxis":bounds.projection_axis,
             "method":bounds.method,"metricFrame":bounds.frame,
             "scope":"certified-geometric-overlap-not-identified-loaded-area"}));
+        let solved_spatial=law.and_then(|law|law.moving_cartesian_face).is_some_and(|chart|chart.solved_spatial_body());
         let rotating_material=rotating_face_frame.map(|(axes,normal,rate,body,rotor)|json!({"rotationAndLocalNormalAxes":axes,
             "signedWorldUnitNormalBounds":normal.map(|v|[v.low,v.high]),"angleRateRadiansPerSecond":rate.map(|r|[r.low,r.high]),
             "originalPrescribedProperSpatialCarrier":axes[0].is_none(),
             "independentWorldBodyRotationAxis":body.and_then(|value|value.0),
-            "originalIndependentPrescribedProperSpatialBody":body.is_some_and(|value|value.0.is_none()),
+            "originalIndependentPrescribedProperSpatialBody":body.is_some_and(|value|value.0.is_none())&&!solved_spatial,
+            "originalIndependentSolvedProperSpatialBody":body.is_some_and(|value|value.0.is_none())&&solved_spatial,
             "independentBodyAngleRateRadiansPerSecond":body.and_then(|(_,(_,value,_))|value).map(|rate|[rate.low,rate.high]),
             "actualIndependentBodyCornerNormalGapMetres":body.map(|(_, (margins,_,_))|margins.map(|v|[v.low,v.high])),
             "actualIndependentBodyMaterialAnchorMetres":body.map(|(_,(_,_,anchor))|anchor),
@@ -3610,7 +3612,10 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         let body_rate=&frame["independentBodyAngleRateRadiansPerSecond"];
         let body_margins=&frame["actualIndependentBodyCornerNormalGapMetres"];
         let body_anchor=&frame["actualIndependentBodyMaterialAnchorMetres"];
-        let spatial_body=frame["originalIndependentPrescribedProperSpatialBody"]==true;
+        let prescribed_spatial_body=frame["originalIndependentPrescribedProperSpatialBody"]==true;
+        let solved_spatial_body=frame["originalIndependentSolvedProperSpatialBody"]==true;
+        if prescribed_spatial_body&&solved_spatial_body{return Ok(false);}
+        let spatial_body=prescribed_spatial_body||solved_spatial_body;
         if kind==Some(FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND){
             let anchor=body_anchor.as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: signed independent rotating body's actual material anchor")?;
             for coordinate in anchor{real(coordinate)?;}

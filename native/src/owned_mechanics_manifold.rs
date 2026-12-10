@@ -462,7 +462,8 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     if rotor!=model.frame.cartesian_face.and_then(|face|face.body_local_rotor())||
         seat.is_some_and(|value|value.configuration_rotor)!=model.frame.cartesian_face.is_some_and(|face|face.solved_rotor()){return Ok(None);}
     let independent_body=seat.and_then(|value|value.independent_body_rotation);
-    if independent_body!=model.frame.cartesian_face.and_then(|face|face.independent_body_rotation()){return Ok(None);}
+    if independent_body!=model.frame.cartesian_face.and_then(|face|face.independent_body_rotation())||
+        seat.is_some_and(|value|value.solved_spatial_body)!=model.frame.cartesian_face.is_some_and(|face|face.solved_spatial_body()){return Ok(None);}
     if rotating!=model.frame.cartesian_face.and_then(|face|face.rotating_scope()){return Ok(None);}
     if rotating.is_none(){
     let mut basis=[[exact(0.);3];3];
@@ -1278,7 +1279,8 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                             "actualReopenedFaceMaterialWeights":seat.cartesian_face_weights.map(|row|row.map(|v|[v.low,v.high])),
                             "actualFixedWorldNormalDirection":seat.fixed_world_normal_direction,
                             "actualCoRotatingMaterialAxes":seat.rotating_scope,"actualIndependentWorldBodyRotationAxis":seat.independent_body_rotation.flatten(),
-                            "actualIndependentPrescribedProperSpatialBody":seat.independent_body_rotation==Some(None),"actualBodyLocalRotorAxis":seat.body_local_rotor,
+                            "actualIndependentPrescribedProperSpatialBody":seat.independent_body_rotation==Some(None)&&!seat.solved_spatial_body,
+                            "actualIndependentSolvedProperSpatialBody":seat.solved_spatial_body,"actualBodyLocalRotorAxis":seat.body_local_rotor,
                             "actualConfigurationDrivenLocalRotor":seat.configuration_rotor,
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
