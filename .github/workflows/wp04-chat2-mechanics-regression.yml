@@ -1,0 +1,27 @@
+name: WP04 chat 2 mechanics targeted regression
+on:
+  push:
+    branches:
+      - implementation/wp04-chat2-contact-impacts-fluids
+permissions:
+  contents: read
+jobs:
+  mechanics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-chat2-mechanics-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}
+      - name: Coupled configuration-dependent impact positive and negative checks
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib configuration_dependent_coupled_discovery_ -- --nocapture
+      - name: Existing coupled moving-support impact regression
+        if: always()
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib simultaneous_exact_discovery_preserves_each_mixed_material_law_across_the_real_flight -- --nocapture
+      - name: Existing configuration-dependent inertia regression
+        if: always()
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib coupled_cartesian_impact_reopens_configuration_inertia_at_original_clock -- --nocapture
