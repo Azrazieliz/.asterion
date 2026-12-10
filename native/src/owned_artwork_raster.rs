@@ -1423,6 +1423,12 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
     let planes=original_planes(program,input,&original,channels,b,c)?;
     let original_coverage=complete_planes(&planes,&original,b,c)?;
+    // Receipts expose the actual compositing order, not alphabetical region
+    // names. Keep a single charged view of the existing immutable catalog.
+    reserve(b,planes.len(),size_of::<(&(&str,u64),&OriginalPlane<'_>)>())?;
+    b.charge(u64::try_from(planes.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: original plane receipt ordering")?,c)?;
+    let mut plane_order=planes.iter().collect::<Vec<_>>();
+    plane_order.sort_unstable_by_key(|(key,_)|(key.1,key.0));
     let only_observed=planes.values().all(|plane|plane.inverse.is_none());
     let partial=planes.values().any(|plane|plane.partial);
     let maximum_layer_bank=program.get("maximumLearnedMaterialRegions").map(qty).transpose()?.unwrap_or(0);
@@ -1520,9 +1526,9 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "reappearanceProbes":reappearance_probes,
                 "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1",
                 "separatelyConditionedLayerCandidates":completion.layers.len(),
-                "independentlyObservedOriginalRenderPlanes":planes.iter().filter(|(_,plane)|plane.inverse.is_none()).map(|((region,layer),plane)|
+                "independentlyObservedOriginalRenderPlanes":plane_order.iter().copied().filter(|(_,plane)|plane.inverse.is_none()).map(|((region,layer),plane)|
                     json!({"region":region,"layer":layer,"sourceSha256":plane.sha})).collect::<Vec<_>>(),
-                "independentlyReconstructedRenderPlanes":planes.iter().filter_map(|((region,layer),plane)|plane.inverse.map(|proof|
+                "independentlyReconstructedRenderPlanes":plane_order.iter().copied().filter_map(|((region,layer),plane)|plane.inverse.map(|proof|
                     json!({"region":region,"layer":layer,"derivedSha256":plane.sha,"inverseCalibration":{
                         "fitComposites":proof["fitEvidence"].as_array().into_iter().flatten()
                             .map(|pair|&pair["composite"]["mediaSha256"]).collect::<Vec<_>>(),
@@ -1934,11 +1940,16 @@ mod future_indexed_artwork_raster_fixtures{
         let report=observe(&planned);
         assert_eq!(report["checkedFrames"],2);
         assert_eq!(report["layers"],json!([{"region":"possible hidden underpaint","layer":1}]));
-        assert_eq!(report["unknownCanvas"],false);
+        // A hidden RGBA layer has unknown intrinsic alpha. Until it is
+        // resolved, the canvas beneath it may also be exposed; discovering
+        // that dependency does not construct or certify any candidate pixels.
+        assert_eq!(report["unknownCanvas"],true);
         assert_eq!(report["constructedMedia"],false);
         assert!(report.get("media").is_none());
         planned["frames"][1]=planned["frames"][0].clone();
-        assert_eq!(observe(&planned)["layers"],json!([]));
+        let unchanged=observe(&planned);
+        assert_eq!(unchanged["layers"],json!([]));
+        assert_eq!(unchanged["unknownCanvas"],false);
         planned["emitMedia"]=json!(true);
         assert!(render(&program,&planned,&mut Budget::new(1<<24,1<<25),&c).is_err());
     }

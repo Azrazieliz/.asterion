@@ -253,8 +253,12 @@ impl NeighbourObservation{
                     b.charge(64,0)?;
                     if other==id{continue;}
                     if candidates==max_candidates{
-                        self.bounded_out+=1;self.verified+=accepted;self.cross_occluder+=cross;
-                        self.inconclusive+=unknown;self.largest=self.largest.max(largest);return Ok(());
+                        // A partially traversed neighbourhood is not a completed
+                        // independent comparison. Contradictions found in its
+                        // prefix have already rejected the candidate; positive
+                        // prefix witnesses must not promote the incomplete
+                        // neighbourhood or its apparent maximum drift.
+                        self.bounded_out+=1;return Ok(());
                     }
                     candidates+=1;
                     let [xx,yy]=other.position.map(f64::from_bits);

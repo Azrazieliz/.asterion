@@ -807,7 +807,9 @@ mod tests{
         let hidden=observe_state(&scope,&second,&times,&states,0,1,false,&program,3,0.001,16,Some(&bound),true,&mut b,&c).unwrap();
         assert_eq!(hidden["complete"],true);
         assert_eq!(hidden["expectedState"],"opaque-foreground-occlusion");
-        materials["materials"][1]["alphaMode"]=json!("BLEND");
+        // BLEND alone defaults to unit alpha and can still be opaque.
+        // This negative witness must actually carry non-unit alpha.
+        materials["materials"][1]=json!({"alphaMode":"BLEND","base_color":[1.,1.,1.,0.5]});
         let bound=MaskTimeline::read(&no_timeline,&materials,&second,&times,true,&mut b,&c).unwrap().unwrap();
         let unproved=observe_state(&scope,&second,&times,&states,0,1,false,&program,3,0.001,16,Some(&bound),true,&mut b,&c).unwrap();
         assert_eq!(unproved["complete"],false);

@@ -244,7 +244,13 @@ mod future_affine_force_source{
         let exact=interval::rational_clock_key(crate::operative::contracts::Rational::new(1,1<<60).unwrap());
         assert_eq!(exact.low,exact.high);
         let third=interval::rational_clock_key(crate::operative::contracts::Rational::new(1,3).unwrap());
-        assert!(third.low<1./3.&&third.high>1./3.);
+        // The nearest binary64 to 1/3 is below the exact rational.
+        // Require the tight adjacent enclosing pair, not a gratuitous ULP
+        // on both sides of the already-rounded floating-point expression.
+        assert_eq!(third.low.to_bits(),0x3fd5_5555_5555_5555);
+        assert_eq!(third.high.to_bits(),0x3fd5_5555_5555_5556);
+        let minus=interval::rational_clock_key(crate::operative::contracts::Rational::new(-1,3).unwrap());
+        assert_eq!(minus.low,-third.high);assert_eq!(minus.high,-third.low);
     }
 
 }
