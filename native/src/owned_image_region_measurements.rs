@@ -2,7 +2,7 @@
 //! All samples come through the already authorized authenticated tile reader.
 //! Weighted order statistics preserve the complete empirical distribution;
 //! neither downsampling nor approximate histogram bins are used.
-use super::{condition,positive,extent};
+use super::{condition,positive,extent,CachedResource,MAX_BLOCK};
 use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 use std::collections::BTreeMap;
@@ -23,10 +23,10 @@ fn admit(held:&mut u64,n:u64,cap:u64)->Result<()>{
     *held=held.checked_add(n).filter(|v|*v<=cap).ok_or("E_RESOURCE_EXHAUSTED: exact region statistics and source support")?;
     Ok(())
 }
-fn add(hist:&mut BTreeMap<u64,u64>,value:f64,held:&mut u64,cap:u64,b:&mut Budget<'_>)->Result<()>{
+fn add(hist:&mut BTreeMap<u64,u64>,value:f64,held:&mut u64,cap:u64,charge:&mut dyn FnMut(u64)->Result<()>)->Result<()>{
     if !value.is_finite()||!(0.0..=1.0).contains(&value){return Err("E_TYPE: finite measured source code value".into());}
     let key=if value==0.0{0}else{value.to_bits()};
-    b.charge(u64::from(usize::BITS-(hist.len().max(1)).leading_zeros())*2+1,0)?;
+    charge(u64::from(usize::BITS-(hist.len().max(1)).leading_zeros())*2+1)?;
     if let Some(count)=hist.get_mut(&key){*count=count.checked_add(1).ok_or("E_LIMIT: source sample count")?;}
     else{admit(held,ENTRY_BYTES,cap)?;hist.insert(key,1);}
     Ok(())
@@ -69,13 +69,15 @@ fn robust(hist:&BTreeMap<u64,u64>,probabilities:&[f64],cap:u64,b:&mut Budget<'_>
 fn finite(v:&Value,low:f64,high:f64)->Result<f64>{
     v.as_f64().filter(|n|n.is_finite()&&*n>=low&&*n<=high).ok_or_else(||"E_TYPE: source measurement policy".into())
 }
-fn source_code(v:&Value)->Result<f64>{
-    let code=v.as_u64().filter(|n|*n<=65535).ok_or("E_INTEGRITY: expanded native source code")?;
+fn code(v:&Value)->Result<u16>{
+    Ok(u16::try_from(v.as_u64().ok_or("E_INTEGRITY: expanded native source code")?)?)
+}
+fn source_code(code:u16)->f64{
     // The acquired E08 code-value measurement convention is normalized
     // decoded RGBA8, not linear-light radiance and not a resized RGB sample.
-    let encoded=((code+128)/257)as u8;
+    let encoded=((u32::from(code)+128)/257)as u8;
     let signed=f32::from(encoded)/127.5-1.0;
-    Ok((f64::from(signed)+1.0)/2.0)
+    (f64::from(signed)+1.0)/2.0
 }
 fn cell(x:u64,source:u64,mask:u64)->Result<usize>{
     Ok(usize::try_from(((u128::from(x)*2+1)*u128::from(mask))/(u128::from(source)*2))?)
@@ -141,50 +143,76 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let tw=w.min(tile_pixels);
     let th=if tw==w{(tile_pixels/tw).max(1).min(h)}else{1};
     let mut run_cost=0u64;
-    let mut y=0;
-    while y<h{
-        let ch=th.min(h-y);let mut x=0;
-        while x<w{
-            b.check()?;
-            let cw=tw.min(w-x);let n=usize::try_from(cw*ch)?;
-            tile_q["origin"]=json!([x,y]);tile_q["conditioningExtent"]=json!([cw,ch]);
-            let tile=b.with_memory_cap(tile_cap,|b|condition(&tile_q,info,b,&mut read))?;
-            if tile["sourceSha256"]!=digest||tile["native"]["width"]!=w||tile["native"]["height"]!=h||
-                tile["native"]["conditioning"]["validExtent"]!=json!([cw,ch])||
-                tile["sourcePixels"]["shape"]!=json!([1,4,ch,cw]){
-                return Err("E_INTEGRITY: original region tile identity or coverage".into());
-            }
-            let values=tile["sourcePixels"]["values"].as_array().filter(|v|v.len()==4*n).ok_or("E_INTEGRITY: exact source tile codes")?;
-            for dy in 0..ch{
-                let my=cell(y+dy,h,u64::from(mh))?;
-                for dx in 0..cw{
-                    b.charge(1,0)?;
-                    let mx=cell(x+dx,w,u64::from(mw))?;
-                    let owner=owners[my*mw as usize+mx];
-                    if owner==UNASSIGNED{continue;}
-                    let i=usize::try_from(dy*cw+dx)?;
-                    if source_code(&values[3*n+i])?<opacity{continue;}
-                    let row=&mut regions[owner];
-                    let index=(y+dy)*w+x+dx;
-                    if let Some(last)=row.runs.last_mut().filter(|last|last[1]==index){last[1]+=1;}
-                    else{
-                        admit(&mut held,RUN_BYTES,statistic_cap)?;
-                        admit(&mut run_cost,RUN_BYTES,result_cap-result_base)?;
-                        row.runs.try_reserve(1)?;row.runs.push([index,index+1]);
-                    }
-                    row.count=row.count.checked_add(1).ok_or("E_LIMIT: region sample count")?;
-                    let rgb=[source_code(&values[i])?,source_code(&values[n+i])?,source_code(&values[2*n+i])?];
-                    for j in 0..3{add(&mut row.hist[j],rgb[j],&mut held,statistic_cap,b)?;}
-                    let sum=rgb[0]+rgb[1]+rgb[2];
-                    if sum>=chromatic{
-                        for j in 0..2{add(&mut row.hist[3+j],rgb[j]/sum,&mut held,statistic_cap,b)?;}
-                    }
-                }
-            }
-            drop(tile);x+=cw;
+    let mut accumulate=|x:u64,y:u64,codes:[u16;4],charge:&mut dyn FnMut(u64)->Result<()>|->Result<()>{
+        charge(1)?;
+        let mx=cell(x,w,u64::from(mw))?;let my=cell(y,h,u64::from(mh))?;
+        let owner=owners[my*mw as usize+mx];
+        if owner==UNASSIGNED||source_code(codes[3])<opacity{return Ok(());}
+        let row=&mut regions[owner];
+        let index=y*w+x;
+        if let Some(last)=row.runs.last_mut().filter(|last|last[1]==index){last[1]+=1;}
+        else{
+            admit(&mut held,RUN_BYTES,statistic_cap)?;
+            admit(&mut run_cost,RUN_BYTES,result_cap-result_base)?;
+            row.runs.try_reserve(1)?;row.runs.push([index,index+1]);
         }
-        y+=ch;
+        row.count=row.count.checked_add(1).ok_or("E_LIMIT: region sample count")?;
+        let rgb=[source_code(codes[0]),source_code(codes[1]),source_code(codes[2])];
+        for j in 0..3{add(&mut row.hist[j],rgb[j],&mut held,statistic_cap,charge)?;}
+        let sum=rgb[0]+rgb[1]+rgb[2];
+        if sum>=chromatic{
+            for j in 0..2{add(&mut row.hist[3+j],rgb[j]/sum,&mut held,statistic_cap,charge)?;}
+        }
+        Ok(())
+    };
+    let streamed=if q["codec"]=="png"{
+        // Ordered ordinary PNGs need one complete decoder visit regardless
+        // of how many output tiles would otherwise be needed. The initial
+        // exact probe still validates the original color/metadata authority.
+        let read_cap=tile_cap/3;let numeric_cap=tile_cap-read_cap;
+        let block=usize::try_from((MAX_BLOCK as u64).min(read_cap/8).min(b.limits.output_bytes))?;
+        if block==0||read_cap<131072{return Err("E_RESOURCE_EXHAUSTED: bounded ordered PNG range cache".into());}
+        let limit=b.limits.work;let remaining=limit.checked_sub(b.work).ok_or("E_LIMIT: ordered PNG observation work")?;
+        let read_work=remaining/2;let cancel=b.cancellation();
+        let size=usize::try_from(positive(info,"size")?)?;
+        let maximum=usize::try_from(maximum)?;
+        let sha=digest.as_str().ok_or("E_INTEGRITY: original region digest")?;
+        let mut numeric=crate::owned_inference::Budget::new(numeric_cap,remaining-read_work);
+        b.limits.work=b.work.checked_add(read_work).ok_or("E_LIMIT: ordered PNG read work")?;
+        let result={
+            let mut source=CachedResource::new(size,block,read_cap,b,&mut read);
+            crate::owned_video::visit_ordered_png_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,
+                |x,y,pixel,numeric,cancel|accumulate(x as u64,y as u64,pixel,&mut|work|numeric.charge(work,cancel)))
+        };
+        b.limits.work=limit;b.record_observed(numeric.work,0,true)?;
+        result?
+    }else{false};
+    if !streamed{
+        let mut y=0;
+        while y<h{
+            let ch=th.min(h-y);let mut x=0;
+            while x<w{
+                b.check()?;
+                let cw=tw.min(w-x);let n=usize::try_from(cw*ch)?;
+                tile_q["origin"]=json!([x,y]);tile_q["conditioningExtent"]=json!([cw,ch]);
+                let tile=b.with_memory_cap(tile_cap,|b|condition(&tile_q,info,b,&mut read))?;
+                if tile["sourceSha256"]!=digest||tile["native"]["width"]!=w||tile["native"]["height"]!=h||
+                    tile["native"]["conditioning"]["validExtent"]!=json!([cw,ch])||
+                    tile["sourcePixels"]["shape"]!=json!([1,4,ch,cw]){
+                    return Err("E_INTEGRITY: original region tile identity or coverage".into());
+                }
+                let values=tile["sourcePixels"]["values"].as_array().filter(|v|v.len()==4*n).ok_or("E_INTEGRITY: exact source tile codes")?;
+                for dy in 0..ch{for dx in 0..cw{
+                    let i=usize::try_from(dy*cw+dx)?;
+                    accumulate(x+dx,y+dy,[code(&values[i])?,code(&values[n+i])?,
+                        code(&values[2*n+i])?,code(&values[3*n+i])?],&mut |work|b.charge(work,0))?;
+                }}
+                drop(tile);x+=cw;
+            }
+            y+=ch;
+        }
     }
+    drop(accumulate);
     drop(owners);
     let mut rows=Vec::new();rows.try_reserve_exact(regions.len())?;
     for (region,row) in regions.into_iter().enumerate(){
@@ -204,6 +232,37 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn exact_ordered_png_regions_keep_original_codes_alpha_and_pixel_runs()->Result<()>{
+        use sha2::{Digest,Sha256};
+        let raw=crate::owned_codec::png(&[
+            0,0,0,255,255,255,255,0,255,0,0,255,
+            0,255,0,255,0,0,0,255,0,0,255,255,
+        ],3,2)?;
+        let digest=format!("{:x}",Sha256::digest(&raw));
+        let info=json!({"sha256":digest,"size":raw.len(),"mime":"image/png"});
+        let mut q=json!({"sourceSha256":digest,"sourceExtent":[2,3],"codec":"png",
+            "maximumPixels":6,"maximumSourceBytes":65536,"maximumRegions":2,"minimumPixels":2,
+            "maskShape":[2,3],"cores":[[0,1,2],[3,4,5]],"opacityThreshold":0.5,
+            "minimumChromaticSum":0.2,"quantiles":[0.0,0.5,1.0]});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let budget=||Budget::new(crate::operative::Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:16<<20,..Default::default()},&c);
+        let read=|start:u64,end:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{
+            b.charge(1,end-start)?;Ok(raw[start as usize..end as usize].to_vec())
+        };
+        let observed=measure(&q,&info,&mut budget(),read)?;
+        assert_eq!(observed["sourceSha256"],digest);
+        assert_eq!(observed["regions"][0]["sourcePixelRuns"],json!([[0,1],[2,3]]));
+        assert_eq!(observed["regions"][1]["sourcePixelRuns"],json!([[3,6]]));
+        assert_eq!(observed["regions"][0]["color"]["channels"][0]["median"],0.5);
+        assert_eq!(observed["regions"][0]["color"]["chromaticity"][0]["count"],1);
+        assert_eq!(observed["fullDecodedRasterRetained"],false);
+        q["sourceExtent"]=json!([3,2]);
+        assert!(measure(&q,&info,&mut budget(),read).is_err());
+        Ok(())
+    }
+
     #[test]fn weighted_quantile_preserves_repeated_samples(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:100000,depth:64,branches:100000},&cancel);

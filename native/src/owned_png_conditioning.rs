@@ -554,6 +554,43 @@ fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],ou
     projection.finish(b,c)
 }
 
+/// Visit actual exact RGBA codes in native row-major presentation order.
+/// Adam7 and nonidentity EXIF may not feed ordered support runs directly;
+/// those sources keep their separately bounded exact tile route.
+pub(crate) fn visit_ordered_png_codes(source:&mut impl ImageByteSource,maximum:usize,extent:[u64;2],sha:&str,
+    b:&mut Budget,c:&AtomicBool,
+    mut visit:impl FnMut(usize,usize,[u16;4],&mut Budget,&AtomicBool)->Result<()>)->Result<bool>{
+    b.with_live_scope(|b|{
+        b.reserve(128<<10)?;
+        let header=Header::parse(source,maximum,b,c)?;
+        if header.interlaced||header.orientation!=1{return Ok(false);}
+        if extent!=[header.width as u64,header.height as u64]||header.digest!=sha{
+            return Err("E_INTEGRITY: ordered PNG observation requires the same authenticated original".into());
+        }
+        let len=row_bytes(header.width,header.samples,header.depth)?;
+        let scratch=u64::try_from(amount(len,2)?)?.checked_add(512<<10).ok_or("E_LIMIT: ordered PNG scanline workspace")?;
+        b.reserve(scratch)?;
+        b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: ordered PNG inflate work")?,c)?;
+        let mut current=filled(len,0u8)?;let mut previous=filled(len,0u8)?;
+        let bpp=checked_add(amount(header.samples,header.depth)?,7)?/8;
+        let mut stream=Inflate::new(source)?;
+        let row_work=u64::try_from(len)?.checked_mul(24).and_then(|v|
+            v.checked_add(u64::try_from(header.width).ok()?.checked_mul(16)?)).ok_or("E_LIMIT: ordered PNG scanline work")?;
+        for y in 0..header.height{
+            b.charge(row_work,c)?;
+            let mut filter=[0u8;1];stream.exact(&mut filter,b,c)?;
+            stream.exact(&mut current,b,c)?;
+            unfilter(filter[0],&mut current,&previous,bpp)?;
+            for x in 0..header.width{
+                visit(x,y,header.rgba16(&current,x)?,b,c)?;
+            }
+            std::mem::swap(&mut current,&mut previous);
+        }
+        stream.finish(header.compressed,b,c)?;
+        Ok(true)
+    })
+}
+
 /// A bounded, exact unsigned RGBA tile, in presentation-oriented coordinates.
 /// Right/bottom model padding is replicated from the actual source boundary;
 /// the published canvas excludes padding. Source bit depth and color tagging
