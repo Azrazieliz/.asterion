@@ -119,8 +119,10 @@ fn observed_world_point(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool
         "trackedOriginalRole":role,"occludedOriginalSamples":a.len()as u64-observed,"hiddenTrajectoryObserved":false}))
 }
 
+#[path="owned_stereo_motion_orientation.rs"]mod orientation;
 pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let chart=&request["chart"];
+    if chart["schema"]=="asterion.native-stereo-local-orientation-chart/1"{return orientation::observe(request,policy,b,c);}
     if chart["schema"]=="asterion.native-stereo-world-point-chart/1"{return observed_world_point(request,policy,b,c);}
     if chart["schema"]!="asterion.native-stereo-hinge-chart/1"||chart["geometricAuthority"]!="independently-measured-hinge-frame-and-arms"||
         chart["clockAuthority"]!="actual-original-camera-clock-calibration"||

@@ -74,6 +74,16 @@ def reconstruction_policy(value, derivative):
                     or stereo["minimumTriangulationSine"]>=1. or stereo["maximumUnaliasedAnglePerKnot"]>=3.141592653589793
                     or stereo["maximumAngularSigmaRad"]>=stereo["maximumUnaliasedAnglePerKnot"]*.5):
                 fail("invalid_motion_acquisition","Original stereo hinge requires finite metric, reprojection, temporal and uncertainty grants")
+        stereo_orientation=policy.get("stereoOrientationSource")
+        if stereo_orientation is not None:
+            numeric={"maximumRayGapMetres","maximumReprojectionPixels","maximumArmErrorMetres","minimumTriangulationSine",
+                     "maximumAngularSigmaRad","minimumBaselineMetres"}
+            if (not isinstance(stereo_orientation,dict) or set(stereo_orientation)!=numeric
+                    or any(finite(stereo_orientation[key])<=0 for key in numeric)
+                    or stereo_orientation["minimumTriangulationSine"]>=1.
+                    or stereo_orientation["maximumAngularSigmaRad"]>=3.141592653589793
+                    or policy["maximumDimensions"]<4):
+                fail("invalid_motion_acquisition","Original articulated stereo needs two rigid local marker bases and a bounded unit quaternion domain")
         world_stereo=policy.get("stereoWorldPointSource")
         if world_stereo is not None:
             numeric={"maximumRayGapMetres","maximumReprojectionPixels","minimumTriangulationSine","minimumBaselineMetres",

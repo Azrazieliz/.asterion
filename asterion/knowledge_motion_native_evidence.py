@@ -84,9 +84,12 @@ def motion_source_functions(namespace,plan,operations):
 
     stereo=policy.get("stereoHingeSource")
     stereo_world=policy.get("stereoWorldPointSource")
+    stereo_orientation=policy.get("stereoOrientationSource")
     stereo_pin=G(V("row"),"/originalMotion")
     companion_root=G(stereo_pin,"/companionRoot",None)
     stereo_point=Q("eq",G(stereo_pin,"/kind",None),C("stereo-world-point"))
+    stereo_rotation=Q("eq",G(stereo_pin,"/kind",None),C("stereo-local-orientation"))
+    observed_domain=G(V("observed"),"/fixedHingeDomain")
     view_ref=V("viewRef")
     fixed_hinge=Q("in",G(V("row"),"/domain/quantity",None),C(["component-hinge-angle","joint-hinge-angle","relative-joint-hinge-angle"]))
     fixed_pointer=G(view_ref,"/kinematicBindingPointer",None)
@@ -109,7 +112,7 @@ def motion_source_functions(namespace,plan,operations):
         frames={"op":"get","value":V("values"),"path":G(view_ref,"/framesPointer")},
         fixedHingeBinding=T(Q("eq",fixed_pointer,C(None)),C(None),
             {"op":"get","value":V("values"),"path":fixed_pointer})))
-    if stereo is not None or stereo_world is not None:
+    if stereo is not None or stereo_world is not None or stereo_orientation is not None:
         population={"maximumObservations":policy["maximumObservations"],"minimumTrackSamples":policy["minimumTrackSamples"]}
         define("stereo-view",["row","viewRef"],observed_view)
         define("stereo-key",["row"],R(work=G(V("row"),"/sourceWork"),views=G(stereo_pin,"/stereoViews"),
@@ -124,21 +127,34 @@ def motion_source_functions(namespace,plan,operations):
                 Q("in",companion_root,G(V("row"),"/sourceRoots")),
                 Q("eq",G(V("chart"),"/frame"),G(V("row"),"/frame")),
                 T(stereo_point,Both(C(stereo_world is not None),Q("in",G(V("row"),"/units"),C(["m",["m","m","m"]]))),
-                    Both(C(stereo is not None),Q("in",G(V("row"),"/units"),C(["rad",["rad"]]))))),
+                    T(stereo_rotation,Both(C(stereo_orientation is not None),Q("eq",G(V("row"),"/units"),C(QUATERNION)),
+                        Q("eq",G(V("row"),"/domain/quantity",None),C(JOINT_ORIENTATION)),
+                        Q("eq",G(V("row"),"/kind"),C("finite-observed-field"))),
+                        Both(C(stereo is not None),Q("in",G(V("row"),"/units"),C(["rad",["rad"]])))))),
                 C(True),"actual metric stereo pair and hinge clock on the selected source work")),
             ("observed",{"op":"geometry.observe-stereo-motion-hinge","request":R(chart=V("chart"),views=V("originals"),
                 requireFixedHingeBinding=fixed_hinge),
-                "policy":T(stereo_point,C({**(stereo_world or {}),**population}),C({**(stereo or {}),**population}))}),
+                "policy":T(stereo_point,C({**(stereo_world or {}),**population}),
+                    T(stereo_rotation,C({**(stereo_orientation or {}),**population}),C({**(stereo or {}),**population})))}),
         ],Require(Both(Q("eq",G(V("observed"),"/state"),T(stereo_point,
-                C("actual-observed-stereo-world-point"),C("actual-observed-stereo-hinge"))),
+                C("actual-observed-stereo-world-point"),
+                T(stereo_rotation,C("actual-observed-stereo-local-orientation"),C("actual-observed-stereo-hinge")))),
+            T(stereo_rotation,Both(Q("eq",G(observed_domain,"/quantity"),C(JOINT_ORIENTATION)),
+                Q("eq",G(V("observed"),"/orientationObservation/actualRegisteredRestCoobserved"),C(True)),
+                Q("eq",G(V("observed"),"/orientationObservation/predictedMissingOrientations"),C(False))),C(True)),
             Q("eq",G(V("observed"),"/sourceRoots"),List(G(stereo_pin,"/sourceRoot"),companion_root)),
             Q("eq",G(V("observed"),"/forceEvidence"),C(False)),Q("eq",G(V("observed"),"/canonicalMutation"),C(False)),
             T(fixed_hinge,Both(Q("eq",stereo_point,C(False)),Q("eq",G(V("row"),"/kind"),C("finite-observed-field")),
                 Q("in",G(V("observed"),"/fixedHingeWitness/state",None),C(["verified-original-fixed-hinge-binding","verified-original-relative-joint-binding"]))),C(True))),
-            Merge(V("row"),T(fixed_hinge,R(domain=G(V("observed"),"/fixedHingeDomain")),C({})),
+            Merge(V("row"),T(T(stereo_rotation,C(True),fixed_hinge),R(domain=observed_domain),C({})),
                 R(samples=G(V("observed"),"/samples"),phaseOrigin=G(V("observed"),"/phaseOrigin"),
                 representation=C("native-3d"),originalInterpolation=C("LINEAR"),
-                extraction=R(kind=T(stereo_point,C("actual-calibrated-original-stereo-world-point"),C("actual-calibrated-original-stereo-hinge")),
+                extraction=R(kind=T(stereo_point,C("actual-calibrated-original-stereo-world-point"),
+                        T(stereo_rotation,C("actual-calibrated-original-stereo-local-orientation"),C("actual-calibrated-original-stereo-hinge"))),
+                    state=T(stereo_rotation,C("actual-original-local-skeleton-orientation-reopened"),C(None)),
+                    signedLocalOrientationDomain=T(stereo_rotation,observed_domain,C(None)),
+                    orientationObservation=G(V("observed"),"/orientationObservation",None),
+                    target=T(stereo_rotation,R(joint=G(observed_domain,"/joint"),parent=G(observed_domain,"/parent")),C(None)),
                     sourceRoot=G(stereo_pin,"/sourceRoot"),companionRoot=companion_root,
                     sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),forceEvidence=C(False),
                     fixedHingeWitness=G(V("observed"),"/fixedHingeWitness",None),
@@ -337,7 +353,7 @@ def motion_source_functions(namespace,plan,operations):
     capture_roots=T(Q("eq",G(V("row"),"/originalMotion/kind",None),C("video-region")),
         L([("clock",G(call("root",V("row")),"/native/clockEvidence",None))],T(Q("eq",V("clock"),C(None)),List(primary_root),
             List(primary_root,G(V("clock"),"/root")))),
-        T(Q("in",G(V("row"),"/originalMotion/kind",None),C(["stereo-hinge","stereo-world-point"])),
+        T(Q("in",G(V("row"),"/originalMotion/kind",None),C(["stereo-hinge","stereo-world-point","stereo-local-orientation"])),
             List(primary_root,companion_root),List(primary_root)))
     links=Flat(Map(V("rows"),Map(Flat(Map(capture_roots,call("capture-keys",V("item")))),
         R(key=V("item"),partition=G(V("row"),"/partition"))),"row"))
@@ -346,7 +362,7 @@ def motion_source_functions(namespace,plan,operations):
         Require(Q("eq",Len(Unique(V("links"))),Len(Unique(keys))),V("rows"),
             "one-original-capture-cannot-cross-Motion-acquisition-partitions")))
     is_video=Q("eq",G(G(V("row"),"/originalMotion",{}),"/kind",None),C("video-region"))
-    is_stereo=Q("in",G(G(V("row"),"/originalMotion",{}),"/kind",None),C(["stereo-hinge","stereo-world-point"]))
+    is_stereo=Q("in",G(G(V("row"),"/originalMotion",{}),"/kind",None),C(["stereo-hinge","stereo-world-point","stereo-local-orientation"]))
     define("prepare",["rows"],L([
         ("rows",call("disjoint-captures",V("rows"))),
         ("videos",Filter(V("rows"),is_video,"row")),

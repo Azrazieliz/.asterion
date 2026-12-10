@@ -149,6 +149,7 @@ def finite_motion_functions(policy):
         fixedHingeOriginalWitnesses=T(fixed_hinge,Map(rows,g(V("item"),"/extraction/fixedHingeWitness")),C([])),
         localOrientationOriginalWitnesses=T(rotation_fit,Map(rows,R(work=g(V("item"),"/sourceWork"),
             partition=g(V("item"),"/partition"),root=g(V("item"),"/extraction/sourceRoot"),
+            companionRoot=g(V("item"),"/extraction/companionRoot",None),
             sha256=g(V("item"),"/extraction/sourceSha256"),target=g(V("item"),"/extraction/target"))),C([])),
         wrap=C(False),extrapolation=C(False),forceEvidence=C(False),clockUnits=C("s")),
         "finite-Motion-needs-actual-supported-unseen-between-knot-observations")))
