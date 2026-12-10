@@ -446,11 +446,14 @@ fn verify_native_solid_correspondence(mesh:&Mesh,expected:&Value,requirements:&V
 /// An admissible byte field is not evidence that the actual active surface is
 /// usable. This is intentionally not a motion or arbitrary-weight gate.
 fn observe_default_morph_surface(component:&Value,part:&Value,indices:&[Value],wanted:&Value,p:&Policy,
-    palette:&[SceneMatrix],skin:(&[Vec<usize>],&[Vec<f64>]),b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    b.with_live_scope(|b|{
+    palette:&[SceneMatrix],skin:(&[Vec<usize>],&[Vec<f64>]),retain_positions:bool,b:&mut Budget,c:&AtomicBool)
+    ->Result<(Value,Option<Vec<Point>>)>{
+    let (observed,positions)=b.with_live_scope(|b|{
         let targets=array(&part["morphTargets"])?;
-        if targets.is_empty(){return Ok(Value::Null);}
-        let weights=array(&part["morphWeights"])?;
+        let (joint_indices,skin_weights)=skin;
+        let skinned=!joint_indices.is_empty();
+        if targets.is_empty()&&!(retain_positions&&skinned){return Ok((Value::Null,None));}
+        let weights=if targets.is_empty(){&[][..]}else{array(&part["morphWeights"])?.as_slice()};
         if weights.len()!=targets.len(){return Err("E_EXPORT: exact actual morph control incidence".into());}
         let mut active=Vec::new();b.reserve(bytes(targets.len(),48)?)?;
         for (target,weight) in targets.iter().zip(weights){
@@ -458,12 +461,10 @@ fn observe_default_morph_surface(component:&Value,part:&Value,indices:&[Value],w
             let w=number(weight)? as f32;
             if w!=0.&&!target["positions"].is_null(){active.push((array(&target["positions"])?,w));}
         }
-        if active.is_empty(){
-            return Ok(json!({"state":"no-active-default-position-correction","completePoseQualification":false}));
+        if active.is_empty()&&!(retain_positions&&skinned){
+            return Ok((json!({"state":"no-active-default-position-correction","completePoseQualification":false}),None));
         }
         let source=array(&part["vertices"])?;
-        let (joint_indices,skin_weights)=skin;
-        let skinned=!joint_indices.is_empty();
         if skinned&&(palette.is_empty()||joint_indices.len()!=source.len()||skin_weights.len()!=source.len()){
             return Err("E_EXPORT: exact decoded default corrective pose and skin incidence".into());
         }
@@ -528,8 +529,16 @@ fn observe_default_morph_surface(component:&Value,part:&Value,indices:&[Value],w
             "actualTopology":topology_value(&topology),"selfIntersection":overlap,
             "fullPosedOrArbitraryWeightQualification":false});
         report[if skinned{"maximumDecodedWorldCorrectionMetres"}else{"maximumDecodedBindDisplacementMetres"}]=json!(maximum);
-        Ok(report)
-    })
+        let canonical=if retain_positions{
+            b.reserve(bytes(mesh.vertices.len(),std::mem::size_of::<Point>())?)?;
+            let mut rows=Vec::new();rows.try_reserve_exact(mesh.vertices.len())?;
+            for v in &mesh.vertices{b.charge(16,c)?;rows.push(v.position);}
+            Some(rows)
+        }else{None};
+        Ok((report,canonical))
+    })?;
+    if let Some(rows)=positions.as_ref(){b.reserve(bytes(rows.capacity(),std::mem::size_of::<Point>())?)?;}
+    Ok((observed,positions))
 }
 
 fn actual_edit(mesh:&Mesh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -869,7 +878,8 @@ fn material_partition<'a>(component:&Value,parts:&[&'a Value],b:&mut Budget,c:&A
 }
 
 struct DecodedDomain{closed:bool,first:usize,end:usize,representatives:Vec<(usize,Point)>}
-fn decoded_domain(mesh:&Mesh,topology:&Topology,first:usize,end:usize,b:&mut Budget,c:&AtomicBool)->Result<DecodedDomain>{
+fn decoded_domain(mesh:&Mesh,topology:&Topology,first:usize,end:usize,
+    position:impl Fn(usize)->Result<Point>,b:&mut Budget,c:&AtomicBool)->Result<DecodedDomain>{
     let baseline=b.live_bytes;
     let result=(||->Result<DecodedDomain>{
         b.reserve(bytes(mesh.vertices.len(),16)?.checked_add(bytes(topology.components,64)?).ok_or("E_LIMIT: decoded solid connectivity scratch")?)?;
@@ -877,7 +887,7 @@ fn decoded_domain(mesh:&Mesh,topology:&Topology,first:usize,end:usize,b:&mut Bud
         let mut representatives=Vec::new();representatives.try_reserve_exact(topology.components)?;
         for (root,vertex) in mesh.vertices.iter().enumerate(){
             b.charge(1,c)?;if visited[root]||!vertex.active{continue;}
-            representatives.push((root,vertex.position));visited[root]=true;pending.push(root);
+            representatives.push((root,position(root)?));visited[root]=true;pending.push(root);
             while let Some(i)=pending.pop(){
                 b.charge(1,c)?;
                 for &other in &topology.neighbors[i]{
@@ -1082,25 +1092,32 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let instance_frames=active_scene_instances(decoded,components,joints.len(),b,c)?;
         let active_instances=instance_frames.worlds.len();
-        let mut needs_corrective_skin=false;
+        let mut needs_corrective_skin=false;let mut any_skin=false;let mut any_default_positions=false;
         for (component,primitive) in components.iter().zip(&per_mesh){
             b.charge(16,c)?;
-            if !component["joint_indices"].as_array().is_some_and(|v|!v.is_empty()){continue;}
+            let skinned=component["joint_indices"].as_array().is_some_and(|v|!v.is_empty());
+            any_skin|=skinned;
             if let Some((targets,weights))=primitive.first().and_then(|part|
                 part["morphTargets"].as_array().zip(part["morphWeights"].as_array())){
                 b.charge(bytes(targets.len(),16)?,c)?;
                 if targets.iter().zip(weights).any(|(target,weight)|!target["positions"].is_null()&&weight.as_f64().is_some_and(|v|v!=0.)){
-                    needs_corrective_skin=true;break;
+                    any_default_positions=true;needs_corrective_skin|=skinned;
                 }
             }
         }
-        let default_skin=if needs_corrective_skin{
+        let inspect_default_scene=active_instances>1&&(any_default_positions||any_skin);
+        let default_skin=if needs_corrective_skin||(inspect_default_scene&&any_skin){
             let palette=decoded_default_skin_palette(decoded,joints.len(),b,c)?;
             b.reserve(bytes(palette.capacity(),std::mem::size_of::<SceneMatrix>())?)?;
             palette
         }else{Vec::new()};
         let mut scene_triangles=Vec::<SceneTriangle>::new();let mut vertex_base=0usize;
         b.reserve(bytes(components.len(),128)?)?;let mut scene_domains=Vec::with_capacity(components.len());
+        let mut default_scene_triangles=Vec::<SceneTriangle>::new();let mut default_scene_domains=Vec::new();
+        if inspect_default_scene{
+            b.reserve(bytes(components.len(),128)?)?;
+            default_scene_domains.try_reserve_exact(components.len())?;
+        }
         for(index,component)in components.iter().enumerate(){b.charge(1,c)?;
             if decoded["document"]["meshes"][index]["name"]!=component["id"]{return Err("E_EXPORT: stable component identity changed".into());}
             let (part,indices)=material_partition(component,&per_mesh[index],b,c)?;
@@ -1173,9 +1190,10 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             if matches.len()!=1{return Err("E_SCOPE: actual independent component topology target".into());}
             let mut wanted=(*matches[0]).clone();wanted["protectedVertices"]=json!([]);wanted["featureEdges"]=json!([]);wanted["faceLabels"]=component["faceLabels"].clone();wanted["uvMode"]=json!("preserve");
             let mut check=p.clone();check.vertices=p.output_vertices;check.solve_tolerance=check.solve_tolerance.max(weight_error*p.influences as f64);
-            let default_corrective=if morph_lanes!=0{
-                observe_default_morph_surface(component,part,&indices,&wanted,&check,&default_skin,(&si,&sw),b,c)?
-            }else{Value::Null};
+            let skinned=!si.is_empty();
+            let (default_corrective,default_positions)=if morph_lanes!=0||inspect_default_scene&&skinned{
+                observe_default_morph_surface(component,part,&indices,&wanted,&check,&default_skin,(&si,&sw),inspect_default_scene,b,c)?
+            }else{(Value::Null,None)};
             b.reserve(crate::native_program::value_bytes(&default_corrective,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let mut source=collapsed(part,component,&indices,si,sw,b,c)?;
             let mesh=admit(&source,&wanted,joints.len(),&check,b,c)?;let topology=topology(&mesh,&check,b,c)?;
@@ -1185,20 +1203,43 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let decoded_solid_boundary=verify_native_solid_correspondence(&mesh,component,&wanted,decoded_solid_boundary,&check,b,c)?;
             if active_instances>1{
                 let first=scene_triangles.len();
-                b.reserve(bytes(mesh.faces.len(),std::mem::size_of::<SceneTriangle>())?)?;
+                let extent=bytes(mesh.faces.len(),std::mem::size_of::<SceneTriangle>())?;
+                b.reserve(extent)?;
                 scene_triangles.try_reserve_exact(mesh.faces.len())?;
+                if inspect_default_scene{
+                    if default_positions.as_ref().is_some_and(|v|v.len()!=mesh.vertices.len()){
+                        return Err("E_EXPORT: actual default posed and bind topology domains differ".into());
+                    }
+                    b.reserve(extent)?;
+                    default_scene_triangles.try_reserve_exact(mesh.faces.len())?;
+                }
+                let world=&instance_frames.worlds[index];
+                let base=|id:usize|scene_position(world,mesh.vertices[id].position);
+                let visible_default=|id:usize|->Result<Point>{
+                    if let Some(positions)=default_positions.as_ref(){
+                        if skinned{Ok(positions[id])}else{scene_position(world,positions[id])}
+                    }else{base(id)}
+                };
                 for(face_index,face)in mesh.faces.iter().enumerate(){
                     b.charge(16,c)?;
                     let[a,z,q]=face.vertices;
                     let global=|vertex:usize|vertex_base.checked_add(vertex).ok_or("E_LIMIT: decoded independent global topology identity");
-                    let world=&instance_frames.worlds[index];
-                    let points=[a,z,q].map(|id|scene_position(world,mesh.vertices[id].position));
-                    let [a_point,z_point,q_point]=points;
-                    let points=[a_point?,z_point?,q_point?];
-                    scene_triangles.push((points,[global(a)?,global(z)?,global(q)?],index,face_index));
+                    let ids=[global(a)?,global(z)?,global(q)?];
+                    scene_triangles.push(([base(a)?,base(z)?,base(q)?],ids,index,face_index));
+                    if inspect_default_scene{
+                        b.charge(48,c)?;
+                        default_scene_triangles.push(([visible_default(a)?,visible_default(z)?,visible_default(q)?],ids,index,face_index));
+                    }
                 }
                 vertex_base=vertex_base.checked_add(mesh.vertices.len()).ok_or("E_LIMIT: decoded scene topology extent")?;
-                scene_domains.push(decoded_domain(&mesh,&topology,first,scene_triangles.len(),b,c)?);
+                scene_domains.push(decoded_domain(&mesh,&topology,first,scene_triangles.len(),|id|base(id),b,c)?);
+                if inspect_default_scene{
+                    default_scene_domains.push(decoded_domain(&mesh,&topology,first,default_scene_triangles.len(),visible_default,b,c)?);
+                }
+            }
+            if let Some(rows)=default_positions{
+                let allocation=bytes(rows.capacity(),std::mem::size_of::<Point>())?;
+                drop(rows);b.release(allocation);
             }
             let coordinate_set=uv::recovered_coordinate_set(component,b,c)?;
             let coordinate_uv=if coordinate_set==0{array(&part["uv"])?}else{
@@ -1408,13 +1449,25 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             },b,c)?;
         let hinge=super::radial_interface::reopened_hinges(&radial,decoded,joints,coordinate_error,b,c)?;
         let ports=assembly_ports::observe(expected,decoded,components,&scene_triangles,&scene_domains,b,c)?;
-        let clearance=assembly_ports::observe_clearance(expected,decoded,requirements,components,&scene_triangles,&scene_domains,&p,b,c)?;
+        let rest_clearance=assembly_ports::observe_clearance(expected,decoded,requirements,components,&scene_triangles,&scene_domains,&p,b,c)?;
         let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         let containment=if active_instances>1{decoded_containment(&scene_triangles,&scene_domains,&interaction,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
+        let (default_scene,clearance)=if inspect_default_scene{
+            let mut boundary=cross_instance_observation(&default_scene_triangles,&p,b,c)?;
+            boundary["scope"]=json!("independently decoded active default-pose triangles in world space with actual skin and corrective positions");
+            let mut interior=decoded_containment(&default_scene_triangles,&default_scene_domains,&boundary,&p,b,c)?;
+            if interior.get("rule").is_some(){interior["rule"]=json!("exact even/odd ray parity in independently reopened active default-pose geometry");}
+            let mut clearance=assembly_ports::observe_clearance(expected,decoded,requirements,components,
+                &default_scene_triangles,&default_scene_domains,&p,b,c)?;
+            if !clearance.is_null(){clearance["actualDefaultPoseChecked"]=json!(true);}
+            (json!({"state":"observed-active-default-scene","boundaryObservation":boundary,
+                "containmentObservation":interior,"allAnimationPosesClaimed":false}),clearance)
+        }else{(Value::Null,rest_clearance.clone())};
         Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":instance_frames.world_roots,"activeMeshInstances":active_instances,"crossComponentBoundaryObservation":interaction,
-            "crossComponentContainmentObservation":containment,"independentDecodedCapPoseObservation":decoded_poses,
+             "crossComponentContainmentObservation":containment,"actualDecodedDefaultScene":default_scene,
+            "independentDecodedRestBoundaryClearances":if inspect_default_scene{rest_clearance}else{Value::Null},"independentDecodedCapPoseObservation":decoded_poses,
             "independentDecodedRadialInterfaceObservation":radial,"independentDecodedHingeObservation":hinge,"independentDecodedPortPlacement":ports,"independentDecodedBoundaryClearances":clearance,"explicitGeometryReopened":true,"materialObservation":material_observation,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result

@@ -925,6 +925,66 @@ mod developed_atlas_fixtures{
     }
 
     #[test]
+    fn cross_component_containment_uses_actual_conventional_world_representatives()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"joints":[],"frame":"metered","lengthUnit":"m","materials":[{"id":"surface","base_color":[1.,1.,1.,1.]}],
+            "components":[{"id":"closed-shell","material":0,
+                "nodeTransform":{"schema":"asterion.native-component-trs/1","translation":[100.,0.,0.]},
+                "vertices":[[0.,0.,0.],[4.,0.,0.],[0.,4.,0.],[0.,0.,4.]],
+                "triangles":[[0,2,1],[0,1,3],[0,3,2],[1,2,3]],"uv":[[0.,0.],[1.,0.],[1.,1.],[0.,1.]],
+                "weights":[],"joint_indices":[]},
+                {"id":"inside-sheet","material":0,
+                "nodeTransform":{"schema":"asterion.native-component-trs/1","translation":[100.,0.,0.]},
+                "vertices":[[0.5,0.5,0.5],[1.,0.5,0.5],[0.5,1.,0.5]],"triangles":[[0,1,2]],
+                "uv":[[0.,0.],[1.,0.],[0.,1.]],"weights":[],"joint_indices":[]}]});
+        let requirements=json!({"components":[{
+            "component":"closed-shell","targetEdgeLength":2.,"connectedComponents":1,"boundaryLoops":0,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["shell","shell","shell","shell"],"uvMode":"preserve"},
+            {"component":"inside-sheet","targetEdgeLength":1.,"connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["sheet"],"uvMode":"preserve"}]});
+        let mut policy=policy();
+        policy["requireUniqueUV"]=json!(false);policy["requirePositiveUV"]=json!(false);
+        let native=super::super::prepare(&source,&requirements,&policy,&mut b,&cancel)?;
+        let asset=&native["asset"];
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
+        assert_eq!(proof["crossComponentBoundaryObservation"]["state"],"no-boundary-intersection-observed");
+        assert_eq!(proof["crossComponentContainmentObservation"]["relations"][0]["sourceComponentIndex"],1);
+        assert_eq!(proof["crossComponentContainmentObservation"]["relations"][0]["location"],"inside");
+        Ok(())
+    }
+
+    #[test]
+    fn actual_corrective_default_scene_cannot_reuse_rest_only_clearance_certificate()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let component=|name:&str,z:f64|json!({"id":name,"material":0,
+            "vertices":[[0.,0.,z],[2.,0.,z],[0.,1.,z]],"triangles":[[0,1,2]],"weights":[],"joint_indices":[]});
+        let mut moving=component("corrective-sheet",0.);
+        moving["morphTargets"]=json!([{"positions":vec![[0.,0.,1.];3]}]);
+        moving["morphWeights"]=json!([1.]);
+        let source=json!({"joints":[],"lengthUnit":"m","frame":"metered","materials":[{"id":"surface","base_color":[1.,1.,1.,1.]}],
+            "components":[moving,component("reference-sheet",1.)]});
+        let required=|name:&str|json!({"component":name,"targetEdgeLength":1.,"connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["sheet"],"uvMode":"recover"});
+        let mut requirements=json!({"components":[required("corrective-sheet"),required("reference-sheet")]});
+        let policy=policy();
+        let prepared=super::super::prepare(&source,&requirements,&policy,&mut b,&cancel)?;
+        let asset=&prepared["asset"];let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
+        assert_eq!(proof["crossComponentBoundaryObservation"]["state"],"no-boundary-intersection-observed");
+        assert_eq!(proof["actualDecodedDefaultScene"]["boundaryObservation"]["state"],"interaction-observed");
+        requirements["boundaryClearances"]=json!([{"firstComponent":"corrective-sheet","secondComponent":"reference-sheet",
+            "minimumDistanceMetres":0.5}]);
+        assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)
+            .unwrap_err().to_string().contains("actual boundary clearance at least 0.5 m is not established"));
+        Ok(())
+    }
+
+    #[test]
     fn conformal_fallback_solves_actual_curved_faces_with_positive_uv()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<27);let mut policy=Policy::read(&policy())?;
         policy.stretch=1.3;policy.area_ratio=1.3;
