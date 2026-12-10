@@ -107,6 +107,10 @@ def vector_task_program(namespace,plan,operations):
     sampled=V("sample")
     raw=G(sampled,"/observation/rawDigest")
     timeline=G(sampled,"/timeline")
+    proof=lambda reply:G(reply,"/observation/continuousPaint")
+    proof_schema=C("asterion.native-vector-continuous-paint/1")
+    proof_ok=lambda value,a,z:Both(Q("eq",G(value,"/schema"),proof_schema),
+        Q("eq",G(value,"/startInterval"),a),Q("eq",G(value,"/endInterval"),z))
     sample=invoke("frame",R(source=G(state,"/source"),actions=G(state,"/actions"),motion=G(state,"/motion"),
         previous=C(None),frame=at,frameCount=count,paintObservation=paint.addresses(witness)))
     png=V("png")
@@ -114,7 +118,8 @@ def vector_task_program(namespace,plan,operations):
     define("append",["state","captured","scope","taskContext"],L([
         ("sample",sample),
         ("lawOk",Require(Both(Q("eq",G(sampled,"/observation/frame"),at),Q("eq",G(sampled,"/observation/frameCount"),count),
-            Q("eq",Len(raw),C(64)),T(Q("eq",G(state,"/timeline"),C(None)),C(True),Q("eq",timeline,G(state,"/timeline")))),
+            Q("eq",Len(raw),C(64)),proof_ok(proof(sampled),at,Z("add",at,C(1))),
+            T(Q("eq",G(state,"/timeline"),C(None)),C(True),Q("eq",timeline,G(state,"/timeline")))),
             C(True),"real native vector frame and same owned edit laws")),
         ("png",invoke("png",R(media=G(sampled,"/media")))),
         ("limit",Require(Both(Q("eq",G(png,"/mime"),C("image/png")),
@@ -123,7 +128,8 @@ def vector_task_program(namespace,plan,operations):
         ("id",Call("identity",C(namespace),G(captured,"/seed"),R(scope=scope,frame=at,role=C("native-vector-raster-frame")))),
         ("file",Concat(C(namespace),C("@"),G(context,"/entry/revision"),C("/"),V("id"))),
         ("owner",Call("identity",C(namespace),G(captured,"/seed"),R(scope=identity_scope,role=C("construction")))),
-        ("record",R(index=at,rawDigest=raw,sha256=G(png,"/sha256"),name=V("file"),duration=delay)),
+        ("record",R(index=at,rawDigest=raw,sha256=G(png,"/sha256"),name=V("file"),duration=delay,
+            continuousPaint=proof(sampled))),
     ],R(state=Merge(state,R(journal=Concat(schedule,List(V("record"))),timeline=timeline,
         paintSamples=Concat(G(state,"/paintSamples",C([])),G(sampled,"/observation/paintSamples",C([]))))),
         artifact=R(id=V("id"),construction=V("owner"),bytes=G(png,"/bytes"),mime=G(png,"/mime"),
@@ -153,7 +159,11 @@ def vector_task_program(namespace,plan,operations):
         medium="media:animation",acquisition_state=C("direct-native-construction"))
     define("finish",["state","captured","taskContext"],L([
         ("terminal",sample),
-        ("ends",Require(Both(Q("eq",G(terminal,"/observation/frame"),count),Q("eq",timeline,G(state,"/timeline")),
+        ("intervals",Require(Q("eq",Len(Filter(schedule,L([("index",G(V("item"),"/index"))],
+            proof_ok(G(V("item"),"/continuousPaint"),V("index"),Z("add",V("index"),C(1)))))),count),
+            C(True),"authenticated contiguous native paint interval proofs for every emitted frame")),
+        ("ends",Require(Both(proof_ok(proof(terminal),count,count),
+            Q("eq",G(terminal,"/observation/frame"),count),Q("eq",timeline,G(state,"/timeline")),
             Q("eq",G(terminal,"/observation/startRasterDigest"),G(At(schedule,C(0)),"/rawDigest")),
             Q("eq",G(terminal,"/observation/terminalRasterDigest"),raw)),C(True),"reopened exact vector seam and frame-zero materialization")),
         ("playback",Call("animation.loop",G(captured,"/playback"),Both(format_apng,G(terminal,"/observation/closed")))),

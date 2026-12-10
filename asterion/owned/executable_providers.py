@@ -444,7 +444,7 @@ class ExecutableNativeConstructor:
                             vector_entries={role:native_entries[role] for role in ("export","export_gif","export_ugoira","export_mov")}
                             vector_entries["vector_raster"]=vector_kernel
                             codecs.append({"operation":vector_kernel,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
-                                "format":"png","frames":extent[0],"maximumPixels":math.prod(extent[1:]),
+                                "format":"png","continuousPaint":True,"frames":extent[0],"maximumPixels":math.prod(extent[1:]),
                                 "maximumActions":artwork["limits"]["drivers"],"maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
                                 "contract":contract(vector_kernel,["source","actions","previous","motion","paintObservation"],["media","timeline","observation"],
@@ -564,7 +564,7 @@ class ExecutableNativeConstructor:
                                 vector_task_defaults.pop("previousVectorAnimation")
                                 vector_frame=prefix+"one-editable-vector-frame"
                                 codecs.append({"operation":vector_frame,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
-                                    "format":"png","frameSampling":True,"frames":window_policy["maximumFrames"],
+                                    "format":"png","frameSampling":True,"continuousPaint":True,"frames":window_policy["maximumFrames"],
                                     "maximumPixels":math.prod(extent[1:]),"maximumActions":artwork["limits"]["drivers"],
                                     "maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
                                     "kernel":"media.encode","max_input_bytes":maximum_input,

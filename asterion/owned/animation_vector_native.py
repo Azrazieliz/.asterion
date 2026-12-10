@@ -132,7 +132,12 @@ def vector_program(namespace,plan,operations):
     drafted=G(I(),"/vectorActions")
     no_authored_change=Both(*(c for name,value in (("vectorReachX",0),("vectorReachY",0),("vectorAngle",0),("vectorOpacity",100))
         for c in (Q("ge",G(I(),"/"+name),C(value)),Q("le",G(I(),"/"+name),C(value)))))
-    motion_digest={"op":"digest","domain":"owned-E04-live-vector-Motion-set/1","value":V("motions")}
+    # Prior selective edits already pin the digest of each signed complete
+    # native driver. Keep their original sampled-track binding compatible;
+    # the added transport projection is checked by the new codec separately.
+    sampled_binding=Map(V("motions"),{"op":"object","entries":Filter(
+        {"op":"entries","value":V("track")},Q("ne",At(V("entry"),C(0)),C("continuousDisplacement")),"entry")},"track")
+    motion_digest={"op":"digest","domain":"owned-E04-live-vector-Motion-set/1","value":sampled_binding}
     unbound_digest={"op":"digest","domain":"owned-E04-live-vector-Motion-set/1","value":C([])}
     source_reply=Call("vector.read",handle,wanted)
     body=L([

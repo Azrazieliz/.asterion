@@ -36,6 +36,8 @@ fn sample(action:&Action,t:usize)->Pose{
 
 #[path="owned_animation_vector_split.rs"]
 mod split;
+#[path="owned_animation_vector_interval.rs"]
+mod interval;
 
 struct Influence{origin:[f64;2],direction:[f64;2],base:f64,slope:f64,knots:Vec<[f64;2]>}
 const UNIFORM:Influence=Influence{origin:[0.,0.],direction:[0.,0.],base:1.,slope:0.,knots:Vec::new()};
@@ -465,8 +467,30 @@ impl<'a> GeometryFrame<'a>{
         let least_stretch_square=exact(diagonal0.low.min(diagonal1.low)).sub(exact(abs_upper(off_diagonal)));
         let orientation=exact(a).mul(exact(e)).sub(exact(z).mul(exact(d)));
         let claimed=derivative_bound.square();
-        if [diagonal0,diagonal1,off_diagonal,least_stretch_square,orientation,claimed].iter().any(|v|!v.defined)
-            ||orientation.low<=0.||claimed.high>=least_stretch_square.low{
+        let smaller_perturbation=[diagonal0,diagonal1,off_diagonal,least_stretch_square,claimed].iter().all(|v|v.defined)
+            &&claimed.high<least_stretch_square.low;
+        // Upscaling or coordinated tangential motion can have a large
+        // derivative while remaining genuinely injective. For this case
+        // verify strong monotonicity of A^T F over every choice of original
+        // chart band, using the represented (not idealized) base A.
+        let mut monotone=false;
+        if !smaller_perturbation&&orientation.defined&&orientation.low>0.{
+            let(mut aa,mut zz,mut az)=(diagonal0,diagonal1,off_diagonal);
+            for (delta,map) in &drives{
+                b.charge((map.knots.len()as u64).saturating_mul(64)+48,c)?;
+                let slope=interval::chart_slope_hull(map);
+                let [x,y]=[dot(column0,*delta),dot(column1,*delta)];
+                let [u,v]=map.direction.map(exact);
+                aa=aa.add(x.mul(u).mul(slope));
+                zz=zz.add(y.mul(v).mul(slope));
+                az=az.add(x.mul(v).add(y.mul(u)).mul(slope).mul(exact(0.5)));
+            }
+            aa=aa.sub(exact(1e-10));zz=zz.sub(exact(1e-10));
+            let determinant=aa.mul(zz).sub(az.square());
+            monotone=aa.defined&&aa.low>0.&&zz.defined&&zz.low>0.
+                &&determinant.defined&&determinant.low>0.;
+        }
+        if !orientation.defined||orientation.low<=0.||!(smaller_perturbation||monotone){
             return Err("E_UNIDENTIFIED: overlapping source-chart deformation lacks a whole-paint nonfolding bound".into());
         }
         Ok(Self::Independent{charts,drives,base,lookup_work,scratch})
@@ -728,6 +752,9 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         });
         if overlap{return Err("E_CONFLICT: an exclusive clipped vector law overlaps another authored or clipped law".into());}
     }
+    let continuous_paint=if program["continuousPaint"]==true{
+        interval::observe(layers,&input["motion"],&actions,&motions,frames,selected,b,c)?
+    }else{Value::Null};
     let old_render=&input["previous"]["render"];
     if prior.is_some()&&(old_render["digestCodec"]!="raw-straight-rgba8-row-major-sha256"||
         old_render["nativeRasterDigests"].as_array().is_none_or(|rows|rows.len()!=frames)||
@@ -817,7 +844,8 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
                 "digestCodec":"raw-straight-rgba8-row-major-sha256","startRasterDigest":start,"terminalRasterDigest":terminal,
                 "closed":closed,"endpointIsObservationOnly":frame==frames,"terminalFrameEmitted":false,
                 "exactAuthoredSeam":authored_closed,"exactClippedValueAndDerivativeSeam":motion_closed,
-                 "actualK06ClippedFields":motions.len(),"nativePiecewiseWeightLaws":piecewise,
+                "continuousPaint":continuous_paint,
+                "actualK06ClippedFields":motions.len(),"nativePiecewiseWeightLaws":piecewise,
                 "nativeVectorPigmentLaws":pigment,"observedOriginalVectorHinges":observed_hinges,"paintSamples":paint_observation.into_iter().collect::<Vec<_>>(),
                 "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSampleExactlyRechecked":protected.0,
                 "protectedPixelSamplesExactlyRechecked":protected.1}});
@@ -864,6 +892,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         "observation":{"closed":closed,"nativeRasterDigests":hashes,"terminalRasterDigest":terminal,
             "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending","width":w,"height":h,
             "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
+            "continuousPaint":continuous_paint,
             "actualK06ClippedFields":motions.len(),"exactClippedValueAndDerivativeSeam":motion_closed,
             "nativePiecewiseWeightLaws":piecewise,"nativeVectorPigmentLaws":pigment,"observedOriginalVectorHinges":observed_hinges,
             "paintSamples":paint_observations,"revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
@@ -1072,6 +1101,49 @@ mod future {
             Err(e) => e,
         };
         assert!(error.to_string().contains("nonfolding bound"));
+        Ok(())
+    }
+
+    #[test]
+    fn production_vector_observes_whole_native_motion_clock_not_only_nonfolded_raster_frames()->Result<()>{
+        let(mut source,mut program)=vector_fixture();
+        source["layers"][0]["motionAnchors"]=json!({
+            "attachment":{"command":0,"coordinate":"point"},
+            "distal":{"command":1,"coordinate":"point"}});
+        program["continuousPaint"]=json!(true);
+        let times=[(0,1),(1,4),(1,2),(3,4),(1,1)];
+        let rows: Vec<Value>=times.into_iter().map(|(n,d)|json!({
+            "time":{"numerator":n,"denominator":d},"value":[0.,0.],"derivative":[0.,0.]})).collect();
+        // Full period looks stationary at all five exact clock observations,
+        // but the order-four harmonic turns over the original material chart
+        // inside each emitted interval. No authored sample detects it.
+        let law=|amplitude:f64|json!({
+            "layer":"moving-ink","effect":"displacement","composition":"additive",
+            "weightKnots":[[0.,0.],[1.,1.]],"periodChoice":{"valid":true},"samples":rows,
+            "continuousDisplacement":{"basis":"harmonic","period":[1,1],"phase":0.,
+                "offset":[-amplitude,0.],"harmonics":[{"order":4,"sin":[0.,0.],"cos":[amplitude,0.]}]}});
+        let cancel=AtomicBool::new(false);
+        let mut input=json!({"source":source,"motion":[law(4.)],"actions":[]});
+        let error=run(&program,&input,&mut Budget::new(32<<20,32<<20),&cancel)
+            .expect_err("physical paint cannot turn over between valid emitted images");
+        assert!(error.to_string().contains("continuous editable paint nonfolding"));
+        input["motion"][0]=law(1.);
+        let full=run(&program,&input,&mut Budget::new(32<<20,32<<20),&cancel)?;
+        let proof=&full["observation"]["continuousPaint"];
+        assert_eq!(proof["startInterval"],0);
+        assert_eq!(proof["endInterval"],4);
+        assert_eq!(proof["scopedDisplacementCombinations"],1);
+        program["frameSampling"]=json!(true);
+        input["frameCount"]=json!(4);
+        input["frame"]=json!(2);
+        let stage=run(&program,&input,&mut Budget::new(32<<20,32<<20),&cancel)?;
+        assert_eq!(stage["observation"]["continuousPaint"]["startInterval"],2);
+        assert_eq!(stage["observation"]["continuousPaint"]["endInterval"],3);
+        assert_eq!(stage["observation"]["rawDigest"],full["observation"]["nativeRasterDigests"][2]);
+        input["motion"][0]["continuousDisplacement"]=Value::Null;
+        assert!(run(&program,&input,&mut Budget::new(32<<20,32<<20),&cancel)
+            .expect_err("a sampled track does not authenticate the law between images")
+            .to_string().contains("exact retargeted paint law"));
         Ok(())
     }
 

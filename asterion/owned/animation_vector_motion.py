@@ -71,6 +71,12 @@ def vector_motion_functions(policy):
         every(G(field,"/samples"),Both(
             T(pigment,Q("in",Len(sample_value),C([1,3])),Q("eq",Len(sample_value),dim)),
             Q("eq",Len(G(V("item"),"/derivative")),Len(sample_value)))))
+    # Preserve the source-retargeted law itself, not just its raster clock
+    # samples and a digest. The native codec observes this exact law between
+    # samples before admitting the vector deformation.
+    geometry_law=Merge(R(basis=G(driver,"/basis"),period=G(driver,"/period"),phase=G(driver,"/phase",C(0.0))),
+        T(Q("eq",G(driver,"/basis"),C("harmonic")),R(offset=G(driver,"/offset"),harmonics=G(driver,"/harmonics")),
+            R(controls=G(driver,"/controls"))))
     target_track=Merge(R(layer=G(layer,"/id"),effect=mode,driver=G(field,"/id"),source=V("pin"),
         targetRole=target,frame=G(field,"/frame"),composition=G(driver,"/composition",C("exclusive")),
         weightKnots=G(driver,"/weightKnots",C(None)),samples=V("rows"),
@@ -79,7 +85,8 @@ def vector_motion_functions(policy):
         correspondenceDigest=T(mapped_field,{"op":"digest","domain":"E04-owned-vector-retarget-proof/v1",
             "value":G(field,"/transfer")},C(None))),
         T(pigment,R(units=G(field,"/units"),appearanceOperator=G(driver,"/appearanceOperator"),
-                    appearanceBoundary=G(driver,"/appearanceBoundary")),R()))
+                    appearanceBoundary=G(driver,"/appearanceBoundary")),
+            T(Q("eq",mode,C("displacement")),R(continuousDisplacement=geometry_law),R())))
     collect=Require(compatible,Map(V("resolvedLayers"),target_track,"layer"),
         "vector-layer-Motion-must-be-an-owned-displacement-opacity-or-typed-pigment-law")
     collect=L([("rows",G(field,"/samples")),("matched",Call("vector.motion.layers",source,field)),
