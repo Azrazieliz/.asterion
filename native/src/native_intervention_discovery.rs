@@ -256,7 +256,7 @@ mod tests{
             "variants":[{"path":"/joint/value","scope":vector,"projection":[1.0,0.0],"direction":[1.0,0.0],"offset":0.0}]}});
         let rows=json!((0..4).map(|mask|{
             let mut observed=vector.clone();observed["value"]=json!([if mask==3{5.0}else{1.0},mask*100]);
-            json!({"mask":mask,"seed":1,"active":["x","y"].into_iter().enumerate().filter(|(i,_)|mask&(1<<i)!=0).map(|(_,x)|x).collect::<Vec<_>>(),
+            json!({"mask":mask,"seed":1,"active":(["x","y"].into_iter().enumerate().filter(|(i,_)|mask&(1<<i)!=0).map(|(_,x)|x).collect::<Vec<_>>()),
                 "receipt":format!("r{mask}"),"state":"constructed","subsetValidation":{"valid":true},"native":{"joint":observed}})
         }).collect::<Vec<_>>());
         let policy=json!({"maximumPaths":64,"after":null,"observePaths":["/joint/value"],"observeParameters":[parameter]});

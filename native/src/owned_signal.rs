@@ -68,7 +68,7 @@ fn resample(source:&Signal,source_rate:usize,target_rate:usize,support:usize,bud
             let offset=tap as i64-radius as i64;let distance=phase-offset as f64;
             let angle=std::f64::consts::PI*distance*cutoff;
             let sinc=if angle.abs()<1e-14{1.}else{libm::sin(angle)/angle};
-            let window=if distance.abs()<radius as f64{.5+.5*libm::cos(std::f64::consts::PI*distance/radius as f64)}else{0.};
+            let window=if distance.abs()<radius as f64{0.5+0.5*libm::cos(std::f64::consts::PI*distance/radius as f64)}else{0.};
             *weight=cutoff*sinc*window;total+=*weight;
         }
         if !total.is_finite()||total.abs()<1e-15{return Err("E_NUMERIC: signal reconstruction normalization".into());}

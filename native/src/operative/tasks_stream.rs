@@ -217,7 +217,7 @@ mod future_stream_regressions{
     #[test]
     fn real_audio_blocks_are_mastered_and_encoded_through_captured_handles()->Result<()>{
         let directory=tempfile::tempdir()?;let inputs=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
-        let mut originals=Vec::new();for(index,values)in[vec![.25,-.5],vec![1.,-.75]].into_iter().enumerate(){
+        let mut originals=Vec::new();for(index,values)in[vec![0.25,-0.5],vec![1.,-0.75]].into_iter().enumerate(){
             let bytes=crate::owned_signal::blocks::float_wav(&json!({"layout":"NCT","sampleRate":48000,"bitDepth":64}),&json!({"shape":[1,1,2],"values":values}),
                 &mut crate::owned_inference::Budget::new(1<<20,100_000),&cancel)?;
             let path=inputs.path().join(format!("original-{index}"));std::fs::write(&path,&bytes)?;

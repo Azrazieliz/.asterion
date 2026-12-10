@@ -83,7 +83,7 @@ impl Blocks{
             let work=count(taps,self.channels.checked_mul(self.waves.len().ilog2()as usize+3).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: continuous peak work")?)?;
             b.charge(work as u64,c)?;let whole=point/factor;let phase=(point%factor)as f64/factor as f64;let mut total=0.;
             for(tap,weight)in weights.iter_mut().enumerate(){let distance=phase-(tap as f64-support as f64);let angle=std::f64::consts::PI*distance;
-                let sinc=if angle.abs()<1e-14{1.}else{libm::sin(angle)/angle};let window=if distance.abs()<support as f64{.5+.5*libm::cos(std::f64::consts::PI*distance/support as f64)}else{0.};
+                let sinc=if angle.abs()<1e-14{1.}else{libm::sin(angle)/angle};let window=if distance.abs()<support as f64{0.5+0.5*libm::cos(std::f64::consts::PI*distance/support as f64)}else{0.};
                 *weight=sinc*window;total+=*weight;
             }if !total.is_finite()||total.abs()<1e-15{return Err("E_NUMERIC: continuous audio reconstruction normalization".into());}
             for ch in 0..self.channels{let mut value=0.;for(tap,weight)in weights.iter().enumerate(){let index=whole as i128+tap as i128-support as i128;
@@ -116,7 +116,7 @@ pub(crate) fn master(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
 pub(crate) fn quantize(value:f64,depth:usize)->Result<i32>{
     if !(-1.0..=1.0).contains(&value){return Err("E_PREDICATE: mastered complete audio sample ceiling".into());}
     let scale=(1u64<<(depth-1))as f64;let x=value*scale;let lower=libm::floor(x);let delta=x-lower;
-    let rounded=if delta>.5||delta==.5&&(lower as i64)&1!=0{lower+1.}else{lower};Ok(rounded.clamp(-scale,scale-1.)as i32)
+    let rounded=if delta>0.5||delta==0.5&&(lower as i64)&1!=0{lower+1.}else{lower};Ok(rounded.clamp(-scale,scale-1.)as i32)
 }
 
 pub(crate) fn encode(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
@@ -178,29 +178,29 @@ fn flac(program:&Value,source:&Blocks,gain:f64,depth:usize,b:&mut Budget,c:&Atom
         assert_eq!(&wave.bytes[44..60],&FLOAT_GUID);assert_eq!(wave.samples,input.len());Ok(())
     }
     #[test]fn complete_peak_includes_actual_interblock_reconstruction()->Result<()>{
-        let values=[0.,.7,-.9,.8,-.4,.95,-.8,0.];let whole=json!([block(&values,0)?]);
+        let values=[0.,0.7,-0.9,0.8,-0.4,0.95,-0.8,0.];let whole=json!([block(&values,0)?]);
         let split=json!([block(&values[..3],0)?,block(&values[3..5],3)?,block(&values[5..],5)?]);
-        let input=|blocks:Value|json!({"blocks":blocks,"references":[],"sampleRate":48000,"ceiling":.8});
+        let input=|blocks:Value|json!({"blocks":blocks,"references":[],"sampleRate":48000,"ceiling":0.8});
         let full=master(&policy(),&input(whole),&mut budget(),&AtomicBool::new(false))?;
         let segmented=master(&policy(),&input(split),&mut budget(),&AtomicBool::new(false))?;
-        assert_eq!(full["measurement"],segmented["measurement"]);assert!(number(&segmented["measurement"]["after"])?<=.8+1e-14);Ok(())
+        assert_eq!(full["measurement"],segmented["measurement"]);assert!(number(&segmented["measurement"]["after"])?<=0.8+1e-14);Ok(())
     }
     #[test]fn missing_or_reordered_audio_blocks_cannot_be_published()->Result<()>{
-        let invalid=json!([block(&[.1,.2],0)?,block(&[.3,.4],3)?]);
+        let invalid=json!([block(&[0.1,0.2],0)?,block(&[0.3,0.4],3)?]);
         assert!(Blocks::read(&invalid,4,&mut budget(),&AtomicBool::new(false)).is_err());
-        let mut damaged=block(&[.1,.2],0)?;damaged["bytes"]["nativeBytes"][76]=json!(0);
+        let mut damaged=block(&[0.1,0.2],0)?;damaged["bytes"]["nativeBytes"][76]=json!(0);
         assert!(Blocks::read(&json!([damaged]),4,&mut budget(),&AtomicBool::new(false)).is_err());Ok(())
     }
     #[test]fn retained_reference_stems_share_one_actual_master_gain_and_clock()->Result<()>{
-        let mixed=json!([block(&[.1,.2],0)?,block(&[.3,.2],2)?]);let source=json!([block(&[2.,1.,.5,0.],0)?]);
-        let result=master(&policy(),&json!({"blocks":mixed,"references":[{"id":"actual-stem","blocks":source}],"sampleRate":48000,"ceiling":.9}),
+        let mixed=json!([block(&[0.1,0.2],0)?,block(&[0.3,0.2],2)?]);let source=json!([block(&[2.,1.,0.5,0.],0)?]);
+        let result=master(&policy(),&json!({"blocks":mixed,"references":[{"id":"actual-stem","blocks":source}],"sampleRate":48000,"ceiling":0.9}),
             &mut budget(),&AtomicBool::new(false))?;
-        assert!(number(&result["measurement"]["masterGain"])?<.5);
-        let bad=json!({"blocks":result["signal"]["blocks"],"references":[{"id":"short","blocks":[block(&[.1],0)?]}],"sampleRate":48000,"ceiling":.9});
+        assert!(number(&result["measurement"]["masterGain"])?<0.5);
+        let bad=json!({"blocks":result["signal"]["blocks"],"references":[{"id":"short","blocks":[block(&[0.1],0)?]}],"sampleRate":48000,"ceiling":0.9});
         assert!(master(&policy(),&bad,&mut budget(),&AtomicBool::new(false)).is_err());Ok(())
     }
     #[test]fn complete_wave_export_contains_every_actual_block_sample()->Result<()>{
-        let signal=json!({"schema":"asterion.audio-blocks/1","sampleRate":48000,"channels":1,"samples":4,"gain":.5,
+        let signal=json!({"schema":"asterion.audio-blocks/1","sampleRate":48000,"channels":1,"samples":4,"gain":0.5,
             "blocks":[block(&[.25,-.5],0)?,block(&[1.,-.75],2)?]});
         let bytes=encode(&json!({"format":"wav","sampleRate":48000,"bitDepth":24,"maximumBlocks":8,"maximumSamples":32}),&signal,&mut budget(),&AtomicBool::new(false))?;
         let mut reader=hound::WavReader::new(Cursor::new(bytes))?;assert_eq!(reader.duration(),4);
@@ -208,7 +208,7 @@ fn flac(program:&Value,source:&Blocks,gain:f64,depth:usize,b:&mut Budget,c:&Atom
         assert_eq!(values,vec![1<<20,-(1<<21),1<<22,-3*(1<<20)]);Ok(())
     }
     #[test]fn cancellation_and_peak_work_are_admitted_before_completion()->Result<()>{
-        let actual=json!({"blocks":[block(&[.5,.4,.3,.2],0)?],"references":[],"sampleRate":48000,"ceiling":.9});
+        let actual=json!({"blocks":[block(&[0.5,0.4,0.3,0.2],0)?],"references":[],"sampleRate":48000,"ceiling":0.9});
         assert!(master(&policy(),&actual,&mut budget(),&AtomicBool::new(true)).is_err());
         assert!(master(&policy(),&actual,&mut Budget::new(1<<20,10),&AtomicBool::new(false)).is_err());Ok(())
     }

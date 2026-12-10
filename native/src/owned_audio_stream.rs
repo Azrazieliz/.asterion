@@ -55,7 +55,7 @@ impl<'a> Stream<'a>{
         for point in 0..checked(self.samples,factor)?{
             b.charge(checked(taps,16)? as u64+1,0)?;let whole=point/factor;let phase=(point%factor)as f64/factor as f64;let mut total=0.;
             for(tap,weight)in weights.iter_mut().enumerate(){let distance=phase-(tap as f64-support as f64);let angle=std::f64::consts::PI*distance;
-                let sinc=if angle.abs()<1e-14{1.}else{libm::sin(angle)/angle};let window=if distance.abs()<support as f64{.5+.5*libm::cos(std::f64::consts::PI*distance/support as f64)}else{0.};
+                let sinc=if angle.abs()<1e-14{1.}else{libm::sin(angle)/angle};let window=if distance.abs()<support as f64{0.5+0.5*libm::cos(std::f64::consts::PI*distance/support as f64)}else{0.};
                 *weight=sinc*window;total+=*weight;
             }
             if !total.is_finite()||total.abs()<1e-15{return Err("E_NUMERIC: complete audio reconstruction normalization".into());}

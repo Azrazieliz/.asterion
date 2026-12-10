@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 //! Independent read-only v2 kernel. Addresses are snapshot hashes, never filenames.
 pub mod compiler;
 pub mod neutral;
