@@ -12,10 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 116a0091b7fb05e039d24b42c88d549d4a1daec8
+          ref: ec982667ad17034b1564d98bd0e1e580d63caa88
           persist-credentials: false
       - name: Confirm exact reviewed source pin
-        run: test "$(git rev-parse HEAD)" = 116a0091b7fb05e039d24b42c88d549d4a1daec8 && git rev-parse HEAD
+        run: test "$(git rev-parse HEAD)" = ec982667ad17034b1564d98bd0e1e580d63caa88 && git rev-parse HEAD
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -26,7 +26,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/target
-          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-116a0091b7fb05e039d24b42c88d549d4a1daec8
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-ec982667ad17034b1564d98bd0e1e580d63caa88
           restore-keys: |
             wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
       - name: Prepare diagnostic inventory
@@ -44,7 +44,7 @@ jobs:
         if: always()
         run: |
           mkdir -p wp04-results
-          GITHUB_SHA=116a0091b7fb05e039d24b42c88d549d4a1daec8 python tests/wp04_regression_diagnostics.py wp04-results >> "$GITHUB_STEP_SUMMARY"
+          GITHUB_SHA=ec982667ad17034b1564d98bd0e1e580d63caa88 python tests/wp04_regression_diagnostics.py wp04-results >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -89,7 +89,7 @@ jobs:
         if: always()
         run: |
           mkdir -p wp04-results
-          GITHUB_SHA=116a0091b7fb05e039d24b42c88d549d4a1daec8 python tests/wp04_regression_diagnostics.py wp04-results >> "$GITHUB_STEP_SUMMARY"
+          GITHUB_SHA=ec982667ad17034b1564d98bd0e1e580d63caa88 python tests/wp04_regression_diagnostics.py wp04-results >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -103,16 +103,16 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/target
-          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-116a0091b7fb05e039d24b42c88d549d4a1daec8
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-ec982667ad17034b1564d98bd0e1e580d63caa88
   python-source-regression:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 116a0091b7fb05e039d24b42c88d549d4a1daec8
+          ref: ec982667ad17034b1564d98bd0e1e580d63caa88
           persist-credentials: false
       - name: Confirm exact reviewed source pin
-        run: test "$(git rev-parse HEAD)" = 116a0091b7fb05e039d24b42c88d549d4a1daec8 && git rev-parse HEAD
+        run: test "$(git rev-parse HEAD)" = ec982667ad17034b1564d98bd0e1e580d63caa88 && git rev-parse HEAD
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
