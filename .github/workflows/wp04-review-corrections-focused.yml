@@ -1,0 +1,56 @@
+name: WP04 focused candidate corrections
+on:
+  push:
+    branches:
+      - verify/wp04-review-corrections-focused
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 524890bab7ad7ff0003605ef03a486561aa56d62
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 524890bab7ad7ff0003605ef03a486561aa56d62 && git rev-parse HEAD
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-524890bab7ad7ff0003605ef03a486561aa56d62
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Compile once for the six exact selectors
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib --no-run
+      - name: Reproduce three red cases and check three evidence guard regressions
+        run: |
+          set -uo pipefail
+          selectors=(
+            'owned_mechanics::affine_impact::auto_features::future_owned_workflow::configuration_drift_finite_contact_uses_the_total_original_force'
+            'owned_mechanics::affine_impact::auto_features::future_owned_workflow::later_irrational_root_on_first_original_corner_cannot_mask_earlier_exact_second_corner'
+            'owned_mechanics::fluid::future_liquid_source_fixtures::submerged_tracer_and_water_exchange_actual_momentum_and_resume_native_geometry'
+            'owned_animation_stream::playback_paint::future_playback_paint::observed_playback_requires_actual_changing_pixels_from_both_bound_rasters'
+            'owned_codec::wp04_glb_source_tests::ordinary_animated_component_reopens_its_inline_material_without_rebinding_the_original_palette'
+            'owned_element::independent_skin_extraction_tests::measured_sibling_refinements_keep_one_ordered_original_parent'
+          )
+          mkdir -p focused-results
+          failed=0
+          for selector in "${selectors[@]}"; do
+            log="focused-results/${selector##*::}.log"
+            if ! cargo test --locked --manifest-path native/Cargo.toml --lib "$selector" -- --exact 2>&1 | tee "$log"; then
+              echo "RED: $selector"; failed=1; continue
+            fi
+            if ! grep -Fx "test $selector ... ok" "$log" || ! grep -F '1 passed; 0 failed; 0 ignored' "$log"; then
+              echo "INVALID OR EMPTY: $selector"; failed=1
+            fi
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp04-focused-corrected-source
+          path: focused-results/
