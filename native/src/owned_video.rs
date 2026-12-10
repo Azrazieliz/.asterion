@@ -149,27 +149,48 @@ fn child(bytes:&[u8],parent:Atom,kind:&[u8;4],b:&mut Budget,c:&AtomicBool)->Resu
 }
 fn full(bytes:&[u8],atom:Atom)->Result<&[u8]>{span(bytes,atom.start,atom.end-atom.start)}
 
-fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
-    b.reserve(8192)?;
-    let top=atoms(bytes,0,bytes.len(),b,c)?;let moov=top.iter().find(|value|&value.kind==b"moov").copied().ok_or("E_TYPE: actual movie metadata")?;
-    if top.iter().any(|value|&value.kind==b"moof"){return Err("E_CAPABILITY: fragmented movie sample indexing is not available in this decoder".into());}
-    let mut media=vector(top.len(),b)?;
-    media.extend(top.iter().filter(|v|&v.kind==b"mdat").map(|v|(v.start,v.end)));
-    movie_sample_table(bytes,moov,&media,bytes.len(),inputs,maximum,b,c)
+type MovieTable = (Vec<Packet>,Value);
+
+// A successful parse keeps the packet index and presentation metadata, not
+// its temporary atom, track, size, timing, or media-extent tables. Work and
+// peak admission remain observed even when parsing fails or is cancelled.
+fn retain_movie_table(b:&mut Budget,parse:impl FnOnce(&mut Budget)->Result<MovieTable>)->Result<MovieTable>{
+    let table=b.with_live_scope(parse)?;
+    let bytes=held(&table.0)?.checked_add(crate::native_program::value_bytes(&table.1,b.max_bytes,0)?)
+        .ok_or("E_LIMIT: retained movie packet and metadata extent")?;
+    b.reserve(bytes)?;
+    Ok(table)
+}
+fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<MovieTable>{
+    retain_movie_table(b,|b|{
+        let top=atoms(bytes,0,bytes.len(),b,c)?;
+        let moov=top.iter().find(|value|&value.kind==b"moov").copied().ok_or("E_TYPE: actual movie metadata")?;
+        if top.iter().any(|value|&value.kind==b"moof"){
+            return Err("E_CAPABILITY: fragmented movie sample indexing is not available in this decoder".into());
+        }
+        movie_packet_table(bytes,moov,&top,bytes.len(),inputs,maximum,b,c)
+    })
 }
 // The range reader owns authenticated absolute source offsets and only
 // loads the moov payload. Both decode paths validate the same exact sample
 // extent and authored movie presentation against genuine mdat boundaries.
 fn movie_packet_table(bytes:&[u8],moov:Atom,top:&[Atom],source_len:usize,inputs:&Value,maximum:usize,
-    b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
-    let mut media=vector(top.len(),b)?;
-    media.extend(top.iter().filter(|v|&v.kind==b"mdat").map(|v|(v.start,v.end)));
-    let result=movie_sample_table(bytes,moov,&media,source_len,inputs,maximum,b,c);
-    let retained=held(&media)?;
-    drop(media);b.release(retained);result
+    b:&mut Budget,c:&AtomicBool)->Result<MovieTable>{
+    retain_movie_table(b,|b|{
+        let mut media=vector(top.len(),b)?;
+        media.extend(top.iter().filter(|v|&v.kind==b"mdat").map(|v|(v.start,v.end)));
+        movie_sample_table(bytes,moov,&media,source_len,inputs,maximum,b,c)
+    })
 }
 fn movie_sample_table(bytes:&[u8],moov:Atom,media:&[(usize,usize)],movie_extent:usize,inputs:&Value,maximum:usize,
-    b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
+    b:&mut Budget,c:&AtomicBool)->Result<MovieTable>{
+    retain_movie_table(b,|b|{
+        b.reserve(8192)?;
+        parse_movie_sample_table(bytes,moov,media,movie_extent,inputs,maximum,b,c)
+    })
+}
+fn parse_movie_sample_table(bytes:&[u8],moov:Atom,media:&[(usize,usize)],movie_extent:usize,inputs:&Value,maximum:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<MovieTable>{
     let mut tracks=Vec::new();
     for track in atoms(bytes,moov.start,moov.end,b,c)?.into_iter().filter(|value|&value.kind==b"trak"){
         let mdia=child(bytes,track,b"mdia",b,c)?;let h=full(bytes,child(bytes,mdia,b"hdlr",b,c)?)?;
@@ -1463,6 +1484,24 @@ fn decode_with_stream(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn rejected_movie_tables_retire_live_scratch_but_keep_observed_work()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        budget.reserve(31)?;
+        let bytes=b"\0\0\0\x08free\0\0\0\x08moov";
+        let error=movie_packets(bytes,&json!({}),16,&mut budget,&cancel).unwrap_err();
+        assert!(error.to_string().contains("select the actual movie video track"));
+        assert_eq!(budget.live_bytes,31);
+        assert!(budget.peak_bytes>31 && budget.work>0);
+        let work=budget.work;
+        cancel.store(true,std::sync::atomic::Ordering::Relaxed);
+        assert!(movie_packets(bytes,&json!({}),16,&mut budget,&cancel).is_err());
+        assert_eq!(budget.live_bytes,31);
+        assert_eq!(budget.work,work);
+        Ok(())
+    }
 
     #[test]
     fn revoked_child_decode_keeps_completed_packet_and_pixel_work_on_its_caller(){

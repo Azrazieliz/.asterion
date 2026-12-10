@@ -49,3 +49,11 @@ the complete requirement, decision, Annex A and D/G coverage from connected
 source. Fix actual requirements in WP09. Keep independent qualification
 inputs, Nexus partner work and build/empirical work distinct from source
 defects. Do not reopen isolated WP04 development.
+
+### First integrated source correction
+
+Both whole-source and scoped-range MOV paths now share the metered sample
+table, with nested scratch retired on return, rejection, and cancellation
+while work and peak admission remain observed. Only the returned packet index
+and presentation record remain charged. Authored a malformed/cancelled
+original regression; no source or acceptance tests executed.
