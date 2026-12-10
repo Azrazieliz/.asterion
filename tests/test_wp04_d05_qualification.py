@@ -38,13 +38,13 @@ def _case():
         return [{"request":{"method":"nativeInvoke","operation":operation,"inputs":fields}}]
     base_mapping=[{"source":0,"bindings":[{"receiverRole":"chest","receiverChannels":[0]}]},
                   {"source":1,"bindings":[{"receiverRole":"cloth-tip","receiverChannels":[1]}]}]
-    stages["solve"]=action("animation.spatial",character=ref("character"),motionSources=[
+    stages["solve"]=action("produce/spatial/main",nativeCharacterScene=ref("character"),motionSources=[
         ref("breathing"),ref("wind")],nativeDynamics={"motionCorrespondences":base_mapping})
     for i,stage in enumerate(("opening","closing","inside")):
         clock=({"numerator":0,"denominator":1},{"numerator":6,"denominator":1},{"numerator":3,"denominator":2})[i]
         stages[stage]=action("animation.study",solution=ref("solve"),view={"loopAnimation":False,
             "cameraSourceTime":clock,"time":clock["numerator"]/clock["denominator"]})
-    stages["wrist"]=action("animation.spatial",character=ref("character"),
+    stages["wrist"]=action("produce/spatial/main",nativeCharacterScene=ref("character"),
                            motionSources=[ref("breathing"),ref("wind")])
     truth={"wp04SharedMotion":{"indices":[0,1],"surfaceWitnesses":{"attachment":{"pairs":[{"identity":"stitch"}]}},
                                "wrist":{"maximumAnchorDistanceErrorMetres":1e-5,"minimumAbsoluteDiscreteMultiplier":.01},
@@ -66,6 +66,12 @@ def test_d05_workflow_does_not_accept_prepared_result_or_unrelated_negative_cont
     assert negative["inputs"]["motionSources"].pop()=={"observedStep":"conflicting","pointer":"/result"}
     assert negative["inputs"]["nativeDynamics"]["motionCorrespondences"].pop()==kwargs["third_correspondence"]
     assert negative==solved["request"]
+    assert solved["request"]["inputs"]["nativeCharacterScene"]=={"observedStep":"character","pointer":"/result"}
+    changed=_case()
+    bogus=changed["stages"]["solve"][-1]["request"]["inputs"]
+    bogus["character"]=bogus.pop("nativeCharacterScene")
+    with pytest.raises(OwnedFault,match="actual rigged nativeCharacterScene"):
+        compile_d05_qualification(**changed)
     assert len(compiled["independent_measurements"])==7
     for row in compiled["independent_measurements"]:
         spec=row["specification"]
@@ -77,6 +83,24 @@ def test_d05_workflow_does_not_accept_prepared_result_or_unrelated_negative_cont
     changed["third_correspondence"]["bindings"][0]["receiverChannels"]=[9]
     with pytest.raises(OwnedFault,match="same actual authored Character root"):
         compile_d05_qualification(**changed)
+
+
+def test_d05_character_binding_needs_the_actual_foreign_k01_receipt():
+    from asterion.owned.wp04_d05_qualification import _verify_character_consumption
+
+    pin={"namespace":"character","revision":"exact","lease":"scoped","object":"rig"}
+    active={"namespace":"animation","revision":"receiver"}
+    call={"namespace":"character","revision":"exact","lease":"scoped","caller":"animation",
+          "consumerRevision":"receiver","leaseOperation":"invoke","operation":"carry-rig"}
+    selected={**pin,"operation":"carry-rig"}
+    anchor={"providerOperation":"carry-rig","providerMechanism":"actual"}
+    budget=Budget(1<<20,1_000_000,1<<20)
+    _verify_character_consumption(selected,anchor,[call],pin,active,budget)
+    with pytest.raises(OwnedFault,match="no foreign K01"):
+        _verify_character_consumption(selected,anchor,[{**call,"lease":"expired"}],pin,active,budget)
+    _verify_character_consumption({"handle":pin},{},[{**call,"leaseOperation":"query","object":"rig"}],pin,active,budget)
+    with pytest.raises(OwnedFault,match="no foreign K01"):
+        _verify_character_consumption({"handle":pin},{},[{**call,"leaseOperation":"query","object":"other"}],pin,active,budget)
 
 
 def test_d05_conflict_must_be_native_hard_assignment_on_the_coincident_coordinate():

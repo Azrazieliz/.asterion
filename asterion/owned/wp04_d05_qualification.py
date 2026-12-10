@@ -51,6 +51,27 @@ def _pins(value):
     return value
 
 
+def _character_stage_reference(selection):
+    # A separate Character read somewhere in an unrelated input is not the
+    # actual rigged K01 receiver binding.
+    pending=[selection]
+    for _ in range(256):
+        if not pending:
+            return False
+        value=pending.pop()
+        if not isinstance(value,dict):
+            continue
+        if set(value)=={"observedStep","pointer"}:
+            step=value["observedStep"]
+            if (isinstance(step,str) and (step=="character" or re.fullmatch(r"character:[0-9]+",step))
+                    and isinstance(value["pointer"],str) and value["pointer"].startswith("/")):
+                return True
+        pending.extend(item for item in value.values() if isinstance(item,dict))
+        if len(pending)>256:
+            return False
+    return False
+
+
 def _check(actual,relation,*,truth=None,literal=None):
     return {"actual":actual,"relation":relation,**({"truth":"/"+truth} if truth is not None
                                                    else {"literal":literal})}
@@ -87,8 +108,14 @@ def compile_d05_qualification(*,stages,truth,source_pins,clip_attachments,third_
     if not isinstance(solve_rows,list) or not solve_rows or not isinstance(solve_rows[-1],dict):
         _fail("D05 native enrolled solve stage is absent")
     solved=solve_rows[-1].get("request")
-    if not isinstance(solved,dict) or solved.get("method")!="nativeInvoke":
+    if (not isinstance(solved,dict) or solved.get("method")!="nativeInvoke"
+            or not isinstance(solved.get("operation"),str) or not solved["operation"].startswith("produce/spatial/")):
         _fail("D05 compact signed qualification requires actual owned native E04 spatial invocation")
+    solve_inputs=solved.get("inputs")
+    if (not isinstance(solve_inputs,dict) or not _character_stage_reference(solve_inputs.get("nativeCharacterScene"))
+            or solve_inputs.get("nativeEditableCharacterScene") is not None
+            or solve_inputs.get("nativeSpatialCorrection") is not None):
+        _fail("D05 the actual rigged nativeCharacterScene input must bind the enrolled independent Character stage")
     sources=exact_pointer(solved,"/inputs/motionSources")
     if not isinstance(sources,list) or len(sources)!=2:
         _fail("D05 normal E04 solve must take exactly two actual K06 source operands")
@@ -130,6 +157,7 @@ def compile_d05_qualification(*,stages,truth,source_pins,clip_attachments,third_
             "positiveTemplate":deepcopy(solved),"negativeTemplate":adverse,"sourcePins":deepcopy(pins)}
     checks={
         "new_rig_motion":[_check("/actualNativeSharedEnrollment/actualSignedManifests","equal",truth="compatibleManifestPins"),
+                          _check("/actualNativeSharedEnrollment/actualIndependentCharacterConsumption","equal",literal=True),
                           _check("/actualNativeSharedEnrollment/actualIndependentMotionInvocations","equal",literal=2),
                           _check("/thirdSourceConflict","equal",truth="rejectionCode"),
                           _check("/actualNativeSharedEnrollment/actualConflictingCoordinate","equal",truth="conflictingCoordinate")],
@@ -168,6 +196,33 @@ def _conflicting_coordinate(message,expected):
     return expected
 
 
+def _verify_character_consumption(selection,anchor,deps,pin,active,budget):
+    if not isinstance(selection,dict):
+        _fail("D05 actual E04 request has no final rigged K01 selection")
+    operation=selection.get("operation")
+    if isinstance(operation,str) and operation:
+        scoped=selection
+        receipt_kind="invoke"
+        if anchor.get("providerOperation")!=operation or not anchor.get("providerMechanism"):
+            _fail("D05 retained native geometry is not the result of the selected K01 operation")
+    else:
+        source=selection.get("spatialSceneSource",selection)
+        scoped=source.get("handle") if isinstance(source,dict) else None
+        receipt_kind="query"
+        if not isinstance(scoped,dict) or scoped.get("object")!=pin["object"]:
+            _fail("D05 exact K01 query selection does not name the enrolled Character object")
+    if any(scoped.get(key)!=pin[key] for key in ("namespace","revision","lease")):
+        _fail("D05 native source selection did not preserve the exact K01 grant and revision")
+    for row in deps:
+        budget.charge(work=64)
+        if (isinstance(row,dict) and row.get("consumerRevision")==active["revision"]
+                and row.get("caller")==active["namespace"] and row.get("leaseOperation")==receipt_kind
+                and all(row.get(key)==pin[key] for key in ("namespace","revision","lease"))
+                and (row.get("operation")==operation if receipt_kind=="invoke" else row.get("object")==pin["object"])):
+            return
+    _fail("D05 actual solve has no foreign K01 invocation or query under its exact enrolled grant")
+
+
 def observe_enrolled_d05(native,anchor,motion,admission,budget):
     pins=_pins(admission["sourcePins"])
     before,after=native["receiversBefore"],native["receiversAfter"]
@@ -182,7 +237,7 @@ def observe_enrolled_d05(native,anchor,motion,admission,budget):
                 or current.get("signedManifestChunk")!=pin["manifestChunk"]):
             _fail("D05 enrolled original was not actually reopened under its unchanged signed authority",role=role)
         manifests.append(current["signedManifestChunk"])
-    if any(anchor.get(key)!=pins["character"][key] for key in ("object","bindingGeometryDigest","candidateDigest")):
+    if any(anchor.get(key)!=pins["character"][key] for key in ("namespace","revision","object","bindingGeometryDigest","candidateDigest")):
         _fail("D05 translated E04 anatomy does not use the exact enrolled original K01 geometry")
     steps=native["steps"]
     solve=steps["solve"]
@@ -227,6 +282,10 @@ def observe_enrolled_d05(native,anchor,motion,admission,budget):
                 or negative.get("sourceNamespace")!=active["namespace"] or negative.get("sourceRevision")!=active["revision"]
                 or negative.get("actualCode")!=admission["rejectionCode"]):
             _fail("D05 actual adverse dispatch is not the frozen third-clip counterfactual on the same E04")
+        selected=exact_pointer(positive,"/inputs/nativeCharacterScene")
+        if selected!=exact_pointer(rejected,"/inputs/nativeCharacterScene"):
+            _fail("D05 actual third-source rejection substituted the enrolled Character")
+        _verify_character_consumption(selected,anchor,deps,pins["character"],active,budget)
         original=exact_pointer(positive,"/inputs/motionSources")
         expanded=exact_pointer(rejected,"/inputs/motionSources")
         third=pins["conflicting"]
@@ -239,7 +298,7 @@ def observe_enrolled_d05(native,anchor,motion,admission,budget):
                 or any(expanded[-1].get(k)!=third[k] for k in ("namespace","revision","lease","operation"))):
             _fail("D05 third-source conflict was not isolated to the actual independent K06 source addition")
         del positive,rejected
-    return {"actualSignedManifests":manifests,"actualIndependentMotionInvocations":2,
+    return {"actualSignedManifests":manifests,"actualIndependentCharacterConsumption":True,"actualIndependentMotionInvocations":2,
             "actualConflictingCoordinate":coordinate,"exactAdverseRequestDigest":negative["requestDigest"]}
 
 
