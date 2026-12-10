@@ -37,8 +37,8 @@ def source_functions(*, allow_native_optical=False):
         {"op":"eq","left":{"path":"/type"},"right":{"literal":"owned:E03-construction"}},
         {"op":"eq","left":{"path":"/payload/exportVerification/state"},"right":{"literal":"verified-structure"}},
         {"op":"eq","left":{"path":"/payload/asset/lengthUnit"},"right":{"literal":"m"}}]}
-    def request(**details):
-        return {"op":"native.query","request":scoped_request(handle,kind=C("objects"),limit=C(4),**details)}
+    def request(*,limit=None,**details):
+        return {"op":"native.query","request":scoped_request(handle,kind=C("objects"),limit=C(4) if limit is None else limit,**details)}
     pinned=Both(Q("eq",G(q,"/namespace"),G(handle,"/namespace")),Q("eq",G(q,"/revision"),G(handle,"/revision")))
     find=L([
         ("reply",request(operation=C("scan"),cursor=V("cursor"),filter=C(construction_filter))),
@@ -46,6 +46,32 @@ def source_functions(*, allow_native_optical=False):
     ],T(Q("gt",Len(V("rows")),C(1)),V("rows"),T(G(q,"/complete"),V("rows"),
         Require(Q("gt",V("remaining"),C(1)),Call("retained-scene.find",handle,G(q,"/next"),V("rows"),Z("sub",V("remaining"),C(1))),
             "bounded retained-scene search requires an exact saved choice"))))
+    # A narrowly clipped external file grants complete access to the
+    # small signed catalogue, not to the underlying construction record.
+    # Discover on the catalogue first; take no authority from its summary.
+    # The exact construction is still independently queried and admitted.
+    catalogue_states=["editable-metric-scene"]
+    if allow_native_optical:
+        catalogue_states.extend(["native-inspectable-metric-scene","native-inspectable-affine-optical-scene",
+            "native-inspectable-ideal-mirror","native-inspectable-uv-conductor","native-inspectable-dielectric-slab"])
+    eq_filter=lambda path,value:{"op":"eq","left":{"path":path},"right":{"literal":value}}
+    catalogue_filter={"op":"and","terms":[eq_filter("/type","owned:E03-editable-scene-reference"),
+        {"op":"or","terms":[eq_filter("/payload/representation",state) for state in catalogue_states]}]}
+    entry=V("item")
+    catalogued=Filter(G(q,"/records"),Both(
+        Q("eq",G(entry,"/authority"),G(handle,"/namespace")),
+        Q("eq",Q("in",G(entry,"/payload/construction",C(None)),C([None,""])),C(False)),
+        Q("eq",G(entry,"/payload/conventionalExportAvailable",C(True)),
+            Q("eq",G(entry,"/payload/representation"),C("editable-metric-scene")))))
+    find_catalogue=L([
+        ("reply",request(operation=C("scan"),limit=C(16),cursor=V("cursor"),filter=C(catalogue_filter))),
+        ("rows",Require(pinned,{"op":"unique","value":Concat(V("seen"),Map(catalogued,R(id=G(entry,"/payload/construction"))))},
+            "exact live E03 catalogue discovery scope")),
+    ],T(Q("gt",Len(V("rows")),C(1)),V("rows"),T(G(q,"/complete"),V("rows"),
+        Require(Q("gt",V("remaining"),C(1)),Call("retained-scene.find-catalogue",handle,G(q,"/next"),V("rows"),Z("sub",V("remaining"),C(1))),
+            "bounded retained-scene catalogue requires an exact saved choice"))))
+    discover=L([("catalogued",Call("retained-scene.find-catalogue",handle,C(None),C([]),C(32)))],
+        T(Q("gt",Len(V("catalogued")),C(0)),V("catalogued"),Call("retained-scene.find",handle,C(None),C([]),C(16))))
     found=V("found")
     check=Both(pinned,G(q,"/complete"),Q("eq",Len(G(q,"/records")),C(1)))
     selected=V("object")
@@ -210,7 +236,7 @@ def source_functions(*, allow_native_optical=False):
             Q("ge",G(handle,"/lease_epoch"),C(0)),Q("ge",G(handle,"/generation"),C(0))),
             C(True),"explicit immutable 3D scene revision and live identified grant")),
         ("object",T(Q("in",selected,C([None,""])),L([
-            ("found",Call("retained-scene.find",handle,C(None),C([]),C(16))),
+            ("found",discover),
         ],G(At(Require(Q("eq",Len(found),C(1)),found,"choose exactly one saved editable 3D scene"),C(0)),"/id")),selected)),
         ("providerPin",Call("retained-scene.verify-offer",handle,selected)),
         ("type",Require(Q("eq",field("/type"),C("owned:E03-construction")),C(True),
@@ -234,6 +260,7 @@ def source_functions(*, allow_native_optical=False):
         Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),C(True),
             "saved E03 scene authority changed while animation was suspended"))
     return {"retained-scene.find":{"parameters":["handle","cursor","seen","remaining"],"body":find},
+        "retained-scene.find-catalogue":{"parameters":["handle","cursor","seen","remaining"],"body":find_catalogue},
         "retained-scene.verify-offer":{"parameters":["handle","object"],"body":provider},
         "retained-scene.field":{"parameters":["handle","object","pointer"],"body":query_field},
         **({"retained-scene.optional-field":{"parameters":["handle","object","pointer"],"body":optional_query_field}}

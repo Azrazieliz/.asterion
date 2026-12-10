@@ -1052,6 +1052,12 @@ mod future_directional_shadow_source{
         let actual=pane_only.render(1,1,&NativeView::from_value(&view).unwrap(),&budget,&c).unwrap();
         let rgb=expected(1.).map(|v|((1.055*libm::pow(v,1./2.4)-0.055)*255.).round() as u8);
         assert_eq!(actual.rgba(),&[rgb[0],rgb[1],rgb[2],255]);
+        let reported=actual.material_at(0,0,0).unwrap();
+        assert_eq!(reported["activeLaw"],"native-parallel-dielectric-slab-transmission");
+        assert_eq!(reported["opacityMode"],"native-optical");
+        assert!(reported["dielectricIor"].is_null()&&reported["roughness"].is_null());
+        let shown=vector3(&reported["nativeDielectricSlabTransmission"]["normalIncidenceTransmissionLinearRGB"]).unwrap();
+        close(shown,1.);
         pane["components"].as_array_mut().unwrap().push(sheet_at("separate slab",1.5));
         let multilayer=NativeAsset::from_mesh(&pane,Value::Null,&budget,&c).unwrap();
         view["lighting"]["directionalShadow"]["maximumIntersectionsPerRay"]=json!(1);

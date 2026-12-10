@@ -2,7 +2,7 @@
 //! separated by a signed normal thickness. The outgoing background ray
 //! keeps its line; this law solves forward radiance, not lateral refraction,
 //! coherent films, or separate reflected images.
-use super::{vector3,Result,V3,Value};
+use super::{json,vector3,Result,V3,Value};
 
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub(super) struct Law{relative_index:V3,absorption_inverse_metres:V3,normal_thickness_metres:f32}
@@ -26,6 +26,14 @@ impl Law{
     }
     pub(super) fn transmission(self,cosine:f64)->V3{
         self.coefficients(cosine).map(|p|((p.s+p.p)*0.5)as f32)
+    }
+    pub(super) fn describe(self)->Value{
+        json!({"schema":"asterion.native-parallel-dielectric-slab-transmission/1",
+            "relativeRefractiveIndexLinearRGB":self.relative_index,
+            "inverseMetresLinearRGB":self.absorption_inverse_metres,
+            "normalThicknessMetres":self.normal_thickness_metres,
+            "normalIncidenceTransmissionLinearRGB":self.transmission(1.),
+            "scope":"forward angular transmission, no lateral refraction or separate reflected image"})
     }
     fn coefficients(self,cosine:f64)->[Coefficients;3]{
         std::array::from_fn(|k|coefficients(cosine,f64::from(self.relative_index[k]),

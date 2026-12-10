@@ -1740,7 +1740,8 @@ impl NativeRendered{
                 .ok_or("E_INTEGRITY: inspected material image is not actually bound")?;
             Ok(json!({"uvSet":texture.texcoord,"width":level.width,"height":level.height}))
         };
-        let law=if material.volume_absorption.is_some(){"native-absorbing-volume"}else if material.mirror_reflectance.is_some(){"native-ideal-mirror"}
+        let law=if material.dielectric_slab.is_some(){"native-parallel-dielectric-slab-transmission"}
+            else if material.volume_absorption.is_some(){"native-absorbing-volume"}else if material.mirror_reflectance.is_some(){"native-ideal-mirror"}
             else if material.rough_conductor.is_some(){"native-rough-conductor"}else if material.diffuse_reflectance.is_some(){"native-lambertian"}
             else if material.unlit{"unlit"}else{"ordinary-metallic-roughness"};
         let ordinary=law=="ordinary-metallic-roughness";
@@ -1748,7 +1749,9 @@ impl NativeRendered{
             "metalness":ordinary.then_some(material.metallic),"roughness":(ordinary||material.rough_conductor.is_some()).then_some(material.roughness),
             "dielectricIor":(ordinary&&material.dielectric_ior>=1.).then_some(material.dielectric_ior),
             "dielectricNormalFresnel":ordinary.then_some(material.dielectric_f0),"legacyConstantFresnel":ordinary&&material.dielectric_ior==0.,
-            "opacityMode":if material.blend{"blend"}else if material.mask.is_some(){"mask"}else{"opaque"},
+            "nativeDielectricSlabTransmission":material.dielectric_slab.map(dielectric_slab::Law::describe),
+            "opacityMode":if material.dielectric_slab.is_some(){"native-optical"}else if material.blend{"blend"}
+                else if material.mask.is_some(){"mask"}else{"opaque"},
             "maskCutoff":material.mask,"doubleSided":material.double_sided,"baseTexture":map(material.base_texture.as_ref())?,
             "normalTexture":map(material.normal_texture.as_ref().map(|(texture,_)|texture))?,
             "metallicRoughnessTexture":map(material.metal_texture.as_ref())?,

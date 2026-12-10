@@ -30,6 +30,20 @@ def test_native_optical_receiver_keeps_legacy_route_and_rechecks_actual_observed
     assert any(n.get("path")=="/nativeMeasuredOpticalScope" for n in _walk(environment_function()["body"]))
 
 
+def test_only_opted_in_retained_scene_catalogue_discovers_native_measured_choices():
+    from asterion.owned.spatial_retained_scene_native import source_functions
+
+    ordinary=source_functions()
+    opted=source_functions(allow_native_optical=True)
+    discover=lambda f:list(_walk(f["retained-scene.find-catalogue"]["body"]))
+    for functions in (ordinary,opted):
+        assert any(n.get("literal")=="owned:E03-editable-scene-reference" for n in discover(functions))
+        assert any(n.get("path")=="/payload/construction" for n in discover(functions))
+        assert any(n.get("name")=="retained-scene.verify-offer" for n in _walk(functions["retained-scene.read"]["body"]))
+    assert not any(n.get("literal")=="native-inspectable-dielectric-slab" for n in discover(ordinary))
+    assert any(n.get("literal")=="native-inspectable-dielectric-slab" for n in discover(opted))
+
+
 def test_mirror_receiver_requires_independent_saved_native_radiance_but_never_glb():
     from asterion.owned.spatial_retained_scene_native import source_functions
 
@@ -103,6 +117,7 @@ def test_future_signed_e04_renders_actual_optical_rays_from_saved_e03(optic):
     assert active["caller"]==receiver["namespace"]
     assert {row["path"] for row in active["selectors"] if row["object"]==source_id}==source_fields
     assert all(row["object"] in (source_id,source["catalogue"]) for row in active["selectors"])
+    assert {row["path"] for row in active["selectors"] if row["object"]==source["catalogue"]}=={""}
     library=NativeLibrary(case["nativeLibrary"])
     with library.open(source["path"],**{**source["opening"],"edit":False,"compute":False,"revision":source["revision"]}) as original:
         read=original.request({"method":"nativeQuery","kind":"objects","operation":"get","id":source_id})
@@ -162,6 +177,13 @@ def test_future_signed_e04_renders_actual_optical_rays_from_saved_e03(optic):
                     rgba=decoded.convert("RGBA").getpixel(tuple(row["pixel"]))
                     assert len(row["rgbaIntervals"])==4
                     assert all(lo<=value<=hi for value,(lo,hi) in zip(rgba,row["rgbaIntervals"],strict=True))
+            automatic=session.request({**request,"inputs":{**request["inputs"],"retainedSceneObject":""}})
+            reread=session.request({"method":"nativeQuery","kind":"objects","operation":"get","id":automatic["construction"]})
+            autodiscovered,=(r["payload"] for r in reread["records"])
+            assert autodiscovered["retainedE03Scene"]==scope
+            assert autodiscovered["scene"]==product["scene"]
+            auto_export=session.request({"method":"nativeExport","object":automatic["outputs"][0]["object"],"format":"apng"})
+            assert auto_export["sha256"]==exported["sha256"]
             session.request({"method":"clipDetach","namespace":source["namespace"],"revision":source["revision"]})
             with pytest.raises(Fault):
                 session.request(request)
