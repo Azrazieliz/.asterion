@@ -165,24 +165,29 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         }
         Ok(())
     };
-    let streamed=if q["codec"]=="png"{
-        // Ordered ordinary PNGs need one complete decoder visit regardless
-        // of how many output tiles would otherwise be needed. The initial
-        // exact probe still validates the original color/metadata authority.
+    let streamed=if matches!(q["codec"].as_str(),Some("png"|"jpeg")){
+        // Ordered originals need one complete decoder visit rather than
+        // repeated scans per measurement tile. The initial exact probe
+        // still checks the original color/metadata authority.
         let read_cap=tile_cap/3;let numeric_cap=tile_cap-read_cap;
         let block=usize::try_from((MAX_BLOCK as u64).min(read_cap/8).min(b.limits.output_bytes))?;
-        if block==0||read_cap<131072{return Err("E_RESOURCE_EXHAUSTED: bounded ordered PNG range cache".into());}
-        let limit=b.limits.work;let remaining=limit.checked_sub(b.work).ok_or("E_LIMIT: ordered PNG observation work")?;
+        if block==0||read_cap<131072{return Err("E_RESOURCE_EXHAUSTED: bounded ordered image range cache".into());}
+        let limit=b.limits.work;let remaining=limit.checked_sub(b.work).ok_or("E_LIMIT: ordered image observation work")?;
         let read_work=remaining/2;let cancel=b.cancellation();
         let size=usize::try_from(positive(info,"size")?)?;
         let maximum=usize::try_from(maximum)?;
         let sha=digest.as_str().ok_or("E_INTEGRITY: original region digest")?;
         let mut numeric=crate::owned_inference::Budget::new(numeric_cap,remaining-read_work);
-        b.limits.work=b.work.checked_add(read_work).ok_or("E_LIMIT: ordered PNG read work")?;
+        b.limits.work=b.work.checked_add(read_work).ok_or("E_LIMIT: ordered image read work")?;
         let result={
             let mut source=CachedResource::new(size,block,read_cap,b,&mut read);
-            crate::owned_video::visit_ordered_png_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,
-                |x,y,pixel,numeric,cancel|accumulate(x as u64,y as u64,pixel,&mut|work|numeric.charge(work,cancel)))
+            let collect=|x:usize,y:usize,pixel:[u16;4],numeric:&mut crate::owned_inference::Budget,cancel:&std::sync::atomic::AtomicBool|
+                accumulate(x as u64,y as u64,pixel,&mut|work|numeric.charge(work,cancel));
+            if q["codec"]=="png"{
+                crate::owned_video::visit_ordered_png_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,collect)
+            }else{
+                crate::owned_video::visit_ordered_jpeg_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,collect)
+            }
         };
         b.limits.work=limit;b.record_observed(numeric.work,0,true)?;
         result?

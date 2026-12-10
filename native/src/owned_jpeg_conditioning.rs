@@ -315,20 +315,38 @@ fn sample(frame:&Frame,component:usize,columns:usize,mh:usize,mv:usize,row:usize
     };
     (1.-dy)*((1.-dx)*get(x0,y0)+dx*get(x1,y0))+dy*((1.-dx)*get(x0,y1)+dx*get(x1,y1))
 }
+fn raster_code(frame:&Frame,columns:usize,mh:usize,mv:usize,row:usize,
+    previous:&Strip,current:&Strip,next:&Strip,x:usize,y:usize)->[u8;4]{
+    let s=|component|sample(frame,component,columns,mh,mv,row,previous,current,next,x,y);
+    let q=|v:f64|v.round().clamp(0.,255.)as u8;
+    let a=s(0);
+    if frame.components.len()==1{let v=q(a);return [v,v,v,255];}
+    let u=s(1);let v=s(2);
+    if frame.rgb{return [q(a),q(u),q(v),255];}
+    [q(a+1.402*(v-128.)),q(a-0.344136*(u-128.)-0.714136*(v-128.)),q(a+1.772*(u-128.)),255]
+}
 fn project_strip(frame:&Frame,columns:usize,mh:usize,mv:usize,row:usize,
     previous:&Strip,current:&Strip,next:&Strip,projection:&mut ScanlineProjection<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let start=row*mv*8;let end=(start+mv*8).min(frame.height);
     for y in start..end{
         b.charge((frame.width as u64).checked_mul(96).ok_or("E_LIMIT: JPEG component resampling work")?,c)?;
-        projection.row(y,0,1,frame.width,|x|{
-            let s=|component|sample(frame,component,columns,mh,mv,row,previous,current,next,x,y);
-            let q=|v:f64|v.round().clamp(0.,255.)as u8;
-            let a=s(0);
-            if frame.components.len()==1{let v=q(a);return Ok([v,v,v,255]);}
-            let u=s(1);let v=s(2);
-            if frame.rgb{return Ok([q(a),q(u),q(v),255]);}
-            Ok([q(a+1.402*(v-128.)),q(a-0.344136*(u-128.)-0.714136*(v-128.)),q(a+1.772*(u-128.)),255])
-        },b,c)?;
+        projection.row(y,0,1,frame.width,|x|Ok(raster_code(frame,columns,mh,mv,row,previous,current,next,x,y)),b,c)?;
+    }
+    Ok(())
+}
+fn visit_sequential_strips<S:ImageByteSource>(frame:&Frame,reader:&mut Reader<'_,S>,columns:usize,rows:usize,
+    b:&mut Budget,c:&AtomicBool,mut visit:impl FnMut(usize,&Strip,&Strip,&Strip,&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
+    let(mut previous,mut current,mut next)=(make_strip(frame,columns)?,make_strip(frame,columns)?,make_strip(frame,columns)?);
+    let mut predictors=vec![0;frame.components.len()];
+    let mut bits=Bits{reader,value:0,left:0};let basis=basis();
+    decode_strip(frame,columns,0,&mut current,&mut predictors,&mut bits,&basis,b,c)?;
+    for row in 0..rows{
+        if row+1<rows{decode_strip(frame,columns,row+1,&mut next,&mut predictors,&mut bits,&basis,b,c)?;}
+        visit(row,&previous,&current,&next,b,c)?;
+        std::mem::swap(&mut previous,&mut current);std::mem::swap(&mut current,&mut next);
+    }
+    if bits.boundary(b,c)?!=0xd9||bits.reader.at!=bits.reader.source.len(){
+        return Err("E_CAPABILITY: JPEG bounded route requires a complete single scan and terminal EOI".into());
     }
     Ok(())
 }
@@ -379,23 +397,53 @@ pub(crate) fn decode_jpeg_managed_projection(source:&mut impl ImageByteSource,ma
         b.reserve(reservation)?;
         let decoded=(||->Result<RgbaImage>{
             let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),out,grid,color,b,c)?;
-            let(mut previous,mut current,mut next)=(make_strip(&frame,columns)?,make_strip(&frame,columns)?,make_strip(&frame,columns)?);
-            let mut predictors=vec![0;frame.components.len()];
-            let mut bits=Bits{reader:&mut reader,value:0,left:0};let basis=basis();
-            decode_strip(&frame,columns,0,&mut current,&mut predictors,&mut bits,&basis,b,c)?;
-            for row in 0..rows{
-                if row+1<rows{decode_strip(&frame,columns,row+1,&mut next,&mut predictors,&mut bits,&basis,b,c)?;}
-                project_strip(&frame,columns,mh,mv,row,&previous,&current,&next,&mut projection,b,c)?;
-                std::mem::swap(&mut previous,&mut current);std::mem::swap(&mut current,&mut next);
-            }
-            if bits.boundary(b,c)?!=0xd9||bits.reader.at!=bits.reader.source.len(){
-                return Err("E_CAPABILITY: JPEG bounded route requires a complete single scan and terminal EOI".into());}
+            visit_sequential_strips(&frame,&mut reader,columns,rows,b,c,|row,previous,current,next,b,c|
+                project_strip(&frame,columns,mh,mv,row,previous,current,next,&mut projection,b,c))?;
             projection.finish(b,c)
         })();
         b.release(if decoded.is_ok(){reservation-retained}else{reservation});
         Ok((decoded?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash))
     })();
     b.release(SCRATCH);result
+}
+/// Observe ordinary single-scan JPEG through the exact native component/IDCT
+/// path, retaining only three MCU strips. Other layouts keep bounded replay.
+pub(crate) fn visit_ordered_jpeg_codes(source:&mut impl ImageByteSource,maximum:usize,extent:[u64;2],sha:&str,
+    b:&mut Budget,c:&AtomicBool,
+    mut visit:impl FnMut(usize,usize,[u16;4],&mut Budget,&AtomicBool)->Result<()>)->Result<bool>{
+    b.with_live_scope(|b|{
+        b.reserve(SCRATCH)?;
+        let (frame,scan_position)={
+            let mut probe=Reader::new(source);
+            let frame=parse(&mut probe,maximum,b,c)?;
+            (frame,probe.at)
+        };
+        if frame.orientation!=1||frame.progressive||frame.scan.len()!=frame.components.len(){return Ok(false);}
+        if extent!=[frame.width as u64,frame.height as u64]||digest(source,b,c)?!=sha{
+            return Err("E_INTEGRITY: ordered JPEG observation requires the same authenticated original".into());
+        }
+        let mut reader=Reader::new(source);
+        // Re-use the exact first-scan position found by the initial parser.
+        // Reader has no cached bytes from hashing and refill begins there.
+        reader.at=scan_position;
+        let mh=frame.components.iter().map(|v|v.h).max().ok_or("E_INVARIANT: JPEG component sampling")?;
+        let mv=frame.components.iter().map(|v|v.v).max().ok_or("E_INVARIANT: JPEG component sampling")?;
+        let columns=frame.width.div_ceil(mh*8);let rows=frame.height.div_ceil(mv*8);
+        let strip=frame.components.iter().try_fold(0usize,|acc,comp|add(acc,amount(amount(columns,comp.h*8)?,comp.v*8)?))?;
+        b.reserve(u64::try_from(amount(strip,3)?)?)?;
+        visit_sequential_strips(&frame,&mut reader,columns,rows,b,c,|row,previous,current,next,b,c|{
+            let start=row*mv*8;let end=(start+mv*8).min(frame.height);
+            for y in start..end{
+                b.charge((frame.width as u64).checked_mul(96).ok_or("E_LIMIT: ordered JPEG component sampling work")?,c)?;
+                for x in 0..frame.width{
+                    let codes=raster_code(&frame,columns,mh,mv,row,previous,current,next,x,y).map(|v|u16::from(v)*257);
+                    visit(x,y,codes,b,c)?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    })
 }
 /// Exact codes of the admitted native JPEG decode (not the original DCT
 /// coefficients and not a promise of byte equality across IDCT implementations).
@@ -475,6 +523,36 @@ mod future_tests{
         assert!(decode_jpeg_conditioning(&truncated,128,None,[4,4],&mut Budget::new(1<<20,1<<30),&cancel).is_err());
         Ok(())
     }
+    #[test]
+    fn ordered_jpeg_stream_matches_exact_tile_and_rejects_digest_changes()->Result<()>{
+        use image::ImageEncoder;
+        let (w,h)=(37u32,41u32);
+        let data=(0..w*h).flat_map(|i|[((i%w)*7)as u8,((i/w)*5)as u8,(i%251)as u8]).collect::<Vec<_>>();
+        let mut raw=Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut raw,90)
+            .write_image(&data,w,h,image::ExtendedColorType::Rgb8)?;
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<30);
+        let extent=[u64::from(w),u64::from(h)];let maximum=usize::try_from(w*h)?;
+        let sha=format!("{:x}",Sha256::digest(&raw));
+        let reference=decode_jpeg_exact_tile(&mut SliceSource(&raw),maximum,[0,0],[w,h],&mut b,&c)?;
+        let mut visited=0usize;
+        assert!(visit_ordered_jpeg_codes(&mut SliceSource(&raw),maximum,extent,&sha,&mut b,&c,
+            |x,y,pixel,_,_|{
+                assert_eq!(y*w as usize+x,visited);
+                assert_eq!(pixel,reference.pixels[visited]);
+                visited+=1;Ok(())
+            })?);
+        assert_eq!(visited,maximum);
+        assert!(visit_ordered_jpeg_codes(&mut SliceSource(&raw),maximum,extent,&"0".repeat(64),&mut b,&c,
+            |_,_,_,_,_|panic!("wrong original must not emit pixels")).is_err());
+        let mut observed=false;
+        let progressive=progressive_fixture();
+        assert!(!visit_ordered_jpeg_codes(&mut SliceSource(&progressive),128,[16,8],&sha,&mut b,&c,
+            |_,_,_,_,_|{observed=true;Ok(())})?);
+        assert!(!observed);
+        Ok(())
+    }
+
     #[test]
     fn bounded_sequential_jpeg_matches_independent_gray_decode()->Result<()>{
         use image::ImageEncoder;
