@@ -497,6 +497,7 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool,mut observer:Opti
     let mut metadata_used=8192usize;
     if metadata_used>metadata_limit{return Err("E_BUDGET: actual APNG metadata grant".into());}
     b.reserve(metadata_used as u64)?;
+    let retain_frames=observer.is_none();
     let mut finish=|control:Control,data:&mut Vec<&[u8]>,canvas:&mut RgbaImage,header:&[u8;13],
         global:&Vec<([u8;4],&[u8])>,frames:&mut Vec<RgbaImage>,controls:&mut Vec<Control>,orientation:u16,b:&mut Budget|->Result<()>{
         if data.is_empty()||controls.len()>=maximum{return Err("E_TYPE: actual APNG frame data/count".into());}
@@ -595,7 +596,7 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool,mut observer:Opti
                 if count.checked_mul(pixels).is_none_or(|n|n>maximum_pixels){return Err("E_BUDGET: complete actual APNG pixel extent".into());}
                 let collection_bytes=amount(count,std::mem::size_of::<RgbaImage>()+std::mem::size_of::<Control>())?;
                 metadata_used=metadata_used.checked_add(collection_bytes).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: actual APNG frame metadata")?;
-                reserve_items(&mut frames,count,b)?;reserve_items(&mut controls,count,b)?;
+                if retain_frames{reserve_items(&mut frames,count,b)?;}reserve_items(&mut controls,count,b)?;
                 declared=Some(count);plays=be32(body,4)?;
             },
             b"fcTL"=>{
@@ -614,7 +615,7 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool,mut observer:Opti
                 if idat_closed{return Err("E_TYPE: actual contiguous PNG default-image data".into());}idat=true;
                 if let Some(control)=current{
                     let canvas=canvas.as_ref().ok_or("E_TYPE: actual APNG source canvas")?;
-                    if !frames.is_empty()||control.x!=0||control.y!=0||(control.width,control.height)!=canvas.dimensions(){
+                    if !controls.is_empty()||control.x!=0||control.y!=0||(control.width,control.height)!=canvas.dimensions(){
                         return Err("E_TYPE: actual APNG default frame covers its PNG canvas".into());
                     }
                     if data.len()==data.capacity(){metadata_used=metadata_used.checked_add(std::mem::size_of::<&[u8]>()).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: APNG data fragments")?;}
@@ -622,7 +623,9 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool,mut observer:Opti
                 }
             },
             b"fdAT"=>{
-                if !idat||current.is_none()||body.len()<4||be32(body,0)?!=expected_sequence||frames.is_empty()&&!default_excluded{
+                // Completed frame controls, not retained pixel buffers, determine
+                // sequence position. Streaming observers deliberately retain no frames.
+                if !idat||current.is_none()||body.len()<4||be32(body,0)?!=expected_sequence||controls.is_empty()&&!default_excluded{
                     return Err("E_TYPE: actual APNG data sequence".into());
                 }
                 expected_sequence=expected_sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;
@@ -1332,6 +1335,56 @@ mod tests{
         c.store(true,Ordering::Release);
         assert!(observe_video_scope(&mut outer,&child,512,&c).is_err());
         assert_eq!(outer.work,47);assert_eq!(outer.live_bytes,512);assert_eq!(outer.peak_bytes,640);
+    }
+
+    #[test]
+    fn streaming_apng_observation_uses_completed_controls_not_retained_frames()->Result<()>{
+        use std::io::Write;
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<24);
+        let mut bytes=b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header=Vec::new();header.extend(1u32.to_be_bytes());header.extend(1u32.to_be_bytes());
+        header.extend([8,6,0,0,0]);
+        png_chunk(&mut bytes,b"IHDR",&header,&mut b,&c)?;
+        let mut animation=Vec::new();animation.extend(2u32.to_be_bytes());animation.extend(1u32.to_be_bytes());
+        png_chunk(&mut bytes,b"acTL",&animation,&mut b,&c)?;
+        let frame_control=|seq:u32|{
+            let mut raw=Vec::new();raw.extend(seq.to_be_bytes());
+            for n in [1u32,1,0,0]{raw.extend(n.to_be_bytes());}
+            raw.extend(1u16.to_be_bytes());raw.extend(20u16.to_be_bytes());raw.extend([0,0]);raw
+        };
+        let compressed=|rgba:[u8;4]|->Result<Vec<u8>>{
+            let mut z=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
+            z.write_all(&[0])?;z.write_all(&rgba)?;Ok(z.finish()?)
+        };
+        let red=[255,0,0,255];let green=[0,255,0,255];
+        png_chunk(&mut bytes,b"fcTL",&frame_control(0),&mut b,&c)?;
+        png_chunk(&mut bytes,b"IDAT",&compressed(red)?,&mut b,&c)?;
+        png_chunk(&mut bytes,b"fcTL",&frame_control(1),&mut b,&c)?;
+        let prefix=bytes.clone();
+        let mut data=2u32.to_be_bytes().to_vec();data.extend(compressed(green)?);
+        png_chunk(&mut bytes,b"fdAT",&data,&mut b,&c)?;
+        png_chunk(&mut bytes,b"IEND",&[],&mut b,&c)?;
+        let policy=json!({"maximumFrames":2,"maximumPixels":2,"maximumFramePixels":1,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":65536});
+        let (retained,clock,metadata,total)=apng(&bytes,&policy,&mut Budget::new(1<<24,1<<24),&c,None)?;
+        assert_eq!(total,2);
+        assert_eq!(retained.iter().map(|frame|frame.get_pixel(0,0).0).collect::<Vec<_>>(),vec![red,green]);
+        let mut observed=Vec::new();
+        let mut visit=|index:usize,image:&RgbaImage,_:&mut Budget|->Result<()>{
+            observed.push((index,image.get_pixel(0,0).0));Ok(())
+        };
+        let (streamed,stream_clock,stream_metadata,stream_total)=apng(&bytes,&policy,&mut Budget::new(1<<24,1<<24),&c,Some(&mut visit))?;
+        assert!(streamed.is_empty());assert_eq!(stream_total,total);assert_eq!(stream_clock,clock);
+        assert_eq!(stream_metadata,metadata);assert_eq!(observed,vec![(0,red),(1,green)]);
+        // A bad sequence with a correct CRC is still rejected, even after
+        // the first frame was delivered to a streaming observer.
+        let mut malformed=prefix;data[..4].copy_from_slice(&3u32.to_be_bytes());
+        png_chunk(&mut malformed,b"fdAT",&data,&mut b,&c)?;
+        png_chunk(&mut malformed,b"IEND",&[],&mut b,&c)?;
+        let mut ignore=|_:usize,_:&RgbaImage,_:&mut Budget|->Result<()>{Ok(())};
+        assert!(apng(&malformed,&policy,&mut Budget::new(1<<24,1<<24),&c,Some(&mut ignore)).is_err());
+        Ok(())
     }
 
     fn ebml(id:&[u8],body:&[u8])->Vec<u8>{
