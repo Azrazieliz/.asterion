@@ -1018,6 +1018,13 @@ pub(crate) fn project_retained_frame(program:&Value,request:&Value,binding:&Task
 /// independently signed expected coordinates or the packet clock by itself.
 pub(crate) fn observe_original_temporal_capture(program:&Value,request:&Value,limits:&crate::operative::Limits,
     numeric:&mut crate::owned_inference::Budget,c:&std::sync::atomic::AtomicBool)->Result<Value>{
+    observe_temporal_capture::<crate::owned_video::SliceSource<'_>>(program,request,None,limits,numeric,c)
+}
+
+pub(crate) fn observe_temporal_capture<S:crate::owned_video::ImageByteSource>(
+    program:&Value,request:&Value,range:Option<(&mut S,&str)>,
+    limits:&crate::operative::Limits,numeric:&mut crate::owned_inference::Budget,c:&std::sync::atomic::AtomicBool
+)->Result<Value>{
     if program["schema"]!="asterion.codec/1"||program["format"]!="video"{
         return Err("E_TYPE: actual original temporal capture codec declaration".into());
     }
@@ -1062,7 +1069,6 @@ pub(crate) fn observe_original_temporal_capture(program:&Value,request:&Value,li
         settle(numeric,&preflight)?;
         let (flow,expected,prefix,feature_end,workspace,mut appearance)=setup?;
         numeric.reserve(workspace)?;
-        let bytes=crate::owned_codec::checked_source_bytes(request,numeric,c)?;
         let mut observed=0u64;let mut reacquired=0u64;let mut visited=0usize;let mut frontier=Value::Null;
         let media={
             let mut visit=|frame:usize,rgba:&image::RgbaImage,scope:&mut crate::owned_inference::Budget|->Result<()>{
@@ -1086,7 +1092,12 @@ pub(crate) fn observe_original_temporal_capture(program:&Value,request:&Value,li
                 visited=visited.checked_add(1).ok_or("E_LIMIT: verified original prefix clock")?;
                 Ok(())
             };
-            crate::owned_video::visit_packet_raster_prefix(program,request,&bytes,prefix,frames,[n,d],&mut visit,numeric,c)?
+            if let Some((source,sha))=range{
+                crate::owned_video::visit_range_packet_raster_prefix(program,request,source,sha,prefix,frames,[n,d],&mut visit,numeric,c)?
+            }else{
+                let bytes=crate::owned_codec::checked_source_bytes(request,numeric,c)?;
+                crate::owned_video::visit_packet_raster_prefix(program,request,&bytes,prefix,frames,[n,d],&mut visit,numeric,c)?
+            }
         };
         let source=&media["source"];
         let mime=request["mime"].as_str().ok_or("E_TYPE: actual authorized video descriptor MIME")?;

@@ -805,14 +805,14 @@ def window_program(namespace, plan, entries, functions):
             "transitionCount":len(row["witnesses"]),
             "reappearanceAddresses":[{key:p[key] for key in ("frame","pixelIndex")} for p in row.get("reappearingPaint",())]}
         for row in policy.get("heldOutTemporalFlow",[])])
-    from .animation_temporal_flow import observation_expression
+    from .animation_temporal_flow import capture_program, observation_expression
     flow_enrollment=V("flowEnrollment")
     flow_resource=G(flow_enrollment,"/original/resource",C(None))
     flow_track=G(flow_enrollment,"/original/track",C(None))
     flow_access=R(namespace=G(flow_enrollment,"/original/namespace"),revision=G(flow_enrollment,"/original/revision"),
         object=flow_resource)
     flow_raw_capture=(T(Q("eq",flow_resource,C(None)),C(None),
-        observation_expression(namespace,entries["observe_temporal_capture"],plan["max_input_bytes"],
+        observation_expression(capture_program(policy,width,height,plan["max_input_bytes"]),plan["max_input_bytes"],
             flow_enrollment,flow_access,flow_track)) if "observe_temporal_capture" in entries and not phased else C(None))
     progressive=G(state,"/checkpointFrameProjection",C(False))
     pending_projection=G(state,"/pendingProjection",C(None))

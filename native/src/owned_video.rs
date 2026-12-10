@@ -520,7 +520,7 @@ pub(crate) use tiff_conditioning::{decode_tiff_projection,decode_tiff_exact_tile
 mod animation_window;
 #[path="owned_video_packet_window.rs"]
 mod packet_window;
-pub(crate) use packet_window::decode_packet_window;
+pub(crate) use packet_window::{decode_packet_window,visit_range_packet_raster_prefix};
 
 fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use serde::Deserialize;

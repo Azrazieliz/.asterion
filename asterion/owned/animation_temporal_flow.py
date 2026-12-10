@@ -121,13 +121,29 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
         raise
 
 
-def observation_expression(namespace,entry,bounded,expected,source,track):
+def capture_program(policy,width,height,bounded):
+    """The same owned policy serves portable and live retained callers."""
+    roster=policy["heldOutTemporalFlow"]
+    frames=max(row["frameCount"] for row in roster)
+    pixels=width*height
+    return {"schema":"asterion.codec/1","format":"video","input":"bytes","layout":"animation-original-temporal-flow",
+        "maximumFrames":frames,"maximumPixels":frames*pixels,"maximumFramePixels":pixels,
+        "maximumEncodedFrameBytes":bounded,"maximumMetadataBytes":bounded,"width":width,"height":height,
+        "heldOutTemporalFlow":roster,"committedFeatureTracking":policy["committedFeatureTracking"]}
+
+
+def observation_expression(program,bounded,expected,source,track):
     """Read and measure through the same authority and kernel in both callers."""
-    from ..knowledge_providers import Both, C, Call, G, L, Q, R, Require, T, V
-    from .production_native import native_invocation
-    resource=V("temporalCaptureResource")
-    pin=G(resource,"/resourcePin")
-    mime=G(resource,"/metadata/mime")
+    from ..knowledge_providers import Both, C, G, L, Q, R, Require, T, V
+    from .production_native import scoped_request
+    handle=V("temporalCaptureAuthority")
+    descriptor=V("temporalCaptureDescriptor")
+    info=G(descriptor,"/info")
+    mime=G(info,"/mime")
+    pin=R(namespace=G(descriptor,"/namespace"),revision=G(descriptor,"/revision"),
+        object=G(handle,"/object"),sha256=G(info,"/sha256"))
+    def query(operation,**fields):
+        return {"op":"native.query","request":scoped_request(handle,operation=C(operation),id=G(handle,"/object"),**fields)}
     sha=G(expected,"/original/mediaSha256")
     declared=G(expected,"/original/resource",C(None))
     requested_track=G(expected,"/original/track",C(None))
@@ -140,13 +156,15 @@ def observation_expression(namespace,entry,bounded,expected,source,track):
             T(Q("eq",declared,C(None)),C(True),Both(Q("eq",G(source,"/object"),declared),
                Q("eq",track,requested_track)))),source,
             "exact-independent-temporal-capture-owner-revision-and-declared-resource")),
-        ("temporalCaptureResource",Call("read_bounded_animation_original",V("temporalCaptureAuthority"),C(bounded))),
-        ("temporalCaptureBytes",Require(Both(Q("eq",G(pin,"/sha256"),sha),
-            Q("eq",{"op":"bytes.sha256","bytes":G(resource,"/bytes")},sha),
+        ("temporalCaptureDescriptor",query("resourceInfo")),
+        ("temporalCaptureLimit",Require(Both(Q("eq",G(descriptor,"/namespace"),G(handle,"/namespace")),
+            Q("eq",G(descriptor,"/revision"),G(handle,"/revision")),Q("eq",G(info,"/sha256"),sha),
+            Q("gt",G(info,"/size"),C(0)),Q("le",G(info,"/size"),C(bounded)),
             Q("in",mime,C(["video/quicktime","video/mp4","video/webm","video/x-ivf"]))),
-            G(resource,"/bytes"),"actual-reopened-original-video-digest-and-packet-timed-mime")),
-        ("temporalCaptureObservation",G(native_invocation(namespace,entry,
-            R(bytes=V("temporalCaptureBytes"),track=track,witnessId=G(expected,"/id"),mime=mime)),"/result/observation")),
+            C(bounded),"actual-reopened-original-video-digest-and-packet-timed-mime")),
+        ("temporalCaptureObservation",G(query("conditionVideo",mode=C("temporal-flow"),captureProgram=C(program),
+            expectedSourceSha256=sha,maximumSourceBytes=V("temporalCaptureLimit"),track=track,witnessId=G(expected,"/id"),
+            **{k:C(v) for k,v in program.items() if k.startswith("maximum")}),"/observation")),
     ],Require(Both(Q("eq",G(observed,"/sourceSha256"),sha),Q("eq",G(observed,"/witnessId"),G(expected,"/id"))),
         R(observation=observed,sourcePin=pin,independentEvidenceRoot=G(expected,"/original/evidenceRoot"),
             calibrationCreated=C(False)),
@@ -161,6 +179,6 @@ def observation_program(namespace,plan,operations):
         ("captureRoster",Filter(C(plan["original_flow_roster"]),Q("eq",G(V("item"),"/id"),G(raw,"/witnessId")))),
         ("captureWitness",At(Require(Q("eq",Len(V("captureRoster")),C(1)),V("captureRoster"),
             "one-admitted-protected-independent-original-temporal-witness"),C(0))),
-    ],observation_expression(namespace,operations[plan["entries"]["observe_temporal_capture"]],
+    ],observation_expression(plan["original_flow_capture_program"],
         plan["original_flow_maximum_input"],V("captureWitness"),G(raw,"/source"),G(raw,"/track",C(None))))
     return Program(body,resource_functions())

@@ -10,16 +10,26 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
     if size>positive(q,"maximumSourceBytes")?{return Err("E_RESOURCE_EXHAUSTED: exact original video byte extent".into());}
     let expected=info["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_INTEGRITY: immutable original video SHA-256 required")?;
     let phase=q["mode"]=="phase-window";let loop_capture=q["mode"]=="loop-window";
-    if (phase||loop_capture)&&q["expectedSourceSha256"].as_str()!=Some(expected){
+    let temporal=q["mode"]=="temporal-flow";
+    if (phase||loop_capture||temporal)&&q["expectedSourceSha256"].as_str()!=Some(expected){
         return Err("E_BINDING: signed original capture digest and resource descriptor differ".into());
     }
     let mime=info["mime"].as_str().ok_or("E_TYPE: original video MIME")?;
-    for name in ["maximumFrames","maximumPixels","maximumFramePixels","maximumMetadataBytes","maximumEncodedFrameBytes"]{positive(q,name)?;}
+    for name in ["maximumFrames","maximumPixels","maximumFramePixels","maximumMetadataBytes","maximumEncodedFrameBytes"]{
+        positive(q,name)?;
+        if temporal&&q["captureProgram"][name]!=q[name]{
+            return Err("E_BINDING: original temporal projection must use the exact admitted codec limits".into());
+        }
+    }
+    if temporal&&q["captureProgram"]["layout"]!="animation-original-temporal-flow"{
+        return Err("E_TYPE: actual original temporal observation program".into());
+    }
     let available=b.limits.memory_bytes;let read_cap=available/3;let numeric_cap=available-read_cap;
     let block=usize::try_from((1u64<<20).min(read_cap/8).min(b.limits.output_bytes))?;
     if block==0||read_cap<131072{return Err("E_BUDGET: bounded original video range cache".into());}
     let limit=b.limits.work;let remaining=limit.checked_sub(b.work).ok_or("E_LIMIT: original video work")?;
     let read_work=remaining/2;let numeric_work=remaining-read_work;let cancel=b.cancellation();
+    let scope_limits=b.limits.clone();
     let mut numeric=owned_inference::Budget::new(numeric_cap,numeric_work);
     b.limits.work=b.work.checked_add(read_work).ok_or("E_LIMIT: original video read work")?;
     let outcome=(||->Result<Value>{
@@ -30,6 +40,12 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
             source.charge_work((n as u64).div_ceil(16)+1)?;hash.update(&raw[..n]);at+=n;}
         drop(raw);let sha=format!("{:x}",hash.finalize());
         if !sha.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: authenticated original video SHA-256 mismatch".into());}
+        if temporal{
+            let proof=crate::owned_animation_windows::observe_temporal_capture(
+                &q["captureProgram"],&serde_json::json!({"witnessId":q["witnessId"],"track":q["track"],"mime":mime}),
+                Some((&mut source,sha.as_str())),&scope_limits,&mut numeric,cancel)?;
+            return Ok(serde_json::json!({"observation":proof}));
+        }
         let mut result=decode_packet_window(q,&mut source,&sha,&mut numeric,cancel)?;
         let container=result["native"]["source"]["container"].as_str().ok_or("E_INTEGRITY: actual original video container")?;
         let admitted=match container{

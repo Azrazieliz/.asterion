@@ -254,6 +254,41 @@ fn observe_motion_original(q:&Value,source:&mut impl ImageByteSource,sha:&str,b:
     Ok(observed)
 }
 
+/// Visit only the protected prefix and actual decode dependencies while
+/// independently verifying the complete packet clock of the signed source.
+pub(crate) fn visit_range_packet_raster_prefix(
+    program:&Value,inputs:&Value,source:&mut impl ImageByteSource,sha:&str,prefix:usize,
+    expected_frames:usize,delay:[u64;2],visit:&mut FrameVisitor<'_>,b:&mut Budget,c:&AtomicBool
+)->Result<Value>{
+    if prefix<2||prefix>expected_frames||delay[0]==0{return Err("E_CLOCK: bounded actual original streaming raster prefix".into());}
+    let delay=Time::new(i128::from(delay[0]),u128::from(delay[1]))?;
+    let (packets,mut metadata)=index(source,program,inputs,b,c)?;
+    let selection=0..prefix;
+    let (clocks,_,(width,height))=visit_packet_frames(program,source,packets,&mut metadata,Some(&selection),None,b,c,
+        |image,frame,scope,_|{
+            visit(frame,&image,scope)?;
+            let bytes=amount(amount(image.width() as usize,image.height() as usize)?,4)?;
+            drop(image);scope.release(u64::try_from(bytes)?);Ok(())
+        })?;
+    if clocks.len()!=expected_frames||clocks.first().is_none_or(|timed|timed.0.n!=0){
+        return Err("E_CLOCK: complete independent original clock does not match the signed retained-motion domain".into());
+    }
+    for (i,&(time,declared)) in clocks.iter().enumerate(){
+        b.charge(64,c)?;
+        let actual=if let Some(next)=clocks.get(i+1){next.0.sub(time)?}
+            else{declared.ok_or("E_CLOCK: actual final source raster has no signed-clock duration")?};
+        if actual.n!=delay.n||actual.d!=delay.d{
+            return Err("E_CLOCK: actual independent original presentation interval differs from the signed clock".into());
+        }
+    }
+    b.reserve(32768)?;
+    Ok(json!({"sourceSha256":sha,"source":{"container":metadata["container"],"track":metadata["track"],
+        "codec":metadata["codec"],"dependencyPacketWindow":metadata["phaseDependencyPacketWindow"]},
+        "width":width,"height":height,"frameCount":clocks.len(),"frameDelay":delay.value()?,
+        "streamedPrefixFrames":prefix,"completePacketClockVerified":true,
+        "pixelRepresentation":"straight-alpha-rgba8-derived-from-actual-codec"}))
+}
+
 /// The generic projection decodes every packet. Phase capture instead
 /// authenticates the complete source and validates its timing/span headers,
 /// decoding only the selected real rasters and necessary codec dependencies.
@@ -401,6 +436,41 @@ mod tests{
         assert_eq!(actual["native"]["source"]["container"],"gif");
         program["expectedSourceBytes"]=json!(raw.len()+1);
         assert!(decode_packet_window(&program,&mut SliceSource(raw),&sha,&mut budget,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn protected_range_prefix_visits_only_actual_prefix_but_checks_full_clock()->Result<()>{
+        use crate::owned_codec::{movie_clock,movie_header,movie_table,png};
+        let cancel=AtomicBool::new(false);
+        let mut bytes=movie_header()?;
+        let rasters=[[32u8,0,0,255],[50,0,0,255],[71,0,0,255]];
+        let pictures=rasters.into_iter().map(|pixels|png(&pixels,1,1)).collect::<Result<Vec<_>>>()?;
+        let payload=pictures.iter().map(Vec::len).sum::<usize>();
+        bytes.extend(u32::try_from(payload+8)?.to_be_bytes());bytes.extend(b"mdat");
+        let (mut offsets,mut sizes)=(Vec::new(),Vec::new());
+        for picture in pictures{
+            offsets.push(u64::try_from(bytes.len())?);sizes.push(u32::try_from(picture.len())?);
+            bytes.extend(picture);
+        }
+        let delay=json!({"numerator":1,"denominator":5});
+        let (scale,ticks,total)=movie_clock(3,&json!([delay,delay,delay]))?;
+        bytes.extend(movie_table(1,1,scale,&ticks,total,&offsets,&sizes)?);
+        let sha=format!("{:x}",Sha256::digest(&bytes));
+        let policy=json!({"maximumFrames":3,"maximumPixels":3,"maximumFramePixels":1,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
+        let request=json!({"track":1});
+        let mut received=Vec::new();
+        let mut scope=Budget::new(1<<24,1<<24);
+        let actual=visit_range_packet_raster_prefix(&policy,&request,&mut SliceSource(&bytes),&sha,2,3,[1,5],
+            &mut |index,image,_|{received.push((index,image.get_pixel(0,0)[0]));Ok(())},&mut scope,&cancel)?;
+        assert_eq!(received,vec![(0,32),(1,50)]);
+        assert_eq!(actual["frameCount"],3);
+        assert_eq!(actual["streamedPrefixFrames"],2);
+        assert_eq!(actual["completePacketClockVerified"],true);
+        let mut scope=Budget::new(1<<24,1<<24);
+        assert!(visit_range_packet_raster_prefix(&policy,&request,&mut SliceSource(&bytes),&sha,2,3,[1,4],
+            &mut |_,_,_|Ok(()),&mut scope,&cancel).is_err());
         Ok(())
     }
 
