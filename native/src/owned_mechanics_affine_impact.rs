@@ -17,6 +17,10 @@ pub(super) fn dyadic_scaled(value:f64)->BigInt{
 }
 #[path="owned_mechanics_bounded_event.rs"]mod bounded_event;
 #[path="owned_mechanics_auto_finite_features.rs"]mod auto_features;
+#[path="owned_mechanics_rational_flight.rs"]mod rational_flight;
+fn variable_divisor(error:&(dyn std::error::Error+Send+Sync))->bool{
+    error.to_string()=="E_SCOPE: automatic contact requires a nonzero fixed divisor"
+}
 pub(super) use auto_features::{corners as original_signed_finite_corners,rebound as rebind_signed_finite_corner};
 
 pub(super) use bounded_event::verify_cycle as verify_bounded_cycle;
@@ -851,7 +855,15 @@ fn geometric_normalized_polynomial(expr:&Value,preview:&Value,accel:&[f64],jerk:
         correction.multiply(RationalGap::sparse([(0,&weight*&weight)],scale),isolation.2,b,c)?;
         oriented.add(correction,true,b,c)?;
         Ok(oriented.numerators)
-    })?;
+    });
+    let result=match result{
+        Ok(value)=>value,
+        Err(error) if variable_divisor(error.as_ref())=>{
+            rational_flight::Flight{preview,acceleration:accel,jerk,clock,origin,limits,partition:isolation}
+                .normalized_face(radical,operands,offset,b,c)?
+        },
+        Err(error)=>return Err(error),
+    };
     b.reserve(bytes(result.len(),1024)?)?;
     Ok(Some(result))
 }
@@ -872,8 +884,12 @@ fn normalized_contact_polynomial(expr:&Value,preview:&Value,accel:&[f64],jerk:&[
                 "E_SCOPE: actual source contact normal length must be a positive rational constant"|
                 "E_SCOPE: irrational normal length in admitted contact clock"|
                 "E_SCOPE: automatic contact requires a nonzero fixed divisor")=>{
-                geometric_normalized_polynomial(expr,preview,accel,jerk,clock,origin,limits,isolation,b,c)?
-                    .ok_or(error)
+                if let Some(polynomial)=geometric_normalized_polynomial(expr,preview,accel,jerk,clock,origin,limits,isolation,b,c)?{
+                    Ok(polynomial)
+                }else if variable_divisor(error.as_ref()){
+                    rational_flight::Flight{preview,acceleration:accel,jerk,clock,origin,limits,partition:isolation}
+                        .numerator(expr,b,c)
+                }else{Err(error)}
             },
             Err(error)=>Err(error),
         };
@@ -888,12 +904,22 @@ fn normalized_contact_polynomial(expr:&Value,preview:&Value,accel:&[f64],jerk:&[
             &input[0]
         }else{&rows[1]};
         let d=b.with_live_scope(|b|->Result<Sign>{
-            let poly=along_jets(denominator,preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,
-                1+usize::from(sqrt),&mut visited,b,c)?;
+            let poly=match along_jets(denominator,preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,
+                1+usize::from(sqrt),&mut visited,b,c){
+                Ok(poly)=>poly,
+                Err(error) if variable_divisor(error.as_ref())=>rational_flight::Flight{
+                    preview,acceleration:accel,jerk,clock,origin,limits,partition:isolation}.numerator(denominator,b,c)?,
+                Err(error)=>return Err(error),
+            };
             strict_normalizer_sign(poly,clock[0],clock[1],isolation,b,c)
         })?;
         if sqrt&&d!=Sign::Plus{return Err("E_EVIDENCE: real contact normal length must be strictly positive".into());}
-        let p=along_jets(&rows[0],preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,1,&mut visited,b,c)?;
+        let p=match along_jets(&rows[0],preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,1,&mut visited,b,c){
+            Ok(poly)=>poly,
+            Err(error) if variable_divisor(error.as_ref())=>rational_flight::Flight{
+                preview,acceleration:accel,jerk,clock,origin,limits,partition:isolation}.numerator(&rows[0],b,c)?,
+            Err(error)=>return Err(error),
+        };
         if d==Sign::Minus{p.map(|v|-v)}else{p}
     };
     Ok(p)

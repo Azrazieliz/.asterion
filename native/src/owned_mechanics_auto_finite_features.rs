@@ -877,6 +877,52 @@ mod future_owned_workflow {
         Ok(())
     }
 
+    #[test]
+    fn original_configuration_rational_surface_hits_and_reopens_only_when_every_divisor_is_proved()->Result<()>{
+        let (mut program,mut input)=source_fixture();
+        fn specialize_geometry(value:&mut Value,offset:f64){
+            if value["op"]=="coordinate"&&value["index"]==0{
+                // The actual body traverses z=q/(1+q²), not a sampled
+                // straight approximation to that configuration law.
+                let q=std::mem::take(value);
+                *value=json!({"op":"div","args":[q,{"op":"add","args":[offset,{"op":"mul","args":[q,q]}]}]});
+                return;
+            }
+            match value{
+                Value::Array(rows)=>for row in rows{specialize_geometry(row,offset);},
+                Value::Object(rows)=>for row in rows.values_mut(){specialize_geometry(row,offset);},
+                _=>(),
+            }
+        }
+        let geometry=&mut input["collisionGeometry"];
+        geometry["vertices"].as_array_mut().unwrap().truncate(6);
+        geometry["triangles"].as_array_mut().unwrap().truncate(2);
+        geometry["surfacePhysics"].as_object_mut().unwrap().retain(|id,_|id.ends_with("-0"));
+        input["constraints"].as_array_mut().unwrap().truncate(1);
+        input["discoverContactImpact"]=json!({"schema":"asterion.native-initial-frictionless-contact-impact/1","constraint":"signed-0",
+            "restitution":1.,"maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8});
+        let mut pole=input.clone();
+        for key in ["collisionGeometry","constraints"]{
+            specialize_geometry(&mut input[key],1.);
+            specialize_geometry(&mut pole[key],0.);
+        }
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<34);
+        let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
+        let segments=direct["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual original rational flight cells")?;
+        assert!(segments.iter().all(|cell|cell["continuousVerification"]["geometry"]["state"]=="proved"));
+        let hit=&segments[0]["integration"]["independentlyReboundFiniteContactFeatures"][0];
+        assert_eq!(hit["clock"],json!({"numerator":1,"denominator":2}));
+        assert_eq!(hit["actualSecondFaceWeights"],json!([0.5,0.25,0.25]));
+        assert_eq!(segments[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([2.]));
+        assert!(super::super::super::execute(&program,&pole,&mut b,&c).is_err());
+        program["operation"]=json!("constrained-step-stage");
+        let yielded=super::super::super::execute(&program,&input,&mut b,&c)?;
+        input["frontier"]=yielded["frontier"].clone();
+        let recovered=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(recovered["solution"]["segmentFrames"],direct["segmentFrames"]);
+        Ok(())
+    }
+
     fn edge_workflow_fixture()->(Value,Value){edge_workflow_fixture_with_slip(false)}
     fn edge_workflow_fixture_with_slip(coulomb:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
@@ -1101,7 +1147,12 @@ fn nearest_edges<'a>(request:&'a Value,source:&Value,geometry:&Value,material:Co
             // Do not divide by the moving cross product during isolation.
             // Nonparallel finite support and its proper signed orientation
             // are established later over the actual physical edge pair.
-            let original=along_jets(&equation,preview,acceleration,jerk,[2,6],Some(origin),limits,plan.2,0,&mut visited,b,c)?;
+            let original=match along_jets(&equation,preview,acceleration,jerk,[2,6],Some(origin),limits,plan.2,0,&mut visited,b,c){
+                Ok(poly)=>poly,
+                Err(error) if variable_divisor(error.as_ref())=>rational_flight::Flight{
+                    preview,acceleration,jerk,clock:[clock[0],prefix],origin,limits,partition:plan}.numerator(&equation,b,c)?,
+                Err(error)=>return Err(error),
+            };
             let mut remaining=original.clone();
             let start_order=remaining.iter().position(|v|v.sign()!=Sign::NoSign);
             let Some(start_order)=start_order else{return Ok(None);};
