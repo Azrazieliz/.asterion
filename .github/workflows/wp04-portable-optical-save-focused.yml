@@ -1,0 +1,51 @@
+name: WP04 focused editable portable optical Save
+on:
+  push:
+    branches:
+      - verify/wp04-e03-portable-optical-authority-20261210
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Compile exact source
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib --no-run
+      - name: Independently refit native and actual portable sheet bytes and reject changed originals
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib scene_asset::thin_optical_acquisition::fixtures::fits_pinned_original_backing_and_reopens_actual_standard_alpha_over_disjoint_backing -- --exact 2>&1 | tee sheet.log
+          grep -F '1 passed; 0 failed' sheet.log
+      - name: Independent native scene and exact conventional alternate authority
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib exact_alternate_glb_does_not_replace_independent_native_view_authority -- --nocapture 2>&1 | tee alternate.log
+          grep -F '1 passed; 0 failed' alternate.log
+      - name: Previously verified native homogeneous Save regression
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib scene_asset::volume_acquisition::fixtures::exact_shell_originals_fit_native_transparency_and_render_original_backdrop -- --exact 2>&1 | tee volume.log
+          grep -F '1 passed; 0 failed' volume.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp04-portable-optical-save-logs
+          path: |
+            sheet.log
+            volume.log
+            alternate.log
+          if-no-files-found: warn
