@@ -132,6 +132,17 @@ fn rational(value:&Value,memory:&mut Memory)->Result<contracts::Rational>{
     else{denominator=10u128.checked_pow(power.unsigned_abs()).ok_or("E_NUMERIC: rational denominator")?;}
     reduce_rational(numerator,denominator)
 }
+/// Use the same exact decimal/rational spelling at a host boundary as the
+/// owned program's rational term. No binary64 tolerance or rounding is used.
+pub(crate) fn exact_rational_input(value:&Value,budget:&mut Budget<'_>)->Result<contracts::Rational>{
+    budget.check()?;
+    let mut memory=Memory{live:0,peak:0,limit:budget.limits.memory_bytes.min(8192),work:0,
+        reported:0,work_limit:budget.limits.work.saturating_sub(budget.work)};
+    memory.reserve(512)?;
+    let result=rational(value,&mut memory);
+    budget.charge(memory.work,0)?;
+    result
+}
 // The owned temporal law only needs the fractional exact ratio; reducing
 // a centuries-long clock to binary64 first can erase an entire local phase.
 fn rational_fractional_ratio(time:contracts::Rational,period:contracts::Rational)->Result<f64>{

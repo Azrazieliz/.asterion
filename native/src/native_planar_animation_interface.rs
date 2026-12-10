@@ -9,6 +9,9 @@ struct Planar<'a>{
     resource:&'a str,operation:&'a str,format:&'a str,frames:usize,width:usize,height:usize,
     duration:operative::contracts::Rational,physical:bool,motion:bool,
 }
+fn exact_planar_export(format:&str,mime:&Value)->bool{
+    match format{"apng"=>mime=="image/apng","mov"=>mime=="video/quicktime","ugoira"=>mime=="application/zip",_=>false}
+}
 fn extent(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual positive planar extent")?)?)}
 fn interval(q:&Value,frames:usize)->Result<(usize,usize)>{
     let first=usize::try_from(q["firstFrame"].as_u64().ok_or("E_TYPE: selected first native frame")?)?;
@@ -86,7 +89,7 @@ impl NativeSession{
         }
         let mut exports=native["exports"].as_array().ok_or("E_INTEGRITY: actual planar export")?.iter().filter(|row|row["resource"]==resource);
         let format=operative::field(exports.next().ok_or("E_INTEGRITY: actual planar output export")?,"format")?;
-        if exports.next().is_some()||!matches!(format,"apng"|"mov"){return Err("E_INTEGRITY: admitted retained planar export".into());}
+        if exports.next().is_some()||!exact_planar_export(format,&info["mime"]){return Err("E_INTEGRITY: admitted retained planar export".into());}
         let motion=state["motionBound"]==true;let solved=&body["motionConstruction"]["solved"];
         if motion&&(body["motionVerification"]["complete"]!=true||body["motionVerification"]["coherent"]!=true||
             solved["converged"]!=true||solved["frames"].as_array().is_none_or(|rows|rows.len()!=frames.saturating_add(1))){
@@ -137,7 +140,7 @@ impl NativeSession{
             return Err("E_INTEGRITY: selected retained planar source differs from the native request".into());
         }
         let result=json!({"object":selection["source"],"construction":scope.construction,"width":scope.width,"height":scope.height,
-            "frameCount":scope.frames,"mime":scope.native["mime"],"delay":scope.state["delay"],"motionBound":scope.motion});
+            "frameCount":scope.frames,"mime":scope.native["mime"],"format":scope.format,"delay":scope.state["delay"],"motionBound":scope.motion});
         b.output(&result)?;Ok(result)
     }
     pub(super) fn retained_planar_animation_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -171,8 +174,11 @@ impl NativeSession{
             return Ok(json!({"available":false,"reason":"reopen actual completed task with its durable execution grant"}));
         }
         let original=self.retained_animation_task_inputs(&q["sourceTask"],id,scope.construction,scope.operation,true,b)?;
-        if original["frameCount"]!=scope.frames as u64||original["duration"]!=json!(scope.duration)||original["outputFormat"]!=scope.format||
-            original["motionSources"].as_array().is_none_or(|rows|rows.is_empty()==scope.motion)||
+        let original_duration=crate::native_program::exact_rational_input(&original["duration"],b)?;
+        let clips=original["motionSources"].as_array().ok_or("E_INTEGRITY: actual retained Motion source roster")?;
+        let authored_actions=scope.state["ownerPlanarActions"].as_array().is_some_and(|rows|!rows.is_empty());
+        if original["frameCount"]!=scope.frames as u64||original_duration!=scope.duration||original["outputFormat"]!=scope.format||
+            (!clips.is_empty()||authored_actions)!=scope.motion||
             original["nativeInputs"]["source"].as_array().and_then(|rows|rows.first()).unwrap_or(&Value::Null)!=&scope.body["originalArtwork"]{
             return Err("E_INTEGRITY: original task input roles differ from the actual retained planar state".into());
         }
@@ -189,7 +195,8 @@ impl NativeSession{
                 let(_,_,signed,mechanism,op)=self.action_task_binding(&binding,b)?;
                 let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["requestContract"].clone())?;
                 if op!=scope.operation||!contract.effects.is_empty()||!required.iter().all(|role|contract.inputs.contains_key(*role))||
-                    signed["inputs"].as_object().is_some_and(|m|required.iter().chain(["seed"].iter()).any(|key|m.contains_key(*key))){continue;}
+                    signed["inputs"].as_object().is_some_and(|m|required.iter().chain(["seed"].iter()).any(|key|m.contains_key(*key))||
+                        m.iter().any(|(key,value)|original.get(key).is_some_and(|inherited|inherited!=value))){continue;}
                 choices.push(json!({"object":object,"action":action,"title":row["payload"]["title"],"execution":"task"}));
             }
         }
@@ -300,5 +307,36 @@ pub(super) fn verify_planar_task_result(spec:&TaskSpec,result:&Value,b:&mut Budg
         return Err("E_INTEGRITY: missing host-captured original presentation".into());
     }
     for field in ["frameCount","width","height","mime"]{if body[field]!=descriptor[field]{return Err("E_SCOPE: corrected planar presentation extent or format changed".into());}}
+    // Already queued corrections may predate the explicit captured format.
+    // Their authenticated request still owns the same conventional binding.
+    let format=descriptor["format"].as_str().or_else(||spec.request["outputFormat"].as_str())
+        .ok_or("E_INTEGRITY: captured planar export format")?;
+    let resource=operative::field(body,"resource")?;
+    let exports=body["exports"].as_array().filter(|rows|rows.len()==1)
+        .ok_or("E_INTEGRITY: corrected planar output must own its conventional asset")?;
+    if exports[0]["resource"]!=resource||exports[0]["format"]!=format||
+        !exact_planar_export(format,&body["mime"])||spec.request["outputFormat"]!=format{
+        return Err("E_SCOPE: corrected planar conventional binding changed".into());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_saved_planar_clock_and_conventional_pair_keep_their_types()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(Limits::default(),&cancel);
+        let saved=clock(&json!({"delay":{"numerator":1,"denominator":40}}),120)?;
+        for duration in [json!(3),json!(3.0),json!("3e0"),json!({"numerator":3,"denominator":1})]{
+            assert_eq!(crate::native_program::exact_rational_input(&duration,&mut budget)?,saved);
+        }
+        assert_ne!(crate::native_program::exact_rational_input(&json!(3.00001),&mut budget)?,saved);
+        assert!(exact_planar_export("apng",&json!("image/apng")));
+        assert!(exact_planar_export("mov",&json!("video/quicktime")));
+        assert!(exact_planar_export("ugoira",&json!("application/zip")));
+        assert!(!exact_planar_export("ugoira",&json!("image/apng")));
+        Ok(())
+    }
 }

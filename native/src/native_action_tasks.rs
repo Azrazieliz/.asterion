@@ -5,6 +5,14 @@ use super::*;
 use operative::tasks::{Artifact,Entry,Journal,Pin,Policy,Resources,SeedStream,SourceFile,TaskSpec};
 use sha2::{Digest as HashDigest,Sha256};
 
+fn planar_replay_request(request:&Value)->Result<Value>{
+    let mut inputs=request.as_object().ok_or("E_INTEGRITY: actual planar task input record")?.clone();
+    for field in ["namespace","revision","seed","selection","task","instruction","nativeAnimationCorrection"]{
+        inputs.remove(field);
+    }
+    Ok(Value::Object(inputs))
+}
+
 /// Exact literal scope verification at result admission is independent of
 /// the producer's semantic and structural guards. It prevents moving an
 /// unchanged protected prefix/suffix to another location in the document.
@@ -398,10 +406,15 @@ impl NativeSession{
         }
         let request=&spec.request;
         if planar{
-            let result=json!({"motionSources":request["motionSources"],"nativeInputs":request["nativeInputs"],
-                "nativeConstruction":request["nativeConstruction"],"nativeArtwork":request["nativeArtwork"],
-                "nativeProtection":request["nativeProtection"],"duration":request["duration"],
-                "playback":request["playback"],"outputFormat":request["outputFormat"],"frameCount":request["frameCount"]});
+            // The completed checkpoint authenticates the producing request.
+            // Reuse every actual producer control, not a reconstruction that
+            // silently drops owner motion placements, overlap, native actions
+            // or an enrolled temporal witness. Only invocation-scoped fields
+            // are replaced by the correction action and the new host task.
+            let extent=crate::native_program::value_bytes(request,b.limits.memory_bytes,0)?;
+            let _retained=self.reserve_external(extent)?;
+            b.charge(extent.div_ceil(16)+1,0)?;
+            let result=planar_replay_request(request)?;
             b.output(&result)?;return Ok(result);
         }
         let result=json!({"motionSources":request["motionSources"],"nativeConstruction":request["nativeConstruction"],
@@ -1190,6 +1203,26 @@ impl Restore<'_,'_,'_>{
 mod exact_restart_source_fixtures{
     use super::*;
     use crate::neutral::identity::{Genesis,RevisionManifest};
+
+    #[test]
+    fn planar_correction_replay_keeps_actual_clip_scene_and_export_controls()->Result<()>{
+        let request=json!({"namespace":"owner","revision":"exact","seed":"previous",
+            "selection":{"object":"previous"},"task":{"id":"prior"},"instruction":"before",
+            "nativeAnimationCorrection":{"source":"earlier"},"duration":2.5,"frameCount":50,
+            "outputFormat":"ugoira","playback":"once","motionSources":[{"revision":"clipped"}],
+            "nativeMotionPlacements":[{"source":0,"start":1}],"nativePlanarActions":[{"id":"owner-layer"}],
+            "motionOverlapMode":"joint-blend","motionOverlapFirstWeight":0.25,
+            "temporalFlowWitness":"separate-original","checkpointFrameProjection":true});
+        let inherited=planar_replay_request(&request)?;
+        for role in ["duration","frameCount","outputFormat","playback","motionSources","nativeMotionPlacements",
+            "nativePlanarActions","motionOverlapMode","motionOverlapFirstWeight","temporalFlowWitness","checkpointFrameProjection"]{
+            assert_eq!(inherited[role],request[role],"{role}");
+        }
+        for role in ["namespace","revision","seed","selection","task","instruction","nativeAnimationCorrection"]{
+            assert!(inherited.get(role).is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn spatial_restart_preserves_both_physical_motion_revision_bindings()->Result<()>{
