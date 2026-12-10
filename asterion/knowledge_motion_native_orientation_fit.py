@@ -5,6 +5,7 @@ never an observation. Source holes and disagreements remain hard barriers.
 """
 from .knowledge_providers import A,At,Both,C,Call,Filter,Fold,L,Len,List,Map,Merge,Q,R,Range,T,V,Z
 from .owned.knowledge_reconstruction_native import All,G
+from .knowledge_motion import _rational
 from .knowledge_motion_finite_rotation import call as quaternion_call
 from .knowledge_motion_native_affine_fit import affine_call, delta, elapsed
 
