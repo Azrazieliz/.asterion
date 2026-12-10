@@ -1,5 +1,7 @@
 name: Native runtime
 on:
+  push:
+    branches: [implementation/checkpoint19-wp09-integration]
   workflow_dispatch:
     inputs:
       full_product_execution_authorized:
@@ -10,6 +12,16 @@ on:
 permissions:
   contents: read
 jobs:
+  nexus-partner-regression:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[nexus-partner-verify]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Execute only the synthetic native Library read-port regression fixtures
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib future_library_port_fixtures -- --nocapture
   desktop:
     if: inputs.full_product_execution_authorized == true
     env:
