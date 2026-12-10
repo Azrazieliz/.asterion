@@ -162,6 +162,8 @@ class FullProductValidation:
                 wp04_g02_geometry=validate_g02_geometry_request(request,frozen,task["truth"])
                 from .wp04_g06_occluded_character_qualification import validate_request as validate_occluded_character
                 wp04_occluded_character=validate_occluded_character(request,frozen,task["truth"])
+                from .wp04_short_layer_qualification import validate_request as validate_short_layer
+                wp04_short_layer=validate_short_layer(request,frozen,task["truth"])
                 from .wp04_g02_retained_character import validate_retained_character_request
                 wp04_g02_retained=validate_retained_character_request(request,frozen,task["truth"])
                 from .wp04_g13_learned_qualification import validate_g13_learned_request
@@ -222,6 +224,9 @@ class FullProductValidation:
                             if side=="candidate" and wp04_occluded_character is not None:
                                 from .wp04_g06_occluded_character_qualification import validate_host as validate_occluded_host
                                 validate_occluded_host(session,wp04_occluded_character)
+                            if side=="candidate" and wp04_short_layer is not None:
+                                from .wp04_short_layer_qualification import validate_host as validate_short_layer_host
+                                validate_short_layer_host(session,wp04_short_layer)
                             if side=="candidate" and wp04_finite_hinge is not None:
                                 from .wp04_finite_hinge_qualification import validate_hinge_host
                                 validate_hinge_host(session,wp04_finite_hinge)
@@ -263,6 +268,9 @@ class FullProductValidation:
                             if side=="candidate" and wp04_finite_rig is not None:
                                 from .wp04_finite_rig_qualification import frame_projection as finite_rig_projection
                                 projector=finite_rig_projection(wp04_finite_rig,budget,result.native_state)
+                            if side=="candidate" and wp04_short_layer is not None:
+                                from .wp04_short_layer_qualification import frame_projection as short_layer_projection
+                                projector=short_layer_projection(wp04_short_layer,budget)
                             decoded = lifetime.enter_context(observe_outputs(result, reader_requests, budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root, frame_projection=projector))
                             if side == "candidate" and wp04_scenario is not None:
@@ -293,6 +301,14 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[occluded_output]=witness
+                            if side=="candidate" and wp04_short_layer is not None:
+                                from .wp04_short_layer_qualification import OUTPUT as short_layer_output,observe as observe_short_layer
+                                if short_layer_output in decoded.records:
+                                    fail("invalid_observation","Candidate bytes cannot replace the independent original rest-material check")
+                                witness=observe_short_layer(result.native_state,decoded.records,wp04_short_layer,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[short_layer_output]=witness
                             if side=="candidate" and wp04_g02_retained is not None:
                                 from .wp04_g02_retained_character import OUTPUT as retained_k01_output,observe_retained_character
                                 if retained_k01_output in decoded.records or session.primary!="character":
@@ -407,6 +423,7 @@ class FullProductValidation:
                         if request.get("wp04Qualification") is not None:
                             from .wp04_g02_geometry_qualification import SCHEMA as G02_BODY,g02_geometry_measurement_input
                             from .wp04_g06_occluded_character_qualification import SCHEMA as G06_OCCLUSION,measurement_input as occlusion_measurement_input
+                            from .wp04_short_layer_qualification import SCHEMA as G05_SHORT_LAYER,measurement_input as short_layer_measurement_input
                             from .wp04_g02_retained_character import SCHEMA as G02_RETAINED,retained_character_measurement_input
                             from .wp04_g13_learned_qualification import SCHEMA as G13_LEARNED,g13_learned_measurement_input
                             from .wp04_k01_measured_reuse import SCHEMA as K01_REUSE,k01_measured_reuse_measurement_input
@@ -426,9 +443,9 @@ class FullProductValidation:
                             from .wp04_d29_equipment_qualification import SCHEMA as D29,equipment_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {G02_BODY,G06_OCCLUSION,G02_RETAINED,G13_LEARNED,G06_MECHANICS,G06_STEREO,G06_FINITE,G06_CONCURRENT,G06_FINITE_RIG,G06_BANK,K01_REUSE,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {G02_BODY,G06_OCCLUSION,G05_SHORT_LAYER,G02_RETAINED,G13_LEARNED,G06_MECHANICS,G06_STEREO,G06_FINITE,G06_CONCURRENT,G06_FINITE_RIG,G06_BANK,K01_REUSE,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project={G02_BODY:g02_geometry_measurement_input,G06_OCCLUSION:occlusion_measurement_input,G02_RETAINED:retained_character_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,G06_STEREO:stereo_semantic_measurement_input,G06_FINITE:finite_hinge_measurement_input,G06_CONCURRENT:concurrent_measurement_input,G06_FINITE_RIG:finite_rig_measurement_input,G06_BANK:character_bank_measurement_input,K01_REUSE:k01_measured_reuse_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
+                            project={G02_BODY:g02_geometry_measurement_input,G06_OCCLUSION:occlusion_measurement_input,G05_SHORT_LAYER:short_layer_measurement_input,G02_RETAINED:retained_character_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,G06_STEREO:stereo_semantic_measurement_input,G06_FINITE:finite_hinge_measurement_input,G06_CONCURRENT:concurrent_measurement_input,G06_FINITE_RIG:finite_rig_measurement_input,G06_BANK:character_bank_measurement_input,K01_REUSE:k01_measured_reuse_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:
