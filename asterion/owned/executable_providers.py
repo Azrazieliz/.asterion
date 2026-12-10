@@ -490,6 +490,8 @@ class ExecutableNativeConstructor:
                             stable_material=window_policy.get("learnedLayerCompletion")
                             if stable_material is not None and stable_material["schema"]=="asterion.native-planar-learned-layer-policy/2":
                                 plan.update(short_planar_layer_completion=stable_material,short_planar_layer_factor=factor)
+                            dynamic_rest_demand=("short_planar_layer_completion" in plan and
+                                "revealedMaterialContinuity" not in window_policy)
                             if "committedFeatureTracking" in window_policy:
                                 from .animation_feature_tracking_native import pin_feature_tracks
                                 pin_feature_tracks(window_policy["committedFeatureTracking"],actual,evidence["evidence"],spec.input_channels)
@@ -522,7 +524,8 @@ class ExecutableNativeConstructor:
                             retention_policy={k:v for k,v in window_policy.items() if k not in ("registeredInferredPaint","sourceChartFallback")}
                             window_codec={"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
                                 "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],
-                                "latentShape":profile["latent_shape"],"codecFactor":factor,**retention_policy},
+                                "latentShape":profile["latent_shape"],"codecFactor":factor,**retention_policy,
+                                **({"allowGrowingLearnedRestRoster":True} if dynamic_rest_demand else {})},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
                                 "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow","correctionObservation"],
                                     nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])}
@@ -607,6 +610,8 @@ class ExecutableNativeConstructor:
                                 "request_contract":request_contract,"request_defaults":long_defaults,"input_defaults":{},
                                 "contract":contract(long_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                     ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])}
+                            if dynamic_rest_demand:
+                                long_plan["windowed_rest_material_demand"]=True
                             plans.append(long_plan)
                             if temporal_flow_controls and spec.input_channels in (3,4):
                                 # Reobserve signed sparse endpoints from actual original video,
@@ -873,8 +878,16 @@ class ExecutableNativeConstructor:
                             codecs.append({**source_raster,"operation":demand,
                                 "program":{**source_raster["program"],"measureLayerDemand":True},
                                 "contract":contract(demand,["source","completion","originalCells","frames","origin","emitMedia"],
-                                    ["schema","layers","unknownCanvas","checkedFrames","sourceSha256","constructedMedia"],
+                                    ["schema","layers","unknownCanvas","checkedFrames","origin","sourceSha256","constructedMedia"],
                                     nullable=["completion"])})
+                            if dynamic_rest_demand:
+                                scoped=demand+"-window"
+                                native_entries["artwork_material_demand_window"]=scoped
+                                codecs.append({**codecs[-1],"operation":scoped,
+                                    "program":{**codecs[-1]["program"],"measureLayerDemandWindow":True},
+                                    "contract":contract(scoped,["source","completion","originalCells","frames","origin","emitMedia"],
+                                        ["schema","layers","unknownCanvas","checkedFrames","origin","sourceSha256","constructedMedia"],
+                                        nullable=["completion"])})
                         if "long_animation" in profile and "sourceChartFallback" in window_policy:
                             native_entries["artwork_chart_fallback"]=prefix+"prepare-native-local-chart-paint"
                             codecs.append({"operation":native_entries["artwork_chart_fallback"],"kernel":"media.render",

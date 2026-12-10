@@ -744,7 +744,8 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         return Err("E_SCOPE: learned layer probes require signed temporal calibration".into());
     }
     let layer_shape=[channels,frames,overlap,width,height];
-    let layer_workspace=layer_policy.map(|policy|learned_layers::workspace(policy,layer_packet,prior_layer,layer_shape,b))
+    let growing_layer_scope=program["allowGrowingLearnedRestRoster"]==true&&layer_packet["windowDemandRoster"]==true;
+    let layer_workspace=layer_policy.map(|policy|learned_layers::workspace(policy,layer_packet,prior_layer,layer_shape,growing_layer_scope,b))
         .transpose()?.unwrap_or(0);
     let staging=retain_count.checked_add(anchor_count).and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(append.checked_mul(8192)?))
         .and_then(|n|n.checked_add(per_frame)).and_then(|n|n.checked_add(appearance_scratch))
@@ -795,11 +796,14 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         material_continuity::observe_with_original_crops(policy,material_samples,prior_material,proposal,&input["originalArtworkPixels"],
             [channels,frames,width,height],[offset,skip,append],original_crop_spec,b)?
     }else{(Value::Null,Value::Null)};
+    let parent_roster=&input["correction"]["priorLearnedLayerRoster"];
     let (layer_frontier,layer_observation)=if let Some(policy)=layer_policy{
-        learned_layers::observe(policy,layer_packet,prior_layer,layer_shape,[offset,skip,append,total],b)?
+        learned_layers::observe_scoped(policy,layer_packet,prior_layer,layer_shape,[offset,skip,append,total],
+            growing_layer_scope,parent_roster,b)?
     }else{(Value::Null,Value::Null)};
-    if !input["correction"].is_null()&&
-        input["correction"]["priorLearnedLayerProbeSha256"]!=layer_observation["committedProbeSha256"]{
+    let reopened_layer_hash=if parent_roster.is_null(){&layer_observation["committedProbeSha256"]}
+        else{&layer_observation["reopenedParentProbeSha256"]};
+    if !input["correction"].is_null()&& &input["correction"]["priorLearnedLayerProbeSha256"]!=reopened_layer_hash{
         return Err("E_INTEGRITY: prior learned material probes do not reproduce the authenticated correction origin".into());
     }
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;

@@ -518,7 +518,7 @@ def visual_program(profile, namespace, plan, operations):
                 call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
                     get(var("artwork_motion"), "/solved"), var("artwork_source"),
                     branch(compare("eq",var("short_material"),const(None)),var("media"),
-                        merge(var("media"),record(layerBank=get(var("short_material"),"/bank")))) if short_material else var("media")))),
+                        merge(var("media"),record(layerBank=get(var("short_material"),"/bank"),ownedLayerDemand=const(True)))) if short_material else var("media")))),
            ("verified_original_recomposition",branch(compare("ne",var("original_recomposition"),const(None)),
                 require(and_(compare("eq",length(get(var("artwork_render"),"/frameProvenance")),const(frames)),
                     all_(get(var("artwork_render"),"/frameProvenance"),"frame",

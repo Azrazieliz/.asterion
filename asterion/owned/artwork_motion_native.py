@@ -259,6 +259,10 @@ def artwork_functions(namespace, plan, entries):
                 G(native_invocation(namespace,entries["artwork_material_demand"],call("raster-input",
                     V("artwork"),V("sampled"),V("solved"),V("source"),C(None),C(0),
                     Z("add",G(V("sampled"),"/frameCount"),C(1)),C(False))),"/result"))
+        if plan.get("windowed_rest_material_demand") and "artwork_material_demand_window" in entries:
+            define("material-reveal-window",["artwork","sampled","solved","source","origin","count"],
+                G(native_invocation(namespace,entries["artwork_material_demand_window"],call("raster-input",
+                    V("artwork"),V("sampled"),V("solved"),V("source"),C(None),V("origin"),V("count"),C(False))),"/result"))
         define("render-window",["artwork","sampled","solved","source","completion","origin"],L([
             ("remaining",Z("sub",G(V("sampled"),"/frameCount"),V("origin"))),
             ("real",T(Q("lt",V("remaining"),C(plan["extent"][0])),V("remaining"),C(plan["extent"][0]))),

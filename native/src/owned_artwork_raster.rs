@@ -373,6 +373,7 @@ struct Completion<'a>{
     layers:BTreeMap<&'a str,(u64,Media<'a>)>,
     rest_anchor:bool,
     temporal_material:bool,
+    sparse_layer_demand:bool,
     demand:Option<LayerDemand>,
 }
 impl<'a> Completion<'a>{
@@ -414,8 +415,12 @@ impl<'a> Completion<'a>{
                 }
             }
         }
+        let sparse_layer_demand=value["ownedLayerDemand"]==true;
+        if sparse_layer_demand&&(!rest_anchor||temporal_material||bound==0){
+            return Err("E_BINDING: sparse source-ray demand requires its admitted stable rest material model".into());
+        }
         let rest_anchor=rest_anchor&&!layers.is_empty();
-        Ok(Self{scene,layers,rest_anchor,temporal_material,demand:None})
+        Ok(Self{scene,layers,rest_anchor,temporal_material,sparse_layer_demand,demand:None})
     }
     fn pixel(&self,frame:usize,x:usize,y:usize)->Result<Pixel>{
         if let Some(demand)=&self.demand{demand.canvas.set(true);return Ok([-1.;4]);}
@@ -432,7 +437,7 @@ impl<'a> Completion<'a>{
                     else{layer.pixel(frame,x,y)?};
                 Ok((pixel,true))
             },
-            None if self.layers.is_empty()=>Ok((self.pixel(frame,x,y)?,false)),
+            None if self.layers.is_empty()&&!self.sparse_layer_demand=>Ok((self.pixel(frame,x,y)?,false)),
             _=>Err("E_BINDING: unresolved visible layer has no separately conditioned native completion".into())
         }
     }
@@ -1001,7 +1006,7 @@ fn unresolved_material(source:&Media<'_>,completion:&Completion<'_>,original:&Fi
     p:Point,frame:usize,xy:[usize;2],model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Pixel,bool,u8)>{
     // Do not replace an explicitly enrolled independent learned bank.
-    if completion.layers.is_empty(){
+    if completion.layers.is_empty()&&!completion.sparse_layer_demand{
         if let Some(model)=model{
             if let Some((candidate,method))=local_material_source(original,source,Some(cell),p,model,b,c)?{
                 return Ok((candidate,false,method));
@@ -1013,7 +1018,7 @@ fn unresolved_material(source:&Media<'_>,completion:&Completion<'_>,original:&Fi
 
 fn unresolved_canvas(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,
     frame:usize,xy:[usize;2],model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,u8)>{
-    if completion.layers.is_empty(){
+    if completion.layers.is_empty()&&!completion.sparse_layer_demand{
         if let Some(model)=model{
             if let Some((candidate,method))=local_material_source(original,source,None,xy.map(|v|v as f64),model,b,c)?{
                 return Ok((candidate,method));
@@ -1241,8 +1246,10 @@ fn material_demand(program:&Value,input:&Value,source:&Media<'_>,frames:&[Value]
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let maximum=qty(&program["maximumLearnedMaterialRegions"])?;
     let actual_window=qty(&program["maximumFrames"])?.checked_add(1).ok_or("E_LIMIT: reveal demand terminal sample")?;
+    let origin=qty(&input["origin"])?;
+    let segmented=program["measureLayerDemandWindow"]==true;
     if !(1..=64).contains(&maximum)||!input["completion"].is_null()||input["emitMedia"]!=false
-        ||input["origin"]!=0||frames.len()!=actual_window{
+        ||!segmented&&(origin!=0||frames.len()!=actual_window){
         return Err("E_BINDING: read-only actual original raster demand cannot consume or publish a candidate".into());
     }
     let width=source.width;let height=source.height;
@@ -1252,7 +1259,7 @@ fn material_demand(program:&Value,input:&Value,source:&Media<'_>,frames:&[Value]
     // This demand roster survives per-frame scratch release.
     reserve(b,maximum,1024)?;
     let probe=Completion{scene:None,layers:BTreeMap::new(),rest_anchor:false,temporal_material:false,
-        demand:Some(LayerDemand{regions:RefCell::new(BTreeMap::new()),canvas:ValueCell::new(false),maximum_regions:maximum})};
+        sparse_layer_demand:true,demand:Some(LayerDemand{regions:RefCell::new(BTreeMap::new()),canvas:ValueCell::new(false),maximum_regions:maximum})};
     for frame in frames{
         b.with_live_scope(|b|->Result<()>{
             let posing=Field::read(frame,width,height,cap,minimum,b,c)?;
@@ -1271,7 +1278,7 @@ fn material_demand(program:&Value,input:&Value,source:&Media<'_>,frames:&[Value]
     let demand=probe.demand.ok_or("E_INVARIANT: native material demand state")?;
     let layers=demand.regions.into_inner().into_iter().map(|(region,layer)|json!({"region":region,"layer":layer})).collect::<Vec<_>>();
     Ok(json!({"schema":"asterion.native-planar-reveal-demand/1","layers":layers,
-        "unknownCanvas":demand.canvas.get(),"checkedFrames":frames.len(),"sourceSha256":input["source"]["sourceSha256"],
+        "unknownCanvas":demand.canvas.get(),"checkedFrames":frames.len(),"origin":origin,"sourceSha256":input["source"]["sourceSha256"],
         "constructedMedia":false}))
 }
 

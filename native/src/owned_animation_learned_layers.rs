@@ -4,7 +4,7 @@
 use super::{count,finite,product,Budget,Result,Value};
 use serde_json::json;
 use sha2::{Digest,Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap,BTreeSet};
 
 struct Policy{regions:usize,pixels:usize,rms:f64,max:f64,anchored:bool,temporal_rest:bool}
 impl Policy{
@@ -46,21 +46,25 @@ fn signed_unit(value:&Value)->Result<f64>{
     if !(-1.000001..=1.000001).contains(&value){return Err("E_BINDING: actual learned signed-unit layer probe".into());}
     Ok(value)
 }
-pub(super) fn workspace(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5],b:&mut Budget<'_>)->Result<u64>{
+pub(super) fn workspace(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5],growing:bool,b:&mut Budget<'_>)->Result<u64>{
     if packet.is_null(){
         if !previous.is_null(){return Err("E_BINDING: learned layer probes cannot disappear after a durable commit".into());}
         return Ok(0);
     }
     let [channels,_,overlap,width,height]=shape;
     let policy=Policy::read(policy,width,height,b)?;
-    let rows=packet["regions"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=policy.regions)
+    let rows=packet["regions"].as_array().filter(|rows|(growing&&policy.anchored||!rows.is_empty())&&rows.len()<=policy.regions)
         .ok_or("E_BINDING: expected actual bounded learned layer probe roster")?;
     let tail_bytes=product(&[channels,if policy.anchored{1}else{overlap},policy.pixels,rows.len(),64])?;
     Ok(u64::try_from(tail_bytes.checked_add(product(&[rows.len(),4096])?)
         .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: retained layer overlap samples and rosters")?)?)
 }
-pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5],
-    state:[usize;4],b:&mut Budget<'_>)->Result<(Value,Value)>{
+#[cfg(test)]
+fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5],state:[usize;4],b:&mut Budget<'_>)->Result<(Value,Value)>{
+    observe_scoped(policy,packet,previous,shape,state,false,&Value::Null,b)
+}
+pub(super) fn observe_scoped(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5],
+    state:[usize;4],growing:bool,parent_roster:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
     if packet.is_null(){
         if !previous.is_null(){return Err("E_BINDING: exact prior layer overlap roster missing".into());}
         return Ok((Value::Null,Value::Null));
@@ -71,6 +75,9 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
     let end=skip.checked_add(append).ok_or("E_LIMIT: actual learned layer window extent")?;
     let origin=offset.checked_sub(skip).ok_or("E_BINDING: no unsigned learned-layer preroll")?;
     let limits=Policy::read(policy,width,height,b)?;
+    if growing&&!limits.anchored||!parent_roster.is_null()&&!growing{
+        return Err("E_BINDING: an expanding learned roster needs a signed immutable rest-material anchor".into());
+    }
     let packet_schema=if limits.temporal_rest{"asterion.native-planar-learned-layer-probes/3"}
         else if limits.anchored{"asterion.native-planar-learned-layer-probes/2"}else{"asterion.native-planar-learned-layer-probes/1"};
     let tail_schema=if limits.temporal_rest{"asterion.native-planar-learned-layer-probe-tail/3"}
@@ -82,7 +89,7 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
         count(&packet["firstFrame"])?!=origin{
         return Err("E_BINDING: exact learned layer sample clock".into());
     }
-    let rows=packet["regions"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits.regions)
+    let rows=packet["regions"].as_array().filter(|v|(growing||!v.is_empty())&&v.len()<=limits.regions)
         .ok_or("E_BINDING: complete actual learned layer roster")?;
     let shared=if offset==0{
         if !previous.is_null(){return Err("E_BINDING: no invented initial inferred layer tail".into());}
@@ -93,8 +100,8 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
             count(&previous["firstFrame"])?!=origin||count(&previous["committedAt"])?!=offset{
             return Err("E_BINDING: reopen exact authenticated learned layer probe frontier".into());
         }
-        Some(previous["regions"].as_array().filter(|v|v.len()==rows.len())
-            .ok_or("E_BINDING: learned layer roster changed after window admission")?)
+        Some(previous["regions"].as_array().filter(|v|if growing{v.len()<=rows.len()}else{v.len()==rows.len()})
+            .ok_or("E_BINDING: committed learned material roster cannot shrink or disappear")?)
     };
     let live_frames=if limits.anchored{1}else{frames};
     let tail_frames=if limits.anchored{1}else{overlap};
@@ -118,8 +125,7 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
             return Err("E_BINDING: unique learned region and independent conditional invocation".into());
         }
         let live=row["samples"].as_array().filter(|v|v.len()==span).ok_or("E_BINDING: actual scoped complete layer probe tensor")?;
-        let old=shared.map(|rows|->Result<&[Value]>{
-            let prior=&rows[i];
+        let old=shared.and_then(|rows|rows.get(i)).map(|prior|->Result<&[Value]>{
             if prior["region"]!=id||count(&prior["layer"])?!=depth||digest(&prior["conditionDigest"])?!=condition{
                 return Err("E_BINDING: retained original learned material ordering or conditioning changed".into());
             }
@@ -179,12 +185,44 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
         if limits.temporal_rest{value["materialCoordinateDomain"]=json!("original-rest-canvas");}
         value
     };
+    // A selective correction may expose additional unknown paint. Verify
+    // the parent's *ordered*, authenticated set independently rather than
+    // comparing the new expanded set's hash to a different scope.
+    let parent_digest=if parent_roster.is_null(){None}else{
+        let roster=parent_roster.as_array().filter(|v|v.len()<=rows.len())
+            .ok_or("E_BINDING: complete ordered historical native layer scope")?;
+        let mut current=BTreeMap::new();
+        for row in rows{
+            b.charge(96,0)?;
+            current.insert(row["region"].as_str().ok_or("E_BINDING: current learned region")?,row);
+        }
+        let mut hash=Sha256::new();
+        hash.update(b"ASTERION/E04/learned-rest-material-anchor/v1\0");
+        for value in [channels,limits.pixels,roster.len(),offset,append]{hash.update(u64::try_from(value)?.to_le_bytes());}
+        let mut names=BTreeSet::new();
+        for entry in roster{
+            b.charge(96,0)?;
+            let id=entry["region"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_BINDING: historical learned region")?;
+            let row=current.get(id).ok_or("E_BINDING: historical learned material cannot be dropped during correction")?;
+            let depth=count(&entry["layer"])?;
+            if !names.insert(id)||count(&row["layer"])?!=depth{return Err("E_BINDING: distinct exact historical material layer".into());}
+            hash.update(u64::try_from(id.len())?.to_le_bytes());
+            hash.update(id.as_bytes());
+            hash.update(u64::try_from(depth)?.to_le_bytes());
+            hash.update(digest(&row["conditionDigest"])?.as_bytes());
+            let samples=row["samples"].as_array().ok_or("E_BINDING: actual historical material probe tensor")?;
+            b.charge(u64::try_from(samples.len())?.checked_mul(16).ok_or("E_LIMIT: historical material probe work")?,0)?;
+            for item in samples{hash.update(signed_unit(item)?.to_bits().to_le_bytes());}
+        }
+        Some(format!("{:x}",hash.finalize()))
+    };
     Ok((frontier,json!({"schema":"asterion.native-planar-learned-layer-overlap-observation/1",
         "probePixels":limits.pixels,"verifiedRegions":rows.len(),"checks":comparisons,
         "firstComparedFrame":origin,"comparedFrames":skip,
         "committedProbeSha256":format!("{:x}",digest_state.finalize()),
-        "restMaterialAnchorReused":limits.anchored,"anchorProbeExactlyCompared":limits.anchored&&shared.is_some(),
-        "temporalRestMaterial":limits.temporal_rest,
+        "restMaterialAnchorReused":limits.anchored,"anchorProbeExactlyCompared":limits.anchored&&shared.is_some_and(|p|!p.is_empty()),
+        "appendedDemandRegions":if growing{rows.len()-shared.map_or(0,Vec::len)}else{0},
+        "reopenedParentProbeSha256":parent_digest,"temporalRestMaterial":limits.temporal_rest,
         "scope":if limits.temporal_rest{"calibrated shared-clock rest-chart probe overlap; independent visible paint checked separately"}
             else if limits.anchored{"same reference-conditioned task-local texture at exact rest material probe addresses; not observed source paint"}
             else{"calibrated shared-clock candidate consistency at measured probe addresses; not source appearance evidence"}})))
@@ -214,6 +252,42 @@ mod future_learned_layer_overlap_fixtures{
         assert_eq!(verified["anchorProbeExactlyCompared"],true);
         later["regions"][0]["samples"][0]=json!(f64::from_bits(0.25_f64.to_bits()+1));
         assert!(observe(&policy,&later,&prior,shape,[3,2,1,4],&mut b).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_windows_admit_late_material_without_discarding_an_earlier_anchor_or_parent_digest()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&cancel);
+        let policy=json!({"schema":"asterion.native-planar-learned-layer-policy/2","maximumRegions":2,
+            "materialCoordinateDomain":"original-rest-canvas","retainedAppearance":"first-reference-conditioned-phase",
+            "overlapProbePixels":[[0,0]],"maximumLayerOverlapRms":0.1,"maximumLayerOverlapAbsolute":0.1});
+        let packet=|first,regions:Value|json!({"schema":"asterion.native-planar-learned-layer-probes/2","firstFrame":first,
+            "anchorFrame":0,"windowDemandRoster":true,"materialCoordinateDomain":"original-rest-canvas","regions":regions});
+        let part=|region:&str,layer,letter:&str,value|json!({"region":region,"layer":layer,
+            "conditionDigest":letter.repeat(64),"samples":[value,0.1,0.2]});
+        let first=part("earlier material",1,"a",0.125);
+        let next=part("later reveal",2,"b",0.25);
+        let shape=[3,3,2,1,1];
+        let (empty,_)=observe_scoped(&policy,&packet(0,json!([])),&Value::Null,shape,[0,0,3,5],true,&Value::Null,&mut b)?;
+        assert_eq!(empty["regions"],json!([]));
+        let (prior,early)=observe_scoped(&policy,&packet(1,json!([first])),&empty,shape,[3,2,1,5],true,&Value::Null,&mut b)?;
+        assert_eq!(prior["regions"].as_array().map(Vec::len),Some(1));
+        assert_eq!(early["appendedDemandRegions"],1);
+        assert_eq!(early["anchorProbeExactlyCompared"],false);
+        let (_,historical)=observe_scoped(&policy,&packet(2,json!([first])),&prior,shape,[4,2,1,5],true,&Value::Null,&mut b)?;
+        let roster=json!([{"region":"earlier material","layer":1}]);
+        let mut reopened=packet(2,json!([first,next]));
+        let (_,receipt)=observe_scoped(&policy,&reopened,&prior,shape,[4,2,1,5],true,&roster,&mut b)?;
+        assert_eq!(receipt["anchorProbeExactlyCompared"],true);
+        assert_eq!(receipt["appendedDemandRegions"],1);
+        assert_eq!(receipt["reopenedParentProbeSha256"],historical["committedProbeSha256"]);
+        assert_ne!(receipt["committedProbeSha256"],historical["committedProbeSha256"]);
+        reopened["regions"][0]["samples"][0]=json!(f64::from_bits(0.125_f64.to_bits()+1));
+        assert!(observe_scoped(&policy,&reopened,&prior,shape,[4,2,1,5],true,&roster,&mut b).is_err());
+        assert!(observe_scoped(&policy,&packet(2,json!([next])),&prior,shape,[4,2,1,5],true,&roster,&mut b).is_err());
+        assert!(observe_scoped(&policy,&packet(2,json!([])),&prior,shape,[4,2,1,5],true,&roster,&mut b).is_err());
         Ok(())
     }
 

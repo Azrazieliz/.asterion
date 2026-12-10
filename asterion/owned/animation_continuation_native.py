@@ -753,6 +753,9 @@ def window_program(namespace, plan, entries, functions):
     request=Merge(C(plan["request_defaults"]),captured)
     policy=plan["animation_windows"];factor=plan["codec_factor"]
     learned_layer_policy=policy.get("learnedLayerCompletion")
+    demand_layers=bool(plan.get("windowed_rest_material_demand") and not phased)
+    if demand_layers and "artwork_material_demand_window" not in entries:
+        raise OwnedFault("incomplete_plan","Windowed learned material needs the actual bounded native reveal demand mechanism")
     layer_version=learned_layer_policy["schema"][-1] if learned_layer_policy is not None else "1"
     material_anchor=layer_version=="2"
     temporal_material=layer_version=="3"
@@ -1183,6 +1186,7 @@ def window_program(namespace, plan, entries, functions):
         pendingMotion=V("pendingMotion"),physicalPlan=V("physicalPlan"),inverse=V("inverse"),shooting=C(None),
         solveFrames=C([]),mechanicalFailure=C(None),
         initialCompletion=C(None),initialInspection=C(None),phaseAuthority=C(None),phaseFirstResidues=C(None),
+        **({"learnedRestBank":C(None)} if demand_layers else {}),
         phaseEntry=C(None),phaseExit=C(None),phaseSeam=C(None),phaseWitnessLead=V("phaseWitnessLead"),
         anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]),corrections=C([]),
         checkpointFrameProjection=V("checkpointProjection"),pendingProjection=C(None))))
@@ -1289,7 +1293,7 @@ def window_program(namespace, plan, entries, functions):
     exact_planes=Q("ne",G(state,"/originalRecomposition",C(None)),C(None))
     initial_bank=G(V("frameCompletion"),"/layerBank",C(None))
     first_completion=T(exact_planes,Call("artwork.original-completion-input",C(1)),
-        Merge(first_frame_of(V("frameCompletion")),R(layerBank=initial_bank if material_anchor else T(
+        Merge(first_frame_of(V("frameCompletion")),R(layerBank=C(None) if demand_layers else initial_bank if material_anchor else T(
         Q("eq",initial_bank,C(None)),C(None),R(schema=layer_bank_schema,**chart_authority,
           regions=Map(G(initial_bank,"/regions"),
               Merge(V("slot"),R(media=first_frame_of(G(V("slot"),"/media")))),"slot"))))))
@@ -1303,6 +1307,47 @@ def window_program(namespace, plan, entries, functions):
             first_bank,Require(Both(Q("eq",G(retained_bank,"/schema",C(None)),layer_bank_schema),
                 Q("eq",G(retained_bank,"/anchorFrame",C(None)),C(0))),retained_bank,
                 "actual-first-region-material-anchor-must-survive-every-durable-visibility-transition")) if material_anchor else first_bank)
+    if demand_layers:
+        roster=lambda bank:Map(G(bank,"/regions",C([])),R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer")))
+        observation=V("demandObservation")
+        needed=G(observation,"/layers")
+        parent_material=V("parentMaterialRoster")
+        prior=V("priorBank")
+        requested=V("requested")
+        # Only the actual native interval about to render is traced. Its
+        # terminal pose is added to the final window, not to an extra
+        # exported frame. The learned generator still runs at rest origin
+        # zero so the first appearance of a region cannot shift its chart.
+        remaining=Z("sub",G(state,"/total"),V("origin"))
+        count=T(Q("le",remaining,C(frames)),Z("add",remaining,C(1)),C(frames))
+        define("admit-demand-layer-window",["state","renderSource","origin","parentWindow"],L([
+            ("count",count),
+            ("demandObservation",Call("artwork.material-reveal-window",G(state,"/motion/artwork"),
+                G(state,"/motion/sampled"),G(state,"/motion/solved"),V("renderSource"),V("origin"),V("count"))),
+            ("observationScope",Require(Both(Q("eq",G(observation,"/schema"),C("asterion.native-planar-reveal-demand/1")),
+                Q("eq",G(observation,"/origin"),V("origin")),Q("eq",G(observation,"/checkedFrames"),V("count")),
+                Q("eq",G(observation,"/sourceSha256"),G(state,"/artwork/sourceSha256")),
+                Q("eq",G(observation,"/constructedMedia"),C(False))),C(True),"actual bounded original and posed material demand")),
+            ("priorBank",G(state,"/learnedRestBank")),
+            ("already",roster(prior)),
+            ("parentMaterialRoster",G(V("parentWindow"),"/learnedRestMaterialRoster",C(None))),
+            ("legacy",Both(Q("ne",V("parentWindow"),C(None)),Q("eq",parent_material,C(None)))),
+            ("requested",{"op":"unique","value":Concat(needed,T(Q("eq",parent_material,C(None)),C([]),parent_material))}),
+            ("needed",Filter(requested,{"op":"not","value":Q("in",V("item"),V("already"))})),
+            ("newBank",T(Both(V("legacy"),Q("eq",prior,C(None))),
+                Call("planarLayer.bank",G(state,"/motion/artwork"),G(state,"/artwork"),G(state,"/learnedLayerCompletion"),
+                    C(0),G(state,"/delay"),G(state,"/total"),C(None),C(None)),
+                T(Q("eq",Len(V("needed")),C(0)),C(None),
+                    Call("planarLayer.bank",G(state,"/motion/artwork"),G(state,"/artwork"),G(state,"/learnedLayerCompletion"),
+                        C(0),G(state,"/delay"),G(state,"/total"),C(None),V("needed"))))),
+            ("bank",T(Q("eq",prior,C(None)),V("newBank"),T(Q("eq",V("newBank"),C(None)),prior,
+                Merge(prior,R(regions=Concat(G(prior,"/regions"),G(V("newBank"),"/regions"))))))),
+            ("members",roster(V("bank"))),
+            ("retainedScope",Require(Both(Q("le",Len(V("members")),C(learned_layer_policy["maximumRegions"])),
+                Q("eq",Len(Filter(requested,Q("in",V("item"),V("members")))),Len(requested))),
+                C(True),"append-only previously authenticated rest layers and newly necessary occurrences")),
+        ],R(bank=V("bank"),roster=V("members"),observed=needed,new=roster(V("newBank")),
+            checkedFrames=V("count"),demandOrigin=V("origin"))))
     if temporal_material:
         terminal_index=Z("rem",G(state,"/total"),C(factor))
         component_offset=Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames)),terminal_index)
@@ -1325,8 +1370,8 @@ def window_program(namespace, plan, entries, functions):
             samples=Map(Range(C(0),C(channels*(1 if material_anchor else frames)*nprobe)),
                 At(G(V("member"),"/media/values"),offset),"probeElement"))
         define("sample-layer-probes",["completion","origin"],R(schema=layer_probe_schema,
-            firstFrame=V("origin"),regions=Map(G(V("completion"),"/layerBank/regions"),per_region,"member"),
-            **chart_authority))
+            firstFrame=V("origin"),regions=Map(G(V("completion"),"/layerBank/regions",C([])),per_region,"member"),
+            **({"windowDemandRoster":C(True)} if demand_layers else {}),**chart_authority))
     projected=V("projected")
     define("frame-artifact",["projected","captured","scope","construction"],L([
         ("name",Concat(C("planar-frame-"),{"op":"digest","domain":"owned-planar-frame-journal-key/v1",
@@ -1393,7 +1438,11 @@ def window_program(namespace, plan, entries, functions):
             T(Both(Q("ne",V("priorCoverage"),C(None)),Q("eq",V("newInferenceRequired"),C(False))),V("priorCoverage"),L([
             ("decoded",G(invoke("codec",R(latent=V("latent"))),"/outputs/media"))],
             T(Q("eq",V("renderSource"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),V("renderSource")))))))),
-        ("frameCompletion",T(has_motion,Merge(V("covered"),R(layerBank=call("complete-layer-window",state,V("origin")))),V("covered"))
+        *([("demandedLayers",T(has_motion,call("admit-demand-layer-window",state,V("renderSource"),V("origin"),V("parentWindow")),C(None)))]
+            if demand_layers else []),
+        ("frameCompletion",T(has_motion,Merge(V("covered"),R(layerBank=(
+            G(V("demandedLayers"),"/bank") if demand_layers else call("complete-layer-window",state,V("origin"))),
+            **({"ownedLayerDemand":C(True)} if demand_layers else {}))),V("covered"))
             if learned_layer_policy is not None else V("covered")),
         ("olderRaster",T(V("correcting"),T(V("appearanceEdit"),R(media=V("priorCoverage")),
             Call("artwork.render-window",G(motion,"/artwork"),G(motion,"/sampled"),
@@ -1407,6 +1456,7 @@ def window_program(namespace, plan, entries, functions):
             region=G(state,"/edit/region"),editable=G(parent,"/editable"),
             windowFirstFrame=G(V("parentWindow"),"/firstFrame"),windowFrameCount=G(V("parentWindow"),"/frameCount"),
             priorSampleDigest=G(V("parentWindow"),"/sampleDigest"),
+            **({"priorLearnedLayerRoster":G(V("parentWindow"),"/learnedRestMaterialRoster",C(None))} if demand_layers else {}),
             priorLearnedLayerProbeSha256=G(V("parentWindow"),"/committedLearnedLayerOverlap/committedProbeSha256",C(None))),C(None))),
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
             offset=G(state,"/offset"),totalFrames=G(state,"/total"),frameDelay=G(state,"/delay"),
@@ -1465,6 +1515,9 @@ def window_program(namespace, plan, entries, functions):
                 R(committedOriginalReappearanceObservation=G(V("native"),"/committedOriginalReappearanceObservation"))),
             T(Q("eq",G(V("native"),"/committedMaterialContinuityObservation",C(None)),C(None)),R(),
                 R(committedMaterialContinuityObservation=G(V("native"),"/committedMaterialContinuityObservation"))),
+            *([T(has_motion,R(learnedRestMaterialRoster=G(V("demandedLayers"),"/roster"),
+                learnedRestMaterialDemand=R(origin=G(V("demandedLayers"),"/demandOrigin"),checkedFrames=G(V("demandedLayers"),"/checkedFrames"),
+                    required=G(V("demandedLayers"),"/observed"),introduced=G(V("demandedLayers"),"/new"))),R())] if demand_layers else []),
             T(Q("eq",G(V("native"),"/committedLearnedLayerOverlap",C(None)),C(None)),R(),
                 R(committedLearnedLayerOverlap=G(V("native"),"/committedLearnedLayerOverlap"))),
             T(Q("eq",G(V("native"),"/committedSequenceObservation",C(None)),C(None)),R(),
@@ -1479,6 +1532,7 @@ def window_program(namespace, plan, entries, functions):
     ],R(state=Merge(state,R(offset=T(progressive,G(state,"/offset"),G(V("retained"),"/nextIndex")),
         pendingProjection=V("projection"),nativeTail=G(V("retained"),"/nativeTail"),
         initialCompletion=T(Both(has_motion,V("first")),first_completion,G(state,"/initialCompletion")),
+        **({"learnedRestBank":G(V("demandedLayers"),"/bank",C(None))} if demand_layers else {}),
         initialInspection=T(Both(has_motion,V("first")),G(V("rendered"),"/inspection"),G(state,"/initialInspection")),
         phaseAuthority=V("phaseAuthority"),phaseExit=V("phaseExit"),
         phaseEntry=T(Both(C(phased),V("first")),call("phase-band",V("covered"),C(overlap)),G(state,"/phaseEntry")),
@@ -1637,7 +1691,8 @@ def window_program(namespace, plan, entries, functions):
         ("inspection",T(has_motion,R(start=G(state,"/initialInspection"),
             end=Call("artwork.render-terminal",G(motion,"/artwork"),G(motion,"/sampled"),G(motion,"/solved"),
                 Merge(G(state,"/artwork"),R(locality=Merge(G(state,"/artwork/locality"),R(editable=G(state,"/basisEditable"))))),
-                call("temporal-layer-terminal",state) if temporal_material else G(state,"/initialCompletion")),
+                call("temporal-layer-terminal",state) if temporal_material else
+                    Merge(G(state,"/initialCompletion"),R(layerBank=G(state,"/learnedRestBank"),ownedLayerDemand=C(True))) if demand_layers else G(state,"/initialCompletion")),
             endpointIsPlaybackFrame=C(False)),C(None))),
         ("terminalOriginalAuthority",Require(T(exact_planes,Both(G(V("inspection"),"/end/completeOriginalLayerDomain"),
             Q("eq",G(V("inspection"),"/end/inferredPixels"),C(0))),C(True)),C(True),
