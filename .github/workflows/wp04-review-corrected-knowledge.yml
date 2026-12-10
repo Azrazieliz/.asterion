@@ -1,0 +1,51 @@
+name: WP04 focused candidate Motion Knowledge
+on:
+  push:
+    branches:
+      - verify/wp04-review-corrected-knowledge
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 54b69b3864b86cb25844775e733f22c5f2848a50
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 54b69b3864b86cb25844775e733f22c5f2848a50 && git rev-parse HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-54b69b3864b86cb25844775e733f22c5f2848a50
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Build native library and bind runtimes
+        run: |
+          cargo build --locked --manifest-path native/Cargo.toml --lib
+          test -f "$PWD/native/target/debug/libasterion_store.so"
+          node_path="$(command -v node)"
+          test -x "$node_path"
+          printf 'ASTERION_NATIVE_LIBRARY=%s\nASTERION_JAVASCRIPT_RUNTIME=%s\nPYTHONPATH=.\n' "$PWD/native/target/debug/libasterion_store.so" "$node_path" >> "$GITHUB_ENV"
+      - name: Install existing Python verification dependencies
+        run: |
+          python -m pip install 'torch>=2.7,<3' --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt '.[owned,verification]' pytest
+      - name: Verify the affected native-backed Knowledge module only
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p test_native_knowledge_reconstruction.py -v 2>&1 | tee knowledge.log
+          grep -F 'Ran 26 tests' knowledge.log
+          grep -x 'OK' knowledge.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp04-knowledge-targeted
+          path: knowledge.log
