@@ -139,6 +139,33 @@ fn partition_peer(page:&Value,at:&str,value:&Value,grant:&media::Grant<'_>,c:&At
     }
     Ok(found.map(|i|(label,format!("/content/alternatives/{a}/{field}/{i}"))))
 }
+fn candidate_root(kind:&Value,at:&str)->bool{
+    kind=="candidate-comparisons"&&at.strip_prefix("/content/candidates/").is_some_and(|row|exact_index(row).is_ok())
+}
+fn retained_candidate_label(candidate:&Value)->Result<String>{
+    let id=candidate["identity"].as_str().filter(|id|!id.is_empty()).ok_or("E_INTEGRITY: retained comparison identity")?;
+    let id=id.chars().take(80).collect::<String>();
+    let status=match candidate["status"].as_str(){
+        Some("compared-inferred")=>"Inferred comparison",
+        Some("comparison-knowledge-unavailable")=>"Character comparison unavailable",
+        Some("insufficient-comparable-evidence")=>"Insufficient comparable evidence",
+        Some("partial-graph-comparison")=>"Partial graph comparison",
+        Some("unresolved-articulated-projection")=>"Unresolved projection",
+        Some("excluded")=>"Excluded by retained evidence",
+        _=>"Retained candidate",
+    };
+    Ok(format!("{id} · {status}"))
+}
+// This is an inspection of the retained record. Neither the identifier nor the
+// graph establishes canonical identity or authorizes opening the external file.
+fn candidate_inspection_fields(candidate:&Value)->Vec<(&'static str,&'static str)>{
+    let mut fields=Vec::with_capacity(2);
+    if candidate["graph"].is_object(){fields.push(("graph","Inspect actual graph correspondence"));}
+    if ["namespace","revision","object"].into_iter().all(|field|candidate["character"][field].as_str().is_some_and(|v|!v.is_empty())){
+        fields.push(("character","Inspect exact Character file reference"));
+    }
+    fields
+}
 fn child_path(parent:&str,key:&str)->String{format!("{parent}/{}",key.replace('~',"~0").replace('/',"~1"))}
 pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<bool>{
     let id=card["id"].as_str().ok_or("E_TYPE: actual recognition result")?;let choice=&s.view_state["recognitionPage"];
@@ -163,6 +190,19 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
                 ui.button(f,[r[0],y,r[2],28.],"Inspect recognized and unresolved identities",control,false)?;y+=34.;
             }
         }else{quick=partition_peer(&page,at,value,grant,c)?;}
+    }else if page["kind"]=="candidate-comparisons"{
+        if at=="/content"{
+            quick=Some(("Browse retained comparison candidates","/content/candidates".to_owned()));
+        }else if candidate_root(&page["kind"],at)&&r[1]+r[3]-y>100.{
+            grant.charge(81)?;
+            let label=retained_candidate_label(value)?;
+            ui.text(f,r[0],y+12.,13.,&label,MUTED,r[2],Face::Sans)?;y+=24.;
+            for (field,label) in candidate_inspection_fields(value){
+                if r[1]+r[3]-y<=100.{break;}
+                let mut control=q.clone();control["pointer"]=json!(child_path(at,field));control["offset"]=json!(0);
+                ui.button(f,[r[0],y,r[2],28.],label,control,false)?;y+=34.;
+            }
+        }
     }
     if let Some((label,path))=quick.filter(|_|r[1]+r[3]-y>100.){
         let mut control=q.clone();control["pointer"]=json!(path);control["offset"]=json!(0);
@@ -186,7 +226,10 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         _=>{ui.paragraph(f,[r[0],y,r[2],(r[1]+r[3]-y-40.).max(1.)],&value.to_string(),14.,INK)?;1},
     };
     for(key,value)in &rows{grant.charge(key.len()as u64+81)?;let mut child=q.clone();child["pointer"]=json!(child_path(at,key));child["offset"]=json!(0);
-        let label=partition_row_label(&page,at,key,value)?.unwrap_or_else(||format!("{key}: {}",short(value)));
+        let label=if page["kind"]=="candidate-comparisons"&&at=="/content/candidates"{
+            retained_candidate_label(value)?
+        }else{partition_row_label(&page,at,key,value)?.unwrap_or_else(||format!("{key}: {}",short(value)))};
+
         ui.button(f,[r[0],y,r[2],28.],&label,child,false)?;y+=34.;}
     let step=if value.is_string(){text_lines}else{available};let next=offset.saturating_add(step);let width=(r[2]-10.)/2.;let y=r[1]+r[3]-30.;
     if offset>0{let mut previous=q.clone();previous["offset"]=json!(offset.saturating_sub(step));ui.button(f,[r[0],y,width,28.],"Previous values",previous,false)?;}
@@ -195,6 +238,19 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
 
 #[cfg(test)]mod future_page_integrity{
     use super::*;
+    #[test]fn retained_candidate_controls_do_not_equate_a_pinned_character_link_with_a_comparison(){
+        let kind=json!("candidate-comparisons");
+        let unavailable=json!({"identity":"CH000001","status":"comparison-knowledge-unavailable",
+            "character":{"namespace":"Character","revision":"exact","object":"K01"},"graph":null});
+        assert_eq!(retained_candidate_label(&unavailable).unwrap(),"CH000001 · Character comparison unavailable");
+        assert_eq!(candidate_inspection_fields(&unavailable),vec![("character","Inspect exact Character file reference")]);
+        let actual=json!({"identity":"CH000001","status":"compared-inferred","graph":{"assignments":[]}});
+        assert_eq!(candidate_inspection_fields(&actual),vec![("graph","Inspect actual graph correspondence")]);
+        assert!(candidate_root(&kind,"/content/candidates/2"));
+        assert!(!candidate_root(&kind,"/content/candidates/02"));
+        assert!(!candidate_root(&kind,"/content/candidates/2/graph"));
+        assert!(candidate_inspection_fields(&json!({"character":{"namespace":"Character","object":"K01"}})).is_empty());
+    }
     #[test]fn offloaded_alternatives_and_regions_have_exact_typed_controls(){
         let page=json!({"kind":"subject-partitions","selection":{"start":24}});
         let alternative=json!({"subjects":[{"regions":[3,7]}]});
