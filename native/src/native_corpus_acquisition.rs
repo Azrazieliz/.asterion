@@ -167,7 +167,21 @@ fn actual_motion_source_roots(evidence:&Value,b:&mut Budget<'_>)->Result<BTreeMa
                 if !groups.iter().any(|entry|entry==work){
                     return Err("E_PERMISSION: claimed Motion observation work has no matching actual acquisition cohort".into());
                 }
-                for root in std::iter::once(first).chain(companion){
+                let views=if stereo{selection["stereoViews"].as_array().map(Vec::as_slice).unwrap_or(&[])}else{&[]};
+                if views.len()>2{return Err("E_EVIDENCE: exact enrolled pair of calibrated Motion views".into());}
+                let mut videos=Vec::new();
+                for view in views{
+                    b.charge(8,0)?;
+                    if let Some(video)=view.get("videoRoot").filter(|v|!v.is_null()){
+                        let root=video.as_str().ok_or("E_EVIDENCE: actual pinned original camera video root")?;
+                        if root==first||companion==Some(root)||videos.contains(&root){
+                            return Err("E_EVIDENCE: actual video and calibration root for each independent camera are distinct".into());
+                        }
+                        videos.push(root);
+                    }
+                }
+                if !videos.is_empty()&&videos.len()!=2{return Err("E_EVIDENCE: both independent original camera videos require exact authority".into());}
+                for root in std::iter::once(first).chain(companion).chain(videos){
                     b.charge(1,0)?;
                     let root_matches=observation["sourceRoots"].as_array().is_some_and(|roots|roots.iter().any(|id|id==root));
                     if !root_matches{return Err("E_EVIDENCE: learned Motion selectors cannot add a new evidence root".into());}

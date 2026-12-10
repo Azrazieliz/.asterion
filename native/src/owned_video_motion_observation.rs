@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone,Copy)]
-enum Quantity { Position, Opacity, Color }
+enum Quantity { Position, Opacity, Color, Marker([u8;3],u32,usize) }
 
 struct Sample {
     frame: usize,
@@ -47,6 +47,17 @@ impl Observation {
         for (row_index,row) in rows.iter().enumerate(){
             let quantity=match row["quantity"].as_str(){
                 Some("position")=>Quantity::Position,Some("opacity")=>Quantity::Opacity,Some("color")=>Quantity::Color,
+                Some("calibrated-marker")=>{
+                    let rgb=row["originalMarkerRgb"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual original marker calibration RGB")?;
+                    let mut center=[0;3];for (out,in_) in center.iter_mut().zip(rgb){
+                        *out=u8::try_from(in_.as_u64().ok_or("E_TYPE: exact original marker color")?)?;
+                    }
+                    let e=u32::try_from(row["maximumSquaredRgbDistance"].as_u64().ok_or("E_TYPE: calibrated original marker color distance")?)?;
+                    let minimum=usize::try_from(row["minimumConnectedMarkerPixels"].as_u64().filter(|v|*v>0)
+                        .ok_or("E_TYPE: actual minimum original marker support")?)?;
+                    if e>=3*255*255||minimum>max_pixels{return Err("E_LIMIT: distinguishable bounded native marker observer".into());}
+                    Quantity::Marker(center,e,minimum)
+                },
                 _=>return Err("E_TYPE: actual requested Motion observed quantity".into()),
             };
             let minimum_alpha=row["minimumObservedAlphaMass"].as_f64().filter(|n|n.is_finite()&&*n>=0.)
@@ -95,6 +106,48 @@ impl Observation {
             self.extent=Some(extent);
             let region=&self.rows[sample.row];
             let mut weight=0f64;let mut values=[0f64;3];
+            if let Quantity::Marker(center,distance,minimum)=region.quantity{
+                // A centroid across multiple same-color objects is not an
+                // original observation. The signed window only proposes
+                // pixels; exactly one connected measured support decides.
+                let count=sample.pixels.len();
+                let scratch=amount(count,64)?;
+                b.reserve(u64::try_from(scratch)?)?;
+                let mut support=Vec::new();support.try_reserve_exact(count)?;
+                for &(x,y) in &sample.pixels{
+                    b.charge(48,c)?;
+                    if x>=extent.0||y>=extent.1{return Err("E_RANGE: actual calibration marker window outside original raster".into());}
+                    let pixel=canvas.get_pixel(x,y).0;
+                    let delta=pixel[..3].iter().zip(center).map(|(&a,b)|{let d=i32::from(a)-i32::from(b);(d*d)as u32}).sum::<u32>();
+                    if pixel[3]>0&&delta<=distance{
+                        support.push((x,y));
+                        let alpha=f64::from(pixel[3]);
+                        weight+=alpha;values[0]+=alpha*(f64::from(x)+0.5);values[1]+=alpha*(f64::from(y)+0.5);
+                    }
+                }
+                let mut visible=support.len()>=minimum&&weight>region.minimum_alpha*255.;
+                if visible{
+                    let mut known=vec![false;support.len()];
+                    let mut pending=Vec::new();pending.try_reserve_exact(support.len())?;
+                    known[0]=true;pending.push(0usize);
+                    let mut n=0usize;
+                    while let Some(i)=pending.pop(){
+                        b.charge(32+4*u64::from(usize::BITS-support.len().leading_zeros()),c)?;
+                        n+=1;let (x,y)=support[i];
+                        for p in [x.checked_sub(1).map(|x|(x,y)),x.checked_add(1).map(|x|(x,y)),
+                            y.checked_sub(1).map(|y|(x,y)),y.checked_add(1).map(|y|(x,y))].into_iter().flatten(){
+                            if let Ok(j)=support.binary_search(&p){if !known[j]{known[j]=true;pending.push(j);}}
+                        }
+                    }
+                    visible=n==support.len();
+                }
+                drop(support);b.release(u64::try_from(scratch)?);
+                if visible{values[0]/=weight;values[1]/=weight;}else{values=[0.;3];}
+                let reservation=held(&sample.pixels)?;
+                sample.pixels=Vec::new();b.release(reservation);
+                sample.measured=Some((values,2,visible));self.next+=1;
+                continue;
+            }
             for &(x,y) in &sample.pixels{
                 b.charge(12,c)?;
                 if x>=extent.0||y>=extent.1{return Err("E_RANGE: actual Motion sample outside original presentation raster".into());}
@@ -104,14 +157,15 @@ impl Observation {
                 match region.quantity{
                     Quantity::Position=>{values[0]+=alpha*f64::from(x);values[1]+=alpha*f64::from(y);}
                     Quantity::Color=>{for i in 0..3{values[i]+=alpha*f64::from(pixel[i]);}}
-                    Quantity::Opacity=>{},
+                    Quantity::Opacity=>{},Quantity::Marker(..)=>unreachable!("compact marker handled separately"),
                 }
             }
             let visible=weight>region.minimum_alpha*255.;
             let dimensions=match region.quantity{
                 Quantity::Position=>{if visible{values[0]/=weight;values[1]/=weight;}else{values=[0.;3];}2}
                 Quantity::Opacity=>{values[0]=weight/(sample.pixels.len()as f64*255.);1}
-                Quantity::Color=>{if visible{for value in &mut values{*value/=weight*255.;}}else{values=[0.;3];}3}
+                Quantity::Color=>{if visible{for value in &mut values{*value/=weight*255.;}}else{values=[0.;3];}3},
+                Quantity::Marker(..)=>unreachable!("compact marker handled separately"),
             };
             let reservation=held(&sample.pixels)?;
             sample.pixels=Vec::new();b.release(reservation);
@@ -153,6 +207,26 @@ impl Observation {
 mod future_observation_fixtures{
     use super::*;
     use crate::owned_video::decode;
+
+    #[test]
+    fn actual_original_color_marker_is_measured_not_the_window_and_ambiguity_is_not_guessed(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<26);
+        let policy=json!({"maximumObservations":12,"maximumPixelsPerObservation":32});
+        let pixels=(0..6).flat_map(|x| (0..2).map(move |y|[x,y])).collect::<Vec<_>>();
+        let request=json!({"regions":[{"quantity":"calibrated-marker","originalMarkerRgb":[214,30,67],
+            "minimumObservedAlphaMass":1.0,"maximumSquaredRgbDistance":32,"minimumConnectedMarkerPixels":2,
+            "samples":[{"frame":0,"pixels":pixels},{"frame":1,"pixels":pixels}]}]});
+        let mut mark=Observation::admit(&policy,&request,&mut b,&c).unwrap();
+        let mut actual=image::RgbaImage::from_pixel(6,2,image::Rgba([20,20,20,255]));
+        actual.put_pixel(1,0,image::Rgba([216,30,67,255]));
+        actual.put_pixel(2,0,image::Rgba([214,30,67,255]));
+        mark.visit(0,&actual,&mut b,&c).unwrap();
+        assert_eq!(mark.samples[0].measured,Some(([2.,0.5,0.],2,true)));
+        actual.put_pixel(5,1,image::Rgba([214,30,67,255]));
+        mark.visit(1,&actual,&mut b,&c).unwrap();
+        assert_eq!(mark.samples[1].measured,Some(([0.,0.,0.],2,false)));
+    }
 
     #[test]
     fn actual_gif_presentation_is_measured_in_two_regions_without_retaining_raster_tensor(){

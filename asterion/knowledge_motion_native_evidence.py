@@ -12,6 +12,7 @@ from .knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,
 from .owned.knowledge_reconstruction_native import G,All,Flat,Sum,Unique
 from .owned.construction_native import kind_is
 from .knowledge_motion_finite_rotation import QUANTITY as JOINT_ORIENTATION,UNITS as QUATERNION,call as quaternion_call
+from .knowledge_motion import _rational
 from .owned.production_native import resource_functions,native_invocation
 
 
@@ -93,6 +94,47 @@ def motion_source_functions(namespace,plan,operations):
     view_ref=V("viewRef")
     fixed_hinge=Q("in",G(V("row"),"/domain/quantity",None),C(["component-hinge-angle","joint-hinge-angle","relative-joint-hinge-angle"]))
     fixed_pointer=G(view_ref,"/kinematicBindingPointer",None)
+    video_root=G(view_ref,"/videoRoot",None)
+    eye=V("videoEye")
+    definition=V("observedMarkerDefinition")
+    role=V("markerRole")
+    observation=V("pixelMeasurements")
+    clock_offset=G(definition,"/cameraOffsetSeconds",0)
+    marker_tracks=G(definition,"/tracks")
+    roles={"op":"keys","value":marker_tracks}
+    measured=G(observation,"/rows")
+    first_track=At(measured,C(0))
+    k=V("pictureIndex")
+    sample_index=V("markerIndex")
+    actual=At(At(measured,sample_index),k)
+    first_sample=At(first_track,k)
+    capture_identity=R(time=_rational(G(first_sample,"/time"),offset=_rational(clock_offset)))
+    supported_roles=Map(Range(C(0),Len(roles)),
+        List(At(roles,sample_index),Require(Both(Q("eq",G(actual,"/time"),G(first_sample,"/time")),
+            Q("eq",G(actual,"/sourceFrame"),G(first_sample,"/sourceFrame"))),
+            T(All(G(actual,"/visible"),Q("eq",V("item"),C(True))),G(actual,"/value"),C(None)),
+            "all actual marker readbacks must share the same genuine original frame")),"markerIndex")
+    capture_frames=Map(Range(C(0),Len(first_track)),Merge(capture_identity,Obj(supported_roles)),"pictureIndex")
+    define("stereo-video-frames",["row","viewRef","values"],L([
+        ("candidates",Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),video_root))),
+        ("videoEye",Require(Both(Q("in",video_root,G(V("row"),"/sourceRoots")),Q("eq",Len(V("candidates")),C(1))),
+            At(V("candidates"),C(0)),"one exact independently authorized original video for this camera")),
+        ("observedMarkerDefinition",{"op":"get","value":V("values"),"path":G(view_ref,"/videoObservationPointer")}),
+        ("sourceBinding",Require(Both(Q("eq",G(definition,"/schema"),C("asterion.native-stereo-video-marker-selection/1")),
+            Q("eq",G(definition,"/sourceRoot"),video_root),Q("eq",G(definition,"/sourceSha256"),G(eye,"/sha256")),
+            Q("in",G(V("row"),"/sourceWork"),G(eye,"/groups",G(eye,"/provenance/groups",[]))),
+            Q("gt",Len(roles),C(0)),T(Q("eq",G(eye,"/native/clockEvidence",None),C(None)),C(True),
+                Q("in",G(eye,"/native/clockEvidence/root"),G(V("row"),"/sourceRoots")))),
+            C(True),"actual original video and camera mask-work authority")),
+        ("pixels",call("original-bytes",eye)),
+        ("pixelMeasurements",invoke("video_decode",R(bytes=V("pixels"),track=G(definition,"/track",None),
+            schedule=call("clock",V("row"),eye,definition),regions=Map(roles,
+                Merge(At(marker_tracks,role),R(quantity=C("calibrated-marker"))),"markerRole")))),
+        ("complete",Require(Both(Q("eq",G(observation,"/sourceSha256"),G(eye,"/sha256")),
+            G(observation,"/completeOriginalClockObserved"),G(observation,"/originalSourcePreserved"),
+            Q("eq",Len(measured),Len(roles)),All(measured,Q("eq",Len(V("item")),Len(first_track)))),
+            C(True),"use actual original picture pixels and complete native video packet clock")),
+    ],R(frames=capture_frames,videoRoot=video_root,videoSha256=G(eye,"/sha256"),clockOffsetSeconds=clock_offset)))
     observed_view=L([
         ("candidates",Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),G(view_ref,"/root")))),
         ("source",Require(Both(Q("eq",Len(V("candidates")),C(1)),Q("in",G(view_ref,"/root"),G(V("row"),"/sourceRoots"))),
@@ -107,11 +149,19 @@ def motion_source_functions(namespace,plan,operations):
         ("match",Require(Both(Q("eq",V("recordedWork"),G(view_ref,"/recordedWork")),
             Q("gt",Len(V("recordedWork")),C(0))),
             C(True),"actual named camera work must agree with the signed stereo frame selector")),
-    ],R(sourceRoot=G(V("source"),"/root"),sourceSha256=G(V("source"),"/sha256"),
+        ("readback",T(Q("eq",video_root,C(None)),
+            R(frames={"op":"get","value":V("values"),"path":G(view_ref,"/framesPointer")}),
+            call("stereo-video-frames",V("row"),view_ref,V("values")))),
+    ],Merge(R(sourceRoot=G(V("source"),"/root"),sourceSha256=G(V("source"),"/sha256"),
         projection={"op":"get","value":V("values"),"path":G(view_ref,"/projectionPointer")},
-        frames={"op":"get","value":V("values"),"path":G(view_ref,"/framesPointer")},
         fixedHingeBinding=T(Q("eq",fixed_pointer,C(None)),C(None),
-            {"op":"get","value":V("values"),"path":fixed_pointer})))
+            {"op":"get","value":V("values"),"path":fixed_pointer})),V("readback")))
+    pixel_views=Filter(V("originals"),Q("ne",G(V("item"),"/videoRoot",None),C(None)))
+    physical_clock=Both(Q("in",Len(pixel_views),C([0,2])),
+        T(Q("eq",Len(pixel_views),C(0)),C(True),
+            Both(Q("ne",G(At(pixel_views,C(0)),"/videoSha256"),G(At(pixel_views,C(1)),"/videoSha256")),
+                Q("eq",G(V("chart"),"/clockField","time"),C("time")),
+                Q("eq",_rational(G(V("chart"),"/secondsPerClockUnit")),_rational(C(1))))))
     if stereo is not None or stereo_world is not None or stereo_orientation is not None:
         population={"maximumObservations":policy["maximumObservations"],"minimumTrackSamples":policy["minimumTrackSamples"]}
         define("stereo-view",["row","viewRef"],observed_view)
@@ -125,7 +175,7 @@ def motion_source_functions(namespace,plan,operations):
                 Q("ne",G(stereo_pin,"/sourceRoot"),companion_root),
                 Q("in",G(stereo_pin,"/sourceRoot"),G(V("row"),"/sourceRoots")),
                 Q("in",companion_root,G(V("row"),"/sourceRoots")),
-                Q("eq",G(V("chart"),"/frame"),G(V("row"),"/frame")),
+                Q("eq",G(V("chart"),"/frame"),G(V("row"),"/frame")),physical_clock,
                 T(stereo_point,Both(C(stereo_world is not None),Q("in",G(V("row"),"/units"),C(["m",["m","m","m"]]))),
                     T(stereo_rotation,Both(C(stereo_orientation is not None),Q("eq",G(V("row"),"/units"),C(QUATERNION)),
                         Q("eq",G(V("row"),"/domain/quantity",None),C(JOINT_ORIENTATION)),
@@ -160,6 +210,8 @@ def motion_source_functions(namespace,plan,operations):
                     target=T(stereo_rotation,R(joint=G(observed_domain,"/joint"),parent=G(observed_domain,"/parent")),C(None)),
                     sourceRoot=G(stereo_pin,"/sourceRoot"),companionRoot=companion_root,
                     sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),forceEvidence=C(False),
+                    pixelOriginals=Map(pixel_views,R(root=G(V("item"),"/videoRoot"),sha256=G(V("item"),"/videoSha256"),
+                        clockOffsetSeconds=G(V("item"),"/clockOffsetSeconds"))),
                     fixedHingeWitness=G(V("observed"),"/fixedHingeWitness",None),
                     usedActualMovingProximalArmReference=G(V("observed"),"/usedActualMovingProximalArmReference",C(False)),
                     usedActualMovingAxisMarker=G(V("observed"),"/usedActualMovingAxisMarker",C(False))))),
@@ -357,7 +409,9 @@ def motion_source_functions(namespace,plan,operations):
         L([("clock",G(call("root",V("row")),"/native/clockEvidence",None))],T(Q("eq",V("clock"),C(None)),List(primary_root),
             List(primary_root,G(V("clock"),"/root")))),
         T(Q("in",G(V("row"),"/originalMotion/kind",None),C(["stereo-hinge","stereo-world-point","stereo-local-orientation"])),
-            List(primary_root,companion_root),List(primary_root)))
+            Concat(List(primary_root,companion_root),
+                Flat(Map(G(stereo_pin,"/stereoViews",[]),T(Q("eq",G(V("item"),"/videoRoot",None),C(None)),C([]),
+                    List(G(V("item"),"/videoRoot")))))),List(primary_root)))
     links=Flat(Map(V("rows"),Map(Flat(Map(capture_roots,call("capture-keys",V("item")))),
         R(key=V("item"),partition=G(V("row"),"/partition"))),"row"))
     keys=Map(V("links"),G(V("item"),"/key"))

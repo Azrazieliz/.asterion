@@ -328,7 +328,9 @@ def motion_functions(policy):
              independentProducedCycleAcceptance=C(False)),
         numericalWitness=V("fitState"),selectionRms=V("rms"),selectionOriginalChecks=G(V("evaluated"),"/sourceChecks"),
         phaseGauge=R(sourceWork=G(At(V("fit"),C(0)),"/sourceWork"),origin=G(At(V("fit"),C(0)),"/phaseOrigin")),
-        knownObservedArticulation=T(corroborated_geometry,original_geometry,C(None)),
+        knownObservedArticulation=T(corroborated_geometry,Merge(original_geometry,R(originalCameras=Map(Concat(V("fit"),V("selection")),
+            R(sourceWork=G(V("item"),"/sourceWork"),roots=G(V("item"),"/sourceRoots"),
+                sha256=G(V("item"),"/extraction/sourceSha256"),pixelOriginals=G(V("item"),"/extraction/pixelOriginals",[]))))),C(None)),
         hiddenGeometryAndForces=C("not-inferred-from-periodic-fields-alone"),wholeStateSeamAcceptance=C("required")),basis_state),
         "independent-native-motion-fit-not-supported")))
     define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":Call("motion.compute",V("rows"))})],
