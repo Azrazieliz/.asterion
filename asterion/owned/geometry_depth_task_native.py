@@ -38,9 +38,9 @@ def measured_depth_task_program(namespace,plan,operations):
     def invoke(name,value):
         return G(native_invocation(namespace,entries[name],value),"/result")
     def roster(value):
-        return Map(value,R(handle=G(V("item"),"/handle"),sha256=G(V("item"),"/sha256"),
-            resourcePin=G(V("item"),"/resourcePin"),
-            color=Q("ne",G(V("item"),"/value/registeredLinearRgb",C(None)),C(None))))
+        item=V("item")
+        return Map(value,R(handle=G(item,"/handle"),sha256=G(item,"/sha256"),resourcePin=G(item,"/resourcePin"),
+            color=G(item,"/registeredRgbPresent",Q("ne",G(item,"/value/registeredLinearRgb",C(None)),C(None)))))
     def comparable(old):
         # Earlier automatic tasks have the original handle and digest but
         # no separate resourcePin field. Retain their strict original check.
@@ -107,12 +107,25 @@ def measured_depth_task_program(namespace,plan,operations):
             original_input,"depth-task-source-revision-and-hash-changed-between-stages")),
         ("regional",Obj(Filter(Entries(registry(preset)),Q("in",root_id,Map(V("pinned"),G(V("item"),"/sha256"))),"entry"))),
     ],Call("solid.register-direct-depth-frames",V("pinned"),V("regional"))))
+    # Signed presets already name their finite domain. Verify each complete
+    # original once, then discard its raster before advancing the source
+    # roster. Startup needs exact coverage and source authority, not a second
+    # fit or concurrent ownership of every scene image.
+    indexed=V("indexedOriginal")
+    decoded=G(indexed,"/value")
+    declare("compact-original",["selectedOriginal"],L([
+        ("indexedOriginal",At(Call("solid.depth-sources",List(V("selectedOriginal"))),C(0))),
+    ],R(handle=G(indexed,"/handle"),resourcePin=G(indexed,"/resourcePin"),sha256=G(indexed,"/sha256"),
+        registeredRgbPresent=Q("ne",G(decoded,"/registeredLinearRgb",C(None)),C(None)),
+        value=R(**{key:G(decoded,"/"+key) for key in ("schema","frame","measurementState","depthConvention",
+            "imageOrigin","lengthUnit","calibration","width","height","sourceGroup","independentPartition")}))))
     declare("initialize",["request","preset"],L([
         ("inputScope",Require(Both(Q("gt",Len(handles),C(1)),Q("le",Len(handles),C(p["maximumSources"])),
             Q("eq",Len(G(V("request"),"/nativeInputs/source",C([]))),C(0)),
             Q("eq",Len(G(V("request"),"/nativeInputs/geometry",C([]))),C(0))),
             C(True),"measured-scene-task-needs-only-its-signed-original-depth-sources")),
-        ("originals",Call("solid.depth-sources",handles)),
+        ("originals",T(Q("eq",preset,C(None)),Call("solid.depth-sources",handles),
+            Map(handles,call("compact-original",V("item"))))),
         ("planned",{"op":"geometry.plan-depth-surface","sources":T(Q("eq",preset,C(None)),original_input,
             R(schema=C("asterion.e03-depth-task-preset-source-bank/1"),sources=original_input,preset=preset,
                 calibrationOriginals={"op":"fold","value":Entries(registry(preset)),"initial":C([]),
