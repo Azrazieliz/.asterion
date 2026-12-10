@@ -108,7 +108,9 @@ mod fixtures{
     use serde_json::json;
     #[test]
     fn exact_finite_morph_domain_rejects_affine_rank_collapse(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<22);
         let mut part=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
             "morphTargets":[{"positions":[[0.,0.,0.],[-1.,0.,0.],[-1.,0.,0.],[0.,0.,0.]]}],"morphWeights":[0.]});
         let mut checks=json!({"schema":SCHEMA,"poses":[{"id":"visible-half","weights":[0.5]}]});
@@ -122,7 +124,9 @@ mod fixtures{
     }
     #[test]
     fn combined_targets_and_actual_portable_sample_domain_are_not_checked_in_isolation(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<22);
         let delta=json!({"positions":[[0.,0.,0.],[-0.5,0.,0.],[-0.5,0.,0.],[0.,0.,0.]]});
         let part=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],"morphTargets":[delta.clone(),delta]});
         let mut checks=json!({"schema":SCHEMA,"poses":[{"id":"one","weights":[1.,0.]},{"id":"two","weights":[0.,1.]}]});

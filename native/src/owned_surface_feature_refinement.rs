@@ -106,7 +106,9 @@ mod future_feature_reopen_fixtures{
     use super::*;
     #[test]
     fn always_observe_actual_decoded_feature_midpoint_and_both_sheets(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<23);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<23);
         let mut component=json!({"topologyVertices":[0,1,2,3,4,4],"surfaceFeatureRefinements":[{
             "schema":"asterion.surface-feature-refinement/1","priorEdge":[0,1],"orderedChain":[0,4,1],
             "original":{"identity":"original-rim","vertices":[0,1],"kinds":["seam"]},

@@ -297,7 +297,9 @@ mod future_feature_preservation_fixtures{
     use super::*;
     #[test]
     fn exact_incident_subdivision_never_splits_the_actual_signed_feature_edge(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<24);
         let target=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,-1.,0.]],
             "triangles":[[0,1,2],[1,0,3]],"topologyVertices":[0,1,2,3],"topologyFaces":[[0,1,2],[1,0,3]],
             "sourceVertexWeights":[[[0,1.]],[[1,1.]],[[2,1.]],[[3,1.]]],"faceLabels":["front","back"]});

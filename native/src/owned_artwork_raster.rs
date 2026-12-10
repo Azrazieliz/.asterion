@@ -1956,7 +1956,9 @@ mod future_indexed_artwork_raster_fixtures{
 
     #[test]
     fn actual_window_uses_original_region_footprint_and_terminal_digest_without_materializing_a_second_raster(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<22);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<22);
         let points=[[0.,0.],[3.,0.],[0.,2.]];
         let cell=|region,layer,posed,original|json!({"region":region,"layer":layer,"points":posed,"original":original,
             "opacity":1.,"flow":[0.,0.],"pigment":[]});

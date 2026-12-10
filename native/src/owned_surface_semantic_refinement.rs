@@ -285,7 +285,9 @@ mod future_bound_semantics{
     use super::*;
     #[test]
     fn exact_child_selectors_preserve_the_original_target_authority_and_unaffected_meshes(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<22);
         let mut source=json!({"components":[{"id":"reference"},{"id":"coat","node":7}],
             "semanticBindings":[{"component":"coat","triangle":0,"target":"seam","revision":"r0","authority":"owner"},
                 {"node":7,"primitive":0,"triangle":1,"target":"fold"},

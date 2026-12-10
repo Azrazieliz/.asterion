@@ -67,7 +67,7 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
     def invoke(self,program,inputs,contract):
         # Exercise the actual compiled reconstruction operator in an isolated
         # signed mathematical carrier, not a purported complete E09 product.
-        item=WorkItem("authored-native-equations","K07","original",None,(),self.namespace,"fixture",(),
+        item=WorkItem("authored-native-equations","K07","original",None,(),self.namespace,"authored-synthetic-regression",("native-reconstruction-equations",),
             {"export_policy":{},"maximum_input_bytes":64<<20},7)
         assembly=Assembly(item,Budget(1<<30,10_000_000_000,1<<30),self.namespace)
         assembly.program("fit",program,contract)

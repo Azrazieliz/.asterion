@@ -1280,6 +1280,10 @@ mod future_liquid_source_fixtures{
         // the conserved depth, while the actual tetra volume occupies room.
         solid["channel"]["initialState"][0][0]=json!(1.-expected);
         let mut solid_program=program.clone();
+        // The independent closed-solid check needs explicit directional and
+        // per-probe grants; no volume or contact predicate is bypassed.
+        solid_program["collision"]["containmentDirections"]=json!([[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[1.,2.,3.]]);
+        solid_program["collision"]["maximumContainmentTests"]=json!(16);
         let grant=&mut solid_program["fluid"]["immersedParticlePolicy"];
         grant["allowResidentDisplacedSolid"]=json!(true);
         grant["maximumDisplacedSolidFaces"]=json!(16);

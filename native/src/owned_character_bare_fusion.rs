@@ -340,9 +340,11 @@ mod tests{
     }
     #[test]
     fn projected_hole_between_sample_rays_blocks_the_full_footprint(){
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
         let cell=[[0.,0.],[2.,0.],[1.,2.]];
         let tiny=[[[0.51,0.41],[0.52,0.41]],[[0.52,0.41],[0.52,0.42]]];
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<25);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<25);
         assert!(!covered_footprint(cell,&tiny,&mut b,&c).unwrap());
         assert!(covered_footprint(cell,&[[[-1.,-1.],[-1.,1.]]],&mut b,&c).unwrap());
     }

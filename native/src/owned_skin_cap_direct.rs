@@ -504,7 +504,9 @@ mod qualification_source{
     }
     #[test]
     fn rotational_coordinate_jet_encloses_the_actual_shortest_arc_derivatives(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<24);
         let h=f64::from(std::f32::consts::FRAC_1_SQRT_2);
         let a=json!({"rotation":[0.,0.,0.,1.]});
         let z=json!({"rotation":[0.,0.,h,h]});

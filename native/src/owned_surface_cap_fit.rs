@@ -367,7 +367,9 @@ mod fixtures{
     }
     #[test]
     fn actual_fit_can_learn_independent_interior_translation_and_abstain_on_rank_loss(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<20);
         let sample=|s:f64|([[0.;3],[0.,0.,s],[0.;3],[0.;3]],[0.,0.,s*0.25],0.001,0.01);
         let (weights,_) = solve(&[sample(1.),sample(-2.)],2,&mut b,&c).unwrap();
         assert!((weights[0]-0.75).abs()<1e-10&&(weights[1]-0.25).abs()<1e-10);

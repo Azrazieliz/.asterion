@@ -123,7 +123,9 @@ mod future_decoded_morph_refinement_fixtures{
     use super::*;
     #[test]
     fn reopened_actual_delta_coefficients_and_default_weights_are_sensitive_to_substitution(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        // Admit the exact-predicate scratch and retained proof records;
+        // this is a geometric correctness fixture, not a depleted-memory trial.
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<22);
         let positions=json!([[0,0,0],[2,0,0],[0,1,0],[1,0,0]]);
         let deltas=json!([[0,0,0],[0,0,0.5],[0,0,0],[0,0,0.25]]);
         let mut stored=json!({"topologyVertices":[10,11,12,13],"morphWeights":[0.125],

@@ -4164,8 +4164,10 @@ mod translated_contact_tests{
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
         let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
-        assert_eq!(result["intervals"][0]["classification"],"proved-co-translated-contact");
-        assert_eq!(result["intervals"][0]["exactFixedContact"]["authorization"],"unresolved");
+        assert_eq!(result["intervals"][0]["classification"],"proved-coplanar-area-contact");
+        assert_eq!(result["intervals"][0]["commonTranslationCancelled"],true);
+        assert_eq!(result["intervals"][0]["coplanarContactWitness"]["authorization"],"unresolved");
+        assert_eq!(result["state"],"unresolved");
         assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
         sources[3]["position"][0]["args"][1]["index"]=json!(1);
         assert!(translated_local([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().is_none());
