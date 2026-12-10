@@ -1,0 +1,56 @@
+name: WP04 focused independent pigment cohort verification
+on:
+  push:
+    branches:
+      - verify/wp04-vector-pigment-cohort-20261210
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q asterion tests
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Check generated source and bounded cohort enrollment
+        run: |
+          python -m pip install -r requirements.txt pytest
+          PYTHONPATH=.:tests python -m pytest -q tests/test_wp04_durable_vector_task_source.py -k 'test_frame_journal_retains_source_lease or test_native_vector_paint_cohort'
+      - name: Verify native vector multi-texel and continuous laws
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib owned_animation_vector:: 2>&1 | tee vector.log
+          grep -F 'actual_vector_analytic_derivatives_and_shared_clock_bind_disjoint_original_layers ... ok' vector.log
+      - name: Verify every independently calibrated native playback phase
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib owned_animation_stream:: 2>&1 | tee playback.log
+          grep -F 'every_independently_calibrated_paint_pair_must_reopen_in_the_same_playback ... ok' playback.log
+      - name: Verify interrupted journal and conventional frame codecs
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib operative::tasks::stream:: 2>&1 | tee journal.log
+          grep -F 'native_animation_windows_resume_without_replacing_frames_and_stream_the_complete_apng ... ok' journal.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vector-paint-cohort-logs
+          path: |
+            vector.log
+            playback.log
+            journal.log
+          if-no-files-found: warn
