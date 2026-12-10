@@ -1115,7 +1115,7 @@ mod tests{
             "components":[{"id":"cloth","vertices":triangle,"triangles":[[0,1,2]]}],
             "timeline":{"channels":[],"cloth":[{"component":"cloth","space":"world","deformation":"final",
                 "interpolation":"CUBICSPLINE","positions":[triangle,triangle,triangle],
-                "velocities":[still,[[0.,0.,2.];3],still],"outgoingVelocities":[null,[[0.,0.,-4.];3],null]}],
+                "velocities":[still,([[0.,0.,2.];3]),still],"outgoingVelocities":[null,([[0.,0.,-4.];3]),null]}],
                 "times":[a,mid,z],"duration":z}});
         let (bytes,observed)=super::super::glb(&scene,&mut b,&c).unwrap();
         let proof=&observed["observedDirectWorldSurfaces"][0];

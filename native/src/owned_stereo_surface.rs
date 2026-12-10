@@ -171,7 +171,7 @@ fn best(from:View<'_>,to:View<'_>,xy:[f64;2],range:[f64;2],p:Numerics,scores:&mu
         .map(|(_,x)|*x).fold(f64::NEG_INFINITY,f64::max);
     if !distinguished.is_finite()||optimum.correlation-distinguished<p.margin{return Ok(None);}
     let left=scores[index-1];let right=scores[index+1];let denominator=left+right-2.*optimum.correlation;
-    let shift=if denominator.is_finite()&&denominator<0.{(.5*(left-right)/denominator).clamp(-.5,.5)}else{0.};
+    let shift=if denominator.is_finite()&&denominator<0.{(0.5*(left-right)/denominator).clamp(-0.5,0.5)}else{0.};
     let mut centre=index as f64;
     let refined=Match{depth:depth(centre+shift),..optimum};
     if let Some(quality)=score_reference(&reference,from,to,xy,refined,p,b,c)?.filter(|v|*v>=optimum.correlation){
@@ -809,9 +809,9 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                     correlation=correlation.min(pair.match_[0].correlation).min(pair.match_[1].correlation);
                     support[pair.ordinal]=Some(*pair);
                 }
-                let v=(y as f64+.5)/h as f64;
+                let v=(y as f64+0.5)/h as f64;
                 Sample{position:point,metric_depth:pick.match_[0].depth,
-                    uv:[(x as f64+.5)/w as f64,if ca.flip_chart_v{1.-v}else{v}],correlation,left_pixel:[x,y],support,span_metres}
+                    uv:[(x as f64+0.5)/w as f64,if ca.flip_chart_v{1.-v}else{v}],correlation,left_pixel:[x,y],support,span_metres}
             }));
         }}
         let mut faces=Vec::new();

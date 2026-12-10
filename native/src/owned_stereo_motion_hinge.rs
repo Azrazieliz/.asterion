@@ -110,7 +110,7 @@ fn observed_world_point(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool
             _=>None,
         };
         if point.is_some(){observed+=1;}
-        samples.push(json!({"time":exact,"value":point.unwrap_or([0.;3]),"visible":[point.is_some();3],"sigma":sigma}));
+        samples.push(json!({"time":exact,"value":point.unwrap_or([0.;3]),"visible":([point.is_some();3]),"sigma":sigma}));
     }
     if min<3||observed<min{return Err("E_EVIDENCE: insufficient simultaneously observed raw material-point geometry".into());}
     Ok(json!({"samples":samples,"phaseOrigin":samples.first().ok_or("E_EVIDENCE: original point clock origin")?["time"],

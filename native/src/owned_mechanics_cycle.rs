@@ -477,7 +477,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
                 let matrix_count=variables.checked_mul(variables).ok_or("E_LIMIT: periodic Jacobian extent")?;
                 b.reserve(bytes(matrix_count,8)?)?;let mut jacobian=vec![0.;matrix_count];
                 for column in 0..variables{b.charge(variables as u64,c)?;let temporary=b.live_bytes;
-                    let derivative=(||->Result<Vec<f64>>>{
+                    let derivative=(||->Result<Vec<f64>>{
                         let delta=difference*scale[column].max(initial[column].abs());if !delta.is_finite()||delta<=0.||initial[column]+delta==initial[column]||initial[column]-delta==initial[column]{return Err("E_NUMERIC: periodic difference step cannot resolve the actual state".into());}
                         b.reserve(bytes(variables,24)?)?;let mut high=initial.clone();let mut low=initial.clone();high[column]+=delta;low[column]-=delta;
                         if !high[column].is_finite()||!low[column].is_finite(){return Err("E_NUMERIC: periodic difference state overflow".into());}

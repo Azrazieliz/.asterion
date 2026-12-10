@@ -61,7 +61,7 @@ impl Plane{
     }
     fn frame(self)->Value{
         match self{
-            Self::Axis{axis,bound}=>json!({"axis":["x","y","z"][axis],"planeMetres":bound}),
+            Self::Axis{axis,bound}=>json!({"axis":(["x","y","z"][axis]),"planeMetres":bound}),
             Self::Oblique{normal,offset}=>json!({"normal":normal,"offsetMetres":offset,"equation":"dot(componentLocalPositionMetres,normal)=offsetMetres"}),
         }
     }

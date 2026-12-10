@@ -1173,11 +1173,11 @@ mod tests{
             capture.as_object_mut().unwrap().remove("measurements");
             let shift=tuple::<3>(&pose["joints"][1]["translation"]).unwrap();
             let offset=i as f64*0.015;
-            capture["surfaceMeasurements"]=json!({"coat-panel":[[0.6+offset,0.2-offset,0.2],[0.2,0.6+offset,0.2-offset],[0.2,0.2,0.6]].map(|w|{
+            capture["surfaceMeasurements"]=json!({"coat-panel":([[0.6+offset,0.2-offset,0.2],[0.2,0.6+offset,0.2-offset],[0.2,0.2,0.6]].map(|w|{
                 let point:Point=std::array::from_fn(|k| (0..3).map(|v| sparse_triangle[v][k]*w[v]).sum::<f64>()+shift[k]);
                 json!({"originalFace":1,"barycentric":w,"state":"observed-registered-metric","position":point,
                     "maximumPositionErrorMetres":0.00001})
-            })});
+            }))});
         }
         let sparse=acquire_element_skin(&partial_source,&actual,&json!(sparse_rows),&sparse_authority,&mut b,&c).unwrap();
         assert_eq!(sparse["native"],partial_source["native"]);
