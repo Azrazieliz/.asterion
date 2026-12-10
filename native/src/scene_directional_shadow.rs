@@ -1362,7 +1362,7 @@ mod future_directional_shadow_source{
             "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":8,
                 "maximumIntersectionsPerRay":8,"surfaceBiasMetres":0.,
                 "volumeAbsorption":{"schema":"asterion.native-posed-homogeneous-absorption/1","maximumIndependentShellPairs":256,
-                    "maximumCrossingsPerRay":8,"maximumPathLengthUncertaintyMetres":1e-8}}}})).unwrap();
+                    "maximumCrossingsPerRay":12,"maximumPathLengthUncertaintyMetres":1e-8}}}})).unwrap();
         let scene=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
         let mut shadow=Shadow::new(&scene.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
         let light=shadow.visibility(&scene.asset,0,[0.25,0.125,0.],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
@@ -1371,6 +1371,17 @@ mod future_directional_shadow_source{
         assert_eq!(light[2],1.);
         let seam=shadow.visibility(&scene.asset,0,[0.,0.,0.],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
         assert!(seam.into_iter().zip(light).all(|(a,z)|(a-z).abs()<1e-6));
+        // This vertex-to-vertex ray crosses two five-face fans (ten
+        // exact triangle incidences). The original twelve-face shell
+        // bounds their enumeration before distinct crossings are merged.
+        let mut constrained_view=view.value();
+        constrained_view["lighting"]["directionalShadow"]["volumeAbsorption"]["maximumCrossingsPerRay"]=json!(8);
+        let constrained_view=NativeView::from_value(&constrained_view).unwrap();
+        let mut constrained_work=0;
+        let mut constrained=Shadow::new(&scene.asset,&constrained_view,constrained_view.directional_shadow.unwrap(),
+            1<<25,&mut constrained_work,1<<29,&c).unwrap();
+        assert!(constrained.camera_transmission([-2.,-2.,0.],[1.,1.,1.],4.,&mut constrained_work,1<<29,&c)
+            .unwrap_err().to_string().contains("exact ordered ray crossing grant"));
         let vertex=shadow.camera_transmission([-2.,-2.,0.],[1.,1.,1.],4.,&mut work,1<<29,&c).unwrap();
         assert!((vertex[0]-libm::exp(-libm::sqrt(3.))as f32).abs()<1e-6);
         assert!((vertex[1]-libm::exp(-2.*libm::sqrt(3.))as f32).abs()<1e-6);
