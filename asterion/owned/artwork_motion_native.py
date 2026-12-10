@@ -1410,7 +1410,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             # The material atlas may use different views on opposite sides
             # of its verified overlap, but every positive adjacent filter
             # connection still has an actual shared registered source.
-            safe_footprint=_all(V("rows"),_all(V("rows"),Either(Q("ne",adjacent_distance,C(1)),
+            safe_footprint=_all(V("rows"),_all(V("rows"),Either(Q("lt",adjacent_distance,C(1)),Q("gt",adjacent_distance,C(1)),
                 jointly_observed),"neighbour"),"side")
             samples=L([("rows",Map(V("taps"),row,"tap"))],
                 T(Both(_all(V("rows"),Q("ne",G(V("item"),"/texel",C(None)),C(None))),safe_footprint),V("rows"),C(None)))
@@ -1645,7 +1645,8 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
                 region=G(V("hit"), "/cell/region", C(None)), revealedMaterial=C(None)),
             T(Q("ne",V("observedStack"),C(None)),
                 R(values=G(V("observedStack"),"/values"),inferred=C(False),inferredReason=C(None),
-                    sourceCoordinate=source_position,region=G(V("hit"),"/cell/region"),revealedMaterial=C(None),
+                    sourceCoordinate=T(Q("ne",V("hit"),C(None)),source_position,C(None)),
+                    region=G(V("hit"),"/cell/region",C(None)),revealedMaterial=C(None),
                     observedLayerComposition=G(V("observedStack"),"/layers")),
                 T(Q("ne", V("hit"), C(None)), warped, T(Q("ne", V("originalHit"), C(None)),
                     R(values=V("generated"), inferred=C(True), inferredReason=C("newly-uncovered-original-foreground"),

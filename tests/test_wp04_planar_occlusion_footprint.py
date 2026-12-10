@@ -99,6 +99,7 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         request["pixel"]=1
         got=inspect()
         assert got["values"]==[-1.]*4 and not got["inferred"]
+        assert got["sourceCoordinate"] is None and got["region"] is None
         request["pixel"]=0
         request["source"]["locality"]["editable"][0]=False
         got=inspect()
@@ -220,8 +221,8 @@ class PlanarOcclusionFootprint(unittest.TestCase):
             _appearance_functions(functions,define,call)
             authority={"schema":"asterion.native-revealed-material-continuity-policy/11","isolatedBackings":originals,
                 "registeredBackingConsensus":{"schema":"asterion.native-registered-backing-consensus/1",
-                    "minimumViews":2,"maximumViews":3,"maximumPremultipliedDisagreement":0.02,
-                    "maximumBackedLayersPerRay":2}}
+                    "minimumViews":2,"maximumViews":3,"maximumPremultipliedDisagreement":0.02},
+                "maximumBackedLayersPerRay":2}
             _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
                 "animation_windows":{"revealedMaterialContinuity":authority}},{"minimumArea":0.01})
             for name in ("cells","render-frame","render-window","render-terminal","render"):
@@ -333,7 +334,7 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         for name in ("cells","render-frame","render-window","render-terminal","render"):
             del functions["artwork."+name]
         sample=call("sample-pixel",I("/cells"),I("/originalCells"),I("/source"),I("/completion"),C(0),C(0))
-        program=Program(R(frame=call("frame-provenance",R(pixels=List(sample),inferredPixels=C(1),protectedConflicts=C(0)),C(0))),
+        program=Program(R(frame=call("frame-provenance",R(pixels=List(sample),inferredPixels=C(1),protectedConflicts=C(0)),C(0),C([]))),
                         functions)
         points=[[0.,0.],[4.,0.],[0.,3.]]
         def cell(region,layer,flow):
