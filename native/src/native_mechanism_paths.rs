@@ -238,7 +238,7 @@ pub(super) fn closure_terms(out:&Field<'_>,fields:&[Field<'_>],samples:&[Sample<
                     "initial":constant(json!([])),"body":{"op":"concat","args":[variable_path("reachAdded",""),
                         {"op":"map","itemName":"reachEdge","value":{"op":"filter","value":input(field.path),"itemName":"reachEdge",
                             "body":{"op":"compare","operator":"eq","args":[variable_path("reachPair",end.path),variable_path("reachEdge",left.path)]}},
-                            "body":edge_pair(variable_path("reachPair",start.path),variable_path("reachEdge",right.path))}]}}});
+                            "body":edge_pair(variable_path("reachPair",start.path),variable_path("reachEdge",right.path))}]}});
                 let expr=json!({"op":"fold","value":input(field.path),"itemName":"reachIteration","accumulatorName":"reachSet",
                     "initial":initial,"body":{"op":"unique","value":{"op":"concat","args":[variable_path("reachSet",""),next]}}});
                 // Fit qualification avoids executing every irrelevant closure
