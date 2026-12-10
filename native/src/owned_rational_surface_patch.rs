@@ -162,10 +162,8 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
     let extent=usize::try_from((max_faces/2).checked_ilog2().ok_or("E_LIMIT: actual tensor patch mesh admission")?)?;
     let depth=extent.min(levels.saturating_mul(2));
     let cell_memory=count.checked_mul(std::mem::size_of::<H>()).ok_or("E_LIMIT: actual tensor patch control bytes")?;
-    let workspace=cell_memory.checked_mul(depth.checked_mul(2).and_then(|v|v.checked_add(5)).ok_or("E_LIMIT: patch recursion")?)
-        .ok_or("E_LIMIT: aggregate rational patch subdivision scratch")?;
     let result=b.with_live_scope(|b|->Result<MetricPart>{
-        b.reserve(u64::try_from(workspace)?)?;
+        b.reserve(u64::try_from(cell_memory)?)?;
         let mut controls=Vec::with_capacity(count);
         for line in rows{
             let line=line.as_array().filter(|v|v.len()==width).ok_or("E_TYPE: rectangular actual rational control net")?;
@@ -183,43 +181,47 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
                 .chain((1..=level).flat_map(|offset|[middle.checked_sub(offset),middle.checked_add(offset)]
                     .into_iter().flatten().filter(move |&i|i>=low&&i<=high)));
             for u_level in ordered{
-            let v_level=level-u_level;
-            let u_steps=1usize.checked_shl(u32::try_from(u_level)?).ok_or("E_LIMIT: tensor patch U depth")?;
-            let v_steps=1usize.checked_shl(u32::try_from(v_level)?).ok_or("E_LIMIT: tensor patch V depth")?;
-            let stride=u_steps.checked_add(1).ok_or("E_LIMIT: tensor patch columns")?;
-            let rows=v_steps.checked_add(1).ok_or("E_LIMIT: tensor patch rows")?;
-            let point_count=stride.checked_mul(rows).ok_or("E_LIMIT: tensor patch vertices")?;
-            let face_count=u_steps.checked_mul(v_steps).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: tensor patch faces")?;
-            let active=b.with_live_scope(|b|->Result<Option<MetricPart>>{
-                let memory=point_count.checked_mul(168).and_then(|v|v.checked_add(face_count.checked_mul(64)?))
-                    .ok_or("E_LIMIT: simultaneous tensor output and grid")?;
-                b.reserve(u64::try_from(memory)?)?;
-                b.charge(u64::try_from(point_count)?,c)?;
-                let mut grid=Grid{u_steps,points:vec![None;point_count],normals:vec![None;point_count],worst:0.,tolerance};
-                if !grid.cover(&net,0,0,u_steps,v_steps,b,c)?{return Ok(None);}
-                let vertices=grid.points.into_iter().collect::<Option<Vec<_>>>()
-                    .ok_or("E_INTEGRITY: missing admitted tensor patch corner")?;
-                let normals=grid.normals.into_iter().collect::<Option<Vec<_>>>()
-                    .ok_or("E_INTEGRITY: missing admitted rational patch normal")?;
-                let u=(0..stride).map(|i|i as f64/u_steps as f64).collect::<Vec<_>>();
-                let v=(0..rows).map(|i|i as f64/v_steps as f64).collect::<Vec<_>>();
-                let mut part=MetricPart{vertices,faces:Vec::with_capacity(face_count),axial:None,profile:None};
-                for y in 0..v_steps{
-                    for x in 0..u_steps{
-                        b.charge(64,c)?;
-                        let a=y*stride+x;let z=a+stride;
-                        quad(&mut part,a,a+1,z+1,z,"rational-patch-surface");
+                let v_level=level-u_level;
+                let u_steps=1usize.checked_shl(u32::try_from(u_level)?).ok_or("E_LIMIT: tensor patch U depth")?;
+                let v_steps=1usize.checked_shl(u32::try_from(v_level)?).ok_or("E_LIMIT: tensor patch V depth")?;
+                let stride=u_steps.checked_add(1).ok_or("E_LIMIT: tensor patch columns")?;
+                let rows=v_steps.checked_add(1).ok_or("E_LIMIT: tensor patch rows")?;
+                let point_count=stride.checked_mul(rows).ok_or("E_LIMIT: tensor patch vertices")?;
+                let face_count=u_steps.checked_mul(v_steps).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: tensor patch faces")?;
+                let active=b.with_live_scope(|b|->Result<Option<MetricPart>>{
+                    // Only this candidate's actual recursion can be resident.
+                    // A generous caller maximum must not pre-reject a small mesh.
+                    let scratch=cell_memory.checked_mul(level.checked_mul(2).and_then(|n|n.checked_add(3))
+                        .ok_or("E_LIMIT: admitted tensor trial depth")?).ok_or("E_LIMIT: simultaneous tensor subdivision scratch")?;
+                    let memory=point_count.checked_mul(168).and_then(|v|v.checked_add(face_count.checked_mul(64)?))
+                        .and_then(|v|v.checked_add(scratch)).ok_or("E_LIMIT: simultaneous tensor subdivisions, output and grid")?;
+                    b.reserve(u64::try_from(memory)?)?;
+                    b.charge(u64::try_from(point_count)?,c)?;
+                    let mut grid=Grid{u_steps,points:vec![None;point_count],normals:vec![None;point_count],worst:0.,tolerance};
+                    if !grid.cover(&net,0,0,u_steps,v_steps,b,c)?{return Ok(None);}
+                    let vertices=grid.points.into_iter().collect::<Option<Vec<_>>>()
+                        .ok_or("E_INTEGRITY: missing admitted tensor patch corner")?;
+                    let normals=grid.normals.into_iter().collect::<Option<Vec<_>>>()
+                        .ok_or("E_INTEGRITY: missing admitted rational patch normal")?;
+                    let u=(0..stride).map(|i|i as f64/u_steps as f64).collect::<Vec<_>>();
+                    let v=(0..rows).map(|i|i as f64/v_steps as f64).collect::<Vec<_>>();
+                    let mut part=MetricPart{vertices,faces:Vec::with_capacity(face_count),axial:None,profile:None};
+                    for y in 0..v_steps{
+                        for x in 0..u_steps{
+                            b.charge(64,c)?;
+                            let a=y*stride+x;let z=a+stride;
+                            quad(&mut part,a,a+1,z+1,z,"rational-patch-surface");
+                        }
                     }
-                }
-                part.profile=Some(PathChart{parameters:u,heights:v,closed:false,
-                    bounds:[[0.,0.],[1.,1.]],ring_size:stride,cross_section_uv:Vec::new(),smooth_normals:Some(normals),
-                    accuracy:json!({"construction":"positive rational tensor-product Bezier with conforming dyadic chart",
-                        "controlRows":height,"controlColumns":width,"authoredLocalAxisRatios":axis_scale,"dyadicSubdivisionDepth":[u_level,v_level],
-                        "requestedLocalDeviationMetres":tolerance,"directedLocalDeviationUpperMetres":grid.worst,
-                        "originalCalibrationClaimed":false,"actualPlanarCaps":false,"actualAnalyticTangentNormals":true})});
-                Ok(Some(part))
-            })?;
-            if let Some(part)=active{return Ok(part);}
+                    part.profile=Some(PathChart{parameters:u,heights:v,closed:false,
+                        bounds:[[0.,0.],[1.,1.]],ring_size:stride,cross_section_uv:Vec::new(),smooth_normals:Some(normals),
+                        accuracy:json!({"construction":"positive rational tensor-product Bezier with conforming dyadic chart",
+                            "controlRows":height,"controlColumns":width,"authoredLocalAxisRatios":axis_scale,"dyadicSubdivisionDepth":[u_level,v_level],
+                            "requestedLocalDeviationMetres":tolerance,"directedLocalDeviationUpperMetres":grid.worst,
+                            "originalCalibrationClaimed":false,"actualPlanarCaps":false,"actualAnalyticTangentNormals":true})});
+                    Ok(Some(part))
+                })?;
+                if let Some(part)=active{return Ok(part);}
             }
         }
         Err("E_UNIDENTIFIED: tensor patch cannot meet its surface tolerance within the actual mesh grant".into())
