@@ -367,20 +367,21 @@ mod future_stream_regressions{
             assert!(matching.next().is_none());
             let record=crate::operative::field(handle,"artifact")?;
             // Names are descriptive labels, not immutable record identities.
-            assert!(journal.artifact_info("animation-stream",None,&name,&mut b).is_err());
-            let info=journal.artifact_info("animation-stream",None,record,&mut b)?;
+            let stage=Some(final_claim.call.prior.stage);
+            assert!(journal.artifact_info("animation-stream",stage,&name,&mut b).is_err());
+            let info=journal.artifact_info("animation-stream",stage,record,&mut b)?;
             assert_eq!(handle["sha256"],info.sha256);
-            let resolved=journal.resolve_artifact("animation-stream",None,&name,&info.sha256,&mut b)?;
+            let resolved=journal.resolve_artifact("animation-stream",stage,&name,&info.sha256,&mut b)?;
             assert_eq!(resolved["artifact"],record);
             assert_eq!(resolved["stage"],final_claim.call.prior.stage);
-            assert!(journal.resolve_artifact("animation-stream",None,&name,&"0".repeat(64),&mut b).is_err());
+            assert!(journal.resolve_artifact("animation-stream",stage,&name,&"0".repeat(64),&mut b).is_err());
             if start==0{
                 assert_eq!(journal.artifact_info("animation-stream",Some(checkpoint.stage),record,&mut b)?.sha256,info.sha256);
             }else{
                 assert!(journal.artifact_info("animation-stream",Some(checkpoint.stage),record,&mut b).is_err());
                 assert!(journal.resolve_artifact("animation-stream",Some(checkpoint.stage),&name,&info.sha256,&mut b).is_err());
             }
-            let bytes=journal.read_artifact_at("animation-stream",None,record,0,info.bytes,&mut b)?;
+            let bytes=journal.read_artifact_at("animation-stream",stage,record,0,info.bytes,&mut b)?;
             let native:Value=serde_json::from_slice(&bytes)?;
             assert_eq!(native["productionLatent"]["originFrame"],origin);
             assert_eq!(native["productionLatent"]["values"],json!(expected));

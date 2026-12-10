@@ -1039,10 +1039,11 @@ mod tests{
                 "maximumJacobiRotations":128,"normalizedEigenTolerance":1e-12,"minimumNormalizedEigenGap":0.00001,
                 "maximumRotationRadians":3.,"maximumTranslationMetres":2.,"maximumFitErrorMetres":0.001,
                 "maximumHeldoutErrorMetres":0.001,"minimumIndependentAlignmentChecks":1,"minimumIndependentAlignmentCaptures":1}});
-        for (i,(record,d)) in bank["poses"].as_array_mut().unwrap().iter_mut()
+        let update_markers=|request:&mut Value,policy:&mut Value,heldout_turn:f64|{
+        for (i,(record,d)) in request["bodyRigBinding"]["poses"].as_array_mut().unwrap().iter_mut()
             .zip([[0.4,0.,0.],[0.,0.4,0.],[0.,0.,0.25]]).enumerate(){
             record["schema"]=json!(marker_pose::schema());record["joints"]=Value::Null;
-            let turn=if i==2{0.12_f64}else{0.};
+            let turn=if i==2{heldout_turn}else{0.};
             let orient=|p:Point,angle:f64|[angle.cos()*p[0]-angle.sin()*p[1],angle.sin()*p[0]+angle.cos()*p[1],p[2]];
             let records=|label:&str,offset:Point,angle:f64|{
                 let expected=[("origin",false),("x",false),("y",false),("z",true)];
@@ -1066,13 +1067,25 @@ mod tests{
             record["registeredPoseSha256"]=json!(id);
             policy["posePins"][record["evidenceRoot"].as_str().unwrap()]["registeredPoseSha256"]=json!(id);
         }
+        };
+        // At unit radius, 0.12 rad contracts this weighted linear surface by
+        // over a millimetre compared with normalized dual-quaternion skin.
+        // Keep that as an explicit refusal under the unchanged 0.1 mm limit.
+        update_markers(&mut request,&mut policy,0.12);
+        let incompatible=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(incompatible["state"],"unresolved-ordinary-native-skin-deformation-check");
+        assert!(incompatible["failure"].as_str().unwrap().contains("conventional exported skin"));
+        assert!(incompatible["nativeRiggedBody"].is_null());
+        // A nonzero measured 0.012 rad turn retains the authored control
+        // and produces less than 0.1 mm of conventional/native divergence.
+        update_markers(&mut request,&mut policy,0.012);
         let result=run(&body,&request,&policy,&membership).unwrap();
         assert_eq!(result["state"],"exact-body-rig-bound-to-independently-measured-alternate-poses","{}",result["failure"]);
         assert_eq!(result["measuredPoseLibrary"].as_array().unwrap().len(),3);
         let original=&result["measuredPoseLibrary"][2];
         assert_eq!(original["partition"],"heldout");
         assert!((original["joints"][1]["translation"][2].as_f64().unwrap()-0.25).abs()<1e-10);
-        assert!((original["joints"][1]["rotation"][2].as_f64().unwrap().abs()-0.06_f64.sin()).abs()<1e-10);
+        assert!((original["joints"][1]["rotation"][2].as_f64().unwrap().abs()-0.006_f64.sin()).abs()<1e-10);
         assert!(original["nativeJointMarkerObservations"][1]["maximumReopenedOriginalResidualWithUncertaintyMetres"].as_f64().unwrap()<0.001);
         assert_eq!(result["heldoutUsedForFitting"],false);
         // Even a signed held-out replacement must fail its independent check,

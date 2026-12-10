@@ -2154,6 +2154,8 @@ impl NativeAsset{
             let target=measured["component"].as_str().ok_or("E_BINDING: original scattering specimen identity")?;
             let mut matching=parts.iter().zip(&instances).filter(|(p,_)|p["id"].as_str()==Some(target));
             let (part,specimen)=matching.next().ok_or("E_BINDING: retained measured scattering specimen is absent")?;
+            // The authored catalog slot and the decoded per-instance material index
+            // are separate namespaces; bind both to the retained calibration.
             let slot=usize::try_from(part["material"].as_u64().ok_or("E_BINDING: actual measured scattering material slot")?)?;
             let lighting=&measured["renderLighting"];
             let shadow=directional_shadow::Policy::read(&lighting["directionalShadow"])?;
@@ -2161,9 +2163,9 @@ impl NativeAsset{
                 measured["actualCameraTransportVerified"]!=true||matching.next().is_some()||
                 ["measuredNativeMirrorPreview","measuredNativeConductorPreview","measuredNativeVolumePreview","measuredNativeDielectricSlabPreview"]
                     .iter().any(|key|description.get(*key).is_some())||
-                materials.get(slot).is_none_or(|m|!matches!(m.volume_absorption,Some(volume_absorption::Law::Participating{..})))||
+                materials.get(specimen.material).is_none_or(|m|!matches!(m.volume_absorption,Some(volume_absorption::Law::Participating{..})))||
                 value["materials"][slot]["nativeVolumeAbsorption"]!=measured["nativeMaterialLaw"]||
-                specimen.geometry.triangles.iter().enumerate().any(|(face,_)|specimen.face_material(face)!=slot)||
+                specimen.geometry.triangles.iter().enumerate().any(|(face,_)|specimen.face_material(face)!=specimen.material)||
                 shadow.value()["volumeAbsorption"]["singleScatteringSamplesPerChord"].as_u64().is_none(){
                 return Err("E_BINDING: actual measured participating medium must retain its exact original shell, material and calibrated native preview".into());
             }

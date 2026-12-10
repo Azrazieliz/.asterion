@@ -321,33 +321,29 @@ mod authored_fixture {
             "maximumExportNormalError":1.0e-6,"maximumExportUVError":1.0e-6,"maximumExportWeightError":1.0e-6,
             "exportEditRatio":0.01,"maximumEditTrials":32});
         let designed=construct(&recipe,&limits,&mut b,&cancel)?;
-        // Independently count the actual logical open-boundary edges.
-        // Adaptive rational refinement need not produce 32 constraints.
-        // Even without any additional crease constraints, every boundary
-        // edge must be retained, so one fewer is genuinely insufficient.
-        let component=&designed["asset"]["components"][0];
-        let aliases=component["topologyVertices"].as_array().ok_or("actual logical vertex aliases")?;
-        let mut incidence=BTreeMap::<(u64,u64),usize>::new();
-        for triangle in component["triangles"].as_array().ok_or("actual patch triangles")?{
-            let vertices=triangle.as_array().ok_or("actual triangle")?;
-            assert_eq!(vertices.len(),3);
-            let logical=vertices.iter().map(|v|->Result<u64>{
-                let index=usize::try_from(v.as_u64().ok_or("triangle vertex index")?)?;
-                aliases.get(index).and_then(Value::as_u64).ok_or_else(||"logical vertex alias".into())
-            }).collect::<Result<Vec<_>>>()?;
-            for i in 0..3{
-                let(a,z)=(logical[i],logical[(i+1)%3]);
-                *incidence.entry((a.min(z),a.max(z))).or_default()+=1;
+        // The constraint grant counts welded open boundaries of this
+        // smooth, single-label/material patch, not all triangle incidences.
+        // Count original uses independently from the authored face roster;
+        // a fixed budget of 32 is no longer an adverse grant after refinement.
+        let panel=&designed["asset"]["components"][0];
+        let topology=panel["topologyVertices"].as_array().unwrap();
+        let mut edge_uses=BTreeMap::new();
+        for face in panel["triangles"].as_array().unwrap(){
+            let ids:[u64;3]=std::array::from_fn(|i|
+                topology[face[i].as_u64().unwrap() as usize].as_u64().unwrap());
+            for (a,z) in [(ids[0],ids[1]),(ids[1],ids[2]),(ids[2],ids[0])]{
+                *edge_uses.entry([a.min(z),a.max(z)]).or_insert(0usize)+=1;
             }
         }
-        let boundary_edges=incidence.values().filter(|&&n|n==1).count();
-        assert!(boundary_edges>1);
+        let measured_boundary=edge_uses.values().filter(|&&uses|uses==1).count();
+        assert!(measured_boundary>1);
         let mut restricted=policy.clone();
-        restricted["maximumConstraintEdges"]=json!(boundary_edges-1);
+        restricted["maximumConstraintEdges"]=json!(measured_boundary-1);
         let denied=crate::owned_surface::prepare_retained(&designed["asset"],&restricted,&mut b,&cancel).err()
             .ok_or("restricted rational edge budget accepted")?;
         assert!(denied.to_string().contains("edge constraints"));
-        let prepared=crate::owned_surface::prepare_retained(&designed["asset"],&policy,&mut b,&cancel)?;
+        restricted["maximumConstraintEdges"]=json!(measured_boundary);
+        let prepared=crate::owned_surface::prepare_retained(&designed["asset"],&restricted,&mut b,&cancel)?;
         let asset=&prepared["asset"];
         let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
         let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
