@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "7525fdd9ad9caf477f36076337bf19482eaa69c2",
+  "sourceAnchor": "d35ff66da9a34a6b889dd92191661a83865c0484",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -210,7 +210,95 @@
     ],
     [
       "7525fdd9ad9caf477f36076337bf19482eaa69c2",
-      "Integrated MOV parser retains result memory and retires scoped scratch on all outcomes; future test authored"
+      "Retire integrated MOV index scratch on every source exit [skip ci]"
+    ],
+    [
+      "fc2694fc80ddd5e43225d671e4d08518e2bdf79b",
+      "Reconcile the canonical WP09 record with actual WP04 ancestry [skip ci]"
+    ],
+    [
+      "57212641270c692cf9df4ea7ec0679119049ae38",
+      "Reconcile exact Nexus partner source and final runtime pin boundary [skip ci]"
+    ],
+    [
+      "5d670f78857581210ffb0e199ac4b242904d8911",
+      "Limit original TIFF decoding to the admitted oriented footprint [skip ci]"
+    ],
+    [
+      "0cb2fb37d1f8a66bbedfd028b78cd7e2bcd1ef11",
+      "Retire failed acquisition staging without refunding actual writes [skip ci]"
+    ],
+    [
+      "c8aba528280bcf5662a8932bcb33c0d4e72eae9c",
+      "Expose actual retained-result Knowledge use in web and Android [skip ci]"
+    ],
+    [
+      "820db585ff15fa9f479e06eb532022070afcd349",
+      "Reuse pinned corpus preparation across acquisition stages [skip ci]"
+    ],
+    [
+      "1f2d329ea3c06108245a9f72c840d0a4d98bbd40",
+      "Preserve signed K04 posed style through recoverable spatial E04 [skip ci]"
+    ],
+    [
+      "1cb53fbf3ef202840af2dd6477d0f1b894816680",
+      "Wire independent D21 offline and portable-closure trials [skip ci]"
+    ],
+    [
+      "4e6b7a8e64eef170ba10b699faf805ecb5710d1d",
+      "Exclude retained predecessor lineage before successor trial publication [skip ci]"
+    ],
+    [
+      "5c2d6cc7aedeabaf7e23c383febb5efab7aaf369",
+      "Bind ordinary and staged K02 literal materialization to real receipts [skip ci]"
+    ],
+    [
+      "1946fcb6d35d9f638eefdbbd000f105109584df1",
+      "Validate accelerator status and preserve admitted cache on refusal [skip ci]"
+    ],
+    [
+      "a180d9c17996f0f13018a3e9bfd0ea3d80c2373a",
+      "Inspect the actually displayed posed mesh and material [skip ci]"
+    ],
+    [
+      "69682bcfec5af53fce24350be1384d7696c8bc08",
+      "Decode ordinary retained audio intervals in one authenticated pass [skip ci]"
+    ],
+    [
+      "24ca02f2e4760016b9d9f5bba8c950cb05731f39",
+      "Wire signed K01 equipment through ordinary and recoverable E04 [skip ci]"
+    ],
+    [
+      "d4d75c3499724c573cad1ee6ad83fb72050d758c",
+      "Bind shared D20-D21-D28 trial evaluators to frozen actual program bytes [skip ci]"
+    ],
+    [
+      "db3cb5d41c06bcab900968f0cb70a410ddfd9aae",
+      "Revalidate current authority before Nexus preparation cache reuse [skip ci]"
+    ],
+    [
+      "9a60f971863063c8837c5c08b905588df798901a",
+      "Reject empty or malformed resolved Theme layouts [skip ci]"
+    ],
+    [
+      "321c2d6a23ba3dd8e45259579cdf9ccf0ad9a579",
+      "Regenerate exact D21 observer plans and bind the CPU control cohort [skip ci]"
+    ],
+    [
+      "063cddbf69f666918954f3334fb74dcbddd30b9f",
+      "Stream whole E05 source audio as bounded authenticated PCM [skip ci]"
+    ],
+    [
+      "9bb66b1ee159770d64f78aad1e9f8d0b539c0293",
+      "Admit retained task checkpoint copies and hash work before allocation [skip ci]"
+    ],
+    [
+      "98c3466478bc7473fac93aa36a41cd6336f799b6",
+      "Preserve exact authored-text routing and contextual semantic inspection [skip ci]"
+    ],
+    [
+      "d35ff66da9a34a6b889dd92191661a83865c0484",
+      "Carry independently observed component scale through K06 and E04 [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -1617,6 +1705,113 @@
       "runTreeDifferenceFromWP04": ".github/workflows/wp04-mixed-fluid-complete.yml only",
       "empiricalCasesMeasured": 0,
       "record": "implementation/checkpoint19_wp09_wp04_intake.md"
+    },
+    "connectedPostMergeCorrections": {
+      "ASRC-007": [
+        [
+          "7525fdd",
+          "native/src/owned_video.rs",
+          "Pinned original MOV sample-table scratch and retained result accounting."
+        ],
+        [
+          "5d670f7",
+          "native/src/owned_tiff_conditioning.rs",
+          "Bounded original photometric decode with source footprint and complete digest."
+        ],
+        [
+          "063cddb",
+          "native/src/owned_audio_resource.rs",
+          "Authenticated whole-source PCM projection used by E05 without encoded-file staging."
+        ]
+      ],
+      "ASRC-008": [
+        [
+          "1f2d329",
+          "asterion/owned/spatial_animation_continuation_native.py",
+          "Signed K04 posed style survives emitted and recovered frames."
+        ],
+        [
+          "24ca02f",
+          "asterion/owned/motion_native.py",
+          "Ordinary and recoverable E04 consume signed standalone K01 equipment."
+        ],
+        [
+          "d35ff66",
+          "asterion/knowledge_motion_native_finite.py",
+          "Observed GLB component scale reaches retained E04 and editable export."
+        ]
+      ],
+      "ASRC-012": [
+        [
+          "820db58",
+          "native/src/native_corpus_acquisition.rs",
+          "Per-slice shared preparation under exact corpus and grant, no stage collapse."
+        ],
+        [
+          "4e6b7a8",
+          "native/src/native_creator_successor.rs",
+          "Preflight exact original lineages of all E09 participant trials."
+        ],
+        [
+          "5c2d6cc",
+          "asterion/knowledge_providers.py",
+          "Direct and staged K02 retain actual temporary concept receipts; direct closure pins selected owned mechanisms."
+        ],
+        [
+          "db3cb5d",
+          "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+          "Reuse preparation only with current exact original and compute producer authority."
+        ]
+      ],
+      "ASRC-013": [
+        [
+          "1cb53fb",
+          "asterion/owned/d21_portable_trials.py",
+          "Real isolated CPU and independently pinned three-reader D21 recipe source."
+        ],
+        [
+          "d4d75c3",
+          "asterion/owned/wp09_shared_trials.py",
+          "Bind actual signed shared evaluator bodies before source trial execution."
+        ],
+        [
+          "321c2d6",
+          "asterion/owned/d21_portable_trials.py",
+          "Derive canonical evaluator definition; require same actual pinned package/clipped/default cohorts."
+        ]
+      ],
+      "shared": [
+        [
+          "0cb2fb3",
+          "native/src/native_acquisition_storage.rs",
+          "Staging scratch failure, cumulative writes and retirement accounting."
+        ],
+        [
+          "1946fcb",
+          "native/src/native_acceleration.rs",
+          "Reject contradictory driver status and over-admitted receipt; retain old cache until replacement."
+        ],
+        [
+          "9bb66b1",
+          "native/src/native_task_stage.rs",
+          "Admit retained input copy, extent and hash before allocation."
+        ],
+        [
+          "98c3466",
+          "asterion/web/studio.js",
+          "Actual result-owned text selection/evidence routing, including prior viewport syntax repair."
+        ]
+      ]
+    },
+    "mergedPathAudit": {
+      "sourceAnchor": "94957bb53f19b34fa2ac50697e3940c51ebf835c",
+      "normativeRegisterRows": 331,
+      "recognizedPathReferences": 8155,
+      "uniquePaths": 499,
+      "missingPaths": 0,
+      "explicitRustModulePathsInReconciledFiles": 155,
+      "missingRustModulePaths": 0,
+      "limitation": "Presence and syntax checks do not establish functional coverage, runtime behavior, or final verification."
     }
   },
   "defectsStillOpen": [
@@ -1712,5 +1907,5 @@
     "Actual source acquisition and competence learning",
     "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
   ],
-  "remaining": "WP04 specialist ancestry is integrated; isolated work ended. Finish connected integrated source corrections and requirement-to-source reconciliation for all normative obligations. ASRC-007, ASRC-008, ASRC-012 and ASRC-013 remain open. The 96 unavailable acceptance inputs are qualification prerequisites, not source blockers. No source completeness or empirical acceptance claim."
+  "remaining": "WP04 specialist ancestry is integrated. ASRC-007, ASRC-008, ASRC-012 and ASRC-013 remain open in the combined WP09 source, alongside complete remaining normative semantic reconciliation. Empirical evidence, resolver/build, physical and Nexus partner adoption remain separate. No final source-complete or empirical-acceptance claim."
 }

@@ -3211,7 +3211,9 @@
         "native/tests/checkpoint19_view.rs",
         "native/tests/owned_inference.rs",
         "tests/test_owned_contracts.py",
-        "tests/test_owned_exports.py"
+        "tests/test_owned_exports.py",
+        "asterion/owned/d21_portable_trials.py",
+        "asterion/owned/wp09_shared_trials.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
@@ -3219,7 +3221,7 @@
         "tests/test_owned_conformance.py"
       ],
       "omissions": [
-        "All 29 numerical reference instruments and complete behavioral obligation checks are connected. Complete concrete D01-D29 scenarios, all G01-G17 independent domain/quality/target-device/offline instruments and owner-review capture remain source work."
+        "Numerical references do not establish complete acceptance machinery. Shared body-pinned enrollment and the connected D21 empirical recipe were authored; remaining end-to-end recipe/evaluator/recovery source coverage stays open, and actual execution remains deferred."
       ],
       "key": "F28@729",
       "runtime_verified": false,
@@ -3230,7 +3232,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "asterion/owned/checkpoint19_worked_fixtures.py::{numerical_references,compile_worked_fixture,require_complete_worked_observations}; asterion/owned/conformance.py::CompleteProductPlan; asterion/owned/full_product_validation.py::FullProductValidation",
-        "conclusion": "All 29 numerical reference instruments and complete behavioral obligation checks are connected. Complete concrete D01-D29 scenarios, all G01-G17 independent domain/quality/target-device/offline instruments and owner-review capture remain source work.",
+        "conclusion": "Numerical references do not establish complete acceptance machinery. Shared body-pinned enrollment and the connected D21 empirical recipe were authored; remaining end-to-end recipe/evaluator/recovery source coverage stays open, and actual execution remains deferred.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -3661,13 +3663,14 @@
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
         "native/src/native_session.rs",
-        "native/src/neutral_view.rs"
+        "native/src/neutral_view.rs",
+        "asterion/knowledge_methodology_concepts.py"
       ],
       "future_tests": [
         "tests/test_knowledge_portable.py"
       ],
       "omissions": [
-        "Broad joint-construction induction remains incomplete. Leaf constructionOperations are checked for presence but the generic fallback does not dispatch each actual leaf operation."
+        "WP09 dispatches actual selected leaf operations with owned materialization bindings and preserves temporary-literal invocation receipts in both direct and staged constructors. Broad joint induction and independent effects across the required conceptual domains remain source work."
       ],
       "key": "K02.3@737",
       "runtime_verified": false,
@@ -3679,7 +3682,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "actual DPO concept fusion/role fitting -> own constructor -> all-subset same-seed interventions -> mixed/proper-subset witnesses -> native result/repair.",
-        "conclusion": "Broad joint-construction induction remains incomplete. Leaf constructionOperations are checked for presence but the generic fallback does not dispatch each actual leaf operation.",
+        "conclusion": "WP09 dispatches actual selected leaf operations with owned materialization bindings and preserves temporary-literal invocation receipts in both direct and staged constructors. Broad joint induction and independent effects across the required conceptual domains remain source work.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -3696,13 +3699,14 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
-        "native/src/neutral_view.rs"
+        "native/src/neutral_view.rs",
+        "asterion/knowledge_methodology_archive.py"
       ],
       "future_tests": [
         "tests/test_knowledge_portable.py"
       ],
       "omissions": [
-        "Selected niche archive, underexplored-bin allocation and port-preserving crossover are absent from the connected source."
+        "Actual archive allocation, bounded region crossover, authored parameter variation and repair feed ordinary Methodology production. Full scoped trace across macro, meso, micro and collective differentiation remains unverified; the old absence finding is superseded."
       ],
       "key": "K02.4@738",
       "runtime_verified": false,
@@ -3713,7 +3717,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "whole-population and pairwise distance -> bounded differentiation search -> complete native population checks -> selective repair.",
-        "conclusion": "Selected niche archive, underexplored-bin allocation and port-preserving crossover are absent from the connected source.",
+        "conclusion": "Actual archive allocation, bounded region crossover, authored parameter variation and repair feed ordinary Methodology production. Full scoped trace across macro, meso, micro and collective differentiation remains unverified; the old absence finding is superseded.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -27069,6 +27073,8 @@
     "specialistRegressionDifference": ".github/workflows/wp04-mixed-fluid-complete.yml only",
     "empiricalCasesMeasured": 0,
     "combinedSourceAuditComplete": false,
-    "integratedRegressionExecuted": false
+    "integratedRegressionExecuted": false,
+    "currentIntegratedAudit": "d35ff66da9a34a6b889dd92191661a83865c0484",
+    "empiricalInputsAreSourceBlockers": false
   }
 }

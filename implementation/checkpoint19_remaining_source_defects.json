@@ -16,7 +16,7 @@
   "product_executed": false,
   "tests_executed": false,
   "acquisition_executed": false,
-  "status": "WP04 specialist source reconciled in the WP09 integration candidate. Architecture-wide source audit, unresolved source corrections, and empirical qualification remain open.",
+  "status": "Active integrated source reconciliation. WP04 is merged; ASRC-007, ASRC-008, ASRC-012 and ASRC-013 remain source-open. Empirical prerequisites do not hold source work.",
   "defects": [
     {
       "id": "ASRC-007",
@@ -1310,6 +1310,109 @@
           "[skip ci] Reobserve retained acceptance measurements and reject incomplete trial scope"
         ]
       ]
+    },
+    "integratedCampaign": {
+      "sourceAnchor": "d35ff66da9a34a6b889dd92191661a83865c0484",
+      "trace": {
+        "ASRC-007": [
+          [
+            "7525fdd",
+            "native/src/owned_video.rs",
+            "Pinned original MOV sample-table scratch and retained result accounting."
+          ],
+          [
+            "5d670f7",
+            "native/src/owned_tiff_conditioning.rs",
+            "Bounded original photometric decode with source footprint and complete digest."
+          ],
+          [
+            "063cddb",
+            "native/src/owned_audio_resource.rs",
+            "Authenticated whole-source PCM projection used by E05 without encoded-file staging."
+          ]
+        ],
+        "ASRC-008": [
+          [
+            "1f2d329",
+            "asterion/owned/spatial_animation_continuation_native.py",
+            "Signed K04 posed style survives emitted and recovered frames."
+          ],
+          [
+            "24ca02f",
+            "asterion/owned/motion_native.py",
+            "Ordinary and recoverable E04 consume signed standalone K01 equipment."
+          ],
+          [
+            "d35ff66",
+            "asterion/knowledge_motion_native_finite.py",
+            "Observed GLB component scale reaches retained E04 and editable export."
+          ]
+        ],
+        "ASRC-012": [
+          [
+            "820db58",
+            "native/src/native_corpus_acquisition.rs",
+            "Per-slice shared preparation under exact corpus and grant, no stage collapse."
+          ],
+          [
+            "4e6b7a8",
+            "native/src/native_creator_successor.rs",
+            "Preflight exact original lineages of all E09 participant trials."
+          ],
+          [
+            "5c2d6cc",
+            "asterion/knowledge_providers.py",
+            "Direct and staged K02 retain actual temporary concept receipts; direct closure pins selected owned mechanisms."
+          ],
+          [
+            "db3cb5d",
+            "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+            "Reuse preparation only with current exact original and compute producer authority."
+          ]
+        ],
+        "ASRC-013": [
+          [
+            "1cb53fb",
+            "asterion/owned/d21_portable_trials.py",
+            "Real isolated CPU and independently pinned three-reader D21 recipe source."
+          ],
+          [
+            "d4d75c3",
+            "asterion/owned/wp09_shared_trials.py",
+            "Bind actual signed shared evaluator bodies before source trial execution."
+          ],
+          [
+            "321c2d6",
+            "asterion/owned/d21_portable_trials.py",
+            "Derive canonical evaluator definition; require same actual pinned package/clipped/default cohorts."
+          ]
+        ],
+        "shared": [
+          [
+            "0cb2fb3",
+            "native/src/native_acquisition_storage.rs",
+            "Staging scratch failure, cumulative writes and retirement accounting."
+          ],
+          [
+            "1946fcb",
+            "native/src/native_acceleration.rs",
+            "Reject contradictory driver status and over-admitted receipt; retain old cache until replacement."
+          ],
+          [
+            "9bb66b1",
+            "native/src/native_task_stage.rs",
+            "Admit retained input copy, extent and hash before allocation."
+          ],
+          [
+            "98c3466",
+            "asterion/web/studio.js",
+            "Actual result-owned text selection/evidence routing, including prior viewport syntax repair."
+          ]
+        ]
+      },
+      "isolatedWp04Active": false,
+      "empiricalInputsAreSourceBlockers": false,
+      "integratedExecution": false
     }
   },
   "wp04LatestParallelSource": {

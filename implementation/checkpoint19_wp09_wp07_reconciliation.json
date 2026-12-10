@@ -111,9 +111,10 @@
   "tests": false,
   "execution": false,
   "remaining": [
-    "WP04 K01 geometry/material/anatomy/Motion specialist contracts and actual source integration",
+    "WP04 specialist source is already integrated at 94957bb; trace and fix remaining combined K01/E09 geometry, material, anatomy and Motion cooperation in WP09.",
     "Exact owner resources and independently authored reviewer/producer assets; actual seed-free successor enrollment",
     "Actual Nexus research transport, retained exact committed snapshots and authority grants; separate producer/reviewer and calibration sinks",
     "Final source audit and complete D01-D29/G01-G17 qualification recipes; compile/device qualification deferred"
-  ]
+  ],
+  "integratedWP04": "94957bb53f19b34fa2ac50697e3940c51ebf835c"
 }
