@@ -72,7 +72,7 @@ def validate_frame_registration(registration, digest, target_frame, authorized, 
         reject("No unused independent capture may be enrolled in the landmark lookup")
 
 
-def validate_feature_frame_registration(registration, digest, target_frame, authorized, label):
+def validate_feature_frame_registration(registration, digest, target_frame, authorized, label, *, scene_scope=False):
     """Admit originals and bounded matching policy, never manual feature points."""
     from math import comb,isfinite
     def reject(message):
@@ -91,11 +91,15 @@ def validate_feature_frame_registration(registration, digest, target_frame, auth
     common={"schema","depthOriginalSha256","localFrame","targetFrame","worldDepthOriginals","matchingPolicy",
         "alignmentPolicy","maximumCalibrationLandmarks","maximumLandmarkAxialSigmaMetres",
         "maximumHeldoutReprojectionPixels","maximumHeldoutDepthResidualMetres"}
+    if scene_scope:
+        common|={"registeredSubject","component"}
     if (not isinstance(registration,dict) or set(registration) not in (common|{"seedMotion"},common|{"invariantSearch"})
             or registration["schema"]!="asterion.depth-rigid-original-feature-registration/1"
             or registration["depthOriginalSha256"]!=digest or registration["targetFrame"]!=target_frame
             or not label(registration["localFrame"]) or registration["localFrame"]==target_frame):
         reject("Bind an exact local original and frame and exactly one signed search mode before automatic registration")
+    if scene_scope and not all(label(registration[name]) for name in ("registeredSubject","component")):
+        reject("An E03 depth registration is scoped to an exact measured subject and component")
     captures=registration["worldDepthOriginals"]
     if not isinstance(captures,dict) or len(captures)!=2:
         reject("Automatic depth registration needs one separate world fit original and one independent world check original")
@@ -166,6 +170,7 @@ def validate_feature_frame_registration(registration, digest, target_frame, auth
             or not positive(robust["maximumEquivalentActionMetres"],robust["maximumConsensusResidualMetres"])
             or not positive(alignment.get("maximumFitErrorMetres"))
             or robust["maximumConsensusResidualMetres"]>alignment["maximumFitErrorMetres"]
+            or "invariantSearch" in registration and robust["maximumConsensusResidualMetres"]>policy["maximumSeedDistanceMetres"]
             or not integer(alignment.get("minimumIndependentAlignmentChecks"),3,policy["maximumHeldoutMatches"])):
         reject("Automatic depth matching must use bounded proper-rigid robust filtering and at least three independent checks")
 

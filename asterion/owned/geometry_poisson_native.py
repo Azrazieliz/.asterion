@@ -192,21 +192,47 @@ def poisson_functions(namespace,plan,entries):
             branch(get(var("row"),"/active"),active,absent)))),
     ],record(values=flat(map_(var("rows"),"row",get(var("row"),"/values"))),mask=flat(map_(var("rows"),"row",get(var("row"),"/mask"))))))
     from .geometry_depth_frame_native import metric_frame_functions
+    from .production_native import scoped_request
     from ..knowledge_providers import At, Both, C, Call, Entries, Filter, G, L, Len, Map, Merge, Q, R, Require, T, V
     native=metric_frame_functions()
     source=V("source")
+    pin=V("auxiliaryPin")
+    registration=V("registration")
     key=G(source,"/sha256")
     enrolled=Q("in",key,V("registered"))
+    max_bytes=plan.get("maximum_original_geometry_bytes",plan.get("max_input_bytes",16<<20))
+    native["solid.world-registration-original"]={"parameters":["auxiliaryPin","registration","root"],"body":L([
+        ("info",G({"op":"native.query","request":scoped_request(pin,operation=const("resourceInfo"),
+            id=get(pin,"/object"))},"/info")),
+        ("admitted",Require(Both(Q("eq",G(V("info"),"/size"),G(pin,"/encodedBytes")),
+            Q("le",G(pin,"/encodedBytes"),C(max_bytes)),Q("eq",G(V("info"),"/sha256"),G(pin,"/sha256"))),
+            C(True),"actual-enrolled-world-calibration-resource-before-byte-read")),
+        ("raw",Call("read_bounded_animation_original",pin,G(pin,"/encodedBytes"))),
+        ("decoded",G(native_invocation(namespace,entries["depth_decode"],R(bytes=G(V("raw"),"/bytes"))),"/result")),
+        ("bound",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(pin,"/sha256")),
+            Q("eq",G(V("raw"),"/resourcePin/sha256"),G(pin,"/sha256")),
+            Q("eq",G(V("decoded"),"/value/frame"),G(registration,"/targetFrame")),
+            Q("eq",G(V("decoded"),"/value/independentPartition/role"),G(pin,"/role")),
+            Q("eq",G(V("decoded"),"/value/registrationScope"),R(
+                schema=C("asterion.registered-scene-depth-frame-scope/1"),
+                registeredSubject=G(registration,"/registeredSubject"),component=G(registration,"/component"),
+                targetFrame=G(registration,"/targetFrame")))),
+            G(V("decoded"),"/value"),"same-scene-subject-component-and-actual-original-calibration-role")),
+    ],R(handle=Merge(pin,R(evidenceRoot=V("root"))),resourcePin=G(V("raw"),"/resourcePin"),
+        sha256=G(V("decoded"),"/sourceSha256"),value=V("bound")))}
+    actual=G(registration,"/schema")
+    automatic=T(Q("eq",actual,C("asterion.depth-rigid-original-feature-registration/1")),
+        Merge(registration,R(automaticWorldOriginals=Map(Entries(G(registration,"/worldDepthOriginals")),
+            Call("solid.world-registration-original",At(V("entry"),C(1)),registration,At(V("entry"),C(0))),"entry"))),
+        Call("metric.frame-register",registration,R(frame=G(registration,"/targetFrame"),
+            component=G(registration,"/component"),registeredSubject=G(registration,"/registeredSubject"))))
     native["solid.register-direct-depth-frames"]={"parameters":["sources","registry"],"body":L([
         ("registered",Map(Entries(V("registry")),At(V("item"),C(0)))),
         ("matched",Filter(V("sources"),enrolled,"source")),
         ("actual",Require(Q("eq",Len({"op":"unique","value":Map(V("matched"),key,"source")}),Len(V("registered"))),
             C(True),"all-signed-depth-registration-originals-are-present")),
-    ],Map(V("sources"),T(enrolled,L([
-        ("registration",At(V("registry"),key)),
-    ],Merge(source,R(frameRegistration=Call("metric.frame-register",V("registration"),
-        R(frame=G(V("registration"),"/targetFrame"),component=G(V("registration"),"/component"),
-            registeredSubject=G(V("registration"),"/registeredSubject")))))),source),"source"))}
+    ],Map(V("sources"),T(enrolled,L([("registration",At(V("registry"),key))],
+        Merge(source,R(frameRegistration=automatic))),source),"source"))}
     native.update({"solid.depth-sources":read,"solid.encode-depth":encoded})
     return native
 
@@ -365,12 +391,19 @@ def direct_depth_presets(value, policy, authorized=()):
             _validate_measured_bearing(scope["measuredBearing"],rows,p,set(authorized))
         registrations=scope.get("frameRegistrations")
         if registrations is not None:
-            from .geometry_depth_frame_native import validate_frame_registration
+            from .geometry_depth_frame_native import validate_feature_frame_registration, validate_frame_registration
             if not isinstance(registrations,dict) or not registrations or len(registrations)>p["maximumSources"]:
                 raise OwnedFault("unscoped_local_depth_frame_registration","Choose bounded enrollment of exact original capture digests")
             compatible={row["component"] for row in rows}
             for digest,registration in registrations.items():
-                validate_frame_registration(registration,digest,scope["frame"],authorized,label)
+                if isinstance(registration,dict) and registration.get("schema")=="asterion.depth-rigid-original-feature-registration/1":
+                    validate_feature_frame_registration(registration,digest,scope["frame"],authorized,label,scene_scope=True)
+                    if (registration["matchingPolicy"]["maximumDepthPixels"]>p["maximumDepthPixels"]
+                            or any(row["sha256"] in registrations for row in registration["worldDepthOriginals"].values())):
+                        raise OwnedFault("unscoped_local_depth_frame_registration",
+                            "Automatic scene calibration needs distinct original-only references under the native depth extent")
+                else:
+                    validate_frame_registration(registration,digest,scope["frame"],authorized,label)
                 if (not label(registration.get("registeredSubject")) or not label(registration.get("component"))
                         or registration["component"] not in compatible):
                     raise OwnedFault("unscoped_local_depth_frame_registration","Choose the actual subject and signed reconstruction component")

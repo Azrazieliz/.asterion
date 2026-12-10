@@ -206,13 +206,17 @@ fn noisy_signed_camera_landmarks_recover_original_frame_without_reusing_outlier_
 
 #[test]
 fn automatic_metric_depth_features_recover_camera_only_from_real_original_rasters()->Result<()>{
-    automatic_metric_depth_fixture(false)
+    automatic_metric_depth_fixture(false,false)
 }
 #[test]
 fn original_character_depth_recovers_a_proper_metric_camera_without_any_enrolled_pose_seed()->Result<()>{
-    automatic_metric_depth_fixture(true)
+    automatic_metric_depth_fixture(true,false)
 }
-fn automatic_metric_depth_fixture(prior_free:bool)->Result<()>{
+#[test]
+fn ordinary_e03_depth_frames_use_the_same_prior_free_fit_and_subject_binding()->Result<()>{
+    automatic_metric_depth_fixture(true,true)
+}
+fn automatic_metric_depth_fixture(prior_free:bool,scene_scope:bool)->Result<()>{
     let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<35);
     let mut p=Policy::read(&policy())?;p.explicit_depth_partition=true;p.minimum_fit=1;
     let size=25usize;let extent=size*size;
@@ -278,6 +282,19 @@ fn automatic_metric_depth_fixture(prior_free:bool)->Result<()>{
         registration.get_mut("alignmentPolicy").ok_or("native rotation admission")?["maximumRotationRadians"]=json!(1.1);
         registration.get_mut("alignmentPolicy").ok_or("native translation admission")?["maximumTranslationMetres"]=json!(0.7);
     }
+    if scene_scope{
+        let scene=json!({"schema":"asterion.registered-scene-depth-frame-scope/1","registeredSubject":"selected-subject",
+            "component":"bare","targetFrame":"world"});
+        local["value"]["registrationScope"]=scene.clone();
+        local["value"].as_object_mut().ok_or("actual original depth")?.remove("characterScope");
+        let registration=&mut local["frameRegistration"];
+        registration["registeredSubject"]=json!("selected-subject");
+        registration["component"]=json!("bare");
+        for row in registration["automaticWorldOriginals"].as_array_mut().ok_or("actual scene camera captures")?{
+            row["value"]["registrationScope"]=scene.clone();
+            row["value"].as_object_mut().ok_or("actual world origin")?.remove("characterScope");
+        }
+    }
     let actual=evidence(&json!([0]),&json!([local.clone()]),domain,&p,None,&mut b,&cancel)?;
     assert_eq!(actual.reports.len(),1); // The world checks never become reconstruction evidence.
     let proof=&actual.reports[0]["calibrationRegistration"];
@@ -307,6 +324,13 @@ fn automatic_metric_depth_fixture(prior_free:bool)->Result<()>{
         else{[[18.,0.,0.,-18.*(truth[0]+0.01)],[0.,18.,0.,-18.*truth[1]],[0.,0.,1.,-truth[2]]]};
     false_check["frameRegistration"]["automaticWorldOriginals"][1]["value"]["projection"]=json!(false_world);
     assert!(evidence(&json!([0]),&json!([false_check]),domain,&p,None,&mut b,&cancel).is_err());
+    if scene_scope{
+        let mut wrong=local.clone();
+        wrong["frameRegistration"]["automaticWorldOriginals"][1]["value"]["registrationScope"]["component"]=json!("different-part");
+        let err=evidence(&json!([0]),&json!([wrong]),domain,&p,None,&mut b,&cancel)
+            .err().ok_or("shape similarity does not authorize an unrelated scene capture")?;
+        assert!(err.to_string().contains("measured subject scope"));
+    }
     if prior_free{
         local["frameRegistration"]["invariantSearch"]["maximumInvariantComparisons"]=json!(6);
         let err=evidence(&json!([0]),&json!([local]),domain,&p,None,&mut b,&cancel)

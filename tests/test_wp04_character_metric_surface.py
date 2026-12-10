@@ -135,6 +135,57 @@ def test_e03_direct_depth_frame_registration_requires_signed_distinct_world_witn
         direct_depth_presets(owned,policy,{"fit","independent"})
 
 
+def test_e03_prior_free_original_calibration_is_scoped_and_reads_only_auxiliary_depth():
+    from asterion.owned.geometry_poisson_native import direct_depth_presets,poisson_functions
+    from asterion.owned.production_native import resource_functions
+    from asterion.knowledge_providers import C,Call,List,Program,_validate_program
+    profile,source=setup_profile()
+    policy=profile["nativeMetricSurface"]["poissonPolicy"]
+    policy["maximumDepthPixels"]=4096
+    pin="a"*64
+    def capture(root,role,digest):
+        return {"namespace":"world","revision":"exact","object":"world:"+root,
+            "role":role,"sha256":digest*64,"encodedBytes":2048}
+    registration={"schema":"asterion.depth-rigid-original-feature-registration/1","depthOriginalSha256":pin,
+        "localFrame":"sensor","targetFrame":"registered","component":source["component"],"registeredSubject":"source-object",
+        "worldDepthOriginals":{"world-fit":capture("fit","fit","b"),"world-check":capture("check","heldout","c")},
+        "maximumLandmarkAxialSigmaMetres":.001,"maximumHeldoutReprojectionPixels":.01,
+        "maximumHeldoutDepthResidualMetres":.01,"maximumCalibrationLandmarks":12,
+        "matchingPolicy":{"maximumDepthPixels":1024,"maximumFeaturesPerOriginal":24,"featureTilePixels":4,
+            "maximumFitMatches":6,"maximumHeldoutMatches":4,"maximumPairComparisons":16000,
+            "maximumSeedDistanceMetres":.03,"maximumSignatureErrorPerMetre":.2,"minimumCurvaturePerMetre":.01,
+            "minimumNormalCosine":.95,"maximumMutualMatchRatio":.8},
+        "alignmentPolicy":{"schema":"asterion.character-proper-rigid-differential-registration/1",
+            "minimumIndependentAlignmentChecks":3,"maximumFitErrorMetres":.004,"robustOriginalConsensus":{
+                "schema":"asterion.measured-proper-rigid-registration-consensus/1",
+                "minimumInliers":4,"maximumHypotheses":20,"maximumRejectedFitAnchors":2,"minimumConsensusMargin":1,
+                "maximumConsensusResidualMetres":.002,"maximumEquivalentActionMetres":.001}},
+        "invariantSearch":{"maximumInvariantComparisons":20_000,"maximumPoseHypotheses":500,
+            "minimumBasisLengthMetres":.08,"maximumBasisLengthErrorMetres":.004,
+            "maximumBasisNormalInvariantError":.1,"minimumBasisNormalSine":.5}}
+    choice={"independently calibrated capture":{
+        "scope":{"schema":"asterion.direct-original-depth-construction/1",
+            "frame":"registered","frameRegistrations":{pin:registration}},
+        "solidReconstruction":{"components":[{**{k:source[k] for k in ("component","surfaceRole","domain","targetCellSize",
+            "targetEdgeLength","connectedComponents")},"depthSources":[0,1]}]}}}
+    out=direct_depth_presets(choice,policy,{"world-fit","world-check"})
+    registry=out["independently calibrated capture"]["scope"]["frameRegistrations"]
+    assert registry[pin]["registeredSubject"]=="source-object"
+    assert out["independently calibrated capture"]["solidReconstruction"]["components"][0]["depthSources"]==[0,1]
+    functions=poisson_functions("scene",{"solid_reconstruction":policy,"depth_context_count":1,"context_width":2},
+        {"depth_decode":"scene:depth-decode","depth_fields":"scene:depth-conditioning"})
+    program=Program(Call("solid.register-direct-depth-frames",List(C({"sha256":pin})),C(registry)),
+        {**resource_functions(),**functions})
+    _validate_program(program,set())
+    values=list(walk(program))
+    assert "solid.world-registration-original" in values
+    assert "asterion.registered-scene-depth-frame-scope/1" in values
+    assert "actual-enrolled-world-calibration-resource-before-byte-read" in values
+    registration["worldDepthOriginals"]["world-check"]["sha256"]=pin
+    with pytest.raises(OwnedFault,match="distinct authorized immutable world depth originals"):
+        direct_depth_presets(choice,policy,{"world-fit","world-check"})
+
+
 def test_retained_metric_appearance_invokes_the_registered_observer_not_a_new_hull():
     from asterion.knowledge_character_hull import hull_program
     program=hull_program({"maximumViews":4,"appearance":{},"originalDepth":{}},

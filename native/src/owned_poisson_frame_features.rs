@@ -220,10 +220,28 @@ fn matches(local:&Bank,world:&Bank,seed:&Seed,plan:&Plan,excluded:&[usize],remai
 
 pub(super) fn derive(source:&Value,registration:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let input=&source["value"];let exact=digest(&source["sha256"])?;
+    let scope_key=match (registration.get("registeredSubject"),registration.get("component")){
+        (None,None)=>{
+            if input["characterScope"].as_object().is_none_or(|row|row.is_empty()){
+                return Err("E_SCOPE: automatic Character metrology requires the actual enrolled Character scope".into());
+            }
+            "characterScope"
+        },
+        (Some(subject),Some(component))=>{
+            let scope=&input["registrationScope"];
+            let _=(label(subject,p)?,label(component,p)?);
+            if scope["schema"]!="asterion.registered-scene-depth-frame-scope/1"||scope["registeredSubject"]!=*subject||
+                scope["component"]!=*component||scope["targetFrame"]!=registration["targetFrame"]||
+                scope.as_object().map_or(0,|v|v.len())!=4{
+                return Err("E_SCOPE: actual scene depth must assert the complete named measured subject, component and target frame".into());
+            }
+            "registrationScope"
+        },
+        _=>return Err("E_SCOPE: incomplete enrolled scene registration subject and component".into()),
+    };
     if registration["depthOriginalSha256"]!=exact||registration["localFrame"]!=input["frame"]||
-        registration["targetFrame"]==input["frame"]||
-        input["independentPartition"]["role"]!="fit"||input["characterScope"].as_object().is_none_or(|row|row.is_empty()){
-        return Err("E_SCOPE: automatic metrology applies to a fitted original of one registered Character scope, never an acceptance original".into());
+        registration["targetFrame"]==input["frame"]||input["independentPartition"]["role"]!="fit"{
+        return Err("E_SCOPE: automatic metrology applies to the actual fitting source, never a reconstruction acceptance original".into());
     }
     let captures=array(&registration["automaticWorldOriginals"])?;
     if captures.len()!=2{return Err("E_EVIDENCE: separate original world fit and camera-check rasters".into());}
@@ -241,10 +259,10 @@ pub(super) fn derive(source:&Value,registration:&Value,p:&Policy,b:&mut Budget,c
         let role=roles.into_iter().position(|role|part["role"]==role).ok_or("E_EVIDENCE: actual original world calibration capture role")?;
         let pin=registration["worldDepthOriginals"].get(root.as_str()).ok_or("E_BINDING: actual separately authorized world calibration original")?;
         if !ids.insert(original)||ranked[role].replace(world).is_some()||part["schema"]!="asterion.depth-independent-partition/1"||
-            world["value"]["characterScope"]!=input["characterScope"]||world["value"]["frame"]!=registration["targetFrame"]||
+            world["value"][scope_key]!=input[scope_key]||world["value"]["frame"]!=registration["targetFrame"]||
             world["resourcePin"]["sha256"]!=original||pin["sha256"]!=original||pin["role"]!=roles[role]||
             ["namespace","revision","object"].into_iter().any(|k|handle[k]!=pin[k]||world["resourcePin"][k]!=pin[k]){
-            return Err("E_EVIDENCE: exact non-reused world original with independent role, Character scope and pinned resource".into());
+            return Err("E_EVIDENCE: exact non-reused world original with independent role, measured subject scope and pinned resource".into());
         }
         let [w,h]=dims(&world["value"])?;
         extent=extent.checked_add(w.checked_mul(h).ok_or("E_LIMIT: actual world feature raster extent")?)
@@ -315,7 +333,7 @@ pub(super) fn derive(source:&Value,registration:&Value,p:&Policy,b:&mut Budget,c
         "alignmentPolicy":registration["alignmentPolicy"],
         "automaticMatching":{"schema":"asterion.depth-original-curvature-landmark-receipt/1",
             "sourceAndWorldFeatureCounts":features,"fitAndCameraCheckMatchCounts":used,"actualPairComparisons":checked_pairs,
-            "admittedPairComparisons":plan.pairs-remaining,
+            "admittedPairComparisons":plan.pairs-remaining,"enrolledDepthScope":input[scope_key],
             "seedOnlyForCorrespondenceSearch":true,"cameraCheckWorldOriginalUsedInFitting":false,
             "initialization":if invariant.is_some(){"original-depth-invariant-fit-only"}else{"enrolled-coarse-pose"},
             "invariantSearch":invariant_receipt,
