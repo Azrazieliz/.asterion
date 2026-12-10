@@ -230,7 +230,8 @@ struct Driver {
             imported.clear();}
         if(!restored){qcheck(runtime->api.contextCreate(runtime->backend,runtime->device,nullptr,&g->context),"QNN HTP contextCreate");qcheck(runtime->api.graphCreate(g->context,"asterion_owned",nullptr,&g->graph),"QNN HTP graphCreate");
             for(uint32_t i=0;i<=r.input_count;++i)qcheck(runtime->api.tensorCreateGraphTensor(g->graph,&g->tensors[i]),"QNN HTP tensorCreateGraphTensor");
-            std::array<Qnn_Param_t,2>params{QNN_PARAM_INIT,QNN_PARAM_INIT};uint32_t np=0;
+            const Qnn_Param_t initial_param=QNN_PARAM_INIT;
+            std::array<Qnn_Param_t,2>params{initial_param,initial_param};uint32_t np=0;
             if(r.operation==AST_LINEAR||r.operation==AST_MATMUL){np=2;for(uint32_t i=0;i<2;++i){params[i].paramType=QNN_PARAMTYPE_SCALAR;params[i].name=i==0?QNN_OP_MAT_MUL_PARAM_TRANSPOSE_IN0:QNN_OP_MAT_MUL_PARAM_TRANSPOSE_IN1;params[i].scalarParam.dataType=QNN_DATATYPE_BOOL_8;params[i].scalarParam.bool8Value=r.stage==AST_BACKWARD?r.params[i]!=0:(i==1&&r.operation==AST_LINEAR);}}
             if(r.operation==AST_LINEAR&&r.input_count==3){Qnn_Tensor_t intermediate=g->tensors[3];intermediate.v1.id=5;intermediate.v1.name="matrix_before_bias";intermediate.v1.type=QNN_TENSOR_TYPE_NATIVE;qcheck(runtime->api.tensorCreateGraphTensor(g->graph,&intermediate),"QNN HTP fused intermediate");
                 node(*g,"owned_matrix",type,g->tensors.data(),2,&intermediate,params.data(),np);Qnn_Tensor_t add[2]={intermediate,g->tensors[2]};node(*g,"owned_bias",QNN_OP_ELEMENT_WISE_ADD,add,2,&g->tensors[3]);}
