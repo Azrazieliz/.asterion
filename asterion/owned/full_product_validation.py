@@ -196,6 +196,11 @@ class FullProductValidation:
                                          or TRIAL_ENROLLMENT_KEY in request)
                 if shared_enrollment:
                     verify_trial_request_enrollment(request,frozen,self.instruments)
+                from .d21_portable_trials import D21_REQUEST_KEY, verify_d21_frozen_route
+                if "D21" in frozen.get("fixtures",()):
+                    verify_d21_frozen_route(request,task["truth"],frozen,budget)
+                elif D21_REQUEST_KEY in request:
+                    fail("invalid_validation", "An unrelated task cannot borrow a frozen D21 acceptance scope")
                 if request.get("wp04Qualification") is not None:
                     from .wp04_instrument_enrollment import verify_wp04_request_enrollment
                     verify_wp04_request_enrollment(request,frozen,self.instruments)

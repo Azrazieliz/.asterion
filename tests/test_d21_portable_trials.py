@@ -101,3 +101,67 @@ def test_d21_independent_code_uses_actual_pixel_and_rejects_changed_transfer_and
         observe_d21_pixel(alternative, sample, source_pin=pin, budget=budget)
     with pytest.raises(OwnedFault):
         observe_d21_pixel(record, sample, source_pin={**pin, "revision": "c" * 64}, budget=budget)
+
+
+def _instrument_policy():
+    return {"export_policy": {}, "max_input_bytes": 1 << 20, "maximum_elements": 128, "maximum_checks": 64}
+
+
+def _frozen_case(trial):
+    from asterion.owned.d21_portable_trials import D21_REQUEST_KEY, _allocations, _rebuild_trial, d21_acceptance_definitions
+    from asterion.owned.native_evaluation import observed_fingerprint
+    from asterion.owned.wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+    case = _rebuild_trial(trial["request"], trial["truth"])
+    expected, worked, equations = _allocations(case)
+    # This authored unit shape probes the definition-digest boundary only.
+    # It does not claim that a real file has been signed or reopened.
+    budget = Budget(4 << 20, 1 << 20, 1 << 20)
+    policy = _instrument_policy()
+    definitions = d21_acceptance_definitions(trial, instrument_policy=policy)
+    request = deepcopy(trial["request"])
+    request[D21_REQUEST_KEY] = {"case": case, "instrumentPolicy": policy}
+    request[TRIAL_ENROLLMENT_KEY] = {row["specification"]["metric"]:
+        {"descriptorSha256": observed_fingerprint(row, budget)} for row in definitions}
+    row = {"gate": "G01", "profile": "E01", "fixtures": ["D21"], "d21Case": case,
+           "workedObservations": {"D21": worked}, "workedEquations": equations,
+           "instruments": {key: {"identity": metric, "kind": "exact"} for key, metric in expected.items()}}
+    return request, row, budget
+
+
+def test_d21_rebuild_rejects_replaced_native_step_or_same_label_predicate():
+    from asterion.owned.d21_portable_trials import d21_acceptance_definitions, verify_d21_frozen_route
+    from asterion.owned.native_evaluation import observed_fingerprint
+    from asterion.owned.wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+    trial = clipped()
+    request, row, budget = _frozen_case(trial)
+    verify_d21_frozen_route(request, trial["truth"], row, budget)
+    wrong = deepcopy(request)
+    wrong["experiments"]["candidate"]["steps"][2]["request"]["method"] = "capabilities"
+    with pytest.raises(OwnedFault, match="exact frozen portable packages"):
+        verify_d21_frozen_route(wrong, trial["truth"], row, budget)
+    descriptors = d21_acceptance_definitions(trial, instrument_policy=_instrument_policy())
+    decoy = next(item for item in descriptors if item["specification"]["metric"] == "D21/clipped_effect")
+    decoy["specification"]["checks"][0]["literal"] = False
+    wrong = deepcopy(request)
+    wrong[TRIAL_ENROLLMENT_KEY]["D21/clipped_effect"]["descriptorSha256"] = observed_fingerprint(decoy, budget)
+    with pytest.raises(OwnedFault, match="controlling authored definition"):
+        verify_d21_frozen_route(wrong, trial["truth"], row, budget)
+
+
+def test_d21_plan_links_physical_package_pins_to_both_cpu_cases():
+    from asterion.owned.d21_portable_trials import validate_d21_plan
+    package = d21_package_trial(pins=pins(PACKAGES), essential_omissions={"visual": "d" * 64})
+    _, package_row, _ = _frozen_case(package)
+    _, clipped_row, _ = _frozen_case(clipped())
+    _, default_row, _ = _frozen_case(clipped(pins=pins(["visual"]), knowledge=None, pixel=None))
+    validate_d21_plan([package_row, clipped_row, default_row])
+    with pytest.raises(OwnedFault, match="separate package, clipped CPU and unclipped CPU"):
+        validate_d21_plan([package_row, clipped_row])
+    unrelated = deepcopy(package_row)
+    unrelated["d21Case"]["portablePins"]["style"]["closureDigest"] = "f" * 64
+    with pytest.raises(OwnedFault, match="same enrolled producer"):
+        validate_d21_plan([unrelated, clipped_row, default_row])
+    unrelated = deepcopy(default_row)
+    unrelated["d21Case"]["referenceRuntimeSha256"] = "e" * 64
+    with pytest.raises(OwnedFault, match="same enrolled producer"):
+        validate_d21_plan([package_row, clipped_row, unrelated])

@@ -205,36 +205,191 @@ def d21_closure_matches(result, scope, role):
         fail("D21 actual retained bytes differ from the independently pinned complete portable closure", role=role)
 
 
-def freeze_d21_task(trial, *, instrument_pins, instrument_definitions, verified_instruments, budget, **allocation):
-    """Freeze real per-case metric and worked-role links in the global G01 plan."""
-    if trial.get("fixture") != "D21":
-        fail("This allocation belongs to checkpoint D21 only")
-    if "processTrials" not in trial["request"]:
-        expected = {"materialized_closure": "D21/materialized_closure", "three_independent_readers": "D21/three_readers"}
-        worked = {"actual_portable_materialization": "materialized_closure", "three_readers": "three_independent_readers",
-                  "essential_missing_rejection": "materialized_closure"}
-        equations = []
-    else:
-        expected = {"offline_cpu": "D21/offline_cpu"}
-        worked = {"network_confinement": "offline_cpu", "cpu_only": "offline_cpu"}
-        if "D21OfflineSample" in trial["truth"]:
-            expected["effects"] = "D21/clipped_effect"
-            worked.update(native_knowledge_calls="effects", decoded_png="effects")
-            equations = ["D21/composited_linear_rgb"]
-            expected[equations[0]] = equations[0]
+D21_REQUEST_KEY = "d21FrozenAcceptance"
+D21_CASE_SCHEMA = "asterion.d21-frozen-acceptance/1"
+_D21_POLICY_FIELDS = {"export_policy", "max_input_bytes", "maximum_elements", "maximum_checks"}
+
+
+def _frozen_instrument_policy(policy):
+    if (not isinstance(policy,dict) or set(policy)!=_D21_POLICY_FIELDS
+            or not isinstance(policy["export_policy"],dict)):
+        fail("D21 needs a separate exact evaluator resource and export policy")
+    for key in _D21_POLICY_FIELDS-{"export_policy"}:
+        positive(policy[key])
+    return deepcopy(policy)
+
+
+def _rebuild_trial(request,truth):
+    """Regenerate the controlling recipe, never trust a candidate-supplied oracle."""
+    if not isinstance(request,dict) or not isinstance(truth,dict):
+        fail("D21 must use an exact native recipe and separately frozen independent truth")
+    from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+    stripped={key:value for key,value in request.items() if key not in {D21_REQUEST_KEY,TRIAL_ENROLLMENT_KEY}}
+    try:
+        if "processTrials" not in stripped:
+            authoritative=d21_package_trial(pins=truth["D21PackagePins"],essential_omissions=truth["D21Essential"])
+            kind="packages"
+            runtime=None
         else:
-            expected["effects"] = "D21/unclipped_generation"
-            worked["unclipped_generation"] = "effects"
-            equations = []
-    if (not isinstance(instrument_pins, dict) or set(instrument_pins) != set(expected)
-            or any(not isinstance(instrument_pins[key], dict) or instrument_pins[key].get("identity") != metric
-                   or instrument_pins[key].get("kind") != "exact" for key, metric in expected.items())):
+            experiment=stripped["experiments"]["candidate"]
+            start,complete,*_=experiment["steps"]
+            produced=start["request"]
+            inputs=produced["inputs"]
+            recovery=experiment["recovery"]
+            limits={key:recovery[key] for key in ("maximumAttempts","maximumEventPages","eventPageSize","recoveryBudget")}
+            limits.update({key:complete[key] for key in ("maximumStages","runBudget","resultBudget")})
+            clipped="D21OfflineSample" in truth
+            if clipped:
+                kind="clipped-cpu"
+                sample=truth["D21OfflineSample"]
+                extent,pixel=sample["extent"],sample["pixel"]
+                reader_request=stripped["outputObservations"]["candidate"][OUTPUT]
+                fields=("characterSources","characterSelections","themeSource","themeSelection","styleKnowledgeSource","styleSelection")
+                knowledge={key:inputs[key] for key in fields}
+                regions=None
+            else:
+                kind="default-cpu"
+                pixel,knowledge=None,None
+                extent,regions=truth["flatImage"]["extent"],truth["flatImage"]["regions"]
+                reader_request=stripped["visualImageObservations"]["candidate"]["flat"]["reader"]
+            runtime=truth["processObservation"]["librarySha256"]
+            authoritative=d21_offline_trial(produced["object"],pins=truth["D21PackagePins"],
+                policy=stripped["processTrials"]["candidate"],library_sha256=runtime,instruction=inputs["instruction"],
+                seed=inputs["seed"],extent=extent,pixel=pixel,limits=limits,maximum_bytes=reader_request["maximumBytes"],
+                knowledge=knowledge,regions=regions)
+    except (AttributeError,IndexError,KeyError,TypeError,ValueError) as error:
+        raise OwnedFault("incomplete_worked_fixture","D21 actual experiment recipe is incomplete") from error
+    if authoritative["request"]!=stripped or authoritative["truth"]!=truth:
+        fail("D21 recipe must reopen its exact frozen portable packages and run the actual independently allocated native steps")
+    return {"schema":D21_CASE_SCHEMA,"kind":kind,"portablePins":deepcopy(truth["D21PackagePins"]),
+            "referenceRuntimeSha256":runtime}
+
+
+def _allocations(case):
+    kind=case["kind"]
+    if kind=="packages":
+        expected={"materialized_closure":"D21/materialized_closure","three_independent_readers":"D21/three_readers"}
+        worked={"actual_portable_materialization":"materialized_closure","three_readers":"three_independent_readers",
+                "essential_missing_rejection":"materialized_closure"}
+        equations=[]
+    else:
+        expected={"offline_cpu":"D21/offline_cpu"}
+        worked={"network_confinement":"offline_cpu","cpu_only":"offline_cpu"}
+        if kind=="clipped-cpu":
+            expected["effects"]="D21/clipped_effect"
+            worked.update(native_knowledge_calls="effects",decoded_png="effects")
+            equations=["D21/composited_linear_rgb"]
+            expected[equations[0]]=equations[0]
+        else:
+            expected["effects"]="D21/unclipped_generation"
+            worked["unclipped_generation"]="effects"
+            equations=[]
+    return expected,worked,equations
+
+
+def d21_acceptance_definitions(trial,*,instrument_policy):
+    """Author the exact independently signed observers for this D21 regime."""
+    if not isinstance(trial,dict) or trial.get("fixture")!="D21":
+        fail("This allocation belongs to checkpoint D21 only")
+    case=_rebuild_trial(trial.get("request"),trial.get("truth"))
+    policy=_frozen_instrument_policy(instrument_policy)
+    expected,_,_=_allocations(case)
+    if case["kind"]=="packages":
+        args={key:value for key,value in policy.items() if key!="maximum_checks"}
+        descriptors=d21_package_instruments(roles=tuple(trial["truth"]["D21Essential"]),**args)
+    else:
+        descriptors=d21_offline_instruments(clipped=case["kind"]=="clipped-cpu",**policy)
+    # The package release oracle also checks all mandatory essential-omission
+    # assertions. Keep the existing separate diagnostic instrument available.
+    selected=[row for row in descriptors if row["specification"]["metric"] in set(expected.values())]
+    if {row["specification"]["metric"] for row in selected}!=set(expected.values()):
+        fail("D21 could not compile every controlling actual gate instrument")
+    return selected
+
+
+def freeze_d21_task(trial,*,instrument_pins,instrument_policy,verified_instruments,budget,**allocation):
+    """Freeze real per-case metric and worked-role links in the global G01 plan."""
+    definitions=d21_acceptance_definitions(trial,instrument_policy=instrument_policy)
+    request=trial["request"]
+    if D21_REQUEST_KEY in request:
+        fail("D21 request may not supply its own protected acceptance declaration")
+    case=_rebuild_trial(request,trial["truth"])
+    expected,worked,equations=_allocations(case)
+    if (not isinstance(instrument_pins,dict) or set(instrument_pins)!=set(expected)
+            or any(not isinstance(instrument_pins[key],dict) or instrument_pins[key].get("identity")!=metric
+                   or instrument_pins[key].get("kind")!="exact" for key,metric in expected.items())):
         fail("Each D21 case must use its genuine pinned independent process, effect and equation instruments")
     from .wp04_instrument_enrollment import seal_trial_request
-    request = seal_trial_request(trial["request"],instrument_definitions,instruments=verified_instruments,
-                                 bindings=instrument_pins,budget=budget)
-    return freeze_visual_task({**trial,"request":request}, profile="E01", gate="G01", instrument_pins=instrument_pins,
-                              worked_observations=worked, worked_equations=equations, budget=budget, **allocation)
+    sealed=seal_trial_request({**request,D21_REQUEST_KEY:{"case":case,"instrumentPolicy":_frozen_instrument_policy(instrument_policy)}},
+        definitions,instruments=verified_instruments,bindings=instrument_pins,budget=budget)
+    frozen=freeze_visual_task({**trial,"request":sealed},profile="E01",gate="G01",instrument_pins=instrument_pins,
+        worked_observations=worked,worked_equations=equations,budget=budget,**allocation)
+    frozen["frozenTask"]["d21Case"]=case
+    return frozen
+
+
+def verify_d21_frozen_route(request,truth,frozen,budget):
+    """At actual dispatch, check regenerated predicate bodies and roster again."""
+    from .native_evaluation import observed_fingerprint
+    from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+    declaration=request.get(D21_REQUEST_KEY)
+    if not isinstance(declaration,dict) or set(declaration)!={"case","instrumentPolicy"}:
+        fail("D21 requires its exact independently frozen acceptance declaration")
+    case=_rebuild_trial(request,truth)
+    if declaration["case"]!=case or frozen.get("d21Case")!=case:
+        fail("D21 frozen package or qualified reference process changed")
+    expected,worked,equations=_allocations(case)
+    if (frozen["profile"]!="E01" or frozen["gate"]!="G01" or set(frozen["instruments"])!=set(expected)
+            or frozen.get("workedObservations",{}).get("D21")!=worked or frozen.get("workedEquations",[])!=equations
+            or any(frozen["instruments"][key]["identity"]!=metric or frozen["instruments"][key]["kind"]!="exact"
+                   for key,metric in expected.items())):
+        fail("D21 actual instrument roles differ from the controlling allocation")
+    descriptors=d21_acceptance_definitions({"fixture":"D21","request":request,"truth":truth},
+                                            instrument_policy=declaration["instrumentPolicy"])
+    selected=request.get(TRIAL_ENROLLMENT_KEY)
+    if not isinstance(selected,dict) or set(selected)!=set(expected.values()):
+        fail("D21 independently signed evaluator definitions were not fully enrolled")
+    for row in descriptors:
+        proof=selected[row["specification"]["metric"]]
+        if (not isinstance(proof,dict) or proof.get("descriptorSha256")!=observed_fingerprint(row,budget)):
+            fail("D21 enrolled evaluator does not implement its controlling authored definition")
+
+
+def validate_d21_plan(tasks):
+    """No unrelated package can satisfy the CPU trial's physical closure checks."""
+    cases=[]
+    for row in tasks:
+        case=row.get("d21Case")
+        if "D21" not in row.get("fixtures",()):
+            if case is not None:
+                fail("A different worked scenario cannot claim D21 package or CPU authority")
+            continue
+        if (not isinstance(case,dict) or set(case)!={"schema","kind","portablePins","referenceRuntimeSha256"}
+                or case["schema"]!=D21_CASE_SCHEMA or case["kind"] not in {"packages","clipped-cpu","default-cpu"}):
+            fail("D21 exact scenario stages must be independently frozen in the complete plan")
+        runtime=case["referenceRuntimeSha256"]
+        if (case["kind"]=="packages" and runtime is not None or case["kind"]!="packages"
+                and (not isinstance(runtime,str) or not HEX64.fullmatch(runtime))):
+            fail("D21 CPU stages require an actual reference runtime pin")
+        _pins(case["portablePins"],("visual",) if case["kind"]=="default-cpu" else PACKAGES)
+        expected,worked,equations=_allocations(case)
+        if (row.get("profile")!="E01" or row.get("gate")!="G01" or set(row.get("instruments",{}))!=set(expected)
+                or row.get("workedObservations",{}).get("D21")!=worked or row.get("workedEquations",[])!=equations
+                or any(row["instruments"][key].get("identity")!=metric or row["instruments"][key].get("kind")!="exact"
+                    for key,metric in expected.items())):
+            fail("D21 case must cover its precise actual gate effects and independently measured equations")
+        cases.append(case)
+    packages=[row for row in cases if row["kind"]=="packages"]
+    clipped=[row for row in cases if row["kind"]=="clipped-cpu"]
+    defaults=[row for row in cases if row["kind"]=="default-cpu"]
+    if not packages or not clipped or not defaults:
+        fail("D21 requires separate package, clipped CPU and unclipped CPU trials")
+    package_pins={digest(row["portablePins"]) for row in packages}
+    clip_pins={digest(row["portablePins"]) for row in clipped}
+    def machine(row):
+        return digest({"visual":row["portablePins"]["visual"],"library":row["referenceRuntimeSha256"]})
+    if package_pins!=clip_pins or {machine(row) for row in clipped}!={machine(row) for row in defaults}:
+        fail("D21 package, clipped and default CPU trials must use the same enrolled producer and applicable Knowledge")
 
 
 def _linear(code):
