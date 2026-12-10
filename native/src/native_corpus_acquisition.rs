@@ -892,6 +892,26 @@ impl NativeSession{
         }Ok(Value::Object(parents))
     }
 
+    /// Private semantic check for an opaque opening-host Creator action.
+    /// No job locator, objective, digest or opening grant is added to the
+    /// outward acquisition or Creator form payload.
+    pub(in crate::native_session) fn creator_acquisition_status(&self,job:&str,b:&mut Budget<'_>)->Result<Value>{
+        let configuration=self.corpus_configuration()?;
+        let work=Work::open(&configuration,job,false)?;
+        let state=work.load(self.source.namespace(),&self.trust,b)?.ok_or("E_UNAVAILABLE: actual completed acquisition handoff")?;
+        if state["schema"]!="asterion.native-corpus-acquisition/1"||state["owner"]!=self.source.namespace()||
+            state["baseline"]!=self.source.revision()||state["scope"]!=authority_scope(&configuration)?||state["id"]!=job{
+            return Err("E_REBASE_REQUIRED: selected acquisition differs from the exact opening host scope".into());
+        }
+        let request=&state["request"];
+        let objective=crate::native_program::value_bytes(&request["constructionObjective"],b.limits.memory_bytes,0)?;
+        if objective>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: exact private acquisition handoff objective".into());}
+        b.charge(objective.div_ceil(32)+1,0)?;
+        Ok(json!({"job":job,"phase":state["phase"],"candidateReady":state["phase"]=="complete",
+            "requestDigest":state["requestDigest"],"targetNamespace":request["namespace"],"identity":request["identity"],
+            "derivative":request["derivative"],"mode":request["mode"],"constructionObjective":request["constructionObjective"]}))
+    }
+
     pub(super) fn corpus_acquisition(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.corpus_configuration()?;let operation=operative::field(q,"operation")?;
         if matches!(operation,"index-start"|"index-page"|"index-seal"|"index-status"){return self.nexus_index(&configuration,q,b);}

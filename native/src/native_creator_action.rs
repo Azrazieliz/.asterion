@@ -3,6 +3,33 @@
 //! editable form inputs or values passed into an owned file mechanism.
 use super::*;
 
+// The form exposes a scoped opaque alias and label only. Its exact durable
+// acquisition job, source digest, objective and host paths stay private.
+fn acquisition_choice_key(target:&str,key:&str)->Result<String>{
+    operative::digest("native-creator-completed-acquisition-choice",&json!({"target":target,"key":key}))
+}
+fn validate_acquisition_choice(target:&Value,choice:&Value)->Result<()>{
+    let identity=operative::field(choice,"identity")?;
+    let objective=&choice["objective"];
+    if identity.trim().is_empty()||target["canonicalIdentity"].as_str().is_some_and(|expected|expected!=identity)||
+        objective["namespace"]!=target["namespace"]||objective["identity"]!=identity||
+        !matches!(choice["mode"].as_str(),Some("original"|"reconstruction"))||
+        operative::field(choice,"job")?.is_empty(){
+        return Err("E_PERMISSION: completed acquisition does not bind this independent Creator target".into());
+    }
+    Digest::from_str(operative::field(choice,"requestDigest")?)?;
+    Ok(())
+}
+fn require_completed_acquisition(choice:&Value,derivative:&str,target:&Value,actual:&Value)->Result<()>{
+    if actual["candidateReady"]!=true||actual["phase"]!="complete"||actual["derivative"]!=derivative||
+        actual["targetNamespace"]!=target["namespace"]||actual["job"]!=choice["job"]||
+        actual["requestDigest"]!=choice["requestDigest"]||actual["identity"]!=choice["identity"]||actual["mode"]!=choice["mode"]||
+        actual["constructionObjective"]!=choice["objective"]{
+        return Err("E_STALE: selected acquisition is incomplete or differs from its frozen Creator handoff".into());
+    }
+    Ok(())
+}
+
 // Only host-enrolled routes are selectable. Route selection is not a
 // capability to open any other Creator, source checkpoint or target file.
 fn promotion_selection_equal(left:&Value,right:&Value)->bool{
@@ -259,13 +286,28 @@ impl NativeSession{
             return Err("E_PERMISSION: the signed action does not name this E09 revision's actual derivative constructor".into());
         }
         let targets=configuration["targets"].as_object().ok_or("E_PERMISSION: exact host construction targets absent")?.iter()
-            .filter(|(_,target)|target["derivatives"].as_array().is_some_and(|rows|rows.iter().any(|entry|entry==derivative)))
+            .filter(|(key,target)|target["derivatives"].as_array().is_some_and(|rows|rows.iter().any(|entry|entry==derivative))&&
+                action["inputs"]["target"].as_str().is_none_or(|fixed|fixed==key.as_str()))
             .map(|(key,target)|(key.clone(),target.clone())).collect::<BTreeMap<_,_>>();
         if targets.is_empty(){return Err("E_PERMISSION: no currently authorized destination for this actual derivative".into());}
         if q["operation"]=="prepare"{
             let mut controls=vec![json!({"id":"target","label":"Destination","type":"choice","options":targets.iter().map(|(key,target)|json!({"value":key,"label":target["title"].as_str().unwrap_or(key)})).collect::<Vec<_>>(),"default":targets.keys().next()}),
                 json!({"id":"identity","label":"Name or existing canonical identity","type":"text","default":""}),
                 json!({"id":"mode","label":"Construction","type":"choice","options":[{"value":"original","label":"Create original knowledge or intelligence"},{"value":"reconstruction","label":"Reconstruct from the selected evidence"}],"default":"original"})];
+            let mut acquisitions=vec![json!({"value":"direct","label":"Build from selected evidence"})];
+            for(key,target)in &targets{
+                if let Some(routes)=target["completedAcquisitions"].as_object(){for(name,route)in routes{
+                    b.branch()?;
+                    if route["derivative"]!=derivative{continue;}
+                    validate_acquisition_choice(target,route)?;
+                    if acquisitions.len()>=65{return Err("E_RESOURCE_EXHAUSTED: bounded completed acquisition choices".into());}
+                    acquisitions.push(json!({"value":acquisition_choice_key(key,name)?,"label":format!("{} · {} ({})",
+                        target["title"].as_str().unwrap_or(key),route["title"].as_str().unwrap_or(name),operative::field(route,"mode")?)}));
+                }}
+            }
+            if acquisitions.len()>1{
+                controls.push(json!({"id":"acquisition","label":"Construction source","type":"choice","options":acquisitions,"default":"direct"}));
+            }
             if let Some(evidence)=configuration["evidence"].as_object(){for(key,source)in evidence{
                 controls.push(json!({"id":format!("evidence:{key}"),"label":source["title"].as_str().unwrap_or(key),"type":"boolean","default":false,
                     "source":{"canonicalAssetId":source["canonicalAssetId"],"mime":source["mime"],"bytes":source["bytes"],"nativeResource":source["resource"]}}));
@@ -278,13 +320,42 @@ impl NativeSession{
         }
         if q["operation"]!="invoke"{return Err("E_OPERATION: native Creator human action".into());}
         let supplied=q["inputs"].as_object().ok_or("E_TYPE: actual native Creator form inputs")?;
-        if supplied.keys().any(|key|!matches!(key.as_str(),"target"|"identity"|"mode"|"instruction"|"evidence"|"seed")&&!key.starts_with("evidence:")){
+        if supplied.keys().any(|key|!matches!(key.as_str(),"target"|"identity"|"mode"|"instruction"|"evidence"|"seed"|"acquisition")&&!key.starts_with("evidence:")){
             return Err("E_PERMISSION: a construction action accepts only semantic goals and actual evidence selections".into());
         }
         let selected=supplied.get("target").and_then(Value::as_str).or_else(||if targets.len()==1{targets.keys().next().map(String::as_str)}else{None})
             .ok_or("E_AMBIGUOUS: choose the actual authorized target for this file")?;
         let target=targets.get(selected).ok_or("E_PERMISSION: selected target is outside the actual derivative grant")?;
         if action["inputs"]["target"].as_str().is_some_and(|fixed|fixed!=selected){return Err("E_PERMISSION: construction target conflicts with the signed action".into());}
+        if let Some(value)=supplied.get("acquisition").filter(|value|!value.is_null()){
+            let key=value.as_str().ok_or("E_TYPE: actual Creator acquisition option")?;
+            if key!="direct"{
+                let mut choice=None;
+                for(name,route)in target["completedAcquisitions"].as_object().into_iter().flatten(){
+                    b.branch()?;
+                    if route["derivative"]==derivative&&acquisition_choice_key(selected,name)?==key{
+                        if choice.replace(route).is_some(){return Err("E_INTEGRITY: duplicate completed acquisition option".into());}
+                    }
+                }
+                let choice=choice.ok_or("E_PERMISSION: completed acquisition is outside the selected host target")?;
+                validate_acquisition_choice(target,choice)?;
+                if supplied.get("identity").and_then(Value::as_str).is_some_and(|text|!text.trim().is_empty()&&choice["identity"]!=text)||
+                    supplied.get("instruction").and_then(Value::as_str).is_some_and(|text|!text.trim().is_empty())||
+                    supplied.get("evidence").is_some_and(|value|value.as_array().is_none_or(|rows|!rows.is_empty()))||
+                    supplied.iter().any(|(name,value)|name.starts_with("evidence:")&&value==true){
+                    return Err("E_CONFLICT: acquired construction already binds its identity, objective and original evidence; choose direct construction to change them".into());
+                }
+                let actual=self.creator_acquisition_status(operative::field(choice,"job")?,b)?;
+                require_completed_acquisition(choice,derivative,target,&actual)?;
+                let request=json!({"target":selected,"derivative":derivative,"identity":choice["identity"],"mode":choice["mode"],
+                    "objective":choice["objective"],"evidence":[],"obligations":target["obligations"],"acquisitionJob":choice["job"],
+                    "expectedAcquisitionRequest":choice["requestDigest"],"seed":operative::digest("native-creator-acquisition-review-seed",&json!({
+                        "source":source.namespace(),"revision":source.revision(),"target":selected,"acquisition":choice["requestDigest"]
+                    }))?});
+                let job=format!("creator-{}",&operative::digest("native-creator-action-job",&json!({"source":source.namespace(),"revision":source.revision(),"request":request}))?[..40]);
+                return self.creator(&json!({"operation":"start","job":job,"request":request}),b,cancel);
+            }
+        }
         let identity=supplied.get("identity").and_then(Value::as_str).filter(|name|!name.trim().is_empty()).or_else(||target["identity"].as_str())
             .ok_or("E_TYPE: actual new or existing entity identity required")?;
         if target["canonicalIdentity"].as_str().is_some_and(|canonical|canonical!=identity){return Err("E_IDENTITY: construction cannot rename the granted canonical entity".into());}
@@ -319,5 +390,22 @@ impl NativeSession{
             "object":target.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual created profile")?.object.to_string(),
             "profile":target.source.reader.manifest().manifest.profile.map(|profile|profile.to_string()),"readOnly":true,"independentFile":true,"privateCandidate":preview.is_some(),"published":preview.is_none()});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+    }
+}
+
+#[cfg(test)]mod future_acquisition_action_scope{
+    use super::*;
+    #[test]fn an_acquisition_selection_cannot_retarget_another_host_file_or_request(){
+        let digest=Digest::domain(b"fixture",b"actual acquisition request").to_string();
+        let target=json!({"namespace":"owner-file","canonicalIdentity":"CH000042"});
+        let choice=json!({"job":"private-work","identity":"CH000042","mode":"reconstruction","requestDigest":digest,
+            "objective":{"namespace":"owner-file","identity":"CH000042"}});
+        assert_ne!(acquisition_choice_key("target-one","alias").unwrap(),acquisition_choice_key("target-two","alias").unwrap());
+        assert!(validate_acquisition_choice(&target,&choice).is_ok());
+        let mut actual=json!({"candidateReady":true,"phase":"complete","derivative":"K01","targetNamespace":"owner-file",
+            "identity":"CH000042","mode":"reconstruction","job":"private-work","requestDigest":digest,
+            "constructionObjective":{"namespace":"owner-file","identity":"CH000042"}});
+        assert!(require_completed_acquisition(&choice,"K01",&target,&actual).is_ok());
+        actual["requestDigest"]=json!("substituted");assert!(require_completed_acquisition(&choice,"K01",&target,&actual).is_err());
     }
 }

@@ -501,6 +501,7 @@ impl NativeSession{
         let mut native=if let Some(job)=request["acquisitionJob"].as_str(){
             let outcome=self.corpus_acquisition(&json!({"operation":"candidate","job":job}),b,cancel.clone())?;
             if outcome["sourceRevision"]!=self.source.revision()||outcome["constructionObjective"]!=request["objective"]||outcome["derivative"]!=derivative||
+                request["expectedAcquisitionRequest"].as_str().is_some_and(|expected|outcome["requestDigest"]!=expected)||
                 outcome["acquisitionPerformed"]!=true||outcome["state"]!="unaccepted-native-closure"{
                 return Err("E_STALE: actual native acquisition did not construct this exact approved objective".into());
             }

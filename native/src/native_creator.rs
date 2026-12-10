@@ -234,7 +234,7 @@ impl NativeSession{
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: actual E09 journal owner")?.clone();
         let mut state=if operation=="start"{
             let request=&q["request"];
-            if request.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"target"|"derivative"|"identity"|"mode"|"objective"|"evidence"|"obligations"|"operation"|"reconstructionOperation"|"acquisitionJob"|"seed"))){
+            if request.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"target"|"derivative"|"identity"|"mode"|"objective"|"evidence"|"obligations"|"operation"|"reconstructionOperation"|"acquisitionJob"|"expectedAcquisitionRequest"|"seed"))){
                 return Err("E_PERMISSION: a construction request may select semantics, never host paths, keys or policy".into());
             }
             let target=target(&configuration,request)?;let derivative=operative::field(request,"derivative")?;Profile::parse(derivative)?;
@@ -249,6 +249,10 @@ impl NativeSession{
                 return Err("E_PERMISSION: owned full-file construction receives only declared semantic objectives".into());
             }
             if request["acquisitionJob"].is_string()==request["operation"].is_string(){return Err("E_TYPE: choose one actual complete-file operation or one completed owned acquisition job".into());}
+            if let Some(expected)=request.get("expectedAcquisitionRequest").filter(|value|!value.is_null()){
+                if !request["acquisitionJob"].is_string(){return Err("E_SCOPE: acquisition request binding requires its exact job".into());}
+                Digest::from_str(expected.as_str().ok_or("E_TYPE: exact acquisition request digest")?)?;
+            }
             if let Some(expected)=target["expectedRevision"].as_str(){Digest::from_str(expected)?;}
             let digest=operative::digest("native-creator-work-request",request)?;
             if let Some(mut current)=current{
