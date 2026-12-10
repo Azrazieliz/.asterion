@@ -1968,6 +1968,20 @@ class StyleAcquisitionSourceTests(unittest.TestCase):
 class MotionAcquisitionSourceTests(unittest.TestCase):
     """Actual later-phase numerical/evidence regressions, never demonstrations."""
 
+    def test_native_creator_preserves_only_the_admitted_original_work_roster(self):
+        from asterion.owned.contracts import Budget, OwnedFault
+        from asterion.owned.portable_creator import _native_motion_original_groups
+        budget=Budget(1<<20,1000,1<<20)
+        fit=["owned-original-fit-work"]
+        self.assertEqual(_native_motion_original_groups({"groups":fit},budget),{"groups":fit})
+        self.assertEqual(_native_motion_original_groups({"groups":fit,"provenance":{"groups":fit}},budget),{"groups":fit})
+        self.assertEqual(_native_motion_original_groups({"provenance":{"groups":fit}},budget),{})
+        self.assertEqual(_native_motion_original_groups({"work_group":"unbound-hint"},budget),{})
+        with self.assertRaisesRegex(OwnedFault,"differs from its retained provenance"):
+            _native_motion_original_groups({"groups":fit,"provenance":{"groups":["held-out-work"]}},budget)
+        with self.assertRaisesRegex(OwnedFault,"typed roster"):
+            _native_motion_original_groups({"groups":"not-a-roster"},budget)
+
     def test_alignment_retains_real_monotone_path_and_cannot_bridge_missing_visibility(self):
         from asterion.knowledge_motion_acquisition import bounded_cycle_alignment
         def rows(values):

@@ -153,6 +153,30 @@ def _native_motion_studies(rows,budget):
                     or not color(link["rgba"]) or not color(link["markerRgba"])):
                 fail()
 
+def _native_motion_original_groups(row, budget):
+    """Keep the original work roster used by the signed K06 source reader."""
+    if "groups" not in row:
+        # Preserve its existing provenance fallback. Never infer a work from
+        # a filename, an asset ID, or the candidate's requested fit labels.
+        return {}
+    primary = row["groups"]
+    provenance = row.get("provenance") or {}
+    nested = provenance.get("groups")
+    for roster in (primary,) if nested is None else (primary, nested):
+        if not isinstance(roster, (tuple, list)):
+            raise OwnedFault("invalid_evidence", "Original Motion work membership must be a typed roster")
+        for work in roster:
+            if not isinstance(work, str) or not work:
+                raise OwnedFault("invalid_evidence", "Original Motion work identities must be actual nonempty labels")
+            budget.charge(work=16+len(work))
+    if nested is not None:
+        from .conformance import reserved
+        with reserved(budget, (len(primary)+len(nested))*96):
+            if set(primary) != set(nested):
+                raise OwnedFault("conflicting_evidence", "Original Motion work roster differs from its retained provenance")
+    return {"groups":primary}
+
+
 class NativeConstructionProvider:
     """Invoke the actual owned full-record compiler for one established profile."""
     def __init__(self, derivative, operation, evidence_resolver, candidate_root, *, maximum_chunk_bytes, authority,
@@ -235,7 +259,9 @@ class NativeConstructionProvider:
             if withheld.intersection([row["root"],row["sha256"],*provenance.get("sources",())]):
                 raise OwnedFault("evidence_leakage","Withheld original reconstruction evidence reached the E09 producer inputs")
             original_extent={}
+            original_groups={}
             if self.derivative=="K06" and self.reconstruction_operation is not None:
+                original_groups=_native_motion_original_groups(row,budget)
                 original=row["native"].get("nativeResource") if isinstance(row["native"],dict) else None
                 if original is not None:
                     descriptor=original.get("descriptor") if isinstance(original,dict) else None
@@ -245,7 +271,7 @@ class NativeConstructionProvider:
                         raise OwnedFault("stale_receipt","Ordinary Motion source must preserve its actual authorized original size and descriptor")
                     original_extent={"bytes":extent}
             actual.append({"root":row["root"], "sha256":row["sha256"], "native":row["native"], "provenance":row.get("provenance"), "uncertainty":row.get("uncertainty", []),
-                           **original_extent})
+                           **original_extent,**original_groups})
         source_pin={"method":"nativeInvoke","namespace":context.backend.namespace,"revision":context.backend.revision}
         inputs={"evidence":actual,"objective":objective,"seed":item.seed,"revision":context.backend.revision}
         reconstruction=None
