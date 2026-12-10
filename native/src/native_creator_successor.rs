@@ -69,8 +69,67 @@ fn authorities<'a>(configuration:&'a Value,requests:&[(String,Value)])->Result<V
     }
     Ok(rows)
 }
+// Structural identity and provider catalog differences do not establish
+// behavior. An independently frozen probe selects a semantic result under
+// identical effective input and states both expected observable values.
+fn behavior_operations(probe:&Value)->Result<(&str,&str)>{
+    if let Some(operations)=probe.get("operations"){
+        if probe.get("operation").is_some(){return Err("E_TYPE: choose one behavior probe operation form".into());}
+        Ok((operative::field(operations,"predecessor")?,operative::field(operations,"successor")?))
+    }else{
+        let shared=operative::field(probe,"operation")?;Ok((shared,shared))
+    }
+}
+fn behavior_scope(plan:&Value)->Result<&Value>{
+    let probe=&plan["successor"]["behaviorDelta"];
+    let(before,after)=behavior_operations(probe)?;
+    let pointer=operative::field(probe,"pointer")?;
+    let expected=&probe["expected"];
+    if before.is_empty()||after.is_empty()||probe["inputs"].as_object().is_none_or(|rows|rows.contains_key("revision"))||
+        probe.get("seed").is_none_or(Value::is_null)||
+        probe.get("bindRevisionInput").is_some_and(|value|!value.is_boolean())||
+        !pointer.starts_with('/')||pointer.len()>4096||
+        pointer.split('/').any(|part|matches!(part,"namespace"|"owner"|"revision"|"sourceRevision"|"receipt"|"provenance"|"dependencies"|"manifestChunk"))||
+        expected.get("predecessor").is_none()||expected.get("successor").is_none()||expected["predecessor"]==expected["successor"]{
+        return Err("E_EVALUATION: actual changed Creator behavior needs distinct frozen semantic observables and shared inputs".into());
+    }
+    Ok(probe)
+}
+fn qualify_behavior(probe:&Value,prior:&Value,next:&Value)->Result<()>{
+    let pointer=operative::field(probe,"pointer")?;
+    let before=prior["result"].pointer(pointer).ok_or("E_EVALUATION: actual predecessor semantic observable")?;
+    let after=next["result"].pointer(pointer).ok_or("E_EVALUATION: actual successor semantic observable")?;
+    if before==after||before!=&probe["expected"]["predecessor"]||after!=&probe["expected"]["successor"]||
+        prior["receipt"].as_object().is_none()||next["receipt"].as_object().is_none(){
+        return Err("E_EVALUATION: independently frozen actual successor behavior contrast was not observed".into());
+    }
+    Ok(())
+}
+fn check_retained_behavior(plan:&Value,candidate:&Value,behavior:&Value)->Result<()>{
+    let probe=behavior_scope(plan)?;
+    if behavior["complete"]!=true||behavior["creator"]!=candidate_binding(candidate)||
+        behavior["scopeDigest"]!=operative::digest("native-successor-behavior-probe",probe)?||
+        behavior["predecessor"]["value"]!=probe["expected"]["predecessor"]||
+        behavior["successor"]["value"]!=probe["expected"]["successor"]{
+        return Err("E_INCOMPLETE: actual changed Creator provider behavior is not bound to this candidate and frozen plan".into());
+    }
+    for observation in [&behavior["predecessor"],&behavior["successor"]]{
+        NamespaceId::from_str(operative::field(observation,"namespace")?)?;
+        for key in ["revision","receiptDigest","exportClosure"]{Digest::from_str(operative::field(observation,key)?)?;}
+    }
+    if behavior["predecessor"]["namespace"]==candidate["namespace"]||behavior["successor"]["namespace"]!=candidate["namespace"]||
+        behavior["successor"]["revision"]!=candidate["revision"]{
+        return Err("E_AUTHORITY: changed Creator behavior did not execute on its two exact independent packages".into());
+    }
+    Ok(())
+}
 pub(super) fn validate_successor_scope(plan:&Value,configuration:&Value)->Result<()>{
-    let requests=frozen_requests(plan)?;authorities(configuration,&requests)?;Ok(())
+    let requests=frozen_requests(plan)?;authorities(configuration,&requests)?;
+    let probe=behavior_scope(plan)?;
+    if configuration["successor"]["behaviorProbeGrant"]!=true||&configuration["successor"]["behaviorDelta"]!=probe{
+        return Err("E_PERMISSION: independently frozen behavior probe requires its exact opening-host permission".into());
+    }
+    Ok(())
 }
 // Construction rows can describe a prepared sample rather than a raw
 // original. Include its actual retained members and companion observations
@@ -235,6 +294,8 @@ fn checked_trial(result:&Value,candidate:&Value,id:&str,request:&Value)->Result<
 }
 pub(super) fn validate_successor_admission(state:&Value)->Result<()>{
     let requests=frozen_requests(&state["plan"])?;let result=&state["successor"];let candidate=&state["candidate"];
+    check_retained_behavior(&state["plan"],candidate,&state["successorBehavior"])?;
+    if result["changedProviderBehavior"]!=state["successorBehavior"]{return Err("E_INTEGRITY: successor omitted its separately frozen changed behavior witness".into());}
     if result["complete"]!=true||result["creator"]!=candidate_binding(candidate)||result["planDigest"]!=state["planDigest"]||
         result["actualNewDerivativeConstruction"]!=true||result["predecessorAbsent"]!=true||result["seedExecutableAbsent"]!=true{
         return Err("E_INCOMPLETE: actual independent successor suite is not bound to this candidate and frozen plan".into());
@@ -296,6 +357,41 @@ fn successor_contract(child:&NativeSession,operation:&str,inputs:&[&str],outputs
         "contractChunk":export.contract.to_string(),"contractFingerprint":fingerprint}))
 }
 impl NativeSession{
+    fn successor_behavior(&self,child:&NativeSession,probe:&Value,candidate:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let(prior_operation,next_operation)=behavior_operations(probe)?;
+        let extent=crate::native_program::value_bytes(probe,b.limits.memory_bytes,0)?;
+        if extent>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: exact frozen Creator behavior fixture".into());}
+        let _inputs=self.reserve_external(extent.checked_mul(3).ok_or("E_LIMIT: retained successor behavior arguments")?)?;
+        // Pure owned operations only. The predecessor is invoked here in
+        // its own authorized context, never registered with the clean child.
+        let prior_contract=successor_contract(self,prior_operation,&[],&[],&[],b)?;
+        let next_contract=successor_contract(child,next_operation,&[],&[],&[],b)?;
+        let run=|session:&NativeSession,operation:&str,b:&mut Budget<'_>|->Result<Value>{
+            let mut inputs=probe["inputs"].clone();
+            if probe["bindRevisionInput"]==true{inputs["revision"]=json!(session.source.revision());}
+            let actual=session.invoke_metered(&json!({"operation":operation,"revision":session.source.revision(),
+                "inputs":inputs,"seed":probe["seed"]}),b,cancel.clone())?;
+            if !actual["dependencies"].as_array().is_some_and(|rows|rows.iter().all(|row|
+                row["namespace"]==session.source.namespace()&&row["revision"]==session.source.revision())){
+                return Err("E_AUTHORITY: separate behavior contrast cannot borrow another executable or unscoped source".into());
+            }
+            Ok(actual)
+        };
+        let prior=run(self,prior_operation,b)?;
+        let extent=crate::native_program::value_bytes(&prior,b.limits.memory_bytes,0)?;
+        let _prior=self.reserve_external(extent.checked_add(1024).ok_or("E_LIMIT: actual predecessor contrast retention")?)?;
+        let next=run(child,next_operation,b)?;
+        qualify_behavior(probe,&prior,&next)?;
+        let pointer=operative::field(probe,"pointer")?;
+        let observe=|session:&NativeSession,contract:&Value,actual:&Value|->Result<Value>{
+            let value=actual["result"].pointer(pointer).ok_or("E_EVALUATION: actual changed provider output")?;
+            Ok(json!({"namespace":session.source.namespace(),"revision":session.source.revision(),
+                "exportClosure":contract["closure"],"receiptDigest":operative::digest("native-successor-behavior-receipt",&actual["receipt"])?,"value":value}))
+        };
+        Ok(json!({"complete":true,"creator":candidate_binding(candidate),"scopeDigest":operative::digest("native-successor-behavior-probe",probe)?,
+            "operations":{"predecessor":prior_operation,"successor":next_operation},"pointer":pointer,
+            "predecessor":observe(self,&prior_contract,&prior)?,"successor":observe(child,&next_contract,&next)?}))
+    }
     fn successor_catalog(&self,child:&NativeSession,b:&mut Budget<'_>)->Result<Value>{
         if child.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9)){return Err("E_EVALUATION: actual successor is not E09".into());}
         let root=child.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual successor profile export")?.object.to_string();
@@ -391,6 +487,7 @@ impl NativeSession{
     }
 
     pub(super) fn creator_successor(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        validate_successor_scope(&state["plan"],configuration)?;
         let requests=frozen_requests(&state["plan"])?;let grants=authorities(configuration,&requests)?;
         let candidate=state["candidate"].clone();let binding=candidate_binding(&candidate);
         if state["successorSuite"].is_null(){
@@ -437,6 +534,7 @@ impl NativeSession{
         state["successor"]=result;state["successor"]["trials"]=state["successorSuite"]["trials"].clone();
         state["successor"]["planDigest"]=state["planDigest"].clone();
         state["successor"]["trialCount"]=json!(requests.len());
+        state["successor"]["changedProviderBehavior"]=state["successorBehavior"].clone();
         validate_successor_admission(state)?;
         state["phase"]=json!("review");Ok(())
     }
@@ -459,6 +557,12 @@ impl NativeSession{
         if !forbidden.contains(self.source.namespace()){return Err("E_PERMISSION: successor absence policy must explicitly include its actual predecessor".into());}
         for namespace in &forbidden{NamespaceId::from_str(namespace)?;}
         executable_sources_absent(&child,self.source.namespace(),&forbidden)?;
+        if state["successorBehavior"].is_null(){
+            let probe=behavior_scope(&state["plan"])?;
+            let behavior=self.successor_behavior(&child,probe,&candidate,b,cancel)?;
+            state["successorBehavior"]=behavior;
+        }
+        check_retained_behavior(&state["plan"],&candidate,&state["successorBehavior"])?;
         let reviewer=operative::field(&host["taskRuntime"]["creator"]["evaluator"],"namespace")?;
         if forbidden.contains(reviewer)||reviewer==child.source.namespace(){return Err("E_EVALUATION: held-out trial reviewer cannot access the predecessor as its evaluator".into());}
         let catalog=self.successor_catalog(&child,b)?;
@@ -516,6 +620,17 @@ impl NativeSession{
 
 #[cfg(test)]mod future_successor_scope{
     use super::*;
+    #[test]fn a_semantically_unchanged_clone_cannot_satisfy_changed_provider_behavior(){
+        let mut plan=json!({"successor":{"behaviorDelta":{"operation":"projection","pointer":"/projected/width",
+            "inputs":{"observed":5},"seed":3,"expected":{"predecessor":8,"successor":10}}}});
+        let before=json!({"result":{"projected":{"width":8}},"receipt":{"source":"prior"}});
+        let cloned=json!({"result":{"projected":{"width":8}},"receipt":{"source":"next"}});
+        let actual=json!({"result":{"projected":{"width":10}},"receipt":{"source":"next"}});
+        assert!(qualify_behavior(behavior_scope(&plan).unwrap(),&before,&cloned).is_err());
+        assert!(qualify_behavior(behavior_scope(&plan).unwrap(),&before,&actual).is_ok());
+        plan["successor"]["behaviorDelta"]["pointer"]=json!("/projected/sourceRevision");
+        assert!(behavior_scope(&plan).is_err());
+    }
     #[test]fn parent_lineage_includes_original_bytes_hidden_behind_prepared_rows_and_companions(){
         use std::sync::atomic::AtomicBool;
         let cancel=AtomicBool::new(false);
