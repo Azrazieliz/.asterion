@@ -5,6 +5,44 @@
 use super::*;
 use sha2::{Digest as HashDigest,Sha256};
 const PAGE:u64=1<<20;
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum ConventionalAuthority{Local,CalibratedStereo,DirectCharacter}
+impl ConventionalAuthority{
+    fn foreign(self)->Option<&'static str>{
+        match self{
+            Self::Local=>None,Self::CalibratedStereo=>Some("independently-observed-calibrated-original-stereo"),
+            Self::DirectCharacter=>Some("explicitly-shareable-direct-signed-k01-editable-scene"),
+        }
+    }
+}
+
+fn retire_unselected_character_view_offer(value:&mut Value){
+    for pointer in ["/nativeCharacterSource","/asset/nativeCharacterSource","/surfaceSourceAsset/nativeCharacterSource"]{
+        if let Some(record)=value.pointer_mut(pointer).and_then(Value::as_object_mut){
+            if record.get("defaultConventionalDiffuseView").is_some_and(|v|!v.is_null()){
+                record.remove("defaultConventionalDiffuseView");
+            }
+        }
+    }
+}
+
+fn compatible_retained_root(value:&Value,depth:usize,b:&mut Budget<'_>)->Result<()>{
+    if depth>64{return Err("E_LIMIT: deeply nested provenance in retained E03 scene".into());}
+    b.charge(1,0)?;
+    match value{
+        Value::Object(map)=>{
+            if map.get("lease").is_some_and(|v|!v.is_null())&&
+                (map.contains_key("lease_epoch")||map.contains_key("generation")){
+                return Err("E_PERMISSION: a durable E03 Character scene cannot contain a live source capability handle".into());
+            }
+            for nested in map.values(){compatible_retained_root(nested,depth+1,b)?;}
+        },
+        Value::Array(rows)=>for nested in rows{compatible_retained_root(nested,depth+1,b)?;},
+        _=>{},
+    }
+    Ok(())
+}
+
 enum MeasuredOptic{Absorption,AffineAbsorption,DirectionalConductor,IdealMirror,DielectricSlab}
 
 fn save_id(owner:NamespaceId,origin:&str,role:&str)->SemanticId{
@@ -119,36 +157,91 @@ impl NativeSession{
         Ok((payload,asset,MeasuredOptic::Absorption))
     }
 
-    /// Conventional Save may persist a stereo reconstruction derived from
-    /// foreign originals only when every admitted lease explicitly permits
-    /// local retention, share and conventional export. A signed producer name
-    /// or a source pin alone is not permission to republish that derivative.
-    fn admit_stereo_save(&self,id:&str,result:&Value,construction:&str,payload:&Value,
-        resource:&str,artifact:&Value,cancel:&AtomicBool)->Result<bool>{
+    /// Reopen only named ordinary foreign-derived authorities with exact
+    /// independent conventional readback and *current* persistence grants.
+    /// A signed producer name, a historic source pin, or a portable preview
+    /// can never confer authority to seal a broader editable scene.
+    fn admit_conventional_save(&self,id:&str,result:&Value,construction:&str,payload:&Value,
+        resource:&str,artifact:&Value,cancel:&AtomicBool)->Result<ConventionalAuthority>{
         let consumption=result["consumption"].as_array().ok_or("E_EVIDENCE: exact E03 source consumption receipts")?;
         if payload["consumption"]!=result["consumption"]||artifact["consumption"]!=result["consumption"]{
             return Err("E_EVIDENCE: one exact source scope for saved native geometry and conventional artifact".into());
         }
-        if consumption.is_empty(){return Ok(false);}
         let producer=operative::field(payload,"surfaceProducer")?;
-        let native=&payload["independentlyMeasuredDepth"];
-        let reopened=&payload["independentReopenedDepth"];
-        if !producer.strip_prefix("produce/calibrated-stereo/").is_some_and(|label|!label.is_empty())||
-            payload["stereoEvidence"]["heldout"]["sha256"].as_str().is_none_or(|s|s.len()!=64)||
-            native["state"]!="independent-original-depth-first-hits"||native["preparedNativeSurface"]!=true||
-            reopened["state"]!="independent-original-depth-first-hits"||reopened["usedActualActiveScene"]!=true||
-            reopened["heldoutUsedForFitting"]!=false||reopened["nativeDepthObservation"]!=*native||
-            reopened["reopenedGlbSha256"]!=artifact["sha256"]||
-            result["outputRights"]["originRevision"]!=self.source.revision()||payload["outputRights"]["originRevision"]!=self.source.revision(){
-            return Err("E_SCOPE: foreign evidence may be retained only by exact independently observed stereo publication".into());
+        let is_character=producer.strip_prefix("produce/from-character/").is_some_and(|label|!label.is_empty());
+        if consumption.is_empty(){
+            if is_character{return Err("E_EVIDENCE: ordinary direct Character retention needs its original live K01 consumption".into());}
+            return Ok(ConventionalAuthority::Local);
         }
+        if result["outputRights"]["originRevision"]!=self.source.revision()||payload["outputRights"]["originRevision"]!=self.source.revision(){
+            return Err("E_STALE: exact source-derived result revision must remain live before publication".into());
+        }
+        let authority=if is_character{
+            let proof=&payload["exportVerification"];
+            let pin=&payload["nativeCharacterSource"];
+            let ns=operative::field(pin,"namespace")?;let revision=operative::field(pin,"revision")?;
+            let operation=operative::field(pin,"providerOperation")?;
+            let exact_hex=|v:&Value|v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit()));
+            if ns==self.source.namespace()||revision=="self"||!operation.starts_with("character.surface.read-")||
+                pin["object"].as_str().is_none_or(str::is_empty)||
+                !exact_hex(&pin["candidateDigest"])||!exact_hex(&pin["bindingGeometryDigest"])||
+                pin["receiverTrainingRequired"]!=false||
+                payload["receiverTrainingRequired"]!=false||payload["canonicalMutation"]!=false||payload["learnedProposalUsed"]!=false||
+                result["conventionalPurpose"]!="editable-interchange"||result["nativeCharacterSource"]!=*pin||
+                payload["asset"]["nativeCharacterSource"]!=*pin||payload["surfaceSourceAsset"]["nativeCharacterSource"]!=*pin||
+                proof["state"]!="verified-structure"||proof["sourceSha256"]!=artifact["sha256"]||
+                proof["explicitGeometryReopened"]!=true||proof["nativeResultUnchanged"]!=true||
+                ["components","materials","joints","inverse_bind_matrices","frame","lengthUnit","matrixConvention","timeline",
+                    "semanticBindings","extras","componentCoordinates","skinConvention","sourceGltf"].iter()
+                    .any(|&field|result[field]!=payload["asset"][field])||
+                !consumption.iter().any(|receipt|receipt["namespace"]==ns&&receipt["revision"]==revision&&
+                    receipt["consumerRevision"]==self.source.revision()&&receipt["leaseOperation"]=="invoke"&&receipt["operation"]==operation){
+                return Err("E_EVIDENCE: exact independently reopened editable K01 scene under its actual signed original authority; a diffuse preview is not an edit source".into());
+            }
+            ConventionalAuthority::DirectCharacter
+        }else{
+            let native=&payload["independentlyMeasuredDepth"];
+            let reopened=&payload["independentReopenedDepth"];
+            if !producer.strip_prefix("produce/calibrated-stereo/").is_some_and(|label|!label.is_empty())||
+                payload["stereoEvidence"]["heldout"]["sha256"].as_str().is_none_or(|s|s.len()!=64)||
+                native["state"]!="independent-original-depth-first-hits"||native["preparedNativeSurface"]!=true||
+                reopened["state"]!="independent-original-depth-first-hits"||reopened["usedActualActiveScene"]!=true||
+                reopened["heldoutUsedForFitting"]!=false||reopened["nativeDepthObservation"]!=*native||
+                reopened["reopenedGlbSha256"]!=artifact["sha256"]{
+                return Err("E_SCOPE: foreign evidence may be retained only by exact independently observed stereo or direct editable K01 publication".into());
+            }
+            ConventionalAuthority::CalibratedStereo
+        };
+        // At least these three separate permissions must have been granted
+        // both when the result was materialized and at the current decision.
         for mode in ["local","share","export"]{
             self.retained_output_right(id,result,mode)?;
             self.retained_output_right(construction,payload,mode)?;
             self.retained_output_right(resource,artifact,mode)?;
             self.check_output_retention(&result["consumption"],mode,cancel)?;
         }
-        Ok(true)
+        Ok(authority)
+    }
+
+    fn recheck_conventional_media(&self,media:&Value,resource:&str,actual:&Value,cancel:&AtomicBool)->Result<()>{
+        if actual["consumption"].as_array().is_some_and(Vec::is_empty){
+            if media.get("retainedAuthorizedOutput").is_some()||media.get("retainedConventionalAuthority").is_some(){
+                return Err("E_EVIDENCE: an ordinary local output carries an unexpected external publication authority".into());
+            }
+            return Ok(());
+        }
+        let id=operative::field(media,"retainedAuthorizedOutput")?;
+        let result=&self.generated.get(id).ok_or("E_REFERENT: exact authorized source-derived output retired")?["payload"];
+        let construction=operative::field(result,"construction")?;
+        let payload=&self.generated.get(construction).ok_or("E_REFERENT: exact independently verified source-derived geometry retired")?["payload"];
+        if result["resource"]!=resource||actual["construction"]!=construction{
+            return Err("E_EVIDENCE: the same retained source asset and GLB must still authorize publication".into());
+        }
+        let authority=self.admit_conventional_save(id,result,construction,payload,resource,actual,cancel)?;
+        if authority.foreign()!=media["retainedConventionalAuthority"].as_str(){
+            return Err("E_EVIDENCE: exact staged external publication authority changed".into());
+        }
+        Ok(())
     }
 
     pub(super) fn native_scene_save_offer(&self,result:&Value)->Option<Value>{
@@ -182,7 +275,7 @@ impl NativeSession{
             return None;
         }
         let cancel=AtomicBool::new(false);
-        self.admit_stereo_save(id,body,construction,payload,resource,artifact,&cancel).ok()?;
+        self.admit_conventional_save(id,body,construction,payload,resource,artifact,&cancel).ok()?;
         let exports=body["exports"].as_array().filter(|rows|rows.len()==1)?;
         if exports[0]["format"]!="glb"||exports[0]["resource"]!=resource{return None;}
         Some(json!({"object":id,"namespace":self.source.namespace(),"revision":self.source.revision()}))
@@ -213,21 +306,13 @@ impl NativeSession{
         let origin=operative::field(media,"actualResource")?;
         let target=operative::field(media,"savedResource")?;
         let (actual,buffer)=self.retained_local_e03_media(origin)?;
-        if !actual["consumption"].as_array().is_some_and(Vec::is_empty){
-            let id=operative::field(media,"retainedStereoOutput")?;
-            let result=&self.generated.get(id).ok_or("E_REFERENT: exact captured stereo output retired")?["payload"];
-            let construction=operative::field(result,"construction")?;
-            let payload=&self.generated.get(construction).ok_or("E_REFERENT: exact stereo geometry retired")?["payload"];
-            if result["resource"]!=origin||actual["construction"]!=construction||
-                !self.admit_stereo_save(id,result,construction,payload,origin,actual,b.cancellation())?{
-                return Err("E_EVIDENCE: exact retained stereo asset and GLB must still authorize publication".into());
-            }
-        }
+        self.recheck_conventional_media(media,origin,actual,b.cancellation())?;
         let saved=&snapshot["objects"][target];
         let descriptor=&saved["payload"];
         if saved["type"]!="native:resource"||saved["authority"]!=self.source.namespace()||
             descriptor["mime"]!=actual["mime"]||descriptor["size"]!=actual["size"]||
-            descriptor["sha256"]!=actual["sha256"]||descriptor["sourceProduction"]["resource"]!=origin{
+            descriptor["sha256"]!=actual["sha256"]||descriptor["sourceProduction"]["resource"]!=origin||
+            descriptor["sourceProduction"]["derivedSceneAuthority"]!=media["retainedConventionalAuthority"]{
             return Err("E_INTEGRITY: exact staged native scene byte binding".into());
         }
         let rows=descriptor["chunks"].as_array().ok_or("E_TYPE: saved E03 GLB page descriptors")?;
@@ -252,7 +337,9 @@ impl NativeSession{
         if actual["sha256"]!=format!("{:x}",total.finalize()){
             return Err("E_INTEGRITY: whole actual retained GLB digest changed".into());
         }
-        Ok(())
+        // Streaming can take long enough for a source lease to expire.
+        self.recheck_conventional_media(media,origin,actual,b.cancellation())
+
     }
 
     pub(super) fn save_local_e03_scene(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -289,7 +376,7 @@ impl NativeSession{
             payload["asset"]["components"].as_array().is_none_or(Vec::is_empty){
             return Err("E_EVIDENCE: the exact independent conventional readback and native metric construction must be retained".into());
         }
-        let retained_stereo=self.admit_stereo_save(output_id,result,old_construction,payload,old_resource,artifact,&cancel)?;
+        let authority=self.admit_conventional_save(output_id,result,old_construction,payload,old_resource,artifact,&cancel)?;
         let export=result["exports"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
             .filter(|row|row["format"]=="glb"&&row["resource"]==old_resource)
             .ok_or("E_EVIDENCE: exact retained producer GLB export")?;
@@ -319,13 +406,22 @@ impl NativeSession{
         }
         let mut origin=json!({"namespace":namespace,"revision":expected,"producer":producer,"object":output_id,
             "construction":old_construction,"resource":old_resource,"glbSha256":artifact["sha256"]});
-        if retained_stereo{
+        if let Some(retention)=authority.foreign(){
+            origin["derivedSceneAuthority"]=json!(retention);
             let mut revisions=BTreeSet::new();
-            for receipt in result["consumption"].as_array().ok_or("E_EVIDENCE: retained stereo source consumption")?{
+            for receipt in result["consumption"].as_array().ok_or("E_EVIDENCE: retained independently authorized source consumption")?{
                 b.charge(1,0)?;
                 revisions.insert((operative::field(receipt,"namespace")?,operative::field(receipt,"revision")?));
             }
             origin["consumedRevisions"]=json!(revisions);
+        }
+        if authority==ConventionalAuthority::DirectCharacter{
+            let pin=&payload["nativeCharacterSource"];
+            origin["canonicalCharacterMutation"]=json!(false);
+            origin["unselectedLiveDiffuseViewOfferRetained"]=json!(false);
+            origin["characterProvider"]=json!({"namespace":pin["namespace"],"revision":pin["revision"],
+                "object":pin["object"],"candidateDigest":pin["candidateDigest"],"bindingGeometryDigest":pin["bindingGeometryDigest"],
+                "providerOperation":pin["providerOperation"]});
         }
         let mut saved_mesh=result.clone();
         let mut saved_native=payload.clone();
@@ -333,6 +429,13 @@ impl NativeSession{
             let object=item.as_object_mut().ok_or("E_TYPE: saved actual E03 result")?;
             for field in ["consumption","outputRights"]{object.remove(field);}
             object.insert("sourceProduction".into(),origin.clone());
+            if authority==ConventionalAuthority::DirectCharacter{
+                // The ordinary result may include an unused, live opt-in
+                // for a different bounded preview. It owns no editable
+                // scene state and is not retained as publishable data.
+                retire_unselected_character_view_offer(item);
+                compatible_retained_root(item,0,b)?;
+            }
         }
         saved_mesh["resource"]=json!(resource_id);saved_mesh["construction"]=json!(construction_id);
         saved_mesh["exports"][0]["resource"]=json!(resource_id);
@@ -346,7 +449,10 @@ impl NativeSession{
             record(&namespace,&construction_id,"owned:E03-construction",saved_native),resource,catalogue];
         let ids=json!({"object":output_id_new,"construction":construction_id,"catalogue":catalogue_id,"resource":resource_id});
         let mut media=json!({"actualResource":old_resource,"savedResource":resource_id});
-        if retained_stereo{media["retainedStereoOutput"]=json!(output_id);}
+        if let Some(retention)=authority.foreign(){
+            media["retainedAuthorizedOutput"]=json!(output_id);
+            media["retainedConventionalAuthority"]=json!(retention);
+        }
         self.stage_local_e03_scene(q,&expected,operation,&namespace,ids,rows,Some(media),
             None,admission,projected,b,cancel)
     }
@@ -494,7 +600,7 @@ impl NativeSession{
             }
             affected.insert(id);
         }
-        if native_only.is_some()||media.as_ref().and_then(|m|m["retainedStereoOutput"].as_str()).is_some(){
+        if native_only.is_some()||media.as_ref().and_then(|m|m["retainedAuthorizedOutput"].as_str()).is_some(){
             let root=self.source.reader.manifest().manifest.exports.get("asterion.profile")
                 .ok_or("E_INCOMPLETE: signed E03 profile root")?.object.to_string();
             let content=objects.get_mut(&root).and_then(|record|record.pointer_mut("/payload/content"))
@@ -517,6 +623,11 @@ impl NativeSession{
             let result=&self.generated.get(id).ok_or("E_REFERENT: measured native Save source retired before decision")?["payload"];
             self.check_output_retention(&result["consumption"],"local",&cancel)?;
             self.check_output_retention(&result["consumption"],"share",&cancel)?;
+        }
+        if let Some(media)=candidate.get("retainedE03Media"){
+            let origin=operative::field(media,"actualResource")?;
+            let (retained,_)=self.retained_local_e03_media(origin)?;
+            self.recheck_conventional_media(media,origin,retained,&cancel)?;
         }
         if operation=="prepare"{
             let mut result=json!({"status":"staged","namespace":namespace,"revision":expected,"candidateRevision":candidate_revision,
