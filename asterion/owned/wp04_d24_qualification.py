@@ -10,6 +10,7 @@ from .contracts import OwnedFault
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
 from .native_experiments import exact_pointer, resolve_observed
+from .wp04_instrument_enrollment import _binding_evaluator
 from .wp04_d24_registered_paint import d24_registered_paint_reference
 from .wp04_d24_temporal_witness import temporal_reference, observe_temporal_reference, validate_visibility_cycle_mask
 
@@ -17,7 +18,7 @@ SCHEMA="asterion.wp04.d24-signed-native-qualification/1"
 OUTPUT="wp04-worked-observation"
 ROOT="/conventional/"+OUTPUT
 PINS=("namespace","revision","signedManifestChunk","closureDigest")
-SOURCES={"original","hair","ribbon","character","theme","art-style","artwork","animation"}
+SOURCES={"original","hair","ribbon","character","theme","art-style","artwork","animation","conformance"}
 ATTACH_AT={"edit":("artwork-original",),
            "animate":("animation-original","animation-hair","animation-ribbon")}
 E01=("new-flat","unclipped-flat","edit")
@@ -73,10 +74,10 @@ def _producer(role, name, product, request, tasks):
 
 def validate_d24_native(native,stages):
     required={"sources","attachments","products","tasks","acceptedObject","acceptedSha256","originalMedia"}
-    if (not isinstance(native,dict) or set(native)!=required or set(native["sources"])!=SOURCES
+    if (not isinstance(native,dict) or set(native)!=required or not isinstance(native["sources"],dict) or set(native["sources"])!=SOURCES
             or set(native["products"])!={*E01,*E04} or set(native["tasks"])!=set(E04)
             or set(native["attachments"])!=set(sum(ATTACH_AT.values(),()))):
-        _fail("actual original, K01, K03, K04, E01, two K06 and both durable E04 admissions are required")
+        _fail("actual original, K01, K03, K04, E01, two K06, independent conformance and both durable E04 admissions are required")
     sources=native["sources"]
     for role,record in sources.items():
         fields=set(PINS)
@@ -88,7 +89,7 @@ def validate_d24_native(native,stages):
                 or not all(_sha(record[key]) for key in PINS[1:]) or role in {"hair","ribbon","character"} and
                 not record["object"].startswith(record["namespace"]+":")):
             _fail("one participating file lacks its exact independent signed source")
-    if len({s["namespace"] for s in sources.values()})!=len(sources):
+    if any(len({s[key] for s in sources.values()})!=len(sources) for key in ("namespace","revision")):
         _fail("the noncanonical original, all Knowledge and receiving files have independent owner namespaces")
     for slot,attachment in native["attachments"].items():
         receiver,role=slot.split("-",1)
@@ -99,6 +100,9 @@ def validate_d24_native(native,stages):
                 or not isinstance(attachment["policy"].get("activeLease"),str) or not attachment["policy"]["activeLease"]
                 or receiver not in ("artwork","animation")):
             _fail("an owner grant cannot substitute another exact signed clip")
+        if role in {"hair","ribbon"} and any(not _binding_evaluator(attachment,pin[key],sources["conformance"])
+                for key in ("operation","verifyOperation")):
+            _fail("both Motion sampling and phase verification must pin the separately signed conformance file")
     if (not isinstance(native["acceptedObject"],str) or not native["acceptedObject"].startswith(sources["original"]["namespace"]+":")
             or not _sha(native["acceptedSha256"])
             or set(native["originalMedia"])!={"original-plate","editable-mask","semantic-mark-mask","motion-mask"}
@@ -422,6 +426,20 @@ def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
         if (not _scope_subset(expected,pin) or row.get("authority")!="authorized-for-observation"
                 or row.get("materialized") is not True):
             _fail("working source and both ordinary producers must match exact independently observed signed pin")
+    grants=native["executionScope"]["hostGrants"]
+    def authority(rows):
+        return [(p["namespace"],p["revision"]) for p in rows]
+    motion_mounts={(sources[role]["namespace"],sources[role]["revision"])
+                   for role in ("original","hair","ribbon","conformance")}
+    opened=authority(grants["animation"]["openingDependencies"])
+    original=(sources["original"]["namespace"],sources["original"]["revision"])
+    evaluator=(sources["conformance"]["namespace"],sources["conformance"]["revision"])
+    if (len(opened)!=len(motion_mounts) or set(opened)!=motion_mounts
+            or authority(grants["artwork"]["openingDependencies"])!=[original]
+            or grants["conformance"]["openingDependencies"] or grants["conformance"]["taskFileGrants"]
+            or not grants["animation"]["taskFileGrants"]
+            or any(authority(rows).count(evaluator)!=1 for rows in grants["animation"]["taskFileGrants"].values())):
+        _fail("draft E01 must remain separate from the exact read-only conformance mounted by both E04 runtimes")
     originals={key:records[key]["sha256"] for key in enrolled["originalMedia"]}
     if any(originals[key]!=entry["sha256"] for key,entry in enrolled["originalMedia"].items()):
         _fail("an independently decoded original/mask does not match its enrolled raw bytes")

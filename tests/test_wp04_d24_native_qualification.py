@@ -42,6 +42,12 @@ def _source_recipe():
         source=sources[slot.split("-",1)[1]]
         attachments[slot]={"method":"clipAttach","namespace":source["namespace"],"revision":source["revision"],
                            "manifestChunk":source["signedManifestChunk"],"policy":{"activeLease":slot+":owner-lease"}}
+        if slot in ("animation-hair","animation-ribbon"):
+            conformance=sources["conformance"]
+            attachments[slot]["policy"]["bindings"]={
+                source[key]:{"evaluatorNamespace":conformance["namespace"],
+                             "witness":{"evaluator_revision":conformance["revision"]}}
+                for key in ("operation","verifyOperation")}
     original_media={role:{"witnessObject":"original:witness:"+role,"resource":"original:raw:"+role,"sha256":str(i)*64}
                     for i,role in enumerate(("original-plate","editable-mask","semantic-mark-mask","motion-mask"),1)}
     def query(object_id):
@@ -152,6 +158,14 @@ def test_d24_exact_ribbon_core_has_independent_raw_source_and_euclidean_support(
             maximum_band_distance_squared(area,allowed,width,height,budget)
 
 
+def test_d24_rejects_a_motion_phase_witness_from_a_different_signed_evaluator_revision():
+    case=_source_recipe()
+    wrong=case["native"]["attachments"]["animation-ribbon"]["policy"]["bindings"]["motion.verify-cycle"]
+    wrong["witness"]["evaluator_revision"]="0"*64
+    with pytest.raises(OwnedFault,match="separately signed conformance"):
+        compile_d24_qualification(**case)
+
+
 def test_d24_actual_loss_and_return_observables_are_sealed_separately_from_producer_controls():
     from asterion.owned.wp04_d24_temporal_witness import SCHEMA
 
@@ -209,9 +223,11 @@ def _hosts(original,case,root):
     files={}
     for role,record in original.items():
         options=deepcopy(record["options"])
+        if role=="conformance":
+            assert not any(options.get(key) for key in ("edit","construct","signingKeyFile","dependencies","taskRuntime","publication"))
         if role in {"artwork","animation"}:
             options["edit"]=True
-            deps=("original",) if role=="artwork" else ("original","hair","ribbon")
+            deps=("original",) if role=="artwork" else ("original","hair","ribbon","conformance")
             options["dependencies"]=[{"path":locations[dep],"revision":original[dep]["revision"]} for dep in deps]
         caps={}
         if role=="animation":

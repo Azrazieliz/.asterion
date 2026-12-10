@@ -254,6 +254,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
     if not isinstance(exports, dict) or set(exports) != set(outputs) or not isinstance(readers, dict) or set(readers) != set(outputs):
         fail("Worked trace needs every actual conventional output and independent reader", fixture=fixture)
     fixed = set(_FIXED[fixture]) | set(immutable_receivers)
+    if d24_native is not None:
+        fixed.add("conformance")
     if d08_enrollment is not None:
         fixed.add("original")
     if _PRIMARY[fixture] in fixed and fixture == "D08":
