@@ -30,15 +30,15 @@ impl Window{
     }
 }
 #[derive(Clone,Copy)]
-struct Profile{frames:usize,channels:usize,packet_frames:usize,packet_bytes:usize,metadata:usize,metadata_workspace:usize}
+struct Profile{frames:usize,channels:usize,packet_frames:usize,packet_bytes:usize,metadata:usize,metadata_workspace:usize,complete:bool}
 fn product(a:usize,z:usize)->Result<usize>{a.checked_mul(z).ok_or_else(||"E_LIMIT: audio extent".into())}
 fn read_exact<const N:usize>(source:&mut impl ImageByteSource,offset:usize)->Result<[u8;N]>{let mut a=[0u8;N];source.read_at(offset,&mut a)?;Ok(a)}
-fn result(window:Option<Window>,channels:usize,frames:usize,rate:u32,sha:&str,values:Vec<f32>,mut native:Value)->Result<Value>{
+fn result(window:Option<Window>,channels:usize,frames:usize,rate:u32,sha:&str,values:Vec<f32>,complete:bool,mut native:Value)->Result<Value>{
     let source_shape=json!([1,channels,frames]);
     native["sourceShape"]=source_shape.clone();
     native["originalResourcePreserved"]=json!(true);
     native["fullOriginalCompressedProjectionRetained"]=json!(false);
-    native["fullDecodedAudioRetained"]=json!(false);
+    native["fullDecodedAudioRetained"]=json!(complete);
     let audio=if let Some(w)=window{
         if w.origin[0]>=channels||w.origin[1]>=frames{return Err("E_SCOPE: actual original audio window origin".into());}
         let valid=[w.extent[0].min(channels-w.origin[0]),w.extent[1].min(frames-w.origin[1])];
@@ -53,6 +53,25 @@ fn window_buffer(window:Option<Window>,b:&mut owned_inference::Budget)->Result<V
     let n=if let Some(w)=window{product(w.extent[0],w.extent[1])?}else{0};
     b.reserve(u64::try_from(n)?.checked_mul(68).ok_or("E_LIMIT: audio window memory")?)?;
     let mut out=Vec::new();out.try_reserve_exact(n)?;out.resize(n,0.);Ok(out)
+}
+fn append_complete_pcm(pcm:&mut Vec<f32>,samples:&[f32],b:&mut owned_inference::Budget)->Result<()>{
+    let needed=pcm.len().checked_add(samples.len()).ok_or("E_LIMIT: actual complete PCM extent")?;
+    let old=pcm.capacity();
+    if needed>old{
+        let growth=needed.checked_next_power_of_two().unwrap_or(needed);
+        let width=std::mem::size_of::<f32>();
+        let growth_bytes=u64::try_from(product(growth,width)?)?;
+        let capacity=if growth_bytes<=b.max_bytes.saturating_sub(b.live_bytes){growth}else{needed};
+        let reserved=u64::try_from(product(capacity,width)?)?;
+        // Reserve both old and replacement storage until the allocator
+        // returns the new buffer. The decoded packet is separately admitted.
+        b.reserve(reserved)?;
+        pcm.try_reserve_exact(capacity-pcm.len())?;
+        let actual=u64::try_from(product(pcm.capacity(),width)?)?;
+        if actual>reserved{b.reserve(actual-reserved)?;}else{b.release(reserved-actual);}
+        b.release(u64::try_from(product(old,width)?)?);
+    }
+    pcm.extend_from_slice(samples);Ok(())
 }
 fn clock_digest_update(hash:&mut Sha256,ts:u64,dur:u64,trim_start:u32,trim_end:u32,first:usize,frames:usize){
     hash.update(ts.to_le_bytes());hash.update(dur.to_le_bytes());hash.update(trim_start.to_le_bytes());hash.update(trim_end.to_le_bytes());
@@ -154,7 +173,8 @@ fn decode_wave(source:&mut impl ImageByteSource,profile:Profile,window:Option<Wi
     b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
     if track.is_some_and(|id|id!=0){return Err("E_NOT_FOUND: original WAVE track".into());}
     let w=wave_header(source,profile,b,c)?;
-    let window=window.map(|v|v.with_actual_channels(w.channels)).transpose()?;
+    let window=if profile.complete{Some(Window{origin:[0,0],extent:[w.channels,w.frames],exact:true})}
+        else{window.map(|v|v.with_actual_channels(w.channels)).transpose()?};
     if window.is_some_and(|v|v.exact&&v.origin[1].checked_add(v.extent[1]).is_none_or(|stop|stop>w.frames)){
         return Err("E_SCOPE: exact source audio interval exceeds the original WAVE clock".into());
     }
@@ -180,7 +200,7 @@ fn decode_wave(source:&mut impl ImageByteSource,profile:Profile,window:Option<Wi
         at+=count;
     }
     let mut hash=Sha256::new();hash.update(b"ASTERION/audio-packet-clock/v1");clock_digest_update(&mut hash,0,w.frames as u64,0,0,0,w.frames);
-    result(window,w.channels,w.frames,w.rate,sha,values,json!({"track":0,"channelMask":w.mask,
+    result(window,w.channels,w.frames,w.rate,sha,values,profile.complete,json!({"track":0,"channelMask":w.mask,
         "timeBase":{"numerator":1,"denominator":w.rate},"startTimestamp":0,"packetClockDigest":format!("{:x}",hash.finalize()),
         "packetCount":1,"packets":if window.is_some(){json!([{"timestamp":0,"duration":w.frames,"firstSample":0,"decodedSamples":w.frames,"trimStart":0,"trimEnd":0}])}else{json!([])},
         "declaredFrames":w.frames,"sampleBits":w.bits,"validBits":w.valid_bits,"encoding":if w.floating{"ieee-float"}else{"linear-pcm"},
@@ -213,7 +233,7 @@ impl MediaSource for RangeSource{fn is_seekable(&self)->bool{true}fn byte_len(&s
 
 fn decode_compressed(source:RangeSource,profile:Profile,mut window:Option<Window>,track:Option<u32>,sha:&str,
     b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
-    let mut values=Vec::new();
+    let mut values=Vec::new();let mut complete_pcm=Vec::new();
     let scratch=(profile.packet_frames as u64).checked_mul(profile.channels as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: compressed audio packet scratch")?;
     b.reserve(scratch.checked_add(profile.packet_bytes as u64).and_then(|v|v.checked_add((profile.metadata_workspace as u64).checked_mul(8)?)).and_then(|v|v.checked_add(2<<20)).ok_or("E_LIMIT: original audio decoder workspace")?)?;
     let stream=MediaSourceStream::new(Box::new(source),Default::default());
@@ -265,6 +285,7 @@ fn decode_compressed(source:RangeSource,profile:Profile,mut window:Option<Window
                 }}
             }
         }
+        if profile.complete{append_complete_pcm(&mut complete_pcm,samples.samples(),b)?;}
         let ts=packet.ts();let dur=packet.dur();let ts_end=ts.checked_add(dur).ok_or("E_LIMIT: actual packet clock")?;
         if previous_end.is_some_and(|previous|ts!=previous){discontinuities+=1;}
         previous_end=Some(ts_end);packets+=1;
@@ -281,7 +302,18 @@ fn decode_compressed(source:RangeSource,profile:Profile,mut window:Option<Window
     if let(Some(expected),Some(clock))=(params.n_frames,params.time_base){
         if u64::from(clock.numer)*u64::from(rate)==u64::from(clock.denom)&&expected!=frames as u64{return Err("E_TRUNCATED: original audio does not cover its declared sample clock".into());}
     }
-    result(window,channels,frames,rate,sha,values,json!({"track":id,"channelMask":params.channels.map(|v|v.bits()),
+    if profile.complete{
+        if complete_pcm.len()!=product(channels,frames)?{return Err("E_INTEGRITY: actual complete PCM sample coverage".into());}
+        window=Some(Window{origin:[0,0],extent:[channels,frames],exact:true});
+        values=window_buffer(window,b)?;
+        for (frame,row) in complete_pcm.chunks_exact(channels).enumerate(){
+            b.charge(u64::try_from(channels)?,c)?;
+            for (channel,&value) in row.iter().enumerate(){values[channel*frames+frame]=value;}
+        }
+        let retained=u64::try_from(product(complete_pcm.capacity(),std::mem::size_of::<f32>())?)?;
+        drop(complete_pcm);b.release(retained);
+    }
+    result(window,channels,frames,rate,sha,values,profile.complete,json!({"track":id,"channelMask":params.channels.map(|v|v.bits()),
         "timeBase":params.time_base.map(|v|json!({"numerator":v.numer,"denominator":v.denom})),
         "startTimestamp":params.start_ts,"packetClockDigest":format!("{:x}",hash.finalize()),"packetCount":packets,
         "packetClockDiscontinuities":discontinuities,"packets":selected_clock,"checksumVerified":verified,
@@ -365,9 +397,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
     let block=usize::try_from((1u64<<20).min(read_cap/8).min(b.limits.output_bytes))?;
     if block==0||read_cap<131072{return Err("E_BUDGET: bounded original audio range cache".into());}
     let metadata=usize::try_from(optional_positive(q,"maximumMetadataBytes",numeric_cap/16)?)?;
-    let mut profile=Profile{frames,channels,packet_frames,packet_bytes,metadata,metadata_workspace:0};
+    let mut profile=Profile{frames,channels,packet_frames,packet_bytes,metadata,metadata_workspace:0,complete:q["mode"]=="complete"};
     let track=q.get("track").filter(|v|!v.is_null()).map(|v|->Result<u32>{Ok(u32::try_from(v.as_u64().ok_or("E_TYPE: explicit original audio track")?)?)}).transpose()?;
-    let window=match q["mode"].as_str(){Some("describe")=>None,Some("window"|"exact-window")=>{
+    let window=match q["mode"].as_str(){Some("describe"|"complete")=>None,Some("window"|"exact-window")=>{
         let origin=pair(&q["origin"])?;let extent=pair(&q["conditioningExtent"])?;
         let exact=q["mode"]=="exact-window";
         if extent[1]==0||(extent[0]==0&&(!exact||origin[0]!=0))||extent[0]>channels||extent[1]>frames
@@ -425,6 +457,34 @@ mod future_tests{
     use super::*;
     use crate::operative::Limits;
     #[test]
+    fn complete_authenticated_flac_returns_one_source_clock_and_actual_planar_codes()->Result<()>{
+        let c=AtomicBool::new(false);
+        let samples:Vec<f32>=(0..1024).map(|i|if i%8==0{0.}else if i<512{(i%8)as f32/16.}else{-(i%8)as f32/16.}).collect();
+        let program=json!({"schema":"asterion.codec/1","format":"flac","input":"signal","layout":"NCT",
+            "sampleRate":8000,"bitDepth":16,"blockSize":256,"predictorOrder":4});
+        let mut export=owned_inference::Budget::new(32<<20,10_000_000);
+        let encoded=crate::owned_codec::encode(&program,&json!({"signal":{"shape":[1,2,512],"values":samples}}),&mut export,&c)?;
+        let raw:Vec<u8>=encoded["bytes"]["nativeBytes"].as_array().ok_or("expected actual FLAC octets")?.iter()
+            .map(|v|u8::try_from(v.as_u64().unwrap()).unwrap()).collect();
+        let info=json!({"size":raw.len(),"sha256":format!("{:x}",Sha256::digest(&raw)),"mime":"audio/flac"});
+        let mut q=json!({"mode":"complete","track":0,"maximumSourceBytes":65536,"maximumFrames":512,
+            "maximumChannels":4,"maximumPacketFrames":512});
+        let mut b=Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:16<<20,..Default::default()},&c);
+        let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{b.charge(1,z-a)?;Ok(raw[a as usize..z as usize].to_vec())};
+        let actual=condition(&q,&info,&mut b,read)?;
+        assert_eq!(actual["audio"]["shape"],json!([1,2,512]));
+        assert_eq!(actual["audio"]["values"],json!(samples));
+        assert_eq!(actual["native"]["fullDecodedAudioRetained"],true);
+        assert_eq!(actual["native"]["fullOriginalCompressedProjectionRetained"],false);
+        q["mode"]=json!("describe");let description=condition(&q,&info,&mut b,read)?;
+        assert_eq!(actual["native"]["packetClockDigest"],description["native"]["packetClockDigest"]);
+        assert_eq!(actual["native"]["packetCount"],description["native"]["packetCount"]);
+        q["mode"]=json!("complete");q["maximumFrames"]=json!(511);
+        assert!(condition(&q,&info,&mut b,read).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn exact_authenticated_wave_windows_preserve_sample_order_and_padding()->Result<()>{
         let samples=[-32768i16,16384,0,-16384,32767,0];
         let mut raw=b"RIFF".to_vec();raw.extend(48u32.to_le_bytes());raw.extend(b"WAVEfmt ");raw.extend(16u32.to_le_bytes());
@@ -461,7 +521,12 @@ mod future_tests{
         assert!(condition(&q,&info,&mut b,read).is_err());
         q["conditioningExtent"]=json!([0,2]);
         assert!(condition(&q,&info,&mut b,read).is_err());
-        q["origin"]=json!([0,1]);
+        q["mode"]=json!("complete");
+        let complete=condition(&q,&info,&mut b,read)?;
+        assert_eq!(complete["audio"]["shape"],json!([1,2,3]));
+        assert_eq!(complete["audio"]["values"],json!([-1.,0.,32767.0f32/32768.,0.5,-0.5,0.]));
+        assert_eq!(complete["native"]["packetClockDigest"],desc["native"]["packetClockDigest"]);
+        assert_eq!(complete["native"]["fullDecodedAudioRetained"],true);
         let mut wrong=info.clone();wrong["sha256"]=json!("0".repeat(64));
         assert!(condition(&q,&wrong,&mut b,read).is_err());Ok(())
     }

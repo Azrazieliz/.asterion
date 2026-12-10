@@ -66,6 +66,22 @@ def audio_window_functions(plan):
     }
 
 
+def complete_audio_request(handle, track, limits, maximum_source_bytes):
+    """Bounded complete PCM for operations that actually consume all samples.
+
+    The native query authenticates the source revision and clock by range,
+    without ever materializing a compressed-octet projection.
+    """
+    required = ("maximumFrames", "maximumChannels", "maximumPacketFrames")
+    if (type(maximum_source_bytes) is not int or maximum_source_bytes <= 0
+            or any(type(limits.get(k)) is not int or limits[k] <= 0 for k in required)):
+        raise OwnedFault("invalid_observation_profile", "Actual complete PCM source limits required")
+    admitted = {k: const(limits[k]) for k in (*required, "maximumPacketBytes", "maximumMetadataBytes") if k in limits}
+    return {"op":"native.query", "request":scoped_request(handle, operation=const("conditionAudio"),
+        id=get(handle,"/object"), mode=const("complete"), track=track,
+        maximumSourceBytes=const(maximum_source_bytes), **admitted)}
+
+
 def audio_interval_functions(limits, maximum_source_bytes):
     """Actual source-described rectangular PCM reads shared by specialists.
 

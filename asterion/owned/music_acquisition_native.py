@@ -2,6 +2,7 @@
 from math import isfinite
 
 from .contracts import OwnedFault
+from .audio_window_native import complete_audio_request
 from .production_native import length, native_invocation, resource_functions, scoped_request
 from .resolver_native import at, bind, branch, call, compare, const, get, record, require, var
 
@@ -72,10 +73,9 @@ def acquire_contract(operation):
     return c
 
 
-def original_audio_bindings(namespace, plan, decoder, inputs):
-    """Admit size, verify exact original bytes, then decode the same source."""
+def original_audio_bindings(_namespace, plan, _decoder, inputs):
+    """Admit the authorized source and retain complete PCM, not encoded bytes."""
     handle,sha=get(inputs,"/resource"),get(inputs,"/originalSha256")
-    original_bytes=get(var("original"),"/bytes")
     return [
         ("metadata",get({"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),
             id=get(handle,"/object"))},"/info")),
@@ -83,10 +83,7 @@ def original_audio_bindings(namespace, plan, decoder, inputs):
             compare("gt",get(var("metadata"),"/size"),const(0)),
             compare("le",get(var("metadata"),"/size"),const(plan["maximum_source_bytes"]))]},
             const(True),"exact-retained-authorized-source-size-and-revision")),
-        ("original",call("read_resource_bounded",handle,const(plan["maximum_source_bytes"]))),
-        ("bound",require({"op":"and","items":[compare("eq",get(var("original"),"/metadata/sha256"),sha),
-            compare("eq",{"op":"bytes.sha256","bytes":original_bytes},sha)]},const(True),"actual-original-PCM-source-bytes")),
-        ("decoded",get(native_invocation(namespace,decoder,record(bytes=original_bytes,track=get(inputs,"/track",None))),"/result")),
+        ("decoded",complete_audio_request(handle,get(inputs,"/track",None),plan["source_audio_limits"],plan["maximum_source_bytes"])),
         ("decoded",require(compare("eq",get(var("decoded"),"/sourceSha256"),sha),var("decoded"),"decoder-observed-the-exact-original")),
     ]
 

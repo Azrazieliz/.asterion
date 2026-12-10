@@ -2,6 +2,7 @@
 from math import isfinite
 
 from .contracts import OwnedFault
+from .audio_window_native import complete_audio_request
 from .production_native import length,native_invocation,resource_functions,scoped_request,uuid_functions
 from .resolver_native import array,at,bind,branch,call,compare,concat,const,get,map_,record,require,var
 
@@ -56,9 +57,7 @@ def decompose_program(namespace,plan,operations):
             compare("le",get(var("metadata"),"/size"),const(plan["maximum_source_bytes"])),
             {"op":"or","items":[compare("eq",get(inputs,"/originalSha256",None),const(None)),
                 compare("eq",get(inputs,"/originalSha256",None),var("digest"))]}),const(True),"bounded-exact-original-sound-resource")),
-        ("bytes",get(call("read_resource",original),"/bytes")),
-        ("verified",require(compare("eq",{"op":"bytes.sha256","value":var("bytes")},var("digest")),const(True),"verified-original-sound-bytes")),
-        ("decoded",invoke("decode",bytes=var("bytes"),track=get(inputs,"/track",None))),
+        ("decoded",complete_audio_request(original,get(inputs,"/track",None),plan["source_audio_limits"],plan["maximum_source_bytes"])),
         ("admitted_clock",require(both(compare("eq",get(var("decoded"),"/sourceSha256"),var("digest")),
             compare("eq",get(var("decoded"),"/sampleRate"),const(plan["sample_rate"]))),const(True),"exact-original-and-E05-profile-sample-clock")),
         ("decomposed",invoke("separate",signal=get(var("decoded"),"/audio"),sampleRate=const(plan["sample_rate"]),rank=get(inputs,"/rank"))),

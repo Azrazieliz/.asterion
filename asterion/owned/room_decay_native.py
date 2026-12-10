@@ -6,7 +6,8 @@ from math import isfinite
 
 from ..knowledge_providers import C,V,I,G,Q,R,L,T,Call,Map,Len,Both,Require,Program
 from .contracts import OwnedFault
-from .production_native import resource_functions,native_invocation
+from .production_native import resource_functions
+from .audio_window_native import complete_audio_request
 
 
 def room_decay_policy(value,physical,rate):
@@ -48,9 +49,11 @@ def room_decay_policy(value,physical,rate):
     return result
 
 
-def compile_room_decay(namespace,plan,operations):
+def compile_room_decay(_namespace,plan,_operations):
     p=plan["room_decay_policy"]
-    decode=operations[plan["entries"]["audio_decode"]]
+    limits=dict(plan["source_audio_limits"])
+    limits["maximumFrames"]=min(limits["maximumFrames"],p["maximumSamples"])
+    limits["maximumChannels"]=min(limits["maximumChannels"],p["maximumChannels"])
     functions=resource_functions()
     source=V("source")
     calibration=I("/calibration")
@@ -70,12 +73,9 @@ def compile_room_decay(namespace,plan,operations):
             Q("eq",G(V("descriptor"),"/sha256"),G(source,"/sha256")),
             Q("eq",G(V("measurement"),"/sourceSha256"),G(source,"/sha256")),
             Q("le",G(V("descriptor"),"/size"),C(p["maximumSourceBytes"]))),C(True),"scoped-measured-room-impulse-origin")),
-        ("read",Call("read_resource",G(V("native"),"/source"))),
-        ("digest",Require(Both(Q("eq",G(V("read"),"/metadata/size"),G(V("descriptor"),"/size")),
-            Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(source,"/sha256"))),C(True),
-            "unchanged-measured-room-response-original")),
-        ("decoded",G(native_invocation(namespace,decode,R(bytes=G(V("read"),"/bytes"),track=G(source,"/native/track",C(None)))),"/result")),
-        ("clock",Require(Both(Q("eq",G(V("decoded"),"/sampleRate"),C(plan["sample_rate"])),
+        ("decoded",complete_audio_request(G(V("native"),"/source"),G(source,"/native/track",C(None)),limits,p["maximumSourceBytes"])),
+        ("clock",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(source,"/sha256")),
+            Q("eq",G(V("decoded"),"/sampleRate"),C(plan["sample_rate"])),
             Q("eq",G(V("decoded"),"/audio/shape/1"),Len(G(calibration,"/receiverLayout")))),C(True),
             "exact-measured-room-clock-and-ordered-receiver-map"))],
         R(id=G(source,"/root"),sourceWork=G(V("measurement"),"/sourceWork"),sourceRevision=G(source,"/sha256"),

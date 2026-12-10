@@ -1,7 +1,7 @@
 """Short Sound production conditioned on actual authorized original audio."""
 from .identification_native import filter_,keys
 from .production_native import integer,length,native_invocation,scoped_request
-from .audio_window_native import audio_interval_functions
+from .audio_window_native import audio_interval_functions,complete_audio_request
 from .resolver_native import const,var,record,get,at,bind,branch,call,compare,map_,require,function,merge
 
 
@@ -25,10 +25,8 @@ def reference_functions(namespace,plan,entries):
             ("local",require({"op":"not","value":compare("in",var("role"),keys(var("bindings")))},const(True),
                 "reference-condition-an-owned-Sound-role-not-a-clipped-producer")),
             ("start",branch(compare("eq",var("window"),const(None)),const(0),get(var("window"),"/startSample"))),
-            ("audio",branch(compare("eq",var("window"),const(None)),bind([
-                ("description",call("audio.resource.describe",source,get(source,"/track",None))),
-            ],call("audio.resource.interval",source,var("description"),const(0),
-                get(var("description"),"/audio/shape/1"),const(0),get(var("description"),"/audio/shape/2"))),
+            ("audio",branch(compare("eq",var("window"),const(None)),
+                complete_audio_request(source,get(source,"/track",None),plan["source_audio_limits"],plan["maximum_source_bytes"]),
                 call("audio.resource.exact_interval",source,get(source,"/track",None),const(0),const(0),
                     var("start"),get(var("window"),"/endSample")))),
             ("end",branch(compare("eq",var("window"),const(None)),get(var("audio"),"/native/sourceShape/2"),get(var("window"),"/endSample"))),
