@@ -177,7 +177,10 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     const MAPS:[&str;10]=["normalTexture","occlusionTexture","metallicRoughnessTexture","emissiveTexture",
         "baseColorTexture","specularTexture","specularColorTexture","clearcoatTexture","clearcoatRoughnessTexture","clearcoatNormalTexture"];
-    let materials=array(&expected["materials"])?;let actual=array(&decoded["document"]["materials"])?;
+    // glTF omits an empty material catalog; absence must mean zero entries,
+    // not a failed observation. Nonempty catalogs still require exact counts.
+    let materials=match expected.get("materials"){Some(value)=>array(value)?.as_slice(),None=>&[]};
+    let actual=optional_material_array(&decoded["document"]["materials"])?;
     if materials.len()!=actual.len(){return Err("E_EXPORT: complete native material catalog changed".into());}
     let original_doc=&expected["sourceGltf"]["document"];
     let old_textures=optional_material_array(&original_doc["textures"])?;
@@ -1487,6 +1490,18 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
 #[cfg(test)]
 mod wp04_scene_source_tests{
     use super::*;
+    #[test]
+    fn omitted_empty_material_catalog_is_observed_without_fabricating_materials(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let source=json!({"components":[{"id":"surface","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]]}],"joints":[],"materials":[]});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let encoded=crate::owned_codec::encode(&codec,&json!({"actual":source}),&mut b,&c).unwrap();
+        let mut decoded=crate::owned_codec::decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        assert!(decoded["document"].get("materials").is_none());
+        assert_eq!(verify_materials(&source,&decoded,&mut b,&c).unwrap()["materialCount"],0);
+        decoded["document"]["materials"]=json!([{"name":"unrequested"}]);
+        assert!(verify_materials(&source,&decoded,&mut b,&c).is_err());
+    }
     #[test]
     fn exact_face_material_edit_survives_reopen_and_rejects_reassigned_indices(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
