@@ -670,7 +670,7 @@ def _validated_window_policy(value,extent,factor):
             if type(material["maximumNeighbourCandidates"]) is not int or not 1<=material["maximumNeighbourCandidates"]<=65536:
                 raise OwnedFault("invalid_material_charts","Noncoincident material checks need bounded neighbourhood search authority")
             if material["coordinateCharts"]!=[] or material["schema"].endswith("/5"):
-                _check_material_charts(material["coordinateCharts"],extent,cross_occluder=material["schema"].endswith("/10","/11"))
+                _check_material_charts(material["coordinateCharts"],extent,cross_occluder=material["schema"].endswith(("/10","/11")))
         if (material["schema"].endswith(("/6","/7","/8","/9","/10","/11"))
                 and not (inferred is not None and not registered and material["isolatedBackings"]==[])):
             _check_isolated_backings(material["isolatedBackings"],extent,material["maximumIsolatedBackingSamples"],

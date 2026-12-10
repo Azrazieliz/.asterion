@@ -86,9 +86,9 @@ def install_publication(assembly, layer_names, witnesses):
     record=V("slot-record")
     save=L([("slot-record",At(G(candidate,"/objects"),C(slot))),
         ("next-value",R(schema=C(SCHEMA),state=C("retained-original-bound-correspondence"),body=V("body"),digest=_digest(V("body")))),
-        ("new-record",Merge(record,R(payload=Merge(G(record,"/payload"),R(correspondence=V("next-value"))))),
+        ("new-record",Merge(record,R(payload=Merge(G(record,"/payload"),R(correspondence=V("next-value")))))),
         ("new-candidate",Merge(candidate,R(objects=Merge(G(candidate,"/objects"),
-            {"op":"object","entries":List(List(C(slot),V("new-record")))})))))],
+            {"op":"object","entries":List(List(C(slot),V("new-record")))}))))],
         _receipt(V("new-candidate"),slot,acquired=True))
     acquire=L([
         ("layer",Require(Both(Q("eq",G(incoming,"/schema"),C(SCHEMA)),

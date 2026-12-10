@@ -128,7 +128,7 @@ mod tests{
         }
         let view=View{width:20,height:20,matrix:[[16.,0.,10.,0.],[0.,16.,10.,0.],[0.,0.,1.,0.]],
             integral:vec![],silhouette:known,unknown:None,mask_provenance:Value::Null,depth_provenance:Value::Null,
-            front_depth:Some(DepthField::Registered(super::super::depth::DepthRaster::fixture(depth,0.01,0.,0.01,vec![0]))),source:"pinned-independent-depth",heldout:true};
+            front_depth:Some(DepthField::Registered(super::super::super::depth::DepthRaster::fixture(depth,0.01,0.,0.01,vec![0]))),source:"pinned-independent-depth",heldout:true};
         let profile=json!({"maximumHeldoutDepthPixels":3,"maximumDepthErrorMetres":0.005,"minimumComparableFraction":1.,
             "minimumAgreementFraction":1.,"maximumMismatchFraction":0.});
         let first=[[-1.,-1.,4.],[-1.,1.,4.],[1.,-1.,4.]];

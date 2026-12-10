@@ -289,7 +289,7 @@ pub(crate) fn recover(asset:&Value,surface:&Value,rest:&Value,moved:&Value,reque
             components.push(json!({"component":part["id"],"mode":if moving{"articulated"}else{"rigid-independent"}}));
         }
         if saw!=[true,true]{return Err("E_SCOPE: actual reconstructed bearing surface parts not present".into());}
-        let evidence=pose_proof.iter().filter(|row|row["role"]=="heldout").map(|row|&row["originalAlternative"]["originalSha256"]).collect::<Vec<_>>();
+        let evidence=array(&pose_proof)?.iter().filter(|row|row["role"]=="heldout").map(|row|&row["originalAlternative"]["originalSha256"]).collect::<Vec<_>>();
         let required=json!({"components":components,"jointAnchors":[],"poses":[{"id":pose["registeredPoseSha256"],
             "partition":"heldout","independent":true,"evidence":evidence,"joints":[stationary,rotated]}]});
         let observation=json!({"schema":"asterion.original-depth-bearing-axis/1","fitAndHeldoutOriginalRings":rings,

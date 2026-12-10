@@ -1204,8 +1204,9 @@ fn nearest_edges<'a>(request:&'a Value,source:&Value,geometry:&Value,material:Co
                     std::cmp::Ordering::Less=>{},
                 }
             }
-            b.reserve(super::super::held(&candidate.constraint,b,c)?.checked_add(super::super::held(&candidate.witness,b,c)?)
-                .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained original moving edge witness")?)?;
+            let retained=super::super::held(&candidate.constraint,b,c)?.checked_add(super::super::held(&candidate.witness,b,c)?)
+                .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained original moving edge witness")?;
+            b.reserve(retained)?;
             selected=Some(candidate);
         }
     }}

@@ -245,7 +245,7 @@ impl Target<'_>{
     fn interpolation(&self)->Result<&'static str>{
         let (_,_,first)=output_shape(self.first)?;
         let second=self.combined.map(output_shape).transpose()?.map(|(_,_,mode)|mode);
-        Ok(if first=="CUBICSPLINE"||second==Some("CUBICSPLINE"){"CUBICSPLINE"}else{first})
+        Ok(if first=="CUBICSPLINE"||second==Some("CUBICSPLINE"){"CUBICSPLINE"}else if first=="LINEAR"{"LINEAR"}else if first=="STEP"{"STEP"}else{return Err("E_BINDING: unsupported native material interpolation".into());})
     }
     fn moving_linear_axis(&self,k:usize)->Result<bool>{
         if self.combined.is_none()||self.interpolation()?=="LINEAR"{return Ok(false);}
