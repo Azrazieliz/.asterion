@@ -1,7 +1,7 @@
 //! Admission and refinement of actual geometric support seats for the
 //! independent force observer. The caller passes only the certificate just
 //! produced by the native collision verifier on this same retained path.
-use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
+use super::{BTreeMap,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
 
 pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>,pub cartesian_face_weights:Option<[Range;3]>,pub deforming_edge_weights:Option<[Range;2]>,pub fixed_world_normal_direction:Option<[f64;3]>,pub rotating_scope:Option<[Option<usize>;2]>,pub independent_body_rotation:Option<Option<usize>>,pub solved_spatial_body:bool,pub body_local_rotor:Option<usize>,pub configuration_rotor:bool,pub bearing_area:Option<[f64;2]>}
 impl Seat<'_>{
@@ -15,10 +15,16 @@ impl Seat<'_>{
         Ok(Some(found))
     }
 }
-pub(super) struct Support<'a>{named:BTreeMap<&'a str,Vec<Seat<'a>>>,outside_step:BTreeSet<&'a str>,pub cuts:Vec<f64>}
+pub(super) struct Support<'a>{named:BTreeMap<&'a str,Vec<Seat<'a>>>,signed_windows:BTreeMap<&'a str,Option<[f64;2]>>,pub cuts:Vec<f64>}
 impl<'a> Support<'a>{
     pub fn contains(&self,id:&str)->bool{self.named.contains_key(id)}
-    pub fn outside_step(&self,id:&str)->bool{self.outside_step.contains(id)}
+    // The complete collision proof has already been checked before this
+    // support roster is created. Finite laws have no infinite-plane
+    // authority beyond their signed clock window.
+    pub fn outside_cell(&self,id:&str,u:Range)->bool{
+        self.signed_windows.get(id).is_some_and(|phase|phase.is_none_or(|[start,end]|
+            u.defined&&(u.high<=start||u.low>=end)))
+    }
     pub fn seat(&self,id:&str,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<&Seat<'a>>>{
         let Some(seats)=self.named.get(id)else{return Ok(None);};
         b.charge(u64::from(usize::BITS),c)?;
@@ -35,13 +41,18 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
     }
     let windows=super::super::super::collision::contact_windows(&program["collision"],inputs,b,c)?;
     if windows.is_empty(){return Ok(None);}
-    let mut support=Support{named:BTreeMap::new(),outside_step:BTreeSet::new(),cuts:Vec::new()};
-    b.reserve(bytes(windows.len(),192)?.checked_add(128).ok_or("E_LIMIT: actual finite support roster")?)?;
+    let mut support=Support{named:BTreeMap::new(),signed_windows:BTreeMap::new(),cuts:Vec::new()};
+    let cut_extent=windows.len().checked_mul(2).and_then(|v|v.checked_add(2))
+        .ok_or("E_LIMIT: signed finite load window partition")?;
+    b.reserve(bytes(windows.len(),288)?.checked_add(bytes(cut_extent,std::mem::size_of::<f64>())?)
+        .and_then(|v|v.checked_add(128)).ok_or("E_LIMIT: actual finite support roster")?)?;
+    support.cuts.try_reserve_exact(cut_extent)?;
     support.cuts.extend([0.,1.]);
     for (id,phase) in windows{
         b.charge(16,c)?;
         support.named.insert(id,Vec::new());
-        if phase.is_none(){support.outside_step.insert(id);}
+        if let Some(range)=phase{support.cuts.extend(range);}
+        support.signed_windows.insert(id,phase);
     }
     let Some(pairs)=geometry["pairs"].as_array()else{return Ok(None);};
     for pair in pairs{
