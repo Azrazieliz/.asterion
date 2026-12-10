@@ -126,6 +126,17 @@ fn selected_source_roots(reference:&Value,result:&Value,b:&mut Budget<'_>)->Resu
     Ok(actual)
 }
 
+/// Exact signed proposal occurrence, checked without repeating media preparation.
+fn check_reopened_corpus_binding(reference:&Value,binding:&Value,known_index:&Value,actual:&Value,b:&mut Budget<'_>)->Result<()>{
+    if binding["corpus"]!=reference["corpus"]||binding["ordinal"]!=reference["ordinal"]||binding["use"]!=reference["use"]||
+        actual["indexDigest"]!=known_index["indexDigest"]||actual["ordinal"]!=reference["ordinal"]||
+        actual["sampleDigest"]!=binding["sampleDigest"]||
+        binding["observedRoots"]!=json!(selected_source_roots(reference,actual,b)?){
+        return Err("E_STALE: reopened ordinary acquisition source differs from its exact retained occurrence".into());
+    }
+    Ok(())
+}
+
 fn select(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Value>{
     b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: acquisition selection binding depth".into());}
     if let Some(fields)=value.as_object(){
@@ -678,6 +689,84 @@ impl NativeSession{
         for key in ["provenance","memoryRights"]{if let Some(value)=row.get(key){sample[key]=value.clone();}}
         if crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?>maximum{return Err("E_RESOURCE_EXHAUSTED: complete sample and actual provenance retention".into());}Ok(sample)
     }
+    /// A signed work checkpoint freezes what was used, not a perpetual
+    /// authorization to use it. Reopen exact indexes and the bounded initial
+    /// original/label occurrences before fitting or exporting a private
+    /// candidate. This is metadata inspection, not another corpus traversal.
+    fn revalidate_ordinary_corpus_sources(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        if state["proposal"]["dependencies"].is_array(){
+            self.check_output_retention(&state["proposal"]["dependencies"],"export",cancel)?;
+        }
+        let derivative=operative::field(&state["request"],"derivative")?;
+        let original=state["request"]["evidence"].as_array().ok_or("E_INTEGRITY: exact initial construction occurrences")?;
+        let bindings=state["initialEvidenceBindings"].as_array().filter(|rows|rows.len()==original.len())
+            .ok_or("E_INTEGRITY: exact signed initial construction source bindings")?;
+        let trained=state["corpora"].as_object().ok_or("E_INTEGRITY: actual admitted learning-bank index roster")?;
+        let mut indexes=BTreeSet::new();
+        for(name,expected)in trained{
+            b.branch()?;
+            if self.corpus_info(configuration,name,b,cancel)?!=*expected{
+                return Err("E_STALE: actual learning-bank index changed before retained candidate use".into());
+            }
+            indexes.insert(name.as_str());
+        }
+        for (reference,binding) in original.iter().zip(bindings){
+            b.branch()?;
+            if is_character_metric_reference(reference,derivative)?{continue;}
+            let name=operative::field(reference,"corpus")?;
+            let ordinal=reference["ordinal"].as_u64().ok_or("E_TYPE: actual initial construction ordinal")?;
+            let declaration=configuration["corpora"].get(name).ok_or("E_PERMISSION: current original acquisition grant")?;
+            require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+            let expected=&state["proposalCorpora"][name];
+            if indexes.insert(name){
+                if self.corpus_info(configuration,name,b,cancel)?!=*expected{
+                    return Err("E_STALE: actual proposal corpus index changed before retained source use".into());
+                }
+            }else if trained.get(name).is_some_and(|index|index!=expected){
+                return Err("E_STALE: learned and proposal corpus pins disagree".into());
+            }
+            let actual=if declaration["kind"]=="nexus-snapshot"{
+                nexus::sample(self,configuration,name,ordinal,b)?
+            }else{
+                let mut query=scoped(&declaration["resource"],configuration)?;
+                query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");
+                query["mode"]=json!("sample");query["ordinal"]=json!(ordinal);
+                self.query_metered(&query,b,cancel.clone())?
+            };
+            check_reopened_corpus_binding(reference,binding,expected,&actual,b)?;
+            let row=if declaration["kind"]=="nexus-snapshot"{nexus::resolved_sample(&actual["sample"],configuration)?}else{actual["sample"].clone()};
+            if row["partition"]!="construction"||row["rightsReceipt"]!=declaration["rightsReceipt"]{
+                return Err("E_PERMISSION: reopened initial source does not have its exact construction authority".into());
+            }
+            for source in row["sources"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: current initial source roster")?.values(){
+                b.branch()?;
+                let mut query=scoped(&source["resource"],configuration)?;
+                query["id"]=query["object"].clone();
+                match source["kind"].as_str(){
+                    Some("native-record")=>{
+                        query["operation"]=json!("get");
+                        let current=self.query_metered(&query,b,cancel.clone())?;
+                        let record=current["records"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
+                            .ok_or("E_EVIDENCE: exact renewed initial native observation")?;
+                        if current["revision"]!=query["revision"]||source["digest"]!=operative::digest("native-acquisition-native-record",record)?{
+                            return Err("E_STALE: renewed initial observations do not bind the exact signed native record".into());
+                        }
+                    },
+                    Some("original-media")=>{
+                        query["operation"]=json!("resourceInfo");
+                        let current=self.query_metered(&query,b,cancel.clone())?;
+                        if current["info"]["sha256"]!=source["sha256"]||current["info"]["size"]!=source["bytes"]||current["info"]["mime"]!=source["mime"]{
+                            return Err("E_STALE: renewed initial media do not bind the exact original extent".into());
+                        }
+                    },
+                    _=>return Err("E_EVIDENCE: exact initial media or native source required".into()),
+                }
+            }
+            require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+        }
+        Ok(())
+    }
+
     /// Reopen just the admitted port metadata under current construction
     /// authority after long-running numerical acquisition or interruption.
     /// Actual geometry and color readers still hash the consumed originals.
@@ -817,6 +906,8 @@ impl NativeSession{
         if operation=="candidate"{
             let state=current.ok_or("E_UNAVAILABLE: actual acquisition job")?;
             if state["phase"]!="complete"{return Err("E_PENDING: actual acquisition and operative file construction are incomplete".into());}
+            self.revalidate_ordinary_corpus_sources(&configuration,&state,b,&cancel)?;
+            self.revalidate_character_metric_ports(&configuration,&state,b,&cancel)?;
             return self.corpus_candidate(&work,&state,b,&cancel);
         }
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: private acquisition checkpoint signature")?.clone();
@@ -1043,12 +1134,14 @@ impl NativeSession{
                     recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows}});
                 let inputs=json!({"recipe":checked.recipe,"samples":[],"checkpoint":checkpoint,"revision":self.source.revision()});
                 let outcome=self.invoke_architecture_wire(&json!({"operation":request["acquisitionOperation"],"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),
-                    &operation,storage.clone(),context,b,cancel)?;
+                    &operation,storage.clone(),context,b,cancel.clone())?;
                 // A long numerical slice cannot publish a checkpoint under
                 // a construction lease that expired after preparation.
                 for corpus in banks.keys(){
                     b.branch()?;
-                    require_corpus_construction_right(&configuration["corpora"][corpus],current_corpus_time(self)?)?;
+                    if self.corpus_info(configuration,corpus,b,&cancel)?!=banks[corpus]{
+                        return Err("E_STALE: exact learning-bank capability changed during the numerical slice".into());
+                    }
                 }
                 storage.verify_result(&outcome["result"],b)?;
                 if outcome["result"]["sourceRevision"]!=self.source.revision()||outcome["result"]["canonicalWrite"]!=false||outcome["result"]["sealedTruthConsumed"]!=false||outcome["result"]["acquisitionPerformed"]!=true{
@@ -1060,6 +1153,7 @@ impl NativeSession{
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}
             }
             "fitting"=>{
+                self.revalidate_ordinary_corpus_sources(configuration,state,b,&cancel)?;
                 self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;
                 let actual_evidence=if derivative=="K06"{self.motion_fit_evidence(configuration,state,b,&cancel)?}else{state["evidence"].clone()};
                 let _source=if derivative=="K06"{
@@ -1080,7 +1174,18 @@ impl NativeSession{
                 state["fitting"]=fit["fitting"].clone();state["fittingReceipt"]=fit["fittingReceipt"].clone();
                 state["pending"]=fit["pending"].clone();state["phase"]=fit["phase"].clone();
             }
-            "assembly"=>{self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;self.assemble_corpus_candidate(work,configuration,state,&profile,b,&cancel)?;state["phase"]=json!("complete");}
+            "assembly"=>{
+                self.revalidate_ordinary_corpus_sources(configuration,state,b,&cancel)?;
+                self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;
+                self.assemble_corpus_candidate(work,configuration,state,&profile,b,&cancel)?;
+                // A large assembly may outlive the opening grant even when
+                // the source bytes are already captured in private work.
+                for(name,_)in state["corpora"].as_object().ok_or("E_INTEGRITY: actual learning-bank authority roster")?{
+                    b.branch()?;
+                    require_corpus_construction_right(&configuration["corpora"][name],current_corpus_time(self)?)?;
+                }
+                state["phase"]=json!("complete");
+            }
             _=>return Err("E_INTEGRITY: unknown native corpus-acquisition checkpoint phase".into()),
         }Ok(())
     }
@@ -1088,6 +1193,20 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn reopened_initial_binding_rejects_a_different_sample_or_original(){
+        let sample="1".repeat(64);let image="2".repeat(64);
+        let reference=json!({"corpus":"actual","ordinal":7,"evidenceRoots":[sample]});
+        let index=json!({"indexDigest":"exact"});
+        let actual=json!({"ordinal":7,"sampleDigest":sample,"indexDigest":"exact",
+            "sample":{"sources":{"pixels":{"kind":"original-media","sha256":image}}}});
+        let binding=json!({"corpus":"actual","ordinal":7,"sampleDigest":sample,"observedRoots":[sample,image]});
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        assert!(check_reopened_corpus_binding(&reference,&binding,&index,&actual,&mut b).is_ok());
+        let mut wrong=actual.clone();wrong["sample"]["sources"]["pixels"]["sha256"]=json!("3".repeat(64));
+        assert!(check_reopened_corpus_binding(&reference,&binding,&index,&wrong,&mut b).is_err());
+        let mut wrong=actual;wrong["ordinal"]=json!(8);
+        assert!(check_reopened_corpus_binding(&reference,&binding,&index,&wrong,&mut b).is_err());
+    }
     #[test]fn explicit_work_item_root_cannot_select_another_original_or_omit_paired_label(){
         let sample="1".repeat(64);let image="2".repeat(64);let label="3".repeat(64);
         let result=json!({"sampleDigest":sample,"sample":{"sources":{
