@@ -215,7 +215,7 @@ fn measure(s:&Sample,obs:&super::gloss::Observation<'_>,attr:&Attr,faces:&[Scene
     Ok(Some(maximum))
 }
 
-pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,target:Option<&str>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|{
         let policy=Policy::read(&inputs["policy"])?;
         let signed=&inputs["policy"]["directionalGloss"];
@@ -233,6 +233,7 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
             b.charge(32,c)?;
             if row["directionalGloss"].is_null()&&row["uvTexture"].is_null()&&row["environmentViews"].as_array().is_none_or(Vec::is_empty){continue;}
             let key=row["component"].as_str().ok_or("E_EVIDENCE: actual optically observed component identity")?;
+            if target.is_some_and(|expected|key!=expected){continue;}
             b.reserve(128)?;
             if angular.insert(key,row).is_some(){return Err("E_EVIDENCE: repeated actual angular material receipt".into());}
         }

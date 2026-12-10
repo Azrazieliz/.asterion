@@ -1,5 +1,5 @@
 """Recoverable ordinary E03 production from exact selected depth originals."""
-from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Entries, Filter, G, I, L, Len, List, Map, Merge, Obj,
+from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Entries, Filter, Fold, G, I, L, Len, List, Map, Merge, Obj,
     Program, Q, R, Range, Require, T, V, Z)
 from .geometry_poisson_native import poisson_functions, poisson_policy
 from .geometry_surface_native import surface_policy
@@ -158,6 +158,62 @@ def measured_depth_task_program(namespace,plan,operations):
         Merge(state,R(completed=Concat(G(state,"/completed"),List(V("new"))))),
         Merge(state,R(provisional=Require(Q("eq",G(V("new"),"/state"),C("provisional-hidden-completion")),
             V("new"),"unresolved-measured-reconstruction-cannot-be-published"))))))
+    # Do not retain the entire RGB-D collection merely to color one
+    # component. Its fitted and check cohorts are independent from other
+    # components' radiometry; full native/decoded scene geometry still
+    # drives every first-hit, shadow, and angular observation.
+    receipt=V("captureReceipt")
+    cohort=V("captureCohort")
+    source_ordinal=G(receipt,"/source")
+    source_binding=V("measuredBinding")
+    def admitted_rgb(receipt_):
+        return G(At(frontier,G(receipt_,"/source")),"/color")
+    def open_cohort(report,heldout_only=False):
+        predicate=admitted_rgb(receipt)
+        if heldout_only:
+            predicate=Both(predicate,Q("eq",G(receipt,"/partition"),C("heldout")))
+        return Filter(G(report,"/sources"),predicate,"captureReceipt")
+    declare("appearance-cohort",["state","request","measuredBinding","captureCohort"],L([
+        ("ordinals",Map(cohort,source_ordinal,"captureReceipt")),
+        ("opened",Call("solid.depth-sources",Map(V("ordinals"),At(handles,V("item"))))),
+        ("pinned",Require(same_roster(roster(V("opened")),Map(V("ordinals"),At(frontier,V("item")))),
+            V("opened"),"bounded-RGB-D-component-must-open-its-exact-native-original-cohort")),
+        ("receipts",Map(Range(C(0),Len(cohort)),Merge(At(cohort,V("item")),R(source=V("item"))))),
+    ],R(sources=V("pinned"),binding=R(component=G(source_binding,"/component"),sources=V("receipts")))))
+    current=V("wholeScene")
+    declare("fit-appearance",["state","request","measuredBinding","wholeScene"],L([
+        ("cohort",open_cohort(source_binding)),
+    ],T(Q("eq",Len(V("cohort")),C(0)),current,L([
+        ("local",call("appearance-cohort",state,V("request"),source_binding,V("cohort"))),
+    ],G({"op":"geometry.recover-depth-color","asset":current,"policy":policy,
+        "reconstruction":R(schema=C("asterion.e03-depth-appearance-component/1"),components=List(G(V("local"),"/binding"))),
+        "sources":G(V("local"),"/sources")},"/asset")))))
+    proof=V("appearance")
+    decoded=V("oneDecodedScene")
+    reconstruction=V("reconstruction")
+    def carries_optics(appearance):
+        return Either(Q("ne",G(appearance,"/directionalGloss",C(None)),C(None)),
+            Q("ne",G(appearance,"/uvTexture",C(None)),C(None)),
+            Q("gt",Len(G(appearance,"/environmentViews",C([]))),C(0)))
+    declare("replay-appearance",["state","request","reconstruction","wholeScene","oneDecodedScene","appearance"],L([
+        ("match",Filter(G(reconstruction,"/components"),
+            Q("eq",G(V("row"),"/component"),G(proof,"/component")),"row")),
+        ("binding",At(Require(Q("eq",Len(V("match")),C(1)),V("match"),
+            "independent-RGB-D-replay-belongs-to-one-exact-measured-component"),C(0))),
+        ("local",call("appearance-cohort",state,V("request"),V("binding"),open_cohort(V("binding"),True))),
+        ("observer",{"op":"geometry.observe-reopened-depth-color","asset":current,"decoded":decoded,
+            "witness":R(schema=C("asterion.e03-depth-optical-component-replay/1"),component=G(proof,"/component"),
+                sources=G(V("local"),"/sources"),receipts=List(G(V("local"),"/binding")),policy=policy)}),
+    ],Require(Both(Q("eq",G(V("observer"),"/decodedSourceSha256"),G(decoded,"/sourceSha256")),
+        Q("eq",G(V("observer"),"/observedComponents"),C(1)),
+        Q("eq",G(V("observer"),"/actualConventionalGeometryAndOpticalFactorsReplayed"),C(True)),
+        Q("eq",G(V("observer"),"/heldoutUsedForFitting"),C(False))),V("observer"),
+        "bounded-optical-replay-must-observe-one-component-on-the-exact-final-decoded-scene")))
+    def combine_observations(value):
+        counters=("heldoutObservations","heldoutAtlasObservations","heldoutEnvironmentObservations")
+        return Fold(value,R(observedComponents=C(0),**{name:C([]) for name in counters}),
+            R(observedComponents=Z("add",G(V("acc"),"/observedComponents"),G(V("item"),"/observedComponents")),
+                **{name:Concat(G(V("acc"),"/"+name),G(V("item"),"/"+name)) for name in counters}))
     final_result=native_result("E03",namespace,plan,
         payload=Merge(V("asset"),R(nativeStateRetained=C(True),reconstructionStatus=C("depth-reconstructed"),independentGeometryVerification=C("pending"))),
         construction=R(asset=V("asset"),surfaceSourceAsset=G(V("reconstruction"),"/asset"),
@@ -181,26 +237,28 @@ def measured_depth_task_program(namespace,plan,operations):
             "requirements":V("requirements"),"policy":C(surface)}),
         ("mesh",Require(Q("eq",G(V("prepared"),"/state"),C("prepared")),G(V("prepared"),"/asset"),
             "completed-signed-depth-task-must-produce-editable-geometry")),
-        ("captureOriginals",T(Q("gt",Len(Filter(frontier,G(V("item"),"/color"))),C(0)),L([
-            ("originals",Call("solid.depth-sources",handles)),
-            ("pinned",Require(same_roster(roster(original_input),frontier),original_input,
-                "depth-task-color-must-read-same-pinned-capture-roster")),
-        ],V("pinned")),C(None))),
-        ("asset",T(Q("ne",V("captureOriginals"),C(None)),G({"op":"geometry.recover-depth-color","asset":V("mesh"),
-            "reconstruction":V("reconstruction"),"sources":V("captureOriginals"),"policy":policy},"/asset"),V("mesh"))),
+        ("asset",Fold(G(reconstruction,"/components"),V("mesh"),
+            call("fit-appearance",state,V("request"),V("measuredBinding"),V("acc")),"measuredBinding")),
         ("encoded",invoke("export",R(media=V("asset")))),
         ("decoded",invoke("export_decode",R(bytes=G(V("encoded"),"/bytes")))),
-        ("verified",Require(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),{
+        ("baseVerified",Require(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),{
             "op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),"requirements":V("requirements"),
-            "policy":C(surface),"openDepthEvidence":G(V("reconstruction"),"/openDepthEvidence"),
-            "closedDepthEvidence":G(V("reconstruction"),"/closedDepthEvidence"),
-            "directionalAppearanceWitness":T(Both(Either(C(p.get("directionalGloss") is not None or p.get("originalUvTexture") is not None),
-                Q("gt",Len(Filter(G(V("asset"),"/extras/asterionCapturedAppearance",C([])),
-                    Q("gt",Len(G(V("item"),"/environmentViews",C([]))),C(0)))),C(0))),
-                Q("ne",V("captureOriginals"),C(None))),
-                R(sources=V("captureOriginals"),policy=policy,receipts=Map(G(V("reconstruction"),"/components"),
-                    R(component=G(V("item"),"/component"),sources=G(V("item"),"/sources")))),C(None))},
+            "policy":C(surface),"openDepthEvidence":G(reconstruction,"/openDepthEvidence"),
+            "closedDepthEvidence":G(reconstruction,"/closedDepthEvidence")},
             "ordinary-E03-task-export-must-reopen-its-exact-produced-bytes")),
+        ("opticalOwners",Filter(G(V("asset"),"/extras/asterionCapturedAppearance",C([])),
+            carries_optics(V("appearance")),"appearance")),
+        ("verified",T(Q("eq",Len(V("opticalOwners")),C(0)),V("baseVerified"),L([
+            ("receipts",Map(V("opticalOwners"),call("replay-appearance",state,V("request"),reconstruction,
+                V("asset"),V("decoded"),V("appearance")),"appearance")),
+            ("optical",combine_observations(V("receipts"))),
+        ],Require(Q("eq",G(V("optical"),"/observedComponents"),Len(V("opticalOwners"))),
+            Merge(V("baseVerified"),R(sampledReopenedDirectionalAppearance=Merge(V("optical"),
+                R(schema=C("asterion.e03-reopened-original-directional-material-observation/1"),
+                    decodedSourceSha256=G(V("decoded"),"/sourceSha256"),actualConventionalGeometryAndOpticalFactorsReplayed=C(True),
+                    heldoutUsedForFitting=C(False),fullSceneObstructionRetained=C(True),
+                    scope=C("bounded original component cohorts independently measure the same final whole decoded metric scene"))))),
+                    "all-optically-authored-components-have-exact-decoded-heldout-replay")))),
     ],_request(final_result,V("request"))))
     provisional_result=native_result("E03",namespace,plan,payload=R(nativeStateRetained=C(True),
         reconstructionStatus=C("provisional-hidden-completion"),exportAvailable=C(False),

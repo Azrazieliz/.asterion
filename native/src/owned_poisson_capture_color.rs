@@ -16,7 +16,17 @@ pub(crate) fn verify_reopened_directional(asset:&Value,decoded:&Value,inputs:&Va
         return Ok(None);
     }
     if inputs.is_null(){return Ok(None);}
-    gloss_reopened::observe(asset,decoded,inputs,b,c).map(Some)
+    gloss_reopened::observe(asset,decoded,inputs,None,b,c).map(Some)
+}
+pub(crate) fn verify_reopened_component(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let component=inputs["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: named independent optical cohort")?;
+    let receipts=array(&inputs["receipts"])?;
+    if inputs["schema"]!="asterion.e03-depth-optical-component-replay/1"||inputs.as_object().map_or(0,|v|v.len())!=5||
+        receipts.len()!=1||receipts[0]["component"]!=component{
+        return Err("E_SCOPE: exactly one captured component for bounded optical replay".into());
+    }
+    super::digest(&decoded["sourceSha256"])?;
+    gloss_reopened::observe(asset,decoded,inputs,Some(component),b,c)
 }
 struct SceneFace{owner:usize,local:[usize;3],points:[Point;3],normals:Option<[Point;3]>}
 struct Sample{indices:[usize;3],weights:Point,color:Point,gain:Point,gain_error:Point,radiance_error:Point,hit:Hit,ray:Ray,pixel:usize}
@@ -201,6 +211,10 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
         let maximum_normalized=policy.get("maximumHeldoutReflectanceResidualSigma").map(positive).transpose()?;
         let texture_settings=policy.get("originalUvTexture").filter(|v|!v.is_null()).map(atlas::Settings::read).transpose()?;
         let reports=array(&reconstruction["components"])?;let originals=array(sources)?;
+        let append=reconstruction["schema"]=="asterion.e03-depth-appearance-component/1";
+        if append&&(reports.len()!=1||reconstruction.as_object().map_or(0,|v|v.len())!=2){
+            return Err("E_SCOPE: the bounded appearance stage must use exactly one measured component cohort".into());
+        }
         let charge=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(charge)?;b.charge(charge.div_ceil(16)+1,c)?;
         let faces=scene(asset,b,c)?;
@@ -422,6 +436,33 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
             mesh["material"]=json!(i);
         }
         if diagnostics.is_empty(){return Err("E_EVIDENCE: no selected reconstruction component owns the admitted original color views".into());}
+        if append{
+            let previous=&asset["extras"]["asterionCapturedAppearance"];
+            let planned=&diagnostics[0]["component"];
+            if diagnostics.len()!=1||&reports[0]["component"]!=planned{
+                return Err("E_BINDING: bounded optical fit did not resolve exactly its staged target".into());
+            }
+            if !previous.is_null(){
+                let old=array(previous)?;
+                let components=array(&asset["components"])?;
+                let mut owners=std::collections::BTreeSet::new();
+                // Preserve authenticated, already fitted components exactly,
+                // while ensuring none of them can substitute a new fit.
+                for row in old{
+                    b.charge(96,c)?;
+                    let key=row["component"].as_str().ok_or("E_BINDING: prior stage captured component")?;
+                    let mesh=components.iter().find(|m|m["id"]==key).ok_or("E_BINDING: staged appearance owner no longer exists")?;
+                    b.reserve(128)?;
+                    if row["component"]==*planned||!owners.insert(key)||
+                        asset["materials"].get(count(&mesh["material"])?).is_none_or(|m|m["id"]!=format!("captured-appearance:{key}")){
+                        return Err("E_BINDING: staged appearance cannot replace or duplicate an already captured material".into());
+                    }
+                }
+                let bytes=crate::native_program::value_bytes(previous,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;
+                let mut combined=old.clone();combined.extend(diagnostics);diagnostics=combined;
+            }
+        }
         result["extras"]["asterionCapturedAppearance"]=json!(diagnostics);
         Ok(json!({"asset":result}))
     })?;
@@ -633,6 +674,38 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         Ok(())
     }
     #[test]
+    fn bounded_component_color_keeps_full_scene_occlusion_and_exact_set_of_native_materials()->Result<()>{
+        let front=[original(&"a".repeat(64),[0.2,0.3,0.4]),original(&"b".repeat(64),[0.2,0.3,0.4])];
+        let back=[original(&"c".repeat(64),[0.7,0.1,0.2]),original(&"d".repeat(64),[0.7,0.1,0.2])].map(|mut view|{
+            view["value"]["depth"]=json!(vec![2.;9]);view
+        });
+        let mut farther=[receipt(0,&back[0],"fit"),receipt(1,&back[1],"heldout")];
+        for member in &mut farther{member["camera"][0][3]=json!(-12.);}
+        let near=[receipt(0,&front[0],"fit"),receipt(1,&front[1],"heldout")];
+        let mut farther_global=farther.clone();
+        farther_global[0]["source"]=json!(2);farther_global[1]["source"]=json!(3);
+        let all=json!({"components":[{"component":"near","sources":near},{"component":"far","sources":farther_global}]});
+        let one=|part:&str,captures:&[Value]|json!({"schema":"asterion.e03-depth-appearance-component/1",
+            "components":[{"component":part,"sources":captures}]});
+        let asset=json!({"frame":"world","materials":[{"id":"unmeasured-diagnostic-surface"}],"components":[
+            {"id":"near","material":0,"vertices":[[-1.,-1.,1.],[-1.,9.,1.],[9.,-1.,1.]],"triangles":[[0,1,2]]},
+            {"id":"far","material":0,"vertices":[[11.,-1.,2.],[11.,10.,2.],[22.,-1.,2.]],"triangles":[[0,1,2]]}]});
+        let mut policy=crate::owned_poisson::tests::policy();
+        policy["maximumClosedHeldoutFirstHitSigma"]=json!(2.);
+        policy["requireExplicitDepthPartition"]=json!(true);policy["minimumHeldoutSamples"]=json!(1);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let first=apply(&asset,&one("near",&near),&json!(front),&policy,&mut b,&c)?;
+        let staged=apply(&first["asset"],&one("far",&farther),&json!(back),&policy,&mut b,&c)?;
+        let direct=apply(&asset,&all,&json!([front[0],front[1],back[0],back[1]]),&policy,&mut b,&c)?;
+        assert_eq!(staged["asset"],direct["asset"]);
+        assert!(apply(&first["asset"],&one("near",&near),&json!(front),&policy,&mut b,&c).is_err());
+        let mut occluded=asset.clone();
+        occluded["components"][0]["vertices"]=json!([[8.,-10.,1.],[8.,20.,1.],[35.,-10.,1.]]);
+        assert!(apply(&occluded,&one("far",&farther),&json!(back),&policy,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn actual_multiple_original_views_fuse_distinct_editable_uv_texels_and_reopen_against_heldout()->Result<()>{
         let mut originals=(1..=3).map(|id|{
             let mut item=original(&id.to_string().repeat(64),[0.;3]);
@@ -672,7 +745,14 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         let witness=json!({"sources":originals,"receipts":source_report["components"],"policy":policy});
         let checks=verify_reopened_directional(result,&decoded,&witness,&mut b,&c)?.unwrap();
         assert_eq!(checks["heldoutAtlasObservations"][0]["actualComparedAtlasSamples"],4);
+        let mut scoped_receipt=source_report["components"][0]["sources"][2].clone();
+        scoped_receipt["source"]=json!(0);
+        let scoped=json!({"schema":"asterion.e03-depth-optical-component-replay/1","component":"sheet",
+            "sources":[originals[2]],"receipts":[{"component":"sheet","sources":[scoped_receipt]}],"policy":policy});
+        let bounded=verify_reopened_component(result,&decoded,&scoped,&mut b,&c)?;
+        assert_eq!(bounded,checks);
         decoded["document"]["samplers"][0]["magFilter"]=json!(9729);
+        assert!(verify_reopened_component(result,&decoded,&scoped,&mut b,&c).is_err());
         assert!(verify_reopened_directional(result,&decoded,&witness,&mut b,&c).is_err());
         originals[2]["value"]["registeredLinearRgb"]["pixels"]=json!(vec![[1.;3];9]);
         assert!(apply(&asset,&source_report,&json!(originals),&policy,&mut b,&c).is_err());
