@@ -8,20 +8,88 @@ use std::sync::atomic::AtomicBool;
 #[derive(Clone,Copy,Debug)]pub(crate) struct Range{pub low:f64,pub high:f64,pub defined:bool}
 fn down(v:f64)->f64{if v.is_nan(){return f64::NEG_INFINITY;}if v==f64::NEG_INFINITY{return v;}if v==0.{return -f64::from_bits(1);}f64::from_bits(if v>0.{v.to_bits()-1}else{v.to_bits()+1})}
 fn up(v:f64)->f64{if v.is_nan(){return f64::INFINITY;}if v==f64::INFINITY{return v;}if v==0.{return f64::from_bits(1);}f64::from_bits(if v>0.{v.to_bits()+1}else{v.to_bits()-1})}
+// The rounded operation is used only as a candidate. TwoSum provides
+// the exact addition residual; multiplication/division compare finite
+// binary64 dyadics as integer products, including subnormal results.
+// A genuinely exact endpoint is not widened across a strict zero gate.
+fn rounding_bounds(value:f64,relation:std::cmp::Ordering)->(f64,f64){
+    use std::cmp::Ordering::*;
+    match relation{Less=>(down(value),value),Equal=>(value,value),Greater=>(value,up(value))}
+}
+fn add_point_bounds(a:f64,z:f64)->Option<(f64,f64)>{
+    let value=a+z;
+    if !value.is_finite(){return None;}
+    let vz=value-a;
+    let va=value-vz;
+    let ea=a-va;
+    let ez=z-vz;
+    let residual=ea+ez;
+    // Keep the conservative previous enclosure if an intermediate
+    // overflows; never claim an exact residual in that situation.
+    if ![vz,va,ea,ez,residual].iter().all(|v|v.is_finite()){
+        return Some((down(value),up(value)));
+    }
+    Some(rounding_bounds(value,residual.partial_cmp(&0.)?))
+}
+fn compare_unsigned_product(a:f64,z:f64,p:f64)->std::cmp::Ordering{
+    let (a,ae)=positive_dyadic(a.abs());
+    let (z,ze)=positive_dyadic(z.abs());
+    let (p,pe)=positive_dyadic(p.abs());
+    let product=a*z;
+    if product==0||p==0{return product.cmp(&p);}
+    let ab=128-product.leading_zeros();
+    let pb=128-p.leading_zeros();
+    match (ae+ze+ab as i32).cmp(&(pe+pb as i32)){
+        std::cmp::Ordering::Equal=>{
+            let width=ab.max(pb);
+            (product<<(width-ab)).cmp(&(p<<(width-pb)))
+        },
+        order=>order,
+    }
+}
+fn mul_point_bounds(a:f64,z:f64)->Option<(f64,f64)>{
+    let value=a*z;
+    if !value.is_finite(){return None;}
+    let order=compare_unsigned_product(a,z,value);
+    Some(rounding_bounds(value,if (a<0.)!=(z<0.){order.reverse()}else{order}))
+}
+fn div_point_bounds(a:f64,z:f64)->Option<(f64,f64)>{
+    if z==0.{return None;}
+    let value=a/z;
+    if !value.is_finite(){return None;}
+    // For positive magnitudes, q*z < a means the exact quotient is
+    // above q. Reverse the comparison for a negative result.
+    let order=compare_unsigned_product(value,z,a).reverse();
+    Some(rounding_bounds(value,if (a<0.)!=(z<0.){order.reverse()}else{order}))
+}
+fn endpoint_hull(a:Range,z:Range,op:fn(f64,f64)->Option<(f64,f64)>)->Range{
+    let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;
+    for x in [a.low,a.high]{for y in [z.low,z.high]{
+        let Some((l,h))=op(x,y)else{return Range::unknown();};
+        low=low.min(l);high=high.max(h);
+    }}
+    Range::interval(low,high)
+}
 impl Range{
     pub fn exact(v:f64)->Self{Self{low:v,high:v,defined:v.is_finite()}}
     pub fn interval(low:f64,high:f64)->Self{Self{low,high,defined:low.is_finite()&&high.is_finite()&&low<=high}}
     fn unknown()->Self{Self{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}}
     pub fn add(self,z:Self)->Self{if !self.defined||!z.defined{return Self::unknown();}if z.low==0.&&z.high==0.{return self;}if self.low==0.&&self.high==0.{return z;}
-        let low=down(self.low+z.low);let high=up(self.high+z.high);
-        Self::interval(if self.low>=0.&&z.low>=0.{low.max(0.)}else{low},if self.high<=0.&&z.high<=0.{high.min(0.)}else{high})}
+        let Some((low,_))=add_point_bounds(self.low,z.low)else{return Self::unknown();};
+        let Some((_,high))=add_point_bounds(self.high,z.high)else{return Self::unknown();};
+        Self::interval(low,high)}
     pub fn neg(self)->Self{Self{low:-self.high,high:-self.low,defined:self.defined}}
     pub fn sub(self,z:Self)->Self{self.add(z.neg())}
     pub fn mul(self,z:Self)->Self{if !self.defined||!z.defined{return Self::unknown();}if (self.low==0.&&self.high==0.)||(z.low==0.&&z.high==0.){return Self::exact(0.);}if z.low==1.&&z.high==1.{return self;}if self.low==1.&&self.high==1.{return z;}
-        let products=[self.low*z.low,self.low*z.high,self.high*z.low,self.high*z.high];if products.iter().any(|v|!v.is_finite()){return Self::unknown();}
-        Self::interval(down(products.iter().copied().fold(f64::INFINITY,f64::min)),up(products.iter().copied().fold(f64::NEG_INFINITY,f64::max)))}
-    pub fn div(self,z:Self)->Self{if !self.defined||!z.defined||z.low<=0.&&z.high>=0.{return Self::unknown();}self.mul(Self::interval(down(1./z.high),up(1./z.low)))}
-    pub(crate) fn square(self)->Self{if !self.defined{return Self::unknown();}if self.low==0.&&self.high==0.{return self;}let minimum=if self.low<=0.&&self.high>=0.{0.}else{self.low.abs().min(self.high.abs())};let maximum=self.low.abs().max(self.high.abs());Self::interval(if minimum==0.{0.}else{down(minimum*minimum).max(0.)},up(maximum*maximum))}
+        endpoint_hull(self,z,mul_point_bounds)}
+    pub fn div(self,z:Self)->Self{if !self.defined||!z.defined||z.low<=0.&&z.high>=0.{return Self::unknown();}
+        endpoint_hull(self,z,div_point_bounds)}
+    pub(crate) fn square(self)->Self{if !self.defined{return Self::unknown();}
+        let minimum=if self.low<=0.&&self.high>=0.{0.}else{self.low.abs().min(self.high.abs())};
+        let maximum=self.low.abs().max(self.high.abs());
+        let Some((low,_))=mul_point_bounds(minimum,minimum)else{return Self::unknown();};
+        let Some((_,high))=mul_point_bounds(maximum,maximum)else{return Self::unknown();};
+        Self::interval(low.max(0.),high)}
     fn power(self,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{let mut result=Self::exact(1.);for _ in 0..n{b.charge(1,c)?;result=result.mul(self);}Ok(result)}
     fn min(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.min(z.low),self.high.min(z.high))}}
     pub(super) fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
@@ -165,6 +233,31 @@ fn square_root_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
 mod wp04_directed_sqrt_regressions{
     use super::*;
     use std::cmp::Ordering;
+    #[test]
+    fn exact_directed_arithmetic_keeps_closed_boundaries_and_inexact_underflow_separate(){
+        let point=|x|Range::exact(x);
+        let same=|r:Range,x:f64|assert!(r.defined&&r.low==x&&r.high==x);
+        same(point(0.75).sub(point(0.75)),0.);
+        same(point(f64::MAX).add(point(-f64::MAX)),0.);
+        same(point(0.125).mul(point(-8.)),-1.);
+        same(point(0.75).div(point(0.25)),3.);
+        same(point(0.5).square(),0.25);
+        let tiny=f64::from_bits(1);
+        let positive=point(tiny).mul(point(0.5));
+        assert!(positive.defined&&positive.low==0.&&positive.high==tiny);
+        let negative=point(-tiny).div(point(2.));
+        assert!(negative.defined&&negative.low==-tiny&&negative.high==0.);
+        let sum=point(1.).add(point(tiny));
+        assert!(sum.defined&&sum.low==1.&&sum.high==up(1.));
+        let quotient=point(1.).div(point(3.));
+        assert!(quotient.defined&&quotient.low<quotient.high);
+        assert!(compare_unsigned_product(quotient.low,3.,1.).is_lt());
+        assert!(compare_unsigned_product(quotient.high,3.,1.).is_gt());
+        let product=Range::interval(-2.,3.).mul(Range::interval(-4.,5.));
+        assert!(product.defined&&product.low==-12.&&product.high==15.);
+        assert!(!point(f64::MAX).mul(point(2.)).defined);
+        assert!(!point(1.).div(Range::interval(-1.,1.)).defined);
+    }
     #[test]
     fn exact_square_root_enclosure_covers_subnormal_residuals_and_extreme_scales()->Result<()>{
         let cancel=AtomicBool::new(false);
