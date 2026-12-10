@@ -135,13 +135,14 @@ class Vulkan {
     VkPipelineCache cache=VK_NULL_HANDLE;VkPipeline pipeline=VK_NULL_HANDLE;VkDescriptorPool descriptor_pool=VK_NULL_HANDLE;VkDescriptorSet descriptors=VK_NULL_HANDLE;
     VkCommandPool command_pool=VK_NULL_HANDLE;VkCommandBuffer commands=VK_NULL_HANDLE;VkFence fence=VK_NULL_HANDLE;std::array<Buffer,8> buffers{};
     bool busy=false,memory_budget=false,cooperative=false;ImportedCache imported;
+    PFN_vkGetPhysicalDeviceMemoryProperties2 get_memory_properties2=nullptr;
     std::array<VkPipeline,4> cooperative_pipelines{};
     void heap_admit(uint32_t heap,uint64_t requested){
 #ifdef VK_EXT_memory_budget
         if(memory_budget){
             VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
             VkPhysicalDeviceMemoryProperties2 view{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,&budget};
-            vkGetPhysicalDeviceMemoryProperties2(physical,&view);
+            get_memory_properties2(physical,&view);
             const auto maximum=budget.heapBudget[heap],used=budget.heapUsage[heap];
             if(maximum&&(used>maximum||requested>maximum-used))throw Failure(AST_LIMIT,"Vulkan driver reports insufficient heap headroom");
         }
@@ -151,7 +152,7 @@ class Vulkan {
     }
     void destroy(Buffer&b){if(!device)return;if(b.mapped)vkUnmapMemory(device,b.memory);if(b.handle)vkDestroyBuffer(device,b.handle,&host_allocator);if(b.memory)vkFreeMemory(device,b.memory,&host_allocator);release_visible(b.allocation);b=Buffer{};}
     void reset(){if(device){if(busy)vkDeviceWaitIdle(device);for(auto&b:buffers)destroy(b);if(fence)vkDestroyFence(device,fence,&host_allocator);if(command_pool)vkDestroyCommandPool(device,command_pool,&host_allocator);if(descriptor_pool)vkDestroyDescriptorPool(device,descriptor_pool,&host_allocator);if(pipeline)vkDestroyPipeline(device,pipeline,&host_allocator);for(auto p:cooperative_pipelines)if(p)vkDestroyPipeline(device,p,&host_allocator);if(cache)vkDestroyPipelineCache(device,cache,&host_allocator);if(shader)vkDestroyShaderModule(device,shader,&host_allocator);if(pipeline_layout)vkDestroyPipelineLayout(device,pipeline_layout,&host_allocator);if(layout)vkDestroyDescriptorSetLayout(device,layout,&host_allocator);vkDestroyDevice(device,&host_allocator);}if(instance)vkDestroyInstance(instance,&host_allocator);
-        instance=VK_NULL_HANDLE;physical=VK_NULL_HANDLE;device=VK_NULL_HANDLE;queue=VK_NULL_HANDLE;layout=VK_NULL_HANDLE;pipeline_layout=VK_NULL_HANDLE;shader=VK_NULL_HANDLE;cache=VK_NULL_HANDLE;pipeline=VK_NULL_HANDLE;descriptor_pool=VK_NULL_HANDLE;descriptors=VK_NULL_HANDLE;command_pool=VK_NULL_HANDLE;commands=VK_NULL_HANDLE;fence=VK_NULL_HANDLE;busy=false;memory_budget=false;cooperative=false;cooperative_pipelines.fill(VK_NULL_HANDLE);}
+        instance=VK_NULL_HANDLE;physical=VK_NULL_HANDLE;device=VK_NULL_HANDLE;queue=VK_NULL_HANDLE;layout=VK_NULL_HANDLE;pipeline_layout=VK_NULL_HANDLE;shader=VK_NULL_HANDLE;cache=VK_NULL_HANDLE;pipeline=VK_NULL_HANDLE;descriptor_pool=VK_NULL_HANDLE;descriptors=VK_NULL_HANDLE;command_pool=VK_NULL_HANDLE;commands=VK_NULL_HANDLE;fence=VK_NULL_HANDLE;busy=false;memory_budget=false;cooperative=false;get_memory_properties2=nullptr;cooperative_pipelines.fill(VK_NULL_HANDLE);}
     uint64_t allocated()const{uint64_t n=0;for(auto&b:buffers)n=checked_add(n,b.allocation);return n;}
     void allocation(Buffer&b,VkDeviceSize bytes,uint64_t maximum){
         bytes=std::max<VkDeviceSize>(bytes,4);if(bytes>props.limits.maxStorageBufferRange)throw Failure(AST_UNSUPPORTED,"tensor requires smaller admitted native tiles than Vulkan storage range");
@@ -208,17 +209,26 @@ class Vulkan {
         if(extensions)vkcheck(vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensions,entries.data()),"Vulkan actual extension support");
         auto has_extension=[&](const char*name){return std::any_of(entries.begin(),entries.end(),[&](const auto&e){return std::strcmp(e.extensionName,name)==0;});};
 #ifdef VK_EXT_memory_budget
-        if(has_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)){memory_budget=true;enabled[enabled_count++]=VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;}
+        if(has_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)){
+            get_memory_properties2=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(vkGetInstanceProcAddr(instance,"vkGetPhysicalDeviceMemoryProperties2"));
+            if(!get_memory_properties2)throw Failure(AST_UNAVAILABLE,"Vulkan memory budget query entry point unavailable");
+            memory_budget=true;enabled[enabled_count++]=VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+        }
 #endif
 #if defined(VK_KHR_cooperative_matrix) && defined(ASTERION_HAVE_COOPERATIVE_SPIRV)
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR cmf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         VkPhysicalDeviceVulkanMemoryModelFeatures mmf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES};
         auto getcm=reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(vkGetInstanceProcAddr(instance,"vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
         if(application.apiVersion>=VK_API_VERSION_1_2&&props.apiVersion>=VK_API_VERSION_1_2&&getcm&&has_extension(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)){
-            VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};f2.pNext=&cmf;cmf.pNext=&mmf;vkGetPhysicalDeviceFeatures2(physical,&f2);
+            // Android API 26 exposes the Vulkan 1.0 link-time surface. Resolve
+            // promoted Vulkan 1.1 queries through the live instance loader.
+            auto get_features2=reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(vkGetInstanceProcAddr(instance,"vkGetPhysicalDeviceFeatures2"));
+            auto get_properties2=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(vkGetInstanceProcAddr(instance,"vkGetPhysicalDeviceProperties2"));
+            if(!get_features2||!get_properties2)throw Failure(AST_UNAVAILABLE,"Vulkan cooperative feature/property query entry points unavailable");
+            VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};f2.pNext=&cmf;cmf.pNext=&mmf;get_features2(physical,&f2);
             VkPhysicalDeviceCooperativeMatrixPropertiesKHR cprops{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR};
             VkPhysicalDeviceSubgroupProperties sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};sg.pNext=&cprops;
-            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};p2.pNext=&sg;vkGetPhysicalDeviceProperties2(physical,&p2);
+            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};p2.pNext=&sg;get_properties2(physical,&p2);
             uint32_t formats=0;
             if(cmf.cooperativeMatrix&&mmf.vulkanMemoryModel&&sg.subgroupSize==64&&
                (sg.supportedStages&VK_SHADER_STAGE_COMPUTE_BIT)&&(cprops.cooperativeMatrixSupportedStages&VK_SHADER_STAGE_COMPUTE_BIT)&&
