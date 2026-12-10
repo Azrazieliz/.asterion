@@ -5219,6 +5219,22 @@
       "authoredNativeRegressionMethods": 4,
       "nativeTestsExecuted": false,
       "wp09Changed": false
+    },
+    "latestFiniteClockAdmission": {
+      "parentCommit": "8852f7277db8015fb68fde6b636285f0f2281469",
+      "state": "partial",
+      "sourceBlob": "237cbf412beb863d28f73ec23a109c4cd9128672",
+      "scope": "Finite original track admission uses exact rational ordering and local duration, not absolute rounded seconds; validates observation count, width, mask, positive uncertainty and representation.",
+      "sourceRegressionHarness": {
+        "executed": true,
+        "passed": 14,
+        "includesPrevious12": true,
+        "nativeRuntime": false,
+        "scope": "isolated generated-expression semantics with helper stubs"
+      },
+      "authoredNativeRegressionMethodsTotal": 5,
+      "nativeTestsExecuted": false,
+      "wp09Changed": false
     }
   }
 }

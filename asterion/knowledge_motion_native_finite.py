@@ -150,9 +150,29 @@ def finite_motion_functions(policy):
     local_sources=T(rotation_fit,All(rows,Both(
             Q("eq",g(V("item"),"/extraction/state",None),C("actual-original-local-skeleton-orientation-reopened")),
             Q("eq",g(V("item"),"/extraction/signedLocalOrientationDomain",None),g(V("item"),"/domain")))),C(True))
-    exact_sample=Merge(V("item"),R(exactTime=_rational(g(V("item"),"/time"))))
-    exact_track=Merge(V("track"),R(samples=Map(g(V("track"),"/samples"),exact_sample)))
-    exact_observations=Map(rows,Call("motion.track",exact_track),"track")
+    # Periodic fitting still needs a binary64 absolute-time representation,
+    # but a finite field only needs exact source order and local elapsed
+    # seconds. Do not reject distinct rational original keys merely because
+    # their absolute binary64 projections coincide.
+    raw_samples=g(V("track"),"/samples")
+    exact_sample=L([("clock",_rational(g(V("item"),"/time")))],
+        Merge(V("item"),R(exactTime=V("clock"),time=_rational(V("clock"),floating=True))))
+    observed=V("samples")
+    i=V("i")
+    previous=At(observed,Z("sub",i,C(1)))
+    current=At(observed,i)
+    width=Len(g(At(observed,C(0)),"/value"))
+    row_ok=Both(Q("eq",Len(g(current,"/value")),width),Q("eq",Len(g(current,"/visible")),width),
+        Q("gt",g(current,"/sigma"),C(0)),T(Q("eq",i,C(0)),C(True),
+            Q("gt",g(current,"/exactTime"),g(previous,"/exactTime"))))
+    define("track",["track"],L([("samples",Map(Require(Both(Q("ge",Len(raw_samples),C(max(2,policy["minimumTrackSamples"]))),
+            Q("le",Len(raw_samples),C(policy["maximumObservations"]))),raw_samples,
+            "bounded actual finite Motion observation count"),exact_sample))],
+        Require(Both(Q("in",g(V("track"),"/representation"),C(["native-2d","native-3d","appearance"])),
+            Q("gt",width,C(0)),Q("le",width,C(policy["maximumDimensions"])),
+            All(Range(C(0),Len(observed)),row_ok,"i")),Merge(V("track"),R(samples=observed)),
+            "actual-observed-finite-motion-region-exact-clock")))
+    exact_observations=Map(rows,call("track",V("track")),"track")
     define("reconstruct",["rows"],L([
         ("rows",exact_observations),("fits",select("fit")),("selection",select("selection")),
         ("admitted",Require(Both(independent,fixed_sources,local_sources),C(True),"finite-Motion-needs-separate-commensurable-observed-works")),

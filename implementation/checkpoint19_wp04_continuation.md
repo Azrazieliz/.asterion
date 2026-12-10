@@ -20,6 +20,12 @@ continuation. No other branch is merged or changed.
 - Source validation: the three changed Python generator modules were syntax-compiled and the exact generated source expressions were exercised by a local restricted expression harness with 12 passing cases: asynchronous and mixed source clocks, actual intervening contradictory fit/selection keys, missing source keys, strict interpolation authority, independent selection works, reused roots, gap bounds, exact local elapsed sampling, prior gap/derivative behavior and quaternion support. This harness evaluates the generated expression structure using isolated helper stubs; it is not the native runtime, signed file execution or empirical qualification. Four additional actual native regression methods were authored in tests/test_native_knowledge_reconstruction.py and remain unexecuted.
 - Full repository checkout still fails DNS and no Rust toolchain is installed. No native build, acceptance gate, acquired cohort or CI dispatch was performed. WP04, ASRC-008 and the applicable portions of ASRC-012/013 remain open; no WP09 change or merge.
 
+## Finite original clock admission (2026-12-10)
+
+- Finite reconstruction now validates observation count, dimensions, representation, positive uncertainty, masks and strictly ordered exact original rational clocks independently of the periodic track validator. The absolute binary64 projection is retained only as metadata; identical rounded seconds do not reject distinct original clocks. Duplicate and reversed original clocks remain invalid.
+- The locally syntax-compiled finite generator and the isolated generated-expression harness passed all 14 cases (including the previous 12), adding large-epoch exact finite acquisition and duplicate/reversed source-clock rejection. The harness is not native execution or acceptance. A fifth actual native regression method is authored, not executed.
+- Native build and complete integration verification remain blocked by missing checkout/toolchain. WP04 source closure and independent acceptance remain open. No WP09 or Nexus change.
+
 ## Current source continuation (2026-12-09)
 
 ### Takeover continuation — independent diagonal observers and exact contact support

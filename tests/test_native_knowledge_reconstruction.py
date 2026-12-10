@@ -496,4 +496,40 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.assertIsNone(measure(1,2))
 
 
+    def test_native_finite_acquisition_preserves_exact_clocks_with_same_absolute_projection(self):
+        from fractions import Fraction
+        from asterion.knowledge_motion_native_finite import contract as sample_contract,program as sample_program
+        p={**policy(),"minimumTrackSamples":3,"minimumFitWorks":2,"maximumInterpolationGap":.001}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        base=Fraction(10**12);tick=Fraction(1,10**6)
+        def clock(t):
+            t=Fraction(t)
+            return {"numerator":t.numerator,"denominator":t.denominator}
+        def track(work,partition,keys):
+            return {"sourceWork":work,"sourceRoots":[work],"partition":partition,"frame":"world",
+                "representation":"native-3d","units":["m"],"domain":{"quantity":"translation-displacement"},
+                "originalInterpolation":"LINEAR","sourceChannelPath":"translation",
+                "extraction":{"kind":"actual-original-native-animation-accessors",
+                    "sourceValuesRecomputed":True,"target":{"path":"translation"}},
+                "samples":[{"time":clock(base+tick*Fraction(t)),"value":[float(t)],
+                    "visible":[True],"sigma":.01} for t in keys]}
+        a=track("fit-a","fit",[0,1,2])
+        b=track("fit-b","fit",[0,.5,1.5,2])
+        z=track("selection","selection",[0,.75,2])
+        program=Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions)
+        contract=ordinary_contract("fixture","finite-source-exact-clock-admission",["tracks"],["finite"])
+        def fit(rows):
+            return self.invoke(program,{"tracks":rows},contract)["finite"]
+        law=fit([a,b,z])
+        self.assertEqual(len(law["segments"]),4)
+        self.assertEqual(law["starts"],law["ends"])
+        output=self.invoke(sample_program(C({"track":law})),{"system":"track",
+            "times":[clock(base+tick/4)]},sample_contract())
+        self.assertEqual(output["samples"][0]["value"],[.25])
+        for bad in ([0,0,2],[0,2,1]):
+            with self.assertRaises(Fault):
+                fit([track("fit-a","fit",bad),b,z])
+
+
+
 if __name__ == "__main__":unittest.main()
