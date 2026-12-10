@@ -1818,6 +1818,20 @@ def compile_methodology_learning(methodology, profile_id, namespace):
     return Program(body)
 
 
+def methodology_literal_bindings(invoke):
+    """Retain the actual temporary-concept invocation in both production paths."""
+    literal = invoke("methodology.literal", R(literal=G(V("binding"), "/identity"), context=I("/context"),
+        seed=R(seed=I("/seed"), slot=G(V("binding"), "/slot"), candidate=V("candidateIndex"))))
+    return Map(V("bindings"), T(Q("eq", G(V("binding"), "/native", C(None)), C(None)),
+        L([("literalCall", literal), ("literal", G(V("literalCall"), "/result"))],
+            Require(Both(Q("eq", G(V("literal"), "/canonicalAdmission"), C(False)),
+                Q("ne", G(V("literal"), "/fragment", C(None)), C(None)),
+                Q("ne", G(V("literalCall"), "/receipt", C(None)), C(None))),
+                Merge(V("binding"), R(native=G(V("literal"), "/fragment"), temporary=C(True),
+                    literalEvidence=G(V("literal"), "/evidence"), literalReceipt=G(V("literalCall"), "/receipt"))),
+                "unresolved-or-unreceipted-literal-cannot-become-operative-knowledge")), V("binding")), "binding")
+
+
 def compile_methodology_production(methodology, operation_ids, namespace=None, profile_id=None):
     """A complete native specialist task, including all-population repair.
 
@@ -1835,12 +1849,7 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
     archive = lambda name, *args: Call("methodology.archive." + name, *args)
     control_values = Obj(Map(Entries(I("/controls")), List(At(V("entry"), C(0)),
         G(invoke("methodology.controls", R(control=At(V("entry"), C(0)), score=At(V("entry"), C(1)))), "/result")), "entry"))
-    literal = G(invoke("methodology.literal", R(literal=G(V("binding"), "/identity"), context=I("/context"),
-        seed=R(seed=I("/seed"), slot=G(V("binding"), "/slot"), candidate=V("candidateIndex")))), "/result")
-    bound = Map(V("bindings"), T(Q("eq", G(V("binding"), "/native", C(None)), C(None)), L([("literal", literal)],
-        Require(Both(Q("eq", G(V("literal"), "/canonicalAdmission"), C(False)), Q("ne", G(V("literal"), "/fragment", C(None)), C(None))),
-            Merge(V("binding"), R(native=G(V("literal"), "/fragment"), literalEvidence=G(V("literal"), "/evidence"), temporary=C(True))),
-            "unresolved-literal-cannot-become-canonical-or-empty")), V("binding")), "binding")
+    bound = methodology_literal_bindings(invoke)
     functions["methodology.bind-literals"] = {"parameters": ["bindings", "candidateIndex"], "body": bound}
     native_context = Merge(I("/context"), R(instruction=I("/instruction"), selectedBindings=V("active"), controls=V("controls"),
         seed=V("constructionSeed"), frozenSlots=Map(V("bindings"), G(V("item"), "/slot")), previousNative=V("previous"), counterexamples=V("counterexamples"),
@@ -4123,7 +4132,8 @@ class KnowledgeProvider:
         assembly.data.setdefault("learningOperations", {}).setdefault("variable-discovery", []).append("methodology.learn-variables")
         assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace, profile_id), ordinary_contract("methodology", "produce",
             ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed"],
-            ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True)
+            ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True,
+                dependencies=[profile_id, *operation_ids.values()])
         assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task, assembly.namespace),
             ordinary_contract("methodology", "produce-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
             dependencies=[profile_id, *operation_ids.values()])

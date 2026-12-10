@@ -11,7 +11,7 @@ from __future__ import annotations
 from .knowledge_providers import (
     C, V, I, G, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len, Merge,
     Concat, Both, Either, Require, Range, Entries, Obj, Program,
-    native_request_scope, owned_profile_domain,
+    methodology_literal_bindings, native_request_scope, owned_profile_domain,
 )
 from .knowledge_methodology import task_inputs
 
@@ -85,15 +85,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
             stopped("clarification-required", terminal=True, selection=V("selection"), validation=V("selection"),
                 journal=journal(event("selection-conflict", receipt=G(V("call"), "/receipt"), evidence=V("selection"))))))
 
-    literal = invoke("methodology.literal", R(literal=G(V("binding"), "/identity"), context=I("/context"),
-        seed=R(seed=I("/seed"), slot=G(V("binding"), "/slot"), candidate=V("candidateIndex"))))
-    bound = Map(V("bindings"), T(Q("eq", G(V("binding"), "/native", C(None)), C(None)),
-        L([("call", literal), ("literal", G(V("call"), "/result"))],
-            Require(Both(Q("eq", G(V("literal"), "/canonicalAdmission"), C(False)),
-                Q("ne", G(V("literal"), "/fragment", C(None)), C(None))),
-                Merge(V("binding"), R(native=G(V("literal"), "/fragment"), temporary=C(True),
-                    literalEvidence=G(V("literal"), "/evidence"), literalReceipt=G(V("call"), "/receipt"))),
-                "unresolved-literal-is-not-canonical-or-operative-knowledge")), V("binding")), "binding")
+    bound = methodology_literal_bindings(invoke)
     prior = T(Q("eq", G(V("search"), "/repair"), C(0)), C(None), At(G(V("search"), "/population"), V("candidateIndex")))
     candidate_bindings = T(Q("eq", V("prior"), C(None)),
         G(At(G(V("search"), "/selection/candidates"), V("candidateIndex")), "/bindings"), G(V("prior"), "/bindings"))
