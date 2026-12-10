@@ -82,6 +82,63 @@ fn short(value:&Value)->String{match value{
     Value::String(value)=>{let mut result=value.chars().take(80).collect::<String>();if result.len()<value.len(){result.push('…');}result},
     _=>value.to_string(),
 }}
+// Result-owned paths, not a reconstruction of another subject assignment.
+// The raw fields remain inspectable below these direct Laboratory controls.
+#[derive(Copy,Clone,Debug,PartialEq,Eq)]
+enum PartitionPath { All, Alternative(usize), Subjects(usize), Subject(usize,usize), Decisions, Decision(usize,usize) }
+fn partition_path(kind:&Value,at:&str)->Option<PartitionPath>{
+    if kind!="subject-partitions"{return None;}
+    let parts=at.strip_prefix("/content/alternatives")?;
+    if parts.is_empty(){return Some(PartitionPath::All);}
+    let mut parts=parts.strip_prefix('/')?.split('/');
+    let alternative=exact_index(parts.next()?).ok()?;
+    match (parts.next(),parts.next(),parts.next()) {
+        (None,None,None)=>Some(PartitionPath::Alternative(alternative)),
+        (Some("subjects"),None,None)=>Some(PartitionPath::Subjects(alternative)),
+        (Some("subjects"),Some(subject),None)=>Some(PartitionPath::Subject(alternative,exact_index(subject).ok()?)),
+        (Some("identifications"),None,None)=>Some(PartitionPath::Decisions),
+        (Some("identifications"),Some(decision),None)=>Some(PartitionPath::Decision(alternative,exact_index(decision).ok()?)),
+        _=>None,
+    }
+}
+fn partition_row_label(page:&Value,at:&str,key:&str,value:&Value)->Result<Option<String>>{
+    let label=match partition_path(&page["kind"],at){
+        Some(PartitionPath::All)=>{
+            let start=page["selection"]["start"].as_u64().ok_or("E_INTEGRITY: actual partition page start")?;
+            let number=start.checked_add(u64::try_from(exact_index(key)?)?).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: actual partition ordinal")?;
+            let subjects=value["subjects"].as_array().ok_or("E_INTEGRITY: actual partition subjects")?.len();
+            format!("Partition {number} · {subjects} observed subjects")
+        },
+        Some(PartitionPath::Subjects(_))=>{
+            let members=value["regions"].as_array().ok_or("E_INTEGRITY: actual subject source regions")?.len();
+            let number=exact_index(key)?.checked_add(1).ok_or("E_LIMIT: actual subject ordinal")?;
+            format!("Inspect subject {number} · {members} source regions")
+        },
+        Some(PartitionPath::Decisions)=>{
+            let index=exact_index(key)?.checked_add(1).ok_or("E_LIMIT: observed decision ordinal")?;
+            let identity=value["identity"].as_str().map(|text|text.chars().take(80).collect::<String>());
+            format!("Identity evidence {index} · {}",identity.as_deref().unwrap_or("Unresolved"))
+        },
+        _=>return Ok(None),
+    };
+    Ok(Some(label))
+}
+fn partition_peer(page:&Value,at:&str,value:&Value,grant:&media::Grant<'_>,c:&AtomicBool)->Result<Option<(&'static str,String)>>{
+    let (a,identity,field,key,label)=match partition_path(&page["kind"],at){
+        Some(PartitionPath::Subject(a,_))=>(a,&value["identity"],"identifications","subject","Open matching identity evidence"),
+        Some(PartitionPath::Decision(a,_))=>(a,&value["subject"],"subjects","identity","Open matching source overlay"),
+        _=>return Ok(None),
+    };
+    if identity.as_str().is_none_or(str::is_empty){return Err("E_INTEGRITY: absent retained subject identity".into());}
+    let rows=page["content"]["alternatives"].get(a).and_then(|partition|partition[field].as_array()).ok_or("E_INTEGRITY: actual partition peer rows")?;
+    let mut found=None;
+    for (i,row) in rows.iter().enumerate(){check(c)?;grant.charge(1)?;
+        if &row[key]==identity{
+            if found.replace(i).is_some(){return Err("E_INTEGRITY: ambiguous partition subject identity".into());}
+        }
+    }
+    Ok(found.map(|i|(label,format!("/content/alternatives/{a}/{field}/{i}"))))
+}
 fn child_path(parent:&str,key:&str)->String{format!("{parent}/{}",key.replace('~',"~0").replace('/',"~1"))}
 pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<bool>{
     let id=card["id"].as_str().ok_or("E_TYPE: actual recognition result")?;let choice=&s.view_state["recognitionPage"];
@@ -96,6 +153,21 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     let title=format!("{} · {}",page["kind"].as_str().unwrap_or("Evidence"),at);ui.text(f,r[0],r[1]+50.,13.,&title,MUTED,r[2],Face::Sans)?;
     let mut y=r[1]+62.;if at!="/content"{let mut up=q.clone();up["pointer"]=json!(at.rsplit_once('/').ok_or("E_TYPE: evidence parent")?.0);
         ui.button(f,[r[0],y,r[2],28.],"Parent field",up,false)?;y+=36.;}
+    let mut quick=None;
+    if page["kind"]=="subject-partitions"{
+        if at=="/content"{quick=Some(("Browse retained subject partitions","/content/alternatives".to_owned()));}
+        else if let Some(PartitionPath::Alternative(_))=partition_path(&page["kind"],at){
+            quick=Some(("Inspect actual source regions",child_path(at,"subjects")));
+            if r[1]+r[3]-y>155.{
+                let mut control=q.clone();control["pointer"]=json!(child_path(at,"identifications"));control["offset"]=json!(0);
+                ui.button(f,[r[0],y,r[2],28.],"Inspect recognized and unresolved identities",control,false)?;y+=34.;
+            }
+        }else{quick=partition_peer(&page,at,value,grant,c)?;}
+    }
+    if let Some((label,path))=quick.filter(|_|r[1]+r[3]-y>100.){
+        let mut control=q.clone();control["pointer"]=json!(path);control["offset"]=json!(0);
+        ui.button(f,[r[0],y,r[2],28.],label,control,false)?;y+=34.;
+    }
     // A selected actual subject still has a direct visual source mask.
     if value["mask"].is_array()&&value["regions"].is_array()&&r[3]>300.{
         let height=((r[1]+r[3]-y)*0.45).max(64.);
@@ -114,7 +186,8 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         _=>{ui.paragraph(f,[r[0],y,r[2],(r[1]+r[3]-y-40.).max(1.)],&value.to_string(),14.,INK)?;1},
     };
     for(key,value)in &rows{grant.charge(key.len()as u64+81)?;let mut child=q.clone();child["pointer"]=json!(child_path(at,key));child["offset"]=json!(0);
-        ui.button(f,[r[0],y,r[2],28.],&format!("{key}: {}",short(value)),child,false)?;y+=34.;}
+        let label=partition_row_label(&page,at,key,value)?.unwrap_or_else(||format!("{key}: {}",short(value)));
+        ui.button(f,[r[0],y,r[2],28.],&label,child,false)?;y+=34.;}
     let step=if value.is_string(){text_lines}else{available};let next=offset.saturating_add(step);let width=(r[2]-10.)/2.;let y=r[1]+r[3]-30.;
     if offset>0{let mut previous=q.clone();previous["offset"]=json!(offset.saturating_sub(step));ui.button(f,[r[0],y,width,28.],"Previous values",previous,false)?;}
     if next<total{q["offset"]=json!(next);ui.button(f,[r[0]+width+10.,y,width,28.],"Next values",q,false)?;}Ok(true)
@@ -122,6 +195,19 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
 
 #[cfg(test)]mod future_page_integrity{
     use super::*;
+    #[test]fn offloaded_alternatives_and_regions_have_exact_typed_controls(){
+        let page=json!({"kind":"subject-partitions","selection":{"start":24}});
+        let alternative=json!({"subjects":[{"regions":[3,7]}]});
+        assert_eq!(partition_row_label(&page,"/content/alternatives","0",&alternative).unwrap().as_deref(),Some("Partition 25 · 1 observed subjects"));
+        assert_eq!(partition_row_label(&page,"/content/alternatives/0/subjects","0",&alternative["subjects"][0]).unwrap().as_deref(),
+            Some("Inspect subject 1 · 2 source regions"));
+        assert_eq!(partition_path(&page["kind"],"/content/alternatives/1/subjects/2"),Some(PartitionPath::Subject(1,2)));
+        assert_eq!(partition_path(&page["kind"],"/content/alternatives/01/subjects/2"),None);
+        assert_eq!(partition_path(&page["kind"],"/content/alternatives/1/subjects/2/mask"),None);
+        assert_eq!(partition_row_label(&page,"/content/alternatives/0/identifications","2",&Value::Null).unwrap().as_deref(),
+            Some("Identity evidence 3 · Unresolved"));
+        assert!(partition_row_label(&page,"/content/alternatives/0/subjects","0",&Value::Null).is_err());
+    }
     #[test]fn actual_page_source_count_and_content_are_bound(){
         let native=json!({"source":{"sha256":"source","object":"actual-original"}});
         let value=json!({"schema":"asterion.recognition-evidence-page/1","kind":"candidate-comparisons","scope":"actual-scope",
