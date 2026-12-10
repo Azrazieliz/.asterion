@@ -1445,13 +1445,24 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
     let n=state["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: affine impact start coordinate extent")?.len();
     let _=state["velocity"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact velocity extent")?;
     let affine_time=super::affine_time::ForceLaw::read(inputs,program,n,0.,b,c)?;
-    if (optional(inputs,"forceExpressions").is_some()||optional(inputs,"massMatrix").is_some())&&
+    // A nonconstant original M(q,t) is not a frozen ballistic metric.
+    // The opt-in permits an exact drift nomination only; every actual cell
+    // must independently prove reaction-free Euler-Lagrange balance.
+    let configuration_drift=affine_time.is_none()&&optional(inputs,"massMatrix").is_some()&&
+        program["continuous"]["allowConfigurationDependentContactDiscovery"]==true;
+    if configuration_drift&&(constraints.iter().any(|row|
+        optional(row,super::metric::NORMAL_DASHPOT).is_some()||optional(row,"prescribedCompliance").is_some())||
+        inputs["signedBallisticFlight"]==true){
+        return Err("E_SCOPE: configuration drift cannot mix prescribed compliance, dashpot or ballistic authority".into());
+    }
+    if !configuration_drift&&(optional(inputs,"forceExpressions").is_some()||optional(inputs,"massMatrix").is_some())&&
         (affine_time.is_none()||program["continuous"]["allowPolynomialContactDiscovery"]!=true){
         return Err("E_SCOPE: variable-force impact needs an independently admitted affine-time source and signed polynomial clock authority".into());
     }
     let forces=inputs["forces"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact source force extent")?;
     let mut ballistic=false;
     for value in forces{b.charge(4,c)?;ballistic|=real(value)?!=0.;}
+    if configuration_drift{ballistic=false;}
     if ballistic&&affine_time.is_none()&&(program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||
         ["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
             inputs[*key].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|value|value!=unit)))){
@@ -1605,7 +1616,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
             let mut bounded=None;
             let (candidates,past_prefix)=match exact_nomination{
                 Ok(value)=>value,
-                Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
+                Err(error) if !configuration_drift&&is_unrepresentable_contact_clock(error.as_ref())=>{
                     let Some(policy)=bounded_event::Policy::read(&program["continuous"])?else{return Err(error);};
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
                     let (active,order)=if single{(vec![0],None)}else{
@@ -1633,7 +1644,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
             let outgoing_features=if automatic.is_some(){
                 auto_features::install(&mut interval,&pending_features,&features,next.as_ref().map(|(key,_)|*key),b,c)?
             }else{Vec::new()};
-            if next.is_none()&&frames.is_empty(){
+            if next.is_none()&&frames.is_empty()&&!configuration_drift{
                 let mut output=integration::step(program,&interval,b,c)?;
                 if automatic.is_some()&&output["converged"]!=true{
                     return Err("E_EVIDENCE: original event-free candidate did not prove whole-scene collision clearance".into());
@@ -1679,6 +1690,26 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                     converged,impact_matches,velocity_matches,impulse_free,result["forceVerification"]["state"],
                     result["continuousVerification"]["state"],result["continuousVerification"]["geometry"]["state"],
                     super::continuous::failure_location(&result["continuousVerification"])).into());
+            }
+            if configuration_drift{
+                // No normal/tangent projection or hidden change of
+                // derivative can be included in the certified free flight.
+                if !zero_vector(&result["constraintVelocityChange"],n,b,c)?||
+                    !zero_vector(&result["state"]["multipliers"],constraints.len(),b,c)?{
+                    return Err("E_EVIDENCE: configuration drift cannot carry a projection load".into());
+                }
+                let tangents=result["state"]["frictionMultipliers"].as_array()
+                    .filter(|v|v.len()==constraints.len()).ok_or("E_SHAPE: configuration drift tangent roster")?;
+                for row in tangents{if !zero_vector(row,2,b,c)?{
+                    return Err("E_EVIDENCE: configuration drift cannot carry a tangent load".into());
+                }}
+                let proof=super::reactions::manifold::verify_configuration_drift(
+                    program,&interval,&preview,&result,b,c)?;
+                if reopened.is_some()&&result["integration"]["configurationDependentFreeFlight"]!=proof{
+                    return Err("E_BINDING: retained configuration-dependent flight proof does not reopen".into());
+                }
+                let held=super::held(&proof,b,c)?;b.reserve(held)?;
+                result["integration"]["configurationDependentFreeFlight"]=proof;
             }
             result["integration"]["affineDiscoveryOriginalWindow"]=copy(clock,b,c)?;
             result["integration"]["constantForceBallisticDiscovery"]=json!(ballistic&&affine_time.is_none());

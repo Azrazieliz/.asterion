@@ -498,6 +498,102 @@ impl<'a> Kinetic<'a>{
         Ok(result)
     }
 }
+/// Re-observe the actual configuration-dependent kinetic law on the whole
+/// retained affine drift, not just at the step endpoints. Exact directed
+/// endpoint identities make the cubic Hermite path the same affine curve.
+/// This intentionally does not certify a general accelerated flight.
+pub(in crate::owned_mechanics) fn verify_configuration_drift(
+    program:&Value,inputs:&Value,preview:&Value,frame:&Value,b:&mut Budget,c:&AtomicBool
+)->Result<Value>{
+    b.with_live_scope(|b|->Result<Value>{
+        use super::super::{cycle,interval::rational_clock_key,vector};
+        let n=preview["coordinates"].as_array().filter(|v|!v.is_empty())
+            .ok_or("E_SHAPE: actual configuration flight coordinates")?.len();
+        if inputs["trajectory"]["interpolation"]!="cubic-hermite"||
+            inputs["clock"]["units"]!="s"||
+            [("coordinateUnits","m"),("forceUnits","N")].into_iter().any(|(key,unit)|
+                inputs[key].as_array().is_none_or(|rows|rows.len()!=n||rows.iter().any(|v|v!=unit))){
+            return Err("E_SCOPE: configuration drift requires exact Cartesian source flight".into());
+        }
+        let q0=vector(&preview["coordinates"],n,b)?;
+        let v0=vector(&preview["velocity"],n,b)?;
+        let q1=vector(&frame["state"]["coordinates"],n,b)?;
+        let v1=vector(&frame["state"]["velocity"],n,b)?;
+        let start=rational_clock_key(cycle::rational(&inputs["clock"]["start"])?);
+        let end=rational_clock_key(cycle::rational(&inputs["clock"]["end"])?);
+        let duration=end.sub(start);
+        let dt=real(&inputs["dt"])?;
+        if !start.defined||start.low!=start.high||start.low!=real(&inputs["time"])?||
+            !end.defined||end.low!=end.high||!duration.defined||
+            duration.low!=dt||duration.high!=dt||dt<=0.||v0!=v1{
+            return Err("E_EVIDENCE: configuration drift must retain the exact source clock and velocity".into());
+        }
+        for i in 0..n{
+            b.charge(16,c)?;
+            let bound=exact(q0[i]).add(duration.mul(exact(v0[i])));
+            if !bound.defined||bound.low!=q1[i]||bound.high!=q1[i]{
+                return Err("E_EVIDENCE: retained configuration drift differs from exact affine endpoint".into());
+            }
+        }
+        let kinetic=Kinetic::read(inputs,n,program,b,c)?
+            .ok_or("E_EVIDENCE: actual symmetric configuration kinetic law")?;
+        if !matches!(&kinetic,Kinetic::Configuration(_)){
+            return Err("E_SCOPE: actual direct configuration inertia required".into());
+        }
+        let forces=vector(&inputs["forces"],n,b)?;
+        let expressions=optional(inputs,"forceExpressions").map(|v|v.as_array().filter(|a|a.len()==n)
+            .ok_or("E_SHAPE: configuration drift force expression extent")).transpose()?;
+        let continuous=&program["continuous"];
+        let maximum=size(&continuous["maximumIntervals"])?;
+        let max_depth=size(&continuous["maximumDepth"])?;
+        let minimum=real(&continuous["minimumParameterWidth"])?;
+        if maximum==0||max_depth>63||minimum<=0.||minimum>1.{
+            return Err("E_LIMIT: configuration drift continuous cell grant".into());
+        }
+        b.reserve(bytes(n,std::mem::size_of::<Range>())?)?;
+        let acceleration=vec![exact(0.);n];
+        b.reserve(bytes(max_depth.checked_add(2).ok_or("E_LIMIT: configuration drift stack")?,32)?)?;
+        let mut pending=Vec::with_capacity(max_depth+2);
+        pending.push((0.,1.,0usize));
+        let(mut visited,mut proved)=(0usize,0usize);
+        while let Some((lo,hi,depth))=pending.pop(){
+            b.charge(32,c)?;
+            visited=visited.checked_add(1).ok_or("E_LIMIT: configuration drift cells")?;
+            if visited>maximum{return Err("E_EVIDENCE: configuration drift cell grant exhausted".into());}
+            let u=Range::interval(lo,hi);
+            let elapsed=duration.mul(u);
+            let coordinate=|i:usize|->Result<Range>{
+                let q=*q0.get(i).ok_or("E_SHAPE: configuration drift coordinate index")?;
+                let v=*v0.get(i).ok_or("E_SHAPE: configuration drift velocity index")?;
+                Ok(exact(q).add(elapsed.mul(exact(v))))
+            };
+            let velocity=|i:usize|->Result<Range>{Ok(exact(*v0.get(i).ok_or("E_SHAPE: configuration drift velocity index")?))};
+            let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(start.add(elapsed))};
+            let complete=b.with_live_scope(|b|->Result<bool>{
+                let Some(demand)=kinetic.demand(&acceleration,&state,program,b,c)?else{return Ok(false);};
+                for i in 0..n{
+                    b.charge(8,c)?;
+                    let mut supplied=exact(forces[i]);
+                    if let Some(rows)=expressions{supplied=supplied.add(evaluate(&rows[i],&state,program,b,c)?);}
+                    if !zero(demand[i].sub(supplied)){return Ok(false);}
+                }
+                Ok(true)
+            })?;
+            if complete{proved+=1;continue;}
+            if depth>=max_depth||hi-lo<=minimum{
+                return Err("E_EVIDENCE: original configuration kinetic/force law does not prove reaction-free affine drift".into());
+            }
+            let mid=(lo+hi)*0.5;
+            if !(lo<mid&&mid<hi){return Err("E_EVIDENCE: unresolved configuration drift interval".into());}
+            pending.push((mid,hi,depth+1));pending.push((lo,mid,depth+1));
+        }
+        b.reserve(1024)?;
+        Ok(json!({"state":"proved","scope":"exact-reaction-free-configuration-dependent-affine-flight",
+            "wholeIntervalCovered":true,"positiveDefiniteThroughout":true,
+            "exactEulerLagrangeBalance":true,"verifiedCells":proved,"visitedCells":visited}))
+    })
+}
+
 fn oriented_dot(coefficients:&[f64],values:&[Range],b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let mut result=exact(0.);
     for (&g,&r) in coefficients.iter().zip(values){
