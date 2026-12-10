@@ -158,11 +158,11 @@ def style_source_functions(namespace, plan, operations):
         Require(Both(Q("gt", V("length"), C(0.0)), Q("ne", G(V("walk"), "/width"), C(None)), Q("ge", G(V("walk"), "/width"), C(0.0))),
             G(V("walk"), "/width"), "actual-nondegenerate-native-stroke-measurement")), "observed-bounded-native-stroke"))
 
-    _extraction(f, call, define, pointer)
+    _extraction(f, call, define, pointer, bounds, entries)
     return f
 
 
-def _extraction(functions, call, define, pointer):
+def _extraction(functions, call, define, pointer, bounds, entries):
     neutral = G(V("pair"), "/neutral/measurements")
     target = G(V("pair"), "/target/measurements")
     coordinate = lambda side, selector: pointer(G(V(side), "/native"), G(selector, "/position"))
@@ -179,7 +179,17 @@ def _extraction(functions, call, define, pointer):
     for kinds, body in reversed([(["morphometry", "hierarchy", "composition"], morphology),
         (["material-palette", "color-response"], colors), (["stroke-width"], stroke), (["rule-applicability"], applicability)]):
         measurements = T(Q("in", G(V("row"), "/kind"), C(kinds)), body, measurements)
-    prepare = L([("binding", G(V("row"), "/pairedNative")),
+    # Resolve source identity, actual role correspondence and attribution in a
+    # pure admission phase. The native resource read/decoder stays outside
+    # that phase: a rejected predicate is recoverable, a failed host authority
+    # check, cancellation or decoder failure is not a fitting counterexample.
+    binding = G(V("row"), "/pairedNative")
+    locators = Both(*[Both(Q("ne", G(binding, "/" + side + "/sourceRoot", None), C(None)),
+        Q("ne", G(binding, "/" + side + "/pointer", None), C(None))) for side in ("neutral", "target", "alignment")],
+        Q("ne", G(binding, "/feature", None), C(None)))
+    image_granted = Both(C("image_decode" in entries and bounds["maximumNativeSourceBytes"] > 0 and bounds["maximumColorSamples"] > 0),
+        T(Q("ne", G(V("target"), "/originalMedia/embeddedImage", None), C(None)), C("geometry_decode" in entries), C(True)))
+    bind = Require(locators, L([("binding", binding),
         ("neutral", call("record", G(V("binding"), "/neutral"))), ("target", call("record", G(V("binding"), "/target"))),
         ("alignment", call("record", G(V("binding"), "/alignment")))],
         Require(Both(Q("eq", G(V("alignment"), "/schema"), C("asterion.style-alignment/1")),
@@ -189,20 +199,26 @@ def _extraction(functions, call, define, pointer):
             Q("eq", G(V("neutral"), "/controlState"), G(V("target"), "/controlState")),
             Q("eq", G(V("target"), "/sourceWork"), G(V("row"), "/sourceWork")),
             Q("eq", G(V("alignment"), "/controlState"), G(V("neutral"), "/controlState")),
-            Q("eq", G(V("neutral"), "/frame"), G(V("target"), "/frame")), Q("eq", G(V("neutral"), "/units"), G(V("target"), "/units"))), L([
-            ("pair", call("pair", V("neutral"), V("target"), G(V("binding"), "/feature"))), ("measurements", measurements)],
-            Merge(V("row"), V("measurements"), R(sigma=G(V("pair"), "/sigma"), role=G(V("pair"), "/neutral/role"),
-                sourceRoots=Unique(Concat(G(V("row"), "/sourceRoots"),
-                    Map(C(["neutral", "target", "alignment"]), G(At(V("binding"), V("item")), "/sourceRoot")),
-                    Filter(List(G(V("neutral"), "/originalMedia/sourceRoot", None), G(V("target"), "/originalMedia/sourceRoot", None)), Q("ne", V("item"), C(None))))),
-                neutralFrame=G(V("neutral"), "/frame"), targetFrame=G(V("target"), "/frame"), neutralUnits=G(V("neutral"), "/units"), targetUnits=G(V("target"), "/units"),
-                controls=R(independent=C(True), evidence=G(V("alignment"), "/evidence"), neutral=G(V("neutral"), "/controlState"),
-                    treated=G(V("target"), "/controlState"), attribution=G(V("alignment"), "/attribution")),
-                extraction=R(kind=C("actual-original-pixels-and-native-role-correspondence"), pair=V("pair"), sourceBindings=V("binding"),
-                    sourceMeasurementsRecomputed=C(True), canonicalWrite=C(False))))), "independent-actual-neutral-treatment-attribution"))
-    # Direct signed/prepared measurement records remain usable. A learned raw
-    # source observation must supply selectors so its proposed numeric targets
-    # cannot masquerade as original measured paint.
+            Q("eq", G(V("neutral"), "/frame"), G(V("target"), "/frame")), Q("eq", G(V("neutral"), "/units"), G(V("target"), "/units")),
+            T(Q("in", G(V("row"), "/kind"), C(["material-palette", "color-response"])), image_granted, C(True)),
+            T(Q("eq", G(V("row"), "/kind"), C("stroke-width")), C(bounds["maximumStrokePoints"] > 0), C(True))),
+            R(paired=C(True), row=V("row"), binding=V("binding"), neutral=V("neutral"), target=V("target"), alignment=V("alignment"),
+                pair=call("pair", V("neutral"), V("target"), G(V("binding"), "/feature"))),
+            "independent-actual-neutral-treatment-attribution")), "actual-complete-style-source-locators")
     direct = Require(Q("in", G(V("row"), "/epistemic"), C(["retained-signed-native-source", "prepared-native-evidence"])),
-        V("row"), "inferred-style-targets-require-actual-source-extraction")
-    define("prepare", ["rows"], Map(V("rows"), T(Q("eq", G(V("row"), "/pairedNative", None), C(None)), direct, prepare), "row"))
+        R(paired=C(False), row=V("row")), "inferred-style-targets-require-actual-source-extraction")
+    define("bind", ["rows"], Map(V("rows"), T(Q("eq", G(V("row"), "/pairedNative", None), C(None)), direct, bind), "row"))
+
+    measured = L([(name, G(V("bound"), "/" + name)) for name in ("row", "binding", "neutral", "target", "alignment", "pair")] +
+        [("measurements", measurements)],
+        Merge(V("row"), V("measurements"), R(sigma=G(V("pair"), "/sigma"), role=G(V("pair"), "/neutral/role"),
+            sourceRoots=Unique(Concat(G(V("row"), "/sourceRoots"),
+                Map(C(["neutral", "target", "alignment"]), G(At(V("binding"), V("item")), "/sourceRoot")),
+                Filter(List(G(V("neutral"), "/originalMedia/sourceRoot", None), G(V("target"), "/originalMedia/sourceRoot", None)), Q("ne", V("item"), C(None))))),
+            neutralFrame=G(V("neutral"), "/frame"), targetFrame=G(V("target"), "/frame"), neutralUnits=G(V("neutral"), "/units"), targetUnits=G(V("target"), "/units"),
+            controls=R(independent=C(True), evidence=G(V("alignment"), "/evidence"), neutral=G(V("neutral"), "/controlState"),
+                treated=G(V("target"), "/controlState"), attribution=G(V("alignment"), "/attribution")),
+            extraction=R(kind=C("actual-original-pixels-and-native-role-correspondence"), pair=V("pair"), sourceBindings=V("binding"),
+                sourceMeasurementsRecomputed=C(True), canonicalWrite=C(False)))))
+    define("measure", ["boundRows"], Map(V("boundRows"), T(G(V("bound"), "/paired"), measured, G(V("bound"), "/row")), "bound"))
+    define("prepare", ["rows"], call("measure", call("bind", V("rows"))))
