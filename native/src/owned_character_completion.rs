@@ -276,6 +276,44 @@ fn shape_prior<'a>(request:&'a Value,policy:&Value,vertices:&[Value],faces:&[Val
         minimum_checks:count(grant,"minimumIndependentChecksPerPatch")?,correspondence:Value::Null}))
 }
 
+// Only include fields admitted for the actual role of each input. A caller
+// supplies the topology and ID of an occluded vertex, not an original
+// observation. Nor can surplus fields on a metric witness or the depth-only
+// foreground camera masquerade as additional verified media.
+fn retained_completion_sources(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let metric=rows(request,"vertices")?.iter()
+        .filter(|v|matches!(v["visibility"].as_str(),Some("boundary"|"revealed"|"check")))
+        .map(|v|(v,"evidence",true,&[][..]));
+    let occluder=std::iter::once((&request["occlusionCapture"],"evidenceRoot",true,&["nativeDepth"][..]));
+    let shape=request.get("shapeReference").filter(|v|!v.is_null()).into_iter()
+        .map(|v|(v,"evidenceRoot",true,&[][..]));
+    let texture=request["textureCaptures"].as_array().into_iter().flatten()
+        .map(|v|(v,"evidenceRoot",false,&["nativeDepth","nativeColor"][..]));
+    let mut sources=Vec::new();
+    for (original,root,has_metric_digest,channels) in metric.chain(occluder).chain(shape).chain(texture){
+        b.charge(32,c)?;
+        let mut row=serde_json::Map::new();
+        for key in [root,"sourceWork","captureLineage"].into_iter()
+            .chain(has_metric_digest.then_some("sourceMediaSha256")){
+            let value=original.get(key).filter(|v|!v.is_null())
+                .ok_or("E_INTEGRITY: missing admitted hidden completion source identity")?;
+            let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(bytes.checked_add(96).ok_or("E_LIMIT: retained completion capture authority")?)?;
+            row.insert(key.into(),value.clone());
+        }
+        for &channel in channels{
+            let media=&original[channel];
+            let pins=json!({"sourceRoot":media["sourceRoot"],"sha256":media["sha256"]});
+            let bytes=crate::native_program::value_bytes(&pins,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(bytes.checked_add(96).ok_or("E_LIMIT: retained completion media authority")?)?;
+            row.insert(channel.into(),pins);
+        }
+        b.reserve(64)?;
+        sources.push(Value::Object(row));
+    }
+    Ok(sources)
+}
+
 pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if matches!(request["schema"].as_str(),Some("asterion.character-export-editable-reconstruction/1"|
@@ -767,35 +805,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     // this immutable result and bind its chart without treating inferred
     // vertices as measured anatomy or using its withheld evidence as new fit.
     if let Some(strict)=occlusion_scope{
-        let originals=request["vertices"].as_array().into_iter().flatten()
-            .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|key|request.get(key)))
-            .chain(request["textureCaptures"].as_array().into_iter().flatten())
-            .filter(|v|!v.is_null());
-        let mut sources=Vec::new();
-        for original in originals{
-            b.charge(32,c)?;
-            let mut row=serde_json::Map::new();
-            for key in ["evidence","evidenceRoot","sourceWork","sourceMediaSha256","captureLineage"]{
-                if let Some(value)=original.get(key).filter(|v|!v.is_null()){
-                    let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-                    b.reserve(bytes.checked_add(96).ok_or("E_LIMIT: retained completion capture authority")?)?;
-                    row.insert(key.into(),value.clone());
-                }
-            }
-            // Native media receipts can carry their own original identities.
-            for channel in ["nativeDepth","nativeColor","nativeMask"]{
-                if let Some(media)=original.get(channel){
-                    let pins=json!({"sourceRoot":media["sourceRoot"],"sha256":media["sha256"]});
-                    let bytes=crate::native_program::value_bytes(&pins,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-                    b.reserve(bytes.checked_add(96).ok_or("E_LIMIT: retained completion media authority")?)?;
-                    row.insert(channel.into(),pins);
-                }
-            }
-            if !row.is_empty(){
-                b.reserve(64)?;
-                sources.push(Value::Object(row));
-            }
-        }
+        let sources=retained_completion_sources(request,b,c)?;
         b.reserve(2048)?;
         out["retainedCompletionScope"]=json!({"schema":"asterion.character-retained-hidden-completion-scope/1",
             "characterForm":strict["characterForm"],"component":strict["component"],
@@ -934,8 +944,25 @@ mod tests{
                 "encodedBytes":raw.len(),"maximumPixels":576,"maximumRasterComparisons":16384,"minimumRevealedVertices":2,
                 "minimumOccludedInteriorFaces":1,"minimumAxialDepthMetres":0.01,"minimumForegroundSeparationMetres":0.05,
                 "maximumPositionExpansionMetres":0.01,"projectionMarginPixels":0.01}});
+        // Surplus request fields on real metric rows and unknown vertices
+        // must never claim independent source authority in the retained body.
+        input["vertices"][0]["nativeDepth"]=json!({"sourceRoot":"not-an-admitted-depth","sha256":"9".repeat(64)});
+        input["vertices"][0]["evidenceRoot"]=json!("not-an-admitted-root");
+        input["occlusionCapture"]["nativeColor"]=json!({"sourceRoot":"not-an-admitted-color","sha256":"8".repeat(64)});
         let legitimate=complete(&input,&policy,&mut b,&cancel).unwrap();
         assert_eq!(legitimate["state"],"inferred-supported-candidate");
+        let originals=legitimate["retainedCompletionScope"]["sourceCaptureAuthority"].as_array().unwrap();
+        assert_eq!(originals[0]["evidence"],"fit");
+        assert!(originals[0].get("nativeDepth").is_none());
+        assert!(originals[0].get("evidenceRoot").is_none());
+        assert!(originals.last().unwrap().get("nativeColor").is_none());
+        assert_eq!(originals.last().unwrap()["nativeDepth"]["sourceRoot"],"original-depth");
+        let mut caller_unknown=input.clone();
+        caller_unknown["vertices"].as_array_mut().unwrap().push(json!({
+            "id":"topology-only","visibility":"occluded","chart":[0.,0.],
+            "evidence":"not_an_original","sourceWork":"not_a_work","captureLineage":["not_a_capture"],
+            "nativeMask":{"sourceRoot":"not_a_mask","sha256":"7".repeat(64)}}));
+        assert_eq!(&retained_completion_sources(&caller_unknown,&mut b,&cancel).unwrap(),originals);
         assert_eq!(legitimate["representation"]["vertices"][4],json!([1.0,1.0,4.02]));
         assert_eq!(legitimate["representation"]["observedBoundary"][4],false);
         assert_eq!(legitimate["representation"]["directlyMeasuredOrAnchored"][4],true);
