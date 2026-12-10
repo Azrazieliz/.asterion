@@ -78,7 +78,9 @@ def reconstruction_policy(value, derivative):
         if stereo_orientation is not None:
             numeric={"maximumRayGapMetres","maximumReprojectionPixels","maximumArmErrorMetres","minimumTriangulationSine",
                      "maximumAngularSigmaRad","minimumBaselineMetres"}
-            if (not isinstance(stereo_orientation,dict) or set(stereo_orientation)!=numeric
+            if (not isinstance(stereo_orientation,dict) or set(stereo_orientation)-{"maximumCameraViews"}!=numeric
+                    or type(stereo_orientation.get("maximumCameraViews",2)) is not int
+                    or not 2<=stereo_orientation.get("maximumCameraViews",2)<=min(16,policy["maximumSources"])
                     or any(finite(stereo_orientation[key])<=0 for key in numeric)
                     or stereo_orientation["minimumTriangulationSine"]>=1.
                     or stereo_orientation["maximumAngularSigmaRad"]>=3.141592653589793

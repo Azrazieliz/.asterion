@@ -167,11 +167,24 @@ fn actual_motion_source_roots(evidence:&Value,b:&mut Budget<'_>)->Result<BTreeMa
                 if !groups.iter().any(|entry|entry==work){
                     return Err("E_PERMISSION: claimed Motion observation work has no matching actual acquisition cohort".into());
                 }
+                let orientation=selection["kind"]=="stereo-local-orientation";
                 let views=if stereo{selection["stereoViews"].as_array().map(Vec::as_slice).unwrap_or(&[])}else{&[]};
-                if views.len()>2{return Err("E_EVIDENCE: exact enrolled pair of calibrated Motion views".into());}
+                // The actual signed operation additionally enforces its own
+                // camera budget before opening bytes. The corpus registry
+                // only discovers the full immutable original roster here.
+                let max_views=if orientation{16}else{2};
+                if selection.get("stereoViews").is_some()&&stereo&&!(2..=max_views).contains(&views.len()){
+                    return Err("E_EVIDENCE: exact enrolled bounded Motion camera set".into());
+                }
+                let mut cameras=Vec::new();
                 let mut videos=Vec::new();
-                for view in views{
+                for (i,view) in views.iter().enumerate(){
                     b.charge(8,0)?;
+                    let root=operative::field(view,"root")?;
+                    if (i==0&&root!=first)||(i==1&&Some(root)!=companion)||cameras.contains(&root){
+                        return Err("E_EVIDENCE: Motion camera roster disagrees with its primary occurrences or repeats a root".into());
+                    }
+                    cameras.push(root);
                     if let Some(video)=view.get("videoRoot").filter(|v|!v.is_null()){
                         let root=video.as_str().ok_or("E_EVIDENCE: actual pinned original camera video root")?;
                         if root==first||companion==Some(root)||videos.contains(&root){
@@ -180,8 +193,10 @@ fn actual_motion_source_roots(evidence:&Value,b:&mut Budget<'_>)->Result<BTreeMa
                         videos.push(root);
                     }
                 }
-                if !videos.is_empty()&&videos.len()!=2{return Err("E_EVIDENCE: both independent original camera videos require exact authority".into());}
-                for root in std::iter::once(first).chain(companion).chain(videos){
+                if !videos.is_empty()&&(videos.len()!=views.len()||videos.iter().any(|root|cameras.contains(root))){
+                    return Err("E_EVIDENCE: the original video of every camera needs distinct exact authority".into());
+                }
+                for root in std::iter::once(first).chain(companion).chain(cameras.into_iter().skip(2)).chain(videos){
                     b.charge(1,0)?;
                     let root_matches=observation["sourceRoots"].as_array().is_some_and(|roots|roots.iter().any(|id|id==root));
                     if !root_matches{return Err("E_EVIDENCE: learned Motion selectors cannot add a new evidence root".into());}
@@ -852,6 +867,24 @@ impl NativeSession{
         let observed=&mut evidence[0]["native"]["reconstructionEvidence"]["observations"][0];
         observed["sourceRoots"]=json!([first]);
         assert!(actual_motion_source_roots(&evidence,&mut b).is_err());
+    }
+
+    #[test]fn complementary_orientation_cameras_keep_exact_original_authority(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&c);
+        let roots=(0..6).map(|i|Digest::domain(b"test camera bank",&[i]).to_string()).collect::<Vec<_>>();
+        let mut evidence=json!([{"groups":["real-camera-work"],"native":{"reconstructionEvidence":{
+            "schema":"asterion.native-reconstruction-evidence/1","derivative":"K06","observations":[{
+                "sourceWork":"real-camera-work","sourceRoots":roots,"originalMotion":{
+                    "kind":"stereo-local-orientation","sourceRoot":roots[0],"companionRoot":roots[1],
+                    "stereoViews":[{"root":roots[0],"videoRoot":roots[3]},
+                        {"root":roots[1],"videoRoot":roots[4]},{"root":roots[2],"videoRoot":roots[5]}]}}]}}}]);
+        let actual=actual_motion_source_roots(&evidence,&mut b).unwrap();
+        assert_eq!(actual.len(),6);
+        assert!(roots.iter().all(|root|actual[root].contains("real-camera-work")));
+        let observed=&mut evidence[0]["native"]["reconstructionEvidence"]["observations"][0];
+        observed["sourceRoots"].as_array_mut().unwrap().remove(2);
+        assert!(actual_motion_source_roots(&evidence,&mut b).unwrap_err().to_string().contains("cannot add a new evidence root"));
     }
 
     #[test]fn prepared_motion_may_select_a_resource_but_cannot_invent_its_work_or_root(){
