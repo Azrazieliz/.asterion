@@ -561,6 +561,50 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.assertIsNone(measure(1,2))
 
 
+    def test_native_finite_original_rotation_admits_same_clock_and_checks_complete_curve(self):
+        from asterion.knowledge_motion_native_finite import contract as sample_contract,program as sample_program
+        p={**policy(),"minimumTrackSamples":3,"minimumFitWorks":2,"maximumInterpolationGap":1.01}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        domain={"quantity":"joint-local-quaternion","joint":"wrist","parent":"forearm",
+            "restQuaternion":[0.,0.,0.,1.],"maximumRestDeviationRadians":.8,
+            "maximumAngularSpeedRadiansPerSecond":1.}
+        def q(angle):
+            return [0.,0.,math.sin(angle/2),math.cos(angle/2)]
+        def track(work,partition):
+            return {"sourceWork":work,"sourceRoots":[work],"partition":partition,"frame":"body",
+                "representation":"native-3d","units":"unit-quaternion-xyzw","domain":domain,
+                "originalInterpolation":"LINEAR","sourceChannelPath":"rotation",
+                "extraction":{"kind":"actual-original-native-animation-accessors",
+                    "state":"actual-original-local-skeleton-orientation-reopened",
+                    "signedLocalOrientationDomain":domain,"sourceRoot":work,"sourceSha256":work,
+                    "sourceValuesRecomputed":True,"target":{"node":1,"path":"rotation"}},
+                "samples":[{"time":[t,1],"value":q(t*.1),"visible":[True]*4,"sigma":.001} for t in (0,1,2)]}
+        a,b,held=track("fit-a","fit"),track("fit-b","fit"),track("held","selection")
+        program=Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions)
+        contract=ordinary_contract("fixture","finite-source-rotation-admission",["tracks"],["finite"])
+        def fit(selection):
+            return self.invoke(program,{"tracks":[a,b,selection]},contract)["finite"]
+        law=fit(held)
+        self.assertEqual(len(law["segments"]),2)
+        for piece in law["segments"]:
+            self.assertEqual(piece["selectionSourceSpans"][0]["scope"],"complete-authored-shortest-arc-source-curve")
+            self.assertEqual(piece["selectionObservations"][0]["kind"],"authored-shortest-arc-interval")
+        result=self.invoke(sample_program(C({"wrist":law})),{"system":"wrist","times":[[1,2]]},sample_contract())
+        self.assertTrue(all(abs(x-y)<1e-10 for x,y in zip(result["samples"][0]["value"],q(.05),strict=True)))
+        # A same-envelope endpoint fit must still notice a contradictory
+        # intermediate key on the actually authored selection curve.
+        bad=deepcopy(held)
+        bad["samples"].insert(1,{"time":[1,2],"value":q(.12),"visible":[True]*4,"sigma":.001})
+        self.assertEqual(len(fit(bad)["segments"]),1)
+        hidden=deepcopy(held)
+        hidden["samples"][1]["visible"]=[False]*4
+        with self.assertRaises(Fault):
+            fit(hidden)
+        sampled=deepcopy(held)
+        sampled["extraction"]["kind"]="actual-calibrated-original-stereo-local-orientation"
+        with self.assertRaises(Fault):
+            fit(sampled)
+
     def test_native_finite_acquisition_preserves_exact_clocks_with_same_absolute_projection(self):
         from fractions import Fraction
         from asterion.knowledge_motion_native_finite import contract as sample_contract,program as sample_program

@@ -79,10 +79,20 @@ def finite_motion_functions(policy):
     # For an actual decoded linear source, inspect the complete intervening
     # source curve, including both candidate endpoints and all crossed keys.
     # For other sources, only genuine independently visible samples count.
-    authored=lambda row:Both(Q("eq",g(segment,"/interpolation",None),C(None)),affine_call("authored",row))
+    affine_authored=lambda row:Both(Q("eq",g(segment,"/interpolation",None),C(None)),affine_call("authored",row))
+    rotation_authored=lambda row:Both(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),
+        orientation_fit_call("authored",row))
+    authored=lambda row:T(rotation_authored(row),C(True),affine_authored(row))
     ordinary=L([("checks",Map(selected_knots,measured,"knot"))],R(work=g(V("work"),"/sourceWork"),
         scope=C("independently-visible-original-samples"),complete=Q("gt",Len(V("checks")),C(0)),checks=V("checks")))
-    observe_work=T(authored(V("work")),affine_call("span",V("work"),segment),ordinary)
+    # Keep contradictory visible source samples even if an authored source
+    # interval has a gap or an ambiguous rotation; they cannot make that
+    # incomplete original count as a complete selection work.
+    rotation_span=L([("span",orientation_fit_call("span",V("work"),segment))],
+        T(g(V("span"),"/complete"),V("span"),Merge(V("span"),
+            R(checks=Concat(g(V("span"),"/checks"),g(ordinary,"/checks"))))))
+    observe_work=T(rotation_authored(V("work")),rotation_span,
+        T(affine_authored(V("work")),affine_call("span",V("work"),segment),ordinary))
     checks=lambda rows:Flat(Map(rows,g(V("item"),"/checks")))
     within=lambda rows:All(rows,Q("le",g(V("item"),"/maximumNormalizedError"),C(policy["maximumSelectionRms"])))
     # Even an incomplete selection source cannot have its known contradictory
@@ -91,7 +101,7 @@ def finite_motion_functions(policy):
     selection_floor=Q("ge",Len(Unique(Map(complete_selection,g(V("item"),"/work")))),C(policy["minimumSelectionWorks"]))
     raw_fit=Filter(V("fitSpans"),g(V("item"),"/authoredCurve"))
     raw_fit_complete=All(raw_fit,Both(g(V("item"),"/complete"),
-        All(g(V("item"),"/checks"),Q("le",g(V("item"),"/maximumSourceNormalizedError"),C(1.)))))
+        All(g(V("item"),"/checks"),Q("le",g(V("item"),"/maximumSourceNormalizedError",2.),C(1.)))))
     other_fit_checks=checks(Filter(V("fitSpans"),Not(g(V("item"),"/authoredCurve"))))
     qualified=L([("selectionSpans",Map(selection,observe_work,"work")),
         ("fitSpans",Map(V("fits"),Merge(observe_work,R(authoredCurve=authored(V("work")))),"work")),
