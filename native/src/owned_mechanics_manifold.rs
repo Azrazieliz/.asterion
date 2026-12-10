@@ -772,7 +772,7 @@ impl Problem<'_,'_>{
         let mut possible=true;
         for law in &self.laws{
             b.charge(8,c)?;
-            if self.finite.as_ref().is_some_and(|s|s.outside_step(law.id)){
+            if self.finite.as_ref().is_some_and(|s|s.outside_cell(law.id,u)){
                 // The absent finite chart has no active infinite-plane
                 // predicate or normal dual on this retained clock.
                 gaps.push(Range::interval(f64::NAN,f64::NAN));continue;
@@ -1591,6 +1591,12 @@ pub(in crate::owned_mechanics) mod tests{
             let displacement=(0..3).map(|k|expr("sub",vec![anchor(&a,wa,k),anchor(&z,wz,k)])).collect::<Vec<_>>();
             let tangents=if let Some(matrix)=&rotation_frame{
                 std::array::from_fn(|column|std::array::from_fn(|axis|matrix[axis][column].clone()))
+            }else if sloping{
+                // The authored z=x plane has oriented normal (-1,0,1)/sqrt(2).
+                // Its tangent cannot be the world x axis. Keep the actual
+                // frame invariant (including proper orientation) in the fixture.
+                let s=std::f64::consts::FRAC_1_SQRT_2;
+                [[s,0.,s],[0.,1.,0.]].map(|p|p.map(constant))
             }else{[[1.,0.,0.],[0.,1.,0.]].map(|p|p.map(constant))};
             let friction=json!({"coefficient":if frictional{0.75}else{0.},
                 "unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
@@ -1609,7 +1615,12 @@ pub(in crate::owned_mechanics) mod tests{
         let vertices=a.iter().chain(&z).enumerate().map(|(i,p)|json!({
             "id":i,"position":p,"source":{"component":if i<3{"loaded"}else{"support"}}})).collect::<Vec<_>>();
         let (mut program,mut inputs)=data();
-        program["maximumExpressionNodes"]=json!(4096);
+        // Rotation 3 retains the full prescribed carrier and its local
+        // translation in each original vertex. Its normalized original
+        // normal law contains 5,734 AST nodes, rather than the 4,096
+        // admission used by the smaller fixtures. Admit the actual signed
+        // source extent; the evaluator's resource accounting is unchanged.
+        program["maximumExpressionNodes"]=json!(if rotation==3{8192}else{4096});
         program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]=json!(true);
         // This authored finite-contact fixture is also executed through
         // XPBD, which needs the complete explicit tangent solver policy.
@@ -2426,7 +2437,7 @@ pub(in crate::owned_mechanics) mod tests{
         let run=|a:&[f64;3],z:&[f64;3],v:&[f64;3],b:&mut Budget|
             super::super::super::continuous::verify(&program,&inputs,a,v,z,v,b,&c).unwrap();
         let actual=run(&[0.,0.125,0.],&[0.,0.25,0.],&[0.,0.125,0.],&mut b);
-        assert_eq!(actual["state"],"proved");
+        assert_eq!(actual["state"],"proved","{}",super::super::super::continuous::failure_location(&actual));
         let cells=actual["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
         assert!(cells.iter().all(|cell|cell["exactFiniteLoadSupport"]["actualRotatingReferenceTangentialTranslationChecked"]==true));
         let loads=actual["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
@@ -2461,7 +2472,7 @@ pub(in crate::owned_mechanics) mod tests{
         }
         let q0=[0.,0.125,0.];let v=[0.,0.125,0.];let q1=[0.,0.25,0.];
         let certificate=super::super::super::continuous::verify(&program,&inputs,&q0,&v,&q1,&v,&mut b,&c).unwrap();
-        assert_eq!(certificate["state"],"proved");
+        assert_eq!(certificate["state"],"proved","{}",super::super::super::continuous::failure_location(&certificate));
         let witnessed=&certificate["continuousManifoldForceBalance"];
         let rows=witnessed["intervals"].as_array().unwrap();
         assert!(!rows.is_empty());
