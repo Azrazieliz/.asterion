@@ -112,7 +112,14 @@ impl PackageAdmission{
     fn reader(&self,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Reader>{
         b.check()?;let limits=Self::limits(b)?;
         let reader=crate::native_open::reader(self.files.get(namespace).ok_or("E_UNAVAILABLE: transaction participant file")?,limits,
-            Some(Digest::from_str(revision)?),Some(&self.trust),b)?;
+            Some(Digest::from_str(revision)?),Some(&self.trust),b).map_err(|error|{
+            match error.to_string().as_str(){
+                "E_UNAVAILABLE: exact revision absent from retained physical and logical history"|
+                "E_UNAVAILABLE: pinned revision history"=>
+                    format!("E_UNAVAILABLE: transaction package revision absent {namespace}@{revision}").into(),
+                _=>error,
+            }
+        })?;
         if reader.manifest().manifest.namespace.to_string()!=namespace{return Err("E_AUTHORITY: participant namespace".into());}Ok(reader)
     }
     fn latest(&self,path:&Path,b:&mut Budget<'_>)->Result<Reader>{
@@ -439,15 +446,16 @@ fn coherent_value_digest(domain:&str,value:&Value,b:&mut Budget<'_>)->Result<Str
 
 fn coherent_state(q:&Value,root:&PackageAdmission,historical_pin:Option<&str>,b:&mut Budget<'_>)->Result<Value>{
     use crate::operative::{contracts,transactions::Decision};
-    fn available<T>(value:Result<T>)->Result<T>{value.map_err(|error|{
+    fn available<T>(value:Result<T>,historical:bool)->Result<T>{value.map_err(|error|{
         if error.to_string().starts_with("E_UNAVAILABLE:")||error.downcast_ref::<std::io::Error>().is_some_and(|e|matches!(e.kind(),std::io::ErrorKind::NotFound|std::io::ErrorKind::TimedOut|std::io::ErrorKind::WouldBlock)){
-            format!("E_PENDING: required coherent-current source is unavailable: {error}").into()
+            if historical{format!("E_UNAVAILABLE: historical replay needs retained bytes: {error}").into()}
+            else{format!("E_PENDING: required coherent-current source is unavailable: {error}").into()}
         }else{error}
     })}
     let transaction=operative::field(q,"transaction")?;
     let historical=historical_pin.is_some();
     if let Some(pin)=historical_pin{Digest::from_str(pin)?;}
-    let coordinator_journal=available(Journal::open_readonly(operative::field(q,"coordinatorJournal")?))?;
+    let coordinator_journal=available(Journal::open_readonly(operative::field(q,"coordinatorJournal")?),historical)?;
     let available_memory=b.limits.memory_bytes;
     let common=coordinator_journal.coordinator_record_bounded(transaction,b)?
         .ok_or("E_PENDING: no durable common decision is available for this current read")?;
@@ -503,9 +511,9 @@ fn coherent_state(q:&Value,root:&PackageAdmission,historical_pin:Option<&str>,b:
         if receipt.transaction!=transaction||receipt.proposal_digest!=*expected||receipt.coordinator!=coordinator||receipt.participants!=proposals||receipt.decision!=Decision::Commit{
             return Err("E_INTEGRITY: participant receipt disagrees with the common COMMIT".into());
         }
-        available(authority.authorize(&proposal,b))?;
-        for(namespace,revision)in &proposal.heads{available(authority.verify_closure(namespace,revision,&proposal.retention_roots,b))?;}
-        let witnesses=available(authority.witness_state(&proposal,b))?;contracts::require_all(&proposal.obligations,&witnesses,b)?;
+        available(authority.authorize(&proposal,b),historical)?;
+        for(namespace,revision)in &proposal.heads{available(authority.verify_closure(namespace,revision,&proposal.retention_roots,b),historical)?;}
+        let witnesses=available(authority.witness_state(&proposal,b),historical)?;contracts::require_all(&proposal.obligations,&witnesses,b)?;
         let vector=if historical{
             journal.completion_vector_bounded(&receipt,&authority,b)?
                 .ok_or("E_PENDING: exact historical completion vector is not retained for a participant")?
@@ -517,7 +525,7 @@ fn coherent_state(q:&Value,root:&PackageAdmission,historical_pin:Option<&str>,b:
         for guard in &proposal.reads{
             // Guard against the prepared parent and compare its untouched
             // read footprint with the selected vector, never a later pin.
-            available(authority.validate_read(guard,&proposal.parent,b))?;
+            available(authority.validate_read(guard,&proposal.parent,b),historical)?;
             if !footprint.contains_key(&guard.namespace){
                 footprint.insert(guard.namespace.clone(),guard.revision.clone());
             }
@@ -531,7 +539,7 @@ fn coherent_state(q:&Value,root:&PackageAdmission,historical_pin:Option<&str>,b:
                     else{"E_PENDING: common COMMIT read/write footprint advanced; resolve a new decision or open a historical pin"};
                 return Err(reason.into());
             }
-            available(authority.reader(namespace,revision,b))?;
+            available(authority.reader(namespace,revision,b),historical)?;
             if heads.insert(namespace.clone(),revision.clone()).is_some_and(|previous|previous!=*revision){
                 return Err("E_CONFLICT: participants declare different heads for one independent namespace".into());
             }

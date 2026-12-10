@@ -93,3 +93,80 @@ def test_d22_host_journal_and_recipient_cannot_change_mid_recovery():
     swapped["read-delivery-theme"]["/participant"]=participants["character"]
     with pytest.raises(OwnedFault,match="different participant"):
         d22_capabilities(frozen,swapped)
+
+
+def conflict_proposal():
+    from asterion.owned.d22_transaction_trials import d22_reach_obligations
+
+    original=proposal()
+    parent=original["heads"]
+    return {"id":"rejected-c2","parent":{"epoch":1,"heads":parent,"transaction":original["id"]},
+            "heads":{CHARACTER:"0"*64},
+            "reads":[{"namespace":owner,"revision":revision,"records":{"objects/"+owner+":00000000-0000-4000-8000-000000000004":"b"*64},
+                      "ranges":{},"constraints":[]} for owner,revision in parent.items()],
+            "writes":{CHARACTER:[CHARACTER+":00000000-0000-4000-8000-000000000004"]},
+            "obligations":d22_reach_obligations(parent[THEME]),"witnesses":["1"*64],"retention_roots":["2"*64],
+            "authority":{"grants":[{"namespace":CHARACTER,"proof":{"not-real":"unit shape only"}}]},
+            "coordinator":COORDINATOR}
+
+
+def negative_trial(conflict=None, *, missing=False,
+                   evaluator="0a000000-1100-4000-8000-000000000009"):
+    return d22_joint_recovery_trial(participants={"character":"k01","theme":"k03"},
+        owner_namespaces={"character":CHARACTER,"theme":THEME},signed_proposal=proposal(),
+        export_policy={},max_input_bytes=1<<20,maximum_elements=128,
+        conflict_proposal=conflict,conflict_evaluator=evaluator if conflict is not None else None,
+        missing_parent_character=missing)
+
+
+def test_d22_real_cross_owner_constraint_rejects_candidate_without_reserving_either_journal():
+    built=negative_trial(conflict_proposal())
+    steps={step["id"]:step for step in requests(built)}
+    assert built["workedObservations"]["independent_authority_conflict"]=="interrupted_commit"
+    for role in ("character","theme"):
+        assert steps["reject-reach-"+role]["request"]["operation"]=="prepare"
+        assert steps["reject-reach-"+role]["expectedError"]=="E_CONSTRAINT"
+        assert steps["unprepared-conflict-"+role]["request"]["operation"]=="prepared"
+        assert steps["unchanged-after-conflict-"+role]["request"]["operation"]=="state"
+    assert steps["history-after-conflict"]["request"]["operation"]=="coherentHistorical"
+    checks=built["instruments"]["interrupted_commit"]["specification"]["checks"]
+    assert sum(check.get("literal")=="E_CONSTRAINT: mandatory predicate 4" for check in checks)==2
+
+    changed=conflict_proposal()
+    changed["obligations"][-1]=False
+    with pytest.raises(OwnedFault,match="independently measured mandatory"):
+        negative_trial(changed)
+    changed=conflict_proposal()
+    changed["obligations"][0]["right"]["literal"]="f"*64
+    with pytest.raises(OwnedFault,match="independently measured mandatory"):
+        negative_trial(changed)
+    changed=conflict_proposal()
+    changed["reads"]=[row for row in changed["reads"] if row["namespace"]!=THEME]
+    with pytest.raises(OwnedFault,match="exact Theme reach records"):
+        negative_trial(changed)
+    with pytest.raises(OwnedFault,match="independently signed"):
+        negative_trial(conflict_proposal(),evaluator=THEME)
+
+
+def test_d22_missing_parent_bytes_have_same_signed_history_pin_and_no_fallback():
+    from asterion.owned.d22_transaction_trials import MISSING_STEP, _restricted_historical_readers
+
+    built=negative_trial(missing=True)
+    steps={step["id"]:step for step in requests(built)}
+    assert built["workedObservations"]["missing_bytes_unavailable"]=="unavailable_source"
+    assert steps[MISSING_STEP]["request"]["commonDecisionDigest"]=={
+        "observedStep":"exact-history","pointer":"/commonDecisionDigest"}
+    assert steps[MISSING_STEP]["expectedError"]=="E_UNAVAILABLE"
+    expected=f"E_UNAVAILABLE: historical replay needs retained bytes: E_UNAVAILABLE: transaction package revision absent {CHARACTER}@"+("a"*64)
+    assert any(check.get("literal")==expected for check in built["instruments"]["unavailable_source"]["specification"]["checks"])
+
+    original={key:{"journal":"/fixture/"+key,"files":{CHARACTER:"/fixture/full",THEME:"/fixture/theme"}} for key in ("k01","k03")}
+    restricted=deepcopy(original)
+    for row in restricted.values():
+        row["files"][CHARACTER]="/fixture/only-c1"
+    _restricted_historical_readers(restricted,original,CHARACTER)
+    with pytest.raises(OwnedFault,match="separately retained Character package"):
+        _restricted_historical_readers(original,original,CHARACTER)
+    restricted["k03"]["files"][THEME]="/fixture/swapped-theme"
+    with pytest.raises(OwnedFault,match="unchanged Theme bytes"):
+        _restricted_historical_readers(restricted,original,CHARACTER)

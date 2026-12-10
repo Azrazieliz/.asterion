@@ -4,8 +4,9 @@ The owners supply existing independent, signed package revisions and their
 signed full-scope prepare proposal. The recipe requests genuine live participant
 attestations, coordinator signing, durable delivery, recovery and readback
 through the standard native experiment host. Historical and pending are kept
-distinct. This stage does not claim process-crash injection, a missing-source
-failure, old material replay, independent conflict resolution, or rollback.
+distinct. Optional independently allocated branches verify an actual rejected
+cross-owner reach change and a signed historical pin with missing package bytes.
+They do not claim process-crash injection, material replay, or rollback.
 """
 from __future__ import annotations
 
@@ -25,6 +26,56 @@ HEX64=re.compile(r"[0-9a-f]{64}")
 PROPOSAL_FIELDS={"id","parent","heads","reads","writes","obligations","witnesses",
                  "authority","retention_roots","coordinator"}
 STAGE_METRIC="D22/joint_durable_recovery"
+MISSING_METRIC="D22/missing_historical_source"
+MISSING_STEP="history-missing-parent-character"
+
+
+def d22_reach_obligations(theme_revision):
+    """Exact millimetre quantities supplied by the signed contact witness."""
+    def check(name):
+        return {"path":"/checks/"+name}
+    if not _sha(theme_revision):
+        fail("D22 reach witness requires the exact independent Theme revision")
+    fields={"themeRevision":theme_revision,"buckleXMm":280,"themeReachLowerMm":140,"themeReachUpperMm":240}
+    return [{"op":"eq","left":check(name),"right":{"literal":value}}
+            for name,value in fields.items()]+[
+        {"op":"le","left":check("buckleXMm"),"right":check("themeReachUpperMm")}]
+
+
+def _conflict_proposal(proposal,parent,owners):
+    character,theme=owners["character"],owners["theme"]
+    if not isinstance(proposal,dict) or set(proposal)!=PROPOSAL_FIELDS:
+        fail("D22 conflict requires the actual Character-owner signed candidate")
+    if (_identity(proposal["id"],"conflict transaction")==parent["id"]
+            or proposal["parent"]!={"epoch":1,"heads":parent["heads"],"transaction":parent["id"]}
+            or proposal["coordinator"]!=parent["coordinator"]
+            or not isinstance(proposal["heads"],dict) or set(proposal["heads"])!={character}
+            or not _sha(proposal["heads"][character])
+            or proposal["heads"][character] in {parent["heads"][character],parent["parent"]["heads"][character]}):
+        fail("D22 conflict must be a new Character-only proposal guarded by the actual committed joint vector")
+    authority=proposal["authority"]
+    grants=authority.get("grants") if isinstance(authority,dict) else None
+    if not isinstance(grants,list) or len(grants)!=1 or not isinstance(grants[0],dict) or grants[0].get("namespace")!=character:
+        fail("D22 conflict must not acquire independent Theme write authority")
+    writes=proposal["writes"]
+    if (not isinstance(writes,dict) or set(writes)!={character} or not isinstance(writes[character],list)
+            or not writes[character] or any(not isinstance(value,str) or not value.startswith(character+":")
+                                            for value in writes[character])):
+        fail("D22 conflict requires the real Character-only semantic change footprint")
+    for field in ("witnesses","retention_roots"):
+        values=proposal[field]
+        if not isinstance(values,list) or not values or any(not _sha(value) for value in values):
+            fail("D22 conflict requires retained signed measurement and closure bytes",field=field)
+    reads=proposal["reads"]
+    if (not isinstance(reads,list) or any(not isinstance(row,dict) for row in reads)
+            or not {character,theme}<={row.get("namespace") for row in reads
+                    if row.get("revision")==parent["heads"].get(row.get("namespace"))}
+            or not any(row.get("namespace")==theme and row.get("revision")==parent["heads"][theme]
+                       and (row.get("records") or row.get("ranges")) for row in reads)
+            or proposal["obligations"]!=d22_reach_obligations(parent["heads"][theme])):
+        fail("D22 conflict must guard the exact Theme reach records and independently measured mandatory reach inequalities")
+    return deepcopy(proposal)
+
 
 
 def fail(message,**details):
@@ -98,7 +149,9 @@ def _step(identity,role,operation,*,expected_error=None,**arguments):
 
 
 def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
-                            export_policy,max_input_bytes,maximum_elements):
+                            export_policy,max_input_bytes,maximum_elements,
+                            conflict_proposal=None,conflict_evaluator=None,
+                            missing_parent_character=False):
     """Freeze real 2PC stages with live authentic result selectors, no supplied votes."""
     if (not isinstance(participants,dict) or set(participants)!=set(ROLES)
             or not isinstance(owner_namespaces,dict) or set(owner_namespaces)!=set(ROLES)):
@@ -109,6 +162,13 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         fail("D22 Character and Theme cannot share a participant or an owner namespace")
     proposal=_proposal(signed_proposal,owners.values())
     coordinator,transaction=proposal["coordinator"],proposal["id"]
+    if (conflict_proposal is None)!=(conflict_evaluator is None) or type(missing_parent_character) is not bool:
+        fail("D22 optional cases need an exact signed proposal and evaluator, and an explicit historical case selector")
+    if conflict_proposal is not None:
+        conflict_evaluator=_namespace(conflict_evaluator)
+        if conflict_evaluator in {*owners.values(),coordinator}:
+            fail("D22 reach measurement must be independently signed, not by an owner or coordinator")
+        conflict_proposal=_conflict_proposal(conflict_proposal,proposal,owners)
     initial=deepcopy(proposal["parent"]["heads"])
     target=deepcopy(proposal["heads"])
     steps=[]
@@ -180,15 +240,53 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
             eq(result_path("exact-history","/claimsCurrent"),False),
             truth_check(result_path("exact-history","/heads"),"/D22/committedHeads"),
             relative_equal(result_path("exact-history","/commonDecisionDigest"),result_path("coherent-current","/commonDecisionDigest"))]
-    descriptor=exact_measure(STAGE_METRIC,"",checks,export_policy=export_policy,max_input_bytes=max_input_bytes,
-                             maximum_elements=maximum_elements)
+    truth={"transaction":transaction,"initialHeads":initial,"committedHeads":target,
+           "participantVoteAuthorities":vote_authorities,"participants":ids}
+    worked={"actual_joint_prepare":"interrupted_commit","durable_common_decision":"interrupted_commit",
+            "unresolved_prepare":"interrupted_commit"}
+    instruments={}
+    if conflict_proposal is not None:
+        truth["conflictEvaluator"]=conflict_evaluator
+        for role in ROLES:
+            rejected="reject-reach-"+role
+            steps.extend([_step(rejected,role,"prepare",proposal=conflict_proposal,expected_error="E_CONSTRAINT"),
+                          _step("unprepared-conflict-"+role,role,"prepared",transaction=conflict_proposal["id"]),
+                          _step("unchanged-after-conflict-"+role,role,"state")])
+            checks.extend(_failure_checks(rejected,"E_CONSTRAINT","E_CONSTRAINT: mandatory predicate 4"))
+            checks.extend([eq(result_path("unprepared-conflict-"+role,"/prepared"),False),
+                           eq(result_path("unchanged-after-conflict-"+role,"/transaction"),transaction),
+                           eq(result_path("unchanged-after-conflict-"+role,"/epoch"),1),
+                           truth_check(result_path("unchanged-after-conflict-"+role,"/heads"),"/D22/committedHeads")])
+        steps.append(_step("history-after-conflict","coordinator","coherentHistorical",transaction=transaction,
+                           commonDecisionDigest=ref("exact-history","/commonDecisionDigest")))
+        checks.extend([eq(result_path("history-after-conflict","/status"),"coherent_historical"),
+                       eq(result_path("history-after-conflict","/claimsCurrent"),False),
+                       truth_check(result_path("history-after-conflict","/heads"),"/D22/committedHeads")])
+        worked["independent_authority_conflict"]="interrupted_commit"
+    if missing_parent_character:
+        owner=owners["character"]
+        truth["missingParentCharacter"]={"namespace":owner,"revision":initial[owner]}
+        steps.append(_step(MISSING_STEP,"coordinator","coherentHistorical",transaction=transaction,
+                           commonDecisionDigest=ref("exact-history","/commonDecisionDigest"),expected_error="E_UNAVAILABLE"))
+        missing_message=("E_UNAVAILABLE: historical replay needs retained bytes: "
+                         f"E_UNAVAILABLE: transaction package revision absent {owner}@{initial[owner]}")
+        instruments["unavailable_source"]=exact_measure(MISSING_METRIC,"",[
+            eq(result_path("exact-history","/claimsCurrent"),False),
+            eq(result_path("exact-history","/status"),"coherent_historical"),
+            *_failure_checks(MISSING_STEP,"E_UNAVAILABLE",missing_message),
+        ],export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
+        worked["missing_bytes_unavailable"]="unavailable_source"
+    instruments["interrupted_commit"]=exact_measure(STAGE_METRIC,"",checks,export_policy=export_policy,
+        max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
     return {"fixture":"D22","request":{"experiments":{"candidate":{"schema":"asterion.native-experiment/1",
                 "steps":steps,"immutableReceivers":list(ROLES)}}},
-            "truth":{"D22":{"transaction":transaction,"initialHeads":initial,"committedHeads":target,
-                            "participantVoteAuthorities":vote_authorities,"participants":ids}},
-            "instruments":{"interrupted_commit":descriptor},
-            "workedObservations":{"actual_joint_prepare":"interrupted_commit","durable_common_decision":"interrupted_commit",
-                                  "unresolved_prepare":"interrupted_commit"}}
+            "truth":{"D22":truth},"instruments":instruments,"workedObservations":worked}
+
+
+def _failure_checks(step,code,message):
+    observed="/native_state/steps/"+step+"/observation"
+    return [eq(observed+"/actualNativeDispatch",True),eq(observed+"/nativeRequestMethod","nativeTransaction"),
+            eq(observed+"/actualCode",code),eq(result_path(step,"/message"),message)]
 
 
 def d22_capabilities(trial,host_bindings):
@@ -219,7 +317,9 @@ def d22_capabilities(trial,host_bindings):
             scope.add("/signingKeyFile")
         if operation in {"recordCoordinatorOutbox","stageDecisionDelivery"}:
             scope.add("/participantVoteAuthorities")
-        if operation not in {"coherentState","coherentHistorical","state","coordinatorDelivery","completion"}:
+        if row["id"].startswith("reject-reach-"):
+            scope.add("/independentEvaluators")
+        if operation not in {"coherentState","coherentHistorical","state","prepared","coordinatorDelivery","completion"}:
             scope.add("/transactionGrant")
         if (not isinstance(binding,dict) or not scope<=set(binding)
                 or "/transactionGrant" in scope and binding["/transactionGrant"] is not True
@@ -234,12 +334,40 @@ def d22_capabilities(trial,host_bindings):
                      else root.get("/participant") if role=="coordinator" else participants[role])
         if binding["/participant"]!=participant:
             fail("D22 actual operation dispatched to a different participant",step=row["id"])
-        if operation in {"coherentState","coherentHistorical"} and (
-                binding["/coordinatorJournal"]!=coordinator["/journal"] or binding["/participants"]!=expected):
-            fail("D22 coherent read substituted one or more exact durable participant journals",step=row["id"])
+        if row["id"].startswith("reject-reach-") and binding["/independentEvaluators"]!=[owners.get("conflictEvaluator")]:
+            fail("D22 rejected reach guard requires the exact separately authorized evaluator",step=row["id"])
+        if operation in {"coherentState","coherentHistorical"}:
+            readers=binding["/participants"]
+            if binding["/coordinatorJournal"]!=coordinator["/journal"]:
+                fail("D22 coherent read substituted the exact durable coordinator journal",step=row["id"])
+            if row["id"]==MISSING_STEP:
+                _restricted_historical_readers(readers,expected,owners["missingParentCharacter"]["namespace"])
+            elif readers!=expected:
+                fail("D22 coherent read substituted one or more exact durable participant journals",step=row["id"])
         result.setdefault(row["file"],{})[row["id"]]=ExperimentCapability(
             "nativeTransaction",operation,deepcopy(binding),1)
     return result
+
+
+def _restricted_historical_readers(readers,expected,namespace):
+    """Only substitute a host-custodied package, never the signed pin or journal."""
+    if not isinstance(readers,dict) or set(readers)!=set(expected):
+        fail("D22 historical unavailable case needs the same full participant journal roster")
+    alternate=set()
+    original={path for entry in expected.values() if isinstance(entry["files"],dict) for path in entry["files"].values()}
+    for participant,baseline in expected.items():
+        row=readers[participant]
+        if (not isinstance(row,dict) or set(row)!={"journal","files"} or row["journal"]!=baseline["journal"]
+                or not isinstance(row["files"],dict) or not isinstance(baseline["files"],dict)
+                or set(row["files"])!=set(baseline["files"]) or namespace not in row["files"]):
+            fail("D22 missing history case may replace only the bound Character package, never the journals or owner roster")
+        path=row["files"][namespace]
+        if (not isinstance(path,str) or not path or path in original
+                or any(row["files"][owner]!=value for owner,value in baseline["files"].items() if owner!=namespace)):
+            fail("D22 missing history case requires one separately retained Character package and unchanged Theme bytes")
+        alternate.add(path)
+    if len(alternate)!=1:
+        fail("D22 missing history case must use the same restricted Character package in both participants")
 
 
 def freeze_d22_joint_task(trial,**allocation):
