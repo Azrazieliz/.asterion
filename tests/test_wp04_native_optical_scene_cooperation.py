@@ -42,6 +42,8 @@ def test_only_opted_in_retained_scene_catalogue_discovers_native_measured_choice
         assert any(n.get("name")=="retained-scene.verify-offer" for n in _walk(functions["retained-scene.read"]["body"]))
     assert not any(n.get("literal")=="native-inspectable-dielectric-slab" for n in discover(ordinary))
     assert any(n.get("literal")=="native-inspectable-dielectric-slab" for n in discover(opted))
+    assert not any(n.get("literal")=="native-inspectable-participating-medium" for n in discover(ordinary))
+    assert any(n.get("literal")=="native-inspectable-participating-medium" for n in discover(opted))
 
 
 def test_mirror_receiver_requires_independent_saved_native_radiance_but_never_glb():
@@ -71,7 +73,7 @@ def test_world_tangent_conductor_is_a_distinct_native_only_cooperation_scope():
         assert any(n.get("domain")=="E03-to-E04-native-measured-conductor-scope/v1" for n in nodes)
 
 
-@pytest.mark.parametrize("optic", ["mirror","dielectric"])
+@pytest.mark.parametrize("optic", ["mirror","dielectric","scattering"])
 def test_future_signed_e04_renders_actual_optical_rays_from_saved_e03(optic):
     """Requires separately signed saved E03, receiver, original pixels and optical clip grant."""
     from hashlib import sha256
@@ -88,19 +90,23 @@ def test_future_signed_e04_renders_actual_optical_rays_from_saved_e03(optic):
     from asterion.owned.contracts import OwnedFault
     from asterion.store import Fault
 
-    dielectric=optic=="dielectric"
     path=os.environ.get("ASTERION_WP04_"+optic.upper()+"_E04_REUSE_CASE")
     if not path:
         raise OwnedFault("unacquired_acceptance_case","Enroll exact signed E03 native optics, signed E04 receiver and separately metered pixels.")
     case=json.loads(Path(path).read_text(encoding="utf-8"))
     assert case["schema"]=="asterion.wp04.e04-saved-native-"+optic+"/1"
-    field="DielectricSlab" if dielectric else "IdealMirror"
+    field,saved_kind,reason,raster_witness,meter_witness,observed_role={
+        "mirror":("IdealMirror","ideal-mirror","delta-reflection","authoredNativeGeometricMirror",
+                  "tracedRays","reflectedEnvironment"),
+        "dielectric":("DielectricSlab","parallel-dielectric-slab","angular-dielectric-transmission",
+                      "authoredNativeParallelDielectricSlabTransmission","actualParallelDielectricSlabCrossings","throughDielectric"),
+        "scattering":("Scattering","participating-medium","participating-medium-source-radiance",
+                      "authoredNativeParticipatingMedia","evaluatedNativeSingleScatterSites","inScatteredVolume"),
+    }[optic]
     proof_field="measuredNative"+field
     extra_field="asterionMeasured"+field
-    saved_schema="asterion.e03-native-saved-"+("parallel-dielectric-slab" if dielectric else "ideal-mirror")+"/1"
-    reason="not-claimed-for-native-"+("angular-dielectric-transmission" if dielectric else "delta-reflection")
-    raster_witness="authoredNativeParallelDielectricSlabTransmission" if dielectric else "authoredNativeGeometricMirror"
-    meter_witness="actualParallelDielectricSlabCrossings" if dielectric else "tracedRays"
+    saved_schema="asterion.e03-native-saved-"+saved_kind+"/1"
+    reason="not-claimed-for-native-"+reason
     assert {"product_execution","private_fixture_construction","independent_evaluation"}<=set(case["phaseGrants"])
     source,receiver,evaluator=(case[k] for k in ("source","receiver","evaluator"))
     assert len({source["namespace"],receiver["namespace"],evaluator["namespace"]})==3 and receiver["opening"].get("edit") is True
@@ -171,7 +177,7 @@ def test_future_signed_e04_renders_actual_optical_rays_from_saved_e03(optic):
                 assert decoded.n_frames==len(frames) and decoded.width*decoded.height<=case["maximumFramePixels"]
                 observations=case["independentPlaybackPixels"]
                 assert len({row["frame"] for row in observations})>=2
-                assert {row["role"] for row in observations}>={"throughDielectric" if dielectric else "reflectedEnvironment","unobstructed"}
+                assert {row["role"] for row in observations}>={observed_role,"unobstructed"}
                 for row in observations:
                     decoded.seek(row["frame"])
                     rgba=decoded.convert("RGBA").getpixel(tuple(row["pixel"]))

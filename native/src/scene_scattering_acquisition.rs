@@ -280,7 +280,7 @@ pub(crate) fn acquire(asset:&Value,sources:&Value,b:&mut Budget,c:&AtomicBool)->
             validate(&actual,&captures,b,c)?;
             Ok(proofs)
         })?;
-        let copy=captures.iter().try_fold(8192u64,|sum,row|{
+        let copy=captures.iter().try_fold(8192u64,|sum,row|->Result<u64>{
             let bytes=crate::native_program::value_bytes(&row.witness,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             sum.checked_add(bytes.checked_mul(2).ok_or("E_LIMIT: retained original and sealed scatter copy")?)
                 .ok_or_else(||"E_LIMIT: retained native scatter proof, independent observations and editable result".into())
@@ -343,3 +343,75 @@ pub(crate) fn verify_saved(asset:&Value,loaded:&NativeAsset,b:&mut Budget,c:&Ato
         "heldoutOriginalsReopened":held,"fitOriginalsReopened":captures.len()-held,"heldoutUsedForFitting":false,
         "conventionalExportAvailable":false}))
 })}
+
+#[cfg(test)]
+mod future_original_radiometry{
+    use super::*;
+    use sha2::{Digest,Sha256};
+
+    fn sha(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+
+    fn original(label:&str,partition:&str,to_light:Point,damage:f64)->Result<Value>{
+        let extinction=[0.6f64,0.8,1.1];
+        let scattering=[0.18,0.26,0.36];
+        let g=0.25;
+        // Independent homogeneous box analytic solution. The two camera
+        // endpoints are outside; the signed directional lamp can arrive
+        // from the far face, the near face, or the +X side. Neither the
+        // renderer nor the inverse fit constructs these radiometer values.
+        let cosine=to_light[2];
+        let denominator:f64=1.+g*g-2.*g*cosine;
+        let phase=(1.-g*g)/(4.*std::f64::consts::PI*denominator.powf(1.5));
+        let answer=std::array::from_fn::<_,3,_>(|k|{
+            let e=extinction[k];
+            let integral=if cosine==1.{2.*(-2.*e).exp()}else if cosine== -1.{-(-4.*e).exp_m1()/(2.*e)}
+                else{(-0.75*e).exp()*-(-2.*e).exp_m1()/e};
+            scattering[k]*phase*integral+damage
+        });
+        let meter=json!({"schema":ORIGINAL,"measurementLaw":ORIGIN_LAW,"frame":"metered","component":"specimen",
+            "partition":partition,"unclipped":true,"qualifiedBlackBackdrop":true,
+            "meterCalibrationSha256":sha(label.as_bytes()),
+            "specimenPhaseAndExtinctionCalibrationSha256":sha(b"independent ballistic and phase bench"),
+            "cameraOriginWorldMetres":[0.25,0.125,0.],"cameraDirectionWorld":[0,0,1.],"cameraExtentMetres":4.,
+            "lightDirectionWorld":to_light,"incidentLinearRgb":[1.,1.,1.],"scatteredLinearRgb":answer,
+            "maximumScatteredLinearRgbError":([0.0003;3]),"extinctionInverseMetresLinearRGB":extinction,
+            "maximumRelativeDirectionCosineError":0.001,"phaseAnisotropy":g,
+            "maximumCompatibleScatteringWidthInverseMetresLinearRGB":([0.05;3]),
+            "nativeVolumePolicy":{"schema":"asterion.native-posed-homogeneous-absorption/1",
+                "maximumIndependentShellPairs":1000,"maximumCrossingsPerRay":32,"maximumPathLengthUncertaintyMetres":1e-7},
+            "baseSamplesPerChord":24,"maximumNativeRays":1024});
+        let bytes=serde_json::to_vec(&meter)?;
+        let digest=sha(&bytes);
+        Ok(json!({"sha256":digest,"resourcePin":{"namespace":"meter-catalogue","revision":sha(label.as_bytes()),
+            "object":label,"sha256":digest},"bytes":{"nativeBytes":bytes}}))
+    }
+
+    #[test]
+    fn native_scatter_acquisition_refits_only_fit_rays_and_replays_untouched_originals()->Result<()>{
+        let scene=json!({"frame":"metered","lengthUnit":"m","materials":[{"id":"unmeasured-diagnostic-surface"}],
+            "components":[{"id":"specimen","material":0,
+                "vertices":[[-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.],
+                    [-1.,-1.,3.],[1.,-1.,3.],[1.,1.,3.],[-1.,1.,3.]],
+                "triangles":[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],
+                    [2,3,7],[2,7,6],[3,0,4],[3,4,7]]}]});
+        let a=original("forward","fit",[0.,0.,1.],0.)?;
+        let z=original("reverse","fit",[0.,0.,-1.],0.)?;
+        let held=original("perpendicular","heldout",[1.,0.,0.],0.)?;
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<28,1<<33);
+        let result=acquire(&scene,&json!([a,z,held]),&mut b,&c)?;
+        let recovered=vector3(&result["independentObservation"]["nativeMaterialLaw"]["scatteringInverseMetresLinearRGB"])?;
+        assert!(recovered.into_iter().zip([0.18,0.26,0.36]).all(|(got,actual)|((got-actual)as f32).abs()<0.015));
+        let exact=load(&result["asset"],&mut b,&c)?;
+        let replay=verify_saved(&result["asset"],&exact,&mut b,&c)?;
+        assert_eq!(replay["heldoutOriginalsReopened"],1);
+        assert_eq!(replay["fitOriginalsReopened"],2);
+        let damaged=original("invalid perpendicular","heldout",[1.,0.,0.],0.01)?;
+        let aliased=original("invalid repeated angle","heldout",[0.,0.,1.],0.)?;
+        for replacement in [damaged,aliased]{
+            let mut independent=Budget::new(1<<28,1<<33);
+            assert!(acquire(&scene,&json!([a,z,replacement]),&mut independent,&c).is_err());
+        }
+        Ok(())
+    }
+}
