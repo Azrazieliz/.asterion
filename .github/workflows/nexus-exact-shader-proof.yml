@@ -1,0 +1,41 @@
+name: Nexus exact native shader compilation proof
+on:
+  push:
+    branches: [verify/nexus-016-native-shaders-20261210]
+permissions:
+  contents: read
+jobs:
+  shaders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a9dbc718d532df4dbba2eb3c9b996cb38f7e0e74
+      - name: Verify the exact source and public shader compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "a9dbc718d532df4dbba2eb3c9b996cb38f7e0e74"
+          mkdir -p "$RUNNER_TEMP/asterion-glslang" "$RUNNER_TEMP/asterion-spv"
+          archive="$RUNNER_TEMP/glslang.zip"
+          curl --fail --location --retry 2 -o "$archive" https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-linux-x86_64-release.zip
+          echo "a3fc4f083b1793eb53e55fa3577ac9649ffbe0340715e30d116290fb5382393f  $archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/asterion-glslang"
+          glslang=$(find "$RUNNER_TEMP/asterion-glslang" -type f -name glslang | head -n 1)
+          if [[ -z "$glslang" ]]; then glslang=$(find "$RUNNER_TEMP/asterion-glslang" -type f -name glslangValidator | head -n 1); fi
+          test -n "$glslang"
+          chmod +x "$glslang"
+          "$glslang" --version
+          out="$RUNNER_TEMP/asterion-spv"
+          "$glslang" -V --target-env vulkan1.1 -Os native/acceleration/shaders/tensor.comp -o "$out/tensor.spv"
+          for mode in 0 1 2; do
+            "$glslang" -V --target-env vulkan1.2 -Os -DMODE="$mode" native/acceleration/shaders/cooperative.comp -o "$out/coop$mode.spv"
+          done
+          "$glslang" -V --target-env vulkan1.2 -Os -DPADDED=1 native/acceleration/shaders/cooperative.comp -o "$out/coop-padded.spv"
+          python3 native/acceleration/embed_spirv.py "$out/tensor.spv" "$out/tensor_spv.h" "$out/coop0.spv" "$out/coop1.spv" "$out/coop2.spv" "$out/coop-padded.spv"
+          bash -n native/android/build.sh
+          for p in "$out"/*.spv; do test -s "$p"; sha256sum "$p"; done
+          test -s "$out/tensor_spv.h"
+          test -s "$out/driver_fingerprint.h"
+          echo "Exact source, tensor shader and four cooperative shader variants compiled; no QAIRT binaries, Android package or physical qualification."
