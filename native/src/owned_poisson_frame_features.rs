@@ -247,6 +247,27 @@ pub(super) fn derive(source:&Value,registration:&Value,p:&Policy,b:&mut Budget,c
     if captures.len()!=2{return Err("E_EVIDENCE: separate original world fit and camera-check rasters".into());}
     let roles=["fit","heldout"];
     let mut ranked=[None::<&Value>;2];let mut ids=BTreeSet::from([exact]);
+    // Fail before raster matching when scope aliases across distinct
+    // stages, even when immutable byte hashes differ.
+    let mut identities=BTreeSet::<String>::new();
+    let mut add_origin=|record:&Value,handle:&Value,b:&mut Budget|->Result<()>{
+        let part=&record["independentPartition"];
+        let lineage=array(&part["captureLineage"])?;
+        if lineage.is_empty(){return Err("E_EVIDENCE: original camera matching capture lineage".into());}
+        let mut this=BTreeSet::new();
+        for row in [&record["sourceGroup"],&part["sourceWork"]].into_iter().chain(handle.get("evidenceRoot")).chain(lineage.iter()){
+            b.charge(32,c)?;
+            let key=label(row,p)?;
+            if identities.contains(&key){
+                return Err("E_EVIDENCE: same source work, capture group, root or lineage cannot fit and challenge its own camera".into());
+            }
+            if !this.contains(&key){b.reserve(u64::try_from(key.len())?.checked_add(128).ok_or("E_LIMIT: actual calibration source identity")?)?;
+                this.insert(key);}
+        }
+        identities.append(&mut this);
+        Ok(())
+    };
+    add_origin(input,&source["handle"],b)?;
     let [width,height]=dims(input)?;
     let mut extent=width.checked_mul(height).ok_or("E_LIMIT: exact local original calibration raster")?;
     let plan=Plan::read(&registration["matchingPolicy"],p)?;
@@ -264,6 +285,7 @@ pub(super) fn derive(source:&Value,registration:&Value,p:&Policy,b:&mut Budget,c
             ["namespace","revision","object"].into_iter().any(|k|handle[k]!=pin[k]||world["resourcePin"][k]!=pin[k]){
             return Err("E_EVIDENCE: exact non-reused world original with independent role, measured subject scope and pinned resource".into());
         }
+        add_origin(&world["value"],handle,b)?;
         let [w,h]=dims(&world["value"])?;
         extent=extent.checked_add(w.checked_mul(h).ok_or("E_LIMIT: actual world feature raster extent")?)
             .ok_or("E_LIMIT: aggregate original calibration raster extent")?;
@@ -315,7 +337,8 @@ pub(super) fn derive(source:&Value,registration:&Value,p:&Policy,b:&mut Budget,c
             b.reserve(1800)?;
             prepared.push(json!({"pixel":[a.pixel%original.width,a.pixel/original.width],
                 "role":roles[role],"evidence":handle["evidenceRoot"],"worldPointMetres":z.point,
-                "sourceWork":part["sourceWork"],"sourceMediaSha256":world["sha256"],"captureLineage":part["captureLineage"],
+                "sourceWork":part["sourceWork"],"sourceGroup":world["value"]["sourceGroup"],"sourceMediaSha256":world["sha256"],
+                "captureLineage":part["captureLineage"],
                 "witnessRevision":handle["revision"],"witnessObject":handle["object"],"landmark":format!("depth:{}",z.pixel),
                 "matchingObservation":{"worldPixel":[z.pixel%records.width,z.pixel/records.width],"featureDistanceScore":score,
                     "localAxialSigmaMetres":a.axial_sigma,"worldAxialSigmaMetres":z.axial_sigma}}));

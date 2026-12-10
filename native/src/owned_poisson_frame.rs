@@ -105,6 +105,7 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
         let depth_partition=&v["independentPartition"];
         let mut related=BTreeSet::new();
         related.insert(original_sha);related.insert(original_depth_label(&depth_partition["sourceWork"],p)?);
+        related.insert(original_depth_label(&v["sourceGroup"],p)?);
         for id in array(&depth_partition["captureLineage"])?{
             b.charge(16,c)?;b.reserve(96)?;related.insert(original_depth_label(id,p)?);
         }
@@ -141,7 +142,7 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
                 return Err("E_EVIDENCE: a world calibration original is not disjoint from depth and independent roles".into());
             }
             b.charge(32,c)?;
-            for label in [&mark["evidence"],&mark["sourceWork"]].into_iter().chain(lineage){
+            for label in [&mark["evidence"],&mark["sourceWork"]].into_iter().chain(mark.get("sourceGroup")).chain(lineage){
                 b.charge(32,c)?;
                 let id=original_depth_label(label,p)?;
                 if related.contains(id)||other_originals.contains(id)||provenance.insert(id,heldout).is_some_and(|prior|prior!=heldout){
@@ -154,7 +155,7 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
             b.reserve(crate::native_program::value_bytes(&mark["evidence"],b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             b.reserve(u64::try_from(witness_revision.len()+witness_object.len()+landmark.len())?)?;
             let mut evidence_row=json!({"pixel":index,"role":mark["role"],"evidenceRoot":mark["evidence"],"worldOriginalSha256":original,
-                "worldSourceWork":mark["sourceWork"],"worldCaptureLineage":lineage,
+                "worldSourceWork":mark["sourceWork"],"worldSourceGroup":mark["sourceGroup"],"worldCaptureLineage":lineage,
                 "witnessRevision":witness_revision,"witnessObject":witness_object,"landmark":landmark});
             if automatic{
                 if x==0||x+1>=width||y==0||y+1>=height||mark["matchingObservation"].is_null(){

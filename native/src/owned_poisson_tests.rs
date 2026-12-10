@@ -324,6 +324,11 @@ fn automatic_metric_depth_fixture(prior_free:bool,scene_scope:bool)->Result<()>{
         else{[[18.,0.,0.,-18.*(truth[0]+0.01)],[0.,18.,0.,-18.*truth[1]],[0.,0.,1.,-truth[2]]]};
     false_check["frameRegistration"]["automaticWorldOriginals"][1]["value"]["projection"]=json!(false_world);
     assert!(evidence(&json!([0]),&json!([false_check]),domain,&p,None,&mut b,&cancel).is_err());
+    let mut same_capture=local.clone();
+    same_capture["frameRegistration"]["automaticWorldOriginals"][1]["value"]["sourceGroup"]=json!("world-fit");
+    let err=evidence(&json!([0]),&json!([same_capture]),domain,&p,None,&mut b,&cancel)
+        .err().ok_or("independent camera check cannot alias its construction capture group")?;
+    assert!(err.to_string().contains("cannot fit and challenge its own camera"));
     if scene_scope{
         let mut wrong=local.clone();
         wrong["frameRegistration"]["automaticWorldOriginals"][1]["value"]["registrationScope"]["component"]=json!("different-part");
