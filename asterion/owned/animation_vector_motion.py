@@ -85,8 +85,9 @@ def vector_motion_functions(policy):
         correspondenceDigest=T(mapped_field,{"op":"digest","domain":"E04-owned-vector-retarget-proof/v1",
             "value":G(field,"/transfer")},C(None))),
         T(pigment,R(units=G(field,"/units"),appearanceOperator=G(driver,"/appearanceOperator"),
-                    appearanceBoundary=G(driver,"/appearanceBoundary")),
-            T(Q("eq",mode,C("displacement")),R(continuousDisplacement=geometry_law),R())))
+                    appearanceBoundary=G(driver,"/appearanceBoundary"),continuousAppearance=geometry_law),
+            T(Q("eq",mode,C("displacement")),R(continuousDisplacement=geometry_law),
+                R(continuousAppearance=geometry_law))))
     collect=Require(compatible,Map(V("resolvedLayers"),target_track,"layer"),
         "vector-layer-Motion-must-be-an-owned-displacement-opacity-or-typed-pigment-law")
     collect=L([("rows",G(field,"/samples")),("matched",Call("vector.motion.layers",source,field)),

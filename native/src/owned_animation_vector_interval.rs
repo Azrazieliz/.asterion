@@ -1,8 +1,8 @@
 //! Between-frame injectivity of the actual editable paint displacement.
 //! Independent layers/curves can deliberately occlude each other: this
 //! verifies the material coordinate map *within* each bound scope only.
-use super::{number, pair, Action, Budget, CurveKey, Effect, Influence, Motion, Range, Result,
-    curves};
+use super::{number, Action, Budget, CurveKey, Effect, Influence, Motion, Range, Result,
+    curves, inks};
 use crate::{operative::contracts::Rational, owned_mechanics::interval::{rational_clock_key, sine_cosine}};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, sync::atomic::AtomicBool};
@@ -23,12 +23,27 @@ fn mix(a: Range, b: Range, t: Range) -> Range { a.add(b.sub(a).mul(t)) }
 fn dot(a: XY, b: XY) -> Range { a[0].mul(b[0]).add(a[1].mul(b[1])) }
 
 #[derive(Clone, Copy)]
-enum Basis<'a> {
-    Harmonic { offset: [f64; 2], terms: &'a [Value] },
+enum Basis<'a, const N: usize> {
+    Harmonic { offset: [f64; N], terms: &'a [Value] },
     Cubic { controls: &'a [Value] },
 }
 #[derive(Clone, Copy)]
-struct Law<'a> { clock: &'a [Value], phase: Range, period: Range, basis: Basis<'a> }
+struct Law<'a, const N: usize> {
+    clock: &'a [Value], phase: Range, period: Range, basis: Basis<'a, N>, dimensions: usize,
+}
+
+// A scalar pigment/opacity driver is broadcast only to its declared
+// channels. Never accept a differently shaped retained basis.
+fn channels<const N: usize>(value: &Value, dimensions: usize) -> Result<[f64; N]> {
+    let rows = value.as_array().filter(|v| v.len() == dimensions)
+        .ok_or("E_BINDING: exact continuous native paint channel dimensions")?;
+    if dimensions != N && !(N == 3 && dimensions == 1) {
+        return Err("E_TYPE: incompatible native paint channel dimensions".into());
+    }
+    let mut out = [0.; N];
+    for k in 0..N { out[k] = number(&rows[if dimensions == 1 { 0 } else { k }])?; }
+    Ok(out)
+}
 
 fn clock(value: &Value) -> Result<Rational> {
     let n = value["numerator"].as_i64().ok_or("E_BINDING: exact source-owned paint clock numerator")?;
@@ -38,9 +53,9 @@ fn clock(value: &Value) -> Result<Rational> {
     Ok(r)
 }
 
-impl<'a> Law<'a> {
-    fn new(row: &'a Value) -> Result<Self> {
-        let v = &row["continuousDisplacement"];
+impl<'a, const N: usize> Law<'a, N> {
+    fn new(row: &'a Value, key: &str) -> Result<Self> {
+        let v = &row[key];
         let period = v["period"].as_array().filter(|v| v.len() == 2)
             .ok_or("E_BINDING: retain the exact retargeted paint law, not sampled offsets")?;
         let n = period[0].as_i64().filter(|n| *n > 0).ok_or("E_TYPE: positive paint period")?;
@@ -50,14 +65,19 @@ impl<'a> Law<'a> {
         let phase = number(&v["phase"])?;
         let phase = point(phase).sub(point(phase.floor()));
         let clock = row["samples"].as_array().ok_or("E_BINDING: exact signed K06 sample clock")?;
+        let dimensions = clock.first().and_then(|v|v["value"].as_array()).map(Vec::len)
+            .ok_or("E_BINDING: actual continuous paint sample channels")?;
+        if dimensions != N && !(N == 3 && dimensions == 1) {
+            return Err("E_TYPE: incompatible continuous paint channel dimensions".into());
+        }
         let basis = match v["basis"].as_str() {
-            Some("harmonic") => Basis::Harmonic { offset: pair(&v["offset"])?,
+            Some("harmonic") => Basis::Harmonic { offset: channels(&v["offset"], dimensions)?,
                 terms: v["harmonics"].as_array().ok_or("E_TYPE: continuous native paint harmonics")? },
             Some("periodic-cubic") => Basis::Cubic { controls: v["controls"].as_array().filter(|v| v.len() >= 4)
                 .ok_or("E_TYPE: continuous native paint controls")? },
             _ => return Err("E_SCOPE: unsupported native paint displacement basis".into()),
         };
-        Ok(Self { clock, phase, period, basis })
+        Ok(Self { clock, phase, period, basis, dimensions })
     }
 
     fn interval(self, frame: usize) -> Result<[Rational; 2]> {
@@ -69,7 +89,7 @@ impl<'a> Law<'a> {
         Ok([p, q])
     }
 
-    fn envelope(self, frame: usize, u: Range, b: &mut Budget, c: &AtomicBool) -> Result<XY> {
+    fn envelope(self, frame: usize, u: Range, b: &mut Budget, c: &AtomicBool) -> Result<[Range; N]> {
         let [start,end] = self.interval(frame)?.map(rational_clock_key);
         let phase = mix(start, end, u).div(self.period).add(self.phase);
         if !phase.defined || abs(phase) >= (1_u64 << 49) as f64 {
@@ -97,9 +117,9 @@ impl<'a> Law<'a> {
                     };
                     let sine = trig(false, b)?;
                     let cosine = trig(true, b)?;
-                    let a = pair(&term["sin"])?;
-                    let z = pair(&term["cos"])?;
-                    for axis in 0..2 {
+                    let a: [f64; N] = channels(&term["sin"], self.dimensions)?;
+                    let z: [f64; N] = channels(&term["cos"], self.dimensions)?;
+                    for axis in 0..N {
                         out[axis] = out[axis].add(point(a[axis]).mul(sine)).add(point(z[axis]).mul(cosine));
                     }
                 }
@@ -118,18 +138,19 @@ impl<'a> Law<'a> {
                 // never walk a large number of identical repeated cycles.
                 let segments = (last - first + 1).min(n);
                 let covers_cycle = last - first + 1 >= n;
-                let mut out: Option<XY> = None;
+                let mut out: Option<[Range; N]> = None;
                 for si in first..first + segments {
                     b.charge(128, c)?;
                     let u = if covers_cycle { Range::interval(0., 1.) } else {
                         let local = span.sub(point(si as f64));
                         Range::interval(local.low.max(0.), local.high.min(1.))
                     };
-                    let p = pair(&controls[(si - 1).rem_euclid(n) as usize])?;
-                    let a = pair(&controls[si.rem_euclid(n) as usize])?;
-                    let z = pair(&controls[(si + 1).rem_euclid(n) as usize])?;
-                    let q = pair(&controls[(si + 2).rem_euclid(n) as usize])?;
-                    let observed: XY = std::array::from_fn(|axis| {
+                    let read = |i:i64| channels::<N>(&controls[i.rem_euclid(n) as usize], self.dimensions);
+                    let p = read(si-1)?;
+                    let a = read(si)?;
+                    let z = read(si+1)?;
+                    let q = read(si+2)?;
+                    let observed: [Range; N] = std::array::from_fn(|axis| {
                         // Cyclic Catmull--Rom to cubic Bezier. Blend a
                         // restricted subspan by its two directed endpoints
                         // and endpoint tangents, then use its convex hull.
@@ -146,11 +167,26 @@ impl<'a> Law<'a> {
                         let width = point(u.high).sub(point(u.low));
                         hull(hull(left, left.add(v.mul(width))), hull(right, right.sub(w.mul(width))))
                     });
-                    out = Some(out.map_or(observed, |prior| [hull(prior[0], observed[0]), hull(prior[1], observed[1])]));
+                    out = Some(out.map_or(observed, |prior| std::array::from_fn(|k| hull(prior[k], observed[k]))));
                 }
                 out.ok_or_else(|| "E_NUMERIC: no directed paint control interval".into())
             }
         }
+    }
+
+    fn bind_samples(self, frame: usize, b: &mut Budget, c: &AtomicBool) -> Result<()> {
+        self.interval(frame)?;
+        for k in 0..=1 {
+            let observed: [f64; N] = channels(&self.clock[frame+k]["value"], self.dimensions)?;
+            let enclosed = self.envelope(frame, point(k as f64), b, c)?;
+            for (value, range) in observed.into_iter().zip(enclosed) {
+                let eps = 2.0e-11 * abs(range).max(1.);
+                if !range.defined || value < range.low - eps || value > range.high + eps {
+                    return Err("E_INTEGRITY: actual emitted paint samples disagree with the retained continuous law".into());
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -172,7 +208,7 @@ pub(super) fn chart_slope_hull(chart: &Influence) -> Range {
 
 struct Driver<'a> {
     chart: &'a Influence,
-    law: Law<'a>,
+    law: Law<'a, 2>,
     slope: Range,
 }
 struct Group<'a> {
@@ -289,16 +325,7 @@ impl Group<'_> {
             // operation. A small numerical comparison allowance accounts
             // for the K06 sample evaluator's ordinary floating arithmetic;
             // it is never credited toward the directed nonfolding margin.
-            for k in 0..=1 {
-                let observed = pair(&drive.law.clock[frame+k]["value"])?;
-                let enclosed = drive.law.envelope(frame, point(k as f64), b, c)?;
-                for (value, range) in observed.into_iter().zip(enclosed) {
-                    let eps = 2.0e-11 * abs(range).max(1.);
-                    if !range.defined || value < range.low - eps || value > range.high + eps {
-                        return Err("E_INTEGRITY: actual emitted paint samples disagree with the retained continuous law".into());
-                    }
-                }
-            }
+            drive.law.bind_samples(frame, b, c)?;
         }
         Ok(())
     }
@@ -317,6 +344,137 @@ impl Group<'_> {
     }
 }
 
+
+struct Appearance<'a> { motion: &'a Motion<'a>, law: Law<'a, 3> }
+
+fn unit_range(value: Range) -> bool {
+    value.defined && value.low >= 0. && value.high <= 1.
+}
+
+// Subdivide the actual retained law; no sampled interpolation or invented
+// interior pigment is allowed. Unresolved intervals do not earn acceptance.
+fn appearance_sweep(frame: usize, lo: f64, hi: f64,
+    predicate: &mut impl FnMut(Range, &mut Budget) -> Result<bool>,
+    b: &mut Budget, c: &AtomicBool) -> Result<u64> {
+    b.charge(4, c)?;
+    if predicate(Range::interval(lo, hi), b)? { return Ok(1); }
+    if hi-lo <= 1./4096. {
+        return Err(format!("E_UNIDENTIFIED: continuous editable appearance domain unresolved in clock interval {frame}").into());
+    }
+    let mid = 0.5*(lo+hi);
+    appearance_sweep(frame,lo,mid,predicate,b,c)?.checked_add(
+        appearance_sweep(frame,mid,hi,predicate,b,c)?)
+        .ok_or_else(||"E_LIMIT: actual continuous appearance slabs".into())
+}
+
+fn observe_appearance<'a>(source: &[Value], raw: &'a Value, motions: &'a [Motion<'a>],
+    start: usize, end: usize, b: &mut Budget, c: &AtomicBool) -> Result<Value> {
+    b.with_live_scope(|b| {
+        b.reserve((motions.len() as u64).checked_mul(192).ok_or("E_LIMIT: continuous appearance laws")?)?;
+        let mut tracks = Vec::new();
+        tracks.try_reserve_exact(motions.len())?;
+        let mut opacity_slabs = 0u64;
+        let mut pigment_slabs = 0u64;
+        let mut pigment_scopes = 0usize;
+        for (i, motion) in motions.iter().enumerate() {
+            b.charge(8,c)?;
+            if !matches!(motion.effect, Effect::Opacity | Effect::Pigment) { continue; }
+            let law = Law::<3>::new(&raw[i], "continuousAppearance")?;
+            if motion.effect == Effect::Opacity {
+                if law.dimensions != 1 { return Err("E_BINDING: scalar opacity law".into()); }
+                for frame in start..end {
+                    law.bind_samples(frame,b,c)?;
+                    let mut valid = |u,b:&mut Budget| Ok(unit_range(law.envelope(frame,u,b,c)?[0]));
+                    opacity_slabs=opacity_slabs.checked_add(appearance_sweep(frame,0.,1.,&mut valid,b,c)?)
+                        .ok_or("E_LIMIT: continuous opacity slabs")?;
+                }
+            } else {
+                tracks.push(Appearance{motion,law});
+            }
+        }
+        for (layer, value) in source.iter().enumerate() {
+            b.charge(tracks.len() as u64+1,c)?;
+            if !tracks.iter().any(|t|t.motion.layer==layer){continue;}
+            b.with_live_scope(|b| {
+                b.reserve((tracks.len() as u64).checked_mul(32).ok_or("E_LIMIT: appearance incidence")?)?;
+                let mut selected=Vec::new();
+                selected.try_reserve_exact(tracks.len())?;
+                // Repeated identical inks sharing the same exact operators
+                // can reuse a proof; unrelated colors cannot share it.
+                let mut seen=BTreeSet::<(Vec<usize>,[u64;3])>::new();
+                for (key, part) in curves(value) {
+                    selected.clear();
+                    for (i, track) in tracks.iter().enumerate() {
+                        let lookup=match &track.motion.scope {
+                            super::Scope::Layer=>1,
+                            super::Scope::Curves(keys)=>u64::from(keys.len().max(1).ilog2())+1
+                        };
+                        b.charge(lookup,c)?;
+                        if track.motion.layer==layer && track.motion.scope.contains(key){selected.push(i);}
+                    }
+                    if selected.is_empty(){continue;}
+                    let first=tracks[selected[0]].motion.appearance.as_ref().ok_or("E_INVARIANT: pigment law")?;
+                    let additive=first.operator=="add";
+                    for &i in &selected {
+                        b.charge(16,c)?;
+                        let p=tracks[i].motion.appearance.as_ref().ok_or("E_INVARIANT: pigment law")?;
+                        if p.operator!=first.operator || p.units!=first.units || p.boundary!=first.boundary ||
+                            selected.len()>1 && p.composition!=if additive{"additive"}else{"multiplicative"} {
+                            return Err("E_SCOPE: overlapping native pigment laws need compatible composition".into());
+                        }
+                    }
+                    for ink in inks(part,key.region) {
+                        b.charge(768,c)?;
+                        let color=crate::neutral_view::illustration_paint_color(&part[ink])?;
+                        // Start with the same represented color and decode
+                        // used by Pigment::apply, not a guessed 8-bit proxy.
+                        let base=[color.red(),color.green(),color.blue()].map(|v|{
+                            let x=((f64::from(v)*2.-1.)+1.)/2.;
+                            if first.units!="linear-rgb"{x}else if x<=0.04045{x/12.92}
+                                else{libm::pow((x+0.055)/1.055,2.4)}
+                        });
+                        let size=(selected.len()as u64).checked_mul(8).and_then(|v|v.checked_add(192))
+                            .ok_or("E_LIMIT: original pigment proof identity")?;
+                        b.charge((selected.len()as u64+1).saturating_mul(u64::from(seen.len().max(1).ilog2())+1),c)?;
+                        b.reserve(size)?;
+                        if !seen.insert((selected.clone(),base.map(f64::to_bits))) {b.release(size);continue;}
+                        pigment_scopes+=1;
+                        for frame in start..end {
+                            let clock=tracks[selected[0]].law.interval(frame)?;
+                            for &i in &selected {
+                                let law=tracks[i].law;
+                                if law.interval(frame)?!=clock {
+                                    return Err("E_BINDING: cooperating native appearance laws need the same clock".into());
+                                }
+                                law.bind_samples(frame,b,c)?;
+                            }
+                            let mut valid=|u,b:&mut Budget|->Result<bool>{
+                                let mut amount=[if additive{ZERO}else{ONE};3];
+                                for &i in &selected {
+                                    b.charge(24,c)?;
+                                    let lane=tracks[i].law.envelope(frame,u,b,c)?;
+                                    for k in 0..3 {
+                                        amount[k]=if additive{amount[k].add(lane[k])}else{amount[k].mul(lane[k])};
+                                    }
+                                }
+                                Ok((0..3).all(|k|{
+                                    let color=if additive{point(base[k]).add(amount[k])}else{point(base[k]).mul(amount[k])};
+                                    if first.boundary=="clamp"{color.defined}else{unit_range(color)}
+                                }))
+                            };
+                            pigment_slabs=pigment_slabs.checked_add(appearance_sweep(frame,0.,1.,&mut valid,b,c)?)
+                                .ok_or("E_LIMIT: continuous pigment slabs")?;
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(json!({"opacitySlabs":opacity_slabs,"pigmentSlabs":pigment_slabs,
+            "originalPigmentScopes":pigment_scopes,"scope":"owned opacity and original composed pigment domains; no unseen appearance authority"}))
+    })
+}
+
 pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions: &[Motion<'_>],
     frames: usize, sample: Option<usize>, max_shift: f64, b: &mut Budget, c: &AtomicBool) -> Result<Value> {
     b.reserve(1024)?;
@@ -329,7 +487,7 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
             b.charge(u64::try_from(motion.influence.knots.len())?.saturating_mul(64) + 32, c)?;
             let chart = &motion.influence;
             laws.push(if motion.effect == Effect::Displacement {
-                Some(Driver { chart, law: Law::new(&raw[i])?, slope: chart_slope_hull(chart) })
+                Some(Driver { chart, law: Law::new(&raw[i], "continuousDisplacement")?, slope: chart_slope_hull(chart) })
             } else { None });
         }
         let mut scopes = 0usize;
@@ -414,12 +572,14 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
                 Ok(())
             })?;
         }
+        let appearance=observe_appearance(source,raw,motions,start,end,b,c)?;
         Ok(json!({"schema":"asterion.native-vector-continuous-paint/1",
             "startInterval":start,"endInterval":end,"scopedDisplacementCombinations":scopes,
             "certifiedSlabs":slabs,
             "predicate":"injective-original-material-coordinate-map-within-each-bound-painted-scope",
             "continuousComposedDisplacementBound":max_shift,
             "uniformDisplacementIncluded":true,
+            "continuousAppearance":appearance,
             "scope":"analytic-native-law; independent layer occlusion and raster sampling remain separate"}))
     })
 }

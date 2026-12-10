@@ -1186,6 +1186,51 @@ mod future {
     }
 
     #[test]
+    fn continuous_original_opacity_and_composed_pigment_reject_hidden_invalid_phases()->Result<()>{
+        let(mut source,mut program)=vector_fixture();
+        program["continuousPaint"]=json!(true);
+        source["layers"][0]["regions"][0]["feature"]=json!("owned-ink");
+        source["layers"][0]["regions"][0]["fill"]=json!("#800000");
+        let times=[(0,1),(1,4),(1,2),(3,4),(1,1)];
+        let rows=|value:f64|times.into_iter().map(|(n,d)|json!({
+            "time":{"numerator":n,"denominator":d},"value":[value],"derivative":[0.]})).collect::<Vec<_>>();
+        let opacity=|amplitude:f64|json!({
+            "layer":"moving-ink","effect":"opacity","composition":"exclusive",
+            "periodChoice":{"valid":true},"samples":rows(0.5),
+            "continuousAppearance":{"basis":"harmonic","period":[1,1],"phase":0.,
+                "offset":[0.5-amplitude],"harmonics":[{"order":4,"sin":[0.],"cos":[amplitude]}]}});
+        let pigment=|amplitude:f64,boundary:&str|json!({
+            "layer":"moving-ink","targetRole":"owned-ink","effect":"pigment","composition":"additive",
+            "units":"srgb-unit","appearanceOperator":"add","appearanceBoundary":boundary,
+            "periodChoice":{"valid":true},"samples":rows(0.),
+            "continuousAppearance":{"basis":"harmonic","period":[1,1],"phase":0.,
+                "offset":[amplitude],"harmonics":[{"order":4,"sin":[0.],"cos":[-amplitude]}]}});
+        let cancel=AtomicBool::new(false);
+        let invoke=|p:&Value,v:&Value|run(p,v,&mut Budget::new(32<<20,32<<20),&cancel);
+        let mut input=json!({"source":source,"actions":[],"motion":[opacity(0.4)]});
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("continuous editable appearance domain"));
+        input["motion"]=json!([opacity(0.2)]);
+        assert!(invoke(&program,&input)?["observation"]["continuousPaint"]["continuousAppearance"]["opacitySlabs"].as_u64().unwrap_or(0)>0);
+        // Each individual pigment add stays inside the actual ink domain;
+        // together they exceed it only at unsampled phases.
+        input["motion"]=json!([pigment(0.15,"reject"),pigment(0.15,"reject")]);
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("continuous editable appearance domain"));
+        input["motion"]=json!([pigment(0.1,"reject"),pigment(0.1,"reject")]);
+        let valid=invoke(&program,&input)?;
+        assert_eq!(valid["observation"]["continuousPaint"]["continuousAppearance"]["originalPigmentScopes"],1);
+        assert!(valid["observation"]["continuousPaint"]["continuousAppearance"]["pigmentSlabs"].as_u64().unwrap_or(0)>0);
+        input["motion"]=json!([pigment(0.3,"clamp"),pigment(0.3,"clamp")]);
+        assert!(invoke(&program,&input).is_ok());
+        program["frameSampling"]=json!(true);
+        input["frameCount"]=json!(4);input["frame"]=json!(1);
+        input["motion"]=json!([pigment(0.1,"reject"),pigment(0.1,"reject")]);
+        assert_eq!(invoke(&program,&input)?["observation"]["rawDigest"],valid["observation"]["nativeRasterDigests"][1]);
+        input["motion"][0]["continuousAppearance"]=Value::Null;
+        assert!(invoke(&program,&input).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn original_finite_hinge_rotates_curves_around_verified_attachment_without_forcing_a_loop()->Result<()>{
         let (mut source,program)=vector_fixture();
         source["layers"][0]["motionAnchors"]=json!({"attachment":{"command":0,"coordinate":"point"},

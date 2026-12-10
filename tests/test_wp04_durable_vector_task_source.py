@@ -25,9 +25,13 @@ def test_frame_journal_retains_source_lease_and_exact_independently_sampled_term
     assert any(row.get("code")=="live original vector authority before resuming" for row in checks)
     single=list(_walk(functions["vector.task.append"]["body"]))
     assert any(row.get("path")=="/observation/rawDigest" for row in single)
+    assert any(row.get("path")=="/continuousAppearance" for row in single)
+    assert any(row.get("path")=="/uniformDisplacementIncluded" for row in single)
     assert any(row.get("op")=="record" and "taskArtifactName" in row["fields"] for row in single)
     completion=list(_walk(functions["vector.task.finish"]["body"]))
     assert any(row.get("path")=="/observation/startRasterDigest" for row in completion)
+    assert any(row.get("path")=="/continuousAppearance" for row in completion)
+    assert any(row.get("path")=="/uniformDisplacementIncluded" for row in completion)
     assert any(row.get("path")=="/observation/closed" for row in completion)
     assert any(row.get("value")=="asterion.native-animation-frames/1" for row in completion)
     assert any(row.get("op")=="record" and "journal" in row.get("fields",{}) and
