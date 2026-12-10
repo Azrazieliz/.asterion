@@ -314,6 +314,19 @@ fn retained_completion_sources(request:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     Ok(sources)
 }
 
+// Legacy metric observations may lack registration metadata. A known pin
+// is never ignored, and two observed configurations cannot share one solve.
+fn bind_optional_registration<'a>(cohort:&mut Option<&'a str>,value:&'a Value,digest:bool)->Result<()>{
+    if value.is_null(){return Ok(());}
+    let actual=value.as_str().filter(|v|!v.is_empty()&&v.len()<=256&&(!digest||
+        v.len()==64&&v.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f'))))
+        .ok_or("E_EVIDENCE: exact optional metric witness registration pin")?;
+    if cohort.is_some_and(|enrolled|enrolled!=actual){
+        return Err("E_EVIDENCE: ordinary metric witness differs in Character form, component, or registered state".into());
+    }
+    *cohort=Some(actual);Ok(())
+}
+
 pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if matches!(request["schema"].as_str(),Some("asterion.character-export-editable-reconstruction/1"|
@@ -479,6 +492,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let mut fit_works=BTreeSet::new();let mut check_works=BTreeSet::new();
     let mut fit_capture=BTreeSet::new();let mut check_capture=BTreeSet::new();
     let mut vertex_ids=BTreeSet::new();
+    let mut ordinary_form=None;let mut ordinary_component=None;let mut ordinary_state=None;
+    let ordinary=occlusion_scope.is_none()&&prior.is_none();
+    if ordinary{
+        bind_optional_registration(&mut ordinary_form,&policy["ordinaryCharacterForm"],false)?;
+        bind_optional_registration(&mut ordinary_component,&request["component"],false)?;
+    }
     for (i,vertex) in vertices.iter().enumerate(){
         b.charge(u64::try_from(grant.len())?.checked_mul(64).and_then(|n|n.checked_add(96)).ok_or("E_LIMIT: actual patch evidence work")?,c)?;
         let name=vertex["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_TYPE: stable patch vertex identity")?;
@@ -494,6 +513,18 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         let lineage=rows(vertex,"captureLineage")?;
         let observed=tuple::<3>(&vertex["position"])?;
         let role=vertex["visibility"].as_str();
+        if ordinary{
+            b.charge(96,c)?;
+            bind_optional_registration(&mut ordinary_form,&vertex["observationCharacterForm"],false)?;
+            bind_optional_registration(&mut ordinary_component,&vertex["observationComponent"],false)?;
+            bind_optional_registration(&mut ordinary_state,&vertex["observationRegisteredState"],true)?;
+            let expected=match role{Some("boundary")=>"boundary",Some("check")=>"independent-check",
+                _=>return Err("E_EVIDENCE: actual ordinary patch boundary or heldout observation role".into())};
+            if !vertex["measurementRole"].is_null()&&vertex["measurementRole"]!=expected||
+                !vertex["observationFrame"].is_null()&&vertex["observationFrame"]!=request["frame"]{
+                return Err("E_EVIDENCE: ordinary metric witness uses a different signed measurement role or frame".into());
+            }
+        }
         if prior.is_some(){
             let scope=&policy["shapeReference"];
             let measurement=if role==Some("check"){"independent-check"}else if role==Some("revealed"){"revealed-counterpart"}else{"boundary"};
@@ -884,6 +915,24 @@ mod tests{
         let outcome=complete(&input,&policy,&mut b,&cancel).unwrap();
         assert_eq!(outcome["state"],"inferred-supported-candidate");
         assert_eq!(outcome["representation"]["observedBoundary"][4],false);
+        let mut enrolled=policy.clone();enrolled["ordinaryCharacterForm"]=json!("same-form");
+        let mut registered=input.clone();registered["component"]=json!("torso");
+        for (i,row) in registered["vertices"].as_array_mut().unwrap().iter_mut().enumerate(){
+            row["observationCharacterForm"]=json!("same-form");
+            row["observationComponent"]=json!("torso");
+            row["observationRegisteredState"]=json!("e".repeat(64));
+            row["observationFrame"]=json!("part");
+            row["measurementRole"]=json!(if i<4{"boundary"}else{"independent-check"});
+        }
+        let fitted=complete(&registered,&enrolled,&mut b,&cancel).unwrap();
+        assert_eq!(fitted["representation"],outcome["representation"]);
+        for (field,foreign) in [("observationCharacterForm",json!("different-form")),
+            ("observationComponent",json!("sleeve")),("observationRegisteredState",json!("f".repeat(64))),
+            ("observationFrame",json!("other-frame")),("measurementRole",json!("boundary"))]{
+            let mut unrelated=registered.clone();unrelated["vertices"][4][field]=foreign;
+            let error=complete(&unrelated,&enrolled,&mut b,&cancel).unwrap_err().to_string();
+            assert!(error.contains("ordinary metric witness"),"{field}: {error}");
+        }
         input["vertices"][4]["position"][2]=json!(2);
         let unsupported=complete(&input,&policy,&mut b,&cancel).unwrap();
         assert_eq!(unsupported["reason"],"independent-surface-geometry-disagrees");

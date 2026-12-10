@@ -571,6 +571,11 @@ def install_surface_completion(assembly, character, authorized):
             fail("unscoped_character_metric_witness", "The metric evidence selector must identify an exact signed object and revision")
         witnesses[root]={key:handle[key] for key in required+optional if handle.get(key) is not None}
     policy={"evidence":evidence}
+    form=character.get("identity",{}).get("canonicalForm")
+    if form is not None:
+        if not isinstance(form,str) or not 0<len(form)<=256:
+            fail("unscoped_character_surface_completion","The ordinary completion scope needs its actual canonical form")
+        policy["ordinaryCharacterForm"]=form
     for key in ("maximumVertices","maximumFaces","maximumIterations","minimumBoundaryAnchors","maximumValidationPairs"):
         if type(source.get(key)) is not int or source[key]<=0 or key=="minimumBoundaryAnchors" and source[key]<3:
             fail("invalid_character_surface_completion", "A patch needs bounded incidence, iterations and actual boundary support")
