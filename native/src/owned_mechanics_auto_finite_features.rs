@@ -635,7 +635,7 @@ mod future_owned_workflow {
                 [c(x+0.25),c(0.5),e("add",vec![q.clone(),c(0.25)])],
                 [c(x),c(0.75),e("add",vec![q,c(0.25)])]].map(|local|world(local,&body_r,&body_shift,false))
         };
-        let z=[[c(0.),c(0.),c(0.)],[e("add",vec![c(2.),e("mul",vec![c(rate),time.clone()])]),c(0.),c(0.)],
+        let z=[[c(0.),c(0.),c(0.)],[e("add",vec![c(2.),e("mul",vec![c(0.125),time.clone()])]),c(0.),c(0.)],
             [c(0.),c(2.),c(0.)]].map(|local|world(local,&r,&support_shift,mismatched));
         let source=[json!({"component":"rigid-carried-body","triangle":0}),json!({"component":"deforming-carried-support","triangle":0})];
         let positions=a.iter().chain(&z).enumerate().map(|(i,p)|json!({"id":i,"position":p,
@@ -1290,7 +1290,7 @@ fn edge_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,material:Cor
     let old_binding=&source["friction"]["geometryBinding"];
     let [i,j]=starts;
     let prefix=clock[1];
-    let candidate=b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
+    b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
         b.reserve(98304)?;
         let equation=edge_impact_binding::crossing_polynomial_source(material,[i,j],b,c)?;
         let origin=cycle::rational(clock[0])?;
