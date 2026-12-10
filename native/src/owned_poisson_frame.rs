@@ -1,9 +1,11 @@
 //! Register a measured local depth record in a target metric frame using
-//! signed calibration landmarks, not its reconstructed surface or heldout
+//! exact enrolled landmarks or native matching of independent original
+//! depth rasters, not its reconstructed surface or held-out
 //! first-hit acceptance. Original pixels and projective denominator stay
 //! unchanged; the source calibration and derived camera are both retained.
 use super::*;
 use crate::owned_character_completion::{independent_metric_captures,register_original_metric_frame};
+#[path="owned_poisson_frame_features.rs"]mod original_features;
 
 pub(super) struct Registered{
     pub rows:[[f64;4];3],
@@ -14,6 +16,14 @@ pub(super) struct Registered{
 }
 pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeSet<&str>,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<Registered>>{
     let Some(registration)=source.get("frameRegistration").filter(|v|!v.is_null())else{return Ok(None);};
+    let prepared=b.with_live_scope(|b|->Result<Registered>{
+    let automatic=registration["schema"]=="asterion.depth-rigid-original-feature-registration/1";
+    let fitted_pairs=if automatic{
+        let proposal=b.with_live_scope(|b|original_features::derive(source,registration,p,b,c))?;
+        let bytes=crate::native_program::value_bytes(&proposal,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(bytes)?;Some(proposal)
+    }else{None};
+    let registration=fitted_pairs.as_ref().unwrap_or(registration);
     let v=&source["value"];
     let original_sha=digest(&source["sha256"])?;
     let role=digest(&source["resourcePin"]["sha256"])?;
@@ -45,7 +55,7 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
     if [pixels.len(),valid.len(),sigma.len(),confidence.len()].into_iter().any(|n|n!=extent){
         return Err("E_BINDING: original registration must consume the entire known depth raster layout".into());
     }
-    let mut loaded=b.with_live_scope(|b|->Result<_>{
+    let loaded=b.with_live_scope(|b|->Result<_>{
         b.reserve(u64::try_from(marks.len())?.checked_mul(1280).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: independently verified depth calibration worksets")?)?;
         let camera=inverse(original.map(|r|[r[0],r[1],r[2]]),p)?;
         let center=scale(mul(camera,original.map(|r|r[3])),-1.);
@@ -57,7 +67,7 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
         }
         let mut seen=BTreeSet::new();let mut provenance=BTreeMap::<&str,bool>::new();
         let mut src=Vec::new();let mut dst=Vec::new();let mut fit=Vec::new();let mut checks=BTreeMap::new();let mut check_sources=Vec::new();let mut check_pixels=Vec::new();
-        let mut digest_rows=Vec::new();
+        let mut digest_rows=Vec::new();let mut stencil=BTreeSet::new();
         for mark in marks{
             b.charge(128,c)?;
             let heldout=match mark["role"].as_str(){Some("fit")=>false,Some("heldout")=>true,
@@ -100,9 +110,24 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
             if heldout{checks.insert(k,(world,original));check_sources.push(mark);check_pixels.push((k,x,y,depth));}
             b.reserve(crate::native_program::value_bytes(&mark["evidence"],b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             b.reserve(u64::try_from(witness_revision.len()+witness_object.len()+landmark.len())?)?;
-            digest_rows.push(json!({"pixel":index,"role":mark["role"],"evidenceRoot":mark["evidence"],"worldOriginalSha256":original,
-                "witnessRevision":witness_revision,"witnessObject":witness_object,"landmark":landmark}));
+            let mut evidence_row=json!({"pixel":index,"role":mark["role"],"evidenceRoot":mark["evidence"],"worldOriginalSha256":original,
+                "witnessRevision":witness_revision,"witnessObject":witness_object,"landmark":landmark});
+            if automatic{
+                if x==0||x+1>=width||y==0||y+1>=height||mark["matchingObservation"].is_null(){
+                    return Err("E_EVIDENCE: automatically measured calibration point must have an actual complete original stencil".into());
+                }
+                let neighborhood=[index-width-1,index-width,index-width+1,index-1,index,index+1,
+                    index+width-1,index+width,index+width+1];
+                for &pixel in &neighborhood{
+                    b.charge(16,c)?;if stencil.insert(pixel){b.reserve(96)?;}
+                }
+                b.reserve(1024)?;
+                evidence_row["localCalibrationStencilPixels"]=json!(neighborhood);
+                evidence_row["matchingObservation"]=mark["matchingObservation"].clone();
+            }
+            digest_rows.push(evidence_row);
         }
+        seen.extend(stencil);
         let check_count=independent_metric_captures(check_sources.into_iter(),b,c)?;
         let Some(pose)=register_original_metric_frame(alignment,&mut src,&dst,&fit,&checks,check_count,b,c)?else{
             return Err("E_EVIDENCE: original depth rig is not supported by independent registered world landmarks".into());
@@ -161,14 +186,21 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
                 }
             }
         }
-        let receipt=json!({"schema":"asterion.verified-depth-frame-registration/1","exactOriginalSha256":original_sha,
+        let mut receipt=json!({"schema":"asterion.verified-depth-frame-registration/1","exactOriginalSha256":original_sha,
             "sourceFrame":v["frame"],"targetFrame":frame,"originalProjection":v["projection"],
             "registeredProjection":rows,"actualCalibrationWorldLandmarks":digest_rows,"alignment":pose,
             "maximumHeldoutReprojectionErrorPixels":maximum_pixel,"maximumHeldoutProjectiveDepthErrorMetres":maximum_depth,
             "heldoutWorldLandmarksUsedForFitting":false,"calibrationPixelsExcludedFromSurfaceAndFreeSpaceEvidence":true,
             "originalDepthAndIntrinsicsUnchanged":true,"canonicalMutation":false});
+        if automatic{
+            receipt["automaticMatching"]=registration["automaticMatching"].clone();
+            receipt["automaticMatching"]["localFeatureStencilExcludedFromGeometryAndFreeSpace"]=json!(true);
+        }
         Ok(Registered{rows,frame,excluded:seen,receipt,retained_bytes:0})
     })?;
+    Ok(loaded)
+    })?;
+    let mut loaded=prepared;
     let retained=crate::native_program::value_bytes(&loaded.receipt,b.max_bytes.saturating_sub(b.live_bytes),0)?
         .checked_add(u64::try_from(loaded.excluded.len())?.checked_mul(96).ok_or("E_LIMIT: exact excluded calibration pixel set")?)
         .ok_or("E_LIMIT: retained depth-frame calibration proof")?;

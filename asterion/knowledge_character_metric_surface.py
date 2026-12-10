@@ -523,6 +523,7 @@ def prepare_metric_surface(source, identity, form, authorized):
             fail(fault,"Bind distinct, authorized fitting and held-out original roots")
         entries=[]
         seen=set()
+        calibration_originals={}
         for root,row in assets.items():
             required=("namespace","revision","object","sha256","encodedBytes","role")
             optional=("lease","lease_epoch","generation","selector","binding")
@@ -536,12 +537,31 @@ def prepare_metric_surface(source, identity, form, authorized):
             seen.add(row["sha256"])
             largest=max(largest,row["encodedBytes"])
             registration=row.get("frameRegistration")
-            if registration is not None:
+            if isinstance(registration,dict) and registration.get("schema")=="asterion.depth-rigid-original-feature-registration/1":
+                from .owned.geometry_depth_frame_native import validate_feature_frame_registration
+                if row["role"]!="fit":
+                    fail(fault,"An automatic pose correction may not use a final reconstruction checking original")
+                validate_feature_frame_registration(registration,row["sha256"],spec["frame"],authorized,label)
+                if registration["matchingPolicy"]["maximumDepthPixels"]>p["maximumDepthPixels"]:
+                    fail(fault,"Automatic calibration pixel scope must fit the shared native depth grant")
+                for calibration_root, original in registration["worldDepthOriginals"].items():
+                    pinned={**deepcopy(original),"evidenceRoot":calibration_root}
+                    if calibration_root in assets or calibration_root in calibration_originals and calibration_originals[calibration_root]!=pinned:
+                        fail(fault,"Automatic camera-world original must be separately authorized with an unambiguous fit or check role")
+                    calibration_originals[calibration_root]=pinned
+                    largest=max(largest,pinned["encodedBytes"])
+            elif registration is not None:
                 from .owned.geometry_depth_frame_native import validate_frame_registration
                 validate_frame_registration(registration,row["sha256"],spec["frame"],authorized,label)
             entries.append({**{k:row[k] for k in required+optional if row.get(k) is not None},"evidenceRoot":root,
                             **({"frameRegistration":deepcopy(registration)} if registration is not None else {})})
-        if sum(r["encodedBytes"] for r in entries)>total_budget or {r["role"] for r in entries}!={"fit","heldout"}:
+        if calibration_originals:
+            originals=[*entries,*calibration_originals.values()]
+            actual_handles={tuple(row[k] for k in ("namespace","revision","object")) for row in originals}
+            actual_shas={row["sha256"] for row in originals}
+            if len(actual_handles)!=len(originals) or len(actual_shas)!=len(originals):
+                fail(fault,"Calibration world rasters cannot also be reconstruction originals or aliases of each other")
+        if sum(r["encodedBytes"] for r in [*entries,*calibration_originals.values()])>total_budget or {r["role"] for r in entries}!={"fit","heldout"}:
             fail(fault,"Both independent roles must fit in the complete original resource admission")
         domain=spec.get("domain")
         if (not isinstance(domain,dict) or not isinstance(domain.get("origin"),list) or len(domain["origin"])!=3
@@ -653,7 +673,7 @@ def prepare_metric_surface(source, identity, form, authorized):
                         or finite(fusion.get("sharedCalibrationSigmaMetres",0))<0):
                     fail(fault,"Multiview patch fitting needs independent fitting originals and signed registration error bounds")
                 request["fitViewFusion"]=deepcopy(fusion)
-        prepared[key]={"scope":scope,"originals":entries,
+        prepared[key]={"scope":scope,"originals":entries,"calibrationOriginals":calibration_originals,
             "asset":{"frame":frame,"lengthUnit":"m","joints":[],"materials":[],
                      "components":[{"id":component,"material":None,"weights":[],"joint_indices":[]}],
                      "surfaceConstruction":{"components":[{"component":component,"protectedVertices":[],"featureEdges":[]}]}},
@@ -700,7 +720,7 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
     functions.update(metric_frame_functions())
     if allow_fit_face_study:
         functions["character.metric-fit-face-study"]=metric_evidence_page()
-    functions["character.metric-original"]={"parameters":["handle","scope"],"body":L([
+    functions["character.metric-raw-original"]={"parameters":["handle","scope"],"body":L([
         ("metadata",G({"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),
             id=get(handle,"/object"))},"/info")),
         ("admitted",Require(Both(Q("eq",G(V("metadata"),"/size"),G(handle,"/encodedBytes")),
@@ -715,15 +735,23 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
             Q("eq",G(V("original"),"/measurementState"),C("source-asserted-measured")),
             Q("eq",G(V("original"),"/independentPartition/role"),G(handle,"/role"))),
             V("original"),"same-Character-form-pose-frame-and-independent-measurement")),
-    ],R(handle=handle,resourcePin=G(V("raw"),"/resourcePin"),sha256=G(V("decoded"),"/sourceSha256"),value=V("bound"),
-        frameRegistration=T(Q("eq",G(handle,"/frameRegistration",C(None)),C(None)),C(None),
-            Call("metric.frame-register",G(handle,"/frameRegistration"),V("scope")))))}
+    ],R(handle=handle,resourcePin=G(V("raw"),"/resourcePin"),sha256=G(V("decoded"),"/sourceSha256"),value=V("bound")))}
+    plan=G(handle,"/frameRegistration",C(None))
+    functions["character.metric-original"]={"parameters":["handle","scope","auxiliary"],"body":Merge(
+        Call("character.metric-raw-original",handle,V("scope")),R(frameRegistration=
+            T(Q("eq",plan,C(None)),C(None),
+                T(Q("eq",G(plan,"/schema"),C("asterion.depth-rigid-original-feature-registration/1")),
+                    Merge(plan,R(automaticWorldOriginals=Map(Entries(G(plan,"/worldDepthOriginals")),
+                        At(V("auxiliary"),At(V("entry"),C(0))),"entry"))),
+                    Call("metric.frame-register",plan,V("scope"))))))}
     open_topology=G(V("result"),"/components/0/surface/verifiedObservedCharacterTopology")
     body=L([
         ("registered",At(C(prepared),I("/request/scope") if request_scope is None else request_scope)),
         ("scope",G(V("registered"),"/scope")),
         ("openPatch",Q("eq",G(V("registered"),"/request/components/0/retainObservedCharacterPatch",C(False)),C(True))),
-        ("sources",Map(G(V("registered"),"/originals"),Call("character.metric-original",V("item"),V("scope")))),
+        ("auxiliary",Obj(Map(Entries(G(V("registered"),"/calibrationOriginals",C({}))),
+            List(At(V("entry"),C(0)),Call("character.metric-raw-original",At(V("entry"),C(1)),V("scope"))),"entry"))),
+        ("sources",Map(G(V("registered"),"/originals"),Call("character.metric-original",V("item"),V("scope"),V("auxiliary")))),
         ("result",{"op":"geometry.reconstruct-solid","asset":G(V("registered"),"/asset"),"request":G(V("registered"),"/request"),
             "sources":V("sources"),"policy":C(deepcopy(p))}),
         ("checked",Require(Both(Q("in",G(V("result"),"/state"),C(["reconstructed","provisional-hidden-completion"])),
@@ -833,6 +861,8 @@ def creator_metric_roster(entry):
         add(row,row["sha256"])
         for witness in row.get("frameRegistration",{}).get("worldCaptures",{}).values():
             add(witness)
+    for root,witness in entry.get("calibrationOriginals",{}).items():
+        add(witness,witness["sha256"],root)
     return roster,add
 
 def install_creator_metric_surface(assembly, prefix, enrollment, authorized):

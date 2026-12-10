@@ -876,10 +876,21 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
             if !measured||registered["originalSha256"]!=pin["sha256"]{return Err("E_BINDING: registered ray source lost its exact original measurement".into());}
             let rank=positive(&registered["positiveCameraRankThreshold"])?;
             if rank>=1.{return Err("E_SCOPE: original camera rank admission".into());}
+            let mut centres=BTreeSet::new();
             for landmark in array(&registered["calibrationLandmarks"])?{
-                b.charge(32,c)?;b.reserve(96)?;
-                if !calibration_pixels.insert(count(&landmark["pixel"])?){
-                    return Err("E_BINDING: duplicate independent calibration pixel on reopened source".into());
+                b.charge(32,c)?;b.reserve(192)?;
+                let pixel=count(&landmark["pixel"])?;
+                if !centres.insert(pixel){return Err("E_BINDING: duplicate independent calibration pixel on reopened source".into());}
+                calibration_pixels.insert(pixel);
+                if let Some(stencil)=landmark.get("localCalibrationStencilPixels"){
+                    let stencil=array(stencil)?;
+                    if stencil.len()!=9||!stencil.iter().any(|id|id.as_u64()==Some(pixel as u64)){
+                        return Err("E_BINDING: original automatic calibration stencil omitted its measured pixel".into());
+                    }
+                    for value in stencil{
+                        b.charge(16,c)?;
+                        if calibration_pixels.insert(count(value)?){b.reserve(96)?;}
+                    }
                 }
             }
             if calibration_pixels.is_empty(){return Err("E_BINDING: registered camera omitted its original calibration aperture".into());}

@@ -72,6 +72,91 @@ def validate_frame_registration(registration, digest, target_frame, authorized, 
         reject("No unused independent capture may be enrolled in the landmark lookup")
 
 
+def validate_feature_frame_registration(registration, digest, target_frame, authorized, label):
+    """Admit originals and bounded matching policy, never manual feature points."""
+    from math import comb,isfinite
+    def reject(message):
+        raise OwnedFault("unscoped_local_depth_frame_registration",message)
+    def pinned_hash(value):
+        return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+    def positive(value,upper=None):
+        if type(value) not in (int,float):
+            return False
+        try:
+            return isfinite(value) and 0<value and (upper is None or value<=upper)
+        except OverflowError:
+            return False
+    def integer(value,lo,hi):
+        return type(value) is int and lo<=value<=hi
+    if (not isinstance(registration,dict) or set(registration)!={"schema","depthOriginalSha256","localFrame","targetFrame",
+            "worldDepthOriginals","seedMotion","matchingPolicy","alignmentPolicy","maximumCalibrationLandmarks",
+            "maximumLandmarkAxialSigmaMetres","maximumHeldoutReprojectionPixels","maximumHeldoutDepthResidualMetres"}
+            or registration["schema"]!="asterion.depth-rigid-original-feature-registration/1"
+            or registration["depthOriginalSha256"]!=digest or registration["targetFrame"]!=target_frame
+            or not label(registration["localFrame"]) or registration["localFrame"]==target_frame):
+        reject("Bind an exact local original and frame before automatic registration")
+    captures=registration["worldDepthOriginals"]
+    if not isinstance(captures,dict) or len(captures)!=2:
+        reject("Automatic depth registration needs one separate world fit original and one independent world check original")
+    required={"namespace","revision","object","sha256","encodedBytes","role"}
+    optional={"lease","lease_epoch","generation","selector","binding"}
+    hashes=set();handles=set();roles=set()
+    for root,original in captures.items():
+        if (root not in authorized or not label(root) or not isinstance(original,dict)
+                or not required<=set(original)<=required|optional
+                or any(not isinstance(original[k],str) or not original[k] for k in ("namespace","revision","object"))
+                or original["revision"]=="self" or not original["object"].startswith(original["namespace"]+":")
+                or not pinned_hash(original["sha256"]) or original["sha256"] in hashes or original["sha256"]==digest
+                or not integer(original["encodedBytes"],1,2**63-1)
+                or original["role"] not in ("fit","heldout") or original["role"] in roles):
+            reject("Bind distinct authorized immutable world depth originals, roles and byte extents")
+        handle=tuple(original[k] for k in ("namespace","revision","object"))
+        if handle in handles:
+            reject("The two world references cannot share an original resource")
+        hashes.add(original["sha256"]);handles.add(handle);roles.add(original["role"])
+    rough=registration["seedMotion"]
+    if not isinstance(rough,dict) or set(rough)!={"rotation","translationMetres"}:
+        reject("Automatic matching needs a signed coarse proper local-to-world pose prior")
+    rotation=rough["rotation"]
+    points=[*rotation,rough["translationMetres"]] if isinstance(rotation,list) and len(rotation)==3 else []
+    if not points or any(not isinstance(row,list) or len(row)!=3 or any(type(v) not in (int,float) or
+            not -1e6<=v<=1e6 for v in row) for row in points):
+        reject("A coarse pose prior requires three finite rotation rows and an actual metric translation")
+    policy=registration["matchingPolicy"]
+    fields={"maximumDepthPixels","maximumFeaturesPerOriginal","featureTilePixels","maximumPairComparisons",
+        "maximumFitMatches","maximumHeldoutMatches","maximumSeedDistanceMetres","maximumSignatureErrorPerMetre",
+        "minimumCurvaturePerMetre","minimumNormalCosine","maximumMutualMatchRatio"}
+    whole={"maximumDepthPixels":(27,16_777_216),"maximumFeaturesPerOriginal":(4,2048),"featureTilePixels":(3,128),
+        "maximumPairComparisons":(16,8_388_608),"maximumFitMatches":(4,32),"maximumHeldoutMatches":(3,32)}
+    if (not isinstance(policy,dict) or set(policy)!=fields
+            or any(not integer(policy[k],*limits) for k,limits in whole.items())
+            or not positive(policy["maximumSeedDistanceMetres"],2.)
+            or not positive(policy["maximumSignatureErrorPerMetre"],10_000.)
+            or not positive(policy["minimumCurvaturePerMetre"],10_000.)
+            or not positive(policy["minimumNormalCosine"]) or policy["minimumNormalCosine"]>=1.
+            or not positive(policy["maximumMutualMatchRatio"]) or policy["maximumMutualMatchRatio"]>=1.
+            or not integer(registration["maximumCalibrationLandmarks"],policy["maximumFitMatches"]+policy["maximumHeldoutMatches"],64)
+            or any(not positive(registration[k]) for k in ("maximumLandmarkAxialSigmaMetres","maximumHeldoutReprojectionPixels",
+                "maximumHeldoutDepthResidualMetres"))):
+        reject("Automatic calibration requires bounded raw rasters, feature work, mutual matching and camera readback tolerances")
+    alignment=registration["alignmentPolicy"]
+    robust=alignment.get("robustOriginalConsensus") if isinstance(alignment,dict) else None
+    if (not isinstance(robust,dict) or set(robust)!={"schema","minimumInliers","maximumRejectedFitAnchors",
+            "minimumConsensusMargin","maximumHypotheses","maximumConsensusResidualMetres","maximumEquivalentActionMetres"}
+            or robust["schema"]!="asterion.measured-proper-rigid-registration-consensus/1"
+            or alignment.get("schema")!="asterion.character-proper-rigid-differential-registration/1"
+            or not integer(robust["maximumHypotheses"],comb(policy["maximumFitMatches"],3),41_664)
+            or not integer(robust["minimumInliers"],4,policy["maximumFitMatches"])
+            or not integer(robust["maximumRejectedFitAnchors"],1,32)
+            or not integer(robust["minimumConsensusMargin"],1,32)
+            or not positive(robust["maximumConsensusResidualMetres"])
+            or not positive(robust["maximumEquivalentActionMetres"],robust["maximumConsensusResidualMetres"])
+            or not positive(alignment.get("maximumFitErrorMetres"))
+            or robust["maximumConsensusResidualMetres"]>alignment["maximumFitErrorMetres"]
+            or not integer(alignment.get("minimumIndependentAlignmentChecks"),3,policy["maximumHeldoutMatches"])):
+        reject("Automatic depth matching must use bounded proper-rigid robust filtering and at least three independent checks")
+
+
 def metric_frame_functions():
     functions={}
     functions["metric.frame-landmark-capture"]={"parameters":["world","scope","root"],"body":L([

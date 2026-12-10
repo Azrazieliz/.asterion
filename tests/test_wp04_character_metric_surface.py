@@ -1078,3 +1078,48 @@ def test_noisy_original_frame_enrollment_needs_complete_fit_search_and_disjoint_
     robust["maximumHypotheses"]=9
     with pytest.raises(OwnedFault,match="complete bounded fit consensus"):
         validate_frame_registration(registration,digest,"world",roots,lambda v:isinstance(v,str) and bool(v))
+
+def test_native_automatic_metric_frame_keeps_calibration_only_originals_out_of_surface_sources():
+    from asterion.knowledge_character_metric_surface import creator_metric_roster,prepare_metric_surface
+    from asterion.knowledge_providers import _validate_program
+
+    profile,scope=setup_profile()
+    source=profile["nativeMetricSurface"]
+    source["maximumEncodedBytesPerOperation"]=8192
+    source["poissonPolicy"]["maximumDepthPixels"]=4096
+    def original(name,role,pin):
+        return {"namespace":"world","revision":"exact","object":"world:"+name,"role":role,"sha256":pin*64,"encodedBytes":2048}
+    scope["originals"]["fit-root"]["frameRegistration"]={
+        "schema":"asterion.depth-rigid-original-feature-registration/1","depthOriginalSha256":"a"*64,
+        "localFrame":"sensor-local","targetFrame":"registered","worldDepthOriginals":{
+            "world-fit":original("fit","fit","c"),"world-check":original("check","heldout","d")},
+        "seedMotion":{"rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],"translationMetres":[0.,0.,0.]},
+        "maximumLandmarkAxialSigmaMetres":.001,"maximumHeldoutReprojectionPixels":.01,
+        "maximumHeldoutDepthResidualMetres":.01,"maximumCalibrationLandmarks":12,
+        "matchingPolicy":{"maximumDepthPixels":1024,"maximumFeaturesPerOriginal":24,"featureTilePixels":4,
+            "maximumFitMatches":6,"maximumHeldoutMatches":4,"maximumPairComparisons":1024,
+            "maximumSeedDistanceMetres":.03,"maximumSignatureErrorPerMetre":.2,"minimumCurvaturePerMetre":.01,
+            "minimumNormalCosine":.95,"maximumMutualMatchRatio":.8},
+        "alignmentPolicy":{"schema":"asterion.character-proper-rigid-differential-registration/1",
+            "minimumIndependentAlignmentChecks":3,"maximumFitErrorMetres":.004,"robustOriginalConsensus":{
+                "schema":"asterion.measured-proper-rigid-registration-consensus/1",
+                "minimumInliers":4,"maximumHypotheses":20,"maximumRejectedFitAnchors":2,"minimumConsensusMargin":1,
+                "maximumConsensusResidualMetres":.002,"maximumEquivalentActionMetres":.001}}}
+    roots={"fit-root","check-root","world-fit","world-check"}
+    prepared,_,_=prepare_metric_surface(source,"CH000123","base",roots)
+    row=prepared["body"]
+    assert row["request"]["components"][0]["depthSources"]==[0,1]
+    assert set(row["calibrationOriginals"])=={"world-fit","world-check"}
+    roster,_=creator_metric_roster(row)
+    assert len(roster)==4
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,roots)
+    program=assembly.programs["character.surface.infer-metric-solid"]
+    _validate_program(program,set())
+    values=list(walk(program))
+    assert any(isinstance(v,dict) and v.get("op")=="record" and "automaticWorldOriginals" in v.get("fields",{}) for v in values)
+    assert "character.metric-raw-original" in values
+    assert "/calibrationOriginals" in values
+    source["maximumEncodedBytesPerOperation"]=8191
+    with pytest.raises(OwnedFault,match="complete original resource admission"):
+        prepare_metric_surface(source,"CH000123","base",roots)
