@@ -204,6 +204,8 @@ class FullProductValidation:
                 if request.get("wp04Qualification") is not None:
                     from .wp04_instrument_enrollment import verify_wp04_request_enrollment
                     verify_wp04_request_enrollment(request,frozen,self.instruments)
+                from .d22_history_geometry import validate_history_geometry
+                d22_history_geometry=validate_history_geometry(request,frozen,task["truth"])
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
                 if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D01":
                     from .wp04_d01_qualification import SCHEMA as D01_SCHEMA
@@ -609,6 +611,14 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[measured_reuse_output]=witness
+                            if side == "candidate" and d22_history_geometry is not None:
+                                from .d22_history_geometry import OUTPUT,observe_history_geometry
+                                if OUTPUT in decoded.records:
+                                    fail("invalid_observation","A product artifact cannot stand in for the independent D22 geometry replay")
+                                witness=observe_history_geometry(result.native_state,task["truth"],d22_history_geometry,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[OUTPUT]=witness
                             if side == "candidate" and wp04_equipment:
                                 observer_key = "wp04-d29-equipment-observation"
                                 if observer_key in decoded.records:

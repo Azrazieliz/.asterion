@@ -7,7 +7,8 @@ through the standard native experiment host. Historical and pending are kept
 distinct. Optional independently allocated branches verify an actual rejected
 cross-owner reach change and a signed historical pin with missing package bytes.
 A rollback branch additionally verifies a newly signed joint restore without
-repointing the immutable history. No process crash or geometric replay is claimed.
+repointing the immutable history. Historical replay can independently reconstruct
+the buckle from the actual old and committed triangles. No process crash is claimed.
 """
 from __future__ import annotations
 
@@ -222,7 +223,7 @@ def _joint_steps(proposal,ids,owners,*,prefix=""):
 def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
                             export_policy,max_input_bytes,maximum_elements,
                             conflict_proposal=None,conflict_evaluator=None,
-                            missing_parent_character=False,rollback_proposal=None):
+                            missing_parent_character=False,rollback_proposal=None,history_geometry=None):
     """Freeze real 2PC stages with live authentic result selectors, no supplied votes."""
     if (not isinstance(participants,dict) or set(participants)!=set(ROLES)
             or not isinstance(owner_namespaces,dict) or set(owner_namespaces)!=set(ROLES)):
@@ -287,6 +288,18 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
     worked={"actual_joint_prepare":"interrupted_commit","durable_common_decision":"interrupted_commit",
             "unresolved_prepare":"interrupted_commit"}
     instruments={}
+    request={"experiments":{"candidate":{"schema":"asterion.native-experiment/1",
+                "steps":steps,"immutableReceivers":list(ROLES)}}}
+    if history_geometry is not None:
+        from .d22_history_geometry import KEY,history_recipe,history_checks
+
+        steps.extend(history_recipe(history_geometry,owners))
+        request["experiments"]["candidate"]["immutableReceivers"].extend(["historical-character","historical-theme"])
+        request[KEY]=deepcopy(history_geometry)
+        truth["historyGeometry"]=deepcopy(history_geometry)
+        truth["historyOwners"]=deepcopy(owners)
+        checks.extend(history_checks())
+        worked["retained_history"]="interrupted_commit"
     if conflict_proposal is not None:
         truth["conflictEvaluator"]=conflict_evaluator
         for role in ROLES:
@@ -357,9 +370,7 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         worked["joint_rollback"]="rollback"
     instruments["interrupted_commit"]=exact_measure(STAGE_METRIC,"",checks,export_policy=export_policy,
         max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
-    return {"fixture":"D22","request":{"experiments":{"candidate":{"schema":"asterion.native-experiment/1",
-                "steps":steps,"immutableReceivers":list(ROLES)}}},
-            "truth":{"D22":truth},"instruments":instruments,"workedObservations":worked}
+    return {"fixture":"D22","request":request,"truth":{"D22":truth},"instruments":instruments,"workedObservations":worked}
 
 
 def _failure_checks(step,code,message):

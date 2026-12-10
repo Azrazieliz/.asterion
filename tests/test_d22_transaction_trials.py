@@ -230,3 +230,58 @@ def test_d22_no_rollback_to_old_head_by_digest_or_without_comparable_retention_a
     signed["obligations"].pop()
     with pytest.raises(OwnedFault,match="independent acceptance"):
         rollback_trial(signed)
+
+
+def history_binding():
+    return {"mesh":CHARACTER+":00000000-0000-4000-8000-000000000004",
+            "feature":CHARACTER+":00000000-0000-4000-8000-000000000005",
+            "featureRole":"garment-buckle","frame":"char-canonical-metric","themeVersion":"contact-a","themeRule":"reach-buckle",
+            "operations":{"geometry":CHARACTER+":00000000-0000-4000-8000-000000000006",
+                          "correspondence":CHARACTER+":00000000-0000-4000-8000-000000000007",
+                          "reach":THEME+":00000000-0000-4000-8000-000000000008"},
+            "reachParameters":{"feature":"subject","frame":"frame","units":"units","interval":"xReach"}}
+
+
+def test_d22_history_is_a_real_reopen_followed_by_native_recipe_not_a_predeclared_predicate():
+    from asterion.owned.d22_history_geometry import KEY, OUTPUT, validate_history_geometry
+
+    binding=history_binding()
+    trial=d22_joint_recovery_trial(participants={"character":"k01","theme":"k03"},
+        owner_namespaces={"character":CHARACTER,"theme":THEME},signed_proposal=proposal(), history_geometry=binding,
+        export_policy={},max_input_bytes=1<<20,maximum_elements=128)
+    frozen={"profile":"K01","fixtures":["D22"],"workedObservations":{"D22":trial["workedObservations"]}}
+    assert validate_history_geometry(trial["request"],frozen,trial["truth"])==binding
+    rows={row["id"]:row for row in requests(trial)}
+    assert rows["history-reopen-historical-character"]["kind"]=="reopen"
+    assert rows["history-closure-historical-theme"]["includeReplay"] is True
+    assert rows["history-geometry-initial"]["request"]["operation"]=="character.geometry"
+    assert rows["history-reach-committed"]["request"]["operation"]=="theme.resolve"
+    assert requests(trial).index(rows["exact-history"])<requests(trial).index(rows["history-geometry-initial"])
+    assert any("/conventional/"+OUTPUT+"/" in check["actual"]
+               for check in trial["instruments"]["interrupted_commit"]["specification"]["checks"])
+    forged=deepcopy(trial)
+    forged["request"].pop(KEY)
+    with pytest.raises(OwnedFault,match="without real geometry"):
+        validate_history_geometry(forged["request"],frozen,forged["truth"])
+    forged=deepcopy(trial)
+    lookup={row["id"]:row for row in requests(forged)}
+    lookup["history-geometry-initial"]["file"]="character"
+    with pytest.raises(OwnedFault,match="differ from the frozen native recipe"):
+        validate_history_geometry(forged["request"],frozen,forged["truth"])
+
+
+def test_d22_buckle_sampling_uses_independent_triangle_arithmetic_instead_of_position_metadata():
+    from fractions import Fraction
+    from asterion.owned.conformance import Budget
+    from asterion.owned.d22_history_geometry import reconstruct_buckle
+
+    budget=Budget(1<<20,10000,1<<20)
+    locator={"kind":"triangle-barycentric","triangle":0,"barycentric":[.25,.25,.5],"x":999}
+    c0={"vertices":[[.08,0,0],[.28,1,0],[.18,0,1]],"faces":[[0,1,2]],"x":999}
+    c1={"vertices":[[.13,0,0],[.33,1,0],[.23,0,1]],"faces":[[0,1,2]],"x":999}
+    assert reconstruct_buckle(c0,locator,budget)[0]==Fraction(18,100)
+    assert reconstruct_buckle(c1,locator,budget)[0]==Fraction(23,100)
+    with pytest.raises(OwnedFault,match="does not lie"):
+        reconstruct_buckle(c0,{**locator,"barycentric":[-1,1,1]},budget)
+    with pytest.raises(OwnedFault,match="degenerate"):
+        reconstruct_buckle({**c0,"vertices":[[.08,0,0],[.28,0,0],[.18,0,0]]},locator,budget)
