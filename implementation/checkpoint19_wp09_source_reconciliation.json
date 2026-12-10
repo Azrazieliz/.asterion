@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "11a2f9504e58612c9874eef787430541573e39d6",
+  "sourceAnchor": "9d948684e02973345b125e294a552d980e0c633e",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -403,6 +403,10 @@
     [
       "11a2f9504e58612c9874eef787430541573e39d6",
       "Require a real native coordinator journal for isolated crash admission [skip ci]"
+    ],
+    [
+      "9d948684e02973345b125e294a552d980e0c633e",
+      "Stream protected E04 original temporal-flow through authenticated video ranges [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -1962,9 +1966,11 @@
           "entrypoints": [
             "asterion/knowledge_motion_native_evidence.py",
             "asterion/owned/animation_phase_acquisition_native.py",
-            "native/src/owned_video_resource.rs"
+            "native/src/owned_video_resource.rs",
+            "asterion/owned/animation_temporal_flow.py",
+            "native/src/owned_video_packet_window.rs::visit_range_packet_raster_prefix"
           ],
-          "why": "Original raster, audio, E04 phase/loop and ordinary/calibrated K06 region consumers now use authenticated original ranges. Remaining specifically identified protected temporal-flow complete-byte staging and broader aggregate decoder/consumer accounting must still be reconciled against actual requirement scope."
+          "why": "Original raster, audio, E04 phase/loop/protected temporal-flow and ordinary/calibrated K06 region consumers now use authenticated original ranges. Aggregate decoder allocation and remaining producer-to-consumer paths are not yet exhaustively reconciled against the specification."
         },
         {
           "scope": "ASRC-008/012/013",
