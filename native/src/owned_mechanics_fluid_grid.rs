@@ -1437,8 +1437,8 @@ mod future_grid_channel_fixtures{
         let positions=[[0.5,0.,-0.5],[0.5,0.,0.5],[0.5,1.,-0.5],[0.5,1.,0.5],[0.5,0.,1.5],[0.5,1.,1.5]];
         let geometry=json!({
             "vertices":positions.iter().enumerate().map(|(i,p)|json!({"source":{"component":"glass","vertex":i},"position":p})).collect::<Vec<_>>(),
-            "triangles":[[0,1,2],[2,1,3],[1,4,3],[3,4,5]].iter().enumerate()
-                .map(|(i,face)|json!({"source":{"component":"glass","triangle":i},"thickness":0.,"vertices":face})).collect::<Vec<_>>()
+            "triangles":([[0,1,2],[2,1,3],[1,4,3],[3,4,5]].iter().enumerate()
+                .map(|(i,face)|json!({"source":{"component":"glass","triangle":i},"thickness":0.,"vertices":face})).collect::<Vec<_>>())
         });
         let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8,
             "fluid":{"maximumCells":16,"maximumSubsteps":64}});

@@ -1349,7 +1349,7 @@ impl NativeView{
         if let Some(shadow)=self.directional_shadow{lighting["directionalShadow"]=shadow.value();}
         let mut out=json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,
         "mode":match self.mode{NativeMode::Surface=>"surface",NativeMode::Material=>"material",NativeMode::Topology=>"topology",NativeMode::Uv=>"uv",NativeMode::CrossSection=>"cross-section"},
-        "uvSet":self.uv_set,"sectionAxis":["x","y","z"][self.section_axis],"sectionPosition":self.section_position,
+        "uvSet":self.uv_set,"sectionAxis":(["x","y","z"][self.section_axis]),"sectionPosition":self.section_position,
         "feature":self.selected,"isolation":self.isolation.iter().map(|(node,primitive)|json!({"node":node,"primitive":primitive})).collect::<Vec<_>>(),
         "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation,
         "camera":self.camera.as_ref().map(NativeCamera::value),"lighting":lighting,

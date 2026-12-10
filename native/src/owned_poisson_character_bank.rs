@@ -281,7 +281,7 @@ mod future_fixtures{
             }}
             let captures=(0..3).map(|i|{
                 let group=format!("independent-chart-{i}");let sha=["a","b","c"][i].repeat(64);
-                let projection=json!([[1.,0.,0.,[-0.,-0.04,0.03][i]],[0.,1.,0.,0.],[0.,0.,1.,0.]]);
+                let projection=json!([[1.,0.,0.,([-0.,-0.04,0.03][i])],[0.,1.,0.,0.],[0.,0.,1.,0.]]);
                 let pin=json!({"namespace":"original","object":format!("original:{group}"),"revision":"fixed","sha256":sha});
                 (json!({"source":i,"partition":if i==2{"heldout"}else{"fit"},"width":3,"height":3,
                     "state":"source-asserted-measured","frame":"world","sourceGroup":group,"resourcePin":pin,"sha256":sha,"camera":projection}),
@@ -343,7 +343,7 @@ mod future_fixtures{
             }}
             let captures=(0..3).map(|i|{
                 let group=format!("independent-fold-{i}");let sha=["a","b","c"][i].repeat(64);
-                let projection=json!([[1.,0.,0.,[-1.,-0.8,-1.2][i]],[0.,1.,0.,[0.01,-0.01,-0.02][i]],[0.,0.,1.,0.]]);
+                let projection=json!([[1.,0.,0.,([-1.,-0.8,-1.2][i])],[0.,1.,0.,([0.01,-0.01,-0.02][i])],[0.,0.,1.,0.]]);
                 let pin=json!({"namespace":"original","object":format!("original:{group}"),"revision":"fixed","sha256":sha});
                 (json!({"source":i,"partition":if i==2{"heldout"}else{"fit"},"width":3,"height":3,
                     "state":"source-asserted-measured","frame":"world","sourceGroup":group,"resourcePin":pin,"sha256":sha,"camera":projection}),

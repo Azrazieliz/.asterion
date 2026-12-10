@@ -750,7 +750,7 @@ mod future_hidden_completion_fixtures{
             observed.pixel=i;rows.push(observed);
         }
         let reports=(0..2).map(|i|json!({"source":i,"partition":"fit","state":"source-asserted-measured",
-            "sourceGroup":format!("visible-group-{i}"),"sha256":["a","b"][i].repeat(64),
+            "sourceGroup":format!("visible-group-{i}"),"sha256":(["a","b"][i].repeat(64)),
             "independentCaptureScope":{"sourceWork":format!("separate-visible-work-{i}"),"captureLineage":[format!("capture-{i}")]}})).collect();
         let base=Evidence{samples:rows,rays:vec![],reports};
         let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(1.);

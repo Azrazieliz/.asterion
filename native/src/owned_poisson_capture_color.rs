@@ -800,7 +800,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
             out["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]=json!({
                 "schema":"asterion.registered-directional-linear-gloss/1","calibrationSha256":"a".repeat(64),
                 "illuminationIdentity":format!("angular-{id}"),"irradianceConvention":"absolute-directional-radiance-before-cosine",
-                "ambientAndUnmodeledLightAbsent":true,"metricFrame":"world","directionToLight":light,"linearRadiance":[0.6;3],
+                "ambientAndUnmodeledLightAbsent":true,"metricFrame":"world","directionToLight":light,"linearRadiance":([0.6;3]),
                 "radianceSigma":vec![[0.00006;3];12],"unclipped":vec![true;12]});
             out
         };
@@ -885,7 +885,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
             item["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]=json!({
                 "schema":"asterion.registered-directional-linear-gloss/1","calibrationSha256":"b".repeat(64),
                 "illuminationIdentity":identity,"irradianceConvention":"absolute-directional-radiance-before-cosine",
-                "ambientAndUnmodeledLightAbsent":true,"metricFrame":"world","directionToLight":light,"linearRadiance":[0.6;3],
+                "ambientAndUnmodeledLightAbsent":true,"metricFrame":"world","directionToLight":light,"linearRadiance":([0.6;3]),
                 "radianceSigma":vec![[2e-5;3];9],"unclipped":vec![true;9]});
             item
         };
@@ -1013,7 +1013,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
             let mut item=angular_view(&digest.repeat(64),tag,light,exact,1.5);
             let actual_radiance=if i==0{12.}else{0.6};
             item["value"]["registeredLinearRgb"]["calibration"]["maximumMeasuredLinearRadiance"]=json!(16.);
-            item["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]["linearRadiance"]=json!([actual_radiance;3]);
+            item["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]["linearRadiance"]=json!(([actual_radiance;3]));
             item["value"]["registeredLinearRgb"]["pixels"]=json!(
                 angular_pixels(&|_|(light,[actual_radiance;3]),exact,1.5,Some((actual_strength,actual_tint))));
             colored_originals[i+2]=item;
@@ -1057,7 +1057,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         assert_eq!(independent["observedComponents"],1);
         assert!(real(&independent["heldoutObservations"][0]["maximumRadianceResidualSigma"])?<3.);
         let mut wrong_normals=reopened.clone();
-        wrong_normals["parts"][0]["normals"]=json!([[0.7,0.,-0.7141428];3]);
+        wrong_normals["parts"][0]["normals"]=json!(([[0.7,0.,-0.7141428];3]));
         assert!(verify_reopened_directional(&completed["asset"],&wrong_normals,&witness,&mut b,&c).is_err());
         let mut wrong_axis=witness;
         wrong_axis["sources"][4]["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]["metricFrame"]=json!("unregistered");
@@ -1121,7 +1121,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         let witness=json!({"sources":originals,"receipts":report["components"],"policy":policy});
         let read=verify_reopened_directional(asset,&reopened,&witness,&mut b,&c)?.unwrap();
         assert_eq!(read["heldoutEnvironmentObservations"][0]["actualReceivedGainMeasuredAgainstReopenedGeometry"],true);
-        reopened["parts"][0]["normals"]=json!([[0.,0.,1.];3]);
+        reopened["parts"][0]["normals"]=json!(([[0.,0.,1.];3]));
         assert!(verify_reopened_directional(asset,&reopened,&witness,&mut b,&c).is_err());
         let mut degenerate=originals;
         degenerate[0]["value"]["registeredLinearRgb"]["registeredEnvironmentTransfer"]["referencePatches"][1]["normal"]=json!([0,0,-1]);

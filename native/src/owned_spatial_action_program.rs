@@ -397,7 +397,7 @@ mod fixtures{
             point([0.75,-0.3,0.]),point([1.25,-0.3,0.]),point([1.,0.2,0.]),
             point([10.,-1.,1.]),point([12.,-1.,1.]),point([11.,1.,1.])];
         let model=|points:&[Value]|json!({"vertices":points.iter().enumerate().map(|(i,value)|json!({
-            "position":value["position"],"source":{"component":["subject","target","obstruction"][i/3],"vertex":i%3}})).collect::<Vec<_>>(),
+            "position":value["position"],"source":{"component":(["subject","target","obstruction"][i/3]),"vertex":i%3}})).collect::<Vec<_>>(),
             "sourceBindings":[],"triangles":[
             {"source":{"component":"subject","triangle":0},"vertices":[0,1,2]},
             {"source":{"component":"target","triangle":0},"vertices":[3,4,5]},

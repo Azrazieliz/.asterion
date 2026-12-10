@@ -221,7 +221,7 @@ mod future_fixtures{
                 depth_camera:Some([0.3+(i%2) as f64*0.4,0.5,1.5]),area:0.01,source:i%2,pixel:i,heldout:false});
         }
         let captures=(0..2).map(|i|json!({"source":i,"partition":"fit","state":"source-asserted-measured",
-            "sourceGroup":format!("original-{i}"),"sha256":["a","b"][i].repeat(64),
+            "sourceGroup":format!("original-{i}"),"sha256":(["a","b"][i].repeat(64)),
             "independentCaptureScope":{"sourceWork":format!("work-{i}"),"captureLineage":[format!("capture-{i}")]}})).collect();
         let domain=Domain{origin:[0.;3],size:1.};
         let mut base=Evidence{samples:rows,rays:vec![],reports:captures};

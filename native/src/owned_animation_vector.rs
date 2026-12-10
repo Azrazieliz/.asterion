@@ -926,8 +926,8 @@ mod future {
         let values=image["media"]["values"].as_array().ok_or("rendered native samples")?;
         let pixel=|channel:usize,frame:usize,x:usize,y:usize|values[(channel*4+frame)*24*16+y*24+x].as_f64().unwrap_or(f64::NAN);
         assert_eq!(image["media"]["shape"],json!([1,4,4,16,24]));
-        assert!(pixel(0,0,2,5)>0.8&&pixel(0,1,2,5)<-0.9);
-        assert!(pixel(0,1,10,5)>0.8&&pixel(0,0,10,5)<-0.9);
+        assert!(pixel(0,0,2,5)>0.8&&pixel(0,1,2,5)< -0.9);
+        assert!(pixel(0,1,10,5)>0.8&&pixel(0,0,10,5)< -0.9);
         assert!(pixel(1,0,16,5)>0.8);
         for k in 1..4{assert_eq!(pixel(1,k,16,5),pixel(1,0,16,5));}
         assert_eq!(image["timeline"][0]["layer"],"moving-ink");
