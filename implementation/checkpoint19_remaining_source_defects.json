@@ -6280,5 +6280,38 @@
         "sourceHead": "b3154b85331adead6728b6489aca2fc4fef2ed96"
       }
     }
+  },
+  "wp04IndependentCandidate": {
+    "branch": "work/wp04-independent-evidence-review-20261210",
+    "implementationCheckpoint": "46129ae57932097da1810a1a7b37eba3cc151775",
+    "reconciledSharedCheckpoint": "ecc521c8691f298b025172262dc9e925abd3c093",
+    "acceptedForWP09": false,
+    "scope": [
+      "K01.2/K01.3 signed body chart and registered identity scope",
+      "K06.2 actual original GLB rotation and coupled contacts",
+      "E03.1 inline-material animation GLB",
+      "E04.1 replay, original paint, shared wet faces and saved Ugoira",
+      "D05 exact coincident root conflict"
+    ],
+    "unresolvedSourceDefects": [
+      "ASRC-008",
+      "ASRC-012 (WP04 portions)",
+      "ASRC-013 (WP04 portions)"
+    ],
+    "latestCompletedSharedRegression": {
+      "head": "4f5e65d4037114140c9de658483ee7d1d57b3fd0",
+      "run": 48611094844,
+      "nativePassed": 1417,
+      "nativeFailed": 0,
+      "pythonPassed": 414,
+      "pythonFailed": 96,
+      "passedSubtests": 30,
+      "independentEvidenceFailures": 96,
+      "sourceFailuresInThatRun": 0,
+      "completePass": false
+    },
+    "empiricalCasesEnrolled": 0,
+    "verification": "Exact blob binding, semantic source comparison, patch application and Python syntax only at this review head. No build, test, acquisition or device run started here.",
+    "continuation": "implementation/checkpoint19_wp04_parallel_review.md"
   }
 }
