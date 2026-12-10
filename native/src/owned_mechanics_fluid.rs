@@ -1299,6 +1299,10 @@ mod future_liquid_source_fixtures{
         assert_eq!(proof["retainedStateVolume"],"water-only");
         assert!(real(&liquid["frames"][1]["immersedParticle"]["signedDisplacementMetres"]).unwrap()>0.);
         let first=stage(&solid_program,&json!({"source":solid,"frontier":null}),&mut budget(),&c).unwrap();
+        let mut forged_floor=first["frontier"].clone();
+        forged_floor["conservation"]["actualCellBedLevelsMetres"][0]=json!(0.);
+        assert!(stage(&solid_program,&json!({"source":solid,"frontier":forged_floor}),&mut budget(),&c)
+            .unwrap_err().to_string().contains("original cell levels"));
         let reopened=stage(&solid_program,&json!({"source":solid,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(reopened["conservation"]["frames"],liquid["frames"]);
         let mut open=solid.clone();

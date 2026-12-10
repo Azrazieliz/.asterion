@@ -156,27 +156,84 @@ impl Ledger{
     }
 }
 
-pub(super) fn bind_receipt(receipt:&Value,config:&Value,bed:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn bind_receipt(receipt:&Value,source:&Value,program:&Value,bed:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let config=&source["channel"];
     let Some(policy)=config.get("energyVerification")else{
         return if receipt.is_null(){Ok(())}else{Err("E_BINDING: no independent liquid energy authority for the retained observation".into())};
     };
     let count=config["initialState"].as_array().map(Vec::len).filter(|v|*v>0).ok_or("E_BINDING: actual source liquid cell extent")?;
     let bed=bed.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact retained liquid bed catalog")?;
     b.with_live_scope(|b|{
-        b.reserve(u64::try_from(count)?.checked_mul(4).ok_or("E_LIMIT: actual base liquid energy datum proof")?)?;
-        let mut seen=vec![false;count];let mut datum=f64::INFINITY;
-        for row in config["coordinateTargets"].as_array().ok_or("E_BINDING: exact original liquid energy bed bindings")?{
+        b.reserve(u64::try_from(count)?.checked_mul(32).ok_or("E_LIMIT: actual base liquid energy datum proof")?)?;
+        let mut original=vec![None;count];
+        let targets=super::array(&config["coordinateTargets"])?;
+        for row in targets{
             b.charge(48,c)?;
             let at=super::size(&row["cell"])?;
             let actual=real(&row["bedLevelMetres"])?;
-            if bed.get(at).is_none_or(|z|z.as_f64()!=Some(actual)){
-                return Err("E_BINDING: retained liquid energy datum does not match all original cell levels".into());
+            let slot=original.get_mut(at).ok_or("E_BINDING: actual energy original cell ordinal")?;
+            if slot.is_some_and(|v|v!=actual){return Err("E_BINDING: conflicting original cell levels".into());}
+            *slot=Some(actual);
+        }
+        let mut expected=original.into_iter().collect::<Option<Vec<f64>>>()
+            .ok_or("E_BINDING: original cell levels are incomplete")?;
+        // A resident, fully submerged solid reduces the fluid-column volume
+        // and changes the represented hydraulic floor. Recompute that floor
+        // from the original mesh, grid and signed solid policy, not from an
+        // untrusted frontier's displaced-volume or energy receipt.
+        if !config["immersedParticle"]["residentDisplacedSolid"].is_null(){
+            let dimension=super::size(&source["coordinates"])?;
+            let axis=super::size(&config["verticalAxis"])?;
+            let bindings=super::array(&source["bindings"])?;
+            if axis>=3||bindings.len()!=dimension||source["collisionGeometry"]["sourceBindings"]!=source["bindings"]{
+                return Err("E_BINDING: original immersed energy coordinate census".into());
             }
-            seen[at]=true;datum=datum.min(actual);
+            let positions=super::super::vector(&source["initial"]["coordinates"],dimension,b)?;
+            let velocities=super::super::vector(&source["initial"]["velocity"],dimension,b)?;
+            let grid=&config["grid"];
+            let rows=super::size(&grid["rows"])?;
+            let dx=real(&config["cellLengthMetres"])?;
+            if rows<2||dx<=0.{return Err("E_SCOPE: original immersed energy grid".into());}
+            let dz=real(&config["channelWidthMetres"])?/rows as f64;
+            if !dz.is_finite()||dz<=0.{return Err("E_SCOPE: original immersed energy grid spacing".into());}
+            let mut plane=[0usize;2];let mut i=0;
+            for k in 0..3{if k!=axis{plane[i]=k;i+=1;}}
+            let origin=if config["wetTopology"]["schema"]==super::super::wet_topology::footprints::SCHEMA{
+                super::super::wet_topology::footprints::origin(source,b,c)?
+            }else{
+                let target=targets.iter().find(|r|r["cell"].as_u64()==Some(0)).ok_or("E_BINDING: original liquid origin")?;
+                let anchor=bindings.get(super::size(&target["coordinate"])?).ok_or("E_BINDING: original energy origin binding")?;
+                if anchor["id"]!=config["component"]||anchor["axis"].as_u64()!=Some(axis as u64)||anchor["kind"]!="component"||anchor["unit"]!="m"||anchor["frame"]!="world"{
+                    return Err("E_BINDING: original liquid energy origin vertical binding".into());
+                }
+                let mut xy=[None;2];
+                for (ordinal,bind) in bindings.iter().enumerate(){
+                    b.charge(16,c)?;
+                    if bind["id"]!=anchor["id"]||bind["vertex"]!=anchor["vertex"]{continue;}
+                    for k in 0..2{
+                        if bind["axis"].as_u64()==Some(plane[k]as u64){
+                            if bind["kind"]!="component"||bind["unit"]!="m"||bind["frame"]!="world"||xy[k].replace(positions[ordinal]).is_some(){
+                                return Err("E_BINDING: original liquid energy origin horizontal binding".into());
+                            }
+                        }
+                    }
+                }
+                [xy[0].ok_or("E_BINDING: original energy origin first axis")?,xy[1].ok_or("E_BINDING: original energy origin second axis")?]
+            };
+            let mut solid=super::particle::Plan::read(source,program,axis,bindings,&positions,&velocities,None,b,c)?
+                .ok_or("E_BINDING: original immersed solid energy authority")?;
+            solid.locate(grid,origin,[dx,dz],plane,b,c)?;
+            solid.hydraulic_bed(&mut expected)?;
+        }
+        let mut datum=f64::INFINITY;
+        for (z,actual) in bed.iter().zip(expected){
+            b.charge(16,c)?;
+            if z.as_f64()!=Some(actual){return Err("E_BINDING: retained liquid energy datum does not match all original cell levels".into());}
+            datum=datum.min(actual);
         }
         let per=real(&policy["maximumAdvectionEnergyIncreasePerDensityPerSubstep"])?;
         let total=real(&policy["maximumCumulativeAdvectionEnergyIncreasePerDensity"])?;
-        if seen.contains(&false)||policy["schema"]!=SCHEMA||per<=0.||total<=0.
+        if policy["schema"]!=SCHEMA||per<=0.||total<=0.
             ||receipt["schema"]!=RECEIPT||receipt["units"]!="m5/s2 per liquid density"
             ||receipt["observedSubsteps"].as_u64()!=Some(u64::try_from(steps)?)
             ||receipt["datumMetres"].as_f64()!=Some(datum)

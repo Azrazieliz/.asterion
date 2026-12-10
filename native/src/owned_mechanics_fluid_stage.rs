@@ -223,7 +223,7 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
             ||prior["terminalClock"]!=times[times.len()-1]{
             return Err("E_BINDING: stale or incomplete actual periodic liquid warm-pass frontier".into());
         }
-        energy::bind_receipt(&prior["mechanicalEnergy"],config,&prior["actualCellBedLevelsMetres"],used,b,c)?;
+        energy::bind_receipt(&prior["mechanicalEnergy"],source,program,&prior["actualCellBedLevelsMetres"],used,b,c)?;
         momentum::bind_receipt(&prior["independentMomentum"],config,axes,used,b,c)?;
         (attempts,used,RunEvidence{steps:used,energy:super::super::copy(&prior["mechanicalEnergy"],b,c)?,
             momentum:super::super::copy(&prior["independentMomentum"],b,c)?})
@@ -261,7 +261,7 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
     let unclosed=solved["state"]=="actual-unclosed-periodic-liquid-trial";
     let proof=if unclosed{&solved}else{&solved["conservation"]};
     let actual=size(&proof["verifiedSubsteps"])?;
-    energy::bind_receipt(&proof["mechanicalEnergy"],config,&proof["actualCellBedLevelsMetres"],actual,b,c)?;
+    energy::bind_receipt(&proof["mechanicalEnergy"],source,program,&proof["actualCellBedLevelsMetres"],actual,b,c)?;
     momentum::bind_receipt(&proof["independentMomentum"],config,axes,actual,b,c)?;
     if axes==2&&proof["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(actual)?){
         return Err("E_BINDING: actual periodic grid hydraulic substep coverage".into());
@@ -353,7 +353,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         grid::bind_lateral_hydraulic(&source["channel"],&prior["conservation"]["hydraulicTopology"],used,b,c)?;
         grid::bind_hull_apertures(&source["channel"],&prior["conservation"]["hydraulicTopology"],used)?;
         bind_conserved_dye(&source["channel"],&prior["conservation"],step,b,c)?;
-        energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
+        energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],source,program,&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         bottom::bind_receipt(&prior["conservation"],&source["channel"],used,b,c)?;
         particle::bind_partial_support(&source["channel"],&prior["conservation"]["immersedParticleExchange"],used,b,c)?;
         bottom::bind_original(source,&prior["conservation"],b,c)?;
@@ -417,7 +417,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     grid::bind_lateral_hydraulic(&source["channel"],&conservation["hydraulicTopology"],total,b,c)?;
     grid::bind_hull_apertures(&source["channel"],&conservation["hydraulicTopology"],total)?;
     bind_conserved_dye(&source["channel"],&conservation,step+1,b,c)?;
-    energy::bind_receipt(&conservation["mechanicalEnergy"],&source["channel"],&conservation["actualCellBedLevelsMetres"],total,b,c)?;
+    energy::bind_receipt(&conservation["mechanicalEnergy"],source,program,&conservation["actualCellBedLevelsMetres"],total,b,c)?;
     bottom::bind_receipt(&conservation,&source["channel"],total,b,c)?;
     particle::bind_partial_support(&source["channel"],&conservation["immersedParticleExchange"],total,b,c)?;
     bottom::bind_original(source,&conservation,b,c)?;
