@@ -100,6 +100,11 @@ def vector_defaults(controls):
         "vectorActions":[],"motionSources":[],"task":{},"selection":None,"nativeInputs":{}}
 
 
+def vector_prior_requested(value):
+    """The typed ports and host admit both null and an empty unselected ID."""
+    return Q("eq",Q("in",value,C([None,""])),C(False))
+
+
 def vector_program(namespace,plan,operations):
     from .animation_vector_motion import vector_motion_functions
     from . import animation_vector_paint_observation as paint, animation_vector_finite_hinge as finite_hinge
@@ -118,7 +123,7 @@ def vector_program(namespace,plan,operations):
         release=C(min(count-1,max(1,3*count//4))),end=C(count),target=fields,
         terminal=T(Q("eq",G(I(),"/vectorEnd"),C("hold")),fields,rest))
     exact=G(I(),"/drawingObject",C(None))
-    previous_id=G(I(),"/previousVectorAnimation")
+    previous_id=G(I(),"/previousVectorAnimation",C(None))
     previous=V("previous")
     previous_reply=V("previousReply")
     previous_query={"op":"native.query","request":R(namespace=C(namespace),revision=C("self"),kind=C("objects"),
@@ -127,7 +132,7 @@ def vector_program(namespace,plan,operations):
         G(At(Require(Both(G(previous_reply,"/complete"),Q("eq",Len(G(previous_reply,"/records")),C(1))),
             G(previous_reply,"/records"),"exact-saved-vector-animation-construction-is-required"),C(0)),"/value"))
     prior_source=G(previous,"/sourcePin/object",C(None))
-    wanted=T(Q("eq",exact,C("")),prior_source,exact)
+    wanted=T(Q("in",exact,C([None,""])),prior_source,exact)
     clips=G(I(),"/motionSources")
     drafted=G(I(),"/vectorActions")
     no_authored_change=Both(*(c for name,value in (("vectorReachX",0),("vectorReachY",0),("vectorAngle",0),("vectorOpacity",100))
@@ -143,7 +148,7 @@ def vector_program(namespace,plan,operations):
     source_reply=Call("vector.read",handle,wanted)
     body=L([
         ("handle",G(I(),"/drawingSource")),
-        ("previous",T(Q("eq",previous_id,C("")),C(None),previous_load)),
+        ("previous",T(vector_prior_requested(previous_id),previous_load,C(None))),
         ("result",source_reply),
         ("source",G(V("result"),"/source")),("pin",Require(Both(
             Q("eq",G(V("result"),"/pin/namespace"),G(handle,"/namespace")),

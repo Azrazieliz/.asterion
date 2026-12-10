@@ -2,7 +2,7 @@
 from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Program,Q,R,Range,Require,T,V,Z
 from ..knowledge_motion import _rational
 from .animation_exports import admitted_ugoira_task_clock,playback_functions
-from .animation_vector_native import read_functions
+from .animation_vector_native import read_functions,vector_prior_requested
 from .animation_vector_motion import vector_motion_functions
 from . import animation_vector_paint_observation as paint, animation_vector_finite_hinge as finite_hinge
 from .visual_tiling_native import _request
@@ -41,10 +41,10 @@ def vector_task_program(namespace,plan,operations):
     dig=lambda v:{"op":"digest","domain":"E01-direct-planar-source/v1","value":v}
     law_digest=lambda v:{"op":"digest","domain":"E04-durable-vector-clock-and-laws/v1","value":v}
     motion_digest=lambda v:{"op":"digest","domain":"E04-durable-vector-clipped-motion/v1","value":v}
-    previous_id=G(captured,"/previousVectorAnimation",C(""))
+    previous_id=G(captured,"/previousVectorAnimation",C(None))
     previous=V("previous")
     prior=G(state,"/previous",C(None))
-    prior_requested=Q("ne",previous_id,C(""))
+    prior_requested=vector_prior_requested(previous_id)
     fields_pin=lambda v:Map(v,R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
         layer=G(V("item"),"/layer"),targetRole=G(V("item"),"/targetRole",C(None)),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
         correspondenceDigest=G(V("item"),"/correspondenceDigest"),calibratedHinge=G(V("item"),"/hingeCalibration",C(None))))

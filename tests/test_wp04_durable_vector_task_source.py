@@ -27,7 +27,13 @@ def test_frame_journal_retains_source_lease_and_exact_independently_sampled_term
     assert any(row.get("path")=="/observation/rawDigest" for row in single)
     assert any(row.get("path")=="/revisionRetainedOtherLayerLaws" for row in single)
     assert any(row.get("path")=="/protectedPixelSamplesExactlyRechecked" for row in single)
-    initialize=list(_walk(functions["vector.task.initialize"]["body"]))
+    body=functions["vector.task.initialize"]["body"]
+    initialize=list(_walk(body))
+    from asterion.knowledge_providers import C,G,V
+    from asterion.owned.animation_vector_native import vector_prior_requested
+    selected=next(binding["value"] for binding in body["bindings"] if binding["name"]=="saved")
+    assert selected["condition"]==vector_prior_requested(G(V("captured"),"/previousVectorAnimation",C(None)))
+    assert selected["else"]==C(None)
     assert any(row.get("path")=="/previousVectorAnimation" for row in initialize)
     assert any(row.get("path")=="/rendererObservation/terminalRasterDigest" for row in initialize)
     assert any(row.get("code")=="durable selective vector correction retains the exact original drawing, Motion laws and frame clock"
@@ -147,6 +153,8 @@ def test_future_native_vector_journal_reopens_every_phase_and_retains_same_actua
                 assert [r["index"] for r in rows]==list(range(stage))
                 assert rows[:len(previous)]==previous
                 assert stable["pin"]["object"]==request["drawingObject"]
+                if not request.get("previousVectorAnimation"):
+                    assert stable["previous"] is None
                 assert len(stable["law"])==64
                 previous=deepcopy(rows)
                 if interrupt and stage==paused:
