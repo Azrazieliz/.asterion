@@ -2,7 +2,7 @@ name: WP04 source regression
 on:
   push:
     branches:
-      - implementation/wp04-geometry-motion
+      - verify/wp04-physical-mechanics-batch2-20261210
 permissions:
   contents: read
 jobs:
