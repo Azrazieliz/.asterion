@@ -69,19 +69,19 @@ public final class NexusCorpusClient implements Closeable {
     }
     static void digest(String value)throws IOException {require(value!=null&&value.matches("[0-9a-f]{64}"),"E_INTEGRITY: SHA-256 required");}
     static JSONObject copy(JSONObject value)throws Exception {return new JSONObject(value.toString());}
-    static String canonical(Object value)throws Exception {
+    static String canonicalJson(Object value)throws Exception {
         if(value==null||value==JSONObject.NULL)return "null";
         if(value instanceof JSONObject){JSONObject object=(JSONObject)value;List<String> keys=new ArrayList<>();
             Iterator<String> iterator=object.keys();while(iterator.hasNext())keys.add(iterator.next());Collections.sort(keys);
             StringBuilder result=new StringBuilder("{");for(String key:keys){if(result.length()>1)result.append(',');
-                result.append(JSONObject.quote(key)).append(':').append(canonical(object.get(key)));}return result.append('}').toString();}
+                result.append(JSONObject.quote(key)).append(':').append(canonicalJson(object.get(key)));}return result.append('}').toString();}
         if(value instanceof JSONArray){JSONArray array=(JSONArray)value;StringBuilder result=new StringBuilder("[");
-            for(int i=0;i<array.length();i++){if(i>0)result.append(',');result.append(canonical(array.get(i)));}return result.append(']').toString();}
+            for(int i=0;i<array.length();i++){if(i>0)result.append(',');result.append(canonicalJson(array.get(i)));}return result.append(']').toString();}
         if(value instanceof String)return JSONObject.quote((String)value);
         if(value instanceof Number)return JSONObject.numberToString((Number)value);
         if(value instanceof Boolean)return value.toString();throw new IOException("E_SCHEMA: native JSON value required");
     }
-    static String sha256(JSONObject value)throws Exception {return sha256Text(canonical(value));}
+    static String sha256(JSONObject value)throws Exception {return sha256Text(canonicalJson(value));}
     static String sha256Text(String value)throws Exception {
         byte[] bytes=MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
         StringBuilder text=new StringBuilder(64);for(byte b:bytes)text.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return text.toString();
@@ -417,7 +417,7 @@ public final class NexusCorpusClient implements Closeable {
             if(embedded)require(purposes.length()==1&&"library_read".equals(purposes.getString(0)),"E_PERMISSION: embedded Nexus grants inherited Library read only");
             JSONObject result=call("begin",request().put("query",query).put("purposes",purposes));
             JSONObject snapshot=result.getJSONObject("snapshot");validateSnapshot(snapshot);
-            require(sha256(query).equals(snapshot.getString("queryDigest"))&&canonical(purposes).equals(canonical(snapshot.getJSONArray("purposes"))),
+            require(sha256(query).equals(snapshot.getString("queryDigest"))&&canonicalJson(purposes).equals(canonicalJson(snapshot.getJSONArray("purposes"))),
                 "E_PERMISSION: granted corpus query or purpose changed");return copy(snapshot);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: immutable Nexus snapshot",error);}
     }
@@ -434,7 +434,7 @@ public final class NexusCorpusClient implements Closeable {
                 (purposes.length()==1||"construct_owned_file".equals(purposes.getString(1))),"E_PERMISSION: distinct research and construction uses");
             JSONObject result=call("researchBegin",request().put("query",query).put("purposes",purposes).put("authorizationId",authorizationId));
             JSONObject snapshot=result.getJSONObject("snapshot");validateSnapshot(snapshot);
-            require(sha256(query).equals(snapshot.getString("queryDigest"))&&canonical(purposes).equals(canonical(snapshot.getJSONArray("purposes"))),
+            require(sha256(query).equals(snapshot.getString("queryDigest"))&&canonicalJson(purposes).equals(canonicalJson(snapshot.getJSONArray("purposes"))),
                 "E_PERMISSION: research query or purpose changed");
             validateResearchAuthorization(snapshot,authorizationId,purposes.length()==2);
             return copy(snapshot);
@@ -469,8 +469,8 @@ public final class NexusCorpusClient implements Closeable {
     private static void sameSnapshot(JSONObject expected,JSONObject actual)throws Exception {
         for(String key:new String[]{"id","revision","taxonomyRevision","queryDigest","canonicalAuthority","authorityEpoch","assetCount"})
             require(expected.get(key).equals(actual.get(key)),"E_STALE: immutable corpus "+key+" changed");
-        require(canonical(expected.getJSONArray("purposes")).equals(canonical(actual.getJSONArray("purposes")))&&
-            canonical(expected.opt("researchAuthorization")).equals(canonical(actual.opt("researchAuthorization"))),
+        require(canonicalJson(expected.getJSONArray("purposes")).equals(canonicalJson(actual.getJSONArray("purposes")))&&
+            canonicalJson(expected.opt("researchAuthorization")).equals(canonicalJson(actual.opt("researchAuthorization"))),
             "E_STALE: immutable source use authority changed");
     }
     public synchronized JSONObject page(JSONObject snapshot,Object cursor,int limit)throws IOException {
@@ -507,7 +507,7 @@ public final class NexusCorpusClient implements Closeable {
     public synchronized JSONObject renew(JSONObject snapshot)throws IOException {
         try{JSONObject result=call("renew",request().put("snapshot",snapshot));JSONObject renewed=result.getJSONObject("snapshot");
             sameSnapshot(snapshot,renewed);require(snapshot.getLong("assetCount")==renewed.getLong("assetCount")&&
-                canonical(snapshot.getJSONArray("purposes")).equals(canonical(renewed.getJSONArray("purposes"))),"E_PERMISSION: renewal widened or retargeted acquisition");
+                canonicalJson(snapshot.getJSONArray("purposes")).equals(canonicalJson(renewed.getJSONArray("purposes"))),"E_PERMISSION: renewal widened or retargeted acquisition");
             validateSnapshot(renewed);return copy(renewed);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: Nexus corpus renewal",error);}
     }

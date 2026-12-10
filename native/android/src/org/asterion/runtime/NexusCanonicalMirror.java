@@ -57,7 +57,7 @@ public final class NexusCanonicalMirror {
                     JSONObject header=new JSONObject().put("namespaces",first.getJSONArray("namespaces")).put("taxonomy",semantics)
                         .put("recognitionOrder",first.getJSONArray("recognitionOrder"));request.put("operation","begin").put("header",header);
                 }else{
-                    NexusCorpusClient.require(NexusCorpusClient.canonical(pin).equals(NexusCorpusClient.canonical(pending.getJSONObject("source"))),"E_CONFLICT: a different canonical snapshot is already staged; preserve or explicitly abort it");
+                    NexusCorpusClient.require(NexusCorpusClient.canonicalJson(pin).equals(NexusCorpusClient.canonicalJson(pending.getJSONObject("source"))),"E_CONFLICT: a different canonical snapshot is already staged; preserve or explicitly abort it");
                     long next=pending.getLong("nextOrdinal");
                     if(next<pin.getLong("entryCount")){
                         JSONArray entries=store.taxonomy(snapshotId,next,pageSize).getJSONArray("entries");NexusCorpusClient.require(entries.length()>0,"E_INTEGRITY: cached complete canonical population has a hole");

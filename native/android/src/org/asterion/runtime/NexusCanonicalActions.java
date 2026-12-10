@@ -114,7 +114,7 @@ public final class NexusCanonicalActions {
         }
         NexusCorpusClient.require(revision.equals(pin.getString("taxonomyRevision"))&&queryDigest.equals(pin.getString("queryDigest"))&&
             authority.equals(pin.getString("canonicalAuthority"))&&epoch.equals(pin.getString("authorityEpoch"))&&
-            NexusCorpusClient.canonical(binding.purposes).equals(NexusCorpusClient.canonical(pin.getJSONArray("purposes"))),
+            NexusCorpusClient.canonicalJson(binding.purposes).equals(NexusCorpusClient.canonicalJson(pin.getJSONArray("purposes"))),
             "E_AUTHORITY: retained snapshot differs from the exact authorized query and committed revision");
         String snapshotId=pin.getString("id");
         JSONObject progress=store.progress(snapshotId);
@@ -165,7 +165,7 @@ public final class NexusCanonicalActions {
                 // revoke it merely because this mirror already retained a pin.
             }
             NexusCorpusClient.require(queryDigest.equals(pin.getString("queryDigest"))&&authority.equals(pin.getString("canonicalAuthority"))&&
-                epoch.equals(pin.getString("authorityEpoch"))&&NexusCorpusClient.canonical(binding.purposes).equals(NexusCorpusClient.canonical(pin.getJSONArray("purposes"))),
+                epoch.equals(pin.getString("authorityEpoch"))&&NexusCorpusClient.canonicalJson(binding.purposes).equals(NexusCorpusClient.canonicalJson(pin.getJSONArray("purposes"))),
                 "E_AUTHORITY: refresh must use the exact opening host's snapshot grant");
             String snapshot=pin.getString("id"),revision=pin.getString("taxonomyRevision");
             binding.file.request(new JSONObject().put("method","nativeCanonicalObserved").put("canonicalAuthority",authority)

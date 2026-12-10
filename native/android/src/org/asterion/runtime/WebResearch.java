@@ -167,8 +167,8 @@ final class WebResearch {
         NexusCorpusClient.require(providerGroup&&contentGroup,"E_EVIDENCE: owner and content lineage must be retained");
     }
     private boolean pinnedAllowed(JSONObject provider,JSONObject pin)throws Exception{
-        validatePinned(provider,pin);String exact=NexusCorpusClient.canonical(pin);JSONArray docs=provider.getJSONArray("documents");
-        for(int i=0;i<docs.length();i++)if(exact.equals(NexusCorpusClient.canonical(docs.getJSONObject(i))))return true;
+        validatePinned(provider,pin);String exact=NexusCorpusClient.canonicalJson(pin);JSONArray docs=provider.getJSONArray("documents");
+        for(int i=0;i<docs.length();i++)if(exact.equals(NexusCorpusClient.canonicalJson(docs.getJSONObject(i))))return true;
         return false;
     }
     private boolean imageAllowed(JSONObject provider,String locator)throws Exception{

@@ -3,6 +3,7 @@ package org.asterion.runtime;
 import android.content.Context;
 import android.app.AlertDialog;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
