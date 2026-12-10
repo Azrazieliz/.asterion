@@ -924,17 +924,40 @@ impl NativeSession{
                 let identity=json!({"schema":"asterion.immutable-acquisition-corpus/1","preparationOwner":{"namespace":self.source.namespace(),"revision":self.source.revision()},"corpora":banks});
                 let checkpoint=&state["acquisitionCheckpoint"];let requested=expected_window(&checked.recipe,checkpoint,&counts)?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
+                let mut prepared=BTreeMap::<(&str,u64),Arc<Value>>::new();
+                let maximum_sample_bytes=state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"]
+                    .as_u64().ok_or("E_MODEL: actual owned sample extent")?;
                 for(name,ordinal)in requested{
-                    let mut sample=self.corpus_sample(configuration,&profile,&stage_corpora[&name],ordinal,None,None,&state["characterMetricExclusion"],b,&cancel)?;
-                    sample["stage"]=json!(name);
-                    let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
-                    if sample_bytes>state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: actual owned sample extent")?{
-                        return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
-                    }
-                    held=held.checked_add(sample_bytes).ok_or("E_LIMIT: exact admitted native corpus window")?;
-                    if held>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: reduce the owned acquisition checkpoint slice to fit the actual source window".into());}
-                    sample_memory.push(self.reserve_external(crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?)?);rows.insert((name,ordinal),sample);
+                    let corpus=stage_corpora.get(&name).ok_or("E_INTEGRITY: exact stage corpus authority")?.as_str();
+                    let declaration=&configuration["corpora"][corpus];
+                    require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+                    b.branch()?;
+                    // Only aliases inside this authenticated activation may
+                    // share a preparation. Never cross corpus, revision,
+                    // purpose, work-item scope, or a fresh lease boundary.
+                    let alias_bytes=u64::try_from(name.len())?.checked_add(256).ok_or("E_LIMIT: actual acquisition sample alias")?;
+                    held=held.checked_add(alias_bytes).filter(|n|*n<=b.limits.memory_bytes/8)
+                        .ok_or("E_RESOURCE_EXHAUSTED: reduce the acquisition checkpoint slice to fit actual stage aliases")?;
+                    sample_memory.push(self.reserve_external(alias_bytes)?);
+                    let actual=if let Some(row)=prepared.get(&(corpus,ordinal)){
+                        Arc::clone(row)
+                    }else{
+                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],b,&cancel)?;
+                        let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
+                        if sample_bytes>maximum_sample_bytes{
+                            return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
+                        }
+                        let resident=sample_bytes.checked_add(256).ok_or("E_LIMIT: exact admitted native corpus sample")?;
+                        held=held.checked_add(resident).filter(|n|*n<=b.limits.memory_bytes/8)
+                            .ok_or("E_RESOURCE_EXHAUSTED: reduce the owned acquisition checkpoint slice to fit the actual source window")?;
+                        sample_memory.push(self.reserve_external(resident)?);
+                        let sample=Arc::new(sample);
+                        prepared.insert((corpus,ordinal),Arc::clone(&sample));
+                        sample
+                    };
+                    rows.insert((name,ordinal),actual);
                 }
+                drop(prepared);
                 held=held.checked_add(crate::native_program::value_bytes(&checked.program,b.limits.memory_bytes,0)?).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: complete owned acquisition context")?;
                 for graph in checked.graphs.values(){held=held.checked_add(crate::native_program::value_bytes(graph,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: complete owned graph context")?;}
                 let _context=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: actual acquisition context residency")?)?;
@@ -945,6 +968,12 @@ impl NativeSession{
                 let inputs=json!({"recipe":checked.recipe,"samples":[],"checkpoint":checkpoint,"revision":self.source.revision()});
                 let outcome=self.invoke_architecture_wire(&json!({"operation":request["acquisitionOperation"],"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),
                     &operation,storage.clone(),context,b,cancel)?;
+                // A long numerical slice cannot publish a checkpoint under
+                // a construction lease that expired after preparation.
+                for corpus in banks.keys(){
+                    b.branch()?;
+                    require_corpus_construction_right(&configuration["corpora"][corpus],current_corpus_time(self)?)?;
+                }
                 storage.verify_result(&outcome["result"],b)?;
                 if outcome["result"]["sourceRevision"]!=self.source.revision()||outcome["result"]["canonicalWrite"]!=false||outcome["result"]["sealedTruthConsumed"]!=false||outcome["result"]["acquisitionPerformed"]!=true{
                     return Err("E_INTEGRITY: actual numerical acquisition changed source or release authority".into());

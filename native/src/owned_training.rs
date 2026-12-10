@@ -5,7 +5,7 @@
 //! inputs. A returned checkpoint is unaccepted private state, never a release.
 use crate::{owned_inference::{self as forward,Tensor,ParameterSource,Budget,extent,integers,integer,number},Result};
 use serde_json::{json,Value};
-use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 use sha2::{Digest as HashDigest,Sha256};
 #[path="owned_training_streamed.rs"]
 mod streamed;
@@ -54,7 +54,9 @@ pub trait CheckpointStorage{
 pub struct SampleBatch{
     pub identity:Value,
     pub counts:BTreeMap<String,u64>,
-    pub rows:BTreeMap<(String,u64),Value>,
+    // The stage lives in the alias key, not in the prepared observation.
+    // Different stages can own different objectives over the same source.
+    pub rows:BTreeMap<(String,u64),Arc<Value>>,
 }
 pub(crate) struct AcquisitionContext{
     pub enrollment:String,
@@ -346,7 +348,7 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         if rate<=0.0||decay<0.0||rate*decay>=1.0||!(0.0..1.0).contains(&beta1)||!(0.0..1.0).contains(&beta2)||epsilon<=0.0||clipping<=0.0{
             return Err("E_MODEL: finite stable native AdamW policy".into());
         }
-        let mut stage_names=BTreeSet::new();let mut schedule=Vec::new();let mut total_weight=0u64;let mut cursors=BTreeMap::<String,u64>::new();
+        let mut stage_names=BTreeSet::new();let mut stage_corpora=BTreeMap::new();let mut schedule=Vec::new();let mut total_weight=0u64;let mut cursors=BTreeMap::<String,u64>::new();
         for stage in stages{
             let name=field(stage,"name")?;if !stage_names.insert(name){return Err("E_MODEL: unique owned acquisition stages".into());}
             let graph=graphs.get(field(stage,"graph")?).ok_or("E_MODEL: stage graph is not owned by this acquisition export")?;
@@ -357,7 +359,10 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             if objective.iter().any(|row|row["output"].as_str().is_none_or(|name|graph["outputs"].get(name).is_none())){return Err("E_MODEL: objective must name an actual owned graph output".into());}
             b.reserve(bytes(samples.len(),8)?.checked_add(1024).ok_or("E_LIMIT: sampler state")?)?;
             let rows=samples.iter().enumerate().filter(|(_,sample)|sample["stage"]==name).map(|(i,_)|i).collect::<Vec<_>>();
-            let sample_count=if let Some(bank)=batch{*bank.counts.get(name).filter(|n|**n>0).ok_or("E_EVIDENCE: actual immutable corpus stage extent")?}else{rows.len()as u64};
+            let sample_count=if let Some(bank)=batch{
+                stage_corpora.insert(name,field(stage,"corpus")?);
+                *bank.counts.get(name).filter(|n|**n>0).ok_or("E_EVIDENCE: actual immutable corpus stage extent")?
+            }else{rows.len()as u64};
             if sample_count==0{return Err("E_EVIDENCE: a declared acquisition stage has no actual authorized sample".into());}
             let weight=count(stage,"weight")?;total_weight=total_weight.checked_add(weight).ok_or("E_LIMIT: stage schedule")?;
             cursors.insert(name.to_owned(),if checkpoint.is_null(){0}else{checkpoint["cursors"][name].as_u64().ok_or("E_INTEGRITY: actual stage sample cursor")?});
@@ -368,18 +373,21 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         }
         if let Some(bank)=batch{
             if bank.counts.keys().map(String::as_str).collect::<BTreeSet<_>>()!=stage_names||bank.rows.iter().any(|((stage,index),sample)|
-                bank.counts.get(stage).is_none_or(|count|index>=count)||sample["stage"]!=*stage||sample["ordinal"]!=*index||sample["evidence"].as_array().is_none_or(|items|items.is_empty()||items.iter().any(|item|item.as_str().is_none()))){
+                bank.counts.get(stage).is_none_or(|count|index>=count)
+                ||stage_corpora.get(stage.as_str()).is_none_or(|corpus|sample["corpus"].as_str()!=Some(*corpus))
+                ||sample["partition"]!="construction"||sample.get("stage").is_some()||sample["ordinal"]!=*index
+                ||sample["evidence"].as_array().is_none_or(|items|items.is_empty()||items.iter().any(|item|item.as_str().is_none()))){
                 return Err("E_INTEGRITY: actual bounded corpus window disagrees with its stable bank or observed sample identities".into());
             }
         }
-        let actual=samples.iter().chain(batch.into_iter().flat_map(|bank|bank.rows.values()));
+        let actual=samples.iter().chain(batch.into_iter().flat_map(|bank|bank.rows.values().map(Arc::as_ref)));
         let last_memory=actual.map(|sample|crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)).collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0);
         b.reserve(last_memory.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained actual acquisition observation")?)?;
         let mut last=Value::Null;let mut changed=BTreeSet::new();
         for step in start..end{
             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
-            let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
+            let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).map(Arc::as_ref).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
                 else{&samples[rows[usize::try_from(ordinal)?]]};
             if let Some(disk)=disk.as_mut(){
                 last=disk.step(graph,stage,sample,step,ordinal,&trainable,declarations,source,parse,[rate,decay,beta1,beta2,epsilon,clipping],&mut changed,b,c)?;
@@ -498,7 +506,7 @@ pub(crate) mod tests{
             "parameters":{"weight":{"shape":[1,1],"acquisitionKey":"weight"},"bias":{"shape":[1],"acquisitionKey":"bias"}},
             "nodes":[{"id":"output","op":"linear","inputs":["input","weight","bias"],"shape":[1,1],"attrs":{}}],"outputs":{"value":"output"}});
         let recipe=json!({"steps":4,"stepsPerCheckpoint":slice,"seed":[1,2,3],"trainable":["weight","bias"],"stages":[{
-            "name":"actual-fit","weight":1,"graph":"graph","inputs":{"input":"/input"},
+            "name":"actual-fit","corpus":"actual-corpus","weight":1,"graph":"graph","inputs":{"input":"/input"},
             "objectives":[{"kind":"mse","output":"value","target":"/target","weight":1.0}]}]});
         let input=json!({"revision":"pinned-parent","recipe":recipe,"samples":[{"stage":"actual-fit","evidence":["actual-sample-digest"],
             "fields":{"input":{"shape":[1,1],"dtype":"f32le","values":[2.0]},"target":{"shape":[1,1],"dtype":"f32le","values":[1.5]}}}],"checkpoint":null});
@@ -548,11 +556,17 @@ pub(crate) mod tests{
             sample["fields"]["target"]["values"][0]=json!(1.5+ordinal as f64/4.0);sample["evidence"]=json!([format!("observed-{ordinal}")]);samples.push(sample);}
         input["samples"]=json!([]);
         let identity=json!({"namespace":"fixture-native-owner","revision":"immutable-source-corpus"});let counts=BTreeMap::from([("actual-fit".to_owned(),3)]);
+        let observed=|i:usize|{
+            let mut row=samples[i].clone();
+            row.as_object_mut().unwrap().remove("stage");
+            row["corpus"]=json!("actual-corpus");row["partition"]=json!("construction");
+            Arc::new(row)
+        };
         let first_bank=SampleBatch{identity:identity.clone(),counts:counts.clone(),rows:BTreeMap::from([
-            (("actual-fit".into(),0),samples[0].clone()),(("actual-fit".into(),1),samples[1].clone())])};
+            (("actual-fit".into(),0),observed(0)),(("actual-fit".into(),1),observed(1))])};
         let mut b=Budget::new(1<<26,1<<28);let first=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&first_bank)).unwrap();
         input["checkpoint"]=first["checkpoint"].clone();
-        let mut next=SampleBatch{identity,counts,rows:BTreeMap::from([(("actual-fit".into(),2),samples[2].clone()),(("actual-fit".into(),0),samples[0].clone())])};
+        let mut next=SampleBatch{identity,counts,rows:BTreeMap::from([(("actual-fit".into(),2),observed(2)),(("actual-fit".into(),0),observed(0))])};
         let mut b=Budget::new(1<<26,1<<28);let resumed=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap();
         let(program,graphs,mut complete)=acquisition_fixture(4);complete["samples"]=json!(samples);
         let mut b=Budget::new(1<<26,1<<28);let full=acquire(&program,&graphs,&complete,&Parents,&mut b,&c,&parse,None,None).unwrap();
@@ -561,6 +575,35 @@ pub(crate) mod tests{
         assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap_err().to_string().starts_with("E_STALE"));
         next.counts.insert("actual-fit".into(),3);next.rows.remove(&("actual-fit".into(),2));let mut b=Budget::new(1<<26,1<<28);
         assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap_err().to_string().starts_with("E_PENDING"));
+    }
+    #[test]
+    fn exact_stage_aliases_can_share_bytes_but_not_retarget_their_corpus_or_partition(){
+        let c=AtomicBool::new(false);let(program,graphs,mut input)=acquisition_fixture(4);
+        let mut second=input["recipe"]["stages"][0].clone();second["name"]=json!("second-fit");
+        input["recipe"]["stages"].as_array_mut().unwrap().push(second);
+        let mut row=input["samples"][0].clone();row.as_object_mut().unwrap().remove("stage");
+        row["ordinal"]=json!(0);row["corpus"]=json!("actual-corpus");row["partition"]=json!("construction");
+        let row=Arc::new(row);
+        let mut bank=SampleBatch{identity:json!({"actual":"immutable-bank"}),counts:BTreeMap::from([
+            ("actual-fit".into(),1),("second-fit".into(),1)]),rows:BTreeMap::from([
+            (("actual-fit".into(),0),Arc::clone(&row)),(("second-fit".into(),0),Arc::clone(&row))])};
+        let explicit=input["samples"][0].clone();let mut sibling=explicit.clone();sibling["stage"]=json!("second-fit");
+        input["samples"]=json!([explicit,sibling]);
+        let result=|inputs:&Value,bank:Option<&SampleBatch>|{
+            let mut b=Budget::new(1<<26,1<<28);
+            acquire(&program,&graphs,inputs,&Parents,&mut b,&c,&parse,None,bank)
+        };
+        let compared=result(&input,None).unwrap();
+        input["samples"]=json!([]);
+        let shared=result(&input,Some(&bank)).unwrap();
+        assert_eq!(shared["checkpoint"]["parameters"],compared["checkpoint"]["parameters"]);
+        assert_eq!(shared["checkpoint"]["cursors"],json!({"actual-fit":2,"second-fit":2}));
+        input["recipe"]["stages"][1]["corpus"]=json!("another-bank");
+        assert!(result(&input,Some(&bank)).unwrap_err().to_string().starts_with("E_INTEGRITY"));
+        input["recipe"]["stages"][1]["corpus"]=json!("actual-corpus");
+        let mut metric=row.as_ref().clone();metric["partition"]=json!("character-metric");
+        bank.rows.insert(("second-fit".into(),0),Arc::new(metric));
+        assert!(result(&input,Some(&bank)).unwrap_err().to_string().starts_with("E_INTEGRITY"));
     }
 }
 
