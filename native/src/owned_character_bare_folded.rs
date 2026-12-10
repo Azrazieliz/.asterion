@@ -290,7 +290,7 @@ pub(super) fn extend(
                 });
             }
             b.reserve(192)?;incidence.push(indices);owners.push(vec![source]);
-            mesh.faces.push(Face{vertices:indices,region:first.region,complete_fit_cell_depth_bound:0.});
+            mesh.faces.push(Face{vertices:indices,region:first.region,complete_fit_cell_depth_bound:0.,complete_fit_rays:0});
         }
         if mesh.vertices.len()>s.max_vertices||topology(&mesh,&incidence,b,c)?.is_none(){return Ok(None);}
         let mut links=ChartLinks::new(proofs.len(),b,c)?;

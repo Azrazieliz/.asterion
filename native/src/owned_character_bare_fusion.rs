@@ -148,7 +148,7 @@ pub(super) fn fuse_bank(proofs:&[ExactPatch<'_>],originals:&[&Value],fit:&[usize
                 }
                 if !forward{corners.swap(1,2);}
                 b.reserve(256)?;
-                fitted.push(mask);mesh.faces.push(Face{vertices:corners,region:first.region,complete_fit_cell_depth_bound:0.});
+                fitted.push(mask);mesh.faces.push(Face{vertices:corners,region:first.region,complete_fit_cell_depth_bound:0.,complete_fit_rays:0});
             }
         }}
         if mesh.faces.is_empty(){return Ok(None);}

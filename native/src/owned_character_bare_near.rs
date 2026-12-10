@@ -51,7 +51,7 @@ pub(super) fn mesh(proof:&ExactPatch<'_>,patch:&Value,pair:&Pair<'_>,cloud:&Bare
     let mut faces=Vec::new();
     for tri in &proof.oriented{
         b.charge(48,c)?;
-        faces.push(Face{vertices:tri.map(|p|index[&p]),region:proof.region,complete_fit_cell_depth_bound:0.});
+        faces.push(Face{vertices:tri.map(|p|index[&p]),region:proof.region,complete_fit_cell_depth_bound:0.,complete_fit_rays:0});
     }
     Ok(Some(Mesh{vertices,faces}))
 }
