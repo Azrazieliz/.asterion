@@ -130,6 +130,25 @@ def _glb(raw, request, budget, owner):
         return result
 
 
+def package_semantic_selectors(selectors):
+    """Bounded independently named typed records in an actual created package."""
+    if not isinstance(selectors, dict) or not 1 <= len(selectors) <= 24:
+        fail("invalid_observation", "Package witness needs bounded actual typed record selectors")
+    seen = set()
+    for name, row in selectors.items():
+        if (not isinstance(name, str) or not 1 <= len(name) <= 64 or not name.isascii()
+                or not name.replace("-", "").replace("_", "").isalnum() or not isinstance(row, dict)
+                or set(row) != {"table", "identity"} or not isinstance(row.get("table"), str)
+                or row["table"] not in {"objects", "assertions", "relations", "mechanisms"}
+                or not isinstance(row.get("identity"), str) or len(row["identity"]) != 73):
+            fail("invalid_observation", "A package witness must select one exact native record")
+        address = (row["table"], row["identity"])
+        if address in seen:
+            fail("invalid_observation", "One package record cannot stand for independent witnesses")
+        seen.add(address)
+    return selectors
+
+
 def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root=None, frame_projection=None):
     """Read exact actual output bytes under independent, preregistered limits.
 
@@ -201,6 +220,15 @@ def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root
                                 "closure": reader.closure(include_replay=True), "semanticTables": reader.verify_semantic_tables()}
                             if decoded["report"]["namespace"] != artifact.namespace:
                                 fail("stale_receipt", "Independently decoded successor has another actual namespace")
+                            if "semanticRecords" in request:
+                                decoded["semanticRecords"] = {}
+                                for name, address in package_semantic_selectors(request["semanticRecords"]).items():
+                                    with reader.semantic_record(address["table"], address["identity"], with_payload_digest=True) as measured:
+                                        if measured is None:
+                                            fail("missing_observation", "Exact typed witness is absent from the actual physical package", witness=name)
+                                        _, payload_digest = measured
+                                        decoded["semanticRecords"][name] = {**address, "payloadSha256": payload_digest}
+                            reader.unchanged_source()
                             owner.claim(decoded)
                 else:
                     fail("unavailable_independent_reader", "No independent decoder has been declared for the actual output", media_type=mime)

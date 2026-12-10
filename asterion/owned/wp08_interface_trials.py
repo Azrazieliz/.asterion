@@ -500,6 +500,27 @@ def actual_artifact_membership(step, artifacts, budget):
             "distinctContentCount": len({row["sha256"] for row in rows.values()})}
 
 
+def _require_e09_package_witness(reader, truth):
+    from .conventional_observation import package_semantic_selectors
+    selectors = package_semantic_selectors(reader.get("semanticRecords"))
+    expected = {row["path"]: row["value"] for row in truth}
+    target = expected.get("/report/profile")
+    tables = {address["table"] for address in selectors.values()}
+    if (target not in PROFILES or "objects" not in tables or target.startswith("E") and "mechanisms" not in tables
+            or expected.get("/report/authority") != "authorized-for-observation" or expected.get("/closure/complete") is not True):
+        fail("Created file needs independent target profile, complete authorized closure and relevant actual semantic witnesses")
+    for name, address in selectors.items():
+        pointer = "/semanticRecords/" + name
+        payload = expected.get(pointer + "/payloadSha256")
+        if not isinstance(payload, str) or len(payload) != 64 or any(c not in "0123456789abcdef" for c in payload):
+            fail("Created file needs an independent expected digest of each actual typed payload", witness=name)
+        # Exact identity/table are part of the frozen reader selection. The
+        # digest is computed from physical canonical CBOR, not producer JSON.
+        if (expected.get(pointer + "/identity", address["identity"]) != address["identity"]
+                or expected.get(pointer + "/table", address["table"]) != address["table"]):
+            fail("Created file witness differs from its fixed actual record address", witness=name)
+
+
 def freeze_conventional_comparison(*, profile, file, actions, exports, observations,
                                    export_policy, max_input_bytes, maximum_elements,
                                    immutable_receivers=True):
@@ -602,7 +623,7 @@ def freeze_conventional_comparison(*, profile, file, actions, exports, observati
     if not isinstance(observations, dict) or set(observations) != artifact_ids:
         fail("Every actual export needs independent substantive decoded evidence")
     content_prefixes = ("/frames/", "/samples", "/poses/", "/document/", "/materials", "/text",
-                        "/value/", "/semanticTables/", "/closure/", "/report/")
+                        "/value/", "/semanticTables/", "/semanticRecords/", "/closure/", "/report/")
     for name, rows in observations.items():
         if not isinstance(rows, list) or not rows:
             fail("Codec success or a file name does not establish roundtrip content")
@@ -623,8 +644,8 @@ def freeze_conventional_comparison(*, profile, file, actions, exports, observati
             fail("Editable asset roundtrip must independently observe actual edited geometry")
         if profile == "E04" and not any(p.startswith("/frames/") and ("duration" in p or "time" in p) for p in seen):
             fail("Animation roundtrip must independently observe its actual timing")
-        if profile == "E09" and not (any(p.startswith("/semanticTables/") for p in seen) and any(p.startswith("/report/") for p in seen)):
-            fail("Created file roundtrip must observe actual populated semantic tables and target authority")
+        if profile == "E09":
+            _require_e09_package_witness(readers[name], truth[name])
     # A real comparison may deliberately yield equal bytes under unchanged
     # conditions, but must have distinct actual retained output handles.
     # A media label, repeated export of one handle or empty resource does
