@@ -391,4 +391,109 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.assertRaises(Fault):self.invoke(program,inputs,contract)
 
 
+    def test_native_finite_affine_independent_original_clocks_and_full_source_curve(self):
+        from fractions import Fraction
+        from asterion.knowledge_motion_native_finite import contract as sample_contract,program as sample_program
+        p={**policy(),"minimumTrackSamples":3,"minimumFitWorks":2,"maximumInterpolationGap":1.01}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        def track(work,partition,keys,*,raw=True,changed=None,hidden=None):
+            rows=[{"time":{"numerator":Fraction(t).numerator,"denominator":Fraction(t).denominator},
+                   "value":[float(t)+(1. if t==changed else 0.),2.*float(t),-float(t)],
+                   "visible":[t!=hidden]*3,"sigma":.01} for t in keys]
+            result={"sourceWork":work,"sourceRoots":[work],"partition":partition,"frame":"world",
+                "representation":"native-3d","units":["m","m","m"],"domain":{"quantity":"translation-displacement"},"samples":rows}
+            if raw:
+                result.update(originalInterpolation="LINEAR",sourceChannelPath="translation",
+                    extraction={"kind":"actual-original-native-animation-accessors",
+                        "sourceValuesRecomputed":True,"target":{"path":"translation"}})
+            return result
+        reconstruction=Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions)
+        contract=ordinary_contract("fixture","joint-native-asynchronous-affine-Motion",["tracks"],["finite"])
+        def fit(rows):
+            return self.invoke(reconstruction,{"tracks":rows},contract)["finite"]
+        a=track("fit-a","fit",[0,1,2,3])
+        b=track("fit-b","fit",[0,.5,1.5,2.5,3])
+        z=track("independent-selection","selection",[0,.75,1.5,2.25,3])
+        law=fit([a,b,z])
+        self.assertEqual([(x["start"],x["end"]) for x in law["segments"]],
+            [(0,.5),(.5,1),(1,1.5),(1.5,2),(2,2.5),(2.5,3)])
+        self.assertTrue(any(x["kind"]=="authored-linear-interval" for s in law["segments"] for x in s["selectionObservations"]))
+        self.assertTrue(any(x["constrainedBetweenVisibleWorks"]>0 for s in law["segments"] for x in s["originalFitSupport"]))
+        received=self.invoke(sample_program(C({"track":law})),{"system":"track","times":[[0,1],[7,4],[3,1]]},sample_contract())
+        self.assertEqual(received["samples"][1]["value"],[1.75,3.5,-1.75])
+        self.assertFalse(received["receiverModified"])
+        self.assertFalse(received["wrap"])
+        a=track("fit-a","fit",[0,1,2,3],raw=False)
+        b=track("fit-b","fit",[0,.5,1,1.5,2,2.5,3],changed=1.5)
+        law=fit([a,b,z])
+        self.assertEqual([(x["start"],x["end"]) for x in law["segments"]],[(0,1),(2,3)])
+        received=self.invoke(sample_program(C({"track":law})),{"system":"track","times":[[3,2]]},sample_contract())
+        self.assertIsNone(received["samples"][0]["value"])
+        b=track("fit-b","fit",[0,.5,1,1.5,2,2.5,3],hidden=1.5)
+        self.assertEqual([(x["start"],x["end"]) for x in fit([a,b,z])["segments"]],[(0,1),(2,3)])
+        z["sourceRoots"]=["fit-a"]
+        with self.assertRaisesRegex(Fault,"finite-Motion-needs-separate"):
+            fit([a,b,z])
+
+    def test_native_finite_original_curve_cannot_be_substituted_by_a_sampled_or_nonlinear_track(self):
+        p={**policy(),"maximumInterpolationGap":1.01}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        body=Program(R(support=Call("motion.finite.affine.support",I("/track"),I("/clock"))),functions)
+        contract=ordinary_contract("fixture","finite-source-curve-authority",["track","clock"],["support"])
+        rows=[{"exactTime":{"numerator":i,"denominator":1},"value":[float(i)],"sigma":.01,"visible":[True]} for i in range(3)]
+        source={"representation":"native-3d","originalInterpolation":"LINEAR","sourceChannelPath":"translation",
+            "extraction":{"kind":"actual-original-native-animation-accessors","sourceValuesRecomputed":True,"target":{"path":"translation"}},
+            "samples":rows}
+        clock={"numerator":1,"denominator":2}
+        def measure(track):
+            return self.invoke(body,{"track":track,"clock":clock},contract)["support"]
+        self.assertEqual(measure(source)["kind"],"authored-linear-interval")
+        for mode in ("STEP","CUBICSPLINE"):
+            changed=deepcopy(source);changed["originalInterpolation"]=mode
+            self.assertIsNone(measure(changed))
+        changed=deepcopy(source);changed["extraction"]["kind"]="actual-calibrated-original-stereo-world-point"
+        self.assertIsNone(measure(changed))
+        changed=deepcopy(source);changed["extraction"]["target"]["path"]="rotation"
+        self.assertIsNone(measure(changed))
+        changed=deepcopy(source);changed["samples"][1]["visible"]=[False]
+        self.assertIsNone(measure(changed))
+
+    def test_native_finite_sampler_uses_exact_local_clock_and_empty_authority_query(self):
+        from fractions import Fraction
+        from asterion.knowledge_motion_native_finite import contract as sample_contract,program as sample_program
+        def clock(value):
+            v=Fraction(value)
+            return {"numerator":v.numerator,"denominator":v.denominator}
+        start=Fraction(10**12);end=start+Fraction(1,10**6)
+        law={"schema":"asterion.fitted-native-finite-motion/1","domain":{"quantity":"translation-displacement"},
+            "frame":"world","units":"m","starts":float(start),"ends":float(end),"segments":[
+                {"startClock":clock(start),"endClock":clock(end),"start":float(start),"end":float(end),
+                 "first":[0.],"last":[2.],"sigma":.01}]}
+        program=sample_program(C({"track":law}))
+        result=self.invoke(program,{"system":"track","times":[clock(start-Fraction(1,10**6)),
+            clock(start),clock(start+Fraction(1,2*10**6)),clock(end),clock(end+Fraction(1,10**6))]},sample_contract())
+        self.assertEqual([x["value"] for x in result["samples"]],[None,[0.],[1.],[2.],None])
+        self.assertEqual(result["samples"][2]["derivativeFromLeft"],[2000000.])
+        self.assertEqual(result["samples"][2]["derivativeFromRight"],[2000000.])
+        authority=self.invoke(program,{"system":"track","times":[]},sample_contract())
+        self.assertEqual(authority["samples"],[])
+        self.assertEqual(authority["supportedSegments"],[])
+        self.assertEqual(authority["system"],"track")
+
+    def test_native_finite_orientation_uses_same_exact_clock_search_and_retains_holes(self):
+        p={**policy(),"maximumInterpolationGap":1.01}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        body=Program(R(support=Call("motion.finite.orientation.support",I("/track"),I("/clock"))),functions)
+        contract=ordinary_contract("fixture","finite-orientation-source-clock",["track","clock"],["support"])
+        track={"domain":{"maximumAngularSpeedRadiansPerSecond":1.},"samples":[
+            {"exactTime":{"numerator":i,"denominator":1},"time":float(i),"value":[0.,0.,0.,1.],
+             "sigma":.01,"visible":[True]*4} for i in range(3)]}
+        def measure(n,d):
+            return self.invoke(body,{"track":track,"clock":{"numerator":n,"denominator":d}},contract)["support"]
+        self.assertEqual(measure(1,2)["kind"],"between-visible-originals")
+        self.assertEqual(measure(1,1)["kind"],"exact-original")
+        track["samples"][1]["visible"]=[False]*4
+        self.assertIsNone(measure(1,2))
+
+
 if __name__ == "__main__":unittest.main()

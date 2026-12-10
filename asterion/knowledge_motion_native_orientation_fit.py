@@ -4,36 +4,28 @@ A bounded intervening interval can corroborate an actual measurement but is
 never an observation. Source holes and disagreements remain hard barriers.
 """
 from .knowledge_providers import A,At,Both,C,Call,Filter,Fold,L,Len,Map,Merge,Q,R,T,V,Z
-from .knowledge_motion import _rational
 from .owned.knowledge_reconstruction_native import All,G
 from .knowledge_motion_finite_rotation import call as quaternion_call
+from .knowledge_motion_native_affine_fit import affine_call, delta, elapsed
 
 
 def original_orientation_fit_functions(policy):
     f={}
     def define(name,args,body):
         f["motion.finite.orientation."+name]={"parameters":args,"body":body}
-    target=V("target")
-    state=V("state")
+    target=V("exactTime")
     knots=G(V("track"),"/samples")
     index=V("i")
     left=V("left")
     right=V("right")
-    epoch=lambda item:G(item,"/time")
+    epoch=lambda item:G(item,"/exactTime")
     sigma=lambda item:G(item,"/sigma")
     value=lambda item:G(item,"/value")
     visible=lambda item:Call("motion.finite.visible",item)
-    define("first-at-or-after",["track","target"],G({"op":"iterate",
-        "initial":R(lo=C(0),hi=Len(knots)),
-        "condition":Q("lt",G(state,"/lo"),G(state,"/hi")),
-        "body":L([("mid",Z("add",G(state,"/lo"),Z("div",Z("sub",G(state,"/hi"),G(state,"/lo")),C(2))))],
-            T(Q("lt",epoch(At(knots,V("mid"))),target),R(lo=Z("add",V("mid"),C(1)),hi=G(state,"/hi")),
-                R(lo=G(state,"/lo"),hi=V("mid")))),
-        "stateName":"state","maximum":C(max(1,policy["maximumObservations"].bit_length()+1))},"/state/lo"))
     speed=G(V("track"),"/domain/maximumAngularSpeedRadiansPerSecond")
-    dt=A("sub",epoch(right),epoch(left))
-    before=A("sub",target,epoch(left))
-    after=A("sub",epoch(right),target)
+    dt=elapsed(epoch(left),epoch(right))
+    before=elapsed(epoch(left),target)
+    after=elapsed(target,epoch(right))
     left_radius=A("add",sigma(left),A("mul",speed,before))
     right_radius=A("add",sigma(right),A("mul",speed,after))
     distance=quaternion_call("distance",value(left),value(right))
@@ -41,16 +33,16 @@ def original_orientation_fit_functions(policy):
     # Both neighboring source knots must genuinely have been visible and
     # their advance must fit the independently calibrated speed envelope.
     bracket=L([("left",At(knots,Z("sub",index,C(1)))),("right",At(knots,index))],
-        T(Both(visible(left),visible(right),Q("gt",before,C(0.)),Q("gt",after,C(0.)),
-            Q("le",dt,C(policy["maximumInterpolationGap"])),Q("le",distance,A("add",A("mul",speed,dt),sigma(left),sigma(right))),
+        T(Both(visible(left),visible(right),Q("lt",epoch(left),target),Q("lt",target,epoch(right)),
+            Q("le",delta(epoch(left),epoch(right)),C(policy["maximumInterpolationGap"])),Q("le",distance,A("add",A("mul",speed,dt),sigma(left),sigma(right))),
             Q("lt",left_radius,C(3.141592653589793)),Q("lt",right_radius,C(3.141592653589793))),
             R(kind=C("between-visible-originals"),first=value(left),last=value(right),firstRadius=left_radius,lastRadius=right_radius),
             C(None)))
     exact=At(knots,index)
-    define("support",["track","target","exactTime"],L([
-        ("i",orientation_fit_call("first-at-or-after",V("track"),target))],
+    define("support",["track","exactTime"],L([
+        ("i",affine_call("first-at-or-after",V("track"),target))],
         T(Q("lt",index,Len(knots)),
-            T(Q("eq",G(exact,"/exactTime"),V("exactTime")),
+            T(Q("eq",G(exact,"/exactTime"),target),
                 T(visible(exact),R(kind=C("exact-original"),sample=exact),C(None)),
                 T(Q("gt",index,C(0)),bracket,C(None))),C(None))))
     sample=V("candidate")
@@ -73,8 +65,7 @@ def original_orientation_fit_functions(policy):
         fitObservations=Len(V("candidates")),
         boundedFitWorks=Z("sub",Len(V("supports")),Len(V("candidates"))))))
     define("knot",["fits","exactTime","empty"],L([
-        ("target",_rational(V("exactTime"),floating=True)),
-        ("supports",Map(V("fits"),orientation_fit_call("support",V("item"),target,V("exactTime"))))],
+        ("supports",Map(V("fits"),orientation_fit_call("support",V("item"),target)))],
         T(All(V("supports"),Q("ne",V("item"),C(None))),L([
             ("candidates",candidates),("eligible",all_consistent)],
             T(Q("gt",Len(V("eligible")),C(0)),declare,V("empty"))),V("empty"))))
