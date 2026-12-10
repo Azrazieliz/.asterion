@@ -263,6 +263,49 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     output.insert("jointEnvelopes".into(),joints.unwrap_or(Value::Null));Ok(result)
 }
 
+// Compact failure localization; never changes the continuous proof or admission.
+ // Bound traversal and output independently of the size of the retained proof.
+pub(in crate::owned_mechanics) fn failure_location(proof:&Value)->String{
+    use std::fmt::Write;
+    let mut out=String::with_capacity(512);
+    for key in ["jointEnvelopes","frictionFrames","continuousAxisForceBalance","continuousManifoldForceBalance","centroidalSupportControl"]{
+        if let Some(state)=proof[key]["state"].as_str(){
+            if state!="proved"{let _=write!(out," {key}={:.64}",state);}
+        }
+    }
+    let geometry=&proof["geometry"];
+    if let Some(state)=geometry["solids"]["state"].as_str(){
+        let _=write!(out," solids={:.64}",state);
+    }
+    for key in ["primitiveValidity","pairs"]{
+        if let Some(rows)=geometry[key].as_array(){
+            if let Some((index,row))=rows.iter().take(128).enumerate().find(|(_,row)|row["state"]!="proved"){
+                let _=write!(out," {key}[{index}]");
+                if let Some(indices)=row["triangles"].as_array(){
+                    for v in indices.iter().take(2){if let Some(n)=v.as_u64(){let _=write!(out," {n}");}}
+                }
+                if let Some(n)=row["triangle"].as_u64(){let _=write!(out," {n}");}
+                if let Some(intervals)=row["intervals"].as_array(){
+                    if let Some((i,cell))=intervals.iter().take(128).enumerate().find(|(_,cell)|{
+                        cell["classification"].as_str().is_none_or(|v|!matches!(v,
+                            "proved-separated"|"proved-nondegenerate"|"proved-open-flight-between-original-finite-contact-seats"))
+                    }){
+                        let _=write!(out," cell[{i}]={:.96}",cell["classification"].as_str().unwrap_or("missing"));
+                    }
+                }
+            }else if rows.len()>128{let _=write!(out," {key}:first-128-only");}
+        }
+    }
+    if let Some(rows)=proof["constraints"].as_array(){
+        if let Some((index,row))=rows.iter().take(128).enumerate().find(|(_,row)|{
+            matches!(row["state"].as_str(),Some("unresolved"|"violating"))
+        }){
+            let _=write!(out," constraint[{index}]={:.64}",row["id"].as_str().unwrap_or("missing"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod exact_cell_fixtures{
     use super::*;

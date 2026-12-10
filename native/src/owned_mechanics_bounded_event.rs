@@ -688,9 +688,10 @@ impl Event{
         let continuous=result["continuousVerification"]["state"]=="proved";
         let force_reopened=jerk.is_empty()||result["integration"]["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"]==true;
         if !(coordinates_match&&velocity_match&&converged&&continuous&&force_reopened){
-            return Err(format!("E_EVIDENCE: bounded event candidate did not retain the actual verified incoming path (coordinates={}, velocity={}, converged={}, continuous={}, force-reopened={}; discrete-force={}, geometry={})",
+            return Err(format!("E_EVIDENCE: bounded event candidate did not retain the actual verified incoming path (coordinates={}, velocity={}, converged={}, continuous={}, force-reopened={}; discrete-force={}, geometry={};{})",
                 coordinates_match,velocity_match,converged,continuous,force_reopened,
-                result["forceVerification"]["state"],result["continuousVerification"]["geometry"]["state"]).into());
+                result["forceVerification"]["state"],result["continuousVerification"]["geometry"]["state"],
+                super::super::continuous::failure_location(&result["continuousVerification"])).into());
         }
         let n=acceleration.len();
         let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
