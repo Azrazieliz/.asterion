@@ -31,3 +31,6 @@ jobs:
       - name: Native diagonal posed reopen
         run: |
           cargo test --locked --manifest-path native/Cargo.toml --lib diagonal -- --nocapture
+      - name: Native detached equipment overlap charts
+        run: |
+          cargo test --locked --manifest-path native/Cargo.toml --lib exact_nonmatching_folded_surface_partitions_and_rejects_missing_or_reversed_area -- --nocapture
