@@ -41,9 +41,12 @@ struct Track<'a>{
 }
 impl<'a> Track<'a>{
     fn read(v:&'a Value,width:usize,height:usize,b:&mut Budget<'_>)->Result<Self>{
+        Self::read_with_source_seed(v,width,height,None,b)
+    }
+    fn read_with_source_seed(v:&'a Value,width:usize,height:usize,actual_seed:Option<Pixel>,b:&mut Budget<'_>)->Result<Self>{
         let pin=&v["independentCalibration"];
         let label=v["role"].as_str().filter(|s|!s.is_empty()).ok_or("E_EVIDENCE: actual calibrated feature role")?;
-        let seed=pixel(&v["firstFramePixel"])?;
+        let seed=match actual_seed{Some(actual)=>actual,None=>pixel(&v["firstFramePixel"])?};
         let radius=count(&v["patchRadius"])?;
         let step=count(&v["maximumStepPixels"])?;
         let turn=count(&v["maximumSecondDifferencePixels"])?;

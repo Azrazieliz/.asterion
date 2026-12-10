@@ -94,7 +94,8 @@ def motion_source_functions(namespace,plan,operations):
     other_texture_original=lambda source:Both(C(texture_policy is not None),
         Q("ne",G(source,"/root"),C(texture_pin.get("evidenceRoot"))),
         Q("ne",G(source,"/sha256"),C(texture_pin.get("mediaSha256"))))
-    texture_selector=lambda seed,role:Merge(C(natural_policy),R(firstFramePixel=seed,role=role,feature=role))
+    texture_selector=lambda locator,role:Merge(C(natural_policy),R(firstFramePixel=G(locator,"/firstFramePixel",None),
+        seedRegion=G(locator,"/seedRegion",None),role=role,feature=role))
     stereo_pin=G(V("row"),"/originalMotion")
     companion_root=G(stereo_pin,"/companionRoot",None)
     stereo_point=Q("eq",G(stereo_pin,"/kind",None),C("stereo-world-point"))
@@ -163,13 +164,14 @@ def motion_source_functions(namespace,plan,operations):
             schedule=call("clock",V("row"),eye,definition),regions=Map(roles,
                 T(track_is_texture,
                     Require(Both(Q("eq",G(definition,"/schema"),C("asterion.native-stereo-video-feature-selection/1")),
+                        Q("eq",G(track_select,"/seedRegion",None),C(None)),
                         other_texture_original(eye),T(stereo_rotation,
                             C((stereo_orientation or {}).get("maximumReprojectionPixels",0.)>=texture_pixel_error),
                             T(stereo_point,C((stereo_world or {}).get("maximumReprojectionPixels",0.)>=texture_pixel_error),
                                 C((stereo or {}).get("maximumReprojectionPixels",0.)>=texture_pixel_error)))),
                         R(quantity=C("tracked-position"),minimumObservedAlphaMass=C(0.),samples=G(track_select,"/samples"),
-                            textureTracking=texture_selector(G(track_select,"/firstFramePixel"),role)),
-                        "independent original camera texture policy and calibrated reprojection precision"),
+                            textureTracking=texture_selector(track_select,role)),
+                        "independent original camera texture policy, commonly registered material seed and calibrated reprojection precision"),
                     Require(Q("eq",track_quantity,C("calibrated-marker")),
                         Merge(track_select,R(quantity=C("calibrated-marker"))),"known original camera feature measurement kind")),"markerRole")))),
         ("complete",Require(Both(Q("eq",G(observation,"/sourceSha256"),G(eye,"/sha256")),
@@ -183,7 +185,8 @@ def motion_source_functions(namespace,plan,operations):
             C(True),"use actual original picture pixels and complete native video packet clock")),
     ],R(frames=capture_frames,videoRoot=video_root,videoSha256=G(eye,"/sha256"),clockOffsetSeconds=clock_offset,
         originalTrackKinds=Map(roles,R(role=role,method=track_quantity,
-            textureCalibration=T(track_is_texture,C(texture_pin),C(None))),"markerRole"),
+            textureCalibration=T(track_is_texture,C(texture_pin),C(None)),
+            seedMode=T(track_is_texture,C("exact-original-shared-material-seed"),C(None))),"markerRole"),
         originalClockPin=T(Q("eq",G(eye,"/native/clockEvidence",None),C(None)),C(None),
             R(root=G(eye,"/native/clockEvidence/root"),sha256=G(eye,"/native/clockEvidence/sha256"))))))
     observed_view=L([
@@ -384,8 +387,7 @@ def motion_source_functions(namespace,plan,operations):
     define("video-key",["row"],R(root=G(video_pin,"/sourceRoot"),track=G(video_pin,"/track",None)))
     selected_texture=Q("eq",G(video_pin,"/quantity"),C("tracked-position"))
     region=Merge(R(quantity=G(video_pin,"/quantity"),minimumObservedAlphaMass=G(V("row"),"/minimumObservedAlphaMass"),
-        samples=G(video_pin,"/samples")),T(selected_texture,R(textureTracking=texture_selector(
-            G(video_pin,"/firstFramePixel"),G(V("row"),"/id"))),C({})))
+        samples=G(video_pin,"/samples")),T(selected_texture,R(textureTracking=texture_selector(video_pin,G(V("row"),"/id"))),C({})))
     valid_texture=T(selected_texture,
         Both(other_texture_original(V("source")),Q("ge",G(V("row"),"/measurementSigma"),C(texture_pixel_error))),C(True))
     valid_region=Both(Q("in",G(video_pin,"/quantity"),C(["position","opacity","color","tracked-position"])),valid_texture,
@@ -403,7 +405,9 @@ def motion_source_functions(namespace,plan,operations):
             Merge(V("row"),R(samples=Map(V("samples"),Merge(V("item"),R(sigma=G(V("row"),"/measurementSigma")))),
                 representation=T(Q("in",G(video_pin,"/quantity"),C(["position","tracked-position"])),C("native-2d"),C("appearance")),
                 extraction=R(kind=T(selected_texture,C("actual-original-texture-motion-track"),C("actual-original-frame-pixels")),
-                    textureCalibration=T(selected_texture,C(texture_pin),C(None)),hiddenTrajectoryObserved=C(False),
+                    textureCalibration=T(selected_texture,C(texture_pin),C(None)),
+                    seedMode=T(selected_texture,T(Q("eq",G(video_pin,"/seedRegion",None),C(None)),
+                        C("exact-original-seed"),C("automatic-bounded-original-region")),C(None)),hiddenTrajectoryObserved=C(False),
                     sourceRoot=G(video_pin,"/sourceRoot"),
                     sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),completeOriginalClockObserved=C(True)))),
             "compact Motion measurements must correspond to the same actual requested frame ordinals"))

@@ -91,7 +91,12 @@ def reconstruction_policy(value, derivative):
             numeric={"patchRadius","maximumStepPixels","maximumSecondDifferencePixels","maximumReappearanceFrames","pixelSubdivisions"}
             real={"minimumMeanSquaredContrast","maximumMeanSquaredPatchError","minimumDistinctMatchSeparation","minimumAlpha"}
             calibration_pin=texture.get("independentCalibration") if isinstance(texture,dict) else None
-            if (not isinstance(texture,dict) or set(texture)!=numeric|real|{"independentCalibration"}
+            automatic_seed=texture.get("automaticSeed") if isinstance(texture,dict) else None
+            if (not isinstance(texture,dict) or set(texture)-{"automaticSeed"}!=numeric|real|{"independentCalibration"}
+                or automatic_seed is not None and (not isinstance(automatic_seed,dict)
+                    or set(automatic_seed)!={"maximumCenters","maximumAlternatives"}
+                    or any(type(n) is not int for n in automatic_seed.values())
+                    or not 1<=automatic_seed["maximumAlternatives"]<=automatic_seed["maximumCenters"])
                 or any(type(texture[k]) is not int or texture[k]<0 for k in numeric)
                 or min(texture["patchRadius"],texture["maximumStepPixels"],texture["pixelSubdivisions"])<=0
                 or texture["pixelSubdivisions"]&(texture["pixelSubdivisions"]-1)
