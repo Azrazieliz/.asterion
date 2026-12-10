@@ -1817,9 +1817,22 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     }else{None};
     let proper_impact=if let Some(chart)=law.and_then(|row|row.impact_rotation_chart){
         if !zero_thickness{return Err("E_SCOPE: actual proper-carrier impact on independently authorized zero sheets".into());}
-        let Some((side,vertex,weights))=law.and_then(vertex_face_anchors)else{
-            return Err("E_BINDING: actual proper-carrier impact law needs its original focal corner and finite support".into());
+        // A passive departure from an already resolved impact must reopen
+        // the actual initial finite feature. The authored automatic template
+        // may retain vertex seeds on both sides, not the event's barycentrics.
+        // This authorizes only the separating endpoint search, never an
+        // impulse or an unverified terminal contact.
+        let passive=law.is_some_and(|row|row.passive_rotating_departure);
+        let nominated=law.and_then(vertex_face_anchors);
+        let side=match nominated{
+            Some((side,_,_))=>side,
+            None if passive=>match law.and_then(|row|row.ordered_second_face){
+                Some(face) if face<2=>1-face,
+                _=>return Err("E_BINDING: passive proper-carrier departure needs original ordered finite support".into()),
+            },
+            None=>return Err("E_BINDING: actual proper-carrier impact law needs its original focal corner and finite support".into()),
         };
+        let selected=nominated.map(|(_,vertex,weights)|(vertex,weights));
         let mut world=[[&Value::Null;3];6];
         let ids=if side==0{[a0,a1,a2,z0,z1,z2]}else{[z0,z1,z2,a0,a1,a2]};
         for (i,id) in ids.into_iter().enumerate(){
@@ -1830,7 +1843,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let ordered=if side==0{carrier.locals}else{std::array::from_fn(|i|carrier.locals[(i+3)%6])};
         let model=correlated_narrow::Source::read_bound_positions(ordered,size(&program["maximumExpressionDepth"])?,b,c)?
             .ok_or("E_UNIDENTIFIED: original proper-carrier local swept finite model")?;
-        Some((chart,side,vertex,weights,world,carrier,model,law.is_some_and(|row|row.passive_rotating_departure)))
+        Some((chart,side,selected,world,carrier,model,passive))
     }else{None};
     let rotating_bearing=if let Some(chart)=law.and_then(|row|row.rotating_deforming_bearing){
         if !zero_thickness{return Err("E_SCOPE: genuinely rotating bearing is two original zero-thickness boundary faces".into());}
@@ -1943,7 +1956,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }
                 }
             }
-            if let Some((chart,side,_,_,_,carrier,model,_))=&proper_impact{
+            if let Some((chart,side,_,_,carrier,model,_))=&proper_impact{
                 if let Some(pivot)=chart.impact_pivot_corner{
                     if all_defined(&world_a)&&all_defined(&world_z){
                         moving=b.with_live_scope(|b|{
@@ -2527,7 +2540,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 }
             }
             if (segment.low==0.||segment.high==1.)&&axis.is_none()&&moving.is_none()&&crossing.is_none(){
-                if let Some((chart,side,vertex,weights,world,carrier,model,passive_departure))=proper_impact.as_ref(){
+                if let Some((chart,side,selected,world,carrier,model,passive_departure))=proper_impact.as_ref(){
                     if all_defined(&world_a)&&all_defined(&world_z){
                         zero_sheet_endpoint=b.with_live_scope(|b|{
                             let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
@@ -2540,13 +2553,14 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                             for starts in [true,false]{
                                 if starts&&segment.low!=0.||!starts&&segment.high!=1.{continue;}
                                 let inferred=starts&&*passive_departure;
+                                if !inferred&&selected.is_none(){continue;}
                                 let phase=if starts{
                                     super::expression::State{coordinates:path.previous,velocity:path.previous_velocity,time:Some(time)}
                                 }else{
                                     super::expression::State{coordinates:path.current,velocity:path.current_velocity,time:Some(time+path.dt)}
                                 };
                                 if let Some(pivot)=chart.impact_pivot_corner{
-                                    if !inferred&&pivot!=*vertex{continue;}
+                                    if !inferred&&!selected.is_some_and(|(vertex,_)|pivot==vertex){continue;}
                                     let Some((gap,margin))=local.signed_metric_point_endpoint(
                                         &rates,*side,pivot,chart.axis,chart.sign,starts,b,c)?else{continue;};
                                     let exact=super::rotating_face::exact_independent_pivot_contact(*world,*chart,phase,program,b,c);
@@ -2559,7 +2573,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                         let Some(row)=crate::native_geometry::exact_triangle_weights(p,z,b,c)?else{continue;};
                                         if row.iter().any(|w|w[0]<=0.||w[0]!=w[1]||w[1]>=1.){continue;}
                                         row.map(|w|w[0])
-                                    }else{*weights};
+                                    }else{selected.ok_or("E_INVARIANT: absent nominated finite impact feature")?.1};
                                     if actual.iter().all(|w|*w>0.&&*w<1.)&&
                                         crate::native_geometry::exact_barycentric_point(p,z,actual,b,c)?{
                                         return Ok(Some((starts,*side,pivot,actual,gap,margin)));
@@ -2567,7 +2581,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                     continue;
                                 }
                                 for corner in 0..3{
-                                    if !inferred&&corner!=*vertex{continue;}
+                                    if !inferred&&!selected.is_some_and(|(vertex,_)|corner==vertex){continue;}
                                     let Some((gap,margin))=local.finite_endpoint_gap(&rates,*side,corner,starts,b,c)?else{continue;};
                                     let pose=super::rotating_face::exact_local_impact_pose(*world,*chart,phase,program,b,c);
                                     let [a,z]=match pose{
@@ -2579,7 +2593,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                         let Some(row)=crate::native_geometry::exact_triangle_weights(a[corner],z,b,c)?else{continue;};
                                         if row.iter().any(|w|w[0]<=0.||w[0]!=w[1]||w[1]>=1.){continue;}
                                         row.map(|w|w[0])
-                                    }else{*weights};
+                                    }else{selected.ok_or("E_INVARIANT: absent nominated finite impact feature")?.1};
                                     if actual.iter().all(|v|*v>0.&&*v<1.)&&
                                         crate::native_geometry::exact_barycentric_point(a[corner],z,actual,b,c)?{
                                         // The directed cell proves the two
