@@ -87,6 +87,14 @@ def motion_source_functions(namespace,plan,operations):
     stereo_world=policy.get("stereoWorldPointSource")
     stereo_orientation=policy.get("stereoOrientationSource")
     maximum_orientation_views=(stereo_orientation or {}).get("maximumCameraViews",2)
+    texture_policy=policy.get("originalTextureTracking")
+    natural_policy=texture_policy or {}
+    texture_pin=natural_policy.get("independentCalibration",{})
+    texture_pixel_error=.5/max(1,natural_policy.get("pixelSubdivisions",1))
+    other_texture_original=lambda source:Both(C(texture_policy is not None),
+        Q("ne",G(source,"/root"),C(texture_pin.get("evidenceRoot"))),
+        Q("ne",G(source,"/sha256"),C(texture_pin.get("mediaSha256"))))
+    texture_selector=lambda seed,role:Merge(C(natural_policy),R(firstFramePixel=seed,role=role,feature=role))
     stereo_pin=G(V("row"),"/originalMotion")
     companion_root=G(stereo_pin,"/companionRoot",None)
     stereo_point=Q("eq",G(stereo_pin,"/kind",None),C("stereo-world-point"))
@@ -104,23 +112,34 @@ def motion_source_functions(namespace,plan,operations):
     marker_tracks=G(definition,"/tracks")
     roles={"op":"keys","value":marker_tracks}
     measured=G(observation,"/rows")
-    first_track=At(measured,C(0))
     k=V("pictureIndex")
     sample_index=V("markerIndex")
     actual=At(At(measured,sample_index),k)
-    first_sample=At(first_track,k)
-    capture_identity=R(time=_rational(G(first_sample,"/time"),offset=_rational(clock_offset)))
-    supported_roles=Map(Range(C(0),Len(roles)),
-        List(At(roles,sample_index),Require(Both(Q("eq",G(actual,"/time"),G(first_sample,"/time")),
-            Q("eq",G(actual,"/sourceFrame"),G(first_sample,"/sourceFrame"))),
-            T(All(G(actual,"/visible"),Q("eq",V("item"),C(True))),G(actual,"/value"),C(None)),
-            "all actual marker readbacks must share the same genuine original frame")),"markerIndex")
+    track_select=At(marker_tracks,role)
+    track_quantity=G(track_select,"/quantity","calibrated-marker")
+    track_is_texture=Q("eq",track_quantity,C("tracked-position"))
+    # Collect sparse role rows by their actual decoded original frame ordinal.
+    # A camera does not need to register every role at every picture.
+    observed_tracks=Flat(Map(Range(C(0),Len(roles)),
+        Map(Range(C(0),Len(At(measured,sample_index))),
+            R(role=At(roles,sample_index),sample=actual),"pictureIndex"),"markerIndex"))
+    by_picture={"op":"group","value":observed_tracks,"key":G(V("item"),"/sample/sourceFrame")}
+    pictures={"op":"sort","order":"numeric","value":by_picture,"key":G(V("item"),"/key")}
+    picture=V("picture")
+    sample=G(V("item"),"/sample")
+    role_rows=G(picture,"/items")
+    original_picture_time=G(At(role_rows,C(0)),"/sample/time")
+    capture_identity=R(time=_rational(original_picture_time,offset=_rational(clock_offset)))
+    supported_roles=Map(role_rows,List(G(V("item"),"/role"),
+        T(All(G(sample,"/visible"),Q("eq",V("item"),C(True))),G(sample,"/value"),C(None))))
     captured_markers=Obj(supported_roles)
-    # World-point captures have owner-selected role names under their own
-    # subobject. Articulated roles are fixed. Neither can overwrite the real
-    # presentation stamp or camera identity with a measured pixel tuple.
-    capture_frames=Map(Range(C(0),Len(first_track)),Merge(capture_identity,
-        T(stereo_point,R(points=captured_markers),captured_markers)),"pictureIndex")
+    # Both raw appearance and marker coordinates are nested for arbitrary
+    # world-point roles. Neither can overwrite the authenticated clock.
+    capture_frames=Map(pictures,Require(Both(
+        Q("eq",Len(Unique(Map(role_rows,G(V("item"),"/role")))),Len(role_rows)),
+        All(role_rows,Q("eq",G(sample,"/time"),original_picture_time))),
+        Merge(capture_identity,T(stereo_point,R(points=captured_markers),captured_markers)),
+        "unique-role-readbacks-on-the-same-actual-original-camera-clock"),"picture")
     hinge_roles=List(C("root"),C("hinge"),C("tip"))
     joint_roles=List(*(C(key) for key in ("origin","parentX","parentY","childX","childY")))
     valid_roles=T(stereo_point,Q("eq",roles,List(G(stereo_pin,"/stereoChart/featureRole"))),
@@ -132,7 +151,8 @@ def motion_source_functions(namespace,plan,operations):
         ("videoEye",Require(Both(Q("in",video_root,G(V("row"),"/sourceRoots")),Q("eq",Len(V("candidates")),C(1))),
             At(V("candidates"),C(0)),"one exact independently authorized original video for this camera")),
         ("observedMarkerDefinition",{"op":"get","value":V("values"),"path":G(view_ref,"/videoObservationPointer")}),
-        ("sourceBinding",Require(Both(Q("eq",G(definition,"/schema"),C("asterion.native-stereo-video-marker-selection/1")),
+        ("sourceBinding",Require(Both(Q("in",G(definition,"/schema"),
+            C(["asterion.native-stereo-video-marker-selection/1","asterion.native-stereo-video-feature-selection/1"])),
             Q("eq",G(definition,"/sourceRoot"),video_root),Q("eq",G(definition,"/sourceSha256"),G(eye,"/sha256")),
             Q("in",G(V("row"),"/sourceWork"),G(eye,"/groups",G(eye,"/provenance/groups",[]))),
             valid_roles,T(Q("eq",G(eye,"/native/clockEvidence",None),C(None)),C(True),
@@ -141,12 +161,29 @@ def motion_source_functions(namespace,plan,operations):
         ("pixels",call("original-bytes",eye)),
         ("pixelMeasurements",invoke("video_decode",R(bytes=V("pixels"),track=G(definition,"/track",None),
             schedule=call("clock",V("row"),eye,definition),regions=Map(roles,
-                Merge(At(marker_tracks,role),R(quantity=C("calibrated-marker"))),"markerRole")))),
+                T(track_is_texture,
+                    Require(Both(Q("eq",G(definition,"/schema"),C("asterion.native-stereo-video-feature-selection/1")),
+                        other_texture_original(eye),T(stereo_rotation,
+                            C((stereo_orientation or {}).get("maximumReprojectionPixels",0.)>=texture_pixel_error),
+                            T(stereo_point,C((stereo_world or {}).get("maximumReprojectionPixels",0.)>=texture_pixel_error),
+                                C((stereo or {}).get("maximumReprojectionPixels",0.)>=texture_pixel_error)))),
+                        R(quantity=C("tracked-position"),minimumObservedAlphaMass=C(0.),samples=G(track_select,"/samples"),
+                            textureTracking=texture_selector(G(track_select,"/firstFramePixel"),role)),
+                        "independent original camera texture policy and calibrated reprojection precision"),
+                    Require(Q("eq",track_quantity,C("calibrated-marker")),
+                        Merge(track_select,R(quantity=C("calibrated-marker"))),"known original camera feature measurement kind")),"markerRole")))),
         ("complete",Require(Both(Q("eq",G(observation,"/sourceSha256"),G(eye,"/sha256")),
             G(observation,"/completeOriginalClockObserved"),G(observation,"/originalSourcePreserved"),
-            Q("eq",Len(measured),Len(roles)),All(measured,Q("eq",Len(V("item")),Len(first_track)))),
+            Q("eq",Len(measured),Len(roles)),
+            All(Range(C(0),Len(roles)),L([("expected",G(At(marker_tracks,At(roles,sample_index)),"/samples")),
+                ("actualTrack",At(measured,sample_index))],
+                Both(Q("eq",Len(V("expected")),Len(V("actualTrack"))),
+                    All(Range(C(0),Len(V("expected"))),Q("eq",G(At(V("actualTrack"),V("item")),"/sourceFrame"),
+                        G(At(V("expected"),V("item")),"/frame"))))),"markerIndex")),
             C(True),"use actual original picture pixels and complete native video packet clock")),
     ],R(frames=capture_frames,videoRoot=video_root,videoSha256=G(eye,"/sha256"),clockOffsetSeconds=clock_offset,
+        originalTrackKinds=Map(roles,R(role=role,method=track_quantity,
+            textureCalibration=T(track_is_texture,C(texture_pin),C(None))),"markerRole"),
         originalClockPin=T(Q("eq",G(eye,"/native/clockEvidence",None),C(None)),C(None),
             R(root=G(eye,"/native/clockEvidence/root"),sha256=G(eye,"/native/clockEvidence/sha256"))))))
     observed_view=L([
@@ -232,7 +269,7 @@ def motion_source_functions(namespace,plan,operations):
                     sourceRoot=G(stereo_pin,"/sourceRoot"),companionRoot=companion_root,cameraRoots=camera_roots,
                     sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),forceEvidence=C(False),
                     pixelOriginals=Map(pixel_views,R(root=G(V("item"),"/videoRoot"),sha256=G(V("item"),"/videoSha256"),
-                        clockOffsetSeconds=G(V("item"),"/clockOffsetSeconds"),
+                        clockOffsetSeconds=G(V("item"),"/clockOffsetSeconds"),originalTrackKinds=G(V("item"),"/originalTrackKinds"),
                         originalClockPin=G(V("item"),"/originalClockPin",None))),
                     fixedHingeWitness=G(V("observed"),"/fixedHingeWitness",None),
                     usedActualMovingProximalArmReference=G(V("observed"),"/usedActualMovingProximalArmReference",C(False)),
@@ -345,18 +382,12 @@ def motion_source_functions(namespace,plan,operations):
     # compact observed positions/colors/opacity, never a full raster tensor.
     video_pin=G(V("row"),"/originalMotion")
     define("video-key",["row"],R(root=G(video_pin,"/sourceRoot"),track=G(video_pin,"/track",None)))
-    texture_policy=policy.get("originalTextureTracking")
     selected_texture=Q("eq",G(video_pin,"/quantity"),C("tracked-position"))
-    natural_policy=texture_policy or {}
-    texture_pin=natural_policy.get("independentCalibration",{})
     region=Merge(R(quantity=G(video_pin,"/quantity"),minimumObservedAlphaMass=G(V("row"),"/minimumObservedAlphaMass"),
-        samples=G(video_pin,"/samples")),T(selected_texture,R(textureTracking=Merge(C(natural_policy),
-            R(firstFramePixel=G(video_pin,"/firstFramePixel"),role=G(V("row"),"/id"),feature=G(V("row"),"/id")))),C({})))
+        samples=G(video_pin,"/samples")),T(selected_texture,R(textureTracking=texture_selector(
+            G(video_pin,"/firstFramePixel"),G(V("row"),"/id"))),C({})))
     valid_texture=T(selected_texture,
-        Both(C(texture_policy is not None),
-            Q("ge",G(V("row"),"/measurementSigma"),C(.5/max(1,natural_policy.get("pixelSubdivisions",1)))),
-            Q("ne",G(V("source"),"/root"),C(texture_pin.get("evidenceRoot"))),
-            Q("ne",G(V("source"),"/sha256"),C(texture_pin.get("mediaSha256")))),C(True))
+        Both(other_texture_original(V("source")),Q("ge",G(V("row"),"/measurementSigma"),C(texture_pixel_error))),C(True))
     valid_region=Both(Q("in",G(video_pin,"/quantity"),C(["position","opacity","color","tracked-position"])),valid_texture,
         Q("in",G(V("row"),"/sourceWork"),G(V("source"),"/groups",G(G(V("source"),"/provenance",{}),"/groups",[]))),
         Q("eq",G(video_pin,"/schedule",None),C(None)),
