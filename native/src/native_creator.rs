@@ -19,7 +19,13 @@ use super::learning_cycle::Work;
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{
     let key=operative::field(request,"target")?;
-    configuration["targets"].get(key).filter(|value|value.is_object()).ok_or_else(||"E_PERMISSION: actual construction target is outside the opening host grant".into())
+    let target=configuration["targets"].get(key).filter(|value|value.is_object()).ok_or("E_PERMISSION: actual construction target is outside the opening host grant")?;
+    if let Some(identity)=target.get("canonicalIdentity").filter(|value|!value.is_null()){
+        if identity.as_str().is_none_or(str::is_empty)||identity!=&request["identity"]{
+            return Err("E_IDENTITY: Creator request differs from the opening host's exact canonical target".into());
+        }
+    }
+    Ok(target)
 }
 fn trust_options(trust:&TrustedKeys)->Value{
     json!({"trustedKeys":trust.keys.iter().map(|(owner,keys)|(owner.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
@@ -350,23 +356,37 @@ impl NativeSession{
     fn creator_restore_view(&mut self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if state["publication"]["published"]!=true{return Ok(());}
         let publication=&state["publication"];let namespace=operative::field(publication,"namespace")?;let revision=operative::field(publication,"revision")?;
+        let target=target(configuration,&state["request"])?;
+        let character=state["request"]["derivative"]=="K01";
         let generation=self.leases.lock().map_err(|_|"E_INTERNAL: actual constructed view lease book")?.generation();
-        if self.registered_views.get(namespace).is_some_and(|view|view.source.revision()==revision)&&state["targetFile"]["generation"]==generation{
+        if self.registered_views.get(namespace).is_some_and(|view|view.source.revision()==revision)&&state["targetFile"]["generation"]==generation&&
+            (!character||state["targetFile"]["verifiedCharacterIdentity"]==state["request"]["identity"]){
             state["phase"]=json!("complete");return Ok(());
         }
-        let target=target(configuration,&state["request"])?;let mut envelope=trust_options(&self.trust);
+        let mut envelope=trust_options(&self.trust);
         for field in ["namespace","revision","object","manifestChunk"]{envelope[field]=publication[field].clone();}
         envelope["path"]=target["path"].clone();envelope["signingKeyFile"]=target["signingKeyFile"].clone();
         envelope["construct"]=json!(true);envelope["edit"]=json!(true);envelope["registrationGrant"]=json!(true);envelope["title"]=state["request"]["identity"].clone();
+        if character{envelope["expectedCharacterIdentity"]=state["request"]["identity"].clone();}
         envelope["budget"]=serde_json::to_value(&b.limits)?;
         let registered=self.register_constructed(&envelope,b,cancel.clone())?;
-        if registered["namespace"]!=publication["namespace"]||registered["revision"]!=publication["revision"]{return Err("E_STALE: actual created-file native view changed identity".into());}
+        if registered["namespace"]!=publication["namespace"]||registered["revision"]!=publication["revision"]||
+            (character&&registered["verifiedCharacterIdentity"]!=state["request"]["identity"]){
+            return Err("E_STALE: actual created-file native view changed identity".into());
+        }
         state["targetFile"]=registered;state["phase"]=json!("complete");Ok(())
     }
 }
 
 #[cfg(test)]mod future_admission{
     use super::*;
+    #[test]fn direct_creator_requests_cannot_retarget_an_exact_granted_canonical_identity(){
+        let configuration=json!({"targets":{"character":{"canonicalIdentity":"CH000042"},"original":{}}});
+        assert!(target(&configuration,&json!({"target":"character","identity":"CH000042"})).is_ok());
+        assert!(target(&configuration,&json!({"target":"character","identity":"CH000043"})).is_err());
+        assert!(target(&configuration,&json!({"target":"character","identity":null})).is_err());
+        assert!(target(&configuration,&json!({"target":"original","identity":"local creation"})).is_ok());
+    }
     #[test]fn a_claimed_successor_without_actual_new_derivative_authorship_is_not_admitted(){
         let mut state=json!({"request":{"derivative":"E09","obligations":["profile_valid"]},"candidateDigest":"candidate","candidate":{"revision":"revision","candidateSha256":"bytes"},
             "review":{"verifier":"independent","independent":true,"candidateDigest":"candidate","candidateRevision":"revision","candidateSha256":"bytes","witnesses":{"profile_valid":{"verdict":"true"}}}});

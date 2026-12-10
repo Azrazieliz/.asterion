@@ -40,6 +40,14 @@ pub(super) fn references(value:&Value,pending:&mut BTreeSet<String>,remaining:&m
 
 #[cfg(test)]mod future_publication_bytes{
     use super::*;
+    #[test]fn matching_profile_object_does_not_authorize_replacing_character_identity(){
+        let profile=json!({"data":{"character":{"identity":{"canonicalForm":"CH000042"}}}});
+        assert!(require_character_identity(&profile,"CH000042").is_ok());
+        assert!(require_character_identity(&profile,"CH000043").is_err());
+        assert!(require_character_identity(&json!({"data":{"character":{}}}),"CH000042").is_err());
+        let local=json!({"data":{"character":{"identity":{"canonicalForm":"local new character"}}}});
+        assert!(require_character_identity(&local,"local new character").is_ok());
+    }
     #[test]fn missing_new_evidence_cannot_erase_actual_retained_character_voice(){
         let prior=json!({"content":{"character.voice.samples":["actual-recording"],"character.voice.mechanisms":["actual-law"]},"operations":{"character.voice":"actual-law"}});
         let missing=json!({"content":{"character.voice.samples":[],"character.voice.mechanisms":[]},"operations":{}});
@@ -154,10 +162,33 @@ fn chunk_bytes(descriptor:&Value,work:&Work,maximum:u64,b:&mut Budget<'_>)->Resu
     }Ok(bytes)
 }
 
+/// Identity in the signed K01 operative profile is independent of the file
+/// namespace and its immutable profile object. Keeping the same object ID
+/// is insufficient to preserve an existing CH association.
+pub(in crate::native_session) fn require_character_identity(payload:&Value,expected:&str)->Result<()>{
+    if expected.is_empty()||payload["data"]["character"]["identity"]["canonicalForm"].as_str()!=Some(expected){
+        return Err("E_IDENTITY: actual K01 profile differs from its fixed Creator target identity".into());
+    }
+    Ok(())
+}
+fn require_signed_character_identity(reader:&Reader,request:&Value,memory:u64,b:&mut Budget<'_>)->Result<()>{
+    if request["derivative"]!="K01"{return Ok(());}
+    if reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){
+        return Err("E_IDENTITY: actual signed Character target is not K01".into());
+    }
+    let manifest=&reader.manifest().manifest;
+    let profile=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed K01 profile export")?.object.to_string();
+    let cancel=b.cancellation();
+    let store=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
+    let(_,row,_)=record(&store,manifest,&profile,memory)?;
+    if row["type"]!="asterion:profile"{return Err("E_INTEGRITY: signed K01 export does not identify an operative profile".into());}
+    require_character_identity(&row["payload"],operative::field(request,"identity")?)
+}
+
 /// Build the same four typed semantic maps used by ordinary construction.
 /// InputWriter meters every Merkle, closure, signature and physical write.
 fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManifest,native:&Value,target:&Value,
-    binding:&Value,key:&ed25519_dalek::SigningKey,old:Option<&RevisionManifest>,memory:u64,cancel:&AtomicBool)->Result<SignedManifest>{
+    binding:&Value,identity:&str,key:&ed25519_dalek::SigningKey,old:Option<&RevisionManifest>,memory:u64,cancel:&AtomicBool)->Result<SignedManifest>{
     let namespace=manifest.namespace;let profile=manifest.profile.ok_or("E_TYPE: actual derivative profile")?;
     manifest.parents=target["expectedRevision"].as_str().map(Digest::from_str).transpose()?.into_iter().collect();
     manifest.validation_receipts.clear();
@@ -170,12 +201,16 @@ fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManife
         native["records"]["objects"][profile_id]["payload"]!=json!({"content":native["content"],"data":native["data"],"operations":native["operations"]}){
         return Err("E_INTEGRITY: candidate profile is not its actual full operative projection".into());
     }
+    if profile==Profile::Knowledge(1){
+        require_character_identity(&native["records"]["objects"][profile_id]["payload"],identity)?;
+    }
     if let Some(previous)=old{
         if previous.exports.get("asterion.profile").is_none_or(|export|export.object.to_string()!=profile_id){
             return Err("E_IDENTITY: enrichment cannot replace the existing independent profile identity".into());
         }
         if profile==Profile::Knowledge(1){
             let(_,prior,_)=record(writer,previous,profile_id,memory/4)?;
+            require_character_identity(&prior["payload"],identity)?;
             preserve_observed_voice(&prior["payload"],native)?;
         }
     }
@@ -307,6 +342,7 @@ impl NativeSession{
         if reader.manifest().manifest.namespace.to_string()!=candidate["namespace"]||reader.manifest().chunk_digest()?.to_string()!=candidate["manifestChunk"]{
             return Err("E_INTEGRITY: recovered canonical candidate has a different owner or signed manifest".into());
         }
+        require_signed_character_identity(&reader,&state["request"],memory/4,b)?;
         let(hash,size)=digest_locked_file(&mut file,configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: recovered candidate extent")?,b)?;
         if candidate["candidateSha256"]!=hash||candidate["candidateBytes"]!=size{return Err("E_INTEGRITY: actual recovered publication differs from independent reviewed bytes".into());}
         state["publication"]=json!({"path":destination,"namespace":candidate["namespace"],"revision":candidate["revision"],"object":candidate["object"],
@@ -346,6 +382,7 @@ impl NativeSession{
                 if reader.revision().to_string()!=expected||reader.manifest().manifest.namespace!=namespace||reader.manifest().manifest.profile!=Some(profile){
                     return Err("E_CONFLICT: target changed before native Creator staging".into());
                 }
+                require_signed_character_identity(&reader,&state["request"],memory/4,b)?;
                 if reader.commit().committed_end>maximum{return Err("E_RESOURCE_EXHAUSTED: retained target history exceeds the candidate file grant".into());}
                 copy_prefix(Path::new(operative::field(target,"path")?),&temporary,reader.commit().committed_end,work,b)?;Some(reader.manifest().manifest.clone())
             }else{None};
@@ -368,7 +405,7 @@ impl NativeSession{
                         return Err("E_INTEGRITY: emitted operative chunk content identity".into());
                     }
                 }
-                let signed=build(&mut writer,manifest,native,target,&binding,&key,existing.as_ref(),memory,cancel)?;
+                let signed=build(&mut writer,manifest,native,target,&binding,operative::field(&state["request"],"identity")?,&key,existing.as_ref(),memory,cancel)?;
                 let reader=writer.finish(signed,&self.trust,cancel)?;
                 if reader.commit().committed_end>maximum{return Err("E_RESOURCE_EXHAUSTED: actual materialized candidate exceeds target extent".into());}
                 Ok(reader)
@@ -382,6 +419,7 @@ impl NativeSession{
             reader.manifest().manifest.parents!=target["expectedRevision"].as_str().map(Digest::from_str).transpose()?.into_iter().collect::<Vec<_>>(){
             return Err("E_INTEGRITY: actual private candidate owner, derivative or parent".into());
         }
+        require_signed_character_identity(&reader,&state["request"],memory/4,b)?;
         let(hash,size)=digest_file(&stage,maximum,b)?;
         let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual constructed profile export")?.object.to_string();
         state["candidate"]=json!({"candidateFile":stage,"candidateSha256":hash,"candidateBytes":size,"namespace":namespace.to_string(),
@@ -405,6 +443,7 @@ impl NativeSession{
             reader.commit().committed_end!=candidate["candidateBytes"].as_u64().ok_or("E_TYPE: actual candidate byte binding")?{
             return Err("E_STALE: reviewed actual candidate has changed".into());
         }
+        require_signed_character_identity(&reader,&state["request"],memory/4,b)?;
         let parent=destination.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let filename=destination.file_name().ok_or("E_PATH: actual target file name")?;
         let mut name=filename.to_os_string();name.push(".publication.lock");
@@ -426,6 +465,7 @@ impl NativeSession{
                 if !reader.manifest().manifest.parents.contains(&existing.revision())||reader.manifest().manifest.genesis!=existing.manifest().manifest.genesis||reader.manifest().manifest.profile!=existing.manifest().manifest.profile{
                     return Err("E_IDENTITY: actual constructed revision changed its retained independent identity".into());
                 }
+                require_signed_character_identity(existing,&state["request"],memory/4,b)?;
             },_=>return Err("E_CONFLICT: canonical target changed since independent construction admission".into()),
         }
         let expected=candidate["candidateBytes"].as_u64().filter(|size|*size<=maximum).ok_or("E_RESOURCE: exact independently reviewed publication extent")?;

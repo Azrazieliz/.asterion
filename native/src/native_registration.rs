@@ -126,8 +126,17 @@ impl NativeSession{
         let target_memory=target.resident_bytes()?;
         let target_reservation=self.reserve_external(target_memory)?;
         let closure_memory=remaining_registration_memory(saved,&[request_memory,target_memory])?.min(self.available_memory()?);
-        let mut observed=budget.with_memory_cap(closure_memory,|budget|
-            target.observe_neutral(&json!({"history":false,"includeOptional":false,"semanticTables":false}),budget,&cancel))?;
+        let mut observed=budget.with_memory_cap(closure_memory,|budget|{
+            if !q["expectedCharacterIdentity"].is_null(){
+                let identity=operative::field(q,"expectedCharacterIdentity")?;
+                if reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){
+                    return Err("E_IDENTITY: constructed Character registration has the wrong derivative".into());
+                }
+                let row=target.source.record("objects",&object,budget)?.ok_or("E_INCOMPLETE: actual registered K01 profile")?;
+                super::creator::store::require_character_identity(&row["payload"],identity)?;
+            }
+            target.observe_neutral(&json!({"history":false,"includeOptional":false,"semanticTables":false}),budget,&cancel)
+        })?;
         if observed["complete"]!=true||observed["closure"]["complete"]!=true{
             return Err("E_INCOMPLETE: constructed target's actual owned closure".into());
         }
@@ -178,7 +187,7 @@ impl NativeSession{
             "recipient":{"namespace":self.source.namespace(),"revision":self.source.revision()},"receiverUnchanged":true});
         let mut result=json!({"namespace":namespace,"revision":revision,"object":object,"native_type":"asterion.profile","selector":"",
             "lease":lease.id,"lease_epoch":lease.epoch,"generation":generation,"manifestChunk":reader.manifest().chunk_digest()?.to_string(),
-            "receiverUnchanged":true,"registration":attached,"hostView":true});
+            "receiverUnchanged":true,"registration":attached,"hostView":true,"verifiedCharacterIdentity":q["expectedCharacterIdentity"]});
         result["closureObservation"]=closure;
         budget.with_memory_cap(reply_memory,|budget|budget.output(&result))?;budget.check()?;
         // All fallible I/O and allocations are admitted before the capability
