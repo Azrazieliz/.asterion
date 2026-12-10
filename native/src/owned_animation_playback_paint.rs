@@ -7,7 +7,8 @@ use serde_json::json;
 
 struct Probe<'a>{
     id:&'a str, frame:usize, pixel:usize, original:[u8;4], native:[u8;4], limit:u8,
-    original_pixel:Option<[usize;2]>, without_target:Option<[u8;4]>, readback:Option<[u8;4]>,
+    original_pixel:Option<[usize;2]>, without_target:Option<[u8;4]>,
+    rest_projection:Option<&'a Value>, readback:Option<[u8;4]>,
 }
 struct PaintPair<'a>{
     source:&'a str, witness:&'a str, region:&'a str, rest:[usize;2],
@@ -76,13 +77,36 @@ impl<'a> PaintPair<'a>{
                     Some(p)
                 }
             };
-            Ok(Probe{id:label(&row["id"])?,frame,pixel,original,native,limit,original_pixel,without_target,readback:None})
+            let rest_projection=row.get("restFillProjection").filter(|v|!v.is_null());
+            if let Some(projection)=rest_projection{
+                let [x,y]=[pixel%canvas.0 as usize,pixel/canvas.0 as usize];
+                let projected=projection["projectedCenterPx"].as_array().filter(|v|v.len()==2)
+                    .ok_or("E_EVIDENCE: exact derived vector material point")?;
+                if without_target.is_none()||projection["schema"]!="asterion.native-vector-rest-fill-projection/1"
+                    ||projection["restPixel"]!=json!(rest)||projection["targetPixel"]!=json!([x,y])
+                    ||projection["restFillFullyObserved"]!=true
+                    ||!projection["sourceFill"]["layer"].is_string()
+                    ||!matches!(projection["sourceFill"]["collection"].as_str(),Some("regions"|"paths"))
+                    ||projection["sourceFill"]["index"].as_u64().is_none()
+                    ||byte(&projection["observedSourceFillWeightByte"])?==0
+                    ||projected.iter().zip([x,y]).any(|(v,k)|v.as_f64()
+                        .is_none_or(|v|!(v>k as f64&&v<(k+1)as f64))){
+                    return Err("E_EVIDENCE: vector playback lost its native observed rest-to-target fill projection".into());
+                }
+            }
+            Ok(Probe{id:label(&row["id"])?,frame,pixel,original,native,limit,original_pixel,without_target,
+                rest_projection,readback:None})
         };
         let probes=[probe(&value["earlier"])?,probe(&value["later"])?];
         let targeted=probes[0].without_target.is_some()||probes[1].without_target.is_some();
         if targeted&&(probes.iter().any(|p|p.without_target.is_none()||p.original_pixel.is_none())
             ||!probes.iter().any(|p|p.without_target.is_some_and(|without|without!=p.native))){
             return Err("E_EVIDENCE: vector playback requires actual signed target pigment contribution in its observed phases".into());
+        }
+        match (probes[0].rest_projection,probes[1].rest_projection){
+            (None,None)=>{},
+            (Some(a),Some(z)) if a["sourceFill"]==z["sourceFill"]=>{},
+            _=>return Err("E_EVIDENCE: both vector phases must identify the same measured original fill".into()),
         }
         let difference=delta(probes[0].original,probes[1].original);
         let minimum=byte(&value["minimumOriginalColorChange"])?;
@@ -118,6 +142,7 @@ impl<'a> PaintPair<'a>{
         if measured==0{return Err("E_UNACCEPTED: the two separately observed phases collapse into one playback pigment".into());}
         let rows=self.probes.iter().map(|p|json!({"id":p.id,"frame":p.frame,"pixelIndex":p.pixel,
             "actualOriginalPixel":p.original_pixel,"withoutTargetPigmentRgba":p.without_target,
+            "restFillProjection":p.rest_projection,
             "reopenedRgba":p.readback,"maximumRgbaErrorObserved":p.readback.map(|v|delta(v,p.original))})).collect::<Vec<_>>();
         Ok(json!({"schema":"asterion.native-conventional-playback-paint-observation/1","witnessId":self.witness,
             "independentSourceSha256":self.source,"decodedOriginalTrack":self.original_track,

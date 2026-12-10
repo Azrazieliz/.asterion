@@ -499,6 +499,29 @@ impl<'a> GeometryFrame<'a>{
         }
         Ok(Self::Independent{charts,drives,base,lookup_work,scratch})
     }
+    // Evaluate the admitted continuous material map itself. This is separate
+    // from transformed outline construction and does not invert a color match.
+    fn project_point(&self,point:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
+        let projected=match self{
+            Self::Shared{cuts,transforms,chart,..}=>{
+                b.charge(u64::from(cuts.len().max(1).ilog2())+8,c)?;
+                let coordinate=chart.map_or(0.,|map|map.coordinate(point));
+                transforms[cuts.partition_point(|bound|*bound<=coordinate)].point(point)
+            }
+            Self::Independent{drives,base,lookup_work,..}=>{
+                b.charge(*lookup_work,c)?;
+                let mut transformed=base.point(point);
+                for &(delta,map) in drives{
+                    let coordinate=map.coordinate(point);
+                    let (offset,slope)=map.at(coordinate);
+                    for d in 0..2{transformed[d]+=delta[d]*(offset+slope*coordinate);}
+                }
+                transformed
+            }
+        };
+        if projected.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite projected vector material point".into());}
+        Ok(projected)
+    }
     fn apply(&self,part:&mut Value,region:bool,max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let checked=|result:[f64;2],point:[f64;2]|->Result<[f64;2]>{
             if (result[0]-point[0]).hypot(result[1]-point[1])>max_shift*(1.+8.*f64::EPSILON){
@@ -599,7 +622,55 @@ fn resolve_paint_knockout(layers:&[Value],motions:&[Motion],rows:&[Value],region
     resolved.ok_or_else(||"E_EVIDENCE: calibrated vector material has no bound source K06 pigment on actual editable geometry".into())
 }
 #[derive(Clone,Copy)]
-enum PaintMode<'a>{Full,None,Without(&'a PaintKnockout)}
+struct OwnedFill{layer:usize,key:CurveKey}
+#[derive(Clone,Copy)]
+enum PaintMode<'a>{Full,None,Without(&'a PaintKnockout),Tag(OwnedFill)}
+
+// This commutes with source-over alpha compositing. White marks only the
+// chosen fill; black marks every other contributor, including its stroke.
+// Alpha, anti-aliasing, layer order, group opacity and the exact native
+// geometry are unchanged. Non-source-over scenes cannot use this witness.
+fn tag_fill(scene:&mut Value,owner:OwnedFill,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn tag(node:&mut Value,owner:Option<CurveKey>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if node["blend"].as_str().is_some_and(|blend|blend!="normal"){
+            return Err("E_UNIDENTIFIED: source-over required for vector ownership coverage measurement".into());
+        }
+        for (region,field) in [(true,"regions"),(false,"paths")]{
+            for (index,part) in node[field].as_array_mut().into_iter().flatten().enumerate(){
+                b.charge(32,c)?;
+                let white=owner==Some(CurveKey{region,index});
+                let keys=inks(part,region).collect::<Vec<_>>();
+                for key in keys{
+                    let color=&mut part[key];
+                    let ink=crate::neutral_view::illustration_paint_color(color)?;
+                    let level=if white&&matches!(key,"fill"|"color"){1.}else{0.};
+                    b.reserve(128)?;
+                    *color=json!([level,level,level,f64::from(ink.alpha())]);
+                }
+            }
+        }
+        if let Some(children)=node["layers"].as_array_mut(){
+            for child in children{b.charge(4,c)?;tag(child,None,b,c)?;}
+        }
+        Ok(())
+    }
+    // Move the graph aside to tag top-level and each child exactly once.
+    let mut children=std::mem::take(&mut scene["layers"]);
+    tag(scene,None,b,c)?;
+    if let Some(layers)=children.as_array_mut(){
+        for (index,layer) in layers.iter_mut().enumerate(){
+            b.charge(4,c)?;
+            tag(layer,(index==owner.layer).then_some(owner.key),b,c)?;
+        }
+    }
+    scene["layers"]=children;
+    if let Some(background)=scene.get_mut("background"){
+        let ink=crate::neutral_view::illustration_paint_color(background)?;
+        b.reserve(128)?;
+        *background=json!([0.,0.,0.,f64::from(ink.alpha())]);
+    }
+    Ok(())
+}
 fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selection:Option<&BTreeSet<usize>>,
     max_shift:f64,paint:PaintMode<'_>,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
     let source_bytes=crate::native_program::value_bytes(source,b.max_bytes,0)?;
@@ -640,7 +711,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
                     }
                 }
                 multiply_opacity(part,local_opacity,b)?;
-                if !matches!(paint,PaintMode::None)&&matched.iter().any(|m|m.effect==Effect::Pigment){
+                if !matches!(paint,PaintMode::None|PaintMode::Tag(_))&&matched.iter().any(|m|m.effect==Effect::Pigment){
                     let omitted=match paint{
                         PaintMode::Without(target) if target.layer==layer_index&&target.scope.contains(key)=>Some(&target.drivers),
                         _=>None,
@@ -657,6 +728,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
         whole.release(b);
         drop(universal);drop(matched);b.release(shared_scratch);
     }
+    if let PaintMode::Tag(owner)=paint{tag_fill(&mut value,owner,b,c)?;}
     if let Some(scope)=selection {
         let layers=std::mem::take(&mut value["layers"]).as_array_mut().map(std::mem::take)
             .ok_or("E_INVARIANT: exact editable source layer partition")?;
@@ -681,6 +753,66 @@ fn render(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selectio
     let image=b.with_live_scope(|b|materialize(source,actions,motions,frame,selection,max_shift,PaintMode::Full,b,c))?;
     b.reserve((image.as_raw().capacity()as u64).checked_add(128).ok_or("E_LIMIT: retained vector sample")?)?;
     Ok(image)
+}
+
+fn observe_rest_fill(source:&Value,layers:&[Value],actions:&[Action],motions:&[Motion],target:&PaintKnockout,
+    rest:[usize;2],out:[usize;2],frame:usize,max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if source.get("transform").is_some(){
+        return Err("E_UNIDENTIFIED: source-canvas rest witness needs untransformed native root".into());
+    }
+    let Scope::Curves(curves)=&target.scope else{return Err("E_INVARIANT: resolved vector fill scope".into());};
+    let original=&layers[target.layer];
+    let mut matched=None;
+    let [rx,ry]=rest;
+    let [x,y]=out;
+    b.reserve((motions.len()as u64).checked_mul(8).ok_or("E_LIMIT: vector point driver references")?)?;
+    let mut local=Vec::new();local.try_reserve_exact(motions.len())?;
+    for &key in curves{
+        b.charge(motions.len()as u64+1,c)?;
+        let part=&original[if key.region{"regions"}else{"paths"}][key.index];
+        if !inks(part,key.region).any(|ink|matches!(ink,"fill"|"color")){continue;}
+        local.clear();
+        local.extend(motions.iter().filter(|m|m.layer==target.layer&&m.scope.contains(key)));
+        if !local.iter().any(|m|target.drivers.contains(&m.index)){continue;}
+        let derived=b.with_live_scope(|b|->Result<Option<Value>>{
+            let action=actions.iter().find(|action|action.layer==target.layer);
+            let map=GeometryFrame::compose(action,&local,frame,max_shift,b,c)?;
+            let projected=map.project_point([rx as f64+0.5,ry as f64+0.5],b,c)?;
+            map.release(b);
+            // Do not publish a point at a sample boundary where the
+            // represented geometric rounding could change cell ownership.
+            let inside=|v:f64,cell:usize|{
+                let eps=16.*f64::from(f32::EPSILON)*v.abs().max(1.);
+                v>cell as f64+eps&&v<(cell+1)as f64-eps
+            };
+            if !inside(projected[0],x)||!inside(projected[1],y){return Ok(None);}
+            let owner=OwnedFill{layer:target.layer,key};
+            let rest_supported=b.with_live_scope(|b|{
+                let image=materialize(source,&[],&[],0,None,max_shift,PaintMode::Tag(owner),b,c)?;
+                let px=image.get_pixel(u32::try_from(rx)?,u32::try_from(ry)?).0;
+                Ok(px==[255,255,255,255])
+            })?;
+            if !rest_supported{return Ok(None);}
+            let coverage=b.with_live_scope(|b|{
+                let image=materialize(source,actions,motions,frame,None,max_shift,PaintMode::Tag(owner),b,c)?;
+                let px=image.get_pixel(u32::try_from(x)?,u32::try_from(y)?).0;
+                // The native renderer exposes straight alpha. Convert the
+                // white tag to a conservative premultiplied byte weight.
+                Ok(u16::from(px[0])*u16::from(px[3])/255)
+            })?;
+            if coverage==0{return Ok(None);}
+            Ok(Some(json!({"schema":"asterion.native-vector-rest-fill-projection/1",
+                "sourceFill":{"layer":original["id"],"collection":if key.region{"regions"}else{"paths"},"index":key.index},
+                "restPixel":rest,"projectedCenterPx":projected,"targetPixel":out,
+                "observedSourceFillWeightByte":coverage,"restFillFullyObserved":true})))
+        })?;
+        if let Some(result)=derived{
+            if matched.is_some(){return Err("E_UNIDENTIFIED: no unique original vector fill for this material point".into());}
+            b.reserve(1024)?;
+            matched=Some(result);
+        }
+    }
+    matched.ok_or_else(||"E_EVIDENCE: original vector fill has no independently observed rest-to-target coverage".into())
 }
 
 fn verify_unaffected(source:&Value,old:&[Action],current:&[Action],motions:&[Motion],edited:&BTreeSet<usize>,
@@ -826,7 +958,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     }
     let area=w.checked_mul(h).ok_or("E_LIMIT: vector frame area")?;
     let bytes_per_frame=area.checked_mul(4).ok_or("E_LIMIT: exact observed vector RGBA bytes")?;
-    let mut paint_addresses=BTreeMap::<usize,BTreeMap<Option<&str>,BTreeSet<usize>>>::new();
+    let mut paint_addresses=BTreeMap::<usize,BTreeMap<Option<&str>,BTreeMap<usize,Option<[usize;2]>>>>::new();
     let mut knockouts=BTreeMap::<&str,(&[Value],PaintKnockout)>::new();
     let mut paint_count=0usize;
     if !input["paintObservation"].is_null(){
@@ -871,7 +1003,15 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
                 }
                 _=>return Err("E_EVIDENCE: targeted vector pigment needs its material and law roster".into()),
             };
-            if !paint_addresses.entry(frame).or_default().entry(region).or_default().insert(pixel){
+            let rest=address.get("restPixel").map(|value|->Result<_>{
+                let row=value.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: exact calibrated vector rest texel")?;
+                let result=[usize_value(&row[0])?,usize_value(&row[1])?];
+                if region.is_none()||result[0]>=w||result[1]>=h{
+                    return Err("E_BINDING: exact calibrated vector material and canvas extent".into());
+                }
+                Ok(result)
+            }).transpose()?;
+            if paint_addresses.entry(frame).or_default().entry(region).or_default().insert(pixel,rest).is_some(){
                 return Err("E_EVIDENCE: distinct actual emitted vector paint addresses within each signed target".into());
             }
             paint_count+=1;
@@ -879,23 +1019,27 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     }
     let paint_sample=|frame:usize,image:&image::RgbaImage,b:&mut Budget|->Result<Vec<Value>>{
         let Some(targets)=paint_addresses.get(&frame) else{return Ok(Vec::new());};
-        let count=targets.values().map(BTreeSet::len).sum::<usize>();
-        b.reserve((count as u64).checked_mul(1536).ok_or("E_LIMIT: retained vector paint samples")?)?;
+        let count=targets.values().map(BTreeMap::len).sum::<usize>();
+        b.reserve((count as u64).checked_mul(3072).ok_or("E_LIMIT: retained vector paint samples")?)?;
         let mut rows=Vec::new();rows.try_reserve_exact(count)?;
         for (&region,pixels) in targets{
             b.with_live_scope(|b|{
-                let mode=if let Some(region)=region{
-                    PaintMode::Without(&knockouts.get(region).ok_or("E_INVARIANT: resolved calibrated pigment target")?.1)
-                }else{PaintMode::None};
+                let target=region.map(|region|knockouts.get(region)
+                    .map(|pair|&pair.1).ok_or("E_INVARIANT: resolved calibrated pigment target")).transpose()?;
+                let mode=target.map_or(PaintMode::None,PaintMode::Without);
                 let alternative=materialize(source,&actions,&motions,frame,None,max_shift,mode,b,c)?;
-                for &pixel in pixels{
+                for (&pixel,&rest) in pixels{
                     b.charge(32,c)?;
                     let(x,y)=(u32::try_from(pixel%w)?,u32::try_from(pixel/w)?);
                     let actual=image.get_pixel(x,y).0;
                     let without=alternative.get_pixel(x,y).0;
                     rows.push(if let Some(region)=region{
+                        let projection=if let (Some(rest),Some(target))=(rest,target){
+                            observe_rest_fill(source,layers,&actions,&motions,target,rest,
+                                [pixel%w,pixel/w],frame,max_shift,b,c)?
+                        }else{Value::Null};
                         json!({"frame":frame,"pixelIndex":pixel,"rgba":actual,
-                            "materialRegion":region,"withoutTargetPigmentRgba":without})
+                            "materialRegion":region,"withoutTargetPigmentRgba":without,"restFillProjection":projection})
                     }else{json!({"frame":frame,"pixelIndex":pixel,"rgba":actual,"withoutClippedPigmentRgba":without})});
                 }
                 Ok(())
@@ -948,7 +1092,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         // debit its transient JSON Value representation before assembly.
         let bytes=(bytes_per_frame as u64).checked_mul(std::mem::size_of::<Value>()as u64+1)
             .and_then(|bytes|bytes.checked_add(8192)).ok_or("E_LIMIT: selected vector byte projection")?;
-        b.reserve(bytes.checked_add((paint_observation.len()as u64).checked_mul(1536)
+        b.reserve(bytes.checked_add((paint_observation.len()as u64).checked_mul(3072)
             .ok_or("E_LIMIT: selected native paint samples")?).ok_or("E_LIMIT: selected frame and paint residency")?)?;
         b.charge(bytes_per_frame as u64,c)?;
         let rgba=Value::Array(image.into_raw().into_iter().map(|byte|Value::from(u64::from(byte))).collect());
@@ -972,7 +1116,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     b.reserve((frames as u64+1).checked_mul(256).ok_or("E_LIMIT: vector frame receipts")?)?;
     let mut hashes=Vec::<String>::new();let mut protected_frames=0;let mut protected_pixels=0_u64;
     let mut paint_observations=Vec::new();
-    b.reserve((paint_count as u64).checked_mul(1536).ok_or("E_LIMIT: native paint cohort receipt residency")?)?;
+    b.reserve((paint_count as u64).checked_mul(3072).ok_or("E_LIMIT: native paint cohort receipt residency")?)?;
     for k in 0..=frames{
         let observed=b.with_live_scope(|b|{
             let image=render(source,&actions,&motions,k,None,max_shift,b,c)?;
@@ -1127,6 +1271,24 @@ mod future {
         assert_eq!(sample["withoutTargetPigmentRgba"],json!([128,64,0,255]));
         assert_eq!(sample["materialRegion"],json!("target-ink"));
         assert!(sample.get("actualRestPixel").is_none());
+        let mut layered=signed.clone();
+        layered["paintObservation"][0]["restPixel"]=json!([4,5]);
+        layered["source"]["layers"][1]["regions"][0]=json!({
+            "points":[[8.75,3.],[11.,3.],[11.,8.],[8.75,8.]],
+            "fill":"#ffffff","closed":true});
+        let observed=run(&program,&layered,&mut Budget::new(16<<20,16<<20),&cancel)?;
+        let projection=&observed["observation"]["paintSamples"][0]["restFillProjection"];
+        assert_eq!(projection["sourceFill"],json!({"layer":"moving-ink","collection":"regions","index":0}));
+        assert_eq!(projection["restPixel"],json!([4,5]));
+        assert_eq!(projection["projectedCenterPx"],json!([8.5,5.5]));
+        assert_eq!(projection["targetPixel"],json!([8,5]));
+        let weight=projection["observedSourceFillWeightByte"].as_u64().unwrap();
+        assert!(weight>0&&weight<255);
+        layered["paintObservation"][0]["restPixel"]=json!([3,5]);
+        assert!(run(&program,&layered,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
+        layered["paintObservation"][0]["restPixel"]=json!([4,5]);
+        layered["source"]["layers"][1]["regions"][0]["points"]=json!([[8.,3.],[11.,3.],[11.,8.],[8.,8.]]);
+        assert!(run(&program,&layered,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
         signed["paintObservation"][0]["materialRegion"]=json!("other-stroke");
         assert!(run(&program,&signed,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
         assert_eq!(output["observation"]["closed"],true);

@@ -102,6 +102,10 @@ def functions(namespace,entries,plan):
     phase=L([("native",At(Require(Q("eq",Len(native_match),C(1)),native_match,"actual-retained-vector-pixel-at-enrolled-phase"),C(0))),
         ("originalRgba",G(actual,"/visibleRgba")),("nativeRgba",G(native,"/rgba"))],
         Require(Both(Q("eq",At(V("originalRgba"),C(3)),C(255)),Q("eq",At(V("nativeRgba"),C(3)),C(255)),
+            Q("eq",G(native,"/restFillProjection/schema"),C("asterion.native-vector-rest-fill-projection/1")),
+            Q("eq",G(native,"/restFillProjection/restPixel"),G(calibration,"/claim/restPixel")),
+            Q("eq",G(native,"/restFillProjection/restFillFullyObserved"),C(True)),
+            Q("gt",G(native,"/restFillProjection/observedSourceFillWeightByte"),C(0)),
             Q("le",max_delta(V("originalRgba"),V("nativeRgba")),G(probe,"/maximumVisibleRgbaError"))),
             R(id=G(probe,"/id"),frame=G(probe,"/frame"),pixelIndex=G(probe,"/pixelIndex"),
                 actualOriginalPixel=G(actual,"/originalPixel"),
@@ -109,12 +113,15 @@ def functions(namespace,entries,plan):
                 maximumAllowedRgbaError=G(probe,"/maximumVisibleRgbaError"),
                 region=G(calibration,"/claim/materialRegion"),calibratedRestPixel=G(calibration,"/claim/restPixel"),
                 withoutTargetPigmentRgba=G(native,"/withoutTargetPigmentRgba"),
+                restFillProjection=G(native,"/restFillProjection"),
                 actualK06PixelContribution=Q("ne",V("nativeRgba"),G(native,"/withoutTargetPigmentRgba"))),
             "actual-vector-native-rgba-must-match-independent-original-visible-phase"))
     comparison=L([("phases",Map(G(calibration,"/probes"),phase,"probe"))],
         Require(Both(Q("ge",max_delta(G(At(V("phases"),C(0)),"/independentVisibleRgba"),
             G(At(V("phases"),C(1)),"/independentVisibleRgba")),G(calibration,"/claim/minimumColorChange")),
-            Either(G(At(V("phases"),C(0)),"/actualK06PixelContribution"),G(At(V("phases"),C(1)),"/actualK06PixelContribution"))),
+            Either(G(At(V("phases"),C(0)),"/actualK06PixelContribution"),G(At(V("phases"),C(1)),"/actualK06PixelContribution")),
+            Q("eq",G(At(V("phases"),C(0)),"/restFillProjection/sourceFill"),
+                G(At(V("phases"),C(1)),"/restFillProjection/sourceFill"))),
             R(schema=C("asterion.native-playback-temporal-paint/1"),witnessId=G(calibration,"/id"),
                 materialRegion=G(calibration,"/claim/materialRegion"),restPixel=G(calibration,"/claim/restPixel"),
                 minimumOriginalColorChange=G(calibration,"/claim/minimumColorChange"),
@@ -148,6 +155,7 @@ def addresses(witness):
     project=lambda row:Map(G(row,"/calibration/probes",C([])),
         R(frame=G(V("item"),"/frame"),pixelIndex=G(V("item"),"/pixelIndex"),
             materialRegion=G(row,"/calibration/claim/materialRegion"),
+            restPixel=G(row,"/calibration/claim/restPixel"),
             pigmentDrivers=G(row,"/calibration/claim/pigmentDrivers")))
     cohort=G(witness,"/witnesses",C(None))
     all_rows=T(Q("eq",cohort,C(None)),project(witness),
@@ -167,6 +175,7 @@ def reopened(receipt,comparison):
                 for key in ("id","frame","pixelIndex")),
                 Q("eq",G(At(probes,C(i)),"/actualOriginalPixel",C(None)),G(G(p,"/"+phase),"/actualOriginalPixel",C(None))),
                 Q("eq",G(At(probes,C(i)),"/withoutTargetPigmentRgba",C(None)),G(G(p,"/"+phase),"/withoutTargetPigmentRgba",C(None))),
+                Q("eq",G(At(probes,C(i)),"/restFillProjection",C(None)),G(G(p,"/"+phase),"/restFillProjection",C(None))),
                 Q("eq",G(At(probes,C(i)),"/reopenedRgba"),G(G(p,"/"+phase),"/actualRgba")),
                 Q("le",G(At(probes,C(i)),"/maximumRgbaErrorObserved"),G(G(p,"/"+phase),"/maximumAllowedRgbaError")))
                 for i,phase in enumerate(("earlier","later"))])
