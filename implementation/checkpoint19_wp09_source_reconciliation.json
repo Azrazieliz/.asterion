@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "cc5f858726896255e2ac2594260927c804a9bb04",
+  "sourceAnchor": "c29df2dc9dc6ce53cf2bda6a5c2bf41c5715a378",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -22,35 +22,60 @@
   "pending": {
     "wp04": {
       "branch": "implementation/wp04-geometry-motion",
-      "observedHead": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
+      "observedHead": "c0f3b1228091c2e0102f1cbb709c00cd27a6909f",
       "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
-      "pathsChanged": 323,
-      "uniquePaths": 304,
+      "pathsChanged": 697,
+      "uniquePaths": 655,
       "identicalPaths": 0,
       "overlapPaths": [
         "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
         "asterion/owned/artwork_motion_native.py",
         "asterion/owned/closure_native.py",
+        "asterion/owned/conformance.py",
         "asterion/owned/construction_native.py",
+        "asterion/owned/conventional_observation.py",
         "asterion/owned/executable_providers.py",
+        "asterion/owned/experiment_authority.py",
+        "asterion/owned/full_product_validation.py",
+        "asterion/owned/illustration_continuation_native.py",
+        "asterion/owned/illustration_native.py",
         "asterion/owned/motion_native.py",
         "asterion/owned/motion_verification_native.py",
+        "asterion/owned/native_corpus.py",
+        "asterion/owned/native_experiments.py",
+        "asterion/owned/preparation_native.py",
         "asterion/owned/production_native.py",
+        "asterion/web/studio.js",
         "implementation/checkpoint19_coverage.json",
         "implementation/checkpoint19_remaining_source_defects.json",
         "native/Cargo.toml",
+        "native/android/src/org/asterion/runtime/PackageView.java",
+        "native/src/native_action_forms.rs",
+        "native/src/native_action_tasks.rs",
+        "native/src/native_corpus_acquisition.rs",
+        "native/src/native_corpus_assets.rs",
+        "native/src/native_creator_source.rs",
         "native/src/native_kernels.rs",
+        "native/src/native_nexus_corpus.rs",
         "native/src/native_program.rs",
+        "native/src/native_session.rs",
+        "native/src/native_tasks.rs",
+        "native/src/neutral_view.rs",
         "native/src/operative/tasks.rs",
         "native/src/owned_codec.rs",
-        "native/src/owned_image_stream_tests.rs",
         "native/src/owned_image_stream.rs",
-        "native/src/owned_video.rs"
+        "native/src/owned_image_stream_tests.rs",
+        "native/src/owned_video.rs",
+        "tests/test_experiment_authority.py",
+        "tests/test_native_corpus_acquisition.py"
       ],
       "handoff": false,
       "source": "implementation/checkpoint19_wp04_continuation.md",
-      "observedSourceTail": "st match exactly. See `native/src/owned_animation_material_continuity.rs`.\n- `131bfd055344a919bf62081ea0eb77b35c8f7364`: Spatial aggregate actions reject duplicate matching groups regardless of amount and release per-group scratch on every outcome. See `native/src/owned_spatial_action_program.rs`.\n- `0a1e59761c5e902e602ef3b009158bafed1537fd`: Liquid journal independently requires actual enrolled subarea-energy observations and rejects a substituted flat-cell energy receipt. See `native/src/owned_mechanics_fluid_stage.rs`.\n\nSource closure is not established by the admitted routes above. Open next source obligations: relative changing-axis Character articulation and independently reusable equipment/materials, continuing E03 arbitrary articulated shading/export beyond the current control domains, rotating/deforming and frictional load with general collision schedules, time-varying/coupled multibody replay and arbitrary immersed hull/flow, and autonomous broad native 2D dynamic layered reconstruction and continuity. D08–D10/D24 frozen scenarios and applicable independent G gate source still require integration beyond scope-specific fixtures. No builds, tests, CI, product execution, acquisition, training, or device operations were performed. WP09 remains at 1682607deec030a3fd6dbe8dabcad02765bf2fdc.\n\n### Assigned WP04 continuation — general retained articulation and actual independent media authority\n\nParallel ownership: WP04 only (K01, K06, E03, E04 and their specific D/G/ASRC work). WP09 and remaining derivatives are assigned to a separate conversation; no modifications there by this session.\n\nSource-only checkpoint: `051d408b7d7b3ac1b68ffa4712e7489fec2dd99d`. Fifteen commits beyond `68ae4ed9ad020645f9cca288d217226333ba40a5`; previous nine-commit E04 batch is also recorded below. Exact committed source cuts:\n\n- `68ae4ed9ad020645f9cca288d217226333ba40a5`: E04 nine-commit batch since ebf543703b278c3939c66333cc975267a9240da1: actual ordered multilayer raster composition, exact unchanged rays, alpha-bearing source-material isolation and independent conventional readback fixtures. See `asterion/owned/artwork_motion_native.py`.\n- `29c7f829a913cacadd12fd94061ca4497d499910`: Reusable directed retained joint hierarchy using actual local shortest-arc rotation, positive scale, translation and inverse-bind composition; separately replay both endpoints. See `native/src/owned_skin_cap_direct.rs`.\n- `b1ad5499909f5bfef953308f31c401a6885cb661`: Native retained skin path integration. See `native/src/owned_skin.rs`.\n- `0a862bd5dbea998fea6b3a51bc1c428146833546`: K01 actual articulated local TRS sweep observes signed timed samples and checks directed full shell over admitted subdivisions. See `native/src/owned_character_attached_rig_sweep.rs`.\n- `765ef505ce5003ce05a650286f88e94290a5ca75`: Combined body independently binds actual changing joint axes, mixed influence rows, rational rest enclosures, measured timed vertices and each seam side. See `native/src/owned_character_attached_rig.rs`.\n- `cb6ef65501cac53409a148aa40fcd4c6cabacd21`: Structural fixed similarity-chain proof for independently admitted rigid equipment mounting. See `native/src/owned_skin_cap_direct.rs`.\n- `3c616472ca0e2920c72ed733efd8549cc1a024b9`: Independently enrolled carried equipment uses the same actual articulated path and mount law, with complete body/equipment shell observation. See `native/src/owned_character_carried_equipment.rs`.\n- `d5a30af109833cc7e1fef33102c39bfc51fa9b89`: Rigid mount Gram tolerance remains invariant under changing rotation axes. See `native/src/owned_character_carried_equipment.rs`.\n- `80a251035d0d5e8a269607d928b7b509eda90a6b`: Future independent changing-axis mixed skin and conflict readback fixture authored. See `native/src/owned_character_attached_rig.rs`.\n- `2805c9651f0ad2b47ca5be94432d73b6a19d135c`: Use separate signed continuous sweep pair budget. See `native/src/owned_character_attached_rig.rs`.\n- `663475cd97dcb2ce6a998723e4864d0fd36e9d4f`: Future independent timed moving-joint mounted equipment readback and adverse disagreement fixture authored. See `native/src/owned_character_carried_equipment.rs`.\n- `ee17d9f6516a862698098d4bf57a6de5e3030f81`: D08 visible and occluded study verification reopens actual signed original independently of staged before art; scoped anatomical side and orientation participate in the trigger and native target checks. See `asterion/knowledge_character_studies.py`.\n- `a358d1a0807bbb3a5b4defd91f1dbe4005e10e32`: Future adverse regression rejects identical forged artwork in both staged snapshots and mirrored native visible anchor. See `tests/test_character_native_studies.py`.\n- `0b7a9b3849b0bdfd6b8c5dd8ceeb2418d191e274`: E04 exact unchanged frame shortcut now checks actual ambiguous-depth rays once where necessary, instead of skipping geometry authority; static and conflicting cases authored. See `native/src/owned_artwork_raster.rs`.\n- `86f2be1ee7eb2de6c67226969069fc91fcc570b6`: Use actual unittest assertion API in future D08 fixture. See `tests/test_character_native_studies.py`.\n- `051d408b7d7b3ac1b68ffa4712e7489fec2dd99d`: Preserve enrolled anatomical side vocabularies instead of introducing additional fixed side categories. See `asterion/knowledge_character_studies.py`.\n\nRemaining assigned work (not a source-complete handoff):\n\n- K01: independently observed retained hierarchical articulation and mounted equipment sweeps now have a general directed local TRS path in the admitted finite source domain. Independent full-body/equipment acquisition, multiple inferred regions, uncertain/noncoincident semantic correspondence, pose-dependent material and broader reusable representation binding still require source closure.\n- E03: general protected articulated retessellation, nonlinear constitutive geometry and independently reopened material/geometry equivalence beyond existing admitted paths remain source-open.\n- K06/E04: state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, required moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain source-open.\n- E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open. Exact observed layered reuse is not proof of unseen content.\n- ASRC-008, assigned K01/K06 portions of ASRC-012 and WP04 D08/D09/D10/D24 and applicable independent G gate portions of ASRC-013 remain open. No source fixture, product execution or quality acceptance is claimed. WP09 integration and other derivatives belong to the separate conversation; no changes to WP09 by this work.\n\nNo product execution, builds, compilation, tests, CI execution, acquisition, training, inference, migration, deployment or device operations. Authored fixtures require subsequent authorization; this checkpoint is not a runtime or quality verdict.\n"
+      "observedSourceTail": "Current specialist continuation remains source-open. Exact pinned continuation at WP04 head is controlling evidence; inspect source against Checkpoint 19 rather than relying on historical summaries.",
+      "integrationAuthorizedWithoutHandoff": true,
+      "integrationState": "not-integrated; manifest correction committed; candidate staging only"
     }
   },
   "mergeBases": {
@@ -230,6 +255,10 @@
     [
       "cc5f858726896255e2ac2594260927c804a9bb04",
       "[skip ci] Independently derive exact original media window validity before acquisition masks"
+    ],
+    [
+      "c29df2dc9dc6ce53cf2bda6a5c2bf41c5715a378",
+      "[skip ci] Preserve WP04 GLTF feature requirements in the WP09 integration manifest"
     ]
   ],
   "sourceAudit": {
@@ -743,6 +772,882 @@
         ]
       ],
       "sourceFrontier": "Image/audio/video edge validity independently derived before acquisition masks; source coverage and WP04 handoff remain open."
+    },
+    "wp04IntegrationPreparation": {
+      "state": "incomplete-semantic-integration-not-merged",
+      "base": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "wp04Head": "c0f3b1228091c2e0102f1cbb709c00cd27a6909f",
+      "wp09OriginalHead": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+      "wp09ManifestCheckpoint": "c29df2dc9dc6ce53cf2bda6a5c2bf41c5715a378",
+      "method": "Complete recursive tree comparison by path/blob/mode/type; first-pass three-way source hunks, selected explicit source overlap reconciliation; no product execution. This is not a complete semantic audit.",
+      "treeComparison": {
+        "wp04ChangedPaths": 697,
+        "wp04Only": 655,
+        "wp09Only": 212,
+        "divergent": 42,
+        "newWp04Files": 582
+      },
+      "committedSourcePaths": [
+        "native/Cargo.toml"
+      ],
+      "stagedCandidateCount": 24,
+      "unresolvedPathCount": 17,
+      "candidateWarning": "Candidate blobs are uncommitted, not admitted as coherent source, not fully semantically reviewed and may not remain reachable; recompute from exact inputs if unavailable. Some nonoverlap candidates are identical to the existing WP09 blob and require semantic review of counterpart changes, not claims of added capability.",
+      "threeWayInputs": [
+        {
+          "path": "asterion/knowledge_motion.py",
+          "base": {
+            "sha": "b51adf90d6f8b633132d0690817b8fa2c5bbdc43",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "7754ce1c714b0962af722f7329dc898cc5d0ac69",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "efb330e0c3b81e6c437ef223f80e1d53fba83adb",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "908a551831473647715d6cd80032c41a13427345"
+        },
+        {
+          "path": "asterion/knowledge_motion_samples.py",
+          "base": {
+            "sha": "70e699c5b7c31f1db176f340b58b55233751166a",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "a50e14e7459b3ae2dffb213f69f855b1567b6646",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "a620b73c8e8952315183750c3ca14e2373a17344",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "deac815695dc1542ca45f511e09f757400d353e7"
+        },
+        {
+          "path": "asterion/knowledge_providers.py",
+          "base": {
+            "sha": "9c4ed853d8ef5884c7424644c47ea2934dd7b986",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "5660cbaeb7ffe5b44e1f2462e50e3f6e533dde18",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "4f30743f394c0a418ec288ff2228108e75954e2f",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "1a8534a39c5664e6023b1da432d593e0b96f34cc"
+        },
+        {
+          "path": "asterion/owned/artwork_motion_native.py",
+          "base": {
+            "sha": "6f579b3ec29e026f87dcc7d033721f94da79f8f9",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "2f43c92e763e55f7c5c8d7f0d2eb867afca5e70c",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "f6f5a6dad2783ff125e188624db3e152574d0b15",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Reconcile owner clock, intensity, exact physical scope and WP04 placement/phase before trajectory realization."
+        },
+        {
+          "path": "asterion/owned/closure_native.py",
+          "base": {
+            "sha": "b41e306648be1cfeceb6edc5bd67433024da19c0",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "1530480be81d0ffcf313633b97fc1b057f3533ad",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "057854bb38d438b5e907874c95bf63adce9f2bdf",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "72f131ed7cd506b36f9bd797f10f0c1e44d2b5a7"
+        },
+        {
+          "path": "asterion/owned/conformance.py",
+          "base": {
+            "sha": "f07b6ffddbc46dcc22a8cee7ea8d3a0f5926c671",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "e18cdef7c3b52fda1d3a1ba501aa93949d9e4e39",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "00546aee520e5475e9e9c6149938341590b9d341",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Combine projected frame storage inventory and 16-bit NumPy sample accounting; retain independent still presentation and projected frame API."
+        },
+        {
+          "path": "asterion/owned/construction_native.py",
+          "base": {
+            "sha": "b99fd31f219c461c7b7a4d1181d89dfa06f87a22",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "7123a822e42f9e99b9a73cc6fa0151090ebfa61c",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "80e7135cbc986499dddd1b16def1fa7ea3f35e8e",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "0f9af3b84eb824d8c6dcda32b0e4d031e61de016"
+        },
+        {
+          "path": "asterion/owned/conventional_observation.py",
+          "base": {
+            "sha": "e8ab2a9d5c3a9e8ccbf799bfb69b53ff0f92f6d4",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "7f319974fad8bab94c7f320adf43ea4c42e1dba9",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "04271e460b854345ec5c060c4acee73af4f9415e",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "c8eab9d6ed69dca95f7265b0c8b1301d9b6ce7ef"
+        },
+        {
+          "path": "asterion/owned/executable_providers.py",
+          "base": {
+            "sha": "4e45edb6b21c569fb35382382ff6eac048bc7ea9",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "4a2fdf84aee8d93565ada4364c28bdb3c38b9a74",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "f445ca2cd125c803ed9639047b8ac0ba59e574d9",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Unify codec metadata and output registrations, vector/spatial actions, owner-selected motion timing, K06 acquisition, E01/E02 visual and E04 planar defaults."
+        },
+        {
+          "path": "asterion/owned/experiment_authority.py",
+          "base": {
+            "sha": "b7ef435b6c1564a4a6f76f877a511b41ed8d3894",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "90f882cac30bc8094c1d77aff89424c151fcf503",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "74259e2c33812607915a772cf783b6b0dfa8bbc1",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "2eafcff27f00d334de25f2ea46307e55656a5ba3"
+        },
+        {
+          "path": "asterion/owned/full_product_validation.py",
+          "base": {
+            "sha": "75eb4f676b168241fc450b3523f99ad9399a1d97",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "8f1e0fe588d32c57609a40918d88f22e683f5548",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "cde10e9b7d15291b41c60a65706d67d6ee41c7c0",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Bind WP04 scenario enrollment and frame projection into WP09 retained process trials, recovery and independent evidence checks."
+        },
+        {
+          "path": "asterion/owned/illustration_continuation_native.py",
+          "base": {
+            "sha": "e73d2b4c37a2178e613361d7b3caa99a42013c95",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "2d05a78a58ce9d895d83b83099f4071452bf1a3d",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "5ee77d559b1b05729447df4aabc042dac0a10338",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "961ed75dd473dfe694769bf3ab8ee458b4b17d55"
+        },
+        {
+          "path": "asterion/owned/illustration_native.py",
+          "base": {
+            "sha": "79e09ff8a8eddafd1ecb8e58598c65c914cbf025",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "24fee02fc0cac850edec6fd59f3012819c253da1",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "a883e93d345f560b2d89a70359dc24550f572a74",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "027d53af7fb66ea26fd3c57ccd9e57a61e979da5"
+        },
+        {
+          "path": "asterion/owned/motion_native.py",
+          "base": {
+            "sha": "a33615fecc7214bae2bb9c3e366f01ff659fdd0b",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "098096a170060044ccceb043d6344bad973ad830",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "8aea4e00898a80772aa90d4cb86bd387f1b70832",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Apply requested duration, loop policy and owner periods before event scheduling and candidate acceptance; retain exact event assessment."
+        },
+        {
+          "path": "asterion/owned/motion_verification_native.py",
+          "base": {
+            "sha": "8c0ee5fe56b07eb1a271fb20061d36bffba511fb",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "cad4eb2485a674982468da57a085f76dfe9f8e82",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "9ccb9d5694f459aebf865f3b780e450a4e9c9503",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "4559ea80f87825b350da6909f46df5a060f57e59"
+        },
+        {
+          "path": "asterion/owned/native_corpus.py",
+          "base": {
+            "sha": "5f5f344f87eccfbba0e84201e8695a673b9e0948",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "7ebc36a5e38d1d95a894f2f9fa2c94c0fbfb39ac",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "2a7656f4c39a57e14c88606d99224945e623ca10",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "fb46ced49f7261c9a3d2c752f4ba4f48558ed75f"
+        },
+        {
+          "path": "asterion/owned/native_experiments.py",
+          "base": {
+            "sha": "a580b34dc91958351cd4af2b6d8a24bb768fe454",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "05206e52757aeaac1911aee796099a98630a82ec",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "966668dda656a3ab6c186d61a3930139a8b8a1bc",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Integrate WP04 D/G scenario runners with WP09 retained process invocation, authenticated artifact capture, original source binding, submission prefixes and recovery."
+        },
+        {
+          "path": "asterion/owned/preparation_native.py",
+          "base": {
+            "sha": "8b11908de4592c853a522595549916830a0407a2",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "b2d58fdb4bb43a7859a667de8ce0b3bbea5b473b",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "7d9233d9e774ca6bfa9b7ba6b71326fc6f67137c",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Preserve WP09 bounded image/audio/video windows and WP04 pre-admitted exact geometry/native source locator; verify read helper contracts."
+        },
+        {
+          "path": "asterion/owned/production_native.py",
+          "base": {
+            "sha": "4dde71fecd62cf18e4add51cf27d1392119bdf91",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "2846b474f99818cb8f86291b94a5de2c12e975ae",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "1e4d99c045fa8860c2c148dbd8bdc062694a74c4",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Reconcile authenticated pinned original resource readers, full-byte hash/MIME checks and preflight; preserve WP04 source pins and short animation with WP09 visual correction and bounded conditioning."
+        },
+        {
+          "path": "asterion/web/studio.js",
+          "base": {
+            "sha": "452cbb656a7909460885c51facb3e94d81efb6eb",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "c4867921d630d31d852044fc88a870b8b5fa5677",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "c5fb7b980d5d1b2ae31d90b29484cf1c1b8e1d5c",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Rebind WP04 vector, retained scene, spatial selection and save actions into WP09 result panels and dynamic form state."
+        },
+        {
+          "path": "implementation/checkpoint19_coverage.json",
+          "base": {
+            "sha": "a0147386969c202b3d47da2d5876bced2a251670",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "c81627f416a40152610176978a7228280d6e179b",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "379f23cfdda086773f656f33229c94d2e7dc99c9",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Reconcile requirement rows by normative identity, retaining both source histories and open qualification status; update only after actual integrated audit."
+        },
+        {
+          "path": "implementation/checkpoint19_remaining_source_defects.json",
+          "base": {
+            "sha": "020f65120d28208f9faf8f6ceb983ec626092715",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "ec0805fe1b6c56ae8260f25080a9da2b8d4f4bdd",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "eb4131bf6c1b67168609430ebb6bff3dc4bddb22",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Retain both WP04 and WP09 evidence and open ASRC-007/008/012/013; do not close by textual merge."
+        },
+        {
+          "path": "native/Cargo.toml",
+          "base": {
+            "sha": "d341bc451519995b8dd44f402e864649cce3e18b",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "72acab59e905bf4e35c443a14dd2af2af211aca2",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "9af93f07255feef89a5ca30fef582987ca3f06a3",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "committed-preparatory-manifest",
+          "committedBlob": "c8b79859790e987e675b2830e1507523c92cd279"
+        },
+        {
+          "path": "native/android/src/org/asterion/runtime/PackageView.java",
+          "base": {
+            "sha": "d260f36e53da597288ac27d3534f57d540040334",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "9cce60891f07b5d3198c041aba166fd44ce7c46f",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "5baac3233d94dfcc279af3e8db8c170e840a1a4e",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Integrate WP04 saved drawing/layer and retained scene selectors into WP09 driver/period/intensity controls and new native result panes."
+        },
+        {
+          "path": "native/src/native_action_forms.rs",
+          "base": {
+            "sha": "79043e2e512b7b47953d70762e90709743630e1c",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "418dc4c511dc3a819788adf97f22e2ff55d4b536",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "248e2e9b8616233f66698ba0a58b52f28bd62773",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Combine WP04 native action bindings and source offers with WP09 Motion controls, independent knowledge roles and exact fixed input forms."
+        },
+        {
+          "path": "native/src/native_action_tasks.rs",
+          "base": {
+            "sha": "2a4d1efa6c5f3a40b32d7fac5da746553bfbeed5",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "4fec7d82780dce4c5ae263bfb6f674dbe1dcc635",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "8571d4fcf0f34bfcd50844c7774dadff32d8225f",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "1d7c44336f666909deec4990e1a64058066f9c14"
+        },
+        {
+          "path": "native/src/native_corpus_acquisition.rs",
+          "base": {
+            "sha": "b3488c74a1a9ca304efa91e0f5cc08de5b8a2765",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "56299ff9c9f14ec3a7f4397b70732327cf2d8d7a",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "d93adbbe124608b89754f07e3fb64e21e19602ed",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Unify WP04 calibrated K01 reconstruction partition and metric provenance with WP09 original-source rights, initial root binding and ordinary construction selection; check Python resolver and candidate output."
+        },
+        {
+          "path": "native/src/native_corpus_assets.rs",
+          "base": {
+            "sha": "d700f6e29b3c69bd730289bde274c4af67b4cc9b",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "923c63cc224fba59d508435cfbdf25bc1d13e323",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "d0178d606d85190a0532fb57e557e04d6a27b8f9",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "57aa728739efb5db09ee2ae04f06cb791507c29d"
+        },
+        {
+          "path": "native/src/native_creator_source.rs",
+          "base": {
+            "sha": "228ced170cd25c4b24cac3fe31467185b56d4994",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "ea6d21bc8b9652406dd6cb9e8463a67d44024af2",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "f2310c9940f1bf4deaf6b5f9b92a7afa08d63e9e",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Retain independently admitted calibrated Character originals without bypassing WP09 companion-clock evidence lineage, exact original pins and protected truth exclusion."
+        },
+        {
+          "path": "native/src/native_kernels.rs",
+          "base": {
+            "sha": "a476216225152c2841ef9f58243adf84343bb1d7",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "4741a751a782ed5a5e12081595558cbd506bb21d",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "c26cbdc292ca72562601b3068085edfe05e3a47c",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "11afc51118969a95c2773076d69b43bab763d56e"
+        },
+        {
+          "path": "native/src/native_nexus_corpus.rs",
+          "base": {
+            "sha": "fa3747ae9dd89ede0bbfdeabaa634296b63b2bf9",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "57f9817bccaeaa720d17e902870393ee8a0fcb9b",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "f6d7a44a6dd2c69ff80f030ca770153c0b014f19",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "6e5c4acd52d300fd731d72462e560aa873f7c695"
+        },
+        {
+          "path": "native/src/native_program.rs",
+          "base": {
+            "sha": "13fce1cd49c10d214d2856d9cb9bd2f4d44bdcec",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "85c5f77a073b6e86d19842def6eb5acdee0d8f85",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "bd45176bb38a7d26631784ba5144b60ceac20587",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "bf572263c5284eb1f0687c04539628ff6846e09f"
+        },
+        {
+          "path": "native/src/native_session.rs",
+          "base": {
+            "sha": "d200bc0e11ebdf4d675fafb3566493f14b8d68f8",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "0f24ae55066824d0060d25bd09240e6d14c64613",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "fa128c92395b8b0098c67e35bc0f9ca094e7bf92",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "dfa8e8466213f9c2a8f9b2b64d212537149cec02"
+        },
+        {
+          "path": "native/src/native_tasks.rs",
+          "base": {
+            "sha": "08f9450fb988572dad6cc88496ffb296a57f0e83",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "b9f812a30cd52ec2d1ff7ecd54ac8a0da4378654",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "501a1d74e0b93e6d01cc43c30af70e09f0c75c94",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "738a314681d93e3aaefa33df0b9c2346aebe53f0"
+        },
+        {
+          "path": "native/src/neutral_view.rs",
+          "base": {
+            "sha": "a41a06e345f7adc38d4efa94aa2aa0ddf7086b79",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "e034fc2437798b99110fcb6c05568b8b1bdb1a82",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "7810e05a27f229d1e7b9a7e12d77a9fbd744e7ef",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "e826f1b30a659f1bcc709a50449537c7a5c98cc6"
+        },
+        {
+          "path": "native/src/operative/tasks.rs",
+          "base": {
+            "sha": "9d95fb0c65f2b02de4f9d960f1b4516ae35792a3",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "4d10894c4716417c40609a16ff82cb97303064d7",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "abc088b46e8122ec933ecc63db3aeaf66bf3c7ef",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "7822cd28a55ae2958f791f83b7b12c64e9660f87"
+        },
+        {
+          "path": "native/src/owned_codec.rs",
+          "base": {
+            "sha": "188b762296899a56e306c07e0b4ce17641cd72ba",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "2c717f15b4ae646cd6a8780904f825b5b4d4e7fe",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "58ba36622cdac7a85e9cf69cbe949fa4705552ce",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Combine optical/geometry output constraints, actual animation play count, exact still correction and independent future fixtures without dropping supported exports."
+        },
+        {
+          "path": "native/src/owned_image_stream.rs",
+          "base": {
+            "sha": "b468138c3054d66b54e627c1db5379e5b0169a5b",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "2e31231c93cd0d8d9315eafc2ee505dbea0842dd",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "192e2cb695d94edcc793d715d78fef18c2ee2ea8",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "192e2cb695d94edcc793d715d78fef18c2ee2ea8"
+        },
+        {
+          "path": "native/src/owned_image_stream_tests.rs",
+          "base": {
+            "sha": "6920f9fde5bb485ff0b50b1271c003ec4377e225",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "7cc29960686eb118b2b17688aca6bb070647bbfb",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "f2051d7d027f488bbbab95679ba245b1496f2d77",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "f2051d7d027f488bbbab95679ba245b1496f2d77"
+        },
+        {
+          "path": "native/src/owned_video.rs",
+          "base": {
+            "sha": "2bbda3bd44c7352db41453e11b252344efb24eaf",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "5269c8d75ef5974f70554bebc23d36f983bc7d2d",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "4c9efbbf6581aa20069a31031d72b78be7187f2c",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "unresolved-semantic-overlap",
+          "remaining": "Reconcile WP04 clock/sample-table/media range and independent APNG/GLB animation semantics with WP09 bounded authenticated packet and animation-window decoders; preserve aggregate resource accounting."
+        },
+        {
+          "path": "tests/test_experiment_authority.py",
+          "base": {
+            "sha": "fe759cfbf4556495a5d56d1417124eed07a55bfe",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "92728e8deb790175242cab17412338e9d9f0a8ad",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "c21ff6e034a73cf44d61bc4a1c621c91934f07aa",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "f6510b661c9e73d1231935c0211caaa7f9fca0b4"
+        },
+        {
+          "path": "tests/test_native_corpus_acquisition.py",
+          "base": {
+            "sha": "f046414f66ff44eccf5edf76baff6bac1c76b6a8",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp04": {
+            "sha": "1013748bdb4dd67d425bb899e94ddf9217c6fea7",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "wp09": {
+            "sha": "7ccc42ddcd958e0aeda522fc7f36ec6fc64944b1",
+            "mode": "100644",
+            "type": "blob"
+          },
+          "state": "candidate-blob-only-not-integrated",
+          "candidateBlob": "cf5c8337d38eb045acefb31c51555225c3e52c79"
+        }
+      ],
+      "remaining": "Resolve all remaining overlaps, review every candidate for semantic correctness, check all 655 WP04-only and 212 WP09-only paths against a coherent merged tree, preserve WP04 as actual additional merge parent, audit the full controlling specification, correct material source obligations and retain open empirical/partner gates. No branch integration or source closure is claimed.",
+      "constraints": {
+        "compiled": false,
+        "build": false,
+        "tests": false,
+        "productExecution": false,
+        "acquisition": false,
+        "training": false,
+        "ciDispatched": false,
+        "deviceOperations": false,
+        "originalSpecialistBranchesModified": false
+      },
+      "blocker": "Local Git checkout unavailable in this environment (GitHub DNS failure). GitHub API source reads/writes work; complete semantic integration and audit remain unfinished."
     }
   },
   "defectsStillOpen": [
@@ -839,5 +1744,5 @@
     "Actual source acquisition and competence learning",
     "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
   ],
-  "remaining": "WP04 final source handoff not issued. All divergent overlaps remain for semantic reconciliation and final complete normative source review. ASRC-007 arbitrary compressed media beyond admitted still/audio/packet-animation paths, full production coverage and aggregate decoder accounting remain open. ASRC-008 remains WP04 integration-dependent. ASRC-012 full original authority/acquisition/calibration/provider/reviewer and partner enrollment remain open. ASRC-013 complete D/G recipes and independent instruments for all required observations, including D20 disposable bitmap/embedding/view caches, remain open. No source completeness claim."
+  "remaining": "Owner authorized immediate integration of unfinished WP04. Exact current checkpoints and three-way preparation are recorded in sourceAudit.wp04IntegrationPreparation; WP04 has not been merged. Complete semantic reconciliation, connected source-tree review and all normative obligations remain. ASRC-007, ASRC-008, ASRC-012 and ASRC-013 remain open; no source completeness or empirical acceptance claim."
 }
