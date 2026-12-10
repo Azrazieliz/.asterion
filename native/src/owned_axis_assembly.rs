@@ -304,7 +304,7 @@ mod authored_fixture {
             "radialReference":[1,0,0],"axisOriginMetres":[0.,0.,0.],
             "materials":[{"id":"shell","base_color":[0.25,0.5,0.75,1.]}],
             "components":[{"id":"panel","shape":"rational-patch","material":0,"attachedToHinge":false,
-                "maximumRefinementDepth":5,"maximumChordDeviationMetres":0.04,
+                "maximumRefinementDepth":5,"maximumChordDeviationMetres":0.04,"controlNetScale":[1.,1.,1.4],
                 "controlNetMetres":[[[0.,0.,0.,1.],[1.,0.,0.,1.]],[[0.,1.,0.,1.],[1.,1.,0.2,1.]]]}],
             "radialInterfaces":[]});
         let policy=json!({"maximumVertices":3072,"maximumFaces":1024,"maximumComponents":4,"maximumOperations":16,

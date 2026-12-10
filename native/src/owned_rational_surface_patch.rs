@@ -1,7 +1,7 @@
 //! An editable positive-weight tensor-product Bézier surface. The retained
 //! controls are the construction authority; the conforming triangle chart is
 //! a bounded realization, not a reconstruction or a collection of loft slices.
-use super::{cap,cross,number,positive,quad,unit,MetricPart,PathChart,V3};
+use super::{cap,cross,number,positive,quad,unit,vector,MetricPart,PathChart,V3};
 use crate::{owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
@@ -9,13 +9,15 @@ use std::sync::atomic::AtomicBool;
 #[derive(Clone,Copy)]
 struct H { value:[f64;4], enclosure:[Range;4] }
 impl H {
-    fn source(value:&Value)->Result<Self> {
+    fn source(value:&Value,axis_scale:V3)->Result<Self> {
         let v=value.as_array().filter(|v|v.len()==4).ok_or("E_TYPE: actual weighted metric surface control [x,y,z,w]")?;
-        let p=[number(&v[0])?,number(&v[1])?,number(&v[2])?];
+        let original=[number(&v[0])?,number(&v[1])?,number(&v[2])?];
+        let p:V3=std::array::from_fn(|i|original[i]*axis_scale[i]);
         let w=positive(&v[3])?;
         let values=[p[0]*w,p[1]*w,p[2]*w,w];
-        let enclosure=[Range::exact(p[0]).mul(Range::exact(w)),Range::exact(p[1]).mul(Range::exact(w)),
-            Range::exact(p[2]).mul(Range::exact(w)),Range::exact(w)];
+        let enclosure=std::array::from_fn(|i|if i==3{Range::exact(w)}else{
+            Range::exact(original[i]).mul(Range::exact(axis_scale[i])).mul(Range::exact(w))
+        });
         if values.iter().any(|v|!v.is_finite())||enclosure.iter().any(|r|!r.defined){
             return Err("E_NUMERIC: finite actual homogeneous surface control".into());
         }
@@ -151,6 +153,8 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
     let count=width.checked_mul(height).ok_or("E_LIMIT: actual rational surface control population")?;
     // The actual resource budget bounds degree separately from emitted faces.
     // Checked shifts and the face grant bound recursion.
+    let axis_scale=if row["controlNetScale"].is_null(){[1.;3]}else{vector(&row["controlNetScale"])?};
+    if axis_scale.iter().any(|v|*v<=0.){return Err("E_TYPE: positive axis ratios for authored rational patch".into());}
     let tolerance=positive(&row["maximumChordDeviationMetres"])?;
     let levels=cap(row,"maximumRefinementDepth")?;
     let depth=usize::try_from((max_faces/2).checked_ilog2().ok_or("E_LIMIT: actual tensor patch mesh admission")?/2)?.min(levels);
@@ -162,7 +166,7 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
         let mut controls=Vec::with_capacity(count);
         for line in rows{
             let line=line.as_array().filter(|v|v.len()==width).ok_or("E_TYPE: rectangular actual rational control net")?;
-            for point in line{b.charge(32,c)?;controls.push(H::source(point)?);}
+            for point in line{b.charge(32,c)?;controls.push(H::source(point,axis_scale)?);}
         }
         let net=Net{width,height,controls};
         for level in 0..=depth {
@@ -193,7 +197,7 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
                 part.profile=Some(PathChart{parameters:coordinates.clone(),heights:coordinates,closed:false,
                     bounds:[[0.,0.],[1.,1.]],ring_size:stride,cross_section_uv:Vec::new(),smooth_normals:Some(normals),
                     accuracy:json!({"construction":"positive rational tensor-product Bezier with conforming dyadic chart",
-                        "controlRows":height,"controlColumns":width,"dyadicSubdivisionDepth":level,
+                        "controlRows":height,"controlColumns":width,"authoredLocalAxisRatios":axis_scale,"dyadicSubdivisionDepth":level,
                         "requestedLocalDeviationMetres":tolerance,"directedLocalDeviationUpperMetres":grid.worst,
                         "originalCalibrationClaimed":false,"actualPlanarCaps":false,"actualAnalyticTangentNormals":true})});
                 Ok(Some(part))

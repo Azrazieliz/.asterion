@@ -9,7 +9,7 @@ from .geometry_surface_native import surface_policy
 from .production_native import native_invocation,native_result,uuid_functions
 
 
-_METRIC_AXES={"rational-loft":{},"rational-patch":{},"box":{"length":("dimensionsMetres",0),"width":("dimensionsMetres",1),"thickness":("dimensionsMetres",2)},
+_METRIC_AXES={"rational-loft":{},"rational-patch":{"scaleX":("controlNetScale",0),"scaleY":("controlNetScale",1),"scaleZ":("controlNetScale",2)},"box":{"length":("dimensionsMetres",0),"width":("dimensionsMetres",1),"thickness":("dimensionsMetres",2)},
               "shaft":{"radius":("radiusMetres",None),"start":("startMetres",None),"end":("endMetres",None)},
               "sleeve":{"outsideRadius":("outerRadiusMetres",None),"boreRadius":("innerRadiusMetres",None),
                         "start":("startMetres",None),"end":("endMetres",None)}}
@@ -72,7 +72,7 @@ def enrolled_axis_assemblies(value,limits):
                 fail()
             destinations.add((index,rule));ids.add(control["id"])
             enroll.append((index,field,axis,{"id":control["id"],"label":control["label"],"type":"number",
-                "units":"metres","minimum":minimum,"maximum":maximum,"default":initial}))
+                "units":"ratio" if field=="controlNetScale" else "metres","minimum":minimum,"maximum":maximum,"default":initial}))
         result[key]={"title":row["title"],"assembly":deepcopy(recipe),"controls":enroll}
     return result
 

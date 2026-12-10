@@ -51,13 +51,16 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
         if width<2||height<2{return Err("E_EXPORT: exact rational source control extent".into());}
         let n=width.checked_mul(height).ok_or("E_LIMIT: rational source control population")?;
         b.reserve(bytes(n,64)?.checked_add(bytes(width.checked_add(height).ok_or("E_LIMIT: rational source axes")?,16)?).ok_or("E_LIMIT: rational independent control evaluator")?)?;
+        let local_scale=if row["controlNetScale"].is_null(){[1.;3]}else{vector::<3>(&row["controlNetScale"])?};
+        if local_scale.iter().any(|v|*v<=0.){return Err("E_EXPORT: exact rational control scaling is positive".into());}
         let mut controls=Vec::with_capacity(n);
         for row in control_rows{
             let points=array(row)?;
             if points.len()!=width{return Err("E_EXPORT: actual rectangular rational source controls".into());}
             for p in points{
                 b.charge(12,c)?;
-                let vector=vector::<4>(p)?;
+                let mut vector=vector::<4>(p)?;
+                for i in 0..3{vector[i]*=local_scale[i];}
                 if vector[3]<=0.{return Err("E_EXPORT: positive rational source weight".into());}
                 controls.push(vector);
             }
