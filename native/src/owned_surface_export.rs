@@ -1459,7 +1459,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 Ok(())
             },b,c)?;
         let hinge=super::radial_interface::reopened_hinges(&radial,decoded,joints,coordinate_error,b,c)?;
-        let ports=assembly_ports::observe(expected,decoded,components,&scene_triangles,&scene_domains,b,c)?;
+        let ports=assembly_ports::observe(expected,decoded,requirements,components,&scene_triangles,&scene_domains,b,c)?;
         let rest_clearance=assembly_ports::observe_clearance(expected,decoded,requirements,components,&scene_triangles,&scene_domains,&p,b,c)?;
         let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};

@@ -157,6 +157,9 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
     // Checked shifts and the face grant bound recursion.
     let axis_scale=if row["controlNetScale"].is_null(){[1.;3]}else{vector(&row["controlNetScale"])?};
     if axis_scale.iter().any(|v|*v<=0.){return Err("E_TYPE: positive axis ratios for authored rational patch".into());}
+    let closed=match row.get("weldU"){
+        None=>false,Some(value)=>value.as_bool().ok_or("E_TYPE: explicit rational patch U seam authority")?,
+    };
     let tolerance=positive(&row["maximumChordDeviationMetres"])?;
     let levels=cap(row,"maximumRefinementDepth")?;
     let extent=usize::try_from((max_faces/2).checked_ilog2().ok_or("E_LIMIT: actual tensor patch mesh admission")?)?;
@@ -167,6 +170,9 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
         let mut controls=Vec::with_capacity(count);
         for line in rows{
             let line=line.as_array().filter(|v|v.len()==width).ok_or("E_TYPE: rectangular actual rational control net")?;
+            if closed&&line.first()!=line.last(){
+                return Err("E_TOPOLOGY: the authored rational U boundaries do not have an identical weighted control curve".into());
+            }
             for point in line{b.charge(32,c)?;controls.push(H::source(point,axis_scale)?);}
         }
         let net=Net{width,height,controls};
@@ -182,6 +188,9 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
                     .into_iter().flatten().filter(move |&i|i>=low&&i<=high)));
             for u_level in ordered{
                 let v_level=level-u_level;
+                // A welded closed ring needs at least three distinct logical
+                // vertices, and the dyadic grid consequently needs four.
+                if closed&&u_level<2{continue;}
                 let u_steps=1usize.checked_shl(u32::try_from(u_level)?).ok_or("E_LIMIT: tensor patch U depth")?;
                 let v_steps=1usize.checked_shl(u32::try_from(v_level)?).ok_or("E_LIMIT: tensor patch V depth")?;
                 let stride=u_steps.checked_add(1).ok_or("E_LIMIT: tensor patch columns")?;
@@ -203,6 +212,14 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
                         .ok_or("E_INTEGRITY: missing admitted tensor patch corner")?;
                     let normals=grid.normals.into_iter().collect::<Option<Vec<_>>>()
                         .ok_or("E_INTEGRITY: missing admitted rational patch normal")?;
+                    if closed{
+                        for y in 0..rows{
+                            b.charge(8,c)?;
+                            if vertices[y*stride]!=vertices[y*stride+u_steps]{
+                                return Err("E_TOPOLOGY: rational U seam is not an exact shared rendered coordinate".into());
+                            }
+                        }
+                    }
                     let u=(0..stride).map(|i|i as f64/u_steps as f64).collect::<Vec<_>>();
                     let v=(0..rows).map(|i|i as f64/v_steps as f64).collect::<Vec<_>>();
                     let mut part=MetricPart{vertices,faces:Vec::with_capacity(face_count),axial:None,profile:None};
@@ -213,12 +230,12 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
                             quad(&mut part,a,a+1,z+1,z,"rational-patch-surface");
                         }
                     }
-                    part.profile=Some(PathChart{parameters:u,heights:v,closed:false,
+                    part.profile=Some(PathChart{parameters:u,heights:v,closed:false,coincident_last_column:closed,
                         bounds:[[0.,0.],[1.,1.]],ring_size:stride,cross_section_uv:Vec::new(),smooth_normals:Some(normals),
                         accuracy:json!({"construction":"positive rational tensor-product Bezier with conforming dyadic chart",
                             "controlRows":height,"controlColumns":width,"authoredLocalAxisRatios":axis_scale,"dyadicSubdivisionDepth":[u_level,v_level],
                             "requestedLocalDeviationMetres":tolerance,"directedLocalDeviationUpperMetres":grid.worst,
-                            "originalCalibrationClaimed":false,"actualPlanarCaps":false,"actualAnalyticTangentNormals":true})});
+                            "originalCalibrationClaimed":false,"actualPlanarCaps":false,"actualAnalyticTangentNormals":true,"exactWeldedUSeam":closed})});
                     Ok(Some(part))
                 })?;
                 if let Some(part)=active{return Ok(part);}

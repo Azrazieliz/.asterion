@@ -27,7 +27,7 @@ impl Frame{
 #[path="owned_rational_profile_loft.rs"]mod rational_loft;
 #[path="owned_rational_surface_patch.rs"]mod rational_patch;
 #[path="owned_axis_assembly_ports.rs"]mod ports;
-struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,bounds:[[f64;2];2],ring_size:usize,cross_section_uv:Vec<[f64;2]>,smooth_normals:Option<Vec<V3>>,accuracy:Value}
+struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,coincident_last_column:bool,bounds:[[f64;2];2],ring_size:usize,cross_section_uv:Vec<[f64;2]>,smooth_normals:Option<Vec<V3>>,accuracy:Value}
 struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>,axial:Option<(usize,f64)>,profile:Option<PathChart>}
 fn quad(part:&mut MetricPart,a:usize,z:usize,q:usize,w:usize,label:&'static str){
     part.faces.push(([a,z,q],label));
@@ -145,7 +145,9 @@ fn output_part(part:MetricPart,id:&str,frame:&Frame,material:usize,attached:bool
                 let n=*source.get(index).ok_or("E_INTEGRITY: complete rational patch normal chart")?;
                 unit(add(scale(frame.u,n[0]),add(scale(frame.v,n[1]),scale(frame.axis,n[2]))))?
             }else{normal};
-            vertices.push(local[k]);normals.push(shading);topology.push(index);
+            let canonical=part.profile.as_ref().filter(|chart|chart.coincident_last_column&&index%chart.ring_size+1==chart.ring_size)
+                .map_or(index,|chart|index-(chart.ring_size-1));
+            vertices.push(local[k]);normals.push(shading);topology.push(canonical);
             let base=[(chart%3)as f64,(chart/3)as f64];
             uv.push(std::array::from_fn::<_,2,_>(|j|(base[j]+0.03+0.94*coordinate[j])/3.0));
         }
@@ -354,6 +356,26 @@ mod authored_fixture {
         false_decode["document"]["extras"]["asterionAxisAssembly"]["nativeInputs"]=false_recipe;
         let failure=crate::owned_surface::verify_export(&impostor,&false_decode,&req,&policy,&mut b,&cancel).unwrap_err();
         assert!(failure.to_string().contains("independent rational"));
+
+        // A non-circular authored tube is one true manifold with two end
+        // boundaries. Its algebraic material seam remains a separate UV.
+        let mut tube=recipe.clone();
+        let lower=[[1.,0.,0.,1.],[1.,1.,0.,1.],[-1.,1.,0.,1.],[-1.,0.,0.,1.],
+            [-1.,-1.,0.,1.],[1.,-1.,0.,1.],[1.,0.,0.,1.]];
+        let upper=lower.map(|mut p|{p[2]=1.;p});
+        tube["components"][0]["weldU"]=json!(true);
+        tube["components"][0]["controlNetMetres"]=json!([lower,upper]);
+        let surface=construct(&tube,&limits,&mut b,&cancel)?;
+        let prepared=crate::owned_surface::prepare_retained(&surface["asset"],&policy,&mut b,&cancel)?;
+        let asset=&prepared["asset"];
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let mut req=prepared["requirements"].clone();req["verifyAuthoredRationalAssembly"]=tube.clone();
+        let proof=crate::owned_surface::verify_export(asset,&decoded,&req,&policy,&mut b,&cancel)?;
+        assert_eq!(proof["components"][0]["authoredRationalSurfaceReplay"]["actualWeldedUSeam"],true);
+        assert_eq!(prepared["requirements"]["components"][0]["boundaryLoops"],2);
+        tube["components"][0]["controlNetMetres"][1][6][3]=json!(0.9);
+        assert!(construct(&tube,&limits,&mut b,&cancel).err().unwrap().to_string().contains("identical weighted control curve"));
         Ok(())
     }
     #[test]

@@ -74,6 +74,22 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
             .max(dot(u,v).abs()).max(dot(v,z).abs()).max(dot(z,u).abs())
             .max(length(sub(cross(u,v),z)));
         if frame_error>1.0e-10{return Err("E_EXPORT: actual rational shape uses proper retained metric frame".into());}
+        if row["attach"].is_null(){
+            let unit=|v:Point|->Result<Point>{
+                let l=length(v);
+                if l<=0.||!l.is_finite(){return Err("E_EXPORT: nonsingular independent authored rational root frame".into());}
+                Ok(v.map(|q|q/l))
+            };
+            let root_origin=vector::<3>(&recipe["axisOriginMetres"])?;
+            let root_axis=unit(vector::<3>(&recipe["axisDirection"])?)?;
+            let reference=vector::<3>(&recipe["radialReference"])?;
+            let root_u=unit(sub(reference,scale(root_axis,dot(reference,root_axis))))?;
+            let root_v=unit(cross(root_axis,root_u))?;
+            if origin!=root_origin||length(sub(u,root_u)).max(length(sub(v,root_v))).max(length(sub(z,root_axis)))>1.0e-10{
+                return Err("E_EXPORT: retained rational root placement differs from original signed metric frame".into());
+            }
+        }
+
         let positions=array(&part["vertices"])?;
         let coordinates=array(&part["uv"])?;let normals=array(&part["normals"])?;
         let top=array(&component["topologyVertices"])?;
@@ -83,6 +99,7 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
         // Find the actual rectangular grid from the first decoded chart
         // row and its corresponding retained topology. Unrecognized or
         // inconsistent rows are rejected rather than relying on a receipt.
+        let closed=row["weldU"]==true;
         let mut last_first_row=None::<usize>;
         for (i,texel) in coordinates.iter().enumerate(){
             b.charge(16,c)?;
@@ -91,6 +108,7 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
                 last_first_row=Some(last_first_row.map_or(id,|old|old.max(id)));
             }
         }
+        let last_first_row=last_first_row.and_then(|v|v.checked_add(usize::from(closed)));
         let u_steps=last_first_row.filter(|v|v.is_power_of_two()&&cells%*v==0)
             .ok_or("E_EXPORT: independently observed conforming rational U grid")?;
         let v_steps=cells/u_steps;
@@ -103,10 +121,18 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
         for (i,(xyz,tex)) in positions.iter().zip(coordinates).enumerate(){
             b.charge(48,c)?;
             let id=count(&top[i])?;
-            let value=vector::<3>(xyz)?;let shading=vector::<3>(&normals[i])?;
-            let lookup=seen.get_mut(id).ok_or("E_EXPORT: rational chart topology index outside actual grid")?;
-            let param=[(id%stride) as f64/u_steps as f64,(id/stride) as f64/v_steps as f64];
             let uv=vector::<2>(tex)?;
+            let right=closed&&(uv[0]-(0.03+0.94)/3.).abs()<=1.0e-7;
+            let grid_id=if right{
+                if id%stride!=0{return Err("E_EXPORT: right rational atlas seam is not welded to its authentic left grid vertex".into());}
+                id.checked_add(u_steps).ok_or("E_LIMIT: actual rational seam counterpart")?
+            }else{
+                if closed&&id%stride==u_steps{return Err("E_EXPORT: duplicate rational interface topology retained".into());}
+                id
+            };
+            let value=vector::<3>(xyz)?;let shading=vector::<3>(&normals[i])?;
+            let lookup=seen.get_mut(grid_id).ok_or("E_EXPORT: rational chart topology index outside actual grid")?;
+            let param=[(grid_id%stride) as f64/u_steps as f64,(grid_id/stride) as f64/v_steps as f64];
             let agreement=(0..2).all(|k|(uv[k]-(0.03+0.94*param[k])/3.).abs()<=1.0e-7);
             if !agreement{return Err("E_EXPORT: decoded UV does not identify the actual rational material point".into());}
             if let Some(prior)=lookup{
@@ -126,16 +152,28 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
             actual_max=actual_max.max(residual);normal_max=normal_max.max(normal_residual);*lookup=Some((value,shading));
         }
         if seen.iter().any(|row|row.is_none()){return Err("E_EXPORT: actual decoded rational patch is missing a grid vertex".into());}
+        if closed{
+            for y in 0..rows{
+                b.charge(12,c)?;
+                let a=seen[y*stride].ok_or("E_EXPORT: rational seam left support")?;
+                let z=seen[y*stride+u_steps].ok_or("E_EXPORT: rational seam right support")?;
+                if a.0!=z.0{return Err("E_EXPORT: actual decoded rational welded atlas seam positions differ".into());}
+            }
+        }
         for (i,faces) in indices.chunks_exact(6).enumerate(){
             b.charge(64,c)?;
             let a=(i/u_steps)*stride+i%u_steps;
             let grid=[a,a+1,a+stride+1,a,a+stride+1,a+stride];
             for (slot,&wanted) in faces.iter().zip(&grid){
                 let decoded=count(slot)?;
-                if top.get(decoded).map(count).transpose()?!=Some(wanted){return Err("E_EXPORT: reopened rational native chart triangle changed".into());}
+                let expected_topology=if closed&&wanted%stride==u_steps{wanted-u_steps}else{wanted};
+                if top.get(decoded).map(count).transpose()?!=Some(expected_topology){return Err("E_EXPORT: reopened rational native chart triangle changed".into());}
+                let uv=vector::<2>(coordinates.get(decoded).ok_or("E_EXPORT: recorded triangle names no actual atlas point")?)?;
+                let expected_u=(0.03+0.94*(wanted%stride) as f64/u_steps as f64)/3.;
+                if (uv[0]-expected_u).abs()>1.0e-7{return Err("E_EXPORT: decoded triangle crosses the rational chart seam".into());}
             }
         }
-        Ok(json!({"state":"independently-reopened-rational-control-surface","actualGridVertices":vertices,"actualGridCellAxes":[u_steps,v_steps],
+        Ok(json!({"state":"independently-reopened-rational-control-surface","actualGridVertices":vertices,"actualGridCellAxes":[u_steps,v_steps],"actualWeldedUSeam":closed,
             "actualGridTriangles":indices.len()/3,"largestReopenedVertexDistanceMetres":actual_max,"largestReopenedAnalyticNormalDifference":normal_max,
             "observer":"direct Bernstein basis; does not reuse production de Casteljau subdivisions",
             "wholeSurfaceBoundIsSeparate":true,"originalMeasurementClaimed":false}))

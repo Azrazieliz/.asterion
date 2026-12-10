@@ -26,7 +26,41 @@ fn probe(components:&[Value],scene:&[SceneTriangle],domains:&[DecodedDomain],com
     Ok(Seat{point:scale(add(add(scale(a,weights[0]),scale(z,weights[1])),scale(q,weights[2])),total.recip()),
         normal:direction(cross(sub(z,a),sub(q,a)))?,tangent:direction(edge)?})
 }
-pub(super) fn observe(expected:&Value,decoded:&Value,components:&[Value],scene:&[SceneTriangle],domains:&[DecodedDomain],
+fn bind_requests(recipe:&Value,observed:&[Value],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let source=array(&recipe["components"])?;
+    b.reserve(bytes(source.len(),192)?)?;
+    let mut parts=BTreeMap::new();let mut expected_count=0usize;
+    for part in source{
+        b.charge(32,c)?;
+        let name=part["id"].as_str().ok_or("E_BINDING: exact signed attachment component")?;
+        if parts.insert(name,part).is_some(){return Err("E_BINDING: distinct signed native assembly component IDs".into());}
+        if !part["attach"].is_null(){expected_count+=1;}
+    }
+    if expected_count!=observed.len(){return Err("E_EXPORT: native port result omits a signed attachment".into());}
+    for actual in observed{
+        let child=actual["component"].as_str().and_then(|name|parts.get(name)).ok_or("E_EXPORT: no such authored child part")?;
+        let source=&child["attach"];
+        let parent=source["component"].as_str().and_then(|name|parts.get(name)).ok_or("E_EXPORT: no such authored parent part")?;
+        if source["component"]!=actual["parent"]||["separationMetres","twistRadians","maximumResidualMetres"].into_iter()
+            .any(|k|source[k].as_f64().zip(actual[k].as_f64()).is_none_or(|(a,z)|a!=z)){
+            return Err("E_EXPORT: native port claim changes the originally signed placement".into());
+        }
+        for (part,key) in [(child,"ownPort"),(parent,"parentPort")]{
+            let proof=&actual[key];
+            let rows=array(&part["surfacePorts"])?;
+            b.charge(u64::try_from(rows.len())?.saturating_mul(16)+96,c)?;
+            if proof["id"]!=source[key]{return Err("E_EXPORT: signed assembly port identity changed".into());}
+            let mut candidates=rows.iter().filter(|v|v["id"]==source[key]);
+            let port=candidates.next().ok_or("E_EXPORT: exact signed assembly port does not exist")?;
+            if candidates.next().is_some()||port["face"]!=proof["face"]||port["tangentEdge"]!=proof["tangentEdge"]||
+                vector::<3>(&port["barycentric"])?!=vector::<3>(&proof["barycentric"])?{
+                return Err("E_EXPORT: retained port does not bind to its actual signed original face coordinate".into());
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn observe(expected:&Value,decoded:&Value,requirements:&Value,components:&[Value],scene:&[SceneTriangle],domains:&[DecodedDomain],
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let path="/extras/asterionAxisAssembly/portPlacement";
     let original=expected.pointer(path);
@@ -34,6 +68,9 @@ pub(super) fn observe(expected:&Value,decoded:&Value,components:&[Value],scene:&
     if original!=observed{return Err("E_EXPORT: exact native part seat and editable source graph lost in conventional output".into());}
     let Some(rows)=original else{return Ok(Value::Null);};
     let rows=array(rows)?;
+    if !requirements["verifyAuthoredRationalAssembly"].is_null(){
+        b.with_live_scope(|b|bind_requests(&requirements["verifyAuthoredRationalAssembly"],rows,b,c))?;
+    }
     if rows.len()>components.len(){return Err("E_BINDING: bounded distinct conventional attachment roster".into());}
     b.reserve(bytes(rows.len(),4096)?)?;
     let mut report=Vec::new();let mut seen=BTreeSet::new();

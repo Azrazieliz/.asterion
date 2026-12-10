@@ -235,7 +235,7 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
         }
     }
     if part.faces.len()>max_faces{return Err("E_LIMIT: all actual loft parts within aggregate face grant".into());}
-    part.profile=Some(PathChart{parameters:samples.parameters,heights,closed,bounds,ring_size,cross_section_uv,smooth_normals:None,
+    part.profile=Some(PathChart{parameters:samples.parameters,heights,closed,coincident_last_column:false,bounds,ring_size,cross_section_uv,smooth_normals:None,
         accuracy:json!({"construction":"positive rational Bezier profiles with continuous ruled section correspondence",
             "requestedLocalDeviationMetres":tolerance,"directedLocalDeviationUpperMetres":samples.worst,
             "arcCount":arc_count,"originalCalibrationClaimed":false,"actualPlanarCaps":cap_ends,"spatialSectionFrames":spatial})});
