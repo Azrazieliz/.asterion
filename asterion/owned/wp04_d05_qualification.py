@@ -5,6 +5,7 @@ independently observed surface bounds and rendered output.
 """
 from copy import deepcopy
 from dataclasses import replace
+import re
 
 from .contracts import OwnedFault
 from .conformance import NativeIndependentInstrument
@@ -80,9 +81,8 @@ def compile_d05_qualification(*,stages,truth,source_pins,clip_attachments,third_
                 or attachment["policy"].get("activeLease")!=pin["lease"]):
             _fail("D05 clip attachment does not agree with the exact frozen signed dependency",role=clip)
     if (not isinstance(third_motion_pointer,str) or not third_motion_pointer.startswith("/")
-            or not isinstance(rejection_code,str) or not rejection_code.startswith("E_")
-            or rejection_code in {"E_RESOURCE_EXHAUSTED","E_CANCELLED","E_PERMISSION","E_UNAVAILABLE"}):
-        _fail("D05 needs an exact third native source selector and an actual physical conflict code")
+            or rejection_code!="E_CONFLICT"):
+        _fail("D05 needs an exact third native source selector and the hard-assignment conflict code")
     solve_rows=stages.get("solve")
     if not isinstance(solve_rows,list) or not solve_rows or not isinstance(solve_rows[-1],dict):
         _fail("D05 native enrolled solve stage is absent")
@@ -99,7 +99,9 @@ def compile_d05_qualification(*,stages,truth,source_pins,clip_attachments,third_
         _fail("D05 adverse case requires the actual third hard-motion receiving correspondence")
     binding=third_correspondence["bindings"][0]
     root=truth["wp04SharedMotion"]["indices"][0]
-    if (not isinstance(binding,dict) or binding.get("receiverChannels")!=[root]
+    if (type(root) is not int or root<0 or not isinstance(binding,dict)
+            or not isinstance(binding.get("receiverRole"),str) or not binding["receiverRole"]
+            or binding.get("receiverChannels")!=[root]
             or not any(isinstance(row,dict) and row.get("receiverRole")==binding.get("receiverRole")
              and isinstance(row.get("receiverChannels"),list) and root in row["receiverChannels"]
              for mapping in base_correspondence if isinstance(mapping,dict) for row in mapping.get("bindings",()))):
@@ -124,11 +126,13 @@ def compile_d05_qualification(*,stages,truth,source_pins,clip_attachments,third_
     limits={"compatibleManifestPins":[pins[role]["manifestChunk"] for role in _ROLES],
             "anchorRoster":weakest,"wristMaximumError":wrist["maximumAnchorDistanceErrorMetres"],
             "wristMinimumLoad":wrist["minimumAbsoluteDiscreteMultiplier"],"rejectionCode":rejection_code,
+            "conflictingCoordinate":root,
             "positiveTemplate":deepcopy(solved),"negativeTemplate":adverse,"sourcePins":deepcopy(pins)}
     checks={
         "new_rig_motion":[_check("/actualNativeSharedEnrollment/actualSignedManifests","equal",truth="compatibleManifestPins"),
                           _check("/actualNativeSharedEnrollment/actualIndependentMotionInvocations","equal",literal=2),
-                          _check("/thirdSourceConflict","equal",truth="rejectionCode")],
+                          _check("/thirdSourceConflict","equal",truth="rejectionCode"),
+                          _check("/actualNativeSharedEnrollment/actualConflictingCoordinate","equal",truth="conflictingCoordinate")],
         "between_sample_contact":[_check("/actualNonpenetration/visitedCells","greater-or-equal",literal=1),
                                  _check("/actualNonlinearWristContact/actualAnchorDistanceErrorMetres","less-or-equal",truth="wristMaximumError"),
                                  _check("/actualNonlinearWristContact/actualAbsoluteDiscreteMultiplier","greater-or-equal",truth="wristMinimumLoad")],
@@ -151,6 +155,17 @@ def compile_d05_qualification(*,stages,truth,source_pins,clip_attachments,third_
         maximum_elements=maximum_elements,maximum_checks=maximum_checks)
     return {"schema":SCHEMA,"independent_measurements":[*measured,*equations["independent_measurements"]],
             "request":request,"truth":{**deepcopy(truth),**equations["protectedTruth"],"wp04D05Admission":limits}}
+
+
+def _conflicting_coordinate(message,expected):
+    # The native joint solver emits this only for disjoint prescribed
+    # position bands on the same coordinate, before the projection.
+    if not isinstance(message,str):
+        _fail("D05 did not retain the actual hard-assignment diagnostic")
+    detail=re.search(r"E_CONFLICT: clipped hard assignments (.+?) and (.+?) cannot share native coordinate ([0-9]+)(?![0-9])",message)
+    if detail is None or detail[1]==detail[2] or detail[3]!=str(expected):
+        _fail("D05 native rejection did not identify contradictory assignments on the enrolled coordinate")
+    return expected
 
 
 def observe_enrolled_d05(native,anchor,motion,admission,budget):
@@ -199,7 +214,9 @@ def observe_enrolled_d05(native,anchor,motion,admission,budget):
             reads=reads or (row.get("leaseOperation")=="query" and row.get("object")==pin["object"])
         if not calls or not reads:
             _fail("D05 both actual foreign K06 invocation and signed profile read are required",role=role)
-    negative=steps["adverse"]["observation"]
+    adverse=steps["adverse"]
+    negative=adverse["observation"]
+    coordinate=_conflicting_coordinate(adverse["result"].get("message"),admission["conflictingCoordinate"])
     with MemoryOwner(budget) as transient:
         positive=transient.claim(resolve_observed(admission["positiveTemplate"],steps,budget))
         rejected=transient.claim(resolve_observed(admission["negativeTemplate"],steps,budget))
@@ -223,7 +240,7 @@ def observe_enrolled_d05(native,anchor,motion,admission,budget):
             _fail("D05 third-source conflict was not isolated to the actual independent K06 source addition")
         del positive,rejected
     return {"actualSignedManifests":manifests,"actualIndependentMotionInvocations":2,
-            "exactAdverseRequestDigest":negative["requestDigest"]}
+            "actualConflictingCoordinate":coordinate,"exactAdverseRequestDigest":negative["requestDigest"]}
 
 
 def seal_d05_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):

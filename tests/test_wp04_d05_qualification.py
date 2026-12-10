@@ -16,7 +16,9 @@ from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
 from asterion.owned.full_product_validation import ObservedProduct
 from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,NativeExperimentSession
-from asterion.owned.wp04_d05_qualification import compile_d05_qualification,d05_measurement_input,seal_d05_task
+from asterion.owned.wp04_d05_qualification import (
+    _conflicting_coordinate, compile_d05_qualification, d05_measurement_input, seal_d05_task,
+)
 from asterion.owned.wp04_shared_motion_observation import observe_shared_motion
 
 
@@ -75,6 +77,22 @@ def test_d05_workflow_does_not_accept_prepared_result_or_unrelated_negative_cont
     changed["third_correspondence"]["bindings"][0]["receiverChannels"]=[9]
     with pytest.raises(OwnedFault,match="same actual authored Character root"):
         compile_d05_qualification(**changed)
+
+
+def test_d05_conflict_must_be_native_hard_assignment_on_the_coincident_coordinate():
+    assert _conflicting_coordinate(
+        "E_CONFLICT: clipped hard assignments breath and adverse cannot share native coordinate 2",2)==2
+    for message in (
+        "E_CONFLICT: clipped hard assignments breath and adverse cannot share native coordinate 20",
+        "E_CONFLICT: clipped hard assignments breath and breath cannot share native coordinate 2",
+        "E_CONFLICT: contradictory contact on an unrelated support",
+    ):
+        with pytest.raises(OwnedFault,match="enrolled coordinate"):
+            _conflicting_coordinate(message,2)
+    case=_case()
+    case["rejection_code"]="E_TYPE"
+    with pytest.raises(OwnedFault,match="hard-assignment conflict code"):
+        compile_d05_qualification(**case)
 
 
 def test_actual_d05_normal_native_workflow_with_independently_signed_instruments():
