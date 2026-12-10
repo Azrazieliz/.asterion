@@ -350,7 +350,7 @@ mod future_semantic_point_raster_fixtures{
             "id":"cloth","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,3.5]],"triangles":[[0,1,2]],
             "faceLabels":["painted-highlight"]
         }]});
-        let view=json!({"mode":"surface","camera":{"position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+        let view=json!({"mode":"surface","background":[0,0,0,0],"camera":{"position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
             "projection":"perspective","verticalFovDegrees":60.,"near":0.1,"far":10.},
             "lighting":{"ambient":[1.,1.,1.],"exposure":1.,"toneMap":"linear","directional":[]},
             "nativeSurfacePointProbes":[{"schema":"asterion.native-semantic-surface-raster-probe/1","id":"highlight:cloth",
@@ -382,7 +382,7 @@ mod future_semantic_point_raster_fixtures{
             "id":"cloth","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
             "faceLabels":["painted-highlight"]
         }]});
-        let mut view=json!({"mode":"surface","camera":{"position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+        let mut view=json!({"mode":"surface","background":[0,0,0,0],"camera":{"position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
             "projection":"orthographic","height":3.,"near":0.1,"far":10.},
             "lighting":{"ambient":[1.,1.,1.],"exposure":1.,"toneMap":"linear","directional":[]},
             "nativeSurfacePointProbes":[{"schema":"asterion.native-semantic-surface-raster-probe/1","id":"highlight:cloth",

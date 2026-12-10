@@ -284,7 +284,7 @@ mod future_observation_fixtures{
         let original=crate::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"mov",
             "layout":"RGBA8","input":"media","plays":1}),&json!({"media":{"width":width,"height":height,
             "frames":frames},"durations":vec![duration;5]}),&mut writer,&cancel)?;
-        let bytes=original["bytes"].as_array().unwrap().iter().map(|n|u8::try_from(n.as_u64().unwrap()))
+        let bytes=original["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|n|u8::try_from(n.as_u64().unwrap()))
             .collect::<std::result::Result<Vec<_>,_>>()?;
         let program=json!({"maximumFrames":5,"maximumPixels":width*height*5,"maximumFramePixels":width*height,
             "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":65536,

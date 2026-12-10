@@ -1270,10 +1270,10 @@ mod tests{
 
         mesh["timeline"]["coordinatePath"]["bindings"][0]["kind"]=json!("component");
         assert!(lower(&mesh,&mut b,&c).is_err());
-        let unavailable=super::super::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"media",
-            "optionalMechanicalExport":true}),&json!({"media":mesh}),&mut b,&c).unwrap();
-        assert_eq!(unavailable["state"],"unavailable");
-        assert!(unavailable["artifact"].is_null());
+        // Optional representation cannot conceal a malformed native binding.
+        let error=super::super::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"media",
+            "optionalMechanicalExport":true}),&json!({"media":mesh}),&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("missing driven surface component"));
 
     }
 }

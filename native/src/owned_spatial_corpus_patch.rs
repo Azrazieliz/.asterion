@@ -348,7 +348,10 @@ mod authored_fixture{
         assert_eq!(observed["fields"]["faceValid"]["values"],json!([1.,0.]));
         assert_eq!(observed["fields"]["topology"]["values"],json!([0,1,2,-100,-100,-100]));
         assert_eq!(observed["fields"]["positions"]["values"],json!([1.,2.,0.,1.,4.,0.,1.,2.,2.,0.,0.,0.]));
-        assert_eq!(observed["fields"]["normalValid"]["values"],json!([0.,0.,0.,0.]));
+        // Actual geometric normals emitted to the original wire are
+        // observed accessors, even if the editable source omitted normals.
+        assert_eq!(observed["fields"]["normalValid"]["values"],json!([1.,1.,1.,0.]));
+        assert_eq!(observed["fields"]["normals"]["values"],json!([1.,0.,0.,1.,0.,0.,1.,0.,0.,0.,0.,0.]));
         assert_eq!(observed["fields"]["faceArea"]["values"],json!([2.,0.]));
         selected["faceCount"]=json!(2);
         assert!(extract(&decoded,&selected,&policy,&mut b,&c).is_err());

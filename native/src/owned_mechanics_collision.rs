@@ -491,6 +491,36 @@ fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f6
     }Ok(None)
 }
 
+// Use an actual original incident edge as a dependent projected
+// separating line. All intervals enclose the same vertex coordinates;
+// exact shared vertex identities remain on their own edge, rather than
+// being treated as independently uncertain copies of that endpoint.
+// A strict projected half-plane exclusion implies 3D exclusion as well.
+fn directed_projected_edge_separation(a:&Triangle,z:&Triangle,left:[Point;3],right:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for (first,second,p,q) in [(a,z,left,right),(z,a,right,left)]{
+        for i in 0..3{
+            let j=(i+1)%3;let k=(i+2)%3;
+            let edge=subtract(p[j],p[i]);
+            let third=cross(edge,subtract(p[k],p[i]));
+            for axis in 0..3{
+                b.charge(96,c)?;
+                let reference=third[axis];
+                if !reference.defined||!(reference.low>0.||reference.high<0.){continue;}
+                let mut separated=true;
+                for m in 0..3{
+                    if second.vertices[m]==first.vertices[i]||second.vertices[m]==first.vertices[j]{continue;}
+                    let side=cross(edge,subtract(q[m],p[i]))[axis];
+                    if !side.defined||if reference.low>0.{side.high>=0.}else{side.low<=0.}{
+                        separated=false;break;
+                    }
+                }
+                if separated{return Ok(true);}
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Independent narrow phase for a complete shell whose vertex enclosures
 /// were computed from another directed native path, not from sampled
 /// positions or the geometry producer's expression coefficients.
@@ -548,6 +578,7 @@ pub(super) fn directed_shell_cell(points:&[[Range;3]],faces:&[[usize;3]],maximum
                     if a.vertices[ai]==z.vertices[zi]{incidence+=1;shared=Some((ai,zi));}
                 }}
                 if shared_separation(a,z,left,right,b,c)?.is_some(){continue;}
+                if directed_projected_edge_separation(a,z,left,right,b,c)?{continue;}
                 if let (Some(am),Some(zm))=(midpoint(left),midpoint(right)){
                     if separating_axis(left,right,am,zm,0.,shared.filter(|_|incidence==1),b,c)?.is_some(){continue;}
                 }
