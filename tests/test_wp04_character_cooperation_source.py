@@ -32,7 +32,7 @@ def test_native_character_choices_bind_real_owner_exports_and_distinguish_frozen
 
 def test_measured_geometry_without_a_rig_uses_exact_owned_reader_and_diagnostic_appearance():
     from asterion.owned.character_reconstruction_native import (
-        METRIC_FROZEN_OPERATION, METRIC_FROZEN_PATH, METRIC_FROZEN_SCHEMA, METRIC_OPERATION,
+        METRIC_FROZEN_OPERATION, METRIC_FROZEN_PATH, METRIC_FROZEN_SCHEMA, METRIC_FROZEN_DIFFUSE_SCHEMA, METRIC_OPERATION,
         metric_frozen_contract, portable_metric_frozen_program,
     )
     from asterion.owned.closure_native import full_file_program
@@ -47,6 +47,6 @@ def test_measured_geometry_without_a_rig_uses_exact_owned_reader_and_diagnostic_
     assert any(n.get("domain")=="K01-measured-body-bind-geometry/v1" for n in nodes)
     assert any(n.get("domain")=="K01-retained-frozen-metric-no-attachment/v1" for n in nodes)
     assert any(n.get("value")=="k01-unobserved-appearance-diagnostic-only" for n in nodes)
-    assert any(n.get("value")==METRIC_FROZEN_SCHEMA for n in nodes)
+    assert any(n.get("value")==[METRIC_FROZEN_SCHEMA,METRIC_FROZEN_DIFFUSE_SCHEMA] for n in nodes)
     assert "METRIC_FROZEN_OPERATION" in inspect.getsource(full_file_program)
     assert METRIC_FROZEN_OPERATION!=METRIC_OPERATION

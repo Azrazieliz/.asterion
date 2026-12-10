@@ -30,7 +30,9 @@ def test_motion_video_measurement_uses_original_clock_not_candidate_schedules():
     from asterion.knowledge_motion_native_evidence import motion_source_functions
     entries={"geometry_decode":"geometry","video_decode":"bounded-video","json_decode":"clock","motion_observe":"trajectory"}
     terms=motion_source_functions("creator",{"entries":entries,"reconstruction_policy":{
-        "maximumNativeSourceBytes":4096,"maximumPixelsPerObservation":32,"maximumObservations":20}},
+        "maximumNativeSourceBytes":4096,"maximumPixelsPerObservation":32,"maximumObservations":20,
+        "maximumDimensions":32,"observationNumerics":{"maximumExpressionNodes":4096,"maximumExpressionDepth":64,
+            "continuous":{"maximumIntervals":4096,"maximumDepth":24,"minimumParameterWidth":1e-8,"scaledTolerance":1e-8}}}},
         {value:value for value in entries.values()})
     whole=list(walk(terms["motion.source.video-batch"]["body"]))
     assert any(node.get("name")=="motion.source.original-bytes" for node in whole)
@@ -42,7 +44,9 @@ def test_original_motion_preflight_checks_each_row_and_keeps_one_decode_per_sour
     from asterion.knowledge_motion_native_evidence import motion_source_functions
     entries={"geometry_decode":"geometry","video_decode":"bounded-video","json_decode":"clock","motion_observe":"trajectory"}
     terms=motion_source_functions("creator",{"entries":entries,"reconstruction_policy":{
-        "maximumNativeSourceBytes":4096,"maximumPixelsPerObservation":32,"maximumObservations":20}},
+        "maximumNativeSourceBytes":4096,"maximumPixelsPerObservation":32,"maximumObservations":20,
+        "maximumDimensions":32,"observationNumerics":{"maximumExpressionNodes":4096,"maximumExpressionDepth":64,
+            "continuous":{"maximumIntervals":4096,"maximumDepth":24,"minimumParameterWidth":1e-8,"scaledTolerance":1e-8}}}},
         {value:value for value in entries.values()})
     batch=list(walk(terms["motion.source.raw-batch"]["body"]))
     assert sum(node.get("name")=="motion.source.decode" for node in batch)==1
@@ -57,6 +61,8 @@ def test_stereo_reuse_preflights_every_rows_original_authority_before_opening_a_
     entries={"geometry_decode":"geometry","video_decode":"bounded-video","json_decode":"clock","motion_observe":"trajectory"}
     terms=motion_source_functions("creator",{"entries":entries,"reconstruction_policy":{
         "maximumNativeSourceBytes":4096,"maximumPixelsPerObservation":32,"maximumObservations":20,
+        "maximumDimensions":32,"observationNumerics":{"maximumExpressionNodes":4096,"maximumExpressionDepth":64,
+            "continuous":{"maximumIntervals":4096,"maximumDepth":24,"minimumParameterWidth":1e-8,"scaledTolerance":1e-8}},
         "minimumTrackSamples":4,"stereoOrientationSource":{"maximumCameraViews":4}}},
         {value:value for value in entries.values()})
     batch=terms["motion.source.stereo-batch"]["body"]["bindings"]

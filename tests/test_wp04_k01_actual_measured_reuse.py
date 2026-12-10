@@ -124,6 +124,6 @@ def test_portable_provider_uses_actual_matched_K01_and_K06_fit_enrollments(tmp_p
             maximum_chunk_bytes=1,authority=authority,reconstruction_operation="reconstruct/native/"+derivative+"/ordinary")
         assert chosen.reconstruction_operation.endswith("/"+derivative+"/ordinary")
     for wrong in ("reconstruct/native/K06/ordinary","reconstruct/native/K01/different","reconstruct/native/K01/ordinary/other"):
-        with pytest.raises(OwnedFault,match="same actual E09 derivative enrollment"):
+        with pytest.raises(OwnedFault,match="must share their actual same E09 derivative enrollment"):
             NativeConstructionProvider("K01","construct/file/K01/ordinary",None,tmp_path,maximum_chunk_bytes=1,
                                        authority=authority,reconstruction_operation=wrong)

@@ -17,7 +17,7 @@ def test_k04_file_owned_ordinary_highlight_uses_actual_posed_face_and_camera_int
           "classOrder":["silhouette","material","crease"],"roles":[]}
     program=style_highlight_program(rule,"own-style","own-profile")
     assert "style.contour.own-style.visible" in program["functions"]
-    assert any(value.get("function")=="style.contour.own-style.visible" for value in walk(program["body"]))
+    assert any(value.get("op")=="call" and value.get("name")=="style.contour.own-style.visible" for value in walk(program["body"]))
     assert any(value.get("path")=="/faceSemantics" for value in walk(program["body"]))
     assert any(value.get("path")=="/sourceComponent" for value in walk(program["body"]))
     assert any(value.get("path")=="/occlusionIntervals" for value in walk(program["body"]))

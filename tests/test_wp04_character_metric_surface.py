@@ -226,7 +226,10 @@ def test_creator_metric_originals_use_the_same_real_solver_without_a_target_pack
     assert {row["sha256"] for row in entry["roster"]}=={"a"*64,"b"*64}
     assert {row["handle"]["object"] for row in entry["roster"]}=={"capture:fit","capture:heldout"}
     assert "exact-Creator-K01-target-and-original-capture-roster" in observer
-    assert "require-actual-independent-metric-mesh-and-closed-topology" in observer
+    assert "actual-independent-original-face-support-and-measured-native-topology" in observer
+    assert "/components/0/surface/eachTriangleIndependentlyObserved" in observer
+    assert "/components/0/surface/closedVertexLinkTopology" in observer
+    assert "/components/0/surface/verifiedObservedCharacterTopology" in observer
     assert len([node for node in observer if isinstance(node,dict) and node.get("op")=="geometry.reconstruct-solid"])==1
     assert "/components/0/surface/independentOriginalFirstHitDepth/verifiedHits" in observer
     reconstruction=list(walk(metric_reconstruction_operation("creator",{"character_metric":scopes},{})))
@@ -470,7 +473,7 @@ def test_creator_preserves_hidden_uncertainty_without_an_operational_fit_or_foll
     assert result["else"]["args"][1]["fields"]=={
         "independentElements":{"op":"const","value":[]},
         **{key:{"op":"const","value":None}
-            for key in ("independentMaterial","independentRig","riggedAppearanceScene")}}
+            for key in ("independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy")}}
     native=metric_reconstruction_operation("creator",{"character_metric":catalog},{})
     partial=native["body"]["else"]
     assert HIDDEN_UNRESOLVED in list(walk(partial["condition"]))
@@ -688,7 +691,9 @@ def test_k01_harmonic_hypotheses_admit_only_actual_independent_selection_roots()
     assert wire["schema"]=="asterion.hidden-solid-harmonic-families/1"
     assert wire["selectionDepthSources"]==[2]
     assert not ({"alternatives","designAssumption","vectorsMetres"}&set(wire))
-    for invalid in [{"selectionOriginalRoots":[]},{"selectionOriginalRoots":["fit"]},
+    preview=prepare_metric_hidden_completions({**enrolled,"selectionOriginalRoots":[]},originals,[0.,0.,0.],1.,128)
+    assert preview=={**wire,"selectionDepthSources":[]}
+    for invalid in [{"selectionOriginalRoots":["fit"]},
         {"selectionOriginalRoots":["base","select"]},{"maximumIterations":True},{"maximumDisplacementMetres":0.},
         {"alternatives":[{"id":"forced"}]}]:
         with pytest.raises(Exception,match="(?i)(enroll|selection|hidden continuation)"):
@@ -706,7 +711,9 @@ def test_k01_channel_proposals_bind_the_real_baseline_and_independent_originals(
     assert wire["schema"]=="asterion.hidden-solid-channel-families/1"
     assert wire["selectionDepthSources"]==[2]
     assert "alternatives" not in wire
-    for invalid in [{"selectionOriginalRoots":[]},{"replaceFaces":[4,4]},{"insetFraction":1.},
+    preview=prepare_metric_hidden_completions({**enrolled,"selectionOriginalRoots":[]},originals,[0.,0.,0.],1.,128)
+    assert preview=={**wire,"selectionDepthSources":[]}
+    for invalid in [{"selectionOriginalRoots":["a"]},{"replaceFaces":[4,4]},{"insetFraction":1.},
         {"maximumConnectorChordMetres":0.},{"alternatives":[{"id":"forced"}]}]:
         with pytest.raises(Exception,match="(?i)(enroll|hidden channel|signed baseline)"):
             prepare_metric_hidden_completions({**enrolled,**invalid},originals,[0.,0.,0.],1.,128)
@@ -717,6 +724,7 @@ def controlled_metric_clothing_profile():
 
     profile, bare = setup_profile()
     entry = profile["nativeMetricSurface"]
+    entry["canonicalForm"]=profile["identity"]["canonicalForm"]
     pose, bare_config, equipped_config = '1' * 64, '2' * 64, '3' * 64
     bare.update(registeredPose=pose, registeredConfigurationSha256=bare_config)
     equipped = deepcopy(bare)
@@ -963,7 +971,9 @@ def test_distinct_reconstructed_camera_plates_join_the_ordinary_editable_charact
     _validate_program(program,set())
     terms=list(walk(program))
     assert "geometry.measure-character-metric-appearance" in terms
-    assert "/qualifiedDifferentCameraPairs" in terms and "editableStudyLandmark" in terms
+    assert "/qualifiedDifferentCameraPairs" in terms
+    landmark_checks=[node for node in terms if isinstance(node,dict) and "editableStudyLandmark" in node.get("fields",{})]
+    assert landmark_checks and any("hull.study.verify-target"==node.get("name") for node in terms if isinstance(node,dict))
     assert "active-editable-study-differs-from-the-qualified-original-revision" in terms
     consumer=compile_correspondence({},"character:profile",
         retained_study_reader=("character","character:registered-semantics",["character:front","character:oblique"]))
