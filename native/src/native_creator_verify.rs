@@ -866,7 +866,7 @@ impl NativeSession{
         source["realization"]["result"]["objects"]=json!([
             {"type":"owned:E01-construction","payload":{"native":{"paths":[[0,1],[2,3]]}}},
             {"type":"owned:E04-construction","payload":{"motionConstruction":{"materials":{"skin":0.4},"clock":[0,1]}}},
-            {"type":"owned:E06-construction","payload":{"identity":{"vocal":"retained"}}}}
+            {"type":"owned:E06-construction","payload":{"identity":{"vocal":"retained"}}}
         ]);
         let inventory=original_inventory(&source,&mut b).unwrap();let rows=inventory["rows"].as_array().unwrap();
         assert!(rows.iter().any(|r|r["role"]=="representations"&&r["sourcePointer"]=="/realization/result/objects/0/payload/native"));
