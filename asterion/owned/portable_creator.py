@@ -115,6 +115,44 @@ def copy_owned_assets(native, backend, budget, directory, *, maximum_chunk_bytes
     return result
 
 
+
+def _native_motion_studies(rows,budget):
+    """Admit only inline typed view/kinematics; never source paths or fit values."""
+    from math import isfinite
+    from sys import float_info
+    row_keys={"schema","name","fitSystem","driver","frameCount","view"}
+    view_keys={"width","height","originPixels","pixelsPerMetre","backgroundRgba","rootMarkerRadiusPixels","rootMarkerRgba","links"}
+    link_keys={"lengthMetres","restDirectionRadians","driverGain","radiusPixels","rgba","markerRadiusPixels","markerRgba"}
+    scalar=lambda value:type(value) in (float,int) and abs(value)<=float_info.max and isfinite(value)
+    def color(value):
+        return isinstance(value,list) and len(value)==4 and value[3]==255 and all(type(channel) is int and 0<=channel<=255 for channel in value)
+    def fail():
+        raise OwnedFault("invalid_provider","Native Motion demonstrations require exact typed registered planar studies, not new paths or fitted values")
+    if not isinstance(rows,list):fail()
+    names=set()
+    for study in rows:
+        budget.charge(work=64)
+        if (not isinstance(study,dict) or set(study)!=row_keys or study["schema"]!="asterion.native-motion-planar-study-request/1"
+                or any(not isinstance(study[key],str) or not study[key] or len(study[key].encode("utf-8"))>4096
+                       for key in ("name","fitSystem","driver"))
+                or study["name"] in names or type(study["frameCount"]) is not int or study["frameCount"]<2):
+            fail()
+        names.add(study["name"])
+        view=study["view"]
+        if (not isinstance(view,dict) or set(view)!=view_keys or any(type(view[key]) is not int or view[key]<=0 for key in ("width","height"))
+                or not isinstance(view["originPixels"],list) or len(view["originPixels"])!=2 or not all(map(scalar,view["originPixels"]))
+                or any(not scalar(view[key]) or view[key]<=0 for key in ("pixelsPerMetre","rootMarkerRadiusPixels"))
+                or not color(view["backgroundRgba"]) or not color(view["rootMarkerRgba"])
+                or not isinstance(view["links"],list) or not view["links"]):
+            fail()
+        for link in view["links"]:
+            budget.charge(work=48)
+            if (not isinstance(link,dict) or set(link)!=link_keys
+                    or any(not scalar(link[key]) or link[key]<=0 for key in ("lengthMetres","radiusPixels","markerRadiusPixels"))
+                    or not scalar(link["restDirectionRadians"]) or not scalar(link["driverGain"])
+                    or not color(link["rgba"]) or not color(link["markerRgba"])):
+                fail()
+
 class NativeConstructionProvider:
     """Invoke the actual owned full-record compiler for one established profile."""
     def __init__(self, derivative, operation, evidence_resolver, candidate_root, *, maximum_chunk_bytes, authority,
@@ -160,6 +198,10 @@ class NativeConstructionProvider:
             selected=objective.get("identity")
             if not isinstance(selected,str) or not selected or len(selected.encode("utf-8"))>4096:
                 raise OwnedFault("invalid_provider","Native Character reconstruction requires its exact enrolled target identity")
+        if self.derivative=="K06" and self.reconstruction_operation is not None:
+            fields.add("nativeMotionDemonstrations")
+            if "nativeMotionDemonstrations" in objective:
+                _native_motion_studies(objective["nativeMotionDemonstrations"],budget)
         if set(objective) - fields:
             raise OwnedFault("permission_denied", "A file-owned constructor receives only its declared native objective, never host authority paths", fields=sorted(set(objective)-fields))
         retained=[handle for handle in context.handles if handle.role=="retained-knowledge"]
