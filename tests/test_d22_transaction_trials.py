@@ -25,10 +25,10 @@ def proposal():
             "coordinator":COORDINATOR}
 
 
-def trial(signed=None):
+def trial(signed=None,**options):
     return d22_joint_recovery_trial(participants={"character":"k01","theme":"k03"},
         owner_namespaces={"character":CHARACTER,"theme":THEME},signed_proposal=proposal() if signed is None else signed,
-        export_policy={},max_input_bytes=1<<20,maximum_elements=128)
+        export_policy={},max_input_bytes=1<<20,maximum_elements=128,**options)
 
 
 def requests(value):
@@ -93,6 +93,61 @@ def test_d22_host_journal_and_recipient_cannot_change_mid_recovery():
     swapped["read-delivery-theme"]["/participant"]=participants["character"]
     with pytest.raises(OwnedFault,match="different participant"):
         d22_capabilities(frozen,swapped)
+
+
+def test_d22_acceptance_needs_a_separate_live_participant_host_grant():
+    coordinator_key="a1"*32
+    frozen=trial(coordinator_revocation_key=coordinator_key)
+    steps=requests(frozen)
+    step_ids=[step["id"] for step in steps]
+    assert "accept-delivery-theme" not in {step["id"] for step in requests(trial())}
+    assert "attestDecisionAcceptance" in OPERATIONS["nativeTransaction"]
+    assert "attestDecisionAcceptance" not in READ_ONLY["nativeTransaction"]
+    for role in ("character","theme"):
+        assert step_ids.index("stage-delivery-"+role)<step_ids.index("accept-delivery-"+role)<step_ids.index("reopen-"+role)
+    assert frozen["truth"]["D22"]["coordinatorRevocationKey"]==coordinator_key
+
+    participants={"character":"k01","theme":"k03","coordinator":"coordinator"}
+    files={CHARACTER:"/fixture/k01",THEME:"/fixture/k03"}
+    journals={role:"/fixture/"+role+"-journal" for role in participants}
+    vote_authorities=frozen["truth"]["D22"]["participantVoteAuthorities"]
+    hosts={}
+    for step in steps:
+        if not step.get("request"):
+            continue
+        role,operation=step["file"],step["request"]["operation"]
+        recipient=step["id"].removeprefix("read-delivery-")
+        host={"/journal":journals[role],"/files":files,
+              "/participant":participants[recipient] if operation=="coordinatorDelivery" else participants[role],
+              "/coordinators":[COORDINATOR],"/trustedKeys":{COORDINATOR:[coordinator_key],CHARACTER:["b2"*32],THEME:["c3"*32]},
+              "/coordinatorJournal":journals["coordinator"],"/participants":{
+                participants[x]:{"journal":journals[x],"files":files} for x in ("character","theme")},
+              "/transactionGrant":True,"/participantVoteAuthorities":vote_authorities}
+        if operation in {"attestPrepareVote","signCoordinator","signDecision","attestDecisionAcceptance"}:
+            host["/signingKeyFile"]="/fixture/"+role+"-key"
+        if step["id"]=="recover-"+role:
+            host["/revokedKeys"]=[coordinator_key]
+        hosts[step["id"]]=host
+    caps=d22_capabilities(frozen,hosts)
+    assert caps["theme"]["accept-delivery-theme"].mutates
+    assert caps["theme"]["recover-theme"].bindings["/revokedKeys"]==[coordinator_key]
+    assert "/signingKeyFile" not in caps["theme"]["recover-theme"].bindings
+    without_grant=deepcopy(hosts)
+    del without_grant["accept-delivery-theme"]["/signingKeyFile"]
+    with pytest.raises(OwnedFault,match="authority"):
+        d22_capabilities(frozen,without_grant)
+    coordinator_grant=deepcopy(hosts)
+    coordinator_grant["accept-delivery-theme"]["/signingKeyFile"]=hosts["sign-common"]["/signingKeyFile"]
+    with pytest.raises(OwnedFault,match="independently granted"):
+        d22_capabilities(frozen,coordinator_grant)
+    fallback=deepcopy(hosts)
+    del fallback["recover-theme"]["/revokedKeys"]
+    with pytest.raises(OwnedFault,match="exactly the revoked coordinator"):
+        d22_capabilities(frozen,fallback)
+    expanded=deepcopy(hosts)
+    expanded["stage-delivery-theme"]["/signingKeyFile"]=hosts["accept-delivery-theme"]["/signingKeyFile"]
+    with pytest.raises(OwnedFault,match="staging and recovery"):
+        d22_capabilities(frozen,expanded)
 
 
 def conflict_proposal():

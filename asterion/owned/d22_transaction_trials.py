@@ -181,7 +181,7 @@ def _step(identity,role,operation,*,expected_error=None,**arguments):
     return row
 
 
-def _joint_steps(proposal,ids,owners,*,prefix=""):
+def _joint_steps(proposal,ids,owners,*,prefix="",anchor_acceptance=False):
     """Drive the same live signed protocol for the original edit and the rollback."""
     i=lambda name:prefix+name
     transaction,coordinator=proposal["id"],proposal["coordinator"]
@@ -208,6 +208,9 @@ def _joint_steps(proposal,ids,owners,*,prefix=""):
         steps.append(_step(i("read-delivery-"+role),"coordinator","coordinatorDelivery",transaction=transaction))
         steps.append(_step(i("stage-delivery-"+role),role,"stageDecisionDelivery",
                            delivery=ref(i("read-delivery-"+role),"/delivery")))
+        if anchor_acceptance:
+            steps.append(_step(i("accept-delivery-"+role),role,"attestDecisionAcceptance",
+                               transaction=transaction,namespace=owners[role]))
         steps.append({"id":i("reopen-"+role),"kind":"reopen","file":role})
     steps.append(_step(i("pending-before-recover"),"coordinator","coherentState",transaction=transaction,expected_error="E_PENDING"))
     steps.append(_step(i("recover-character"),"character","recover"))
@@ -224,7 +227,8 @@ def _joint_steps(proposal,ids,owners,*,prefix=""):
 def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
                             export_policy,max_input_bytes,maximum_elements,
                             conflict_proposal=None,conflict_evaluator=None,
-                            missing_parent_character=False,rollback_proposal=None,history_geometry=None,crash_process_policies=None):
+                            missing_parent_character=False,rollback_proposal=None,history_geometry=None,crash_process_policies=None,
+                            coordinator_revocation_key=None):
     """Freeze real 2PC stages with live authentic result selectors, no supplied votes."""
     if (not isinstance(participants,dict) or set(participants)!=set(ROLES)
             or not isinstance(owner_namespaces,dict) or set(owner_namespaces)!=set(ROLES)):
@@ -249,8 +253,11 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         if conflict_proposal is not None and conflict_proposal["id"]==rollback_proposal["id"]:
             fail("D22 rollback cannot reuse an earlier conflicting transaction identity")
     vote_authorities={ids[role]:owners[role] for role in ROLES}
+    if coordinator_revocation_key is not None and not _sha(coordinator_revocation_key):
+        fail("D22 decision acceptance requires the exact pinned coordinator public key")
+    anchored=coordinator_revocation_key is not None
     steps=[_step("initialize-"+role,role,"initialize",heads=initial) for role in ROLES]
-    steps.extend(_joint_steps(proposal,ids,owners))
+    steps.extend(_joint_steps(proposal,ids,owners,anchor_acceptance=anchored))
 
     prepare=[]
     for role in ROLES:
@@ -286,6 +293,10 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
             relative_equal(result_path("exact-history","/commonDecisionDigest"),result_path("coherent-current","/commonDecisionDigest"))]
     truth={"transaction":transaction,"initialHeads":initial,"committedHeads":target,
            "participantVoteAuthorities":vote_authorities,"participants":ids}
+    if anchored:
+        truth["coordinatorAuthority"]=coordinator
+        truth["coordinatorRevocationKey"]=coordinator_revocation_key
+        checks.extend(_acceptance_checks())
     worked={"actual_joint_prepare":"interrupted_commit","durable_common_decision":"interrupted_commit",
             "unresolved_prepare":"interrupted_commit"}
     instruments={}
@@ -344,7 +355,7 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         restored=rollback_proposal["id"]
         truth["rollbackHeads"]=deepcopy(rollback_proposal["heads"])
         truth["rollbackPaths"]=d22_rollback_obligation(target,initial)["right"]["literal"]
-        steps.extend(_joint_steps(rollback_proposal,ids,owners,prefix="rollback-"))
+        steps.extend(_joint_steps(rollback_proposal,ids,owners,prefix="rollback-",anchor_acceptance=anchored))
         steps.extend([
             _step("prior-decision-no-longer-current","coordinator","coherentState",
                   transaction=transaction,expected_error="E_PENDING"),
@@ -374,12 +385,25 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         for step in ("rollback-pending-partial-publication","prior-decision-no-longer-current"):
             observed="/native_state/steps/"+step+"/observation"
             rollback_checks.extend([eq(observed+"/actualNativeDispatch",True),eq(observed+"/actualCode","E_PENDING")])
+        if anchored:
+            rollback_checks.extend(_acceptance_checks("rollback-"))
         instruments["rollback"]=exact_measure(ROLLBACK_METRIC,"",rollback_checks,
             export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
         worked["joint_rollback"]="rollback"
     instruments["interrupted_commit"]=exact_measure(STAGE_METRIC,"",checks,export_policy=export_policy,
         max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
     return {"fixture":"D22","request":request,"truth":{"D22":truth},"instruments":instruments,"workedObservations":worked}
+
+
+def _acceptance_checks(prefix=""):
+    key="/D22/coordinatorRevocationKey"
+    checks=[truth_check(result_path(prefix+"sign-common","/proof/publicKey"),key)]
+    for role in ROLES:
+        checks.extend([truth_check(result_path(prefix+"sign-receipt-"+role,"/proof/publicKey"),key),
+            eq(result_path(prefix+"accept-delivery-"+role,"/status"),"participant_decision_accepted"),
+            eq(result_path(prefix+"accept-delivery-"+role,"/published"),False),
+            eq(result_path(prefix+"recover-"+role,"/recovery/0/decision"),"commit")])
+    return checks
 
 
 def _failure_checks(step,code,message):
@@ -412,7 +436,7 @@ def d22_capabilities(trial,host_bindings):
         scope={"/journal","/files","/participant","/coordinators","/trustedKeys"}
         if operation in {"coherentState","coherentHistorical"}:
             scope|={"/coordinatorJournal","/participants"}
-        if operation in {"attestPrepareVote","signCoordinator","signDecision"}:
+        if operation in {"attestPrepareVote","signCoordinator","signDecision","attestDecisionAcceptance"}:
             scope.add("/signingKeyFile")
         if operation in {"recordCoordinatorOutbox","stageDecisionDelivery"}:
             scope.add("/participantVoteAuthorities")
@@ -433,6 +457,8 @@ def d22_capabilities(trial,host_bindings):
                      else root.get("/participant") if role=="coordinator" else participants[role])
         if binding["/participant"]!=participant:
             fail("D22 actual operation dispatched to a different participant",step=row["id"])
+        if "coordinatorRevocationKey" in owners:
+            _bind_acceptance_capability(row,binding,host_bindings,owners)
         if row["id"].startswith("reject-reach-") and binding["/independentEvaluators"]!=[owners.get("conflictEvaluator")]:
             fail("D22 rejected reach guard requires the exact separately authorized evaluator",step=row["id"])
         if operation in {"coherentState","coherentHistorical"}:
@@ -446,6 +472,37 @@ def d22_capabilities(trial,host_bindings):
         result.setdefault(row["file"],{})[row["id"]]=ExperimentCapability(
             "nativeTransaction",operation,deepcopy(binding),1)
     return result
+
+
+def _bind_acceptance_capability(row,binding,bindings,truth):
+    operation=row["request"]["operation"]
+    role=row["file"]
+    prefix="rollback-" if row["id"].startswith("rollback-") else ""
+    key=truth["coordinatorRevocationKey"]
+    owner=truth["participantVoteAuthorities"].get(binding["/participant"])
+    coordinator=truth["coordinatorAuthority"]
+    if operation=="attestDecisionAcceptance":
+        vote=bindings.get(prefix+"vote-"+role,{})
+        common=bindings.get(prefix+"sign-common",{})
+        path=binding.get("/signingKeyFile")
+        if (role not in ROLES or not isinstance(path,str) or not path or owner==coordinator
+                or row["request"].get("namespace")!=owner or path!=vote.get("/signingKeyFile")
+                or path==common.get("/signingKeyFile")
+                or any(path==bindings.get(prefix+"sign-receipt-"+recipient,{}).get("/signingKeyFile") for recipient in ROLES)):
+            fail("D22 acceptance must bind this participant's independently granted prepare-vote signer",step=row["id"])
+    if operation in {"stageDecisionDelivery","recover"} and "/signingKeyFile" in binding:
+        fail("D22 staging and recovery do not hold the separate participant signing key",step=row["id"])
+    revoke=operation=="recover" and row["id"]==prefix+"recover-"+role
+    revoked=binding.get("/revokedKeys",[])
+    if revoke:
+        trusted=binding.get("/trustedKeys",{})
+        if (not isinstance(trusted,dict) or not isinstance(trusted.get(coordinator),list)
+                or key not in trusted[coordinator] or not isinstance(trusted.get(owner),list)
+                or not trusted[owner] or key in trusted[owner]
+                or revoked!=[key]):
+            fail("D22 recovery needs exactly the revoked coordinator origin pin and a separate live participant trust root",step=row["id"])
+    elif isinstance(revoked,list) and key in revoked:
+        fail("D22 coordinator authority changes only at the independently bound recovery step",step=row["id"])
 
 
 def _restricted_historical_readers(readers,expected,namespace):

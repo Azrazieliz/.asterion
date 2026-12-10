@@ -53,7 +53,7 @@ OPERATIONS = {
     "nativeConstruct": {None}, "nativeStageCandidate": {None}, "nativePublishCandidate": {None},
     "nativeTransaction": {"coherentState", "coherentHistorical", "state", "inspect", "proposalDigest", "prepared",
         "coordinatorDecision", "recordCoordinator", "completion", "coordinatorDelivery", "attestPrepareVote",
-        "recordCoordinatorOutbox", "stageDecisionDelivery", "initialize", "prepare", "decide", "recover",
+        "recordCoordinatorOutbox", "stageDecisionDelivery", "attestDecisionAcceptance", "initialize", "prepare", "decide", "recover",
         "signProposal", "signDecision", "signCoordinator"},
     "nativeEvolution": {"allocation", "inspect", "allocate", "evaluate", "review", "promotionWitness", "signPolicy", "signPartition", "signBatch"},
     "nativeConformance": {"evaluate"},
@@ -154,6 +154,9 @@ class ExperimentCapability:
                     or not isinstance(submission, dict) or set(submission) != {"key", "recipeDigest"}
                     or any(not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None for value in submission.values())):
                 fail("A recoverable submission requires an exact frozen host key and recipe digest")
+        if self.method == "nativeTransaction" and self.operation == "attestDecisionAcceptance":
+            if self.bindings.get("/transactionGrant") is not True or "/signingKeyFile" not in self.bindings:
+                fail("Participant acceptance needs its own granted local signing key; a delivery grant is insufficient")
         if self.method == "nativeCommitPatch" and self.bindings.get("/publicationGrant") is not True:
             fail("Canonical trial publication requires its explicit host-owned grant")
         if self.method == "nativeImport" and "/path" not in self.bindings:
