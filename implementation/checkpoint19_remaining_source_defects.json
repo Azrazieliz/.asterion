@@ -766,7 +766,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "ecb5ec2aef101e9d17665aa3a7be51a5c8d27a63",
+    "reviewedSourceAnchor": "d44548a6ce68d380f53d55de6a222677f54debd9",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -1284,7 +1284,7 @@
       ]
     },
     "integratedCampaign": {
-      "sourceAnchor": "ecb5ec2aef101e9d17665aa3a7be51a5c8d27a63",
+      "sourceAnchor": "d44548a6ce68d380f53d55de6a222677f54debd9",
       "trace": {
         "ASRC-007": [
           [
@@ -1427,7 +1427,10 @@
         "1b7633d24a5890a43e09148b6866abd6455b9334",
         "aa8f924b7ea101f58ab16734041a46ec25701890",
         "6855f3cc33103019b018b398ce308be1c45cf1f8",
-        "ecb5ec2aef101e9d17665aa3a7be51a5c8d27a63"
+        "ecb5ec2aef101e9d17665aa3a7be51a5c8d27a63",
+        "df0344f67e76302ac7ba56073286693c3d4030de",
+        "10eef735609bcf2b1beff1aa869e35707f3375c9",
+        "d44548a6ce68d380f53d55de6a222677f54debd9"
       ]
     },
     "wp04MergeCommit": "94957bb53f19b34fa2ac50697e3940c51ebf835c",

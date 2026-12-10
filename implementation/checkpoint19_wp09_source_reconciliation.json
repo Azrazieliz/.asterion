@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "ecb5ec2aef101e9d17665aa3a7be51a5c8d27a63",
+  "sourceAnchor": "d44548a6ce68d380f53d55de6a222677f54debd9",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -555,6 +555,18 @@
     [
       "ecb5ec2aef101e9d17665aa3a7be51a5c8d27a63",
       "Retain verified QNN affine matrix gradients with exact independent host bias accumulation [skip ci]"
+    ],
+    [
+      "df0344f67e76302ac7ba56073286693c3d4030de",
+      "Record latest acquisition, retained edit, cache and acceleration source boundaries [skip ci]"
+    ],
+    [
+      "10eef735609bcf2b1beff1aa869e35707f3375c9",
+      "Author independent categorical E08 calibration fit and immutable scoped prediction [skip ci]"
+    ],
+    [
+      "d44548a6ce68d380f53d55de6a222677f54debd9",
+      "Extract categorical calibration slates from exact retained E08 observations [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -2120,9 +2132,11 @@
           "state": "open",
           "entrypoints": [
             "asterion/owned/identification_open_set.py",
-            "asterion/owned/d14_abstention.py"
+            "asterion/owned/d14_abstention.py",
+            "native/src/native_joint_identity_calibration.rs",
+            "asterion/owned/recognition_calibration_native.py"
           ],
-          "why": "Current independent checks distinguish calibrated pairwise compatibility and perceptual knownness. They do not establish a jointly calibrated competing-identity posterior with explicit unknown and unexamined mass. Never normalize the pairwise scores into one."
+          "why": "Actual bounded categorical fit, scoped immutable prediction, and a calibration-independent extractor for signed retention from real E08 candidate pages are authored. Ordinary E08 does not yet have a fully verified connected producer-to-slate-to-joint-calibration-to-decision route on the required protected cohorts; pairwise compatibility and perceptual knownness remain distinct and are never normalized into a joint posterior. Independently enrolled evidence and measured qualification remain separate."
         }
       ],
       "external": {
