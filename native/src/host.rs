@@ -1058,7 +1058,27 @@ fn compact_completed(effect:WireEffect,q:&Value,result:&Value)->Option<Value>{
             json!({"durable":"participant-decision","transaction":token(&q["receipt"]["transaction"])?,
                 "proposalDigest":token(&q["receipt"]["proposal_digest"])?,"decision":decision(&q["receipt"]["decision"])?}),
         JournalAcceptDecision if result["status"]=="participant_decision_accepted"&&result["published"]==false=>
-            json!({"durable":"participant-decision-acceptance","transaction":token(&result["transaction"])?,"published":false}),
+            json!({"durable":"participant-decision-acceptance","status":"participant_decision_accepted",
+                "transaction":token(&result["transaction"])?,"published":false}),
+        JournalRecover if q["acceptedTransaction"].as_str().is_some()=>{
+            let transaction=token(&q["acceptedTransaction"])?;
+            let [entry]=result["recovery"].as_array()?.as_slice() else{return None;};
+            if token(&entry["transaction"])?!=transaction{return None;}
+            let mut receipt=match entry["status"].as_str(){
+                Some("participant_acceptance_pending") if entry["durableCompletion"]==false=>
+                    json!({"status":"participant_acceptance_pending","durableCompletion":false}),
+                Some("recovery_report_deferred")=>
+                    json!({"status":"recovery_report_deferred","durableCompletion":entry["durableCompletion"].as_bool()?,"resumable":true}),
+                Some("participant_completion_already_durable") if entry["durableCompletion"]==true=>
+                    json!({"status":"participant_completion_already_durable","decision":decision(&entry["decision"])?,"durableCompletion":true}),
+                None if entry["vector"].is_object()=>
+                    json!({"status":"participant_decision_completed","decision":decision(&entry["decision"])?,"durableCompletion":true}),
+                _=>return None,
+            };
+            receipt["transaction"]=json!(transaction);
+            receipt["claimsCurrent"]=json!(false);
+            json!({"durable":"exact-participant-recovery-report","recovery":[receipt],"claimsAllParticipantsComplete":false})
+        },
         JournalRecover if result["recovery"].as_array().is_some()=>
             json!({"durable":"recovery-report","recoveryEntries":result["recovery"].as_array()?.len(),"claimsAllParticipantsComplete":false}),
         TaskSubmit|TaskResume=>
@@ -1368,6 +1388,37 @@ mod deferred_control_admission_tests{
         let mut slot=Vec::new();slot.try_reserve_exact(COMPLETION_WIRE as usize)?;
         assert!(completed_wire(&q,&json!({"published":false}),Some(PublishCandidate),1<<20,COMPLETION_WIRE,&AtomicBool::new(true),slot).is_err());
         assert!(completion_room(COMPLETION_WIRE-1,COMPLETION_MEMORY,Some(PublishCandidate)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_accepted_transaction_wire_fallback_preserves_local_receipt_contract()->Result<()>{
+        use WireEffect::{JournalAcceptDecision,JournalRecover};
+        let cancel=AtomicBool::new(true);
+        let wire=|q:&Value,result:&Value,effect|->Result<Value>{
+            let mut slot=Vec::new();slot.try_reserve_exact(COMPLETION_WIRE as usize)?;
+            Ok(serde_json::from_slice(&completed_wire(q,result,Some(effect),1<<20,COMPLETION_WIRE,&cancel,slot)?)?)
+        };
+        let accepted=wire(&json!({"transaction":"exact"}),&json!({"transaction":"exact",
+            "status":"participant_decision_accepted","published":false}),JournalAcceptDecision)?;
+        assert_eq!(accepted["status"],"participant_decision_accepted");
+        assert_eq!(accepted["published"],false);
+        assert_eq!(accepted["transaction"],"exact");
+        let q=json!({"acceptedTransaction":"exact"});
+        let repaired=wire(&q,&json!({"recovery":[{"transaction":"exact","decision":"commit",
+            "vector":{"private":"x".repeat(8192)}}]}),JournalRecover)?;
+        let exact=&repaired["recovery"][0];
+        assert_eq!(exact["status"],"participant_decision_completed");
+        assert_eq!(exact["transaction"],"exact");
+        assert_eq!(exact["decision"],"commit");
+        assert_eq!(exact["durableCompletion"],true);
+        assert_eq!(exact["claimsCurrent"],false);
+        assert!(exact.get("vector").is_none());
+        let pending=wire(&q,&json!({"recovery":[{"transaction":"exact",
+            "status":"participant_acceptance_pending","durableCompletion":false}]}),JournalRecover)?;
+        assert_eq!(pending["recovery"][0]["status"],"participant_acceptance_pending");
+        assert_eq!(pending["recovery"][0]["durableCompletion"],false);
+        assert!(wire(&q,&json!({"recovery":[{"transaction":"different","decision":"commit","vector":{}}]}),JournalRecover).is_err());
         Ok(())
     }
 
