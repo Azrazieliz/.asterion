@@ -155,7 +155,28 @@ def test_future_measured_native_optic_owner_save_reopens_without_glb_or_source_s
                 assert actual_reopen["sealedReplayDigest"] == retained["payload"][optical]["sealedReplayDigest"]
                 assert actual_reopen["heldoutUsedForFitting"] is False
             else:
-                assert actual_reopen["state"] == "reopened-native-structure"
+                proof = retained["payload"][optical]
+                assert actual_reopen["schema"] == "asterion.e03-native-saved-optical-closure/1"
+                assert actual_reopen["state"] == "reopened-native-structure-and-original-radiance"
+                assert actual_reopen["mechanism"] == "isolated-reopened-native-homogeneous-original-radiometry"
+                assert actual_reopen["actualWorldBoundarySha256"] == proof["actualWorldBoundarySha256"]
+                assert actual_reopen["heldoutUsedForFitting"] is False
+                assert actual_reopen["conventionalExportAvailable"] is False
+                fits, withheld, paths = set(), set(), 0
+                for envelope in proof["retainedOriginals"]:
+                    raw = bytes(envelope["bytes"]["nativeBytes"])
+                    digest = sha256(raw).hexdigest()
+                    assert digest == envelope["sha256"] == envelope["resourcePin"]["sha256"]
+                    observed = json.loads(raw)
+                    assert observed["partition"] in ("fit", "heldout")
+                    (fits if observed["partition"] == "fit" else withheld).add(digest)
+                    paths += len(observed["rays"])
+                assert len(fits) >= 2 and withheld and fits.isdisjoint(withheld)
+                assert actual_reopen["fitOriginalsReopened"] == len(fits)
+                assert actual_reopen["heldoutOriginalsReopened"] == len(withheld)
+                assert actual_reopen["originalRendererPathsReopened"] == paths
+                assert fits == {row["originalSha256"] for row in proof["fitOriginals"]}
+                assert withheld == {row["originalSha256"] for row in proof["heldoutOriginals"]}
             result, = get(reopened, ids["object"])
             assert result["type"] == "media:mesh" and result["payload"]["conventionalExportAvailable"] is False
             assert "exports" not in result["payload"] and "resource" not in result["payload"]
