@@ -10,7 +10,8 @@ use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::atomic::At
 
 struct Fixture{path:PathBuf,key:SigningKey,namespace:NamespaceId,object:SemanticId,
     old:Digest,new:Digest,old_record:Digest,trust:TrustedKeys}
-fn fixture(path:&Path,byte:u8)->Result<Fixture>{
+fn fixture(path:&Path,byte:u8)->Result<Fixture>{fixture_with_evidence(path,byte,false)}
+fn fixture_with_evidence(path:&Path,byte:u8,evidence:bool)->Result<Fixture>{
     // Explicit deterministic conformance keys; never production credentials.
     let key=SigningKey::from_bytes(&[byte;32]);
     let mut raw=[byte;16];raw[6]=0x40|(raw[6]&15);raw[8]=0x80|(raw[8]&63);let namespace=NamespaceId(raw);
@@ -25,6 +26,7 @@ fn fixture(path:&Path,byte:u8)->Result<Fixture>{
     let map=MerkleMap::default().insert(&mut writer,&object.key(),old_record)?;
     let mut manifest=RevisionManifest::new(namespace,genesis,None)?;
     manifest.semantic_roots.insert("objects".into(),map.root.ok_or("absent semantic root")?);
+    if evidence{manifest.evidence_roots.insert(writer.put(ChunkKind::NATIVE,b"retained original measurement")?);}
     let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&key)?;
     let old=signed.manifest.digest()?;
     writer.commit(signed,|m|trust.authorize(m),&AtomicBool::new(false))?;drop(writer);
@@ -401,6 +403,58 @@ fn rollback_requires_new_signed_revision_with_current_parent_and_retained_lineag
     let recovered_content=Reader::open_revision(&file.path,ReadLimits::default(),rollback,|m|file.trust.authorize(m))?;
     assert_eq!(recovered_content.manifest().manifest.semantic_roots,old.manifest().manifest.semantic_roots);
     assert_eq!(recovered_content.manifest().manifest.parents,vec![file.new,file.old]);
+    Ok(())
+}
+
+#[test]
+fn fresh_rollback_cannot_drop_required_historical_evidence()->Result<()>{
+    let root=tempfile::tempdir()?;
+    let file=fixture_with_evidence(&root.path().join("evidence-rollback.asterion"),175,true)?;
+    let authority=admission(&[&file],&file);let namespace=file.namespace.to_string();
+    let journal=Journal::open(root.path().join("journal"))?;
+    journal.initialize(BTreeMap::from([(namespace.clone(),file.new.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:500_000_000,..Limits::default()},&cancel);
+    let old=Reader::open_revision(&file.path,ReadLimits::default(),file.old,|m|file.trust.authorize(m))?;
+    let current=Reader::open_revision(&file.path,ReadLimits::default(),file.new,|m|file.trust.authorize(m))?;
+    let mut broken=old.manifest().manifest.clone();
+    broken.parents=vec![file.new,file.old];
+    broken.evidence_roots.clear();
+    let mut writer=Writer::append(&file.path,ReadLimits::default(),file.new,|m|file.trust.authorize(m))?;
+    let signed=SignedManifest::sign(broken,AuthorityScope::publication(file.namespace,0),&file.key)?;
+    let dropped=signed.manifest.digest()?;
+    writer.commit(signed,|m|file.trust.authorize(m),&cancel)?;drop(writer);
+    let mut p=proposal("rollback-evidence",parent.clone(),&file,&[],&file)?;
+    p.reads.push(ReadGuard{namespace:namespace.clone(),revision:file.new.to_string(),records:BTreeMap::new(),
+        ranges:current.manifest().manifest.semantic_roots.iter().map(|(role,root)|(role.clone(),root.to_string())).collect(),
+        constraints:BTreeSet::new()});
+    p.obligations.push(json!({"op":"eq","left":{"path":"/nativeRollback/verifiedPaths"},
+        "right":{"literal":BTreeMap::from([(namespace.clone(),vec![file.new.to_string(),file.old.to_string()])])}}));
+    let resign=|p:&mut Proposal,head:Digest|->Result<()>{
+        p.heads.insert(namespace.clone(),head.to_string());
+        let mut body=serde_json::to_value(&*p)?;body.as_object_mut().ok_or("proposal object")?.remove("authority");
+        p.authority=json!({"grants":[{"namespace":namespace,"proof":proof(&file.key,"transaction-proposal",&body)?}]});Ok(())
+    };
+    resign(&mut p,dropped)?;
+    let denied=journal.prepare(&p,&authority,&mut b).unwrap_err();
+    assert!(denied.to_string().contains("drops required historical evidence roots"));
+    assert_eq!(journal.current()?,parent);
+    assert!(journal.prepared_bounded(&p.id,&mut b)?.is_none());
+
+    let mut restored=old.manifest().manifest.clone();
+    restored.parents=vec![file.new,file.old];
+    let mut writer=Writer::append_branch(&file.path,ReadLimits::default(),dropped,file.new,|m|file.trust.authorize(m))?;
+    restored.evidence_roots.insert(writer.put(ChunkKind::NATIVE,b"additional rollback evidence")?);
+    let signed=SignedManifest::sign(restored,AuthorityScope::publication(file.namespace,0),&file.key)?;
+    let target=signed.manifest.digest()?;
+    writer.commit(signed,|m|file.trust.authorize(m),&cancel)?;drop(writer);
+    resign(&mut p,target)?;
+    let vote=journal.prepare(&p,&authority,&mut b)?;
+    let published=journal.decide_bounded(&decision(&p,&vote,&file,Decision::Commit)?,&authority,&mut b)?;
+    assert_eq!(published.heads[&namespace],target.to_string());
+    let restored=Reader::open_revision(&file.path,ReadLimits::default(),target,|m|file.trust.authorize(m))?;
+    assert!(old.manifest().manifest.evidence_roots.is_subset(&restored.manifest().manifest.evidence_roots));
+    assert_eq!(restored.manifest().manifest.evidence_roots.len(),2);
     Ok(())
 }
 

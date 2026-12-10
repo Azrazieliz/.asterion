@@ -154,6 +154,15 @@ impl PackageAdmission{
                         source.dependencies!=dest.dependencies||source.exports!=dest.exports{
                         return Err("E_CONSTRAINT: fresh rollback does not restore the exact historical operative state".into());
                     }
+                    // Old source/evidence roots are part of the restored
+                    // required closure. The newly signed rollback can add
+                    // independent evidence/receipts, but not remove those pins.
+                    let evidence_work=u64::try_from(source.evidence_roots.len().checked_add(dest.evidence_roots.len())
+                        .ok_or("E_LIMIT: rollback evidence root comparison")?)?;
+                    b.charge(evidence_work.saturating_add(1),0)?;
+                    if !source.evidence_roots.is_subset(&dest.evidence_roots){
+                        return Err("E_CONSTRAINT: fresh rollback drops required historical evidence roots".into());
+                    }
                     Ok(())
                 })?;
                 drop(old);
