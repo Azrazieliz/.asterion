@@ -706,6 +706,66 @@ fn native_joint_rest_rotation(joint:&Value)->Result<Value>{
     }else{json!([0.,0.,0.,1.])})
 }
 
+/// The typed native renderer admits a component-owned material record
+/// without a shared catalog entry. Give those exact records conventional
+/// ordinals after the entire original palette, then use that source-derived
+/// association for independent checks (never infer it from decoded GLB).
+fn bind_inline_component_materials(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let Some(components)=mesh["components"].as_array()else{return Ok(None);};
+    let mut additions=0usize;
+    for part in components{
+        b.charge(1,c)?;
+        if part["material"].is_object(){additions+=1;}
+    }
+    if additions==0{return Ok(None);}
+    let catalog=match mesh.get("materials"){
+        Some(value)=>value.as_array().ok_or("E_TYPE: actual material array")?.as_slice(),
+        None=>&[],
+    };
+    let original_count=catalog.len();
+    let belongs_to_original=|value:&Value|value.as_u64().and_then(|i|usize::try_from(i).ok()).is_some_and(|i|i<original_count);
+    for part in components{
+        b.charge(8,c)?;
+        let material=&part["material"];
+        if let Some(name)=material.as_str(){
+            // The existing conventional name lookup is restricted to the
+            // pre-existing catalog. It must not acquire a new inline match.
+            b.charge(u64::try_from(catalog.len())?.checked_mul(u64::try_from(name.len())?.saturating_add(8))
+                .ok_or("E_LIMIT: retained material identity work")?,c)?;
+            if !catalog.iter().any(|entry|entry.get("gltf").map_or(&entry["id"],|v|&v["name"]).as_str()==Some(name)){
+                return Err("E_NOT_FOUND: native component material belongs to the original catalog".into());
+            }
+        }else if !material.is_null()&&!material.is_object()&&!belongs_to_original(material){
+            return Err("E_SCOPE: native component material index belongs to the original catalog".into());
+        }
+        if let Some(assignments)=part.get("faceMaterials").filter(|v|!v.is_null()){
+            for reference in assignments.as_array().ok_or("E_TYPE: complete native face material incidence")?{
+                b.charge(2,c)?;
+                if !belongs_to_original(reference){return Err("E_SCOPE: native face material index belongs to the original catalog".into());}
+            }
+        }
+    }
+    let bytes=crate::native_program::value_bytes(mesh,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    let retained=bytes.checked_add(u64::try_from(additions)?.checked_mul(192).ok_or("E_LIMIT: inline material slot extent")?)
+        .and_then(|v|v.checked_add(2048)).ok_or("E_LIMIT: simultaneous inline material source and bound palette")?;
+    b.reserve(retained)?;
+    b.charge(bytes.div_ceil(8)+1,c)?;
+    let mut bound=mesh.clone();
+    let mut palette=match bound.get_mut("materials").map(std::mem::take){
+        Some(Value::Array(rows))=>rows,None=>Vec::new(),_=>return Err("E_INVARIANT: validated original material palette".into()),
+    };
+    palette.try_reserve_exact(additions)?;
+    for part in bound["components"].as_array_mut().ok_or("E_INVARIANT: retained material components")?{
+        b.charge(8,c)?;
+        if part["material"].is_object(){
+            let index=palette.len();
+            palette.push(std::mem::replace(&mut part["material"],json!(index)));
+        }
+    }
+    bound["materials"]=Value::Array(palette);
+    Ok(Some(bound))
+}
+
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
 }
@@ -761,6 +821,8 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
     }
     let character_diffuse=character_diffuse::project(mesh,b,c)?;
     let mesh=character_diffuse.as_ref().unwrap_or(mesh);
+    let inline_materials=bind_inline_component_materials(mesh,b,c)?;
+    let mesh=inline_materials.as_ref().unwrap_or(mesh);
     let original=mesh;
     let mechanical_channels=mechanical_glb::lower(mesh,b,c)?;
     let mechanical=mechanical_channels.is_some();
@@ -2126,6 +2188,51 @@ mod wp04_glb_source_tests {
         let mut wrong=source;
         wrong["timeline"]["channels"][2]["samples"][1][1][0]=json!(1.25);
         assert!(glb(&wrong,&mut b,&c).unwrap_err().to_string().contains("singularity"));
+    }
+
+    #[test]
+    fn ordinary_animated_component_reopens_its_inline_material_without_rebinding_the_original_palette(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let source=json!({"lengthUnit":"m","components":[
+            {"id":"panel","vertices":[[-1.,-0.5,0.],[-0.125,-0.5,0.],[-0.5,0.5,0.]],"triangles":[[0,1,2]],
+                "material":{"id":"local red","unlit":true,"base_color":[1.,0.,0.,1.]}},
+            {"id":"fixed","vertices":[[0.125,-0.5,0.],[1.,-0.5,0.],[0.5,0.5,0.]],"triangles":[[0,1,2]],"material":0}],
+            "materials":[{"id":"catalog green","unlit":true,"base_color":[0.,1.,0.,1.]}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[{"target":{"kind":"component","id":"panel"},"path":"translation","interpolation":"LINEAR",
+                    "samples":[[0.,0.,0.],[0.,0.5,0.]]}]}});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let result=encode(&program,&json!({"scene":source}),&mut b,&c).unwrap();
+        let geometry=decode(&program,&json!({"bytes":result["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(geometry["document"]["materials"][0]["name"],"catalog green");
+        assert_eq!(geometry["document"]["materials"][1]["name"],"local red");
+        assert_eq!(geometry["document"]["meshes"][0]["primitives"][0]["material"],1);
+        assert_eq!(geometry["document"]["meshes"][1]["primitives"][0]["material"],0);
+        let bytes=result["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let authored=crate::scene_asset::NativeAsset::from_mesh(&source,json!({}),&render_budget,&c).unwrap();
+        let reopened=crate::scene_asset::NativeAsset::load(&bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
+        let frame=|time|crate::scene_asset::NativeView::from_value(&json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear","directional":[]}})).unwrap();
+        let measure=|time|{
+            let view=frame(time);
+            let native=authored.render(64,64,&view,&render_budget,&c).unwrap();
+            let portable=reopened.render(64,64,&view,&render_budget,&c).unwrap();
+            assert_eq!(native.rgba(),portable.rgba());
+            assert!(portable.rgba().chunks_exact(4).any(|p|p[0]>p[1]&&p[3]==255));
+            assert!(portable.rgba().chunks_exact(4).any(|p|p[1]>p[0]&&p[3]==255));
+            portable.rgba().to_vec()
+        };
+        assert_ne!(measure(0.),measure(0.5));
+        let mut forged=source;
+        forged["components"][1]["material"]=json!(1);
+        assert!(encode(&program,&json!({"scene":forged}),&mut b,&c).is_err());
+        forged["components"][1]["material"]=json!(0);
+        forged["components"][1]["faceMaterials"]=json!([1]);
+        assert!(encode(&program,&json!({"scene":forged}),&mut b,&c).is_err());
     }
 
     #[test]
