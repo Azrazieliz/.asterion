@@ -1731,7 +1731,7 @@ class ExecutableNativeConstructor:
                         acoustic_hop_samples=assets["acoustic_hop_samples"],voice_registers=assets["voice_registers"],
                         score_limits=assets["voice_score_limits"],register_count=spec.region_classes,channels=spec.input_channels,
                         source_feature_factor=4**len(spec.codec_widths),maximum_transcript_characters=profile["maximum_transcript_characters"],
-                        source_audio_limits=profile["source_audio"])
+                        source_audio_limits=profile["source_audio"],maximum_source_bytes=profile["maximum_source_bytes"])
                     inventory=inventory_record(assets["phone_inventory"],spec.vocabulary)
                     plan["inventory"]={str(key):value for key,value in inventory.items()}
                     if "pronunciation_lattice" in assets:

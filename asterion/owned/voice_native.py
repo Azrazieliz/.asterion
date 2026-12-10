@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from .contracts import OwnedFault
+from .audio_window_native import complete_audio_request
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function
 from .production_native import length, arithmetic, integer, native_invocation, native_result, uuid_functions, value_functions, resource_functions, scoped_request
 from .construction_native import and_, or_, fold, range_, flat, kind_is
@@ -201,10 +202,19 @@ def identity_functions(namespace, plan, entries):
     inline_signal = branch(compare("eq", get(state, "/layout"), const("NCT")), direct,
         branch(compare("eq", get(state, "/layout"), const("TC")), record(shape=array(const(1), channels, samples), values=reordered),
             require(compare("eq", get(state, "/layout"), const("mono")), record(shape=array(const(1), const(1), samples), values=values), "native-Character-waveform-layout")))
+    resource = get(state, "/resource")
+    claimed_digest = get(state, "/resource/sha256", None)
+    declared_channels = get(state, "/channels", None)
     resource_signal = bind([
-        ("raw", call("read_resource", get(state, "/resource"))),
-        ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("raw"), "/bytes"), track=get(state, "/resource/track", None))), "/result")),
-    ], require(compare("eq", get(var("decoded"), "/sampleRate"), rate), get(var("decoded"), "/audio"), "Character-waveform-exact-clock"))
+        ("decoded", complete_audio_request(resource, get(state, "/resource/track", None),
+            plan["source_audio_limits"], plan["maximum_source_bytes"])),
+    ], require(and_(compare("eq", get(var("decoded"), "/sampleRate"), rate),
+        compare("eq", get(var("decoded"), "/audio/shape/2"), samples),
+        branch(compare("eq", declared_channels, const(None)), const(True),
+            compare("eq", get(var("decoded"), "/audio/shape/1"), declared_channels)),
+        branch(compare("eq", claimed_digest, const(None)), const(True),
+            compare("eq", get(var("decoded"), "/sourceSha256"), claimed_digest))),
+        get(var("decoded"), "/audio"), "Character-waveform-exact-original-and-clock"))
     functions["voice.character-waveform"] = function(["vocal"], branch(compare("eq", get(state, "/resource", None), const(None)), inline_signal, resource_signal))
     frame = var("frame")
     mathematical = record(sample=get(frame, "/sample"), areas=get(frame, "/areas"), retention=get(frame, "/loss"),
@@ -418,21 +428,21 @@ def voice_program(namespace, plan, operations):
         ("decoded_mapping", decoded_mapping if alignment_policy else var("trained_mapping")),
         ("mapping", get(call("choose", var("decoded_mapping"), get(inputs, "/seed"), get(inputs, "/deterministic")), "/value")),
     ], call("voice.singing-timeline", var("score"), var("pronunciation"), var("mapping")))
+    source_limit = plan["maximum_source_bytes"]
     source_admission=[]
     if original_audio_policy:
+        source_limit = min(source_limit, original_audio_policy["maximumAudioBytes"])
         source_admission=[
             ("originalInfo",get({"op":"native.query","request":scoped_request(var("handle"),operation=const("resourceInfo"),
                 id=get(var("handle"),"/object"))},"/info")),
             ("originalBound",require(and_(compare("eq",get(var("originalInfo"),"/sha256"),get(inputs,"/audioSha256")),
-                compare("le",get(var("originalInfo"),"/size"),const(original_audio_policy["maximumAudioBytes"]))),const(True),"bounded-exact-vocal-observation-source")),
+                compare("le",get(var("originalInfo"),"/size"),const(source_limit))),const(True),"bounded-exact-vocal-observation-source")),
         ]
     source_audio = bind([
         ("handle", require(compare("eq", length(var("source_handles")), const(1)), at(var("source_handles"), const(0)), "one-explicit-vocal-source")),
         *source_admission,
-        ("raw", call("read_resource_bounded", var("handle"), const(original_audio_policy["maximumAudioBytes"])) if original_audio_policy else call("read_resource", var("handle"))),
-        *(([("originalVerified",require(compare("eq",{"op":"bytes.sha256","bytes":get(var("raw"),"/bytes")},get(inputs,"/audioSha256")),
-            const(True),"verified-original-vocal-observation-bytes"))]) if original_audio_policy else []),
-        ("decoded_source", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("raw"), "/bytes"), track=get(var("handle"), "/track", None))), "/result")),
+        ("decoded_source", complete_audio_request(var("handle"), get(var("handle"), "/track", None),
+            plan["source_audio_limits"], source_limit)),
         *(([("decoded_source",require(compare("eq",get(var("decoded_source"),"/sourceSha256"),get(inputs,"/audioSha256")),
             var("decoded_source"),"vocal-observer-decoded-exact-source"))]) if original_audio_policy else []),
         ("signal", branch(compare("eq", get(var("decoded_source"), "/sampleRate"), const(plan["sample_rate"])), get(var("decoded_source"), "/audio"),

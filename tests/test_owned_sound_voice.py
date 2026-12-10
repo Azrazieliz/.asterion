@@ -4,8 +4,12 @@ No fixture has been executed in the source-only phase. The native cases use
 the actual portable interpreter after a separately authorized native build.
 """
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
+import io
 import os
+import struct
+import wave
 import tempfile
 import unittest
 import uuid
@@ -19,6 +23,7 @@ from asterion.owned.sound_voice import prepare_passages, source_bindings
 from asterion.owned.sound_voice_native import source_functions, binding_functions
 from asterion.owned.sound_native import sound_mode_functions
 from asterion.owned.sound_remix_native import functions as remix_functions
+from asterion.owned.voice_native import identity_functions
 
 
 LIMITS={"maximum_passages":4,"maximum_events":8,"maximum_text_bytes":128,"maximum_output_samples":19200}
@@ -89,13 +94,20 @@ class NativeSoundVoiceAuthority(SoundVoiceAuthority):
         self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
         self.trust={self.namespace:["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
 
-    def evaluate(self,expression):
+    def evaluate(self,expression,*,extra_functions=None,audio_bytes=None):
         item=WorkItem("authored-sound-voice-authority","E06","original",None,(),self.namespace,"test",
             ("native-semantic-invariant",),{"export_policy":{},"maximum_input_bytes":32<<20},1)
         assembly=Assembly(item,Budget(512<<20,1_000_000_000,512<<20),self.namespace)
+        dependencies=[]
+        if audio_bytes is not None:
+            digest=sha256(audio_bytes).hexdigest()
+            resource=assembly.object("source/original-audio","native:resource",{"mime":"audio/wav","size":len(audio_bytes),
+                "sha256":digest,"chunks":[assembly.bytes(audio_bytes)]})
+            dependencies.append({"table":"objects","id":resource})
+            expression=expression({"namespace":self.namespace,"revision":"self","object":resource,"sha256":digest})
         assembly.program("regression",Program(record(value=expression),{**source_functions(LIMITS),**binding_functions(),
-            **sound_mode_functions(),**remix_functions(self.namespace,{"sample_rate":48000})}),
-            ordinary_contract("regression","sound-source",[],["value"]))
+            **sound_mode_functions(),**remix_functions(self.namespace,{"sample_rate":48000}),**(extra_functions or {})}),
+            ordinary_contract("regression","sound-source",[],["value"]),dependencies=dependencies)
         native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
         self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"E06",
             "signingKeyFile":str(self.key),"trustedKeys":self.trust,"records":native["records"],"chunks":native["chunks"],
@@ -106,6 +118,28 @@ class NativeSoundVoiceAuthority(SoundVoiceAuthority):
     def prepare(self,value):
         try:return self.evaluate(call("source.passages",const(value)))
         except Exception as error:raise OwnedFault("native_rejection",str(error)) from error
+
+    def test_resource_character_voice_reopens_bounded_pcm_without_raw_decode_operation(self):
+        original=io.BytesIO()
+        with wave.open(original,"wb") as writer:
+            writer.setnchannels(2);writer.setsampwidth(2);writer.setframerate(8_000)
+            writer.writeframes(struct.pack("<6h",-32768,16384,0,-16384,16384,0))
+        plan={"source_audio_limits":{"maximumFrames":16,"maximumChannels":4,"maximumPacketFrames":8},"maximum_source_bytes":512}
+        f=identity_functions(self.namespace,plan,{"waveguide":"unused-in-this-fixture"})
+        def run(**override):
+            def expression(handle):
+                state={"resource":handle,"sampleCount":3,"sampleRate":8_000,"channels":2}
+                state.update({k:v for k,v in override.items() if k!="digest"})
+                if "digest" in override:
+                    state["resource"]={**handle,"sha256":override["digest"]}
+                return call("voice.character-waveform",const(state))
+            return self.evaluate(expression,extra_functions=f,audio_bytes=original.getvalue())
+        actual=run()
+        self.assertEqual(actual["shape"],[1,2,3])
+        self.assertEqual(actual["values"],[-1.,0.,.5,.5,-.5,0.])
+        for bad in ({"sampleRate":9_000},{"sampleCount":2},{"channels":1},{"digest":"0"*64}):
+            with self.assertRaises(Exception):
+                run(**bad)
 
     def test_actual_native_controller_matches_independent_clock_reference(self):
         value=performance()

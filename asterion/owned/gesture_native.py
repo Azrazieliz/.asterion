@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from ..knowledge_providers import C,V,I,Q,R,L,T,At,List,Call,Map,Filter,Len,Merge,Concat,Both,Require,Program,finite,fail
 from .knowledge_reconstruction_native import G,All,Unique,Flat
-from .production_native import resource_functions,native_invocation
+from .audio_window_native import audio_interval_functions
 
 
 def gesture_policy(value):
@@ -77,11 +77,11 @@ def gesture_model(value,evidence,*,require_acquired=True):
     return result
 
 
-def compile_gesture_acquisition(namespace,plan,operations):
+def compile_gesture_acquisition(_namespace,plan,_operations):
     policy=gesture_policy(plan["gesture_policy"])
     model=gesture_model(plan["gesture_model"],(),require_acquired=False)
-    decode=operations[plan["entries"]["audio_decode"]]
-    functions=resource_functions()
+    functions=audio_interval_functions(plan["source_audio_limits"],
+        min(plan["maximum_source_bytes"],policy["maximumSourceBytes"]))
     def define(name,args,body):functions[name]={"parameters":args,"body":body}
     observations=Filter(G(G(V("source"),"/native",{}),"/observations",[]),Q("ne",G(G(V("item"),"/native",{}),"/gestureEvidence",None),C(None)))
     row=V("row")
@@ -109,10 +109,11 @@ def compile_gesture_acquisition(namespace,plan,operations):
         ("descriptor",G(V("source"),"/native/nativeResource/descriptor")),
         ("bounded",Require(Both(Q("eq",G(V("descriptor"),"/sha256"),G(V("source"),"/sha256")),
             Q("le",G(V("descriptor"),"/size"),C(policy["maximumSourceBytes"]))),C(True),"bounded-actual-gesture-source")),
-        ("read",Call("read_resource",G(V("source"),"/native/nativeResource/source"))),
-        ("digest",Require(Both(Q("eq",G(V("read"),"/metadata/size"),G(V("descriptor"),"/size")),
-            Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("source"),"/sha256"))),C(True),"unchanged-gesture-original-bytes")),
-        ("decoded",G(native_invocation(namespace,decode,R(bytes=G(V("read"),"/bytes"),track=G(V("source"),"/native/track",None))),"/result"))],source_rows))))
+        # Gestural observations use only the authenticated recording clock
+        # and extent. The original PCM is never retained in this path.
+        ("decoded",Call("audio.resource.describe",G(V("source"),"/native/nativeResource/source"),G(V("source"),"/native/track",None))),
+        ("digest",Require(Both(Q("eq",G(V("decoded"),"/metadata/size"),G(V("descriptor"),"/size")),
+            Q("eq",G(V("decoded"),"/sourceSha256"),G(V("source"),"/sha256"))),C(True),"unchanged-gesture-original-bytes"))],source_rows))))
     envelope=R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("E06"),kind=C("articulatory-gesture-law"),
         value=Merge(G(V("fit"),"/model"),R(sourceRevision=I("/revision"),acquisition=R(state=C("fitted"),
             evidence=Map(I("/evidence"),G(V("item"),"/root")),comparison=G(V("fit"),"/selection"),independentlyAccepted=C(False)))),
