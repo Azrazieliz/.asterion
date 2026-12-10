@@ -187,7 +187,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                         "conditioning":{"origin":origin,"extent":output,"validExtent":valid,
                             "padding":if source_window{"zero-conditioning-outside-canvas"}else{"replicated-edge-outside-canvas"},
                             "implementation":match codec{"png"=>"authenticated-range-png-exact-tile","jpeg"=>"authenticated-range-jpeg-native-decoded-tile","webp"=>"authenticated-range-webp-native-decoded-tile","gif"=>"authenticated-range-gif-native-decoded-tile","bmp"=>"authenticated-range-bmp-native-decoded-tile",_=>"authenticated-range-tiff-native-decoded-tile"},"fullOriginalDecodedCanvasRetained":false,
-                            "fullOriginalCompressedProjectionRetained":false}}}))
+                            "fullOriginalCompressedProjectionRetained":false,
+                            "compressedSyntaxCoverage":if codec=="tiff"{Some("intersecting-original-blocks; every block range and complete original digest verified")}else{None}}}}))
             })();
             drop(tile);numeric.release(retained_bytes);return result;
         }
@@ -222,7 +223,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
                     "globalOutputGrid":grid.map(|g|json!({"canvas":g.canvas,"origin":g.origin,"padding":"replicated-edge-outside-canvas"})),
                     "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
-                    "fullOriginalCompressedProjectionRetained":false,"canonicalRepresentationReplaced":false}}}))
+                    "fullOriginalCompressedProjectionRetained":false,"canonicalRepresentationReplaced":false,
+                    "compressedSyntaxCoverage":if codec=="tiff"{Some("intersecting-original-blocks; every block range and complete original digest verified")}else{None}}}}))
     })();
     b.limits.work=work_limit;
     b.record_observed(numeric.work,0,true)?;

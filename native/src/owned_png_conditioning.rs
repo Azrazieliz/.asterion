@@ -399,6 +399,19 @@ impl Axis{
         let end=(((s+support)/self.ratio-0.5-self.origin as f64).ceil()+1.).max(0.)as usize;
         first.min(self.output)..end.min(self.output)
     }
+    fn source_support(&self)->std::ops::Range<usize>{
+        if self.ratio==1.{
+            let first=self.begin+self.origin;
+            return first..first+self.output;
+        }
+        // Every destination centre is between these two centres. Keep an
+        // extra source-pixel guard around the extreme Lanczos support so
+        // projection and block admission cannot disagree at a rounded edge.
+        let support=3.*self.scale;
+        let first=((self.center(0)-support).floor() as usize).saturating_sub(1).max(self.begin);
+        let stop=((self.center(self.output-1)+support).ceil() as usize).saturating_add(2).min(self.end);
+        first..stop
+    }
     fn weight(&self,source:usize,dest:usize)->f64{
         if self.ratio==1.{return if source==self.begin+self.origin+dest{1.}else{0.};}
         lanczos((source as f64-self.center(dest))/self.scale)/self.normal[dest]
@@ -445,6 +458,9 @@ impl<'a> ScanlineProjection<'a>{
         Ok(Self{ax:Axis::new(x,w,canvas[0],origin[0],valid[0],b,c)?,ay:Axis::new(y,h,canvas[1],origin[1],valid[1],b,c)?,
             accum:filled(amount(valid[0],valid[1])?,[0.;4])?,mixed:filled(valid[0].max(valid[1]),[0.;4])?,
             output,valid,source,orientation,color})
+    }
+    pub(super) fn source_footprint(&self)->[std::ops::Range<usize>;2]{
+        [self.ax.source_support(),self.ay.source_support()]
     }
     pub(super) fn row(&mut self,raw_y:usize,sx:usize,dx:usize,pw:usize,
         mut pixel:impl FnMut(usize)->Result<[u8;4]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
