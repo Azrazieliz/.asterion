@@ -25,4 +25,5 @@ jobs:
       - run: PYTHONPATH=. ASTERION_NATIVE_LIBRARY="$PWD/native/target/debug/libasterion_store.so" python -m pytest -q tests/test_knowledge_portable.py -k 'bezier_stroke or bezier_projection_exhaustion or stroke_spline'
       - name: Native lexical and metering tests
         if: always()
-        run: cargo test --locked --manifest-path native/Cargo.toml --lib native_program::tests::
+        run: |
+          cargo test --locked --manifest-path native/Cargo.toml --lib native_program::tests::
