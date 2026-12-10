@@ -2377,16 +2377,59 @@ async function production(card, expanded) {
       (state.file.profile.startsWith("E")||["K02","K05"].includes(state.file.profile)))box.prepend(contextKnowledge(card));
   return box;
 }
-function recognitionPageBrowser(card, pagePath, title) {
+function requireRetainedEvidenceRoute(reply, request, descriptor) {
+  const selected=reply?.selection, address=selected?.evidenceResource, page=reply?.page;
+  if(reply?.readOnly!==true||!selected||!address||!page||selected.namespace!==request.namespace||selected.revision!==request.revision||
+    selected.object!==request.object||selected.nativePath!==request.pagePath||address.pointer!==request.pointer||
+    typeof page.resource!=="string"||!page.resource||typeof page.sha256!=="string"||!page.sha256||page.mime!=="application/json"||
+    address.object!==page.resource||address.sha256!==page.sha256)throw Error("Recognition evidence no longer matches the exact selected result and field.");
+  if(request.operation==="read"&&reply.schema!=="asterion.recognition-evidence-read/1")throw Error("Recognition evidence read protocol changed.");
+  if(descriptor&&(["resource","sha256","contentDigest","mime","kind","scope"].some(key=>page[key]!==descriptor[key])||
+    ["reading","ordinal","start","count","subject"].some(key=>page.selection?.[key]!==descriptor.selection?.[key])))
+    throw Error("Recognition evidence differs from its owned page descriptor.");
+  return {...selected,...(request.outputView?{outputView:true}:{}),...(request.hostView?{hostView:true}:{})};
+}
+function retainedPartitionValue(alternatives, suffix) {
+  let selected=alternatives;
+  for(const segment of suffix.split("/")){
+    if(/~(?![01])/.test(segment))throw Error("Noncanonical retained partition field.");
+    const key=segment.replaceAll("~1","/").replaceAll("~0","~");
+    if(selected===null||typeof selected!=="object"||!Object.hasOwn(selected,key)||
+      Array.isArray(selected)&&!(/^(0|[1-9][0-9]*)$/.test(key)))throw Error("The selected partition field was not retained.");
+    selected=selected[key];
+  }
+  return selected;
+}
+function showRetainedPartitionField(card, page, suffix, selection) {
+  const value=retainedPartitionValue(page.alternatives,suffix), parts=suffix.split("/"), number=page.start+Number(parts[0])+1;
+  const title=parts.length===1?`Subject partition ${number}`:
+    parts[1]==="subjects"&&/^[0-9]+$/.test(parts[2])?`Partition ${number} · subject ${Number(parts[2])+1}`:
+    parts[1]==="identifications"&&/^[0-9]+$/.test(parts[2])?`Partition ${number} · identity evidence ${Number(parts[2])+1}`:`Subject partition ${number} evidence`;
+  const panel=el("section",null,"detail-section"); panel.append(el("h3",title),el("p",selection.evidenceResource.pointer,"caption"));
+  if(value===null||typeof value!=="object")panel.append(el("p",display(value).slice(0,512),"copy"));
+  else if(Array.isArray(value.subjects))panel.append(el("p",`${value.subjects.length} actual observed subjects`,"copy"));
+  else if(parts.length===3&&parts[1]==="subjects"&&Array.isArray(value.regions))panel.append(el("p",`${value.regions.length} retained source regions. A retained subject mask, when available, is overlaid on the source image.`,"copy"));
+  else if(parts.length===3&&parts[1]==="identifications")panel.append(el("p",`${display(value.identity||"Unresolved")} · ${words(value.status||"retained observation")}`,"copy"));
+  else if(Array.isArray(value))panel.append(el("p",`${value.length} actual entries`,"copy"));
+  else panel.append(el("p",Object.keys(value).slice(0,12).map(words).join(", "),"copy"));
+  panel.append(el("p","Inspection does not choose a canonical identity or establish independent acceptance.","caption"));
+  state.card=card;state.selection=selection;selectionCaption();
+  by("context-title").textContent=title;by("context-content").replaceChildren(panel);by("context").hidden=false;
+}
+function recognitionPageBrowser(card, pagePath, title, descriptor) {
   const box = el("details", null, "native-details"), content = el("div"); box.append(el("summary", title), content);
-  let loading = false, loaded = false;
+  let loading = false, loaded = false, displayed=0;
   const open = async (pointer = "/content", offset = 0) => {
-    const reply = await rpc("viewRecognitionEvidence", { ...nativePin(card), object: card.id, operation: "read", pagePath, pointer });
+    const generation=++displayed, request={ ...nativePin(card), object: card.id, operation: "read", pagePath, pointer };
+    const reply = await rpc("viewRecognitionEvidence", request);
+    if(card.viewScope.disposed||displayed!==generation)return;
+    requireRetainedEvidenceRoute(reply,request,descriptor);
     const value = reply.value, controls = el("div", null, "view-controls"); content.replaceChildren(controls);
     if (pointer !== "/content") controls.append(button("Parent field", () => open(pointer.slice(0, pointer.lastIndexOf("/")))));
     controls.append(button("Select this evidence", async () => {
-      const selected = await rpc("viewRecognitionEvidence", { ...nativePin(card), object: card.id, operation: "open", pagePath, pointer });
-      state.selection = selected.selection;
+      const selection={...request,operation:"open"};
+      const selected = await rpc("viewRecognitionEvidence",selection);
+      if(!card.viewScope.disposed&&displayed===generation)state.selection=requireRetainedEvidenceRoute(selected,selection,descriptor);
     }));
     content.append(el("p", pointer, "caption"));
     if (value === null || typeof value !== "object") { content.append(el("pre", typeof value === "string" ? value : JSON.stringify(value), "copy")); return; }
@@ -2501,13 +2544,22 @@ function identificationView(card, expanded) {
   const maskCanvas = el("canvas", null, "identification-mask"), landmarks = svg("svg", { viewBox: `0 0 ${width} ${height}`, "aria-label": "Actual measured source landmarks" });
   landmarks.classList.add("identification-landmarks"); stage.append(maskCanvas, landmarks); viewport.append(stage, choices); layout.append(viewport, detail);
   let readingIndex = 0, partitionIndex = null, partitionPage = null, subjects = [], subjectsPath = "", decisions = [], decisionsPath = "";
+  let displayedPage = 0, selectionEpoch = 0;
   const nativePath = parts => "/" + parts.map(part => String(part).replaceAll("~", "~0").replaceAll("/", "~1")).join("/");
   const selectPath = async path => {
     const prefix = `/interpretations/${readingIndex}/partitions/alternatives/`;
     if (partitionPage && path.startsWith(prefix)) {
-      const selected = await rpc("viewRecognitionEvidence", { ...nativePin(card), object: card.id, operation: "open",
-        pagePath: partitionPage.path, pointer: "/content/alternatives/" + path.slice(prefix.length) }); state.selection = selected.selection; return selected;
+      const generation=++selectionEpoch, page=partitionPage;
+      const request={ ...nativePin(card), object: card.id, operation: "open",
+        pagePath: page.path, pointer: "/content/alternatives/" + path.slice(prefix.length) };
+      const selected = await rpc("viewRecognitionEvidence",request);
+      if(!card.viewScope.disposed&&partitionPage===page&&generation===selectionEpoch){
+        const selection=requireRetainedEvidenceRoute(selected,request,page.descriptor);
+        showRetainedPartitionField(card,page,path.slice(prefix.length),selection);
+      }
+      return selected;
     }
+    selectionEpoch++;
     return selectFeature(card, { nativePath: path });
   };
   const table = (values, path, title) => { const section = el("section", null, "detail-section"), rows = el("table", null, "evidence-table"); section.append(el("h3", title));
@@ -2554,7 +2606,7 @@ function identificationView(card, expanded) {
         if (sourceIndex === undefined || sourceIndex < 0 || sourceReading.identifications[sourceIndex].candidatePages?.[pageIndex]?.resource !== page.resource)
           throw new Error("Comparison evidence page has no exact retained observed-subject owner.");
         section.append(recognitionPageBrowser(card, `/interpretations/${page.selection.reading}/identifications/${sourceIndex}/candidatePages/${pageIndex}`,
-          `Actual comparison page ${pageIndex + 1} · ${page.selection.count} candidates`));
+          `Actual comparison page ${pageIndex + 1} · ${page.selection.count} candidates`,page));
       } detail.append(section); }
     const members = subject.members?.length ? subject.members : [subject];
     for (const [memberIndex, member] of members.entries()) { const path = subject.members?.length ? `${subjectsPath}/${index}/members/${memberIndex}` : `${subjectsPath}/${index}`;
@@ -2589,18 +2641,26 @@ function identificationView(card, expanded) {
     if (subjects.length === 1) showSubject(0, false).catch(error); else detail.append(el("p", subjects.length ? "Select an actual subject region to inspect its evidence and identity alternatives." : "This interpretation retains no established subject region.", "copy"));
   };
   interpretations.forEach((value, index) => { const option = el("option", `Interpretation ${index + 1}`); option.value = String(index); readingSelect.append(option); });
-  readingSelect.onchange = () => { readingIndex = Number(readingSelect.value); partitionIndex = null; partitionPage = null; update(); selectPath(nativePath(["interpretations", readingIndex])).catch(error); };
+  readingSelect.onchange = () => { displayedPage++; selectionEpoch++; partitionPageSelect.disabled=false; readingIndex = Number(readingSelect.value);
+    partitionIndex = null; partitionPage = null; update(); selectPath(nativePath(["interpretations", readingIndex])).catch(error); };
   partitionPageSelect.onchange = async () => { const index = partitionPageSelect.value === "" ? null : Number(partitionPageSelect.value), requestedReading = readingIndex;
-    partitionPageSelect.disabled = true;
+    const generation=++displayedPage;selectionEpoch++;partitionPageSelect.disabled = true;
+    const current=()=>!card.viewScope.disposed&&generation===displayedPage&&readingIndex===requestedReading;
     try { if (index === null) partitionPage = null; else {
       const path = `/interpretations/${requestedReading}/partitions/alternativePages/${index}`, descriptor = interpretations[requestedReading].partitions.alternativePages[index];
-      const reply = await rpc("viewRecognitionEvidence", { ...nativePin(card), object: card.id, operation: "read", pagePath: path, pointer: "/content/alternatives" });
-      if (readingIndex !== requestedReading) return;
+      if(descriptor?.kind!=="subject-partitions"||descriptor.selection?.reading!==requestedReading||
+        descriptor.selection.ordinal!==index||!Number.isSafeInteger(descriptor.selection.start)||descriptor.selection.start<0)throw Error("Invalid owned partition page index.");
+      const request={ ...nativePin(card), object: card.id, operation: "read", pagePath: path, pointer: "/content/alternatives" };
+      const reply = await rpc("viewRecognitionEvidence",request);
+      if(!current())return;
+      requireRetainedEvidenceRoute(reply,request,descriptor);
       if (!Array.isArray(reply.value) || reply.value.length !== descriptor.selection.count) throw new Error("Retained partition evidence page coverage changed.");
-      partitionPage = { path, index, start: descriptor.selection.start, alternatives: reply.value };
-    } partitionIndex = null; update(); } catch (failure) { error(failure); } finally { partitionPageSelect.disabled = false; }
+      partitionPage = { path, index, start: descriptor.selection.start, alternatives: reply.value, descriptor };
+    } partitionIndex = null; update(); } catch (failure) { if(current()){partitionPageSelect.value=partitionPage===null?"":String(partitionPage.index);error(failure);} }
+    finally { if(current())partitionPageSelect.disabled = false; }
   };
-  partitionSelect.onchange = () => { partitionIndex = partitionSelect.value === "" ? null : Number(partitionSelect.value); update(); if (partitionIndex !== null) selectPath(nativePath(["interpretations", readingIndex, "partitions", "alternatives", partitionIndex])).catch(error); };
+  partitionSelect.onchange = () => { selectionEpoch++;partitionIndex = partitionSelect.value === "" ? null : Number(partitionSelect.value); update();
+    if (partitionIndex !== null) selectPath(nativePath(["interpretations", readingIndex, "partitions", "alternatives", partitionIndex])).catch(error); };
   let press = null; stage.addEventListener("pointerdown", event => { press = [event.clientX, event.clientY]; });
   stage.onclick = event => { if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) > 4) return;
     if (!Number.isSafeInteger(maskWidth) || !Number.isSafeInteger(maskHeight)) return; const rect = stage.getBoundingClientRect(),
