@@ -27,6 +27,10 @@ fn text_field<'a>(v:&'a Value,key:&str)->Result<&'a str>{
     v[key].as_str().filter(|s|!s.is_empty()&&s.len()<=8192)
         .ok_or_else(||format!("E_SCHEMA: missing bounded Library {key}").into())
 }
+fn opaque_locator<'a>(v:&'a Value,key:&str)->Result<&'a str>{
+    v[key].as_str().filter(|s|!s.is_empty()&&s.len()<=32833)
+        .ok_or_else(||format!("E_SCHEMA: bounded Library {key}").into())
+}
 fn extent(v:&Value,key:&str)->Result<u64>{
     v[key].as_u64().ok_or_else(||format!("E_SCHEMA: invalid Library {key}").into())
 }
@@ -104,6 +108,57 @@ fn verify_original_reply(operation:&str,request:&Value,data:&Value,raw_limit:u64
     }
     Ok(())
 }
+fn valid_digest(v:&Value)->bool{
+    v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|n|n.is_ascii_digit()||matches!(n,b'a'..=b'f')))
+}
+fn retained_filter(request:&Value)->Result<Value>{
+    let f=request["filter"].as_object().ok_or("E_SCHEMA: typed retained Library filter")?;
+    if f.keys().any(|k|!["name","mimePrefix","collection","minimumBytes","maximumBytes"].contains(&k.as_str())){
+        return Err("E_PERMISSION: unsupported retained Library filter".into());
+    }
+    let mut out=json!({});
+    for (key,max) in [("name",256),("mimePrefix",128),("collection",64)]{
+        let text=match f.get(key){None=>"",Some(v)=>v.as_str().filter(|s|s.len()<=max&&!s.contains('\0'))
+            .ok_or("E_SCHEMA: bounded retained Library filter")?};
+        out[key]=json!(text);
+    }
+    for key in ["minimumBytes","maximumBytes"]{
+        out[key]=match f.get(key){None|Some(Value::Null)=>Value::Null,Some(v)=>json!(v.as_u64()
+            .filter(|n|*n<=i64::MAX as u64).ok_or("E_SCHEMA: retained Library extent filter")?)};
+    }
+    if let (Some(min),Some(max))=(out["minimumBytes"].as_u64(),out["maximumBytes"].as_u64()){
+        if min>max{return Err("E_SCHEMA: contradictory retained Library extents".into());}
+    }
+    Ok(out)
+}
+fn verify_retained_reply(request:&Value,data:&Value)->Result<()>{
+    let limit=extent(request,"limit")?;
+    if !valid_digest(&data["queryDigest"])||(!request["queryDigest"].is_null()&&request["queryDigest"]!=data["queryDigest"])||
+        data["filter"]!=retained_filter(request)?||data["semanticRelevanceComputed"]!=false||
+        data["consistency"]!="retained-observed-population"{
+        return Err("E_INTEGRITY: retained Library query scope changed".into());
+    }
+    let sources=extent(data,"sourceCount")?;
+    let complete_sources=extent(data,"completeSourceCount")?;
+    if sources>256||complete_sources>sources||data["populationComplete"]!=json!(sources==complete_sources){
+        return Err("E_INTEGRITY: retained Library coverage changed".into());
+    }
+    let rows=data["entries"].as_array().ok_or("E_SCHEMA: retained Library candidates")?;
+    let complete=data["complete"].as_bool().ok_or("E_SCHEMA: retained Library page termination")?;
+    if rows.len() as u64>limit||complete!=data["next"].is_null()||
+        (!complete&&(rows.is_empty()||opaque_locator(data,"next")?==request["cursor"].as_str().unwrap_or(""))){
+        return Err("E_INTEGRITY: retained Library page did not advance".into());
+    }
+    let collection=data["filter"]["collection"].as_str().ok_or("E_SCHEMA: retained collection filter")?;
+    for row in rows{
+        if !valid_digest(&row["contentPin"])||(!row["originalBytes"].is_null()&&row["originalBytes"].as_u64().is_none())||
+            (!collection.is_empty()&&text_field(row,"collectionId")?!=collection){
+            return Err("E_INTEGRITY: retained candidate changed scope".into());
+        }
+        text_field(row,"collectionId")?;text_field(row,"assetId")?;text_field(row,"mime")?;opaque_locator(row,"assetToken")?;
+    }
+    Ok(())
+}
 pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Value>{
     b.check()?;
     let request=&q["library"];
@@ -111,6 +166,7 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
     let fields:&[&str]=match operation {
         "collections"=>&["operation"],
         "children"=>&["operation","collectionId","folderToken","cursor","limit"],
+        "retainedSearch"=>&["operation","filter","queryDigest","cursor","limit"],
         "metadata"=>&["operation","assetToken","assetId","contentPin"],
         "originalRange"=>&["operation","assetToken","assetId","contentPin","offset","length"],
         "originalStreamOpen"=>&["operation","assetToken","assetId","contentPin","maximumBytes"],
@@ -122,6 +178,15 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
     if object.keys().any(|key|!fields.contains(&key.as_str())){
         return Err("E_PERMISSION: unsupported field in embedded Library read".into());
     }
+    if operation=="retainedSearch"{
+        retained_filter(request)?;
+        if !(1..=100).contains(&extent(request,"limit")?)||request["cursor"].is_null()!=request["queryDigest"].is_null(){
+            return Err("E_SCHEMA: bounded retained Library continuation".into());
+        }
+        if !request["cursor"].is_null(){opaque_locator(request,"cursor")?;
+            if !valid_digest(&request["queryDigest"]){return Err("E_SCHEMA: retained Library query digest".into());}
+        }
+    }
     let pinned_metadata=operation=="metadata"&&(object.contains_key("assetId")||object.contains_key("contentPin"));
     if pinned_metadata&&["assetId","contentPin"].iter().any(|key|
         request[*key].as_str().is_none_or(|value|value.is_empty()||value.len()>8192)){
@@ -130,7 +195,7 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
     if matches!(operation,"originalRange"|"originalStreamOpen"|"originalStreamNext"|"originalStreamClose"){
         text_field(request,"assetId")?;text_field(request,"contentPin")?;
         if matches!(operation,"originalStreamNext"|"originalStreamClose"){text_field(request,"stream")?;}
-        else{text_field(request,"assetToken")?;}
+        else{opaque_locator(request,"assetToken")?;}
     }
     if operation=="originalStreamOpen"&&request["maximumBytes"].as_u64().is_none_or(|n|n==0||n>b.limits.read_bytes){
         return Err("E_RESOURCE: finite Library stream extent within the admitted read profile".into());
@@ -185,6 +250,7 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
         }
     }
     verify_original_reply(operation,request,&observed["data"],raw_limit,b)?;
+    if operation=="retainedSearch"{verify_retained_reply(request,&observed["data"])?;}
     if operation=="children" {
         let data=&observed["data"];
         if text_field(data,"collectionId")?!=text_field(request,"collectionId")?||
@@ -213,6 +279,22 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
 #[cfg(test)]
 mod future_library_port_fixtures{
     use super::*;
+    #[test]fn retained_query_requires_exact_continuation_scope_and_coverage(){
+        let digest="a".repeat(64);
+        let request=json!({"operation":"retainedSearch","filter":{"name":"100%_x","collection":"source"},"cursor":"prior","queryDigest":digest,"limit":1});
+        let reply=json!({"queryDigest":digest,"filter":retained_filter(&request).unwrap(),"sourceCount":1,
+            "completeSourceCount":0,"populationComplete":false,"entries":[{"collectionId":"source","assetId":"asset",
+                "contentPin":"b".repeat(64),"assetToken":"locator","mime":"image/png","originalBytes":12}],
+            "next":"next","complete":false,"consistency":"retained-observed-population","semanticRelevanceComputed":false});
+        assert!(verify_retained_reply(&request,&reply).is_ok());
+        for (field,bad) in [("queryDigest",json!("c".repeat(64))),("populationComplete",json!(true)),
+            ("semanticRelevanceComputed",json!(true)),("next",json!("prior")),("entries",json!([]))]{
+            let mut changed=reply.clone();changed[field]=bad;
+            assert!(verify_retained_reply(&request,&changed).is_err(),"{field}");
+        }
+        let mut changed=reply;changed["entries"][0]["collectionId"]=json!("another");
+        assert!(verify_retained_reply(&request,&changed).is_err());
+    }
     #[test]fn cancelled_library_reply_retains_transport_cost_and_no_observation(){
         let cancel=Arc::new(AtomicBool::new(false));let cancelled=cancel.clone();
         let reply=r#"{"operation":"metadata","claimsCanonicalTruth":false,"authorityWrite":false,"data":{"effectiveOwnerRating":0}}"#;

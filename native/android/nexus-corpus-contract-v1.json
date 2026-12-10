@@ -367,7 +367,8 @@
       "inventoryVerify",
       "inventoryResume",
       "inventoryCancel",
-      "migration"
+      "migration",
+      "libraryRetainedSearch"
     ],
     "forbiddenCanonicalOperations": [
       "canonical",
@@ -430,6 +431,13 @@
           "stream",
           "assetId",
           "contentPin"
+        ],
+        "retainedSearch": [
+          "operation",
+          "filter",
+          "queryDigest",
+          "cursor",
+          "limit"
         ]
       },
       "ownerRatingProof": "Metadata preserves Nexus's actual effective owner score, including zero, with exact content/source and the canonical provider metadata digest. Missing content identity remains unresolved; an ordinary embedded read never hashes originals or substitutes saved-content ratings.",
@@ -443,7 +451,39 @@
         "authorityWrite=false",
         "observationDigest"
       ],
-      "streamScope": "One opaque token and descriptor per package session; exact next offset and content pin, finite total extent, cancellation and close. A read does not itself verify the entire original or authorize learning."
+      "streamScope": "One opaque token and descriptor per package session; exact next offset and content pin, finite total extent, cancellation and close. A read does not itself verify the entire original or authorize learning.",
+      "retainedSearch": {
+        "filter": [
+          "name",
+          "mimePrefix",
+          "collection",
+          "minimumBytes",
+          "maximumBytes"
+        ],
+        "continuation": "Opaque authenticated exact retained source vector and filter; first call has no prior cursor or digest; continuation repeats the identical filter and queryDigest.",
+        "reply": [
+          "queryDigest",
+          "filter",
+          "sourceCount",
+          "completeSourceCount",
+          "populationComplete",
+          "entries",
+          "next",
+          "complete",
+          "consistency",
+          "semanticRelevanceComputed=false"
+        ],
+        "entries": [
+          "collectionId",
+          "assetId",
+          "assetToken",
+          "contentPin",
+          "mime",
+          "displayName",
+          "originalBytes"
+        ],
+        "limits": "1..100 entries, bounded by admitted metadata extent; no original reads, hashes, catalogue preparation, mutation or semantic relevance assertion."
+      }
     },
     "acquisition": {
       "prepare": "NexusAcquisition.prepareEmbeddedSelection",

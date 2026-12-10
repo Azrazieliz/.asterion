@@ -120,7 +120,7 @@ public final class NexusCorpusClient implements Closeable {
     public synchronized JSONObject capabilities()throws IOException {
         try{JSONObject result=call("capabilities",request());JSONArray operations=result.getJSONArray("operations");
             Set<String> supported=new HashSet<>();for(int i=0;i<operations.length();i++)supported.add(operations.getString(i));
-            String[] required=embedded?new String[]{"collections","libraryChildren","libraryMetadata","libraryOriginal","begin","page","original","renew","changes","release","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryResume","inventoryCancel","migration"}:
+            String[] required=embedded?new String[]{"collections","libraryChildren","libraryMetadata","libraryOriginal","libraryRetainedSearch","begin","page","original","renew","changes","release","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryResume","inventoryCancel","migration"}:
                 new String[]{"begin","page","original","renew","taxonomy","canonical","mutationStatus","changes","release"};
             for(String op:required)require(supported.contains(op),"E_UNSUPPORTED: Nexus corpus partner lacks "+op);
             if(embedded){
@@ -166,6 +166,61 @@ public final class NexusCorpusClient implements Closeable {
             nonempty(result,"consistency");return result;
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: Library children",e);}
     }
+    /** Candidate retrieval over retained source metadata; neither a semantic
+     * classifier nor an acquisition/preparation request. Continuation pins
+     * the same exact observation vector and literal filter. */
+    public JSONObject libraryRetainedSearch(JSONObject filter,String queryDigest,String cursor,int limit)throws IOException {
+        return libraryRetainedSearch(filter,queryDigest,cursor,limit,maximumReplyBytes);
+    }
+    private synchronized JSONObject libraryRetainedSearch(JSONObject filter,String queryDigest,String cursor,int limit,int replyBytes)throws IOException {
+        try{
+            requireEmbedded();
+            require(filter!=null&&limit>=1&&limit<=100&&(cursor==null)==(queryDigest==null),
+                "E_SCHEMA: bounded retained Library filter and continuation");
+            if(queryDigest!=null){digest(queryDigest);require(!cursor.isEmpty()&&cursor.length()<=32833,"E_RESOURCE: retained Library cursor extent");}
+            JSONObject normalized=new JSONObject();
+            Iterator<String> fields=filter.keys();
+            while(fields.hasNext()){String k=fields.next();require(k.equals("name")||k.equals("mimePrefix")||k.equals("collection")||k.equals("minimumBytes")||k.equals("maximumBytes"),
+                "E_SCHEMA: unsupported retained Library filter");}
+            for(String key:new String[]{"name","mimePrefix","collection"}){
+                Object value=filter.has(key)?filter.get(key):"";
+                require(value instanceof String,"E_SCHEMA: retained Library text filter");normalized.put(key,value);
+            }
+            for(String key:new String[]{"minimumBytes","maximumBytes"}){
+                Object value=filter.has(key)?filter.get(key):JSONObject.NULL;
+                require(value==JSONObject.NULL||value instanceof Number&&((Number)value).longValue()>=0&&
+                    ((Number)value).doubleValue()==(double)((Number)value).longValue(),"E_SCHEMA: retained Library extent filter");
+                normalized.put(key,value);
+            }
+            JSONObject raw=call("libraryRetainedSearch",request().put("filter",normalized)
+                .put("queryDigest",queryDigest==null?JSONObject.NULL:queryDigest).put("cursor",cursor==null?JSONObject.NULL:cursor)
+                .put("limit",limit),replyBytes);
+            String actual=raw.getString("queryDigest");digest(actual);
+            require((queryDigest==null||queryDigest.equals(actual))&&canonicalJson(normalized).equals(canonicalJson(raw.getJSONObject("filter"))),
+                "E_STALE: retained Library filter or observation vector changed");
+            int sources=raw.getInt("sourceCount"),completeSources=raw.getInt("completeSourceCount");
+            require(sources>=0&&sources<=256&&completeSources>=0&&completeSources<=sources&&
+                raw.getBoolean("populationComplete")== (completeSources==sources)&&
+                !raw.getBoolean("semanticRelevanceComputed")&&"retained-observed-population".equals(raw.getString("consistency")),
+                "E_INTEGRITY: retained Library coverage changed");
+            JSONArray entries=raw.getJSONArray("entries");require(entries.length()<=limit,"E_RESOURCE: retained Library page extent");
+            for(int i=0;i<entries.length();i++){
+                JSONObject row=entries.getJSONObject(i);
+                nonempty(row,"collectionId");nonempty(row,"assetId");digest(row.getString("contentPin"));nonempty(row,"mime");
+                String token=row.getString("assetToken");require(!token.isEmpty()&&token.length()<=32833,"E_SCHEMA: retained original locator extent");
+                require(row.isNull("originalBytes")||row.getLong("originalBytes")>=0,"E_SCHEMA: observed original extent");
+                String collection=normalized.getString("collection");
+                require(collection.isEmpty()||collection.equals(row.getString("collectionId")),"E_INTEGRITY: candidate outside selected source");
+            }
+            boolean complete=raw.getBoolean("complete");require(complete==raw.isNull("next"),"E_INTEGRITY: retained query termination");
+            if(!complete){String next=raw.getString("next");require(!next.isEmpty()&&next.length()<=32833&&!next.equals(cursor)&&entries.length()>0,
+                "E_INTEGRITY: retained query did not advance");}
+            JSONObject result=new JSONObject();
+            for(String key:new String[]{"queryDigest","filter","sourceCount","completeSourceCount","populationComplete","entries","next","complete","consistency","semanticRelevanceComputed"})
+                result.put(key,raw.get(key));
+            return result;
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: retained Library search",e);}
+    }
     public JSONObject libraryMetadata(String assetToken,boolean resolveContentRating)throws IOException {
         return libraryMetadata(assetToken,resolveContentRating,maximumReplyBytes);
     }
@@ -204,6 +259,9 @@ public final class NexusCorpusClient implements Closeable {
                     result=new JSONObject().put("collectionId",page.getString("collectionId")).put("entries",page.getJSONArray("entries"))
                         .put("next",page.get("next")).put("complete",page.getBoolean("complete")).put("consistency",page.getString("consistency"));break;
                 }
+                case "retainedSearch":
+                    result=libraryRetainedSearch(request.getJSONObject("filter"),request.isNull("queryDigest")?null:request.getString("queryDigest"),
+                        request.isNull("cursor")?null:request.getString("cursor"),request.getInt("limit"),maxReply);break;
                 case "metadata":
                     // Do not hash the original as an unnoticed side effect of
                     // a metadata query. Nexus reports actual ratings as stored.
