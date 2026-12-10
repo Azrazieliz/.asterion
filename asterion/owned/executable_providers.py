@@ -1193,12 +1193,13 @@ class ExecutableNativeConstructor:
                         if action_presets:
                             spatial={**spatial,"action_presets":action_presets}
                         spatial_defaults={**defaults,**action_defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
-                            "view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native"}
+                            "view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native",
+                            "nativeSpatialStyle":None}
                         from .spatial_retained_scene_native import INPUT as RETAINED_3D,OBJECT as RETAINED_OBJECT,slot as retained_3d_slot
                         spatial_defaults.update({RETAINED_3D:None,RETAINED_OBJECT:""})
                         from ..knowledge_motion import mechanical_fields_contract
                         spatial_operation="produce/spatial/"+label
-                        spatial_direct_defaults={**spatial_defaults,"additionalOutputFormats":[],"nativeSpatialStyle":None}
+                        spatial_direct_defaults={**spatial_defaults,"additionalOutputFormats":[]}
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_direct_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["seed","revision",*spatial_direct_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_direct_defaults)})
                         spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],

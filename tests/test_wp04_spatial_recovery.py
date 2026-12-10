@@ -34,6 +34,14 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
     assert request["outputFormat"] == "apng" and request["nativeDynamics"]["periodic"] is False
     expected_steps = len(request["nativeDynamics"]["steps"])
     assert expected_steps >= 2
+    style_request = request.get("nativeSpatialStyle")
+    def clock(value):
+        return Fraction(value["numerator"], value["denominator"]) if isinstance(value, dict) else Fraction(str(value))
+    style_times = {clock(value) for value in style_request["times"]} if style_request else set()
+    if style_request:
+        assert style_times and len(style_times) == len(style_request["times"])
+        reference = {clock(row["time"]): row for row in case["independentStyleWitnesses"]}
+        assert set(reference) == style_times
     expected_frames = request["frameCount"]
     assert expected_frames >= 2
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"], prefix="wp04-spatial-") as scratch:
@@ -41,6 +49,7 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
         library.task({**host, "operation": "submit", "spec": spec})
         mechanics, raster, historical, scene_archives = [], [], [], []
         paused = False
+        style_paused = False
         for _ in range(expected_steps + expected_frames + 7):
             # Do not keep an invocation, cache or solver object alive between steps.
             with library.open(executable, **case["openOptions"]) as session:
@@ -60,7 +69,7 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
                 assert state["completedFrames"] == 0
                 mechanics.append(state["completedMechanicalSteps"])
                 native = checkpoint["continuation"]["spatial"]
-                assert native["schema"] == "asterion.spatial-solve-state/2"
+                assert native["schema"] == "asterion.spatial-solve-state/3"
                 assert len(native["frames"]) == mechanics[-1] == len(native["definitions"])
                 assert native["clock"] == (native["definitions"][-1]["clock"]["end"] if native["definitions"] else
                     {"numerator": 0, "denominator": 1})
@@ -77,6 +86,19 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
             elif checkpoint["phase"] == "retained-one-spatial-frame":
                 assert state["completedMechanicalSteps"] == expected_steps
                 raster.append(state["completedFrames"])
+                frame = checkpoint["continuation"]["spatial"]["frames"][-1]
+                witness = frame.get("nativeStyleObservation")
+                assert (witness is not None) == (clock(frame["time"]) in style_times)
+                if witness is not None:
+                    assert clock(witness["clock"]) == clock(frame["time"])
+                    assert witness["namespace"] == style_request["source"]["namespace"]
+                    assert witness["revision"] == style_request["source"]["revision"]
+                    if not style_paused:
+                        library.task({**host, "operation": "pause", "task": task,
+                                      "reason": {"fixture": "after-actual-K04-observation"}})
+                        assert library.task({**host, "operation": "state", "task": task})["checkpoint"] == checkpoint
+                        library.task({**host, "operation": "resume", "task": task})
+                        style_paused = True
             elif checkpoint["phase"] == "retained-native-spatial-alternate":
                 assert state["completedFrames"] == expected_frames
                 record = checkpoint["continuation"]["spatial"]["conventionalScene"]
@@ -108,6 +130,18 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
             reopened = library.task({**host, "operation": "checkpoint", "task": task, "stage": number})
             assert reopened["checkpoint"] == old
         construction = next(row["payload"] for row in state["objects"] if row["id"] == state["construction"])
+        observations = construction["nativeStyleObservations"]
+        assert {clock(row["clock"]) for row in observations} == style_times
+        assert len(observations) == len(style_times)
+        if style_request:
+            assert style_paused
+            assert observations == [frame["nativeStyleObservation"] for frame in construction["frameJournal"]
+                                    if frame.get("nativeStyleObservation") is not None]
+            for row in observations:
+                expected = reference[clock(row["clock"])]
+                assert row["result"]["sourceComponent"] == expected["sourceComponent"]
+                assert row["result"]["role"] == expected["role"]
+                assert row["result"]["probeVisibility"] == expected["probeVisibility"]
         assert construction["mechanicalResult"]["frames"] == historical[expected_steps][1]["continuation"]["spatial"]["frames"]
         assert all(definition["collisionGeometry"] == construction["mechanicalResult"]["collisionGeometry"]
                    for definition in construction["mechanicalResult"]["definitions"])

@@ -67,6 +67,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             V("delay"),"actual-long-spatial-exact-frame-clock")),
         ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])),
             G(V("prepared"),"/materialChannels",C(None)))),
+        ("style",Call("spatial.style.admit-uniform",G(V("captured"),"/nativeSpatialStyle",C(None)),
+            G(V("motion"),"/duration"),V("count"))),
         ("eventRequirements",G(V("prepared"),"/eventRequirements",C(None))),
         ("eventAdmission",Require(T(Q("eq",V("eventRequirements"),C(None)),C(True),
             Both(Q("gt",Len(V("eventRequirements")),C(0)),
@@ -75,7 +77,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     ],R(schema=C("asterion.spatial-render-state/2"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
         solved=V("solved"),observations=G(V("prepared"),"/observations"),view=G(V("prepared"),"/view"),
         verifiedEdit=G(V("prepared"),"/verifiedEdit"),correctionSearch=G(V("prepared"),"/correctionSearch",C([])),frameCount=V("count"),
-        spatialEvents=C(None),eventRequirements=V("eventRequirements"),eventProofs=C([]),
+        style=V("style"),spatialEvents=C(None),eventRequirements=V("eventRequirements"),eventProofs=C([]),
         eventsReady=Q("eq",V("eventRequirements"),C(None)),failed=C(None),
         retryProposal=G(V("prepared"),"/retryProposal",C(None)),delay=V("exactClock"),frames=C([]))))
     exact_event_requirements=G(state,"/eventRequirements",C(None))
@@ -331,11 +333,13 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         Merge(V("prepared"),R(correctionSearch=G(state,"/search/trace"),retryProposal=V("retry")))))
     define("render",["state","time"],invoke("spatial_render",R(scene=G(state,"/animated"),extent=C([width,height]),
         collisionGeometry=G(state,"/solved/collisionGeometry"),view=Merge(G(state,"/view"),R(animation=C(0),
-            time={"op":"rational","value":V("time"),"float":True},cameraSourceTime=V("time"),loopAnimation=C(False))))))
+            time={"op":"rational","value":V("time"),"float":True},cameraSourceTime=V("time"),loopAnimation=C(False),
+            nativeStyleProjection=Call("spatial.style.project-at",G(state,"/style",C(None)),V("time")))))))
     define("step",["state","scope","captured","taskContext"],L([
         ("index",Len(G(state,"/frames"))),
         ("time",rat(G(state,"/motion/duration"),V("index"),G(state,"/frameCount"))),
         ("rendered",call("render",state,V("time"))),
+        ("styleObservation",Call("spatial.style.observe-frame",G(state,"/style",C(None)),V("time"),V("rendered"))),
         ("png",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("rendered"),"/rgba")))))),
         ("name",Concat(C("spatial-frame-"),{"op":"digest","domain":"owned-spatial-frame-journal-key/v1",
             "value":R(scope=V("scope"),index=V("index"))})),
@@ -348,6 +352,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             taskArtifactName=V("journalName"),nativeRole=C("retained-native-spatial-frame"))),
         ("updated",Merge(state,R(frames=Concat(G(state,"/frames"),List(R(index=V("index"),time=V("time"),name=V("journalName"),
             sha256=G(V("png"),"/sha256"),duration=G(state,"/delay"),
+            nativeStyleObservation=V("styleObservation"),
             sampledMaterialObservation=G(V("rendered"),"/metadata/sampledMaterialObservation",C(None)),
             sampledSurfacePointObservation=G(V("rendered"),"/metadata/sampledSurfacePointObservation",C(None)))))))),
     ],R(state=V("updated"),artifact=V("artifact"))))
@@ -387,7 +392,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     payload=R(width=C(width),height=C(height),frameCount=G(state,"/frameCount"),duration=G(state,"/motion/duration"),native3D=C(True),complete=C(True))
     construction=R(scene=G(state,"/animated"),retainedE03Scene=G(state,"/scene/nativeRetainedScene",C(None)),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
         view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),
-        spatialEvents=G(state,"/spatialEvents",C(None)),
+        spatialEvents=G(state,"/spatialEvents",C(None)),nativeStyleObservations=V("styleObservations"),
         correctionSearch=G(state,"/correctionSearch",C([])),
         conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),
         alternateExportStatus=R(glb=G(state,"/conventionalScene")),
@@ -415,7 +420,20 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     checked_alternate=T(V("hasAlternate"),
         Both(Q("eq",Len(matched_handles),C(1)),Q("eq",Len(matched_artifacts),C(1))),
         Q("eq",pin,C(None)))
+    requested_style=G(state,"/style",C(None))
+    selected_frames=Filter(G(state,"/frames"),
+        Q("ne",G(V("item"),"/nativeStyleObservation",C(None)),C(None)))
+    retained_style=Map(selected_frames,G(V("item"),"/nativeStyleObservation"))
+    style_clocks=G(requested_style,"/times")
+    exact_style_journal=Both(Q("eq",Len(retained_style),Len(style_clocks)),
+        Q("eq",Len({"op":"unique","value":Map(retained_style,G(V("item"),"/clock"))}),Len(style_clocks)),
+        Q("eq",Len(Filter(selected_frames,Both(
+            Q("in",G(V("item"),"/time"),style_clocks),
+            Q("eq",G(V("item"),"/nativeStyleObservation/clock"),G(V("item"),"/time"))))),Len(style_clocks)))
     define("finish",["state","captured","taskContext"],L([
+        ("styleObservations",Require(T(Q("eq",requested_style,C(None)),
+            Q("eq",Len(retained_style),C(0)),exact_style_journal),retained_style,
+            "authenticated-K04-observations-exactly-cover-emitted-requested-frames")),
         ("initial",call("render",state,C({"numerator":0,"denominator":1}))),
         ("initialPng",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("initial"),"/rgba")))))),
         ("sameInitial",Require(Both(Q("eq",G(V("initialPng"),"/sha256"),G(At(G(state,"/frames"),C(0)),"/sha256")),

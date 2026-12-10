@@ -77,27 +77,55 @@ def style_highlight_program(rule,identity,profile_id):
 
 def style_sampling_functions(producer_namespace):
     """Bind bounded requested K04 phases to exact ordinary E04 renderer frames."""
-    from .construction_native import all_,and_,length
-    from .production_native import scoped_request
-    from .resolver_native import at, bind, branch, compare, const, function, get, map_, record, require, var
+    from .construction_native import all_,and_,length,range_,fold
+    from .production_native import integer, scoped_request
+    from .resolver_native import at, bind, branch, call, compare, const, function, get, map_, record, require, var
     style=var("style")
     requested=get(style,"/times")
     sampled=var("sampled")
     exact=lambda value:{"op":"rational","value":value}
-    admission=branch(compare("eq",style,const(None)),const(None),bind([
-        ("phases",map_(requested,"phase",exact(var("phase")))),
-        ("source",get(style,"/source")),
-        ("bounded",require(and_(compare("ne",get(var("source"),"/namespace"),const(producer_namespace)),
-            compare("gt",length(var("phases")),const(0)),compare("le",length(var("phases")),const(16)),
-            compare("eq",length(var("phases")),length({"op":"unique","value":var("phases")})),
-            all_(var("phases"),"phase",compare("in",var("phase"),var("renderClocks")))),const(True),
-            "K04-real-style-projection-must-bind-bounded-actual-render-clocks")),
-    ],record(source=var("source"),operation=get(style,"/operation"),projection=get(style,"/projection"),
-             target=get(style,"/target"),times=var("phases"))))
+    def admission_matches(clock_matches):
+        return branch(compare("eq",style,const(None)),const(None),bind([
+            ("selected",require(and_(compare("gt",length(requested),const(0)),
+                compare("le",length(requested),const(16))),requested,
+                "bounded-requested-posed-K04-samples")),
+            ("phases",map_(var("selected"),"phase",exact(var("phase")))),
+            ("source",get(style,"/source")),
+            ("bounded",require(and_(compare("ne",get(var("source"),"/namespace"),const(producer_namespace)),
+                compare("eq",length(var("phases")),length({"op":"unique","value":var("phases")})),
+                all_(var("phases"),"phase",clock_matches)),const(True),
+                "K04-real-style-projection-must-bind-bounded-actual-render-clocks")),
+        ],record(source=var("source"),operation=get(style,"/operation"),projection=get(style,"/projection"),
+                 target=get(style,"/target"),times=var("phases"))))
+
+    # Staged rendering must not construct frameCount entries merely to admit
+    # at most sixteen probes. Search the exact rational uniform renderer
+    # lattice; neither float rounding nor the non-emitted terminal endpoint
+    # is allowed to grant a sample. 32 bisections cover the admitted u32 size.
+    key=var("phase")
+    index=var("index")
+    frontier=var("acc")
+    lower=get(frontier,"/lower")
+    upper=get(frontier,"/upper")
+    count=var("frameCount")
+    rendered_time=lambda i:{"op":"rational","value":var("duration"),
+        "scale":record(numerator=i,denominator=count)}
+    search=fold(range_(const(32)),"bit",record(lower=const(0),upper=count),
+        branch(compare("lt",lower,upper),bind([
+            ("index",integer("div",integer("add",lower,upper),const(2))),
+        ],branch(compare("lt",rendered_time(index),key),
+            record(lower=integer("add",index,const(1)),upper=upper),
+            record(lower=lower,upper=index))),frontier))
+    uniform_matches=bind([("found",search),("sampleIndex",get(var("found"),"/lower"))],branch(
+        compare("lt",var("sampleIndex"),count),
+        compare("eq",rendered_time(var("sampleIndex")),key),const(False)))
+    exact_uniform_clock=require(and_(compare("gt",count,const(0)),compare("le",count,const(2**32-1)),
+        compare("gt",var("duration"),const({"numerator":0,"denominator":1}))),const(True),
+        "actual-ordered-native-render-lattice")
     scope=var("scope")
     actual=get(sampled,"/metadata/posedStyleProjection")
     reply={"op":"native.invoke","request":scoped_request(get(scope,"/source"),operation=get(scope,"/operation"),
-                inputs=record(native=actual,target=get(scope,"/target")))}
+                expectedProfile=const("K04"),inputs=record(native=actual,target=get(scope,"/target")))}
     run=bind([("reply",reply),("result",get(var("reply"),"/result")),("clock",get(actual,"/sourceClock")),("source",get(scope,"/source"))],
         require(and_(compare("eq",get(var("reply"),"/namespace"),get(var("source"),"/namespace")),
             compare("eq",get(var("reply"),"/revision"),get(var("source"),"/revision")),
@@ -106,5 +134,19 @@ def style_sampling_functions(producer_namespace):
                 clock=var("clock"),namespace=get(var("source"),"/namespace"),revision=get(var("source"),"/revision"),
                 mechanism=get(var("reply"),"/mechanism"),result=var("result")),
             "K04-native-style-observation-cannot-substitute-renderer-or-source-clock"))
-    return {"spatial.style.admit":function(["style","renderClocks"],admission),
-            "spatial.style.observe":function(["scope","sampled"],run)}
+    frame_time=var("time")
+    selected=branch(compare("eq",scope,const(None)),const(False),
+        compare("in",frame_time,get(scope,"/times")))
+    observed=var("observed")
+    frame_receipt=branch(selected,bind([
+        ("observed",call("spatial.style.observe",scope,sampled)),
+    ],require(compare("eq",get(observed,"/clock"),frame_time),observed,
+        "K04-observation-must-be-bound-to-the-emitted-raster-clock")),const(None))
+    return {"spatial.style.admit":function(["style","renderClocks"],admission_matches(compare("in",key,var("renderClocks")))),
+            "spatial.style.admit-uniform":function(["style","duration","frameCount"],
+                branch(compare("eq",style,const(None)),const(None),bind([("clock",exact_uniform_clock)],
+                    admission_matches(uniform_matches)))),
+            "spatial.style.project-at":function(["scope","time"],
+                branch(selected,get(scope,"/projection"),const(None))),
+            "spatial.style.observe":function(["scope","sampled"],run),
+            "spatial.style.observe-frame":function(["scope","time","sampled"],frame_receipt)}

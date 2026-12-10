@@ -32,3 +32,16 @@ def test_e04_style_call_conveys_actual_renderer_native_projection_and_rebinds_ex
     assert any(value.get("path")=="/sourceClock" for value in walk(body))
     assert any(value.get("path")=="/renderClocks" or value.get("name")=="renderClocks"
                for value in walk(functions["spatial.style.admit"]["body"]))
+
+
+def test_recoverable_spatial_style_admits_only_actual_emitted_rational_keys_and_checks_frame_receipts():
+    functions = style_sampling_functions("actual-e04")
+    uniform = functions["spatial.style.admit-uniform"]
+    assert uniform["parameters"] == ["style", "duration", "frameCount"]
+    assert any(node.get("op") == "range" and node.get("end") == {"op": "const", "value": 32}
+               for node in walk(uniform["body"]))
+    assert all(node.get("end") != {"op": "var", "name": "frameCount"}
+               for node in walk(uniform["body"]) if node.get("op") == "range")
+    observe_frame = functions["spatial.style.observe-frame"]["body"]
+    assert any(node.get("name") == "spatial.style.observe" for node in walk(observe_frame))
+    assert any(node.get("path") == "/clock" for node in walk(observe_frame))
