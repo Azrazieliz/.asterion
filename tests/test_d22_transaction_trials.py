@@ -170,3 +170,63 @@ def test_d22_missing_parent_bytes_have_same_signed_history_pin_and_no_fallback()
     restricted["k03"]["files"][THEME]="/fixture/swapped-theme"
     with pytest.raises(OwnedFault,match="unchanged Theme bytes"):
         _restricted_historical_readers(restricted,original,CHARACTER)
+
+
+def rollback_proposal():
+    from asterion.owned.d22_transaction_trials import d22_rollback_obligation, d22_rollback_measurement_obligations
+
+    original=proposal()
+    old=original["parent"]["heads"]
+    current=original["heads"]
+    return {"id":"joint-d22-restoration","parent":{"epoch":1,"heads":current,"transaction":original["id"]},
+            "heads":{CHARACTER:"3"*64,THEME:"4"*64},
+            "reads":[{"namespace":owner,"revision":head,"records":{},"ranges":{"objects":"3"*64},"constraints":[]}
+                     for owner,head in current.items()],
+            "writes":original["writes"],
+            "obligations":[d22_rollback_obligation(current,old),*d22_rollback_measurement_obligations()],
+            "witnesses":["5"*64],"retention_roots":["6"*64],
+            "authority":original["authority"],"coordinator":COORDINATOR}
+
+
+def rollback_trial(signed):
+    return d22_joint_recovery_trial(participants={"character":"k01","theme":"k03"},
+        owner_namespaces={"character":CHARACTER,"theme":THEME},signed_proposal=proposal(),
+        export_policy={},max_input_bytes=1<<20,maximum_elements=128,rollback_proposal=signed)
+
+
+def test_d22_rollback_uses_fresh_votes_and_rechecks_prior_history_with_its_original_decision_pin():
+    signed=rollback_proposal()
+    built=rollback_trial(signed)
+    steps={step["id"]:step for step in requests(built)}
+    assert built["workedObservations"]["joint_rollback"]=="rollback"
+    assert steps["rollback-prepare-theme"]["request"]["proposal"]==signed
+    assert steps["rollback-durable-outbox"]["request"]["record"]["prepareVotes"]["k01"]=={
+        "observedStep":"rollback-vote-character","pointer":""}
+    assert steps["rollback-stage-delivery-theme"]["request"]["delivery"]=={
+        "observedStep":"rollback-read-delivery-theme","pointer":"/delivery"}
+    assert steps["rollback-pending-partial-publication"]["expectedError"]=="E_PENDING"
+    assert steps["prior-decision-no-longer-current"]["expectedError"]=="E_PENDING"
+    assert steps["prior-decision-still-historical"]["request"]["commonDecisionDigest"]=={
+        "observedStep":"exact-history","pointer":"/commonDecisionDigest"}
+    assert all(any(check["actual"].endswith("/participants/"+participant+"/rollback/verifiedPaths")
+                   for check in built["instruments"]["rollback"]["specification"]["checks"])
+               for participant in ("k01","k03"))
+
+
+def test_d22_no_rollback_to_old_head_by_digest_or_without_comparable_retention_and_guards():
+    signed=rollback_proposal()
+    signed["heads"]=proposal()["parent"]["heads"]
+    with pytest.raises(OwnedFault,match="not repoint"):
+        rollback_trial(signed)
+    signed=rollback_proposal()
+    signed["obligations"][0]["right"]["literal"][THEME][1]="7"*64
+    with pytest.raises(OwnedFault,match="native historical equivalence"):
+        rollback_trial(signed)
+    signed=rollback_proposal()
+    signed["reads"][0]["ranges"]={}
+    with pytest.raises(OwnedFault,match="guarded current records"):
+        rollback_trial(signed)
+    signed=rollback_proposal()
+    signed["obligations"].pop()
+    with pytest.raises(OwnedFault,match="independent acceptance"):
+        rollback_trial(signed)

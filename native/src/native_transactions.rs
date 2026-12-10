@@ -99,7 +99,72 @@ pub fn publish_local_witnessed_bounded(journal:&Journal,participant:&str,parent:
     journal.record_coordinator_delivery(&id,&common_record,&receipt,&admission,budget)?;
     journal.decide_bounded(&receipt,&admission,budget)
 }
+const ROLLBACK_PATHS:&str="/nativeRollback/verifiedPaths";
+
 impl PackageAdmission{
+    /// An owner-signed predicate cannot satisfy itself with textual hashes.
+    /// Reopen each signed link of the path from the guarded current head to
+    /// the selected historical revision, then compare its actual operative
+    /// state with the fresh signed descendant and admit the retained closure.
+    fn verify_rollback_paths(&self,p:&Proposal,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let mut verified=None;
+        for predicate in &p.obligations{
+            b.charge(1,0)?;
+            if predicate.pointer("/left/path").and_then(Value::as_str)!=Some(ROLLBACK_PATHS){continue;}
+            if verified.is_some()||predicate["op"]!="eq"||predicate.as_object().is_none_or(|v|v.len()!=3)
+                ||predicate["left"].as_object().is_none_or(|v|v.len()!=1)
+                ||predicate["right"].as_object().is_none_or(|v|v.len()!=1){
+                return Err("E_TYPE: exact native rollback guard".into());
+            }
+            let paths=predicate.pointer("/right/literal").and_then(Value::as_object)
+                .filter(|paths|!paths.is_empty()&&paths.len()==p.heads.len()&&paths.keys().all(|owner|p.heads.contains_key(owner)))
+                .ok_or("E_SCOPE: native rollback must verify every written owner")?;
+            for(namespace,path)in paths{
+                let revisions=path.as_array().filter(|v|v.len()>=2&&(v.len() as u64)<=u64::from(b.limits.depth))
+                    .ok_or("E_LIMIT: exact retained rollback path depth")?;
+                let current=p.parent.heads.get(namespace).ok_or("E_SCOPE: rollback owner is absent from the guarded current vector")?;
+                let proposed=p.heads.get(namespace).ok_or("E_SCOPE: rollback owner is absent from the new vector")?;
+                if revisions[0].as_str()!=Some(current.as_str())||revisions.iter().any(|rev|rev.as_str()==Some(proposed.as_str()))
+                    ||!p.reads.iter().any(|guard|guard.namespace==*namespace&&guard.revision==*current&&
+                        (!guard.records.is_empty()||!guard.ranges.is_empty())){
+                    return Err("E_SCOPE: rollback requires a new revision and exact current semantic read guards".into());
+                }
+                for (i,pair) in revisions.windows(2).enumerate(){
+                    let prefix=&revisions[..=i];
+                    b.charge((prefix.len() as u64).checked_add(1).ok_or("E_LIMIT: rollback ancestry work")?,0)?;
+                    if prefix.contains(&pair[1]){return Err("E_CONFLICT: repeated rollback ancestry revision".into());}
+                    let from=pair[0].as_str().ok_or("E_TYPE: rollback link")?;
+                    let older=Digest::from_str(pair[1].as_str().ok_or("E_TYPE: rollback predecessor")?)?;
+                    let reader=self.reader(namespace,from,b)?;
+                    if !reader.manifest().manifest.parents.contains(&older){
+                        return Err("E_CONFLICT: rollback path is not a retained signed ancestry".into());
+                    }
+                }
+                let historical=revisions.last().and_then(Value::as_str).ok_or("E_TYPE: rollback target revision")?;
+                let old=self.reader(namespace,historical,b)?;
+                let memory=coherent_free(b.limits.memory_bytes,&[old.resident_bytes()?])?;
+                b.with_memory_cap(memory,|b|{
+                    let next=self.reader(namespace,proposed,b)?;
+                    coherent_free(memory,&[next.resident_bytes()?])?;
+                    let source=&old.manifest().manifest;
+                    let dest=&next.manifest().manifest;
+                    if source.genesis!=dest.genesis||source.profile!=dest.profile||!dest.parents.contains(&Digest::from_str(current)?)
+                        ||source.semantic_roots!=dest.semantic_roots||source.type_root!=dest.type_root||
+                        source.contract_root!=dest.contract_root||source.owned_roots!=dest.owned_roots||
+                        source.dependencies!=dest.dependencies||source.exports!=dest.exports{
+                        return Err("E_CONSTRAINT: fresh rollback does not restore the exact historical operative state".into());
+                    }
+                    Ok(())
+                })?;
+                drop(old);
+                self.verify_closure(namespace,historical,&BTreeSet::new(),b)?;
+            }
+            let extent=crate::native_program::value_bytes(&predicate["right"]["literal"],b.limits.memory_bytes/8,0)?;
+            b.charge(extent.div_ceil(16)+1,0)?;
+            verified=Some(json!({"verifiedPaths":paths}));
+        }
+        Ok(verified)
+    }
     fn limits(b:&Budget<'_>)->Result<ReadLimits>{
         let memory=b.limits.memory_bytes/4;let reads=b.limits.read_bytes.saturating_sub(b.read_bytes);
         if memory<64<<10||reads==0{return Err("E_RESOURCE_EXHAUSTED: participant opening grant".into());}
@@ -240,8 +305,10 @@ impl Admission for PackageAdmission{
         }Ok(())
     }
     fn witness_state(&self,p:&Proposal,b:&mut Budget<'_>)->Result<Value>{
+        let rollback=self.verify_rollback_paths(p,b)?;
         let mut checks=serde_json::Map::new();let mut evidence=Vec::new();
-        let mut retained=0u64;
+        let mut retained=rollback.as_ref().map(|value|crate::native_program::value_bytes(value,b.limits.memory_bytes/4,0))
+            .transpose()?.unwrap_or(0);
         for witness in &p.witnesses{
             b.check()?;let statement=self.signed_chunk(witness,b)?;
             retained=retained.checked_add(crate::native_program::value_bytes(&statement,b.limits.memory_bytes,0)?).filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: retained transaction witnesses")?;
@@ -251,7 +318,9 @@ impl Admission for PackageAdmission{
             }
             evidence.push(statement);
         }
-        Ok(json!({"transaction":p.id,"heads":p.heads,"checks":checks,"evidence":evidence}))
+        let mut state=json!({"transaction":p.id,"heads":p.heads,"checks":checks,"evidence":evidence});
+        if let Some(rollback)=rollback{state["nativeRollback"]=rollback;}
+        Ok(state)
     }
     fn verify_decision(&self,receipt:&DecisionReceipt,b:&mut Budget<'_>)->Result<()>{
         b.charge(1,0)?;
@@ -513,7 +582,10 @@ fn coherent_state(q:&Value,root:&PackageAdmission,historical_pin:Option<&str>,b:
         }
         available(authority.authorize(&proposal,b),historical)?;
         for(namespace,revision)in &proposal.heads{available(authority.verify_closure(namespace,revision,&proposal.retention_roots,b),historical)?;}
-        let witnesses=available(authority.witness_state(&proposal,b),historical)?;contracts::require_all(&proposal.obligations,&witnesses,b)?;
+        let mut witnesses=available(authority.witness_state(&proposal,b),historical)?;
+        contracts::require_all(&proposal.obligations,&witnesses,b)?;
+        let rollback=witnesses.as_object_mut().and_then(|state|state.remove("nativeRollback"));
+        drop(witnesses);
         let vector=if historical{
             journal.completion_vector_bounded(&receipt,&authority,b)?
                 .ok_or("E_PENDING: exact historical completion vector is not retained for a participant")?
@@ -544,8 +616,9 @@ fn coherent_state(q:&Value,root:&PackageAdmission,historical_pin:Option<&str>,b:
                 return Err("E_CONFLICT: participants declare different heads for one independent namespace".into());
             }
         }
-        let view=json!({"vector":vector,"proposalDigest":expected,"decision":"commit","heads":proposal.heads,
+        let mut view=json!({"vector":vector,"proposalDigest":expected,"decision":"commit","heads":proposal.heads,
             "footprint":footprint,"materialized":true});
+        if let Some(rollback)=rollback{view["rollback"]=rollback;}
         let view_bytes=crate::native_program::value_bytes(&view,b.limits.memory_bytes,0)?;
         let comparison_bytes=if historical{0}else{coherent_map_memory(&vector.heads)?};
         let added=view_bytes.checked_add(comparison_bytes).and_then(|n|n.checked_add(journal_path.len()as u64+id.len()as u64+1024))

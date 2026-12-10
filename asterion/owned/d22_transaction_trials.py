@@ -6,7 +6,8 @@ attestations, coordinator signing, durable delivery, recovery and readback
 through the standard native experiment host. Historical and pending are kept
 distinct. Optional independently allocated branches verify an actual rejected
 cross-owner reach change and a signed historical pin with missing package bytes.
-They do not claim process-crash injection, material replay, or rollback.
+A rollback branch additionally verifies a newly signed joint restore without
+repointing the immutable history. No process crash or geometric replay is claimed.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ PROPOSAL_FIELDS={"id","parent","heads","reads","writes","obligations","witnesses
                  "authority","retention_roots","coordinator"}
 STAGE_METRIC="D22/joint_durable_recovery"
 MISSING_METRIC="D22/missing_historical_source"
+ROLLBACK_METRIC="D22/guarded_joint_rollback"
 MISSING_STEP="history-missing-parent-character"
 
 
@@ -101,14 +103,43 @@ def _sha(value):
     return isinstance(value,str) and HEX64.fullmatch(value) is not None
 
 
-def _proposal(proposal,owners):
+def d22_rollback_obligation(current_heads,restore_heads):
+    return {"op":"eq","left":{"path":"/nativeRollback/verifiedPaths"},
+            "right":{"literal":{owner:[current_heads[owner],restore_heads[owner]] for owner in current_heads}}}
+
+
+def d22_rollback_measurement_obligations():
+    return [{"op":"eq","left":{"path":"/checks/"+field},"right":{"literal":value}}
+            for field,value in (("buckleXMm",180),("contactWithinTolerance",True))]
+
+
+def _rollback_proposal(proposal,parent,owners):
+    if not isinstance(proposal,dict) or set(proposal)!=PROPOSAL_FIELDS:
+        fail("D22 rollback requires a new fully signed joint proposal")
+    if (proposal["parent"]!={"epoch":1,"heads":parent["heads"],"transaction":parent["id"]}
+            or proposal["coordinator"]!=parent["coordinator"] or proposal["id"]==parent["id"]
+            or not isinstance(proposal["heads"],dict) or set(proposal["heads"])!=set(owners)
+            or any(proposal["heads"][owner]==parent["parent"]["heads"][owner] for owner in owners)):
+        fail("D22 rollback must be a fresh joint descendant, not repoint to historical revisions")
+    body=_proposal(proposal,owners,expected_epoch=1,expected_parent=parent["id"])
+    paths=d22_rollback_obligation(parent["heads"],parent["parent"]["heads"])
+    if (body["obligations"].count(paths)!=1
+            or any(body["obligations"].count(check)!=1 for check in d22_rollback_measurement_obligations())
+            or not all(
+            any(row.get("namespace")==owner and row.get("revision")==parent["heads"][owner]
+                and (row.get("records") or row.get("ranges")) for row in body["reads"]) for owner in owners)):
+        fail("D22 rollback requires native historical equivalence, independent acceptance and guarded current records")
+    return body
+
+
+def _proposal(proposal,owners,*,expected_epoch=0,expected_parent=None):
     if not isinstance(proposal,dict) or set(proposal)!=PROPOSAL_FIELDS:
         fail("D22 needs the actual signed full-scope prepare proposal")
     parent=proposal["parent"]
     heads=proposal["heads"]
     names=set(owners)
     if (not isinstance(parent,dict) or set(parent)!={"epoch","heads","transaction"}
-            or type(parent["epoch"]) is not int or parent["epoch"]!=0 or parent["transaction"] is not None
+            or type(parent["epoch"]) is not int or parent["epoch"]!=expected_epoch or parent["transaction"]!=expected_parent
             or not isinstance(parent["heads"],dict) or not isinstance(heads,dict)
             or set(parent["heads"])!=names or set(heads)!=names
             or any(not _sha(heads[owner]) or not _sha(parent["heads"][owner])
@@ -148,10 +179,50 @@ def _step(identity,role,operation,*,expected_error=None,**arguments):
     return row
 
 
+def _joint_steps(proposal,ids,owners,*,prefix=""):
+    """Drive the same live signed protocol for the original edit and the rollback."""
+    i=lambda name:prefix+name
+    transaction,coordinator=proposal["id"],proposal["coordinator"]
+    steps=[_step(i("prepare-"+role),role,"prepare",proposal=proposal) for role in ROLES]
+    steps.extend(_step(i("pending-"+role),role,"recover") for role in ROLES)
+    steps.append(_step(i("pending-no-decision"),"coordinator","coherentState",transaction=transaction,expected_error="E_PENDING"))
+    steps.extend(_step(i("vote-"+role),role,"attestPrepareVote",transaction=transaction,namespace=owners[role]) for role in ROLES)
+    votes={ids[role]:ref(i("vote-"+role),"/body/proposalDigest") for role in ROLES}
+    vote_authorities={ids[role]:owners[role] for role in ROLES}
+    body={"transaction":transaction,"decision":"commit","proposals":votes,"votes":votes,
+          "participantVoteAuthorities":vote_authorities}
+    steps.append(_step(i("sign-common"),"coordinator","signCoordinator",namespace=coordinator,body=body))
+    receipts={}
+    for role in ROLES:
+        receipt={"transaction":transaction,"proposal_digest":votes[ids[role]],"coordinator":coordinator,
+                 "decision":"commit","participants":votes}
+        steps.append(_step(i("sign-receipt-"+role),"coordinator","signDecision",namespace=coordinator,receipt=receipt))
+        receipts[ids[role]]={**receipt,"signature":ref(i("sign-receipt-"+role),"/proof")}
+    common={"coordinator":coordinator,"body":body,"proof":ref(i("sign-common"),"/proof"),
+            "prepareVotes":{ids[role]:ref(i("vote-"+role)) for role in ROLES}}
+    steps.append(_step(i("durable-outbox"),"coordinator","recordCoordinatorOutbox",record=common,receipts=receipts))
+    steps.append(_step(i("pending-after-decision"),"coordinator","coherentState",transaction=transaction,expected_error="E_PENDING"))
+    for role in ROLES:
+        steps.append(_step(i("read-delivery-"+role),"coordinator","coordinatorDelivery",transaction=transaction))
+        steps.append(_step(i("stage-delivery-"+role),role,"stageDecisionDelivery",
+                           delivery=ref(i("read-delivery-"+role),"/delivery")))
+        steps.append({"id":i("reopen-"+role),"kind":"reopen","file":role})
+    steps.append(_step(i("pending-before-recover"),"coordinator","coherentState",transaction=transaction,expected_error="E_PENDING"))
+    steps.append(_step(i("recover-character"),"character","recover"))
+    steps.append(_step(i("pending-partial-publication"),"coordinator","coherentState",transaction=transaction,
+                       expected_error="E_PENDING"))
+    steps.append(_step(i("recover-theme"),"theme","recover"))
+    steps.append(_step(i("coherent-current"),"coordinator","coherentState",transaction=transaction))
+    steps.append(_step(i("exact-history"),"coordinator","coherentHistorical",transaction=transaction,
+                       commonDecisionDigest=ref(i("coherent-current"),"/commonDecisionDigest")))
+    steps.extend(_step(i("completion-"+role),role,"completion",transaction=transaction) for role in ROLES)
+    return steps
+
+
 def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
                             export_policy,max_input_bytes,maximum_elements,
                             conflict_proposal=None,conflict_evaluator=None,
-                            missing_parent_character=False):
+                            missing_parent_character=False,rollback_proposal=None):
     """Freeze real 2PC stages with live authentic result selectors, no supplied votes."""
     if (not isinstance(participants,dict) or set(participants)!=set(ROLES)
             or not isinstance(owner_namespaces,dict) or set(owner_namespaces)!=set(ROLES)):
@@ -171,42 +242,13 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         conflict_proposal=_conflict_proposal(conflict_proposal,proposal,owners)
     initial=deepcopy(proposal["parent"]["heads"])
     target=deepcopy(proposal["heads"])
-    steps=[]
-    steps.extend(_step("initialize-"+role,role,"initialize",heads=initial) for role in ROLES)
-    steps.extend(_step("prepare-"+role,role,"prepare",proposal=proposal) for role in ROLES)
-    steps.extend(_step("pending-"+role,role,"recover") for role in ROLES)
-    steps.append(_step("pending-no-decision","coordinator","coherentState",transaction=transaction,expected_error="E_PENDING"))
-    steps.extend(_step("vote-"+role,role,"attestPrepareVote",transaction=transaction,namespace=owners[role]) for role in ROLES)
-
-    votes={ids[role]:ref("vote-"+role,"/body/proposalDigest") for role in ROLES}
+    if rollback_proposal is not None:
+        rollback_proposal=_rollback_proposal(rollback_proposal,proposal,tuple(owners.values()))
+        if conflict_proposal is not None and conflict_proposal["id"]==rollback_proposal["id"]:
+            fail("D22 rollback cannot reuse an earlier conflicting transaction identity")
     vote_authorities={ids[role]:owners[role] for role in ROLES}
-    body={"transaction":transaction,"decision":"commit","proposals":votes,"votes":votes,
-          "participantVoteAuthorities":vote_authorities}
-    steps.append(_step("sign-common","coordinator","signCoordinator",namespace=coordinator,body=body))
-    receipts={}
-    for role in ROLES:
-        receipt={"transaction":transaction,"proposal_digest":votes[ids[role]],"coordinator":coordinator,
-                 "decision":"commit","participants":votes}
-        steps.append(_step("sign-receipt-"+role,"coordinator","signDecision",namespace=coordinator,receipt=receipt))
-        receipts[ids[role]]={**receipt,"signature":ref("sign-receipt-"+role,"/proof")}
-    common={"coordinator":coordinator,"body":body,"proof":ref("sign-common","/proof"),
-            "prepareVotes":{ids[role]:ref("vote-"+role) for role in ROLES}}
-    steps.append(_step("durable-outbox","coordinator","recordCoordinatorOutbox",record=common,receipts=receipts))
-    steps.append(_step("pending-after-decision","coordinator","coherentState",transaction=transaction,expected_error="E_PENDING"))
-    for role in ROLES:
-        steps.append(_step("read-delivery-"+role,"coordinator","coordinatorDelivery",transaction=transaction))
-        steps.append(_step("stage-delivery-"+role,role,"stageDecisionDelivery",
-                           delivery=ref("read-delivery-"+role,"/delivery")))
-        steps.append({"id":"reopen-"+role,"kind":"reopen","file":role})
-    steps.append(_step("pending-before-recover","coordinator","coherentState",transaction=transaction,expected_error="E_PENDING"))
-    steps.append(_step("recover-character","character","recover"))
-    steps.append(_step("pending-partial-publication","coordinator","coherentState",transaction=transaction,
-                       expected_error="E_PENDING"))
-    steps.append(_step("recover-theme","theme","recover"))
-    steps.append(_step("coherent-current","coordinator","coherentState",transaction=transaction))
-    steps.append(_step("exact-history","coordinator","coherentHistorical",transaction=transaction,
-                       commonDecisionDigest=ref("coherent-current","/commonDecisionDigest")))
-    steps.extend(_step("completion-"+role,role,"completion",transaction=transaction) for role in ROLES)
+    steps=[_step("initialize-"+role,role,"initialize",heads=initial) for role in ROLES]
+    steps.extend(_joint_steps(proposal,ids,owners))
 
     prepare=[]
     for role in ROLES:
@@ -276,6 +318,43 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
             *_failure_checks(MISSING_STEP,"E_UNAVAILABLE",missing_message),
         ],export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
         worked["missing_bytes_unavailable"]="unavailable_source"
+    if rollback_proposal is not None:
+        restored=rollback_proposal["id"]
+        truth["rollbackHeads"]=deepcopy(rollback_proposal["heads"])
+        truth["rollbackPaths"]=d22_rollback_obligation(target,initial)["right"]["literal"]
+        steps.extend(_joint_steps(rollback_proposal,ids,owners,prefix="rollback-"))
+        steps.extend([
+            _step("prior-decision-no-longer-current","coordinator","coherentState",
+                  transaction=transaction,expected_error="E_PENDING"),
+            _step("prior-decision-still-historical","coordinator","coherentHistorical",transaction=transaction,
+                  commonDecisionDigest=ref("exact-history","/commonDecisionDigest")),
+        ])
+        rollback_checks=[
+            eq(result_path("rollback-coherent-current","/transaction"),restored),
+            eq(result_path("rollback-coherent-current","/status"),"coherent_current"),
+            eq(result_path("rollback-coherent-current","/claimsCurrent"),True),
+            truth_check(result_path("rollback-coherent-current","/heads"),"/D22/rollbackHeads"),
+            eq(result_path("rollback-exact-history","/claimsCurrent"),False),
+            eq(result_path("prior-decision-still-historical","/claimsCurrent"),False),
+            truth_check(result_path("prior-decision-still-historical","/heads"),"/D22/committedHeads"),
+            relative_equal(result_path("prior-decision-still-historical","/commonDecisionDigest"),
+                           result_path("exact-history","/commonDecisionDigest")),
+        ]
+        for role in ROLES:
+            participant="/participants/"+ids[role]
+            rollback_checks.extend([
+                eq(result_path("rollback-prepare-"+role,"/status"),"prepared"),
+                eq(result_path("rollback-recover-"+role,"/recovery/0/vector/epoch"),2),
+                eq(result_path("rollback-recover-"+role,"/recovery/0/transaction"),restored),
+                truth_check(result_path("rollback-coherent-current",participant+"/rollback/verifiedPaths"),"/D22/rollbackPaths"),
+                truth_check(result_path("rollback-exact-history",participant+"/rollback/verifiedPaths"),"/D22/rollbackPaths"),
+            ])
+        for step in ("rollback-pending-partial-publication","prior-decision-no-longer-current"):
+            observed="/native_state/steps/"+step+"/observation"
+            rollback_checks.extend([eq(observed+"/actualNativeDispatch",True),eq(observed+"/actualCode","E_PENDING")])
+        instruments["rollback"]=exact_measure(ROLLBACK_METRIC,"",rollback_checks,
+            export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
+        worked["joint_rollback"]="rollback"
     instruments["interrupted_commit"]=exact_measure(STAGE_METRIC,"",checks,export_policy=export_policy,
         max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
     return {"fixture":"D22","request":{"experiments":{"candidate":{"schema":"asterion.native-experiment/1",
@@ -329,7 +408,7 @@ def d22_capabilities(trial,host_bindings):
         root=coordinator if role=="coordinator" else participant_initial[role]
         if binding.get("/journal")!=root.get("/journal") or binding.get("/files")!=root.get("/files"):
             fail("D22 cannot substitute a journal or physical package across native steps",step=row["id"])
-        delivered=row["id"].removeprefix("read-delivery-")
+        delivered=row["id"].removeprefix("rollback-").removeprefix("read-delivery-")
         participant=(participants[delivered] if operation=="coordinatorDelivery" and delivered in participants
                      else root.get("/participant") if role=="coordinator" else participants[role])
         if binding["/participant"]!=participant:
