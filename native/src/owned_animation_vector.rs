@@ -626,14 +626,24 @@ struct OwnedFill{layer:usize,key:CurveKey}
 #[derive(Clone,Copy)]
 enum PaintMode<'a>{Full,None,Without(&'a PaintKnockout),Tag(OwnedFill)}
 
-// This commutes with source-over alpha compositing. White marks only the
-// chosen fill; black marks every other contributor, including its stroke.
-// Alpha, anti-aliasing, layer order, group opacity and the exact native
-// geometry are unchanged. Non-source-over scenes cannot use this witness.
+// White marks only the chosen fill; black marks every other contributor,
+// including its stroke. Keep the actual alpha, antialiasing, layer order,
+// group opacity and geometry. All artistic blends currently admitted by
+// neutral_view::paint_layer have source-over alpha, so use source-over for
+// the artificial colors. The tag is geometric visibility, not an RGB
+// share under multiply/screen/etc.; the real render and targeted pigment
+// counterfactual still run with their authored artistic blends.
 fn tag_fill(scene:&mut Value,owner:OwnedFill,b:&mut Budget,c:&AtomicBool)->Result<()>{
     fn tag(node:&mut Value,owner:Option<CurveKey>,b:&mut Budget,c:&AtomicBool)->Result<()>{
-        if node["blend"].as_str().is_some_and(|blend|blend!="normal"){
-            return Err("E_UNIDENTIFIED: source-over required for vector ownership coverage measurement".into());
+        match node["blend"].as_str(){
+            None|Some("normal")=>{},
+            // tiny-skia 0.11.4 pipeline highp uses source-over alpha for
+            // these exact color operations, including multiply and screen.
+            Some("multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference")=>{
+                b.reserve(64)?;
+                node["blend"]=json!("normal");
+            }
+            _=>return Err("E_UNIDENTIFIED: no matching alpha law for authored vector blend".into()),
         }
         for (region,field) in [(true,"regions"),(false,"paths")]{
             for (index,part) in node[field].as_array_mut().into_iter().flatten().enumerate(){
@@ -1275,7 +1285,7 @@ mod future {
         layered["paintObservation"][0]["restPixel"]=json!([4,5]);
         layered["source"]["layers"][1]["regions"][0]=json!({
             "points":[[8.75,3.],[11.,3.],[11.,8.],[8.75,8.]],
-            "fill":"#ffffff","closed":true});
+            "fill":"#4060e0","closed":true});
         let observed=run(&program,&layered,&mut Budget::new(16<<20,16<<20),&cancel)?;
         let projection=&observed["observation"]["paintSamples"][0]["restFillProjection"];
         assert_eq!(projection["sourceFill"],json!({"layer":"moving-ink","collection":"regions","index":0}));
@@ -1284,6 +1294,18 @@ mod future {
         assert_eq!(projection["targetPixel"],json!([8,5]));
         let weight=projection["observedSourceFillWeightByte"].as_u64().unwrap();
         assert!(weight>0&&weight<255);
+        let normal=&observed["observation"]["paintSamples"][0];
+        let mut distinct_authored_color=false;
+        for blend in ["multiply","screen","overlay","darken","lighten","difference"]{
+            layered["source"]["layers"][1]["blend"]=json!(blend);
+            let mixed=run(&program,&layered,&mut Budget::new(16<<20,16<<20),&cancel)?;
+            let sample=&mixed["observation"]["paintSamples"][0];
+            assert_eq!(sample["restFillProjection"],*projection);
+            assert_ne!(sample["rgba"],sample["withoutTargetPigmentRgba"]);
+            distinct_authored_color|=sample["rgba"]!=normal["rgba"];
+        }
+        assert!(distinct_authored_color);
+        layered["source"]["layers"][1]["blend"]=json!("normal");
         layered["paintObservation"][0]["restPixel"]=json!([3,5]);
         assert!(run(&program,&layered,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
         layered["paintObservation"][0]["restPixel"]=json!([4,5]);
