@@ -176,7 +176,8 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
                 if state.best.is_some()&&(state.round>=policy.maximum_rounds||state.evaluations>=policy.maximum_evaluations||state.step<policy.minimum_step){
                     let reason=if state.step<policy.minimum_step{"poll-scale-exhausted"}else{"owned-search-budget-exhausted"};done_branch(&mut state,hypotheses,&policy,reason)?;continue;
                 }
-                let Some(values)=start_poll(&mut state,&hypotheses[state.branch],&policy,b,c)?else{continue;};
+                let branch=state.branch;
+                let Some(values)=start_poll(&mut state,&hypotheses[branch],&policy,b,c)?else{continue;};
                 state.pending=Some(Pending{values,view:0,window:0,current_view:observation::ViewEvaluation::default(),evaluation:Evaluation::default(),transport:None});
             }else{state.pending=Some(Pending{values:state.fitted[state.branch].values.clone(),view:0,window:0,current_view:observation::ViewEvaluation::default(),evaluation:Evaluation::default(),transport:None});}
         }

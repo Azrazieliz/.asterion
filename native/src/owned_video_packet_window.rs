@@ -120,7 +120,7 @@ fn webm(source:&mut impl ImageByteSource,inputs:&Value,maximum:usize,b:&mut Budg
     let info=top.iter().find(|value|value.id==0x1549a966).copied().ok_or("E_CLOCK: actual WebM segment information")?;
     let info=range_children(source,info,b,c)?;let scale=info.iter().find(|value|value.id==0x2ad7b1).map(|value|range_uint(source,*value,b,c)).transpose()?.unwrap_or(1_000_000);
     if scale==0{return Err("E_CLOCK: zero WebM time scale".into());}
-    let declared_end=info.iter().find(|value|value.id==0x4489).map(|value|->Result<Time>{let raw=range_small(source,*value,b,c)?;let duration=match raw.len(){4=>f32::from_be_bytes(raw.try_into()?)as f64,8=>f64::from_be_bytes(raw.try_into()?),_=>return Err("E_TYPE: actual WebM duration float".into())};
+    let declared_end=info.iter().find(|value|value.id==0x4489).map(|value|->Result<Time>{let raw=range_small(source,*value,b,c)?;let duration=match raw.len(){4=>f32::from_be_bytes(raw.as_slice().try_into()?)as f64,8=>f64::from_be_bytes(raw.as_slice().try_into()?),_=>return Err("E_TYPE: actual WebM duration float".into())};
         let exact=float_time(duration)?;Time::new(exact.n.checked_mul(i128::from(scale)).ok_or("E_LIMIT: exact WebM duration")?,exact.d.checked_mul(1_000_000_000).ok_or("E_LIMIT: exact WebM duration")?)}).transpose()?;
     let tracks=top.iter().find(|value|value.id==0x1654ae6b).copied().ok_or("E_TYPE: actual WebM tracks")?;let mut video=Vec::new();
     for track in range_children(source,tracks,b,c)?.into_iter().filter(|value|value.id==0xae){let fields=range_children(source,track,b,c)?;

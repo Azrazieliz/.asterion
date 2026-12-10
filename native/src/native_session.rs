@@ -1058,7 +1058,7 @@ impl NativeSession {
             }
             "nativeImport"=>self.import_resource(&q,&mut b,&cancel),
             "nativeReleaseInput"=>self.release_input(&q,&mut b),
-            "nativeRegisterConstructed"=>self.register_constructed(&q,&mut b,cancel),
+            "nativeRegisterConstructed"=>self.register_constructed(&q,&mut b,cancel.clone()),
             "nativeVerify"=>{
                 let mut results=Vec::new();for item in q["predicates"].as_array().ok_or("E_TYPE: exact predicates")?{
                     let truth=operative::contracts::predicate(&item["predicate"],&q["state"],&mut b)?;

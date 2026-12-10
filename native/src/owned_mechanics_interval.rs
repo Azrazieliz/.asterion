@@ -56,7 +56,7 @@ fn logarithm_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
 }
 fn exponential_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !x.is_finite(){return Ok(Range::unknown());}
-    let log_two=logarithm_point(2.,b)?;
+    let log_two=logarithm_point(2.,b,c)?;
     if x<=Range::exact(-1074.).mul(log_two).low{return Ok(Range::interval(0.,f64::from_bits(1)));}
     let k=libm::floor(x/0.6931471805599453);if k>1023.||k< -1075.{return Ok(Range::unknown());}
     let reduced=Range::exact(x).sub(log_two.mul(Range::exact(k)));let radius=reduced.low.abs().max(reduced.high.abs());if !reduced.defined||radius>1.{return Ok(Range::unknown());}
