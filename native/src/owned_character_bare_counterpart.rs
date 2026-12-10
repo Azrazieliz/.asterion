@@ -1077,9 +1077,22 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
             let input=group.iter().map(|&at|Ok((proofs[at].as_ref().ok_or("E_INTEGRITY: admitted measured chart proof")?,envelope[at].0)))
                 .collect::<Result<Vec<_>>>()?;
             let count=input.iter().try_fold(0usize,|sum,(p,_)|sum.checked_add(p.oriented.len())).ok_or("E_LIMIT: exact partial chart face count")?;
-            let possible=count.checked_mul(count.saturating_sub(1)).and_then(|v|v.checked_add(count))
-                .ok_or("E_LIMIT: exact partial chart support and geometry pair allowance")?;
-            let admitted=(maximum_triangles-triangles).min(possible.max(1));
+            // A source T-junction requires original edge-pair tests and may
+            // increase the number of independently checked output triangles.
+            // A bound derived only from source face pairs starves valid
+            // subdivisions even when the signed aggregate grant is sufficient.
+            let possible=count.checked_mul(count).ok_or("E_LIMIT: exact partial chart support pair allowance")?;
+            let edge_pairs=possible.checked_mul(9).ok_or("E_LIMIT: original chart edge pair allowance")?;
+            let vertices=count.checked_mul(3).ok_or("E_LIMIT: original chart vertex allowance")?;
+            let refined=count.checked_add(vertices.checked_mul(vertices).ok_or("E_LIMIT: subdivided chart face allowance")?)
+                .ok_or("E_LIMIT: subdivided chart face allowance")?;
+            let bound=possible.saturating_add(edge_pairs.saturating_mul(2))
+                .saturating_add(refined.saturating_mul(refined.saturating_sub(1))/2);
+            let available=maximum_triangles-triangles;
+            // Keep a separately signed fallback overlay allowance when
+            // requested; neither route can exceed the aggregate grant.
+            let overlay_reserve=(available/2).min(exact_planar_overlay_steps);
+            let admitted=(available-overlay_reserve).min(bound.max(1));
             if admitted==0{break;}
             let mut proof=None;
             let mut checked_near_topology=false;

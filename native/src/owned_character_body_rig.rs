@@ -1067,7 +1067,7 @@ mod tests{
             policy["posePins"][record["evidenceRoot"].as_str().unwrap()]["registeredPoseSha256"]=json!(id);
         }
         let result=run(&body,&request,&policy,&membership).unwrap();
-        assert_eq!(result["state"],"exact-body-rig-bound-to-independently-measured-alternate-poses");
+        assert_eq!(result["state"],"exact-body-rig-bound-to-independently-measured-alternate-poses","{}",result["failure"]);
         assert_eq!(result["measuredPoseLibrary"].as_array().unwrap().len(),3);
         let original=&result["measuredPoseLibrary"][2];
         assert_eq!(original["partition"],"heldout");
@@ -1193,7 +1193,18 @@ mod tests{
         assert_eq!(sparse["partialNative"]["faces"],json!([[1,0,2]]));
         assert_eq!(sparse["observedSurfaceScope"]["originalCorrespondenceDigest"],
             json!(digest_fixture("K01-observed-element-original-correspondence/v1",map)));
-        assert_eq!(sparse["partialNative"]["joint_indices"],json!([[1],[1],[1]]));
+        // Isolation compacts the actual independently selected palette.
+        // Resolve its local indices against the reopened joint identity,
+        // rather than mistaking a local ordinal for a body-rig ordinal.
+        assert_eq!(sparse["observedSurfaceScope"]["rigidRegionalFit"]["supported"][0]["jointOrdinal"],1);
+        let retained=&sparse["partialNative"];
+        let expected_joint=&actual["nativeRiggedBody"]["joints"][1]["id"];
+        for row in retained["joint_indices"].as_array().unwrap(){
+            let ids=row.as_array().unwrap();
+            assert_eq!(ids.len(),1);
+            let ordinal=ids[0].as_u64().unwrap() as usize;
+            assert_eq!(&retained["joints"][ordinal]["id"],expected_joint);
+        }
         assert_eq!(sparse["observedSurfaceScope"]["rigidRegionalFit"]["heldoutUsedForJointSelection"],false);
         sparse_rows[2]["surfaceMeasurements"]["coat-panel"][1]["position"][2]=json!(1.9);
         let conflict=acquire_element_skin(&partial_source,&actual,&json!(sparse_rows),&sparse_authority,&mut b,&c).unwrap();
