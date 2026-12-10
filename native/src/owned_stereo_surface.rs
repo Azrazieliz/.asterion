@@ -156,15 +156,34 @@ fn best(from:View<'_>,to:View<'_>,xy:[f64;2],range:[f64;2],p:Numerics,scores:&mu
     let at=|i:usize|if p.slope_samples==1{0.}else{p.slope_limit*(2.*i as f64/(p.slope_samples-1)as f64-1.)};
     let mut index=0usize;let mut optimum=Match{depth:range[0],correlation:f64::NEG_INFINITY,slopes:[0.;2]};
     for (i,s) in scores.iter_mut().enumerate(){
-        *s=f64::NEG_INFINITY;
+        let mut plane=Match{depth:depth(i as f64),correlation:f64::NEG_INFINITY,slopes:[0.;2]};
         for x in 0..p.slope_samples{for y in 0..p.slope_samples{
-            let candidate=Match{depth:depth(i as f64),correlation:0.,slopes:[at(x),at(y)]};
+            let candidate=Match{correlation:0.,slopes:[at(x),at(y)],..plane};
             let quality=score_reference(&reference,from,to,xy,candidate,p,b,c)?.unwrap_or(f64::NEG_INFINITY);
-            *s=(*s).max(quality);
-            if quality>optimum.correlation{
-                index=i;optimum=Match{correlation:quality,..candidate};
-            }
+            if quality>plane.correlation{plane=Match{correlation:quality,..candidate};}
         }}
+        // Compare distinct metric depths at the same granted slope-search
+        // fidelity. Rejecting on the coarse grid first can discard a real
+        // slanted surface before its slope has ever been refined. Refining
+        // only the winner would instead give it unfair evidence over rivals.
+        if plane.correlation.is_finite()&&p.slope_samples>1{
+            let mut slope_step=p.slope_limit/(p.slope_samples-1)as f64;
+            for _ in 0..p.refinement{
+                let prior=plane;
+                for dx in -1..=1{for dy in -1..=1{
+                    if (dx,dy)==(0,0){continue;}
+                    let slopes=[prior.slopes[0]+f64::from(dx)*slope_step,prior.slopes[1]+f64::from(dy)*slope_step];
+                    if slopes.iter().any(|v|v.abs()>p.slope_limit){continue;}
+                    let candidate=Match{correlation:0.,slopes,..prior};
+                    if let Some(quality)=score_reference(&reference,from,to,xy,candidate,p,b,c)?.filter(|v|*v>plane.correlation){
+                        plane=Match{correlation:quality,..candidate};
+                    }
+                }}
+                slope_step*=0.5;
+            }
+        }
+        *s=plane.correlation;
+        if plane.correlation>optimum.correlation{index=i;optimum=plane;}
     }
     if index==0||index==p.width-1||optimum.correlation<p.correlation{return Ok(None);}
     let distinguished=scores.iter().enumerate().filter(|(i,_)|i.abs_diff(index)>1)
@@ -1147,6 +1166,9 @@ mod future_calibrated_fixture{
             score(a,z,point,flat,p,&mut b,&c).unwrap().unwrap()+0.003);
         let fit=best(a,z,point,[1.4,2.8],p,&mut vec![0.;p.width],&mut b,&c).unwrap().unwrap();
         assert!((fit.depth-2.).abs()<0.13&&fit.correlation>0.97);
+        // Refinement does not bypass the independently requested ambiguity gate.
+        let strict=Numerics{margin:0.01,..p};
+        assert!(best(a,z,point,[1.4,2.8],strict,&mut vec![0.;strict.width],&mut b,&c).unwrap().is_none());
     }
 
     #[test]
@@ -1208,7 +1230,10 @@ mod future_calibrated_fixture{
         let seeds=[View{image:&left,camera:camera(0.)},View{image:&right,camera:camera(-6.)}];
         let hashes=[format!("{:x}",Sha256::digest(encoded_png(&left))),format!("{:x}",Sha256::digest(encoded_png(&right)))];
         let target_sha=format!("{:x}",Sha256::digest(encoded_png(&target)));
-        let held=[(30,10),(50,50),(70,90),(90,130)].into_iter().map(|(x,y)|{
+        // Retain four independent depth bands; the former (30,10)
+        // observation has a ray-angle sine of about 0.01813, below the
+        // signed 0.025 leverage bound. Use an actually eligible original.
+        let held=[(90,30),(50,50),(70,90),(90,130)].into_iter().map(|(x,y)|{
             let d=disparity(y);json!({"id":format!("held:{x}:{y}"),"leftPixel":[x,y],"rightPixel":[x-d,y],
                 "targetPixel":[x-2*d,y],"targetSigmaPixels":[0.5,0.5]})
         }).collect::<Vec<_>>();
@@ -1226,6 +1251,14 @@ mod future_calibrated_fixture{
         let p=Numerics::new(&policy).unwrap();let cancel=AtomicBool::new(false);let frame=json!("measured-seed-frame");
         let project=|entry:&Value|transferred_camera(entry,&target,&target_sha,&frame,&hashes,seeds,
             [[1.,4.];2],p,&policy,&mut Budget::new(1<<28,1<<33),&cancel);
+        // The rejected original remains an explicit negative instrument.
+        let mut weak=entry.clone();
+        weak["transferCamera"]["heldout"][0]=json!({"id":"held:30:10","leftPixel":[30,10],"rightPixel":[28,10],
+            "targetPixel":[26,10],"targetSigmaPixels":[0.5,0.5]});
+        match project(&weak){
+            Err(e)=>assert!(e.to_string().contains("inadequate metric leverage"),"{e}"),
+            Ok(_)=>panic!("weak original must not authorize metric transfer"),
+        }
         let (resolved,receipt)=project(&entry).unwrap();
         assert!(length(sub(resolved.origin,[0.4,0.,0.]))<0.015);
         assert_eq!(receipt["automaticTargetUncertaintyFromSignedPolicy"],true);
