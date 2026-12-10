@@ -845,7 +845,7 @@ mod deferred_media_contracts{
         let value=json!({"width":2,"height":2,"resource":"scoped-original"});
         let stop=AtomicBool::new(false);let mut work=0;
         let result=rasterize_illustration_observed(&value,None,&|_,_,cancel|{
-            cancel.store(true,Ordering::Release);Err("E_CANCELLED: scoped original".into())
+            cancel.store(true,std::sync::atomic::Ordering::Release);Err("E_CANCELLED: scoped original".into())
         },&stop,2<<20,100,&mut work);
         assert!(result.unwrap_err().to_string().starts_with("E_CANCELLED:"));
         assert_eq!(work,4+1+16);

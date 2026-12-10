@@ -442,7 +442,7 @@ impl NativeSession{
                 let mut fit=json!({"request":{"derivative":request["derivative"],"identity":request["identity"],"mode":request["mode"],
                     "objective":request["constructionObjective"],"seed":request["seed"],"evidence":state["evidence"],"reconstructionOperation":request["reconstructionOperation"]},
                     "sourceEvidence":state["evidence"]});
-                self.creator_fit(configuration,&mut fit,b,&cancel)?;
+                self.creator_fit(work,configuration,&mut fit,b,&cancel)?;
                 state["fitting"]=fit["fitting"].clone();state["fittingReceipt"]=fit["fittingReceipt"].clone();
                 state["pending"]=fit["pending"].clone();state["phase"]=fit["phase"].clone();
             }

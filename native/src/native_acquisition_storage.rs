@@ -415,7 +415,7 @@ impl Drop for Storage{
     fn drop(&mut self){
         // A failed private invocation never authorized a new generation.
         // Old signed input spans and pre-existing files are never removed.
-        if let Ok(created)=self.created.get_mut(){for sha in created{let _=std::fs::remove_file(self.root.join(format!("acquisition-scratch-{sha}")));}}
+        if let Ok(created)=self.created.get_mut(){for sha in created.iter(){let _=std::fs::remove_file(self.root.join(format!("acquisition-scratch-{sha}")));}}
     }
 }
 

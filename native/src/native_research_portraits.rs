@@ -132,7 +132,7 @@ fn observe_region(data:&Value,source:&Value,group:&Value,subject:&Value,mut out:
     for (family,row) in observations{
         b.branch()?;
         if row["status"]!="accepted"||row["visibility"]!="visible"||row["applicability"]!="applicable"||
-            row["source"]!=source["resource"]||row["subject"]!=subject["identity"]||row["family"]!=family||
+            row["source"]!=source["resource"]||row["subject"]!=subject["identity"]||row["family"].as_str()!=Some(family.as_str())||
             row["calibration"].as_str().is_none_or(str::is_empty)||row["values"].as_array().is_none_or(Vec::is_empty){continue;}
         visible.insert(family.clone(),json!({"values":row["values"],"calibration":row["calibration"],"supportProbability":row["support"]["probability"],
             "evidenceGroup":row["evidenceGroup"]}));

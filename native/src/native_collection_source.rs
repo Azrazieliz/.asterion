@@ -96,7 +96,7 @@ impl NativeSession{
     pub(super) fn collection_handoff(&self,configuration:&Value,journal:&mut Journal,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if configuration["evidenceHandoffGrant"]!=true{return Err("E_PERMISSION: actual original-source handoff is not granted by the opening host".into());}
         let keys=q["keys"].as_array().filter(|keys|!keys.is_empty()&&keys.len()as u64<=integer(configuration,"pageSize").unwrap_or(0)).ok_or("E_RESOURCE: bounded source handoff page")?;
-        let mut retained=Vec::new();let mut seen=BTreeSet::new();let now=live_time(self.now)?;
+        let mut retained_roots=Vec::new();let mut seen=BTreeSet::new();let now=live_time(self.now)?;
         for key in keys{
             let root=key.as_str().ok_or("E_TYPE: actual evidence root")?;if !seen.insert(root){return Err("E_EVIDENCE: duplicate handoff root".into());}
             let retained=self.approved_research_evidence(configuration,root,b)?;
@@ -134,9 +134,9 @@ impl NativeSession{
                 "publicKeys":keys.iter().map(|key|hex(key)).collect::<Vec<_>>(),"minimumEpoch":self.trust.minimum_epoch.get(&owner_id).copied().unwrap_or(0),
                 "claimsCanonicalTruth":false,"originalBytesCopied":false});
             let signed=sign(self.signing.as_ref().ok_or("E_AUTHORITY: collection source handoff owner")?,"native-collection-evidence",&body,b)?;
-            journal.collection_handoff(self.source.namespace(),root,&signed,b)?;retained.push(root);
+            journal.collection_handoff(self.source.namespace(),root,&signed,b)?;retained_roots.push(root);
         }
-        let mut result=json!({"protocol":"asterion.native-collection/1","handoff":"indexed-original-capabilities","roots":retained,"originalBytesCopied":false,"observationsFabricated":false});
+        let mut result=json!({"protocol":"asterion.native-collection/1","handoff":"indexed-original-capabilities","roots":retained_roots,"originalBytesCopied":false,"observationsFabricated":false});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
     pub(super) fn collection_handoff_targets(&self,configuration:&Value,journal:&mut Journal,q:&Value,b:&mut Budget<'_>)->Result<Value>{

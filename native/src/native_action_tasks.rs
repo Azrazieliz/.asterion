@@ -1032,7 +1032,7 @@ impl NativeSession{
                         "operation":"compare","alternativeObject":id,"alternativeReading":index});
                     match self.recognition_compare(&comparison,b,cancel){
                         Ok(mut proof)=>{
-                            proof["verification"]["newInference"]=true;
+                            proof["verification"]["newInference"]=json!(true);
                             proof["verification"]["actualReinspectionCheckpoint"]=result["taskCheckpoint"].clone();
                             b.output(&proof)?;proofs.push(proof);
                         }
