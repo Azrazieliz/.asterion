@@ -73,6 +73,8 @@ fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:
     let per_frame=if frames.iter().any(|row|!row["journal"].is_null()){768}else{512};
     let live=u64::try_from(frames.len().checked_mul(per_frame).and_then(|n|n.checked_add(metadata_grant.checked_mul(3)?))
         .ok_or("E_LIMIT: coexistence of MOV table and authenticated frame rows")?)?;
+    let live=live.checked_add(PlaybackPaint::workspace(&media["temporalPaintComparison"])?)
+        .ok_or("E_LIMIT: MOV and independent paint cohort workspace")?;
     b.limits.memory_bytes=memory.checked_sub(live).filter(|n|*n>=16<<20)
         .ok_or("E_RESOURCE_EXHAUSTED: actual MOV writer and observation workspace")?;
     let result=(||->Result<Value>{
@@ -102,6 +104,7 @@ fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:
             b.charge(u64::try_from(bytes.len())?.div_ceil(16)+1,0)?;
             let digest=Sha256::digest(&bytes);
             if format!("{:x}",digest)!=actual.sha256{return Err("E_INTEGRITY: actual recovered MOV source frame hash".into());}
+            b.charge(64,0)?;
             if let Some(paint)=paint.as_mut().filter(|p|p.wants(index)){
                 let memory=b.limits.memory_bytes.checked_sub(u64::try_from(bytes.capacity())?)
                     .ok_or("E_RESOURCE_EXHAUSTED: actual retained MOV paint and source bytes")?;
@@ -164,6 +167,8 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let mut sequence=0;
     let per_frame=if frames.iter().any(|row|!row["journal"].is_null()){320}else{64};
     let reference_resident=u64::try_from(frames.len().checked_mul(per_frame).ok_or("E_LIMIT: APNG frame proofs and exact journal index")?)?;
+    let reference_resident=reference_resident.checked_add(PlaybackPaint::workspace(&media["temporalPaintComparison"])?)
+        .ok_or("E_LIMIT: APNG and independent paint cohort workspace")?;
     let receipt=with_decode_reservation(b,reference_resident,16<<20,|b|{
         let sources=binding.indexed_frame_sources(frames,b)?;
         let mut paint=PlaybackPaint::read(&media["temporalPaintComparison"],canvas,frames.len(),b)?;

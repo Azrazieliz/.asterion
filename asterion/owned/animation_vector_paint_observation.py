@@ -1,5 +1,5 @@
 """Exact original phase evidence for conventional E04 vector pigment."""
-from ..knowledge_providers import A,At,Both,C,Call,Concat,Either,Filter,Fold,G,L,Len,List,Map,Q,R,Require,T,V
+from ..knowledge_providers import A,At,Both,C,Call,Concat,Either,Filter,Fold,G,L,Len,List,Map,Q,R,Range,Require,T,V
 from .animation_temporal_flow import observation_expression
 from .contracts import OwnedFault
 from .production_native import scoped_request
@@ -48,9 +48,20 @@ def enroll_vector_paint(flow, actual, extent):
             "claim":claim,"probes":[early,late]})
     from json import dumps
     canonical=lambda value:dumps(value,sort_keys=True,separators=(",",":"))
-    keys=[(v["claim"]["drawingDigest"],canonical(v["claim"]["pigmentDrivers"]),v["frameCount"],canonical(v["frameDelay"])) for v in result]
-    if len(set(keys))!=len(keys):
-        raise OwnedFault("ambiguous_vector_paint_witness","One exact independent original Vector calibration per drawing, K06 roster and clock")
+    cohorts={}
+    seen=set()
+    for v in result:
+        claim=v["claim"]
+        key=(claim["drawingDigest"],canonical(claim["pigmentDrivers"]),v["frameCount"],canonical(v["frameDelay"]))
+        identity=(key,v["original"]["mediaSha256"],claim["materialRegion"],tuple(claim["restPixel"]),
+            tuple((p["frame"],p["pixelIndex"]) for p in v["probes"]))
+        if identity in seen:
+            raise OwnedFault("ambiguous_vector_paint_witness","Renaming a calibrated original texel does not create independent evidence")
+        seen.add(identity)
+        ids=cohorts.setdefault(key,set())
+        if v["id"] in ids or len(ids)>=64:
+            raise OwnedFault("invalid_vector_paint_witness","Distinct bounded independent original Vector calibration cohort")
+        ids.add(v["id"])
     return result
 
 
@@ -64,13 +75,15 @@ def functions(namespace,entries,plan):
         Q("eq",G(V("item"),"/claim/drawingDigest"),G(V("pin"),"/sourceDigest")),
         Q("eq",G(V("item"),"/claim/pigmentDrivers"),pigmented(V("motions"))),
         Q("eq",G(V("item"),"/frameCount"),V("count")),Q("eq",G(V("item"),"/frameDelay"),V("delay"))))
+    read_one=L([
+        ("read",observation_expression(namespace,entries["vector_paint_original"],plan["max_input_bytes"],
+            record,access,G(original,"/track",C(None)))),
+    ],R(calibration=record,raw=G(V("read"),"/observation/reappearingPaint"),source=G(V("read"),"/sourcePin")))
     read=L([("matches",matches)],
         T(Q("eq",Len(V("matches")),C(0)),C(None),L([
-            ("calibration",At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),
-                "one-exact-original-vector-paint-calibration"),C(0))),
-            ("read",observation_expression(namespace,entries["vector_paint_original"],plan["max_input_bytes"],
-                record,access,G(original,"/track",C(None)))),
-        ],R(calibration=record,raw=G(V("read"),"/observation/reappearingPaint"),source=G(V("read"),"/sourcePin")))))
+            ("cohort",Map(Require(Q("le",Len(V("matches")),C(64)),V("matches"),
+                "bounded-exact-original-vector-paint-cohort"),Call("vector.paint.observe-one",V("item")))),
+        ],T(Q("eq",Len(V("cohort")),C(1)),At(V("cohort"),C(0)),R(witnesses=V("cohort"))))))
     witness=V("witness"); calibration=G(witness,"/calibration")
     probe=V("probe"); native=V("native")
     raw=Filter(G(witness,"/raw"),Both(Q("eq",G(V("item"),"/id"),G(probe,"/id")),
@@ -109,10 +122,45 @@ def functions(namespace,entries,plan):
             Q("eq",G(V("info"),"/revision"),G(V("original"),"/revision")),
             Q("eq",G(V("info"),"/info/sha256"),G(V("original"),"/mediaSha256"))),C(True),
             "authentic-original-vector-paint-authority-must-remain-live"))
+    cohort=G(witness,"/witnesses",C(None))
     return {"vector.paint.observe":{"parameters":["pin","motions","count","delay"],"body":read},
-        "vector.paint.compare":{"parameters":["witness","samples"],"body":comparison},
-        "vector.paint.live":{"parameters":["witness"],"body":live}}
+        "vector.paint.observe-one":{"parameters":["calibration"],"body":read_one},
+        "vector.paint.compare-one":{"parameters":["witness","samples"],"body":comparison},
+        "vector.paint.compare":{"parameters":["witness","samples"],"body":T(Q("eq",cohort,C(None)),
+            Call("vector.paint.compare-one",witness,V("samples")),
+            R(schema=C("asterion.native-playback-temporal-paint-cohort/1"),witnesses=Map(cohort,
+                Call("vector.paint.compare-one",V("item"),V("samples")))))},
+        "vector.paint.live-one":{"parameters":["witness"],"body":live},
+        "vector.paint.live":{"parameters":["witness"],"body":T(Q("eq",cohort,C(None)),
+            Call("vector.paint.live-one",witness),
+            Fold(cohort,C(True),Both(V("acc"),Call("vector.paint.live-one",V("item"))))) }}
 
 
 def addresses(witness):
-    return Map(G(witness,"/calibration/probes",C([])),R(frame=G(V("item"),"/frame"),pixelIndex=G(V("item"),"/pixelIndex")))
+    # Shared actual pixels are sampled once, not credited as extra evidence.
+    project=lambda row:Map(G(row,"/calibration/probes",C([])),
+        R(frame=G(V("item"),"/frame"),pixelIndex=G(V("item"),"/pixelIndex")))
+    cohort=G(witness,"/witnesses",C(None))
+    all_rows=T(Q("eq",cohort,C(None)),project(witness),
+        Fold(cohort,C([]),Concat(V("acc"),project(V("calibrated"))),"calibrated"))
+    return Fold(all_rows,C([]),T(Q("in",V("item"),V("acc")),V("acc"),Concat(V("acc"),List(V("item")))))
+
+
+def reopened(receipt,comparison):
+    """Match every independent signed phase to its own reopened RGBA receipt."""
+    def pair(r,p):
+        probes=G(r,"/actualPaintProbes")
+        return Both(Q("eq",G(r,"/schema"),C("asterion.native-conventional-playback-paint-observation/1")),
+            *(Q("eq",G(r,"/"+key),G(p,"/"+key)) for key in ("witnessId","independentSourceSha256","materialRegion","restPixel")),
+            Q("eq",Len(probes),C(2)),Q("gt",G(r,"/reopenedColorChange"),C(0)),
+            *[Both(*(Q("eq",G(At(probes,C(i)),"/"+key),G(G(p,"/"+phase),"/"+key))
+                for key in ("id","frame","pixelIndex")),
+                Q("eq",G(At(probes,C(i)),"/reopenedRgba"),G(G(p,"/"+phase),"/actualRgba")),
+                Q("le",G(At(probes,C(i)),"/maximumRgbaErrorObserved"),G(G(p,"/"+phase),"/maximumAllowedRgbaError")))
+                for i,phase in enumerate(("earlier","later"))])
+    rows=G(comparison,"/witnesses",C(None))
+    actual=G(receipt,"/witnesses",C([]))
+    return T(Q("eq",rows,C(None)),pair(receipt,comparison),
+        Both(Q("eq",G(receipt,"/schema"),C("asterion.native-conventional-playback-paint-cohort-observation/1")),
+            Q("eq",Len(actual),Len(rows)),Fold(Range(C(0),Len(rows)),C(True),
+                Both(V("acc"),pair(At(actual,V("item")),At(rows,V("item")))))))

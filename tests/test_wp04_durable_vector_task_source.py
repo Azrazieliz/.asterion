@@ -143,3 +143,36 @@ def test_future_native_vector_journal_reopens_every_phase_and_retains_same_actua
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-vector-recovery-") as path:
         root=Path(path)
         assert one_run(root/"continuous",interrupt=False)==one_run(root/"reopened",interrupt=True)
+
+
+
+def test_native_vector_paint_cohort_preserves_independent_witnesses_and_readback_contracts():
+    from asterion.owned import animation_vector_paint_observation as paint
+    from asterion.knowledge_providers import V
+    from copy import deepcopy
+    rows=[];actual={}
+    for i,region in enumerate(("ink-a","ink-b")):
+        root=f"root-{i}"
+        probes=[{"id":f"{region}-{phase}","frame":phase+1,"pixelIndex":phase*4+i,
+            "region":region,"maximumVisibleRgbaError":1} for phase in range(2)]
+        row={"id":root,"original":{"namespace":"independent-art","revision":"source-revision",
+            "evidenceRoot":root,"mediaSha256":str(i+1)*64,"resource":"original-resource"},
+            "frameCount":4,"frameDelay":{"numerator":1,"denominator":4},"reappearingPaint":probes}
+        claim={"schema":"asterion.native-vector-paint-calibration/1","drawingDigest":"a"*64,
+            "pigmentDrivers":[{"source":{"namespace":"owned-motion","revision":"motion-revision"},
+                "driver":"pigment","nativeLawDigest":"b"*64}],
+            "earlier":probes[0]["id"],"later":probes[1]["id"],"materialRegion":region,
+            "restPixel":[i,0],"minimumColorChange":32}
+        rows.append(row);actual[root]={"native":{"directVectorPaintCalibration":claim}}
+    enrolled=paint.enroll_vector_paint(rows,actual,(4,4,4))
+    assert len(enrolled)==2
+    duplicate=deepcopy(rows[0]);duplicate["id"]="renamed"
+    import pytest
+    with pytest.raises(Exception,match="Renaming"):
+        paint.enroll_vector_paint(rows+[duplicate],actual,(4,4,4))
+    checks=list(_walk(paint.reopened(V("receipt"),V("comparison"))))
+    assert any(r.get("value")=="asterion.native-conventional-playback-paint-cohort-observation/1" for r in checks)
+    assert any(r.get("path")=="/reopenedRgba" for r in checks)
+    assert any(r.get("path")=="/actualRgba" for r in checks)
+    assert any(r.get("path")=="/maximumRgbaErrorObserved" for r in checks)
+    assert any(r.get("path")=="/witnesses" for r in _walk(paint.addresses(V("witness"))))
