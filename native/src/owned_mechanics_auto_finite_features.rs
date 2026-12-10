@@ -224,60 +224,63 @@ enum FiniteCursor{Vertex(usize),Edge(usize,usize)}
 /// the complete (closed at the end) chosen prefix.
 fn resolve_features<'a>(cursors:impl Iterator<Item=FiniteCursor>,mut scan:impl FnMut(FiniteCursor,Option<&Value>,&mut Budget)->Result<Option<Feature<'a>>>,
     b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
-    b.reserve(8192)?;
-    let mut selected:Option<Feature<'a>>=None;
-    let mut selected_held=0;
-    let mut selected_tied=false;
-    let mut deferred=Vec::new();
-    let mut failure=None;
-    let mut retain=|candidate:Feature<'a>,selected:&mut Option<Feature<'a>>,tied:&mut bool,b:&mut Budget|->Result<bool>{
-        if let Some(current)=selected.as_ref(){
-            match cycle::rational(&candidate.clock)?.compare(&cycle::rational(&current.clock)?)?{
-                std::cmp::Ordering::Equal=>{*tied=true;return Ok(false);},
-                std::cmp::Ordering::Greater=>return Ok(false),
-                std::cmp::Ordering::Less=>{},
+    let (selected,held)=b.with_live_scope(|b|->Result<_>{
+        b.reserve(8192)?;
+        let mut selected:Option<Feature<'a>>=None;
+        let mut selected_held=0;
+        let mut selected_tied=false;
+        let mut deferred=Vec::new();
+        let mut failure=None;
+        let mut retain=|candidate:Feature<'a>,selected:&mut Option<Feature<'a>>,tied:&mut bool,b:&mut Budget|->Result<bool>{
+            if let Some(current)=selected.as_ref(){
+                match cycle::rational(&candidate.clock)?.compare(&cycle::rational(&current.clock)?)?{
+                    std::cmp::Ordering::Equal=>{*tied=true;return Ok(false);},
+                    std::cmp::Ordering::Greater=>return Ok(false),
+                    std::cmp::Ordering::Less=>{},
+                }
             }
-        }
-        let held=super::super::held(&candidate.constraint,b,c)?.checked_add(super::super::held(&candidate.witness,b,c)?)
-            .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained original finite feature witness")?;
-        b.reserve(held)?;
-        *selected=Some(candidate);
-        b.release(selected_held);
-        selected_held=held;
-        *tied=false;
-        Ok(true)
-    };
-    for cursor in cursors{
-        b.charge(32,c)?;
-        match scan(cursor,selected.as_ref().map(|one|&one.clock),b){
-            Ok(Some(candidate))=>{retain(candidate,&mut selected,&mut selected_tied,b)?;},
-            Ok(None)=>{},
-            Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
-                deferred.push(cursor);failure=Some(error);
-            }
-            Err(error)=>return Err(error),
-        }
-    }
-    while !deferred.is_empty(){
-        if selected.is_none(){return Err(failure.ok_or("E_INVARIANT: unresolved original finite candidate without diagnostic")?);}
-        let mut next=Vec::new();
-        let mut advanced=false;
-        for cursor in deferred{
+            let held=super::super::held(&candidate.constraint,b,c)?.checked_add(super::super::held(&candidate.witness,b,c)?)
+                .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained original finite feature witness")?;
+            b.reserve(held)?;
+            *selected=Some(candidate);
+            b.release(selected_held);
+            selected_held=held;
+            *tied=false;
+            Ok(true)
+        };
+        for cursor in cursors{
             b.charge(32,c)?;
             match scan(cursor,selected.as_ref().map(|one|&one.clock),b){
-                Ok(Some(candidate))=>{advanced|=retain(candidate,&mut selected,&mut selected_tied,b)?;},
+                Ok(Some(candidate))=>{retain(candidate,&mut selected,&mut selected_tied,b)?;},
                 Ok(None)=>{},
                 Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
-                    next.push(cursor);failure=Some(error);
+                    deferred.push(cursor);failure=Some(error);
                 }
                 Err(error)=>return Err(error),
             }
         }
-        if !next.is_empty()&&!advanced{return Err(failure.ok_or("E_INVARIANT: unresolved exact contact prefix without diagnostic")?);}
-        deferred=next;
-    }
-    if selected_tied{return Err("E_UNIDENTIFIED: same signed pair has simultaneous distinct finite impact features".into());}
-    b.release(8192);
+        while !deferred.is_empty(){
+            if selected.is_none(){return Err(failure.ok_or("E_INVARIANT: unresolved original finite candidate without diagnostic")?);}
+            let mut next=Vec::new();
+            let mut advanced=false;
+            for cursor in deferred{
+                b.charge(32,c)?;
+                match scan(cursor,selected.as_ref().map(|one|&one.clock),b){
+                    Ok(Some(candidate))=>{advanced|=retain(candidate,&mut selected,&mut selected_tied,b)?;},
+                    Ok(None)=>{},
+                    Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
+                        next.push(cursor);failure=Some(error);
+                    }
+                    Err(error)=>return Err(error),
+                }
+            }
+            if !next.is_empty()&&!advanced{return Err(failure.ok_or("E_INVARIANT: unresolved exact contact prefix without diagnostic")?);}
+            deferred=next;
+        }
+        if selected_tied{return Err("E_UNIDENTIFIED: same signed pair has simultaneous distinct finite impact features".into());}
+        Ok((selected,selected_held))
+    })?;
+    if held!=0{b.reserve(held)?;}
     Ok(selected)
 }
 
