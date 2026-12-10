@@ -5362,7 +5362,7 @@
       ],
       "sourceClosure": false,
       "remaining": [
-        "103 failed native tests at last checksum-verified executed native phase, run 48540703708, artifact 16401984722. Later source candidate 6974ba34 not yet validated.",
+        "100 failed native tests at last checksum-verified executed native phase, run 48541426162, artifact 16405140202. Subsequent source changes are not certified.",
         "Latest checksum-verified complete run 48540337180: 103 other Python failed stages, 24 synthetic Knowledge errors and 96 separately identified empirical cases lacking enrolled evidence. Subsequent contract and mechanics changes remain unverified by full passing execution.",
         "Unresolved K01 reconstruction and articulation",
         "K06 broader acquisition/retargeting",
@@ -5553,10 +5553,26 @@
             "downloadedAndVerified": true
           },
           "scope": "Native phase executed; later synthetic and native-backed Python phases not certified."
+        },
+        {
+          "run": 48541426162,
+          "head": "6974ba34556974dd6d93ec59f8bddc0b2090b56c",
+          "native": {
+            "passed": 1291,
+            "failed": 100,
+            "ignored": 0,
+            "filtered": 0
+          },
+          "nativePhaseArtifact": {
+            "id": 16405140202,
+            "sha256": "0d4a7aade16f56e550a74b15b9c25ad64a1196e8902acde11f4d702793db3d79",
+            "downloadedAndVerified": true
+          },
+          "scope": "Native phase executed: three previously failing cases pass after result-schema parity correction. Remaining Python phases not certified."
         }
       ],
       "integrationCandidate": {
-        "sourceHeadObserved": "6974ba34556974dd6d93ec59f8bddc0b2090b56c",
+        "sourceHeadObserved": "9246726bff1354a756af78f8d803588f26ad0e48",
         "validatedForClosure": false,
         "sourceWorkPackage": "WP04",
         "scope": "Source candidate only. Do not mark WP09 integration or any ASRC row complete. Preserve revision and original/held-out evidence pins; no receiver adaptation or substituted evidence. Reopen older pressure journals from their originals where per-circuit proof is absent. New native signing preserves exact owned contract representation; compatibility is limited to the exact typed serialization used by the earlier constructor."

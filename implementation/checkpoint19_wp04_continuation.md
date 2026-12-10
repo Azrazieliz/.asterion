@@ -21,6 +21,7 @@ Actual retained evidence, not authored-test claims:
 | [48540337180](https://github.com/Azrazieliz/.asterion/actions/runs/48540337180) | 565bfe30 | 1287 | 103 | 300 / 199 |
 | [48540642408](https://github.com/Azrazieliz/.asterion/actions/runs/48540642408) | acd4e523 | 1288 | 103 | native-phase observation only |
 | [48540703708](https://github.com/Azrazieliz/.asterion/actions/runs/48540703708) | dd6f978c | 1288 | 103 | native-phase observation only |
+| [48541426162](https://github.com/Azrazieliz/.asterion/actions/runs/48541426162) | 6974ba34 | 1291 | 100 | native-phase observation only |
 
 The first full run collected duplicate imported cases; later Python counts
 use deduplicated collection. At aa1a9d86 the actual JUnit records are 510:
@@ -69,7 +70,15 @@ schema parity. Run 48541426162 compiled its native regression binary; full
 execution was not yet certified at this evidence checkpoint. No acceptance
 predicates are relaxed and no unrelated branch is changed.
 
-Latest observed source head: `6974ba34556974dd6d93ec59f8bddc0b2090b56c`. The following record update itself
+Run 48541426162 subsequently executed 1,391 native cases: 1,291 passes,
+100 failures, zero ignored and zero filtered. Artifact 16405140202 was
+SHA-256 verified (`0d4a7aade16f56e550a74b15b9c25ad64a1196e8902acde11f4d702793db3d79`).
+The subsequent concurrent source commit 9246726b preserves material-neighbour
+evidence and physical compositing order and reconciles clock/opacity witnesses;
+its execution is not certified here. No passing WP04 regression gate or
+validated handoff is established.
+
+Latest observed source head: `9246726bff1354a756af78f8d803588f26ad0e48`. The following record update itself
 does not change operative source. No source-closure or WP09 acceptance claim.
 ASRC-008 and the WP04-dependent portions of ASRC-012/013 remain open.
 WP09 must retain exact K01 scene and independently signed original/held-out
