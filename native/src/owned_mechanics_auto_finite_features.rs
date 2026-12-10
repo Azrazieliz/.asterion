@@ -351,9 +351,8 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
     let mut nonzero=false;
     for force in forces{b.charge(4,c)?;nonzero|=real(force)?!=0.;}
     if !jerk.is_empty()||nonzero{
-        let inverse=super::super::vector(&interval["inverseMass"]["diagonal"],acceleration.len(),b)?;
         let forces=super::super::vector(&interval["forces"],acceleration.len(),b)?;
-        bounded_event::exact_source_accelerations(interval,current,&inverse,&forces,acceleration,jerk,limits,b,c)?;
+        bounded_event::exact_source_accelerations(interval,current,&forces,acceleration,jerk,limits,b,c)?;
     }
     let mut remaining=policy.maximum_roots;
     let mut candidates=Vec::new();candidates.try_reserve_exact(authored.len())?;b.reserve(bytes(authored.len(),128)?)?;

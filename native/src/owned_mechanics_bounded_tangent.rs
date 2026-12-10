@@ -53,18 +53,23 @@ pub(super) fn proper_frame(law:&Value,position:&[f64],limits:[usize;2],b:&mut Bu
     })
 }
 
-fn exact_orthogonal(a:&[f64],z:&[f64],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+fn exact_orthogonal(a:&[f64],z:&[f64],mass:&Inertia<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     b.with_live_scope(|b|{
         b.reserve(65536)?;
         let mut sum=BigInt::from(0u8);
-        for ((&x,&y),&m) in a.iter().zip(z).zip(mass){
-            b.charge(if x==0.||y==0.{24}else{4096},c)?;
-            if x!=0.&&y!=0.{sum+=dyadic_scaled(x)*dyadic_scaled(y)*dyadic_scaled(m);}
+        for (i,&x) in a.iter().enumerate(){
+            b.charge(16,c)?;if x==0.{continue;}
+            mass.row(i,|j,m,b|{
+                let y=z[j];
+                b.charge(if y==0.{24}else{4096},c)?;
+                if y!=0.{sum+=dyadic_scaled(x)*dyadic_scaled(y)*dyadic_scaled(m);}
+                Ok(())
+            },b,c)?;
         }
         Ok(sum.sign()==Sign::NoSign)
     })
 }
-pub(super) fn independent(charts:&[Option<Chart>],normals:&[Vec<f64>],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+pub(super) fn independent(charts:&[Option<Chart>],normals:&[Vec<f64>],mass:&Inertia<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     for (i,chart) in charts.iter().enumerate(){
         let Some(chart)=chart else{continue;};
         if chart.rows.iter().any(|r|r.len()!=mass.len()){return Err("E_INVARIANT: original exact-root tangent size".into());}
@@ -146,7 +151,7 @@ fn disk(metric:[Range;3],slip:[Range;2],radius:Range,sliding:bool,b:&mut Budget,
     Ok((response(metric,slip,eta)?,eta))
 }
 
-pub(super) fn observe(chart:&Chart,mass:&[f64],incoming:&[Range],after:&[f64],normal:Range,
+pub(super) fn observe(chart:&Chart,mass:&Inertia<'_>,incoming:&[Range],after:&[f64],normal:Range,
     nominal_normal:f64,representative:&Value,combined:Option<([Range;2],Range)>,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Resolved>{
     if nominal_normal==0.{
         if !representative.is_null()||!normal.defined||normal.low!=0.||normal.high!=0.{
@@ -160,16 +165,16 @@ pub(super) fn observe(chart:&Chart,mass:&[f64],incoming:&[Range],after:&[f64],no
     let sliding=match representative["kind"].as_str(){
         Some("sliding")=>true,Some("sticking")=>false,_=>return Err("E_BINDING: actual retained physical tangent branch".into()),
     };
-    let mut rate=[ex(0.);2];let mut terminal_rate=[ex(0.);2];let mut metric=[ex(0.);3];
+    let mut rate=[ex(0.);2];let mut terminal_rate=[ex(0.);2];
     let null=chart.rows.each_ref().map(|row|row.iter().all(|v|*v==0.));
     for i in 0..mass.len(){
         b.charge(256,c)?;
-        let x=ex(chart.rows[0][i]);let z=ex(chart.rows[1][i]);let m=ex(mass[i]);
+        let x=ex(chart.rows[0][i]);let z=ex(chart.rows[1][i]);
         rate[0]=rate[0].add(x.mul(incoming[i]));rate[1]=rate[1].add(z.mul(incoming[i]));
         terminal_rate[0]=terminal_rate[0].add(x.mul(ex(after[i])));terminal_rate[1]=terminal_rate[1].add(z.mul(ex(after[i])));
-        metric[0]=metric[0].add(m.mul(x.square()));metric[1]=metric[1].add(m.mul(x.mul(z)));
-        metric[2]=metric[2].add(m.mul(z.square()));
     }
+    let metric=[mass.pair(&chart.rows[0],&chart.rows[0],b,c)?,mass.pair(&chart.rows[0],&chart.rows[1],b,c)?,
+        mass.pair(&chart.rows[1],&chart.rows[1],b,c)?];
     // With no actual Jacobian there is exactly zero material speed and
     // generalized impulse. Fix this unobservable dual component to zero.
     let mut solve_metric=metric;

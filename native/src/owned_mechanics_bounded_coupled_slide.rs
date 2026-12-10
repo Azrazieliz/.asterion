@@ -150,7 +150,7 @@ fn enclosed(system:&System,center:&[f64],b:&mut Budget,c:&AtomicBool)->Result<(V
 }
 
 pub(super) fn solve(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],active:&[usize],demand:&[Range],
-    incoming:&[Range],applied_after:&[f64],nominal_load:&[f64],receipts:&[&Value],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Joint>{
+    incoming:&[Range],applied_after:&[f64],nominal_load:&[f64],receipts:&[&Value],mass:&Inertia<'_>,b:&mut Budget,c:&AtomicBool)->Result<Joint>{
     let maximum=active.len().checked_mul(4).ok_or("E_LIMIT: nonlinear algebraic Coulomb row count")?;
     b.reserve(bytes(maximum.checked_mul(maximum).ok_or("E_LIMIT: coupled algebraic Coulomb matrix dimension")?,384)?
         .checked_add(bytes(maximum,4096)?).ok_or("E_LIMIT: nonlinear algebraic Coulomb worksets")?)?;

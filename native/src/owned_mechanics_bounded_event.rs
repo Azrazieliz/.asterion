@@ -6,6 +6,8 @@
 use super::*;
 use super::super::{continuous::Path,interval::{Range,rational_clock_key},expression,initial_impact};
 use crate::operative::contracts::Rational;
+#[path="owned_mechanics_bounded_inertia.rs"]mod bounded_inertia;
+use bounded_inertia::Inertia;
 
 pub(super) struct Policy{
     clock:f64, position:f64, velocity:f64, acceleration:f64,
@@ -174,38 +176,101 @@ fn exact_contact_coordinate(position:f64,velocity:f64,acceleration:f64,jerk:f64,
 // Reopen the admitted source as exact rational expressions over the
 // original rational clock; the native integrator's rounded acceleration
 // and jerk are not authority for the physical root.
-pub(super) fn exact_source_accelerations(interval:&Value,start:Rational,mass:&[f64],forces:&[f64],accel:&[f64],
+pub(super) fn exact_source_accelerations(interval:&Value,start:Rational,forces:&[f64],accel:&[f64],
+    jerk:&[f64],limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.with_live_scope(|b|{
+        let inertia=Inertia::read(interval,accel.len(),b,c)?;
+        prove_source_accelerations(interval,start,&inertia,forces,accel,jerk,limits,b,c)
+    })
+}
+fn prove_source_accelerations(interval:&Value,start:Rational,inertia:&Inertia<'_>,forces:&[f64],accel:&[f64],
     jerk:&[f64],limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
     let dyadic=BigInt::from(1u8)<<1074usize;
-    let n=mass.len();
+    let n=inertia.len();
+    if forces.len()!=n||accel.len()!=n||(!jerk.is_empty()&&jerk.len()!=n)||
+        forces.iter().chain(accel).chain(jerk).any(|x|!x.is_finite()){
+        return Err("E_BINDING: complete finite independent source acceleration".into());
+    }
     let authored=if jerk.is_empty(){None}else{
         Some(interval["forceExpressions"].as_array().filter(|v|v.len()==n)
             .ok_or("E_SCOPE: separately admitted complete affine-time force source")?)
     };
-    for i in 0..n{
-        b.charge(512,c)?;
-        if mass[i]<=0.||!accel[i].is_finite(){
-            return Err("E_UNIDENTIFIED: finite exact independently admitted event acceleration".into());
+    if let Inertia::Diagonal(values)=inertia{
+        // Sparse original coordinate lanes stay O(1) scratch with no
+        // cross-axis work: the dense route must not burden common cases.
+        return b.with_live_scope(|b|{
+            b.reserve(8192)?;
+            for i in 0..n{
+                b.charge(512,c)?;
+                let inverse=dyadic_scaled(real(&values[i])?);
+                let base=dyadic_scaled(forces[i]);
+                if let Some(rows)=authored{
+                    b.with_live_scope(|b|->Result<()>{
+                        let mut visited=0;
+                        let empty=json!({"coordinates":[],"velocity":[]});
+                        let exact=rational_gap(&rows[i],&empty,&[],&[],[1,1],Some(start),limits,1,0,&mut visited,b,c)?;
+                        let p=&exact.numerators[0]*&dyadic+&base*&exact.denominator;
+                        if dyadic_scaled(accel[i])*&dyadic*&exact.denominator!=&inverse*p||
+                            dyadic_scaled(jerk[i])*&exact.denominator!=&inverse*&exact.numerators[1]{
+                            return Err("E_UNIDENTIFIED: actual affine derivative differs from original diagonal physical forces".into());
+                        }
+                        Ok(())
+                    })?;
+                }else if dyadic_scaled(accel[i])*&dyadic!=inverse*base{
+                    return Err("E_UNIDENTIFIED: actual constant acceleration differs from original diagonal physical forces".into());
+                }
+            }
+            Ok(())
+        });
+    }
+    b.with_live_scope(|b|->Result<()>{
+        // Compute exact constant and affine source terms only once per
+        // physical axis, before mixing them through actual inverse inertia.
+        b.reserve(bytes(n,8192)?.checked_add(32768).ok_or("E_LIMIT: exact source kinetic coefficients")?)?;
+        let mut sources=Vec::new();sources.try_reserve_exact(n)?;
+        for (i,&force) in forces.iter().enumerate(){
+            b.charge(1024,c)?;
+            let base=dyadic_scaled(force);
+            if let Some(rows)=authored{
+                let terms=b.with_live_scope(|b|->Result<_>{
+                    let mut visited=0;
+                    let empty=json!({"coordinates":[],"velocity":[]});
+                    let exact=rational_gap(&rows[i],&empty,&[],&[],[1,1],Some(start),limits,1,0,&mut visited,b,c)?;
+                    let denominator=exact.denominator;
+                    let origin=&exact.numerators[0]*&dyadic+&base*&denominator;
+                    let slope=exact.numerators[1].clone();
+                    if [&origin,&slope,&denominator].into_iter().any(|v|v.bits()>8192){
+                        return Err("E_LIMIT: original exact affine force coefficient width".into());
+                    }
+                    Ok((origin,slope,denominator))
+                })?;
+                sources.push(terms);
+            }else{sources.push((base,BigInt::from(0u8),BigInt::from(1u8)));}
         }
-        let inverse=dyadic_scaled(mass[i]);let base=dyadic_scaled(forces[i]);
-        if let Some(rows)=authored{
-            if !jerk[i].is_finite(){return Err("E_UNIDENTIFIED: finite exact independently admitted event jerk".into());}
-            b.with_live_scope(|b|->Result<()>{
-                let mut visited=0;
-                let empty=json!({"coordinates":[],"velocity":[]});
-                let exact=rational_gap(&rows[i],&empty,&[],&[],[1,1],Some(start),limits,1,0,&mut visited,b,c)?;
-                let coefficient=&exact.numerators[0]*&dyadic+&base*&exact.denominator;
-                if dyadic_scaled(accel[i])*&dyadic*&exact.denominator!=&inverse*coefficient||
-                    dyadic_scaled(jerk[i])*&exact.denominator!=&inverse*&exact.numerators[1]{
-                    return Err("E_UNIDENTIFIED: rounded affine-time force projection does not exactly bind the original acceleration or jerk".into());
+        for i in 0..n{
+            let mut first=BigInt::from(0u8);let mut next=BigInt::from(0u8);let mut denominator=BigInt::from(1u8);
+            inertia.row(i,|j,entry,b|{
+                b.charge(3072,c)?;
+                let (p,q,d)=&sources[j];
+                if p.sign()==Sign::NoSign&&q.sign()==Sign::NoSign{return Ok(());}
+                let w=dyadic_scaled(entry);
+                let common=coefficient_gcd(denominator.clone(),d.clone(),b,c)?;
+                let left=d/&common;let right=&denominator/&common;
+                first=&first*&left+&w*p*&right;
+                next=&next*&left+&w*q*&right;
+                denominator=&denominator*left;
+                if [&first,&next,&denominator].into_iter().any(|v|v.bits()>16384){
+                    return Err("E_LIMIT: actual exact inverse inertia force combination width".into());
                 }
                 Ok(())
-            })?;
-        }else if dyadic_scaled(accel[i])*&dyadic!=inverse*base{
-            return Err("E_UNIDENTIFIED: actual constant diagonal acceleration lacks exact source product".into());
+            },b,c)?;
+            if dyadic_scaled(accel[i])*&dyadic*&denominator!=first||
+                !jerk.is_empty()&&dyadic_scaled(jerk[i])*&denominator!=next{
+                return Err("E_UNIDENTIFIED: actual acceleration or jerk does not exactly bind the original inverse inertia and forces".into());
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[bool],normal:bool,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
@@ -296,13 +361,12 @@ pub(super) fn competing_manifold(staged:&[(&Value,&Value)],interval:&Value,previ
         !jerk.is_empty()&&(jerk.len()!=n||jerk.iter().any(|v|!v.is_finite()))||
         jerk.is_empty()&&optional(interval,"forceExpressions").is_some()||real(&interval["damping"])?!=0.||
         ["massMatrix","viscousMetric"].into_iter().any(|key|optional(interval,key).is_some()){
-        return Err("E_SCOPE: competing bounded impact order requires independently exact Cartesian diagonal forcing".into());
+        return Err("E_SCOPE: competing bounded impact order requires independently exact fixed Cartesian inertial forcing".into());
     }
-    let mass=super::super::vector(&interval["inverseMass"]["diagonal"],n,b)?;
     let forces=super::super::vector(&interval["forces"],n,b)?;
     let start_row=&interval["clock"]["start"];let end_row=&interval["clock"]["end"];
     let start=cycle::rational(start_row)?;let end=cycle::rational(end_row)?;
-    exact_source_accelerations(interval,start,&mass,&forces,acceleration,jerk,limits,b,c)?;
+    exact_source_accelerations(interval,start,&forces,acceleration,jerk,limits,b,c)?;
     b.reserve(bytes(staged.len(),8192)?.checked_add(bytes(n,16)?).ok_or("E_LIMIT: entire bounded contact root roster")?)?;
     let mut roots=Vec::<Option<((Fraction,Fraction),Polynomial)>>::new();
     roots.try_reserve_exact(staged.len())?;
@@ -416,7 +480,7 @@ impl Event{
             optional(interval,"massMatrix").is_some()||optional(interval,"viscousMetric").is_some()||
             (jerk.is_empty()&&optional(interval,"forceExpressions").is_some())||
             (!jerk.is_empty()&&(jerk.len()!=n||program["continuous"]["allowAffineTimeForceIntegration"]!=true)){
-            return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and position-only signed finite barriers".into());
+            return Err("E_SCOPE: bounded inward execution requires fixed Cartesian inverse inertia and position-only signed finite barriers".into());
         }
         b.reserve(bytes(requests.len(),32)?)?;
         let catalog=interval["constraints"].as_array().ok_or("E_BINDING: signed original algebraic-contact tangent catalog")?;
@@ -437,7 +501,7 @@ impl Event{
         let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
         let q0=vector(&preview["coordinates"],b)?;
         let v0=vector(&preview["velocity"],b)?;
-        let masses=vector(&interval["inverseMass"]["diagonal"],b)?;
+        let masses=Inertia::read(interval,n,b,c)?;
         let forces=vector(&interval["forces"],b)?;
         b.reserve(bytes(n,1536)?.checked_add(32768).ok_or("E_LIMIT: actual full-coordinate event witnesses")?)?;
         let mut dependent=vec![false;n];
@@ -446,7 +510,7 @@ impl Event{
         for equation in equations{stationary_geometry(equation,&mut dependent,b,c)?;}
         let start=cycle::rational(&interval["clock"]["start"])?;
         let end=cycle::rational(&interval["clock"]["end"])?;
-        exact_source_accelerations(interval,start,&masses,&forces,accel,jerk,limits,b,c)?;
+        prove_source_accelerations(interval,start,&masses,&forces,accel,jerk,limits,b,c)?;
         let mut visited=0;
         let normalized=program["continuous"]["allowVariableContactNormalization"]==true;
         let p=if normalized{
@@ -584,7 +648,7 @@ impl Event{
         let scalar_velocity=if n==1{root_velocities[0].clone()}else{Value::Null};
         let scalar_position=if n==1{json!(true_geometry[0])}else{Value::Null};
         let scalar_nominal=if n==1{json!(nominal[0])}else{Value::Null};
-        Ok(Self{clock:clock.clone(),terminal,policy,receipt:json!({
+        let mut receipt=json!({
             "schema":"asterion.native-executed-bounded-inward-event/1",
             "physicalRoot":{"lower":wire(&lower),"upper":wire(&upper),"relativeGapPolynomial":p.iter().map(|x|x.to_string()).collect::<Vec<_>>(),
                 "origin":interval["clock"]["start"],"partitionDepth":depth,"isolationCellsVisited":cells,
@@ -604,12 +668,16 @@ impl Event{
             "actualOutgoingVelocityErrorUpperMetresPerSecond":proof.post_error,"physicalRootNormalRestitutionResidualUpperMetresPerSecond":proof.normal_error,
             "physicalRootMomentumResidualUpperNewtonSeconds":proof.momentum_error,"physicalRootWorkBalance":proof.work,
             "fullStateErrorNorm":"directed-L1-bound-also-bounds-Euclidean-error",
-            "physicalForceLaw":if jerk.is_empty(){"exact-constant-diagonal-force"}else{"exact-authored-affine-time-diagonal-force"},
+             "physicalForceLaw":match (jerk.is_empty(),masses.dense()){
+                (true,false)=>"exact-constant-diagonal-force",(false,false)=>"exact-authored-affine-time-diagonal-force",
+                (true,true)=>"exact-constant-dense-inverse-force",(false,true)=>"exact-authored-affine-time-dense-inverse-force"},
             "physicalAccelerationAtSourceStart":accel,"physicalJerk":jerk,
             "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":gauge_indices.is_empty(),
             "sameFiniteRelativeContactGeometryAtPhysicalRoot":true,
             "scope":"multi-coordinate position-driven finite contact; exact coupled normal support, independently certified coupled stick/slide branches, and local full-state event errors, not a global trajectory bound",
-            "empiricalAcceptance":"pending"})})
+            "empiricalAcceptance":"pending"});
+        if masses.dense(){receipt["independentlyObservedFixedInertia"]=json!("directed-LDLt-over-exact-original-dense-inverse");}
+        Ok(Self{clock:clock.clone(),terminal,policy,receipt})
     }
     pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],jerk:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
         if result["state"]["coordinates"]!=json!(self.terminal)||
@@ -1184,6 +1252,67 @@ mod deferred{
         Ok(())
     }
     #[test]
+    fn actual_algebraic_impact_transfers_momentum_through_dense_mobile_inertia_and_reopens() -> Result<()>{
+        let (mut input,mut program)=coupled_fixture();
+        // Both components actually travel; q2 is their common world
+        // translation, q1 is their relative vertical separation. A normal
+        // impulse on q1 necessarily redistributes q2 velocity via h12.
+        let z=json!({"op":"coordinate","index":2});
+        let vertices=input["collisionGeometry"]["vertices"].as_array_mut()
+            .ok_or("actual original retained render vertices")?;
+        for vertex in vertices{
+            let original=std::mem::take(&mut vertex["position"][2]);
+            vertex["position"][2]=json!({"op":"add","args":[original,z]});
+        }
+        // Recreate the original face law from actual vertices to avoid
+        // introducing translation into normal offsets or basis vectors.
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let k=|v:f64|json!({"op":"constant","value":v});
+        let vertex=|i:usize,j:usize|input["collisionGeometry"]["vertices"][i]["position"][j].clone();
+        let weights=[0.25,0.25,0.5];
+        let anchor=|base:usize,j:usize|e("add",(0..3).map(|i|
+            e("mul",vec![k(weights[i]),vertex(base+i,j)])).collect());
+        let delta=(0..3).map(|j|e("sub",vec![anchor(0,j),anchor(3,j)])).collect::<Vec<_>>();
+        let edge=|i:usize,j:usize|e("sub",vec![vertex(3+i,j),vertex(3,j)]);
+        let cross=(0..3).map(|j|{let (a,z)=((j+1)%3,(j+2)%3);
+            e("sub",vec![e("mul",vec![edge(1,a),edge(2,z)]),e("mul",vec![edge(1,z),edge(2,a)])])
+        }).collect::<Vec<_>>();
+        let norm=e("sqrt",vec![e("add",cross.iter().map(|t|e("mul",vec![t.clone(),t.clone()])).collect())]);
+        let normal=cross.into_iter().map(|t|e("div",vec![t,norm.clone()])).collect::<Vec<_>>();
+        let projected=|direction:&[Value]|e("add",(0..3).map(|i|
+            e("mul",vec![direction[i].clone(),delta[i].clone()])).collect());
+        let expression=e("add",vec![projected(&normal),k(-1.)]);
+        let tangent=[projected(&[k(1.),k(0.),k(0.)]),projected(&[k(0.),k(1.),k(0.)])];
+        input["constraints"][0]["expression"]=expression;
+        input["constraints"][0]["friction"]["normalVector"]=json!(normal);
+        input["constraints"][0]["friction"]["relativeDisplacement"]=json!(delta);
+        input["constraints"][0]["friction"]["expressions"]=json!(tangent);
+        input["forces"]=json!([-4.,-4.,0.]);
+        input["inverseMass"]=json!({"matrix":[[0.5,0.,0.],[0.,0.5,0.125],[0.,0.125,0.5]]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
+        let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
+        let frames=direct["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual incoming and outgoing free trajectories")?;
+        let event=&frames[0]["integration"]["boundedInwardEvent"];
+        assert_eq!(event["independentlyObservedFixedInertia"],"directed-LDLt-over-exact-original-dense-inverse");
+        assert_eq!(event["physicalRoot"]["exactGeometryCoordinates"],json!([0.,1.,null]));
+        assert_eq!(event["representativeImpulse"],frames[1]["integration"]["initialContactImpact"]);
+        let speed=real(&frames[1]["state"]["velocity"][2])?;
+        assert!((speed-(-0.25+3.*2.0_f64.sqrt()/8.)).abs()<1e-8);
+        let residual=real(&event["physicalRootMomentumResidualUpperNewtonSeconds"])?;
+        assert!(residual<1e-8);
+        program["operation"]=json!("constrained-step-stage");
+        let first=super::super::super::execute(&program,&input,&mut b,&c)?;
+        let mut changed=input.clone();
+        changed["frontier"]=first["frontier"].clone();
+        changed["inverseMass"]["matrix"][2][1]=json!(0.0625);
+        assert!(super::super::super::execute(&program,&changed,&mut b,&c).is_err());
+        input["frontier"]=first["frontier"].clone();
+        let finished=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(finished["solution"],direct);
+        Ok(())
+    }
+
+    #[test]
     fn original_deforming_face_algebraic_height_is_applied_and_reopened()->Result<()>{
         let (input,mut program)=finite_fixture(true);
         program["continuous"]["allowVariableContactNormalization"]=json!(true);
@@ -1498,7 +1627,7 @@ mod deferred{
         let actual=frames[1]["state"]["velocity"][0].as_f64().unwrap();
         assert!((actual-(4.5*hit*hit-3.)).abs()<1e-9);
         let start=cycle::rational(&input["clock"]["start"])?;
-        assert!(exact_source_accelerations(&input,start,&[0.5],&[0.],&[0.],&[-5.999],[32,2048],&mut b,&c).is_err());
+        assert!(exact_source_accelerations(&input,start,&[0.],&[0.],&[-5.999],[32,2048],&mut b,&c).is_err());
         program["continuous"]["allowAffineTimeForceIntegration"]=json!(false);
         assert!(super::super::super::execute(&program,&input,&mut b,&c).is_err());
         Ok(())

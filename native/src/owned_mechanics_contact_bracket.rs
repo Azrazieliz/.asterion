@@ -153,31 +153,26 @@ pub(in super::super::super) fn observe(program:&Value,inputs:&Value,b:&mut Budge
         let n=preview["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual original finite-contact coordinates")?.len();
         let q=super::super::super::vector(&preview["coordinates"],n,b)?;
         let velocity=super::super::super::vector(&preview["velocity"],n,b)?;
-        let inverse=super::super::super::vector(&inputs["inverseMass"]["diagonal"],n,b)?;
         let forces=super::super::super::vector(&inputs["forces"],n,b)?;
-        if q.len()!=velocity.len()||inverse.iter().any(|v|*v<0.)||
+        if q.len()!=velocity.len()||
             ["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
                 inputs[*key].as_array().is_none_or(|rows|rows.len()!=n||rows.iter().any(|v|v!=unit))){
-            return Err("E_SCOPE: actual finite-root observation needs Cartesian diagonal inertia".into());
+            return Err("E_SCOPE: actual finite-root observation needs Cartesian fixed inverse inertia".into());
         }
         b.reserve(bytes(n,64)?.checked_add(393216).ok_or("E_LIMIT: original bounded finite face worksets")?)?;
-        let mut acceleration=Vec::new();acceleration.try_reserve_exact(n)?;
         let force=super::super::super::affine_time::ForceLaw::read(inputs,program,n,0.,b,c)?;
         if force.is_none()&&optional(inputs,"forceExpressions").is_some(){
             return Err("E_SCOPE: original nonlinear force law has no admitted exact bracket jet".into());
         }
+        let time=real(&inputs["time"])?;
+        let context=expression::State{coordinates:&q,velocity:&velocity,time:Some(time)};
+        let metric=super::super::super::metric::Metric::parse(inputs,context,program,b,c)?;
         let (acceleration,jerk)=if let Some(source)=force{
-            let time=real(&inputs["time"])?;
-            let context=expression::State{coordinates:&q,velocity:&velocity,time:Some(time)};
-            let metric=super::super::super::metric::Metric::parse(inputs,context,program,b,c)?;
             let nominal=super::super::super::metric::forces(inputs,context,program,b,c)?;
             (metric.inverse(&nominal,b,c)?,metric.inverse(&source.slope,b,c)?)
-        }else{
-            for (&mass,&force) in inverse.iter().zip(&forces){b.charge(8,c)?;acceleration.push(mass*force);}
-            (acceleration,Vec::new())
-        };
+        }else{(metric.inverse(&forces,b,c)?,Vec::new())};
         let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
-        exact_source_accelerations(inputs,origin,&inverse,&forces,&acceleration,&jerk,limits,b,c)?;
+        exact_source_accelerations(inputs,origin,&forces,&acceleration,&jerk,limits,b,c)?;
         let root=normalized_contact_polynomial(&constraint["expression"],preview,&acceleration,&jerk,[start,end],
             origin,limits,plan,b,c)?;
         match polynomial_clock(start,end,root.clone(),plan.0,plan.1,b,c){

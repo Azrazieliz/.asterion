@@ -63,13 +63,10 @@ fn interval_active_solve(gram:&[Range],n:usize,active:&[usize],demand:&[Range],b
     Ok(loads)
 }
 
-fn column_pair(a:&[f64],z:&[f64],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Range>{
-    let mut total=ex(0.);
-    for ((&x,&y),&m) in a.iter().zip(z).zip(mass){
-        b.charge(96,c)?;total=total.add(ex(x).mul(ex(y)).mul(ex(m)));
-    }
-    Ok(total)
+fn column_pair(a:&[f64],z:&[f64],mass:&Inertia<'_>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    mass.pair(a,z,b,c)
 }
+
 fn rate(row:&[f64],incoming:&[Range],b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let mut total=ex(0.);
     for (&g,&u) in row.iter().zip(incoming){b.charge(96,c)?;total=total.add(ex(g).mul(u));}
@@ -80,7 +77,7 @@ fn rate(row:&[f64],incoming:&[Range],b:&mut Budget,c:&AtomicBool)->Result<Range>
 
 struct Joint {normals:Vec<Range>,tangents:Vec<Option<([Range;2],Range)>>,proof:Value}
 fn joint_sticking(normals:&[Vec<f64>],tangents:&[Option<tangent_impulse::Chart>],active:&[usize],demand:&[Range],
-    incoming:&[Range],representatives:Option<&[&Value]>,mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Joint>{
+    incoming:&[Range],representatives:Option<&[&Value]>,mass:&Inertia<'_>,b:&mut Budget,c:&AtomicBool)->Result<Joint>{
     let maximum=active.len().checked_mul(3).ok_or("E_LIMIT: combined algebraic-contact row extent")?;
     let square=maximum.checked_mul(maximum).ok_or("E_LIMIT: combined algebraic-contact Gram size")?;
     b.reserve(bytes(square,256)?.checked_add(bytes(maximum,4096)?).ok_or("E_LIMIT: algebraic coupled stick accounting")?)?;
@@ -124,7 +121,7 @@ fn joint_sticking(normals:&[Vec<f64>],tangents:&[Option<tangent_impulse::Chart>]
         "independentPositiveActiveGram":true,"normalAndOriginalTangentRows":rows,"allEffectiveMassEnclosures":gram})})
 }
 
-pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],independent_disks:bool,mass:&[f64],incoming:&[Range],actual_after:&[f64],requests:&[Value],
+pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],independent_disks:bool,mass:&Inertia<'_>,incoming:&[Range],actual_after:&[f64],requests:&[Value],
     observed:&[Value],tangents:&Value,limits:[f64;3],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Proof>{
     let n=normals.len();let d=mass.len();
     if n==0||charts.len()!=n||requests.len()!=n||observed.len()!=n||incoming.len()!=d||actual_after.len()!=d||
@@ -159,12 +156,7 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
             }
             demand[i]=ex(-1.).sub(ex(e)).mul(rate[i]);
             for k in 0..=i{
-                let mut v=ex(0.);
-                for j in 0..d{
-                    b.charge(96,c)?;
-                    let cross=if i==k{ex(normals[i][j]).square()}else{ex(normals[i][j]).mul(ex(normals[k][j]))};
-                    v=v.add(ex(mass[j]).mul(cross));
-                }
+                let v=column_pair(&normals[i],&normals[k],mass,b,c)?;
                 gram[i*n+k]=v;gram[k*n+i]=v;
             }
         }
@@ -254,6 +246,9 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
         let mut energy=ex(0.);
         let mut post_error=ex(0.);
         let mut momentum_error=ex(0.);
+        b.reserve(bytes(d,8*std::mem::size_of::<Range>())?)?;
+        let mut physical_wrenches=vec![ex(0.);d];
+        let mut sampled_wrenches=vec![ex(0.);d];
         for i in 0..d{
             let mut physical_wrench=ex(0.);
             let mut sampled_wrench=ex(0.);
@@ -271,12 +266,35 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
                     }
                 }
             }
-            b.charge(128,c)?;
-            let true_after=incoming[i].add(ex(mass[i]).mul(physical_wrench));
-            add_error(&mut post_error,ex(actual_after[i]).sub(true_after),limits[2],"full-state postimpact velocity error")?;
-            let residual=ex(actual_after[i]).sub(incoming[i]).div(ex(mass[i])).sub(sampled_wrench);
-            add_error(&mut momentum_error,residual,limits[1],"full-state physical-root momentum")?;
-            energy=energy.add(ex(actual_after[i]).square().sub(incoming[i].square()).div(ex(2.).mul(ex(mass[i]))));
+            physical_wrenches[i]=physical_wrench;sampled_wrenches[i]=sampled_wrench;
+        }
+        if let Inertia::Diagonal(values)=mass{
+            // Preserve the established diagonal physical receipt and
+            // operation order for already retained continuation records.
+            for i in 0..d{
+                b.charge(128,c)?;
+                let inverse=ex(real(&values[i])?);
+                let actual=ex(actual_after[i]);
+                let true_after=incoming[i].add(inverse.mul(physical_wrenches[i]));
+                add_error(&mut post_error,actual.sub(true_after),limits[2],"full-state postimpact velocity error")?;
+                let residual=actual.sub(incoming[i]).div(inverse).sub(sampled_wrenches[i]);
+                add_error(&mut momentum_error,residual,limits[1],"full-state physical-root momentum")?;
+                energy=energy.add(actual.square().sub(incoming[i].square()).div(ex(2.).mul(inverse)));
+            }
+        }else{
+            let after=actual_after.iter().copied().map(ex).collect::<Vec<_>>();
+            let jump=after.iter().zip(incoming).map(|(z,a)|z.sub(*a)).collect::<Vec<_>>();
+            let mut momentum_jump=vec![ex(0.);d];mass.momentum(&jump,&mut momentum_jump,b,c)?;
+            let mut momentum_after=vec![ex(0.);d];mass.momentum(&after,&mut momentum_after,b,c)?;
+            let mut momentum_before=vec![ex(0.);d];mass.momentum(incoming,&mut momentum_before,b,c)?;
+            for i in 0..d{
+                b.charge(256,c)?;
+                let true_after=incoming[i].add(mass.inverse_product(i,&physical_wrenches,b,c)?);
+                add_error(&mut post_error,after[i].sub(true_after),limits[2],"full-state postimpact velocity error")?;
+                let residual=momentum_jump[i].sub(sampled_wrenches[i]);
+                add_error(&mut momentum_error,residual,limits[1],"full-state physical-root momentum")?;
+                energy=energy.add(ex(0.5).mul(after[i].mul(momentum_after[i]).sub(incoming[i].mul(momentum_before[i]))));
+            }
         }
         let work_proof=if let Some(value)=optional(policy,"maximumImpactWorkResidualJoules"){
             let tolerance=real(value)?;

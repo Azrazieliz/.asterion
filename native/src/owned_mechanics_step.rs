@@ -459,7 +459,7 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     let ballistic=caller_ballistic||exact_detached_drift;
     if let Some(q)=event_terminal{
         let independently_admitted_affine=affine_time.is_some()&&timed.is_none()&&
-            inputs["inverseMass"]["diagonal"].as_array().is_some_and(|row|row.len()==n)&&
+            super::optional(inputs,"inverseMass").is_some()&&
             super::optional(inputs,"massMatrix").is_none();
         if q.len()!=n||q.iter().any(|x|!x.is_finite())||(dependent&&!independently_admitted_affine)||damping!=0.||
             staged.is_some()||!verify_continuous||program["warmStart"]==true||

@@ -10,7 +10,7 @@ fn upper(x:Range)->Range{
 }
 fn is_positive(x:Range)->bool{x.defined&&x.low>0.}
 
-fn tangent_bounds(rows:&[Vec<f64>;2],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Range,Range)>>{
+fn tangent_bounds(rows:&[Vec<f64>;2],mass:&Inertia<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<(Range,Range)>>{
     let live=rows.each_ref().map(|row|row.iter().any(|v|*v!=0.));
     match live{
         [false,false]=>return Ok(Some((ex(1.),ex(1.)))),
@@ -39,7 +39,7 @@ fn tangent_bounds(rows:&[Vec<f64>;2],mass:&[f64],b:&mut Budget,c:&AtomicBool)->R
     }else{Ok(None)}
 }
 
-fn cross_bound(row:&[f64],i:usize,normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],mass:&[f64],
+fn cross_bound(row:&[f64],i:usize,normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],mass:&Inertia<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let mut total=ex(0.);
     for (j,other) in normals.iter().enumerate(){
@@ -62,7 +62,7 @@ fn cross_bound(row:&[f64],i:usize,normals:&[Vec<f64>],charts:&[Option<tangent_im
 /// positive slope bound w-||c||*(||c||/m + mu*L/m) without choosing a
 /// branch. The simultaneous map of independent local solves is globally
 /// contractive if their directed cross-response bounds are below one.
-pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],mass:&[f64],
+pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],mass:&Inertia<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<Observation>{
     let n=normals.len();
     if charts.len()!=n||normals.iter().any(|row|row.len()!=mass.len())||
@@ -130,7 +130,7 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
 }
 
 fn sticking_alternative(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],active:&[usize],
-    demand:&[Range],incoming:&[Range],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    demand:&[Range],incoming:&[Range],mass:&Inertia<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     b.with_live_scope(|b|{
         let result=match joint_sticking(normals,charts,active,demand,incoming,None,mass,b,c){
             Ok(value)=>value,
@@ -180,7 +180,7 @@ fn sticking_alternative(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Cha
 /// alternate is definite ambiguity; failure to find an all-sticking
 /// alternate says nothing about additional nonlinear slipping roots.
 pub(super) fn observe_sticking_alternatives(observation:&mut Observation,normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],
-    current:&[usize],representatives:&[&Value],demand:&[Range],incoming:&[Range],mass:&[f64],grant:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    current:&[usize],representatives:&[&Value],demand:&[Range],incoming:&[Range],mass:&Inertia<'_>,grant:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let n=normals.len();
     let exhaustive=u32::try_from(n).ok().and_then(|width|1usize.checked_shl(width)).and_then(|all|all.checked_sub(1))
         .filter(|&count|count<=grant);
