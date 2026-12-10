@@ -596,14 +596,22 @@ impl Machine<'_,'_,'_>{
             "map"|"filter"|"fold"=>{
                 let items=self.eval(&e["value"],scope,depth+1)?;let mut output=Vec::new();let mut output_heap=0u64;
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;
-                let mut accumulator=if e["op"]=="fold"{self.eval(&e["initial"],scope,depth+1)?}else{Value::Null};
+                let folding=e["op"]=="fold";
+                let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");let accumulator_name=e["accumulatorName"].as_str().unwrap_or("acc");
+                if item_name.is_empty()||index_name.is_empty()||item_name==index_name||
+                    (folding&&(accumulator_name.is_empty()||accumulator_name==item_name||accumulator_name==index_name)){
+                    return Err("E_TYPE: collection bindings must be nonempty and distinct".into());
+                }
+                let mut accumulator=if folding{self.eval(&e["initial"],scope,depth+1)?}else{Value::Null};
                 for(i,item)in list(&items)?.iter().enumerate(){
                     self.budget.charge(1,0)?;let mut local=self.memory.scope(scope)?;
-                    let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");let accumulator_name=e["accumulatorName"].as_str().unwrap_or("acc");
-                    for name in [item_name,index_name,accumulator_name]{self.memory.slot(name)?;}
+                    for name in [item_name,index_name]{self.memory.slot(name)?;}
                     local.insert(item_name.into(),self.memory.copy(item)?);
                     local.insert(index_name.into(),json!(i));
-                    local.insert(accumulator_name.into(),self.memory.copy(&accumulator)?);
+                    // A map/filter declares only an item and an index. Do not
+                    // overwrite an enclosing fold's live accumulator with null.
+                    if folding{self.memory.slot(accumulator_name)?;
+                        local.insert(accumulator_name.into(),self.memory.copy(&accumulator)?);}
                     let result=self.eval(&e["body"],&local,depth+1)?;
                     if e["op"]=="fold"{accumulator=result;}else if e["op"]=="filter"{if boolean(&result)?{output_heap=output_heap.checked_add(value_bytes(item,self.memory.limit,0)?.saturating_sub(VALUE_BYTES)).ok_or("E_LIMIT: filter retained memory")?;self.memory.reserve(VALUE_BYTES)?;output.try_reserve_exact(1)?;output.push(self.memory.copy(item)?);}}
                     else{output_heap=output_heap.checked_add(value_bytes(&result,self.memory.limit,0)?.saturating_sub(VALUE_BYTES)).ok_or("E_LIMIT: map retained memory")?;self.memory.reserve(VALUE_BYTES)?;output.try_reserve_exact(1)?;output.push(result);}
@@ -1933,6 +1941,25 @@ mod tests{
             {"name":"c","value":{"op":"var","name":"a"}},{"name":"d","value":{"op":"var","name":"a"}},{"name":"e","value":{"op":"var","name":"a"}}],
             "body":{"op":"const","value":true}}));
         assert!(run(&source,&Value::Null,bounded,&AtomicBool::new(false)).unwrap_err().to_string().contains("memory"));Ok(())
+    }
+    #[test]
+    fn nested_map_and_filter_preserve_enclosing_fold_accumulator()->Result<()>{
+        let body=json!({"op":"fold","value":{"op":"input","path":"/rows"},
+            "itemName":"row","initial":{"op":"const","value":[0,0]},
+            "body":{"op":"map","value":{"op":"const","value":[0,1]},"itemName":"axis",
+                "body":{"op":"integer","operator":"add","args":[
+                    {"op":"at","value":{"op":"var","name":"acc"},"key":{"op":"var","name":"axis"}},
+                    {"op":"at","value":{"op":"var","name":"row"},"key":{"op":"var","name":"axis"}}]}}});
+        assert_eq!(run(&program(body),&json!({"rows":[[1,2],[4,8],[16,32]]}),limits(),&AtomicBool::new(false))?,json!([21,42]));
+        let body=json!({"op":"fold","value":{"op":"input","path":"/thresholds"},
+            "itemName":"threshold","initial":{"op":"const","value":[1,2,3,4]},
+            "body":{"op":"filter","value":{"op":"var","name":"acc"},
+                "body":{"op":"and","items":[
+                    {"op":"compare","operator":"gt","numeric":"exact-real","args":[{"op":"var","name":"item"},{"op":"var","name":"threshold"}]},
+                    {"op":"compare","operator":"gt","numeric":"exact-real","args":[{"op":"length","value":{"op":"var","name":"acc"}},{"op":"const","value":0}]}]}}});
+        assert_eq!(run(&program(body),&json!({"thresholds":[1,2]}),limits(),&AtomicBool::new(false))?,json!([3,4]));
+        let malformed=program(json!({"op":"fold","value":{"op":"const","value":[]},"itemName":"acc","initial":{"op":"const","value":1},"body":{"op":"var","name":"acc"}}));
+        assert!(run(&malformed,&Value::Null,limits(),&AtomicBool::new(false)).is_err());Ok(())
     }
     #[test]
     fn fold_releases_each_iteration_and_nested_call_receives_only_remaining_memory()->Result<()>{
