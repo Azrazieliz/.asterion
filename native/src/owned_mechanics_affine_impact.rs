@@ -1587,7 +1587,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
             let preview=json!({"coordinates":state["coordinates"],"velocity":current_velocity});
             let features=if let Some(policy)=&automatic{
                 auto_features::nominate(&staged,&catalog,&interval,program,&preview,accel,jerk,limits,
-                    polynomial_policy.ok_or("E_INVARIANT: admitted original feature plane polynomial policy")?,policy,b,c)?
+                    polynomial_policy.ok_or("E_INVARIANT: admitted original feature plane polynomial policy")?,policy,configuration_drift,b,c)?
             }else{Vec::new()};
             let exact_nomination=if automatic.is_some(){
                 b.reserve(bytes(features.len(),1024)?)?;

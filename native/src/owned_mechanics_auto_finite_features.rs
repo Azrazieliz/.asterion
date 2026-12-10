@@ -433,7 +433,7 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
 #[allow(clippy::too_many_arguments)]
 pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str,&Value>,interval:&Value,
     program:&Value,preview:&Value,acceleration:&[f64],jerk:&[f64],limits:[usize;2],plan:(usize,usize,usize),
-    policy:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Vec<Feature<'a>>>{
+    policy:&Policy,configuration_drift:bool,b:&mut Budget,c:&AtomicBool)->Result<Vec<Feature<'a>>>{
     let actual_eligible=|source:&Value|->Result<bool>{
         Ok(policy.reciprocal_vertices&&super::super::cartesian_face_slide::impact_chart(&source["friction"])?.is_none())
     };
@@ -470,7 +470,14 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
     let forces=interval["forces"].as_array().ok_or("E_BINDING: actual finite contact force vector")?;
     let mut nonzero=false;
     for force in forces{b.charge(4,c)?;nonzero|=real(force)?!=0.;}
-    if !jerk.is_empty()||nonzero{
+    // A configuration drift uses the same fixed preview velocity for
+    // nomination, but its original total force and variable inertia are
+    // independently proved on every retained flight by the caller.
+    if configuration_drift{
+        if !jerk.is_empty()||acceleration.iter().any(|&value|value!=0.){
+            return Err("E_INVARIANT: configuration contact nomination is an affine drift only".into());
+        }
+    }else if !jerk.is_empty()||nonzero{
         let forces=super::super::vector(&interval["forces"],acceleration.len(),b)?;
         bounded_event::exact_source_accelerations(interval,current,&forces,acceleration,jerk,limits,b,c)?;
     }
@@ -957,6 +964,39 @@ mod future_owned_workflow {
         let event=discover(&geometry)?.ok_or("later tied pair masked earliest exact original corner")?;
         assert_eq!(event.clock,hit);
         assert_eq!(event.witness["actualFirstVertexCorner"],2);
+        Ok(())
+    }
+
+    #[test]
+    fn configuration_drift_finite_contact_uses_the_total_original_force()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let (mut program,mut inputs)=source_fixture();
+        inputs.as_object_mut().unwrap().remove("inverseMass");
+        inputs["massMatrix"]=json!({"entries":[[{"op":"add","args":[2.,
+            {"op":"mul","args":[0.5,{"op":"coordinate","index":0}]}]}]]});
+        inputs["stateScale"]=json!([1.,1.]);
+        inputs["forceScale"]=json!([1.]);
+        program["forceSolve"]=json!({"maximumIterations":32,"residualTolerance":1e-9,"relaxation":1.});
+        program["continuous"]["allowConfigurationDependentContactDiscovery"]=json!(true);
+        // dM/dq=1/2, so the reaction-free Euler-Lagrange demand is
+        // (1/4) v² = 1 N on both sides of the perfectly elastic impact.
+        // Two legal decompositions of the very same force must agree.
+        let mut baseline=None;
+        for (constant,dynamic) in [(0.,1.),(2.,-1.)]{
+            inputs["forces"]=json!([constant]);
+            inputs["forceExpressions"]=json!([dynamic]);
+            let found=super::super::super::execute(&program,&inputs,&mut Budget::new(1<<28,1<<34),&cancel)?;
+            let frames=found["segmentFrames"].as_array().ok_or("actual configuration-dependent finite contact frames")?;
+            assert_eq!(frames.len(),2);
+            assert_eq!(frames[0]["integration"]["sourceClock"]["end"],json!({"numerator":1,"denominator":2}));
+            assert_eq!(frames[0]["integration"]["independentlyReboundFiniteContactFeatures"][0]["constraint"],"signed-0");
+            assert!(frames.iter().all(|frame|frame["integration"]["configurationDependentFreeFlight"]["wholeIntervalCovered"]==true));
+            assert_eq!(frames[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([2.]));
+            if let Some(state)=&baseline{assert_eq!(&found["state"],state);}else{baseline=Some(found["state"].clone());}
+        }
+        // Incorrect total force must still fail whole-flight verification.
+        inputs["forceExpressions"]=json!([0.]);
+        assert!(super::super::super::execute(&program,&inputs,&mut Budget::new(1<<28,1<<34),&cancel).is_err());
         Ok(())
     }
 
