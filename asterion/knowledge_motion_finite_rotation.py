@@ -1,5 +1,5 @@
 """Portable bounded local rotations observed in actual signed native rig animation."""
-from .knowledge_providers import A,At,Both,C,Call,Fold,G,L,Len,Map,Q,R,Range,Require,T,V
+from .knowledge_providers import A,At,Both,C,Call,Fold,L,Len,List,Map,Q,Range,Require,T,V,Z
 
 QUANTITY="joint-local-quaternion"
 UNITS="unit-quaternion-xyzw"
@@ -41,6 +41,29 @@ def functions():
         ("z",call("align",left,right)),("dq",cosine),("angle",A("acos",da)),("sine",A("sin",angle)),
         ("delta",direction),("raw",T(Q("le",V("sine"),C(1e-8)),lerp,slerp)),
     ],unit_safe))
+    duration=V("duration")
+    a,b,w,z=(At(left,C(i)) for i in range(4))
+    A0,B0,W0,Z0=(At(V("z"),C(i)) for i in range(4))
+    first=(a,b,w);second=(A0,B0,W0)
+    j,l=V("j"),V("l")
+    u,v=V("first"),V("second")
+    cross_product=A("sub",A("mul",At(u,j),At(v,l)),A("mul",At(u,l),At(v,j)))
+    vector_product=A("sub",A("sub",A("mul",z,At(v,k)),A("mul",Z0,At(u,k))),cross_product)
+    local=Map(Range(C(0),C(3)),L([
+        ("j",Z("rem",Z("add",k,C(1)),C(3))),("l",Z("rem",Z("add",k,C(2)),C(3))),
+    ],vector_product),"qLane")
+    axis_value=V("axisVector")
+    axis_length=A("sqrt",Fold(Range(C(0),C(3)),C(0.),A("add",V("acc"),
+        A("mul",At(axis_value,k),At(axis_value,k))),"qLane"))
+    # q(t) = a exp(t log(a^-1 z)).  The spatial receiver can use
+    # this constant right-trivialized body rate without quaternion-coordinate
+    # derivatives or conflating parent movement with local rotation.
+    gain=A("div",A("mul",C(2.),A("atan2",V("magnitude"),cosine)),A("mul",duration,V("magnitude")))
+    rate=L([("gain",gain)],Map(Range(C(0),C(3)),A("mul",At(axis_value,k),V("gain")),"qLane"))
+    define("body-rate",["left","right","duration"],L([
+        ("z",call("align",left,right)),("first",List(*first)),("second",List(*second)),
+        ("axisVector",local),("magnitude",axis_length),
+    ],T(Q("eq",V("magnitude"),C(0.)),C([0.,0.,0.]),rate)))
     return f
 
 

@@ -50,6 +50,12 @@ def test_future_actual_original_orientation_reaches_owned_joint_and_portable_pos
         lane,=construction["scene"]["timeline"]["channels"]
         assert lane["nativeBinding"]=="observed-local-orientation-skin"
         assert lane["target"]=={"kind":"joint","id":target}
+        rates=construction["measuredFiniteMotion"]["samples"]
+        assert all(row["angularVelocityUnits"]=="rad/s" and row["angularVelocityFrame"]=="local-joint-body"
+                   and row["derivativeFromLeft"] is None and row["derivativeFromRight"] is None for row in rates)
+        moving_rates=[row["angularVelocityFromRight"] for row in rates[:-1]]
+        assert all(rate is not None and math.hypot(*rate)>0 for rate in moving_rates)
+        assert any(math.dist(a,b)>case["minimumIndependentAngularRateChange"] for a,b in zip(moving_rates,moving_rates[1:]))
         original=case["independentOrientationOriginal"]
         assert original["sha256"] not in case["fitAndSelectionOriginalSha256"]
         path=Path(original["path"])

@@ -174,6 +174,18 @@ def build(namespace,plan,operations):
     rotation_signature=g(frame_domain,"/restQuaternion")
     maximum_speed=g(output_component,"/jointEnvelope/maximumAngularSpeedRadiansPerSecond")
     maximum_radius=g(output_component,"/jointEnvelope/maximumRestDeviationRadians")
+    maximum_acceleration=g(output_component,"/jointEnvelope/maximumAngularAccelerationRadiansPerSecondSquared")
+    observed_rates=every(plot,Both(Q("eq",G(row,"/angularVelocityUnits"),C("rad/s")),
+        Q("eq",G(row,"/angularVelocityFrame"),C("local-joint-body"))))
+    # A piecewise geodesic can change angular rate discontinuously at a
+    # knot. An acceleration-constrained joint is admissible only when its
+    # two regular body rates coincide at every interior boundary.
+    smooth_bound=T(Q("eq",maximum_acceleration,C(None)),C(True),
+        Both(Q("ge",maximum_acceleration,C(0.)),
+            every(Range(C(1),Z("sub",Len(plot),C(1))),L([
+                ("join",At(plot,row)),("incoming",G(V("join"),"/angularVelocityFromLeft")),
+                ("outgoing",G(V("join"),"/angularVelocityFromRight")),
+            ],Both(Q("ne",V("incoming"),C(None)),Q("eq",V("incoming"),V("outgoing")))))))
     orientation_binding=L([("receiverParent",Call("finite.joint-parent",output_component,joints)),
         ("receiverOrientation",Call("finite.joint-rest-orientation",output_component))],
         Both(V("selectedSignedCharacter"),Q("eq",G(V("sampled"),"/units"),C(QUATERNION)),
@@ -182,7 +194,7 @@ def build(namespace,plan,operations):
             Q("eq",g(frame_domain,"/parent"),T(Q("eq",receiver_parent,C(None)),C(None),G(receiver_parent,"/id"))),
             Q("le",quaternion_call("distance",rotation_signature,receiver_orientation),C(1e-6)),
             Q("eq",g(output_component,"/angle"),C(None)),Q("eq",g(output_component,"/limits"),C(None)),
-            Q("eq",g(output_component,"/jointEnvelope/maximumAngularAccelerationRadiansPerSecondSquared"),C(None)),
+            observed_rates,smooth_bound,
             T(Q("eq",maximum_speed,C(None)),C(True),
                 Q("le",G(frame_domain,"/maximumAngularSpeedRadiansPerSecond"),maximum_speed)),
             T(Q("eq",maximum_radius,C(None)),C(True),

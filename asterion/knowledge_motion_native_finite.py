@@ -178,13 +178,24 @@ def program(laws):
     position=T(orientation,quaternion_call("slerp",g(V("use"),"/first"),g(V("use"),"/last"),fraction),
         L([("rate",Call("slope",V("use")))],affine_point))
     segments=g(V("law"),"/segments")
-    sample=L([("time",_rational(V("exactTime"),floating=True)),("hits",Filter(segments,contains("ge","le")))],T(Q("gt",Len(V("hits")),C(0)),
-        L([("use",At(V("hits"),C(0))),("fromLeft",Filter(V("hits"),contains("gt","le"))),
-            ("fromRight",Filter(V("hits"),contains("ge","lt")))],
-            R(time=V("exactTime"),state=C("supported-finite-observation"),value=position,
-                derivativeFromLeft=T(Both(Q("eq",orientation,C(False)),Q("eq",Len(V("fromLeft")),C(1))),Call("slope",At(V("fromLeft"),C(0))),C(None)),
-                derivativeFromRight=T(Both(Q("eq",orientation,C(False)),Q("eq",Len(V("fromRight")),C(1))),Call("slope",At(V("fromRight"),C(0))),C(None)))),
-        R(time=V("exactTime"),state=C("out-of-observation-support"),value=C(None),derivativeFromLeft=C(None),derivativeFromRight=C(None))))
+    def body_rate(key):
+        chosen=At(V(key),C(0))
+        return T(Q("eq",Len(V(key)),C(1)),quaternion_call("body-rate",g(chosen,"/first"),g(chosen,"/last"),
+            A("sub",g(chosen,"/end"),g(chosen,"/start"))),C(None))
+    supported=R(time=V("exactTime"),state=C("supported-finite-observation"),value=position,
+        derivativeFromLeft=T(Both(Q("eq",orientation,C(False)),Q("eq",Len(V("fromLeft")),C(1))),
+            Call("slope",At(V("fromLeft"),C(0))),C(None)),
+        derivativeFromRight=T(Both(Q("eq",orientation,C(False)),Q("eq",Len(V("fromRight")),C(1))),
+            Call("slope",At(V("fromRight"),C(0))),C(None)))
+    rotational_rates=R(angularVelocityFromLeft=body_rate("fromLeft"),angularVelocityFromRight=body_rate("fromRight"),
+        angularVelocityUnits=C("rad/s"),angularVelocityFrame=C("local-joint-body"))
+    present=L([("use",At(V("hits"),C(0))),("fromLeft",Filter(segments,contains("gt","le"))),
+        ("fromRight",Filter(segments,contains("ge","lt")))],
+        Merge(supported,T(orientation,rotational_rates,C({}))))
+    outside=R(time=V("exactTime"),state=C("out-of-observation-support"),value=C(None),
+        derivativeFromLeft=C(None),derivativeFromRight=C(None))
+    sample=L([("time",_rational(V("exactTime"),floating=True)),("hits",Filter(segments,contains("ge","le")))],
+        T(Q("gt",Len(V("hits")),C(0)),present,outside))
     monotone=All(Range(C(1),Len(V("times"))),
         Q("gt",At(V("times"),V("i")),At(V("times"),Z("sub",V("i"),C(1)))),"i")
     result=R(state=C("native-finite-observation"),system=V("selected"),clockUnits=C("s"),
