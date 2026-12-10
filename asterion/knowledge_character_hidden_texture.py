@@ -100,7 +100,7 @@ def prepare_hidden_texture(source, authorized, geometry_roots, occlusion, *, sou
     seen = {*geometry_roots, policy["calibrationSha256"]}
     if not assembled_body:
         seen.update(occlusion[key] for key in ("evidenceRoot", "originalDepthRoot", "sha256"))
-    handles = set()
+    handles = {key for key in geometry_roots if isinstance(key,tuple) and len(key)==3}
     captures = source.get("captures")
     if not isinstance(captures, list) or not 3 <= len(captures) <= 24:
         fail("unscoped_hidden_patch_texture", "Require separately captured fit and held-out appearance originals")

@@ -148,6 +148,15 @@ def install_retained_metric_shell_reader(assembly):
         dependencies=[{"table":"mechanisms","id":op}])
 
 
+def metric_pins_rebound(expression, aliases):
+    if isinstance(expression,list):
+        return [metric_pins_rebound(value,aliases) for value in expression]
+    if isinstance(expression,dict):
+        return {key:aliases.get(value,value) if key=="name" and isinstance(value,str) and expression.get("op")=="call"
+                else metric_pins_rebound(value,aliases) for key,value in expression.items()}
+    return expression
+
+
 def install_metric_rig(assembly, scopes, prepared, retained, authorized):
     entries={key:scope["rig"] for key,scope in scopes.items() if scope.get("rig") is not None}
     if not entries:
@@ -158,14 +167,6 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
     functions={}
     dependencies=[]
     result=C(None)
-
-    def pins_rebound(expression, aliases):
-        if isinstance(expression,list):
-            return [pins_rebound(value,aliases) for value in expression]
-        if isinstance(expression,dict):
-            return {key:aliases.get(value,value) if key=="name" and isinstance(value,str) and expression.get("op")=="call"
-                    else pins_rebound(value,aliases) for key,value in expression.items()}
-        return expression
 
     for index,(key,raw) in enumerate(entries.items()):
         enrolled=prepared[key]["scope"]
@@ -180,7 +181,7 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
         original=body_rig_functions(policy,sources)
         aliases={name:f"metric.rig.{index}.{name.rsplit('.',1)[-1]}" for name in original}
         for name,fn in original.items():
-            functions[aliases[name]]=pins_rebound(fn,aliases)
+            functions[aliases[name]]=metric_pins_rebound(fn,aliases)
         open_patch=prepared[key]["request"]["components"][0].get("mode")=="open-depth-patch"
         read_op=assembly.operation("character.surface.read-metric-observed-surface" if open_patch
             else "character.surface.read-metric-solid")
@@ -202,6 +203,66 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
         ordinary_contract("character","surface-bind-metric-rig",["request"],
             ["state","nativeRiggedBody","scope","geometrySource","geometryMutated","canonicalMutation","measuredPoseLibrary"],
             nullable=["nativeRiggedBody","measuredPoseLibrary"]),
+        dependencies=[{"table":"mechanisms","id":op} for op in dependencies])
+
+
+def install_metric_appearance(assembly, scopes, prepared, retained, authorized, limits):
+    """Fit actual independent measured color to an ordinary retained K01 body."""
+    entries={key:row["appearance"] for key,row in scopes.items() if row.get("appearance") is not None}
+    if not entries:
+        return
+    if not isinstance(retained,dict) or not set(entries)<=set(retained):
+        fail("invalid_character_metric_surface","Independent appearance must bind an exact retained body surface")
+    from .knowledge_character_body_appearance import body_appearance_functions,prepare_direct_body_appearance
+    from .knowledge_character_body_rig import body_rig_functions,prepare_body_rig
+    functions=resource_functions();dependencies=[];result=C(None)
+    def mount(prefix,rows):
+        aliases={name:prefix+name for name in rows}
+        for name,fn in rows.items():
+            functions[aliases[name]]=metric_pins_rebound(fn,aliases)
+        return aliases
+
+    for index,(key,raw) in enumerate(entries.items()):
+        scope=prepared[key]["scope"]
+        config=scope.get("registeredConfigurationSha256")
+        rest=scope["registeredPose"]
+        if (config is None or len(rest)!=64 or any(ch not in "0123456789abcdef" for ch in rest)
+                or not isinstance(raw,dict) or raw.get("schema")!="asterion.character-direct-measured-bare-body-appearance-policy/1"
+                or not 0<finite(raw.get("minimumDepth"))):
+            fail("invalid_character_metric_surface","Independent RGB-D fitting needs an exact registered bare rest body and calibrated originals")
+        membership={"characterForm":scope["canonicalForm"],"component":scope["component"],
+            "registeredPoseSha256":rest,"bareConfigurationSha256":config}
+        occupied=metric_enrollment_occupied(prepared[key])
+        rig_call=C(None)
+        if scopes[key].get("rig") is not None:
+            rig,sources=prepare_body_rig(scopes[key]["rig"],membership,authorized,occupied)
+            for pin in [sources["rig"],*sources["poses"]]:
+                occupied.update((pin["evidenceRoot"],pin["sourceMediaSha256"],
+                    tuple(pin["handle"][k] for k in ("namespace","revision","object"))))
+            names=mount(f"metric.appearance.{index}.rig.",body_rig_functions(rig,sources))
+            rig_call=Call(names["hull.body-rig.all"],V("lookupScope"))
+        material,captures=prepare_direct_body_appearance(raw,membership,authorized,occupied)
+        names=mount(f"metric.appearance.{index}.",body_appearance_functions(material,captures))
+        read_op=assembly.operation("character.surface.read-metric-observed-surface"
+            if prepared[key]["request"]["components"][0].get("mode")=="open-depth-patch" else "character.surface.read-metric-solid")
+        if read_op not in dependencies:
+            dependencies.append(read_op)
+        result=T(Q("eq",V("selected"),C(key)),L([
+            ("surface",G(native_invocation(assembly.namespace,read_op,R(request=R(scope=V("selected")))),"/result")),
+            ("lookupScope",R(frame=G(V("surface"),"/scope/frame"),component=G(V("surface"),"/scope/component"))),
+            ("rigSources",rig_call),
+            ("actualRGBD",Call(names["hull.body-appearance.all"],V("lookupScope"))),
+        ],{"op":"geometry.measure-character-metric-appearance",
+            "candidate":V("surface"),
+            "request":Merge(V("lookupScope"),R(bodyAppearanceBinding=V("actualRGBD"),disjointFromRigCaptures=V("rigSources"))),
+            "policy":C({"schema":"asterion.creator-direct-character-metric-material/1",
+                "maximumSourceVertices":limits["maximumVertices"],"maximumSourceFaces":limits["maximumFaces"],
+                "minimumDepth":finite(raw["minimumDepth"]),"retainedAppearance":material})}),result)
+    body=L([("selected",Require(Q("in",I("/request/scope"),C(list(entries))),I("/request/scope"),
+        "actual-enrolled-metric-appearance-scope"))],result)
+    assembly.program("character.surface.measure-retained-metric-diffuse",Program(body,functions),
+        ordinary_contract("character","surface-measure-retained-metric-diffuse",["request"],
+            ["schema","scope","geometrySource","bindingGeometryDigest","material","requiresSeparateAcceptance","canonicalMutation"]),
         dependencies=[{"table":"mechanisms","id":op} for op in dependencies])
 
 
@@ -829,6 +890,7 @@ def install_metric_surface(assembly, character, authorized):
     retained=source.get("retained")
     install_retained_metric_surfaces(assembly,retained,prepared,authorized)
     install_metric_rig(assembly,scopes,prepared,retained,authorized)
+    install_metric_appearance(assembly,scopes,prepared,retained,authorized,p)
     install_matched_metric_body(assembly,source,prepared,authorized)
 
 

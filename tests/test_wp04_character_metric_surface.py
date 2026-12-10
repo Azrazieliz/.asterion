@@ -1124,3 +1124,49 @@ def test_native_automatic_metric_frame_keeps_calibration_only_originals_out_of_s
     source["maximumEncodedBytesPerOperation"]=8191
     with pytest.raises(OwnedFault,match="complete original resource admission"):
         prepare_metric_surface(source,"CH000123","base",roots)
+
+def test_ordinary_open_character_fits_independent_diffuse_using_existing_native_kernel():
+    from asterion.knowledge_providers import _validate_program
+
+    profile,scope,authorized=measured_rig_profile()
+    source=profile["nativeMetricSurface"]
+    scope["observedPatch"]={"schema":"asterion.character-observed-original-metric-patch/1",
+        "fittingOriginalRoot":"fit-root","maximumPatchEdgeMetres":.1,"maximumHeldoutRayErrorSigma":3.}
+    source["retained"]={"body":{"schema":"asterion.character-retained-metric-surface/1",
+        "evidenceRoot":"source-geometry","candidateDigest":"8"*64,
+        "candidate":{"namespace":"retained","revision":"exact","object":"retained:source"}}}
+    authorized.update(("source-geometry","field"))
+    def resource(name):
+        return {"namespace":"color-camera","revision":"exact","object":"color-camera:"+name}
+    images=[]
+    for i,role in enumerate(("fit","fit","heldout")):
+        name=f"original-color-depth-{i}"
+        capture={"evidenceRoot":name,"partition":role,"witness":resource(name)}
+        authorized.add(name)
+        for channel,label in enumerate(("depth","color")):
+            root=f"{name}-{label}";authorized.add(root)
+            capture[label]={"sourceRoot":root,"encodedBytes":8,"sha256":format(20+i*2+channel,"064x"),
+                "handle":resource(root)}
+        images.append(capture)
+    scope["appearance"]={"schema":"asterion.character-direct-measured-bare-body-appearance-policy/1",
+        "minimumDepth":.001,"fitFieldEvidenceRoot":"field","calibrationSha256":"f"*64,
+        "maximumPixelsPerView":32,"maximumAggregatePixels":96,"maximumAggregateEncodedBytes":48,
+        "coverageSubdivisions":2,"minimumSamplesPerCell":1,
+        "maximumSharedEdgeChannelDifference":.02,"maximumRegistrationErrorMetres":.002,"maximumDepthIntervalMetres":.005,
+        "maximumPixelLocalizationError":.1,"maximumCalibratedChannelUncertainty":.003,
+        "texture":{"degree":2,"maximumControlPoints":6,"maximumSamples":24,"minimumFitViews":2,"minimumHeldoutViews":1,
+            "minimumPixelsPerFacePerView":6,"minimumRelativePivot":1e-8,"maximumFitChannelError":.02,"maximumHeldoutChannelError":.02},
+        "captures":images}
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,authorized)
+    compiled=assembly.programs["character.surface.measure-retained-metric-diffuse"]
+    _validate_program(compiled,set())
+    values=list(walk(compiled))
+    assert "character.surface.read-metric-observed-surface" in values
+    assert "read_animation_original" in compiled["functions"]
+    assert any(node.get("op")=="record" and "disjointFromRigCaptures" in node.get("fields",{}) for node in values if isinstance(node,dict))
+    assert any(node.get("op")=="geometry.measure-character-metric-appearance" for node in values if isinstance(node,dict))
+    assert "admit-all-original-hidden-patch-raster-pixels-before-reads" in values
+    images[0]["color"]["handle"]=scope["rig"]["rig"]["witness"]
+    with pytest.raises(OwnedFault,match="distinct original handles"):
+        install_metric_surface(Enrollment(),profile,authorized)
