@@ -80,13 +80,24 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
         if positions.len()!=top.len()||positions.len()!=coordinates.len()||positions.len()!=normals.len(){return Err("E_EXPORT: authored tensor chart was split inconsistently".into());}
         let cells=indices.len().checked_div(6).filter(|n|*n!=0&&indices.len()%6==0)
             .ok_or("E_EXPORT: actual complete rational quadrilateral triangulation")?;
-        // Infer the actual square grid size from independent accessor counts,
-        // never from the tessellator's receipt or asserted refinement depth.
-        let shift=cells.ilog2()/2;
-        let steps=1usize.checked_shl(shift).ok_or("E_LIMIT: reopened tensor chart depth")?;
-        if steps.checked_mul(steps)!=Some(cells)||!steps.is_power_of_two(){return Err("E_EXPORT: conforming dyadic tensor mesh extent".into());}
-        let stride=steps.checked_add(1).ok_or("E_LIMIT: reopened tensor chart stride")?;
-        let vertices=stride.checked_mul(stride).ok_or("E_LIMIT: reopened tensor chart population")?;
+        // Find the actual rectangular grid from the first decoded chart
+        // row and its corresponding retained topology. Unrecognized or
+        // inconsistent rows are rejected rather than relying on a receipt.
+        let mut last_first_row=None::<usize>;
+        for (i,texel) in coordinates.iter().enumerate(){
+            b.charge(16,c)?;
+            if (vector::<2>(texel)?[1]-0.01).abs()<=1.0e-7{
+                let id=count(&top[i])?;
+                last_first_row=Some(last_first_row.map_or(id,|old|old.max(id)));
+            }
+        }
+        let u_steps=last_first_row.filter(|v|v.is_power_of_two()&&cells%*v==0)
+            .ok_or("E_EXPORT: independently observed conforming rational U grid")?;
+        let v_steps=cells/u_steps;
+        if !v_steps.is_power_of_two(){return Err("E_EXPORT: independently observed conforming rational V grid".into());}
+        let stride=u_steps.checked_add(1).ok_or("E_LIMIT: reopened tensor chart stride")?;
+        let rows=v_steps.checked_add(1).ok_or("E_LIMIT: reopened tensor chart rows")?;
+        let vertices=stride.checked_mul(rows).filter(|n|*n<=positions.len()).ok_or("E_LIMIT: reopened tensor chart population")?;
         b.reserve(bytes(vertices,64)?)?;
         let mut seen=vec![None::<(Point,Point)>;vertices];let mut actual_max=0f64;let mut normal_max=0f64;
         for (i,(xyz,tex)) in positions.iter().zip(coordinates).enumerate(){
@@ -94,7 +105,7 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
             let id=count(&top[i])?;
             let value=vector::<3>(xyz)?;let shading=vector::<3>(&normals[i])?;
             let lookup=seen.get_mut(id).ok_or("E_EXPORT: rational chart topology index outside actual grid")?;
-            let param=[(id%stride) as f64/steps as f64,(id/stride) as f64/steps as f64];
+            let param=[(id%stride) as f64/u_steps as f64,(id/stride) as f64/v_steps as f64];
             let uv=vector::<2>(tex)?;
             let agreement=(0..2).all(|k|(uv[k]-(0.03+0.94*param[k])/3.).abs()<=1.0e-7);
             if !agreement{return Err("E_EXPORT: decoded UV does not identify the actual rational material point".into());}
@@ -117,14 +128,14 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
         if seen.iter().any(|row|row.is_none()){return Err("E_EXPORT: actual decoded rational patch is missing a grid vertex".into());}
         for (i,faces) in indices.chunks_exact(6).enumerate(){
             b.charge(64,c)?;
-            let a=(i/steps)*stride+i%steps;
+            let a=(i/u_steps)*stride+i%u_steps;
             let grid=[a,a+1,a+stride+1,a,a+stride+1,a+stride];
             for (slot,&wanted) in faces.iter().zip(&grid){
                 let decoded=count(slot)?;
                 if top.get(decoded).map(count).transpose()?!=Some(wanted){return Err("E_EXPORT: reopened rational native chart triangle changed".into());}
             }
         }
-        Ok(json!({"state":"independently-reopened-rational-control-surface","actualGridVertices":vertices,
+        Ok(json!({"state":"independently-reopened-rational-control-surface","actualGridVertices":vertices,"actualGridCellAxes":[u_steps,v_steps],
             "actualGridTriangles":indices.len()/3,"largestReopenedVertexDistanceMetres":actual_max,"largestReopenedAnalyticNormalDifference":normal_max,
             "observer":"direct Bernstein basis; does not reuse production de Casteljau subdivisions",
             "wholeSurfaceBoundIsSeparate":true,"originalMeasurementClaimed":false}))
