@@ -190,6 +190,12 @@ class FullProductValidation:
                 if observed_fingerprint(task.get("request"), budget) != frozen["requestDigest"] or observed_fingerprint(task.get("truth"), budget) != frozen["truthDigest"]:
                     fail("stale_receipt", "Actual request/truth differs from the pre-feedback frozen bytes")
                 request = task["request"]
+                from .wp04_instrument_enrollment import (TRIAL_ENROLLMENT_KEY, verify_trial_request_enrollment,
+                                                         verify_trial_runtime_independence)
+                shared_enrollment = bool(set(frozen.get("fixtures", ())) & {"D20", "D21", "D28"}
+                                         or TRIAL_ENROLLMENT_KEY in request)
+                if shared_enrollment:
+                    verify_trial_request_enrollment(request,frozen,self.instruments)
                 if request.get("wp04Qualification") is not None:
                     from .wp04_instrument_enrollment import verify_wp04_request_enrollment
                     verify_wp04_request_enrollment(request,frozen,self.instruments)
@@ -323,7 +329,8 @@ class FullProductValidation:
                                 if experiment.get("recovery") is not None or experiment.get("publicationRecovery") is not None:
                                     submission = recovery_submission(experiment, self.plan.identity, identity, side)
                                 evidence = self.process_host.run(identity, side, experiment, process_trials[side],
-                                    store=self.trial_store, budget=budget, grants=frozenset(grants), submission=submission)
+                                    store=self.trial_store, budget=budget, grants=frozenset(grants), submission=submission,
+                                    independent_instruments=frozen["instruments"] if shared_enrollment else None)
                                 row["executionEvidence"][side] = evidence
                                 retained.claim(state)
                                 save_evaluation_record(self.journal, state, budget)
@@ -336,6 +343,8 @@ class FullProductValidation:
                                             session.close()
                                         fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
                                     actual_execution.enter_context(session)
+                                    if shared_enrollment:
+                                        verify_trial_runtime_independence(frozen["instruments"],session.files)
                                     if request.get("wp04Qualification") is not None:
                                         from .wp04_instrument_enrollment import verify_wp04_runtime_independence
                                         verify_wp04_runtime_independence(frozen,session.files)
@@ -400,6 +409,11 @@ class FullProductValidation:
                                     # the side is admitted into the journal.
                                     save_evaluation_record(self.journal, state, budget)
                                 result = self.trial_store.restore(evidence, experiment, budget, retained)
+                            if shared_enrollment:
+                                actual_files=result.native_state.get("files")
+                                if not isinstance(actual_files,dict) or not actual_files:
+                                    fail("invalid_observation", "Actual retained trial omitted its bound native source files")
+                                verify_trial_runtime_independence(frozen["instruments"],actual_files)
                             primary = None
                             if needs_wp04_host:
                                 admission = result.native_state.get("wp04HostAdmission")

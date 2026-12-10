@@ -444,7 +444,7 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
 
 
 def freeze_shared_task(trial, *, identity, profile, gate, evidence, independent_group, stratum,
-                       instrument_pins, annex_clauses, budget):
+                       instrument_pins, verified_instruments, annex_clauses, budget):
     """Bind the concrete recipe and independent truth to CompleteProductPlan."""
     from .conformance import GATE_OBSERVABLES, PROFILES
     from .checkpoint19_worked_fixtures import REQUIRED_OBSERVATIONS
@@ -463,12 +463,15 @@ def freeze_shared_task(trial, *, identity, profile, gate, evidence, independent_
                 or not re.fullmatch(r"[0-9a-f]{64}", str(binding["revision"]))
                 or binding["kind"] != "exact" or not binding["identity"] or not binding["owner"]):
             fail("Each independently compiled actual instrument needs its immutable signed owner pin")
+    from .wp04_instrument_enrollment import seal_trial_request
+    request=seal_trial_request(trial["request"],list(trial["instruments"].values()),instruments=verified_instruments,
+                               bindings=instrument_pins,budget=budget)
     task = {"identity": name(identity), "profile": profile, "gate": gate, "evidence": name(evidence),
         "independent_group": name(independent_group), "stratum": name(stratum),
         "fixtures": [fixture], "observables": observables, "workedEquations": [],
         "workedObservations": {fixture: deepcopy(worked)}, "annexClauses": list(annex_clauses),
-        "instruments": deepcopy(instrument_pins), "requestDigest": observed_fingerprint(trial["request"], budget),
+        "instruments": deepcopy(instrument_pins), "requestDigest": observed_fingerprint(request, budget),
         "truthDigest": observed_fingerprint(trial["truth"], budget)}
     return {"frozenTask": task, "executionTask": {
         **{key: task[key] for key in ("identity", "profile", "evidence", "independent_group", "stratum")},
-        "request": deepcopy(trial["request"]), "truth": deepcopy(trial["truth"])}}
+        "request": deepcopy(request), "truth": deepcopy(trial["truth"])}}

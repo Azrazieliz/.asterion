@@ -20,10 +20,13 @@ from .ownership import MemoryOwner
 from .package import native_dispatch_body
 
 _KEY="wp04VerifiedInstrumentBindings"
+TRIAL_ENROLLMENT_KEY = "verifiedIndependentTrialInstruments"
+_TRIAL_SCHEMA = "asterion.independent-trial-instruments/1"
+_TRIAL_ATTRIBUTE = "verified_trial_definition"
 
 
 def _fail(detail):
-    raise OwnedFault("incompatible_instrument","WP04 independent native evaluator: "+detail)
+    raise OwnedFault("incompatible_instrument","Independent native evaluator: "+detail)
 
 
 def _binding_evaluator(attachment, operation, evaluator):
@@ -40,13 +43,13 @@ def _identity(raw):
     return ":".join(str(UUID(bytes=raw[i:i+16])) for i in (0,16))
 
 
-def _compilations(recipes,budget,retained):
+def _compilations(recipes,budget,retained,*,schema_prefix="asterion.wp04."):
     by_metric={}
     for recipe in recipes:
         if (not isinstance(recipe,dict) or not isinstance(recipe.get("schema"),str)
-                or not recipe["schema"].startswith("asterion.wp04.")
+                or not recipe["schema"].startswith(schema_prefix)
                 or not isinstance(recipe.get("independent_measurements"),list) or not recipe["independent_measurements"]):
-            _fail("real compiled WP04 independent native measurement descriptors are required")
+            _fail("real compiled independent native measurement descriptors are required")
         for descriptor in recipe["independent_measurements"]:
             budget.charge(work=64)
             compiled=compile_instrument(descriptor)
@@ -58,11 +61,11 @@ def _compilations(recipes,budget,retained):
             by_metric[name]=(descriptor,compiled,expected)
             retained.claim(by_metric)
     if not by_metric:
-        _fail("no actual WP04 independent instruments were selected")
+        _fail("no actual independent instruments were selected")
     return by_metric
 
 
-def add_wp04_evaluators(native,recipes,budget):
+def _add_trial_evaluators(native,recipes,budget,*,schema_prefix):
     """Extend an already independently owned ordinary native candidate.
 
     The returned native payload goes through OwnedNeutralMaterializer's
@@ -72,7 +75,7 @@ def add_wp04_evaluators(native,recipes,budget):
     if not isinstance(native,dict) or not {"content","data","operations","records","namespace"}<=set(native):
         _fail("independent authoring needs an existing owned neutral native candidate")
     with MemoryOwner(budget) as retained:
-        by_metric=_compilations(recipes,budget,retained)
+        by_metric=_compilations(recipes,budget,retained,schema_prefix=schema_prefix)
         entries={}
         for descriptor in (*native.get("independent_measurements",()),*(row[0] for row in by_metric.values())):
             actual=compile_instrument(descriptor)
@@ -86,6 +89,21 @@ def add_wp04_evaluators(native,recipes,budget):
         result={**native,"independent_measurements":[deepcopy(value[0]) for value in entries.values()]}
         retained.claim({"independent_measurements":result["independent_measurements"]})
         return result
+
+
+def add_wp04_evaluators(native,recipes,budget):
+    return _add_trial_evaluators(native,recipes,budget,schema_prefix="asterion.wp04.")
+
+
+def add_trial_evaluators(native,descriptors,budget):
+    """Use the ordinary signed writer for these exact compiled descriptors."""
+    return _add_trial_evaluators(native,(_trial_set(descriptors),),budget,schema_prefix=_TRIAL_SCHEMA)
+
+
+def _trial_set(descriptors, request=None):
+    if not isinstance(descriptors, (tuple, list)) or not descriptors:
+        _fail("exact shared trial descriptors are required")
+    return {"schema": _TRIAL_SCHEMA, "independent_measurements": list(descriptors), "request": request}
 
 
 @dataclass(frozen=True)
@@ -166,7 +184,7 @@ def _verify_native_contents(reader,expected,fingerprint,profile_id,budget):
         report["signedManifestChunk"],mechanism,contract.hex(),program_digest,body_hash)
 
 
-def bind_wp04_instruments(compiled,context,profile,*,path,trust,candidates,budget,read_bytes):
+def _bind_instruments(compiled,context,profile,*,path,trust,candidates,budget,read_bytes,attribute,schema_prefix):
     """Independently reopen the exact bytes used by actual native instrument calls."""
     if ("independent_evaluation" not in context.grants or type(read_bytes) is not int or read_bytes<=0
             or not isinstance(trust,dict) or not trust.get("trustedKeys") or trust.get("inspectUntrusted")):
@@ -188,50 +206,107 @@ def bind_wp04_instruments(compiled,context,profile,*,path,trust,candidates,budge
         if export is None or _identity(export[0])!=profile.object_id:
             _fail("actual independent evaluator profile differs from its packed signed native export")
         values={}
-        expected=_compilations((compiled,),budget,retained)
+        expected=_compilations((compiled,),budget,retained,schema_prefix=schema_prefix)
         for metric,(_,prepared,fingerprint) in expected.items():
             verified=_verify_native_contents(reader,prepared,fingerprint,profile.object_id,budget)
             live=NativeIndependentInstrument.from_native_file(context,profile,metric=metric,candidates=candidates)
             if live.offer.mechanism!=verified.mechanism or live.owner!=verified.namespace or live.revision!=verified.revision:
                 _fail("live native instrument export differs from its independently reopened signed implementation")
-            live.wp04_verified_definition=verified
+            setattr(live,attribute,verified)
             values[metric]=live
-            retained.claim({name:instrument.wp04_verified_definition.binding() for name,instrument in values.items()})
+            retained.claim({name:getattr(instrument,attribute).binding() for name,instrument in values.items()})
         reader.unchanged_source()
         return values
 
 
-def seal_verified_wp04_request(compiled,instruments,budget):
+def bind_wp04_instruments(compiled,context,profile,**allocation):
+    return _bind_instruments(compiled,context,profile,attribute="wp04_verified_definition",
+                             schema_prefix="asterion.wp04.",**allocation)
+
+
+def bind_trial_instruments(descriptors,context,profile,**allocation):
+    """Reopen the actual separately signed evaluator, never just its label."""
+    return _bind_instruments(_trial_set(descriptors),context,profile,attribute=_TRIAL_ATTRIBUTE,
+                             schema_prefix=_TRIAL_SCHEMA,**allocation)
+
+
+def _seal_request(compiled,instruments,budget,*,key,attribute,schema_prefix):
     """Bind the concrete instrument proof into the ordinary full-product request."""
     with MemoryOwner(budget) as retained:
-        expected=_compilations((compiled,),budget,retained)
+        expected=_compilations((compiled,),budget,retained,schema_prefix=schema_prefix)
         if not isinstance(instruments,dict) or set(expected)!=set(instruments):
             _fail("all exact independent evaluator definitions must be reopened before allocation")
         proofs={}
         for metric,live in instruments.items():
-            proof=getattr(live,"wp04_verified_definition",None)
+            proof=getattr(live,attribute,None)
             if (not isinstance(live,NativeIndependentInstrument) or not isinstance(proof,VerifiedDefinition)
                     or proof.metric!=metric or proof.descriptor_sha256!=expected[metric][2]
                     or proof.namespace!=live.owner or proof.revision!=live.revision or proof.mechanism!=live.offer.mechanism):
                 _fail("the selected live owner did not independently verify the exact authored predicate")
             proofs[metric]=proof.binding()
             retained.claim(proofs)
-        return {**compiled["request"],_KEY:proofs}
+        return {**compiled["request"],key:proofs}
 
 
-def verify_wp04_request_enrollment(request,frozen,instruments):
+def _verify_request_enrollment(request,frozen,instruments,*,key,attribute):
     """Fail before any native trial when the signed operative evaluator changed."""
-    selected=request.get(_KEY)
+    selected=request.get(key)
     declared={row["identity"] for row in frozen["instruments"].values()}
     if not isinstance(selected,dict) or set(selected)!=declared:
         _fail("frozen request lacks its complete exact independently reopened metric definitions")
     for metric,expected in selected.items():
         live=instruments.get(metric)
-        proof=getattr(live,"wp04_verified_definition",None)
+        proof=getattr(live,attribute,None)
         if (not isinstance(live,NativeIndependentInstrument) or not isinstance(proof,VerifiedDefinition)
                 or proof.binding()!=expected or proof.metric!=metric or
                 live.owner!=proof.namespace or live.revision!=proof.revision or live.offer.mechanism!=proof.mechanism):
             _fail("live instrument differs from the operative definition independently verified at enrollment")
+
+
+def seal_verified_wp04_request(compiled,instruments,budget):
+    return _seal_request(compiled,instruments,budget,key=_KEY,attribute="wp04_verified_definition",
+                         schema_prefix="asterion.wp04.")
+
+
+def seal_trial_request(request,descriptors,*,instruments,bindings,budget):
+    """Bind the compiled observer to the actual exact owner/role allocation."""
+    if not isinstance(request,dict) or TRIAL_ENROLLMENT_KEY in request:
+        _fail("the frozen request cannot supply or override its own signed definition proof")
+    if not isinstance(bindings,dict) or not isinstance(instruments,dict):
+        _fail("the exact allocated gate bindings and actual reopened instruments are required")
+    for value in bindings.values():
+        if not isinstance(value,dict):
+            _fail("an allocated instrument binding must be a named record")
+        live=instruments.get(value.get("identity"))
+        if (not isinstance(live,NativeIndependentInstrument) or live.owner!=value.get("owner")
+                or live.revision!=value.get("revision") or live.metric!=value.get("identity")):
+            _fail("live instrument differs from the frozen gate owner, revision or identity")
+    if {value.get("identity") for value in bindings.values()}!=set(instruments):
+        _fail("each exact enrolled definition must be selected by the frozen gate")
+    return _seal_request(_trial_set(descriptors,request),instruments,budget,key=TRIAL_ENROLLMENT_KEY,
+                         attribute=_TRIAL_ATTRIBUTE,schema_prefix=_TRIAL_SCHEMA)
+
+
+def verify_wp04_request_enrollment(request,frozen,instruments):
+    _verify_request_enrollment(request,frozen,instruments,key=_KEY,attribute="wp04_verified_definition")
+
+
+def verify_trial_request_enrollment(request,frozen,instruments):
+    _verify_request_enrollment(request,frozen,instruments,key=TRIAL_ENROLLMENT_KEY,attribute=_TRIAL_ATTRIBUTE)
+
+
+def verify_trial_runtime_independence(bindings,files):
+    """Check actual native role allocations, including retained process pins."""
+    values=list(bindings.values())
+    for role,file in files.items():
+        namespace,revision=(file.get("namespace"),file.get("revision")) if isinstance(file,dict) else (file.namespace,file.revision)
+        if not isinstance(namespace,str) or not namespace or not isinstance(revision,str) or not revision:
+            _fail("the actual trial file role has no exact owner and revision")
+        for binding in values:
+            if namespace==binding["owner"] or revision==binding["revision"]:
+                raise OwnedFault("circular_evaluation",
+                    "Actual trial file overlaps the independently signed evaluator authority",
+                    role=role,instrument=binding["identity"])
 
 
 def verify_wp04_runtime_independence(frozen, files):

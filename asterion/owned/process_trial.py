@@ -302,7 +302,8 @@ class ProcessTrialHost:
         if not self.scratch_root.is_dir():
             fail("invalid_experiment", "Independent process needs its protected scratch directory")
 
-    def run(self, identity, side, experiment, policy, *, store, budget, grants, submission=None):
+    def run(self, identity, side, experiment, policy, *, store, budget, grants, submission=None,
+            independent_instruments=None):
         if sys.platform != "linux" or not hasattr(os, "wait4"):
             fail("unavailable_process_isolation", "Actual Linux process observer unavailable")
         if not {"product_execution", "independent_evaluation"} <= set(grants):
@@ -314,6 +315,9 @@ class ProcessTrialHost:
         if not isinstance(allocation, ProcessTrialAllocation):
             fail("invalid_experiment", "No actual protected process file allocation")
         config = allocation.record()
+        if independent_instruments is not None:
+            from .wp04_instrument_enrollment import verify_trial_runtime_independence
+            verify_trial_runtime_independence(independent_instruments,config["files"])
         maximum, memory = policy["maximumRecordBytes"], policy["maximumAddressSpaceBytes"]
         if allocation.grant.memory_bytes > memory or allocation.grant.wall_seconds * 1000000000 > policy["maximumWallNanoseconds"]:
             fail("invalid_budget", "Native session grant exceeds the independent process boundary")

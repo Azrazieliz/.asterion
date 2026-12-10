@@ -205,7 +205,7 @@ def d21_closure_matches(result, scope, role):
         fail("D21 actual retained bytes differ from the independently pinned complete portable closure", role=role)
 
 
-def freeze_d21_task(trial, *, instrument_pins, **allocation):
+def freeze_d21_task(trial, *, instrument_pins, instrument_definitions, verified_instruments, budget, **allocation):
     """Freeze real per-case metric and worked-role links in the global G01 plan."""
     if trial.get("fixture") != "D21":
         fail("This allocation belongs to checkpoint D21 only")
@@ -230,8 +230,11 @@ def freeze_d21_task(trial, *, instrument_pins, **allocation):
             or any(not isinstance(instrument_pins[key], dict) or instrument_pins[key].get("identity") != metric
                    or instrument_pins[key].get("kind") != "exact" for key, metric in expected.items())):
         fail("Each D21 case must use its genuine pinned independent process, effect and equation instruments")
-    return freeze_visual_task(trial, profile="E01", gate="G01", instrument_pins=instrument_pins,
-                              worked_observations=worked, worked_equations=equations, **allocation)
+    from .wp04_instrument_enrollment import seal_trial_request
+    request = seal_trial_request(trial["request"],instrument_definitions,instruments=verified_instruments,
+                                 bindings=instrument_pins,budget=budget)
+    return freeze_visual_task({**trial,"request":request}, profile="E01", gate="G01", instrument_pins=instrument_pins,
+                              worked_observations=worked, worked_equations=equations, budget=budget, **allocation)
 
 
 def _linear(code):
