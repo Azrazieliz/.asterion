@@ -1,0 +1,32 @@
+name: WP04 focused flat equipment material verification
+on:
+  push:
+    branches:
+      - verify/wp04-flat-equipment-slots-dd2d0214
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dd2d0214d02c1c90368c31fe9969f455634d555f
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = dd2d0214d02c1c90368c31fe9969f455634d555f && git rev-parse HEAD
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-dd2d0214d02c1c90368c31fe9969f455634d555f
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Test targeted equipment slot behavior and native element regressions
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib flat_independent_equipment_rebinds_only_owned_material_slots_and_inline_fallback 2>&1 | tee /tmp/wp04-equipment-focused.log
+          grep -Eq 'test result: ok\. 1 passed; 0 failed' /tmp/wp04-equipment-focused.log
+          cargo test --locked --manifest-path native/Cargo.toml --lib owned_element::
