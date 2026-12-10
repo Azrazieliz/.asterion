@@ -5,6 +5,7 @@ The independent inventory records actual exception codes and execution stages,
 so missing original evidence is not confused with an implementation defect.
 """
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -43,6 +44,7 @@ def pytest_configure(config):
 
 def summarize(root):
     summary = {"schema": "asterion.wp04.executed-regression/1",
+               "commit": os.environ.get("GITHUB_SHA"), "workflowRun": os.environ.get("GITHUB_RUN_ID"),
                "native": {"state": "not-executed"},
                "nativeKnowledge": {"state": "not-executed"},
                "python": {"state": "not-executed"}}
@@ -53,6 +55,7 @@ def summarize(root):
         summary["native"] = {"state": "incomplete"} if not match else dict(
             state=match[1], passed=int(match[2]), failed=int(match[3]),
             ignored=int(match[4]), measured=int(match[5]), filtered=int(match[6]))
+        summary["native"]["failedTests"] = re.findall(r"^test (.+?) \.\.\. FAILED\s*$", text, re.M)
     knowledge = root / "native-knowledge.log"
     if knowledge.exists():
         text = knowledge.read_text(errors="replace")
@@ -78,7 +81,7 @@ def summarize(root):
     (root / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     print("### WP04 executed regression diagnostics")
     for key in ("native", "nativeKnowledge", "python"):
-        detail = {k:v for k,v in summary[key].items() if k not in ("unacquiredEmpiricalCases", "otherFailedStages")}
+        detail = {k:v for k,v in summary[key].items() if k not in ("unacquiredEmpiricalCases", "otherFailedStages", "failedTests")}
         print(f"- {key}: `{json.dumps(detail, sort_keys=True)}`")
     py = summary["python"]
     if "unacquiredEmpiricalCases" in py:

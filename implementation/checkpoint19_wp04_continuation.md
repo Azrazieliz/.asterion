@@ -4,6 +4,44 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
+## Executed WP04 regression recovery and correction (2026-12-10)
+
+This entry supersedes the earlier source-only statements **only for WP04
+source compilation and regression execution**. Other work packages, device
+qualification, full-product acceptance and acquisition are not authorized by
+this entry. The original source-only entries below remain historical.
+
+- [Native regression run 48528185121](https://github.com/Azrazieliz/.asterion/actions/runs/48528185121):
+  native compilation and library build succeeded; 1,235 native cases passed,
+  150 failed. Synthetic Knowledge: 24 executed, 24 errors. Native-backed Python:
+  291 passed, 804 failed, 11 passing subtests. The actual JUnit archive
+  (artifact 16395964001) was downloaded and SHA-256 verified.
+- [Python-only run 48528556066](https://github.com/Azrazieliz/.asterion/actions/runs/48528556066):
+  282 passed, 813 failed, 11 passing subtests. Required native-runtime binding
+  was missing. Independent fixed-grid geometry: 12 passed.
+- The concurrent source correction at `75725670b9b60ecf5fb064c68c3288180edc43d5`
+  restores explicit bounded synthetic grants, native/JS runtime binding,
+  nonduplicated collection and structured evidence. Preserve its work.
+- `ed7dcd7f1d54293427fb12200bb61ec329e73d85` corrects streamed APNG sequence
+  checks to count completed controls instead of retained frames and reports exact
+  native-budget exhaustion dimensions. Its new test initially failed to compile
+  due to a clock equality type; the subsequent `b44ef3af18a09a2b19fe8ec566bc29f1612db3f9`
+  corrects exact clock field comparisons and archive metadata bounds.
+- `13f4a91040444c789feb0f4ba267ff54e8f0e3a8` corrects the verifier's treatment
+  of an omitted empty GLB material catalog without admitting invented materials.
+- `fc7a75aa695f4dab93817bc214a5d3f96e63200e` replaces ambiguous directed
+  square-root bracketing with exact binary64 dyadic comparisons, including
+  subnormal residuals, exact roots and very large values.
+- The existing workflow now publishes native-phase logs and a structured
+  summary before the Python phases, then retains complete final artifacts.
+  Do not count unexecuted tests or absent empirical evidence as passing.
+- Runs 48537870506, 48538431808 and 48538873427 had not completed when this
+  entry was recorded. No corrected native suite pass is asserted.
+- ASRC-008 and the WP04-dependent portions of ASRC-012/013 remain open.
+  WP04 source closure and a validated WP09 integration handoff are **not**
+  asserted. The exact unresolved source and empirical scopes remain below.
+  WP09 and Nexus were not changed.
+
 ## Consolidated independent wet-grid verification correction (2026-12-10)
 
 - G06's existing independently observed fixed, reflecting, whole-cell liquid scope now reconstructs original three-axis metric ownership, exact shared grid lines, four-corner cell incidence, oriented two-triangle covers, and independent material/source-face correspondence, rather than accepting approximate neighbouring seams or producer receipt assertions.

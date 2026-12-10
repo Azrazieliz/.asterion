@@ -38,6 +38,20 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --manifest-path native/Cargo.toml --lib 2>&1 | tee wp04-results/native-regression.log
+      - name: Retain native-phase evidence before Python execution
+        if: always()
+        run: |
+          mkdir -p wp04-results
+          python tests/wp04_regression_diagnostics.py wp04-results >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp04-native-phase-diagnostics
+          path: |
+            wp04-results/native-compile.log
+            wp04-results/native-regression.log
+            wp04-results/summary.json
+          if-no-files-found: error
       - name: Build native library
         id: native-built
         if: ${{ !cancelled() && steps.native-compiled.outcome == 'success' }}
