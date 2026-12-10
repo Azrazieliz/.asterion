@@ -403,15 +403,17 @@ impl<'a> GeometryFrame<'a>{
         for i in 0..=cuts.len(){
             b.charge(drivers.len()as u64+1,c)?;
             let start=if i==0{0.}else{cuts[i-1]};
-            let end=cuts.get(i).copied().unwrap_or(1.);
+            // Each band uses its represented left endpoint. A midpoint
+            // of adjacent binary64 knots can round to the next band.
+            let probe=start;
             let mut affine=seed;
             // Keep each displacement in its original material chart and
             // superpose it over the original rigid pose, never serial warps.
             for motion in drivers.iter().filter(|m|m.effect==Effect::ObservedHinge){
-                affine.overlay(motion,frame,0.5*(start+end));
+                affine.overlay(motion,frame,probe);
             }
             for motion in drivers.iter().filter(|m|m.effect==Effect::Displacement){
-                affine.overlay(motion,frame,0.5*(start+end));
+                affine.overlay(motion,frame,probe);
             }
             if !affine.det().is_finite()||affine.det()<=1e-10{
                 return Err("E_SCOPE: actual piecewise vector material orientation exceeded its admitted domain".into());
@@ -753,7 +755,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         if overlap{return Err("E_CONFLICT: an exclusive clipped vector law overlaps another authored or clipped law".into());}
     }
     let continuous_paint=if program["continuousPaint"]==true{
-        interval::observe(layers,&input["motion"],&actions,&motions,frames,selected,b,c)?
+        interval::observe(layers,&input["motion"],&actions,&motions,frames,selected,max_shift,b,c)?
     }else{Value::Null};
     let old_render=&input["previous"]["render"];
     if prior.is_some()&&(old_render["digestCodec"]!="raw-straight-rgba8-row-major-sha256"||
@@ -1144,6 +1146,42 @@ mod future {
         assert!(run(&program,&input,&mut Budget::new(32<<20,32<<20),&cancel)
             .expect_err("a sampled track does not authenticate the law between images")
             .to_string().contains("exact retargeted paint law"));
+        Ok(())
+    }
+
+    #[test]
+    fn uniform_and_composed_vector_motion_respect_the_original_between_frame_displacement_grant()->Result<()>{
+        let(source,mut program)=vector_fixture();
+        program["continuousPaint"]=json!(true);
+        let times=[(0,1),(1,4),(1,2),(3,4),(1,1)];
+        let rows:Vec<Value>=times.into_iter().map(|(n,d)|json!({
+            "time":{"numerator":n,"denominator":d},"value":[0.,0.],"derivative":[0.,0.]})).collect();
+        let law=|amplitude:f64|json!({
+            "layer":"moving-ink","effect":"displacement","composition":"additive",
+            "periodChoice":{"valid":true},"samples":rows,
+            "continuousDisplacement":{"basis":"harmonic","period":[1,1],"phase":0.,
+                "offset":[-amplitude,0.],"harmonics":[{"order":4,"sin":[0.,0.],"cos":[amplitude,0.]}]}});
+        let c=AtomicBool::new(false);
+        let invoke=|p:&Value,v:&Value|run(p,v,&mut Budget::new(32<<20,32<<20),&c);
+        let mut input=json!({"source":source,"motion":[law(11.)],"actions":[]});
+        // All raster keys are zero, yet actual interior motion reaches 22
+        // pixels under a 20 pixel grant. A rigid translation cannot fold,
+        // but must still satisfy the admitted continuous displacement.
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("composed displacement envelope"));
+        input["motion"]=json!([law(6.),law(6.)]);
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("composed displacement envelope"));
+        input["motion"]=json!([law(4.),law(4.)]);
+        let valid=invoke(&program,&input)?;
+        assert_eq!(valid["observation"]["continuousPaint"]["uniformDisplacementIncluded"],true);
+        assert_eq!(valid["observation"]["continuousPaint"]["continuousComposedDisplacementBound"],20.);
+        assert_eq!(valid["observation"]["continuousPaint"]["scopedDisplacementCombinations"],1);
+        program["frameSampling"]=json!(true);
+        input["frameCount"]=json!(4);input["frame"]=json!(1);
+        assert_eq!(invoke(&program,&input)?["observation"]["rawDigest"],valid["observation"]["nativeRasterDigests"][1]);
+        input["motion"]=json!([law(11.)]);
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("composed displacement envelope"));
+        input["motion"][0]["continuousDisplacement"]=Value::Null;
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("exact retargeted paint law"));
         Ok(())
     }
 
