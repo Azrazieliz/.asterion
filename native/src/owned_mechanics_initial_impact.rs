@@ -266,7 +266,24 @@ fn solve_frictional_block<'a>(contacts:&[&Contact<'a>],metric:&Metric,original:e
         if change<=tolerance*0.125{
             after.copy_from_slice(original.velocity);
             for values in &increments{for (slot,delta) in after.iter_mut().zip(values){b.charge(4,c)?;*slot+=*delta;}}
-            return Ok((impulses,tangents,after,contraction));
+            // Small generalized updates (especially angular ones) do not
+            // imply small physical contact-speed residuals. Screen the
+            // assembled velocity in metres per second before ending the
+            // iteration; the independent source-equation observer still
+            // has final authority over the returned impact.
+            let mut settled=true;
+            for (contact,&load) in contacts.iter().zip(&impulses){
+                b.charge(16,c)?;
+                let mut separation=contact.gradient.time;
+                for &(index,value) in &contact.gradient.coordinates{
+                    b.charge(8,c)?;
+                    separation+=value*after[index];
+                }
+                let residual=separation+contact.restitution*contact.rate.min(0.);
+                settled&=separation.is_finite()&&residual.is_finite()&&separation>=-tolerance&&
+                    residual>=-tolerance&&(load==0.||residual<=tolerance);
+            }
+            if settled{return Ok((impulses,tangents,after,contraction));}
         }
     }
     Err("E_UNIDENTIFIED: simultaneous Coulomb active set did not resolve under the actual bounded coupled work grant".into())
@@ -603,6 +620,36 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
 #[cfg(test)]
 mod fixtures{
     use super::*;
+    #[test]
+    fn small_generalized_updates_do_not_terminate_before_physical_normal_complementarity()->Result<()>{
+        // Actual bounded mixed-block iteration with two coupled normal
+        // rows. First-sweep coordinate updates are all below 1.25e-9,
+        // but the first active contact is still over 5e-8 m/s from rest.
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let empty=Value::Null;
+        let original=expression::State{coordinates:&[0.,0.],velocity:&[-1e-10,-1e-10],time:Some(0.)};
+        let mut program=json!({"frictionSolve":{"maximumIterations":1}});
+        let metric=Metric::parse(&json!({"inverseMass":{"diagonal":[1.,1.]}}),original,&program,&mut b,&cancel)?;
+        let mut source=Vec::new();
+        for (id,coordinates) in [("fixture-long-lever-a",vec![(0,1024.)]),("fixture-long-lever-b",vec![(0,1024.),(1,1024.)])]{
+            let (inverse_mass,direction)=metric.direction(&coordinates,&mut b,&cancel)?;
+            let rate=coordinates.iter().map(|&(i,g)|g*original.velocity[i]).sum();
+            source.push(Contact{id,restitution:0.,equation:&empty,constraint:&empty,binding:&empty,
+                gradient:expression::SparseGradient{coordinates,velocity:Vec::new(),time:0.},
+                direction,inverse_mass,rate,coulomb:false});
+        }
+        let rows=[&source[0],&source[1]];
+        let error=solve_frictional_block(&rows,&metric,original,1e-8,exact(0.),&program,&mut b,&cancel)
+            .err().ok_or("short contact sweep falsely claimed physical complementarity")?;
+        assert!(error.to_string().contains("did not resolve"));
+        program["frictionSolve"]["maximumIterations"]=json!(32);
+        let (loads,_,after,_)=solve_frictional_block(&rows,&metric,original,1e-8,exact(0.),&program,&mut b,&cancel)?;
+        assert!(loads.iter().all(|&load|load>=0.)&&loads[1]>0.);
+        assert!((1024.*after[0]).abs()<=1e-8);
+        assert!((1024.*(after[0]+after[1])).abs()<=1e-8);
+        Ok(())
+    }
+
     fn restitution_fixture(coulomb:bool)->(Value,Value){
         restitution_fixture_with_barrier(coulomb,json!({"op":"constant","value":0.}))
     }
