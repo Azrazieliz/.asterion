@@ -5410,13 +5410,20 @@
         {
           "sha": "a3c21829e9ad59d657a0bbdc39327368ce97d311",
           "scope": "Explicit original surface-domain/vertex authority in authored open-sheet impact/corridor fixtures; metric timeline declarations in three actual readback fixtures",
-          "result": "Source committed; not yet verified by an executed regression archive."
+          "result": "Native 1324 passed, 69 failed; fifteen formerly failing native tests now pass, no new failing native case.",
+          "run": 48547468876
+        },
+        {
+          "sha": "c62507d626fc69fbcee50c959e5cbfb83a511f43",
+          "scope": "Remove newly introduced incompatible collection-name restriction while retaining the genuine nested fold accumulator correction; preserve established explicit index aliases.",
+          "run": 48548179815,
+          "result": "Pushed; full regression not yet observed."
         }
       ],
       "sourceClosure": false,
       "remaining": [
-        "84 failed tests in the complete native library inventory at run 48546344509; inventory includes some shared/non-WP04 failures and is not an exclusive count of WP04 obligations. Independent contact flight rejects remain, including absent authored domain bindings in historical fixtures, unresolved solid/pair and tangent frame certificates, and interval-expression budget failures. The new authored fixture batch is not yet executed.",
-        "Latest checksum-verified complete run 48544978280: 18 non-empirical Python failed stages and 16 synthetic Knowledge errors, including shared K04 and other non-WP04 cases; 96 independently classified empirical cases lack enrolled evidence. Counts are JUnit records, not unique test functions.",
+        "69 failing tests in the complete native library inventory at run 48547468876, including shared/non-WP04 cases. Fifteen formerly failing native cases passed following explicit authored open-sheet domain and timeline declarations. Remaining independent swept contact, frame and force verification, nonlinear surfaces and other executable failures are not waived.",
+        "Latest checksum-verified complete run 48546344509: 20 non-empirical Python failed stages (including seven new collection-name compatibility failures), 14 synthetic Knowledge errors, and 96 separately identified empirical cases lacking enrolled evidence. c62507d removes the unnecessary name restriction but has not yet been certified. Earlier complete run 48545542723 had 17 non-empirical failed stages and 13 synthetic Knowledge errors.",
         "K01: actual bare-body correspondence/fusion and independent source charts, general anatomy/rig induction, alternate pose validation, native equipment card interaction, and complete canonical/clinical/detail/voice/cooperation obligations remain open.",
         "K06: broader source acquisition, exact observed/intervening curve verification, complete retarget/placement contracts, finite/periodic original source reconstruction and source-partition tests remain open.",
         "E03: stereo metric support/leverage, open/folded and nested/hidden topology, exact nonlinear surface/skin and conventional edit/readback, native/held-out appearance and optics remain open.",
@@ -5733,6 +5740,25 @@
             "id": 16405947932,
             "sha256": "2b7d3a8a1f53c7329b7a8d4ff1c43b49b0349155cd058dff962b231784942177",
             "downloadedAndVerified": true
+          },
+          "syntheticKnowledge": {
+            "executed": 24,
+            "passed": 11,
+            "errors": 13
+          },
+          "nativeBackedPython": {
+            "junitRecords": 522,
+            "passedRecords": 409,
+            "passedTests": 389,
+            "passedSubtests": 20,
+            "failed": 113,
+            "unacquiredEmpiricalCases": 96,
+            "otherFailedStages": 17
+          },
+          "fullArtifact": {
+            "id": 16405499930,
+            "sha256": "926f207f3969eb33b7f41d95d4bbf07ddcf86ed134da523cb8b9021a5700a3b4",
+            "downloadedAndVerified": true
           }
         },
         {
@@ -5748,7 +5774,27 @@
             "id": 16405129714,
             "sha256": "6043259331a243695c084b065932e3c55e0f3d19324b38bd9cbffa4bb50b7b40",
             "downloadedAndVerified": true
-          }
+          },
+          "syntheticKnowledge": {
+            "executed": 24,
+            "passed": 10,
+            "errors": 14
+          },
+          "nativeBackedPython": {
+            "junitRecords": 520,
+            "passedRecords": 404,
+            "passedTests": 386,
+            "passedSubtests": 18,
+            "failed": 116,
+            "unacquiredEmpiricalCases": 96,
+            "otherFailedStages": 20
+          },
+          "fullArtifact": {
+            "id": 16405904857,
+            "sha256": "5ebbacefd1a49db4a77c5819bf9e7ea303f4bd8d63df66e7418fa10da767141f",
+            "downloadedAndVerified": true
+          },
+          "scope": "Four prior Character/geometry failures cleared, seven new compatibility failures caused by added collection name restriction; corrected in c62507d."
         },
         {
           "run": 48546344509,
@@ -5764,28 +5810,65 @@
             "sha256": "264558cfd34b0aae19c79cc16546f8d5fd2729a1f2f0fd75357d1d827115ea41",
             "downloadedAndVerified": true
           },
-          "scope": "Native phase executed; hydraulic energy datum check advances to actual swept-shell failure. No closure."
+          "scope": "Native phase executed; hydraulic energy datum check advances to actual swept-shell failure. No closure.",
+          "syntheticKnowledge": {
+            "executed": 24,
+            "passed": 10,
+            "errors": 14
+          },
+          "nativeBackedPython": {
+            "junitRecords": 520,
+            "passedRecords": 404,
+            "passedTests": 386,
+            "passedSubtests": 18,
+            "failed": 116,
+            "unacquiredEmpiricalCases": 96,
+            "otherFailedStages": 20
+          },
+          "fullArtifact": {
+            "id": 16406661299,
+            "sha256": "a075011053f776ddb0ead4d311fe151ba670658e455be3418cf9b5d62cb65263",
+            "downloadedAndVerified": true
+          }
+        },
+        {
+          "run": 48547468876,
+          "head": "a3c21829e9ad59d657a0bbdc39327368ce97d311",
+          "native": {
+            "passed": 1324,
+            "failed": 69,
+            "ignored": 0,
+            "measured": 0,
+            "filtered": 0
+          },
+          "nativePhaseArtifact": {
+            "id": 16407745442,
+            "sha256": "0809ab86599072958e6ed8f85cf81b155198025662d00420f843f3e1238da07d",
+            "downloadedAndVerified": true
+          },
+          "scope": "15 previously failing native cases now passed; no newly failing native test. Python and synthetic Knowledge stages not yet verified for this head."
         }
       ],
       "integrationCandidate": {
-        "sourceHeadObserved": "a3c21829e9ad59d657a0bbdc39327368ce97d311",
+        "sourceHeadObserved": "c62507d626fc69fbcee50c959e5cbfb83a511f43",
         "validatedForClosure": false,
         "sourceWorkPackage": "WP04",
         "scope": "Source candidate only; not a completed WP09 integration handoff.",
-        "latestExecutedNativeHead": "a07eac98e08e18ce7620e3fc2782a151985bbaef",
-        "latestExecutedCompleteRegressionHead": "54ddf382d6a5b6e65c300b2929c14ef461f22f00",
+        "latestExecutedNativeHead": "a3c21829e9ad59d657a0bbdc39327368ce97d311",
+        "latestExecutedCompleteRegressionHead": "a07eac98e08e18ce7620e3fc2782a151985bbaef",
         "interoperability": [
           "Do not promote this checkpoint as source-complete, validated WP04 or final WP09 integration. Preserve all legitimate concurrent ancestors. Pin the source commit separately from any later record-only commit.",
           "Preserve signed K01 identity, body/rig/material, independent equipment, observed originals, stable source and held-out evidence/selection IDs; compatible K06 clips supply exact source clocks, local frames and channels directly to E03/E04 with no recipient adaptation or training.",
           "Keep canonical reduced Rational {numerator:i64,denominator:u64}; zero denominator, unreduced and extraneous fields remain rejected externally. Internal constructed fractions reduce before admission; dyadic barycentric anchors are exact. Numeric sort/unique uses actual represented-real order, not binary64 conversion. Native maps/filters do not bind an accumulator; only fold does. Recompile any affected authored native program closures with the corrected runtime and retain signed provenance.",
           "Independently reconstruct hydraulic floor from original authorized mesh, cell geometry and resident solid displacement at resume. Do not copy forward unverified floor/energy receipts or older pressure journals without per-circuit proof. Explicit authored physical domains and vertex provenance are required, not inferred.",
           "Preserve native ordered original/reconstructed material planes, complete neighbourhood evidence, protected paint, exact native temporal controls and distinct optional conventional exports with independent readback. A failing proof remains a rejection/unresolved state.",
-          "Build the existing asterion-store v0.2.0 rlib/cdylib with native/Cargo.lock; Python package asterion-compute v0.2.0 requires Python >=3.11. Use existing AST/native host interface. No new dependency or public file-format/schema version was introduced by these corrective commits. Do not promote synthetic regressions as evidence acquisition, production competence, mobile performance or acceptance."
+          "Build the existing asterion-store v0.2.0 rlib/cdylib with native/Cargo.lock; Python package asterion-compute v0.2.0 requires Python >=3.11. Use existing AST/native host interface. No new dependency or public file-format/schema version was introduced by these corrective commits. Do not promote synthetic regressions as evidence acquisition, production competence, mobile performance or acceptance.",
+          "Preserve established collection binding precedence and explicit aliases. Do not retain the transient extra distinct-name gate from 1d18dc1; c62507d removes that incompatible restriction while keeping the nested lexical fix."
         ]
       },
       "executedSourceRegression": true,
       "recordScopeClarification": "The repository-wide strict code-only historical phase and full-product execution/qualification flags are not authority to deny the separately owner-authorized and executed WP04 regression runs. WP04 source tests have executed; complete product, acquisition and device acceptance have not."
     },
-    "latestRegressionSourceCheckpoint": "a3c21829e9ad59d657a0bbdc39327368ce97d311"
+    "latestRegressionSourceCheckpoint": "c62507d626fc69fbcee50c959e5cbfb83a511f43"
   }
 }
