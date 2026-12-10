@@ -642,6 +642,12 @@ fn proper_spatial_seat_covers_path(id:&Value,geometry:Option<&Value>,b:&mut Budg
     Ok(false)
 }
 
+fn frame_expression_extent(value:&Value,depth:usize,nodes:&mut usize,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(4,c)?;*nodes=nodes.checked_add(1).ok_or("E_LIMIT: frame expression node count")?;
+    if *nodes>limits[0]||depth>limits[1]{return Err("E_BUDGET: actual original or generated frame expression extent".into());}
+    if let Some(args)=value["args"].as_array(){for row in args{frame_expression_extent(row,depth+1,nodes,limits,b,c)?;}}
+    Ok(())
+}
 pub(super) fn verify_frame_path(program:&Value,inputs:&Value,geometry:Option<&Value>,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual friction frame source constraints")?;let count=source.iter().filter(|row|super::optional(row,"friction").is_some()).count();
     b.charge(source.len()as u64,c)?;if count==0{return Ok(None);}let tolerance=real(&program["frictionSolve"]["basisTolerance"])?;
@@ -705,6 +711,13 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,geometry:Option<&Va
             let first=vectors[0].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual first tangent extent")?;
             let second=vectors[1].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual second tangent extent")?;
             let normal_vector=law["normalVector"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual continuous normal extent")?;let basis=[first.as_slice(),second.as_slice(),normal_vector.as_slice()];
+            // A generated Gram/determinant is larger than each original
+            // basis scalar. First admit every original scalar at its signed
+            // source extent; independently meter the actual derived tree below.
+            let source_limits=[size(&program["maximumExpressionNodes"])?,size(&program["maximumExpressionDepth"])?];
+            for row in basis{for term in row{
+                let mut extent=0;frame_expression_extent(term,0,&mut extent,source_limits,b,c)?;
+            }}
             let id=normal["id"].as_str().ok_or("E_TYPE: source contact identity")?;
             let mut add=|expression:Value,invariant:String,b:&mut Budget|->Result<()>{b.reserve(4096u64.checked_add(id.len()as u64*4).ok_or("E_LIMIT: actual contact invariant identity")?)?;
                 let mut predicate=json!({"id":format!("contact-frame:{index}:{invariant}"),"kind":"equal","compliance":0.,"residualScale":1.,"continuousTolerance":tolerance,
@@ -725,7 +738,22 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,geometry:Option<&Va
             let mut original=json!({"index":index,"id":id,"independentlyBoundToTriangleGeometry":verified_geometry});
             original.as_object_mut().ok_or("E_INVARIANT: actual contact source record")?.insert("friction".into(),actual);originals.push(original);
         }
-        let mut subprogram=serde_json::Map::new();for key in["continuous","maximumExpressionDepth","maximumExpressionNodes"]{subprogram.insert(key.into(),super::copy(&program[key],b,c)?);}
+        let mut subprogram=serde_json::Map::new();subprogram.insert("continuous".into(),super::copy(&program["continuous"],b,c)?);
+        if !predicates.is_empty(){
+            let source_nodes=size(&program["maximumExpressionNodes"])?;
+            let source_depth=size(&program["maximumExpressionDepth"])?;
+            let nodes=source_nodes.checked_mul(15).and_then(|v|v.checked_add(32)).ok_or("E_LIMIT: generated frame invariant extent")?;
+            let depth=source_depth.checked_add(8).ok_or("E_LIMIT: generated frame invariant depth")?;
+            let mut required=0;
+            for row in &predicates{
+                let mut actual=0;frame_expression_extent(&row["expression"],0,&mut actual,[nodes,depth],b,c)?;
+                required=required.max(actual);
+            }
+            subprogram.insert("maximumExpressionDepth".into(),json!(depth));
+            subprogram.insert("maximumExpressionNodes".into(),json!(required));
+        }else{
+            for key in ["maximumExpressionDepth","maximumExpressionNodes"]{subprogram.insert(key.into(),super::copy(&program[key],b,c)?);}
+        }
         let mut subinput=serde_json::Map::new();for key in["trajectory","time","dt","coordinateUnits","clock"]{if let Some(value)=inputs.get(key){subinput.insert(key.into(),super::copy(value,b,c)?);}}
         let tangents_present=!predicates.is_empty();
         subinput.insert("constraints".into(),Value::Array(predicates));

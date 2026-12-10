@@ -349,6 +349,30 @@ pub(crate) fn atan2_range(y:Range,x:Range,b:&mut Budget,c:&AtomicBool)->Result<R
     Ok(if valid{Range::interval(low,high)}else{Range::unknown()})
 }
 pub(super) struct State<'a>{pub coordinate:&'a dyn Fn(usize)->Result<Range>,pub velocity:&'a dyn Fn(usize)->Result<Range>,pub time:Option<Range>}
+// Recognize exact real identities of the original expression, only after
+// every participating operand has been independently evaluated and defined.
+// This retains poles, invalid domains and the signed source expression.
+fn exact_product_identity(a:&Value,z:&Value,subtract:bool)->Option<f64>{
+    fn signed(v:&Value)->(&Value,bool){
+        if v["op"]=="neg" {if let Some(row)=v["args"].as_array().filter(|v|v.len()==1){return (&row[0],true);}}
+        (v,false)
+    }
+    fn factors(v:&Value)->Option<(&Value,&Value,bool)>{
+        let(v,outer)=signed(v);
+        if v["op"]!="mul"{return None;}
+        let args=v["args"].as_array().filter(|v|v.len()==2)?;
+        let(x,sx)=signed(&args[0]);let(y,sy)=signed(&args[1]);
+        Some((x,y,outer^sx^sy))
+    }
+    let(x,y,sa)=factors(a)?;let(p,q,sb)=factors(z)?;let sb=sb^subtract;
+    if sa!=sb&&((x==p&&y==q)||(x==q&&y==p)){return Some(0.);}
+    if sa==sb&&x==y&&p==q&&
+       ((x["op"]=="sin"&&p["op"]=="cos")||(x["op"]=="cos"&&p["op"]=="sin"))&&
+       x["args"].as_array().is_some_and(|v|v.len()==1)&&x["args"]==p["args"]{
+        return Some(if sa{-1.}else{1.});
+    }
+    None
+}
 pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     fn walk(e:&Value,state:&State<'_>,depth:usize,nodes:&mut usize,max_depth:usize,max_nodes:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         b.charge(1,c)?;*nodes=nodes.checked_add(1).ok_or("E_LIMIT: interval expression extent")?;if depth>max_depth||*nodes>max_nodes{return Err("E_BUDGET: actual interval expression extent".into());}
@@ -360,12 +384,52 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
         let one=||->Result<Range>{if values.len()!=1{Err("E_TYPE: interval unary arity".into())}else{Ok(values[0])}};
         let two=||->Result<(Range,Range)>{if values.len()!=2{Err("E_TYPE: interval binary arity".into())}else{Ok((values[0],values[1]))}};
         let result=match op{
-            "add"=>{let mut result=Range::exact(0.);for value in &values{b.charge(1,c)?;result=result.add(*value);}result},
+            "add"=>{
+                let mut live=source.iter().zip(&values).filter(|(_,r)|!r.defined||r.low!=0.||r.high!=0.);
+                let identity=match (live.next(),live.next(),live.next()){
+                    (Some((a,x)),Some((z,y)),None) if x.defined&&y.defined=>{
+                        b.charge(*nodes as u64,c)?;exact_product_identity(a,z,false)
+                    },_=>None,
+                };
+                if let Some(value)=identity{Range::exact(value)}else{
+                    let mut result=Range::exact(0.);for value in &values{b.charge(1,c)?;result=result.add(*value);}result
+                }
+            },
             "mul"=>{if values.len()==2{b.charge(*nodes as u64,c)?;}
                 if values.len()==2&&source[0]==source[1]&&values[0].defined{values[0].square()}
                 else{let mut result=Range::exact(1.);for value in &values{b.charge(1,c)?;result=result.mul(*value);}result}},
-            "sub"=>{let(a,z)=two()?;b.charge(*nodes as u64,c)?;if source[0]==source[1]&&a.defined&&z.defined{Range::exact(0.)}else{a.sub(z)}},
-            "div"=>{let(a,z)=two()?;a.div(z)},"min"=>{let(a,z)=two()?;a.min(z)},"max"=>{let(a,z)=two()?;a.max(z)},
+            "sub"=>{
+                let(a,z)=two()?;b.charge(*nodes as u64,c)?;
+                if a.defined&&z.defined{
+                    if source[0]==source[1]{Range::exact(0.)}
+                    else if let Some(value)=exact_product_identity(&source[0],&source[1],true){Range::exact(value)}
+                    else{a.sub(z)}
+                }else{a.sub(z)}
+            },
+            "div"=>{
+                let(a,z)=two()?;
+                if a.defined&&z.defined&&(z.low>0.||z.high<0.){
+                    b.charge(*nodes as u64,c)?;
+                    if source[0]==source[1]{Range::exact(1.)}
+                    else if z.low>0.&&(a.low>0.||a.high<0.)&&source[1]["op"]=="sqrt"{
+                        let radicand=source[1]["args"].as_array().filter(|v|v.len()==1).map(|v|&v[0]);
+                        let mut matches=0usize;let mut valid=true;
+                        if let Some(r)=radicand{
+                            let terms=if r["op"]=="add"{r["args"].as_array().map(Vec::as_slice)}else{Some(std::slice::from_ref(r))};
+                            if let Some(terms)=terms{for term in terms{
+                                b.charge(*nodes as u64,c)?;
+                                if term["op"]=="mul"&&term["args"].as_array().is_some_and(|v|v.len()==2&&v[0]==source[0]&&v[1]==source[0]){
+                                    matches+=1;
+                                }else{
+                                    let mut recheck=0;let bound=walk(term,state,depth+1,&mut recheck,max_depth,max_nodes,b,c)?;
+                                    valid&=bound.defined&&bound.low==0.&&bound.high==0.;
+                                }
+                            }}else{valid=false;}
+                        }else{valid=false;}
+                        if valid&&matches==1{Range::exact(if a.low>0.{1.}else{-1.})}else{a.div(z)}
+                    }else{a.div(z)}
+                }else{a.div(z)}
+            },"min"=>{let(a,z)=two()?;a.min(z)},"max"=>{let(a,z)=two()?;a.max(z)},
             "atan2"=>{let(y,x)=two()?;atan2_range(y,x,b,c)?},
             "neg"|"sqrt"|"sin"|"cos"|"exp"|"log"|"sinc-sqrt"|"cos-sqrt"=>unary(op,one()?,b,c)?,
             _=>return Err("E_UNSUPPORTED: actual interval expression opcode".into()),
@@ -482,4 +546,31 @@ fn evaluate_direction(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Res
     }
     let mut nodes=0;
     walk(e,state,acceleration,seed,0,&mut nodes,[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?],b,c)
+}
+
+#[cfg(test)]
+mod exact_frame_dependency_regressions{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn exact_positive_normalization_and_rotating_frame_preserve_domain_checks(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        let state=State{coordinate:&|_|Ok(Range::interval(1.,2.)),velocity:&|_|Ok(Range::exact(0.)),time:Some(Range::interval(0.,1.))};
+        let p=json!({"maximumExpressionNodes":512,"maximumExpressionDepth":32});
+        let q=json!({"op":"coordinate","index":0});
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let sq=|v:&Value|e("mul",vec![v.clone(),v.clone()]);
+        let norm=e("div",vec![q.clone(),e("sqrt",vec![e("add",vec![json!(0.),sq(&q),json!(0.)])])]);
+        let result=evaluate(&norm,&state,&p,&mut b,&c).unwrap();
+        assert_eq!((result.low,result.high),(1.,1.));
+        let sin=e("sin",vec![json!({"op":"time"})]);let cos=e("cos",vec![json!({"op":"time"})]);
+        let gram=e("add",vec![sq(&sin),sq(&cos),json!(0.)]);
+        let result=evaluate(&gram,&state,&p,&mut b,&c).unwrap();
+        assert_eq!((result.low,result.high),(1.,1.));
+        let det=e("sub",vec![sq(&cos),e("mul",vec![sin.clone(),e("neg",vec![sin.clone()])])]);
+        let result=evaluate(&det,&state,&p,&mut b,&c).unwrap();
+        assert_eq!((result.low,result.high),(1.,1.));
+        let crossing=State{coordinate:&|_|Ok(Range::interval(-1.,1.)),velocity:&|_|Ok(Range::exact(0.)),time:None};
+        assert!(!evaluate(&norm,&crossing,&p,&mut b,&c).unwrap().defined);
+    }
 }
