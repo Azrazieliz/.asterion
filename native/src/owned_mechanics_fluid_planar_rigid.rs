@@ -198,8 +198,8 @@ impl Binding{
         let mut shift=h.translate(state.position);shift[h.vertical]=p.vertical;
         Ok(occupancy::RigidPose{centre:self.policy.centre,chart:p.chart,shift})
     }
-    pub(super) fn transport_face_openings(&self,h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)
-        ->Result<std::collections::BTreeMap<(usize,usize),Range>>{
+    pub(super) fn transport_face_openings(&self,h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],baffles:&grid::BarrierMap,b:&mut Budget,c:&AtomicBool)
+        ->Result<grid::HullOpenings>{
         let Some(policy)=self.policy.free_surface else{return Ok(Default::default());};
         let pose=self.pose(h,state)?;
         let (original,_,_)=h.geometry.cross_column_authority();
@@ -239,8 +239,26 @@ impl Binding{
                 Range::interval(open.low.max(0.),open.high.min(1.))
             };
             if !directed.defined{return Err("E_EVIDENCE: independently cut original hull section cannot certify a valid conservative open fraction".into());}
+            let key=(face.lane,h.cells[face.a]);
+            let lateral=if let Some(wall)=baffles.get(&key){
+                let partial=wall.bypass.filter(|shape|shape.exact_plane==Some(face.level))
+                    .ok_or("E_EVIDENCE: joint wet-face transport needs an exact original partial stationary baffle")?;
+                let [lo,hi]=partial.blocked;
+                if wall.allows_overflow||lo<face.strip[0]||hi>face.strip[1]||width.low!=partial.face_width||
+                    width.high!=partial.face_width||[face.a,face.z].into_iter().any(|i|bed[h.cells[i]]<wall.bottom)||
+                    head.high>wall.top{
+                    return Err("E_EVIDENCE: actual baffle and rigid hull do not share one verified full-height wet ribbon".into());
+                }
+                // Cutting the ACTUAL original shell over the baffle's
+                // exact strip at the upper wet-head enclosure bounds every
+                // admitted common wetted area, not only an intersection
+                // of their smoothed scalar flow fractions.
+                let common=occupancy::rigid_wet_section_area(original,k,face.level,(t,partial.blocked),pose,
+                    h.vertical,floor,head.high,b,c)?;
+                Some((partial,common))
+            }else{None};
             b.reserve(160)?;
-            result.insert((face.lane,h.cells[face.a]),directed);
+            result.insert(key,grid::HullOpening::verified(directed,lateral)?);
         }
         Ok(result)
     }
@@ -287,6 +305,7 @@ impl Binding{
             r.low<=h.columns[0].extents[k][0]||r.high>=h.columns[h.columns.len()-1].extents[k][1]}){
             return Err("E_EVIDENCE: whole rotating hull may leave original hydraulic containment at a continuous path point".into());
         }
+        clear_stationary_obstacles(extent,&h.stationary_obstacles,b,c)?;
         for (i,col) in h.columns.iter().enumerate(){
             b.charge(110,c)?;
             if (0..2).any(|k|extent[h.axes[k]].high<col.extents[k][0]||extent[h.axes[k]].low>col.extents[k][1]){continue;}
@@ -301,6 +320,39 @@ impl Binding{
         }
         Ok(())
     }
+}
+// Exact physical replay integrates a linear velocity and uses a proper
+// rotation. The entire displacement lies in this outward interval,
+// independently of any intermediate rendered or transport sample.
+fn hold_translation(old:[f64;3],end:[f64;3],v0:[f64;3],v1:[f64;3],dt:f64)->V{
+    std::array::from_fn(|k|{
+        let r=e(old[k]).add(Range::interval(0.,dt).mul(Range::interval(v0[k].min(v1[k]),v0[k].max(v1[k]))));
+        if r.defined{Range::interval(r.low.min(end[k]),r.high.max(end[k]))}else{r}
+    })
+}
+fn clear_stationary_obstacles(extent:V,obstacles:&[V],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for obstacle in obstacles{
+        b.charge(96,c)?;
+        if !(0..3).any(|k|extent[k].defined&&obstacle[k].defined&&
+            (extent[k].high<obstacle[k].low||obstacle[k].high<extent[k].low)){
+            return Err("E_EVIDENCE: continuous physical hold may intersect an original stationary baffle".into());
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+fn original_stationary_baffle_checks_whole_rigid_hold_not_only_both_keys(){
+    let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+    let box_at=|shift:V|shift.map(|x|x.add(Range::interval(-0.03125,0.03125)));
+    let wall=[[e(0.125),Range::interval(-0.25,0.25),Range::interval(-0.25,0.25)]];
+    let still=[e(0.);3];
+    assert!(clear_stationary_obstacles(box_at(still),&wall,&mut b,&c).is_ok());
+    // x(t)= t*(1-t) leaves and returns to the same admitted key.
+    let sweep=hold_translation([0.;3],[0.;3],[1.,0.,0.],[-1.,0.,0.],1.);
+    assert!(clear_stationary_obstacles(box_at(sweep),&wall,&mut b,&c).is_err());
+    let far=[[e(0.125),Range::interval(0.5,0.75),Range::interval(-0.25,0.25)]];
+    assert!(clear_stationary_obstacles(box_at(sweep),&far,&mut b,&c).is_ok());
 }
 fn project_point(p:[f64;3],pose:occupancy::RigidPose,policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
     let source=RationalVertex::rigid_chart_binary64(p,pose.centre,pose.chart,b,c)?;
@@ -524,10 +576,7 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&mut [[f64;
             }
             let next=if let Some(proposed)=proposed{proposed}else{sample(1.,b)?};
             let end=route.pose(h,next)?;
-            let sweep=std::array::from_fn(|k|{
-                let r=e(old_pose.shift[k]).add(Range::interval(0.,dt).mul(Range::interval(v0[k].min(velocity[k]),v0[k].max(velocity[k]))));
-                if r.defined{Range::interval(r.low.min(end.shift[k]),r.high.max(end.shift[k]))}else{r}
-            });
+            let sweep=hold_translation(old_pose.shift,end.shift,v0,velocity,dt);
             route.clearance(h,sweep,water,bed,b,c)?;
             let mut measured=Wrench::zero();
             for (i,w) in fluid.iter().enumerate(){

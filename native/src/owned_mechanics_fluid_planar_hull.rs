@@ -99,6 +99,82 @@ pub(super) struct Hull<'a>{
     pub name:&'a str,pub entry:State,axes:[usize;2],vertical:usize,cells:Vec<usize>,columns:Vec<Column>,faces:Vec<Face>,
     geometry:displacement::Proof,bindings:Vec<(usize,usize,f64)>,extent:[[f64;2];3],limits:[[f64;2];2],
     area:f64,spec:Spec,spacing:[f64;2],bearing:Option<bearing::Binding>,rigid:Option<rigid::Binding>,
+    stationary_obstacles:Vec<[Range;3]>,
+}
+// Only complete, independently signed static lateral baffle primitives
+// can become physical hold obstacles. The separate hydraulic binding still
+// verifies their original rectangles against the exact shared grid faces.
+fn bind_stationary_obstacles(geometry:&Value,baffles:&Value,hull:&str,liquid:&str,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<[Range;3]>>{
+    use std::collections::BTreeSet;
+    let triangles=array(&geometry["triangles"])?;
+    let vertices=array(&geometry["vertices"])?;
+    let result=b.with_live_scope(|b|->Result<_>{
+        let mut wanted=BTreeSet::new();
+        if !baffles.is_null(){
+            if triangles.len()>size(&program["collision"]["maximumTriangles"])?||
+                vertices.len()>size(&program["collision"]["maximumVertices"])?{
+                return Err("E_BUDGET: original stationary physical hold obstacle geometry".into());
+            }
+            for row in array(baffles)?{
+                let component=row["component"].as_str().filter(|v|!v.is_empty()&&*v!=hull&&*v!=liquid)
+                    .ok_or("E_BINDING: independent stationary physical obstacle owner")?;
+                if geometry["surfacePhysics"][component]["domain"]!="surface"{
+                    return Err("E_SCOPE: stationary lateral obstacles require an original surface domain".into());
+                }
+                let faces=array(&row["triangles"])?;
+                if faces.len()!=2{return Err("E_BINDING: original stationary obstacle face pair".into());}
+                for face in faces{
+                    b.charge(72,c)?;b.reserve(96)?;
+                    if !wanted.insert((component,size(face)?)){
+                        return Err("E_BINDING: original stationary physical obstacle face is reused".into());
+                    }
+                }
+            }
+        }
+        let mut seen=BTreeSet::new();let mut result=Vec::new();
+        b.reserve(bytes(wanted.len(),std::mem::size_of::<[Range;3]>())?)?;
+        result.try_reserve_exact(wanted.len())?;
+        for face in triangles{
+            b.charge(48,c)?;
+            let component=face["source"]["component"].as_str().ok_or("E_BINDING: original planar hull collision component")?;
+            if component==hull||component==liquid{continue;}
+            if !wanted.remove(&(component,size(&face["source"]["triangle"])?))||real(&face["thickness"])?!=0.{
+                return Err("E_SCOPE: planar hull cannot ignore original obstructing collision surfaces".into());
+            }
+            let corners=array(&face["vertices"])?;
+            if corners.len()!=3{return Err("E_BINDING: exact stationary physical obstacle triangle".into());}
+            let mut low=[f64::INFINITY;3];let mut high=[f64::NEG_INFINITY;3];
+            for index in corners{
+                b.charge(128,c)?;
+                let index=size(index)?;
+                let vertex=vertices.get(index).ok_or("E_BINDING: original stationary physical obstacle corner")?;
+                let xyz=array(&vertex["position"])?;
+                if vertex["source"]["component"]!=component||xyz.len()!=3{
+                    return Err("E_BINDING: exact independent original stationary obstacle XYZ source".into());
+                }
+                // Initially admit only finite literal world metres, never
+                // a sampled position of a driven or time-based expression.
+                for k in 0..3{
+                    let q=real(&xyz[k])?;
+                    low[k]=low[k].min(q);high[k]=high[k].max(q);
+                }
+                if !seen.contains(&index){b.reserve(64)?;seen.insert(index);}
+            }
+            result.push(std::array::from_fn(|k|Range::interval(low[k],high[k])));
+        }
+        if !wanted.is_empty(){return Err("E_BINDING: missing signed original stationary physical obstacle face".into());}
+        for (i,v) in vertices.iter().enumerate(){
+            b.charge(48,c)?;
+            let component=v["source"]["component"].as_str().ok_or("E_BINDING: original planar hull collision component")?;
+            if component!=hull&&component!=liquid&&!seen.contains(&i){
+                return Err("E_SCOPE: planar hull cannot ignore original obstructing collision surfaces".into());
+            }
+        }
+        Ok(result)
+    })?;
+    b.reserve(bytes(result.capacity(),std::mem::size_of::<[Range;3]>())?)?;
+    Ok(result)
 }
 impl<'a> Hull<'a>{
     pub(super) fn read(input:&'a Value,program:&Value,vertical:usize,bindings:&[Value],positions:&[f64],velocity:&[f64],
@@ -109,11 +185,28 @@ impl<'a> Hull<'a>{
             return Ok(None);
         }
         if input["periodic"]!=false||vertical>=3||channel["grid"].is_null()||channel["energyVerification"].is_null()||
-            channel["momentumVerification"].is_null()||!channel["grid"]["stationaryBaffles"].is_null()||
+            channel["momentumVerification"].is_null()||
             !channel["immersedFleet"].is_null()||!channel["immersedParticle"].is_null()||!channel["movingBottomCoupling"].is_null(){
             return Err("E_SCOPE: planar immersed solid needs one independent original shared unbaffled liquid domain".into());
         }
         let spec=Spec::read(raw,program,b,c)?;
+        // This admits only candidates for the later original-geometry
+        // exact wet-strip disjointness and shared-flux verification.
+        let baffles=&channel["grid"]["stationaryBaffles"];
+        if !baffles.is_null(){
+            if !spec.rigid.is_some_and(|p|p.free_surface_error().is_some())||
+                program["fluid"]["allowOriginalStationaryLateralBypass"]!=true{
+                return Err("E_SCOPE: original stationary lateral baffles require signed six-axis free-surface hull authority".into());
+            }
+            let rows=array(baffles)?;
+            if rows.is_empty(){return Err("E_BINDING: original stationary lateral baffles cannot be empty".into());}
+            for row in rows{
+                b.charge(32,c)?;
+                if row["allowLateralBypass"]!=true||(!row["allowOvertopping"].is_null()&&row["allowOvertopping"]!=false){
+                    return Err("E_SCOPE: mixed hull transport admits only original stationary non-overtopping lateral baffles".into());
+                }
+            }
+        }
         let policy=&program["fluid"]["immersedParticlePolicy"];
         let name=raw["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: actual planar hull surface identity")?;
         let liquid=channel["component"].as_str().ok_or("E_BINDING: actual planar hull liquid surface identity")?;
@@ -133,13 +226,7 @@ impl<'a> Hull<'a>{
             if cells.last().is_some_and(|p|*p>=cell){return Err("E_BINDING: complete strictly ordered native planar cell rectangle".into());}
             cells.push(cell);
         }
-        for kind in ["vertices","triangles"]{
-            for v in array(&input["collisionGeometry"][kind])?{
-                b.charge(48,c)?;
-                let body=v["source"]["component"].as_str().ok_or("E_BINDING: original planar hull collision component")?;
-                if body!=name&&body!=liquid{return Err("E_SCOPE: planar hull cannot ignore original obstructing collision surfaces".into());}
-            }
-        }
+        let stationary_obstacles=bind_stationary_obstacles(&input["collisionGeometry"],baffles,name,liquid,program,b,c)?;
         let baseline=resume.as_ref().map(|r|r.originals);
         let mut entry=if let Some(row)=&resume{
             if row.originals.len()!=positions.len(){return Err("E_BINDING: exact original planar hull source extent".into());}
@@ -197,7 +284,7 @@ impl<'a> Hull<'a>{
                 geometry.cross_column_authority().0,spec.mass,&raw["spatialRigidResponse"],b,c)?)
         }else{None};
         Ok(Some(Self{name,entry,axes,vertical,cells,columns:Vec::new(),faces:Vec::new(),geometry,bindings:route,
-            extent,limits:[[0.;2];2],area:0.,spec,spacing:[0.;2],bearing,rigid}))
+            extent,limits:[[0.;2];2],area:0.,spec,spacing:[0.;2],bearing,rigid,stationary_obstacles}))
     }
     pub(super) fn locate(&mut self,grid:&Value,origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
         let columns=size(&grid["columns"])?;let rows=size(&grid["rows"])?;
@@ -277,10 +364,10 @@ impl<'a> Hull<'a>{
     pub(super) fn has_rigid_transport_apertures(&self)->bool{
         self.spec.rigid.is_some_and(|r|r.free_surface_error().is_some())
     }
-    pub(super) fn transport_face_openings(&self,state:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)
-        ->Result<std::collections::BTreeMap<(usize,usize),Range>>{
+    pub(super) fn transport_face_openings(&self,state:State,water:&[[f64;4]],bed:&[f64],baffles:&grid::BarrierMap,b:&mut Budget,c:&AtomicBool)
+        ->Result<grid::HullOpenings>{
         if !self.has_rigid_transport_apertures(){return Ok(Default::default());}
-        self.rigid.as_ref().ok_or("E_BINDING: original free rigid body aperture owner")?.transport_face_openings(self,state,water,bed,b,c)
+        self.rigid.as_ref().ok_or("E_BINDING: original free rigid body aperture owner")?.transport_face_openings(self,state,water,bed,baffles,b,c)
     }
     pub(super) fn free_surface_transport_potential(&self,state:State,cell:usize,floor:f64,depth:[f64;2],datum:f64,
         b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
