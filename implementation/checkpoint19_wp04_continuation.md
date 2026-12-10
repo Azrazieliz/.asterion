@@ -1,8 +1,9 @@
 # WP04 — Character, spatial geometry, Motion and Animation
 
 Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
-Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
-continuation. No other branch is merged or changed.
+Dedicated branch: `implementation/wp04-geometry-motion`. Originally a source-only
+continuation; authorized WP04 regression execution is now recorded below. No
+other branch is merged or changed.
 
 ## Executed source-regression results and integration hold (2026-12-10)
 
@@ -17,6 +18,9 @@ Actual retained evidence, not authored-test claims:
 | [48539915366](https://github.com/Azrazieliz/.asterion/actions/runs/48539915366) | 57874399 | 1277 | 112 | native-phase observation only |
 | [48540112145](https://github.com/Azrazieliz/.asterion/actions/runs/48540112145) | e3f5045d | 1283 | 107 | native-phase observation only |
 | [48540220561](https://github.com/Azrazieliz/.asterion/actions/runs/48540220561) | c188ff95 | 1284 | 106 | 300 / 199 |
+| [48540337180](https://github.com/Azrazieliz/.asterion/actions/runs/48540337180) | 565bfe30 | 1287 | 103 | 300 / 199 |
+| [48540642408](https://github.com/Azrazieliz/.asterion/actions/runs/48540642408) | acd4e523 | 1288 | 103 | native-phase observation only |
+| [48540703708](https://github.com/Azrazieliz/.asterion/actions/runs/48540703708) | dd6f978c | 1288 | 103 | native-phase observation only |
 
 The first full run collected duplicate imported cases; later Python counts
 use deduplicated collection. At aa1a9d86 the actual JUnit records are 510:
@@ -52,7 +56,20 @@ concurrent native constructor change preserves the exact authored owned
 contract at signing and rejects a divergent declaration. These changes have
 not yet completed their regression runs at this observation.
 
-Latest observed source head: `dd6f978c9166cc9b7eb64955ea0ad3cd5d349389`. The following record update itself
+The subsequent 565bfe30 complete artifact 16403776594 has verified SHA-256
+`5cc4464505c8772cd052e3dc3acdfd9f03b49e1e7132fae3d4ff6aecc7faa68f`.
+It records 1,287 native passes, 103 native failures, 24 synthetic Knowledge
+errors, 300 ordinary Python passes, 199 failures and 11 passing subtests.
+Of the 199 failures, 96 lack empirical evidence and 103 are other failures.
+The checksum-verified native-phase artifact 16401984722 records 1,288 passes,
+103 failures, zero ignored and zero filtered cases for dd6f978c. The subsequent
+6974ba34 reconciles exact signed-contract admission with legitimate legacy typed
+serialization and fixes ordinary versus resumed no-event mechanics result
+schema parity. Run 48541426162 compiled its native regression binary; full
+execution was not yet certified at this evidence checkpoint. No acceptance
+predicates are relaxed and no unrelated branch is changed.
+
+Latest observed source head: `6974ba34556974dd6d93ec59f8bddc0b2090b56c`. The following record update itself
 does not change operative source. No source-closure or WP09 acceptance claim.
 ASRC-008 and the WP04-dependent portions of ASRC-012/013 remain open.
 WP09 must retain exact K01 scene and independently signed original/held-out
