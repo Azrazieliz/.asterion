@@ -40,6 +40,10 @@ fn wet(h:&Hull<'_>,rise:f64,p:WaterColumn,surface:Policy,b:&mut Budget,c:&Atomic
     wet_at(h,State{position:[0.;2],velocity:[0.;2],vertical:Some(buoyancy::Phase{displacement:rise,speed:0.}),yaw:None,rigid:None},0,p,surface,b,c)
 }
 fn wet_at(h:&Hull<'_>,state:State,index:usize,p:WaterColumn,surface:Policy,b:&mut Budget,c:&AtomicBool)->Result<Wet>{
+    wet_at_precision(h,state,index,p,surface,false,b,c)
+}
+fn wet_at_precision(h:&Hull<'_>,state:State,index:usize,p:WaterColumn,surface:Policy,projection:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<Wet>{
     let rise=state.height();
     let (source,volume,_)=h.geometry.cross_column_authority();
     let spatial=h.cells.len()>1;
@@ -82,7 +86,12 @@ fn wet_at(h:&Hull<'_>,state:State,index:usize,p:WaterColumn,surface:Policy,b:&mu
     for _ in 0..surface.iterations{
         b.charge(96,c)?;
         let span=e(hi).sub(e(lo));
-        if span.defined&&span.high<=surface.error&&!spatial{break;}
+        // Signed tolerances bound physical volume/work, but a visible
+        // source key is rebound by exact binary64 equality. Keep tightening
+        // the same independently proved capacity bracket for that projection,
+        // within the original work/iteration grant and without reading an
+        // authored target height.
+        if span.defined&&span.high<=surface.error&&!spatial&&!projection{break;}
         let middle=lo+0.5*(hi-lo);
         if !(lo<middle&&middle<hi){break;}
         let lost=sample(middle,b)?[0];
@@ -215,7 +224,7 @@ pub(super) fn beds(h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],policy:Po
 pub(super) fn render_wet(h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Value)>{
     if h.cells.len()>1{return columns::render(h,state,water,bed,policy,true,b,c);}
     let p=h.water_column(0,water,bed)?;
-    let x=wet(h,state.height(),p,policy,b,c)?;
+    let x=wet_at_precision(h,state,0,p,policy,true,b,c)?;
     b.reserve(8192)?;
     let witness=json!({"schema":"asterion.native-floating-hull-wet-state/1","originalCell":h.cells[0],
         "verticalDisplacementMetres":state.height(),"actualWaterOnlyDepthMetres":p.water_depth,

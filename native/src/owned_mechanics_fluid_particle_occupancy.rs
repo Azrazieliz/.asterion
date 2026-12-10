@@ -69,11 +69,78 @@ pub(in super::super::super) fn rigid_column(triangles:&[Triangle],column:Column,
 /// Exact half-space intersections with the current free surface and all
 /// horizontal cell sides. Signed first moments are about the transformed
 /// mass centre: the common translation cancels exactly.
+#[cfg(test)]
 pub(in super::super::super) fn rigid_wet_column(triangles:&[Triangle],column:Column,pose:RigidPose,vertical:usize,head:f64,
     b:&mut Budget,c:&AtomicBool)->Result<[Range;4]>{
     with_rigid_column(triangles,column,pose,vertical,Some(head),b,c,|shell,b|{
         observed_spatial_moments(shell,pose.centre.map(|q|Some((0.,q))),b,c)
     })
+}
+/// An exact original posed shell intersected with one admitted horizontal
+/// column. The rational half-spaces commute; close the lateral shell once
+/// with the same oriented caps, then cut each requested head independently.
+pub(in super::super::super) struct RigidWetColumn{
+    shell:Shell,vertical:usize,pose:RigidPose,resident:u64,
+}
+impl RigidWetColumn{
+    pub(in super::super::super) fn prepare(triangles:&[Triangle],column:Column,pose:RigidPose,vertical:usize,
+        b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        column.check()?;
+        if triangles.len()<4||vertical>=3||column.axes.contains(&vertical)||pose.shift.iter().any(|v|!v.is_finite()){
+            return Err("E_BINDING: actual original spatial rigid hull and directed water-column moment".into());
+        }
+        let (shell,resident)=b.with_live_scope(|b|->Result<_>{
+            b.reserve(bytes(triangles.len(),128)?)?;
+            let mut shell=Vec::new();shell.try_reserve_exact(triangles.len())?;
+            // Each exact original material vertex depends only on this pose,
+            // not which incident face names it. Share that exact construction
+            // without altering the oriented source incidence.
+            let mut posed=std::collections::BTreeMap::<[u64;3],RationalVertex>::new();
+            for triangle in triangles{
+                let mut face=Vec::new();
+                for point in triangle{
+                    let key=point.map(f64::to_bits);
+                    b.charge(u64::from(posed.len().max(1).ilog2()+1)*48,c)?;
+                    if let std::collections::btree_map::Entry::Vacant(slot)=posed.entry(key){
+                        let vertex=original_vertex(*point,Some(Orient::Rigid(pose)),b,c)?;
+                        b.reserve(vertex.resident_bytes()?.checked_add(128).ok_or("E_LIMIT: actual posed wet-shell vertex")?)?;
+                        slot.insert(vertex);
+                    }
+                    append(&mut face,posed.get(&key).ok_or("E_INVARIANT: actual posed wet-shell vertex")?,b,c)?;
+                }
+                shell.push(face);
+            }
+            for (i,&axis) in column.axes.iter().enumerate(){
+                if shell.is_empty(){break;}
+                let [lo,hi]=column.extents[i];
+                shell=clip(shell,axis,lo,pose.shift[axis],Ordering::Greater,b,c)?;
+                if shell.is_empty(){break;}
+                shell=clip(shell,axis,hi,pose.shift[axis],Ordering::Less,b,c)?;
+            }
+            let mut size=bytes(shell.capacity(),32)?;
+            for face in &shell{
+                size=size.checked_add(bytes(face.capacity(),32)?).ok_or("E_LIMIT: exact retained lateral shell")?;
+                for point in face{
+                    b.charge(16,c)?;
+                    size=size.checked_add(point.resident_bytes()?).ok_or("E_LIMIT: exact retained lateral vertex")?;
+                }
+            }
+            Ok((shell,size))
+        })?;
+        b.reserve(resident)?;
+        Ok(Self{shell,vertical,pose,resident})
+    }
+    pub(in super::super::super) fn at_head(&self,head:f64,b:&mut Budget,c:&AtomicBool)->Result<[Range;4]>{
+        if !head.is_finite(){return Err("E_BINDING: finite original rigid column free-surface cut".into());}
+        b.with_live_scope(|b|{
+            // Each head starts from the same immutable metered lateral
+            // shell: an older query can never erode a newer fluid column.
+            b.charge(self.resident,c)?;
+            b.reserve(self.resident)?;
+            let shell=clip(self.shell.clone(),self.vertical,head,self.pose.shift[self.vertical],Ordering::Less,b,c)?;
+            observed_spatial_moments(&shell,self.pose.centre.map(|q|Some((0.,q))),b,c)
+        })
+    }
 }
 /// Material-volume moments about the moving mass centre, preserving
 /// quadratic drag integration in a closed exact wetted clipped shell.
@@ -500,6 +567,7 @@ pub(in super::super::super) fn rigid_section(triangles:&[Triangle],axis:usize,le
 /// Integrate clipped hydrostatic cap load or its moment about the actual
 /// moving mass centre. The pressure/lever product is quadratic on each
 /// original cap triangle, so separate centroid products are forbidden.
+#[cfg(test)]
 pub(in super::super::super) fn rigid_wet_cap(triangles:&[Triangle],axis:usize,level:f64,strip:(usize,[f64;2]),pose:RigidPose,
     vertical:usize,head:f64,arm:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if vertical>=3||axis>=3||strip.0>=3||axis==strip.0||axis==vertical||strip.0==vertical||
@@ -508,6 +576,18 @@ pub(in super::super::super) fn rigid_wet_cap(triangles:&[Triangle],axis:usize,le
     }
     section_measure(triangles,axis,level,pose.shift[axis],Some((strip.0,strip.1,pose.shift[strip.0])),
         Some((vertical,head,pose.shift[vertical])),Some(Orient::Rigid(pose)),arm.map(|k|(k,pose.centre[k])),None,b,c)
+}
+/// Force and both pressure-weighted transverse arms from one actual
+/// clipped cap ring. The separately integrated original exterior still
+/// adjudicates the resulting wrench.
+pub(in super::super::super) fn rigid_wet_cap_load(triangles:&[Triangle],axis:usize,level:f64,strip:(usize,[f64;2]),pose:RigidPose,
+    vertical:usize,head:f64,b:&mut Budget,c:&AtomicBool)->Result<[Range;3]>{
+    if vertical>=3||axis>=3||strip.0>=3||axis==strip.0||axis==vertical||strip.0==vertical{
+        return Err("E_BINDING: original rotating wet-cap load requires distinct physical section axes".into());
+    }
+    let arms=[None,Some((strip.0,pose.centre[strip.0])),Some((vertical,pose.centre[vertical]))];
+    section_measures(triangles,axis,level,pose.shift[axis],Some((strip.0,strip.1,pose.shift[strip.0])),
+        Some((vertical,head,pose.shift[vertical])),Some(Orient::Rigid(pose)),arms,None,b,c)
 }
 /// Solid occupancy of an actual vertical hydraulic opening, not a
 /// hydrostatic pressure integral. Clip both bed and head before projecting.
@@ -522,6 +602,11 @@ pub(in super::super::super) fn rigid_wet_section_area(triangles:&[Triangle],axis
 }
 fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:Option<(usize,[f64;2],f64)>,
     wet:Option<(usize,f64,f64)>,yaw:Option<Orient>,arm:Option<(usize,f64)>,area_above:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    section_measures(triangles,axis,level,offset,strip,wet,yaw,[arm],area_above,b,c).map(|p|p[0])
+}
+fn section_measures<const N:usize>(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:Option<(usize,[f64;2],f64)>,
+    wet:Option<(usize,f64,f64)>,yaw:Option<Orient>,arms:[Option<(usize,f64)>;N],area_above:Option<f64>,
+    b:&mut Budget,c:&AtomicBool)->Result<[Range;N]>{
     b.with_live_scope(|b|{
         let plane=RationalPlane::axis_pullback(axis,level,offset,b,c)?;
         b.reserve(plane.resident_bytes()?)?;
@@ -555,7 +640,7 @@ fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:O
             }
             b.release(resident);
         }
-        if points.len()<3{return Ok(Range::exact(0.));}
+        if points.len()<3{return Ok([Range::exact(0.);N]);}
         let corners:Vec<_>=points.into_iter().collect();
         b.reserve(bytes(corners.len(),96)?)?;
         // A grazing source edge may contain several split vertices.
@@ -564,7 +649,7 @@ fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:O
         for next in &corners[2..]{
             if RationalVertex::orientation(&corners[0],&corners[1],next,axis,b,c)?!=Ordering::Equal{area_possible=true;break;}
         }
-        if !area_possible{return Ok(Range::exact(0.));}
+        if !area_possible{return Ok([Range::exact(0.);N]);}
         let mut ring=cap(corners,axis,Ordering::Less,b,c)?;
         if let Some((other,[lo,hi],shift))=strip{
             if other==axis||other>=3||lo>=hi{return Err("E_BINDING: natural rectangular grid interface strip".into());}
@@ -573,69 +658,83 @@ fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:O
             b.reserve(lower.resident_bytes()?.checked_add(upper.resident_bytes()?).ok_or("E_LIMIT: exact grid interface strip limits")?)?;
             ring=clip_open_face(ring,&lower,Ordering::Greater,true,b,c)?;
             ring=clip_open_face(ring,&upper,Ordering::Less,true,b,c)?;
-            if ring.len()<3{return Ok(Range::exact(0.));}
+            if ring.len()<3{return Ok([Range::exact(0.);N]);}
         }
         if let Some((vertical,head,rise))=wet{
             let surface=RationalPlane::axis_pullback(vertical,head,rise,b,c)?;
             b.reserve(surface.resident_bytes()?)?;
             ring=clip_open_face(ring,&surface,Ordering::Less,true,b,c)?;
-            if ring.len()<3{return Ok(Range::exact(0.));}
+            if ring.len()<3{return Ok([Range::exact(0.);N]);}
             if let Some(floor)=area_above{
                 let bed=RationalPlane::axis_pullback(vertical,floor,rise,b,c)?;
                 b.reserve(bed.resident_bytes()?)?;
                 ring=clip_open_face(ring,&bed,Ordering::Greater,true,b,c)?;
-                if ring.len()<3{return Ok(Range::exact(0.));}
+                if ring.len()<3{return Ok([Range::exact(0.);N]);}
             }
         }
-        let mut area=Range::exact(0.);
+        let e=Range::exact;
+        let mut measures=[e(0.);N];
         for i in 1..ring.len()-1{
-            let [lo,hi]=RationalVertex::projected_area_bounds([&ring[0],&ring[i],&ring[i+1]],axis,b,c)?;
-            let mut measure=Range::interval(lo,hi);
-            let e=Range::exact;
-            match (wet,arm){
-                (Some((vertical,head,rise)),Some((transverse,pivot)))=>{
-                    let (mut pressures,mut arms,mut products)=(e(0.),e(0.),e(0.));
-                    for p in [&ring[0],&ring[i],&ring[i+1]]{
-                        b.charge(105,c)?;
-                        let (_,r)=p.presentation(b,c)?;
-                        let q=e(head).sub(Range::interval(r[vertical][0],r[vertical][1]).add(e(rise)));
-                        if !q.defined||q.high<0.{return Err("E_EVIDENCE: exact wet pressure moment retained a dry cap point".into());}
-                        let pressure=Range::interval(q.low.max(0.),q.high);
-                        let lever=Range::interval(r[transverse][0],r[transverse][1]).sub(e(pivot));
-                        pressures=pressures.add(pressure);arms=arms.add(lever);products=products.add(pressure.mul(lever));
+            let points=[&ring[0],&ring[i],&ring[i+1]];
+            let [lo,hi]=RationalVertex::projected_area_bounds(points,axis,b,c)?;
+            let area=Range::interval(lo,hi);
+            let mut shown=[None;3];
+            let mut point=|k:usize,b:&mut Budget|->Result<[[f64;2];3]>{
+                if let Some(q)=shown[k]{return Ok(q);}
+                let (_,r)=points[k].presentation(b,c)?;
+                shown[k]=Some(r);
+                Ok(r)
+            };
+            for (slot,arm) in measures.iter_mut().zip(arms){
+                let measure=match (wet,arm){
+                    (Some((vertical,head,rise)),Some((transverse,pivot)))=>{
+                        let (mut pressures,mut levers,mut products)=(e(0.),e(0.),e(0.));
+                        for k in 0..3{
+                            b.charge(105,c)?;
+                            let r=point(k,b)?;
+                            let q=e(head).sub(Range::interval(r[vertical][0],r[vertical][1]).add(e(rise)));
+                            if !q.defined||q.high<0.{return Err("E_EVIDENCE: exact wet pressure moment retained a dry cap point".into());}
+                            let pressure=Range::interval(q.low.max(0.),q.high);
+                            let lever=Range::interval(r[transverse][0],r[transverse][1]).sub(e(pivot));
+                            pressures=pressures.add(pressure);levers=levers.add(lever);products=products.add(pressure.mul(lever));
+                        }
+                        area.mul(pressures.mul(levers).add(products).div(e(12.)))
                     }
-                    measure=measure.mul(pressures.mul(arms).add(products).div(e(12.)));
-                }
-                (Some((vertical,head,rise)),None) if area_above.is_none()=>{
-                    let mut sum=e(0.);
-                    for p in [&ring[0],&ring[i],&ring[i+1]]{
-                        b.charge(42,c)?;
-                        let (_,r)=p.presentation(b,c)?;
-                        let q=e(head).sub(Range::interval(r[vertical][0],r[vertical][1]).add(e(rise)));
-                        if !q.defined||q.high<0.{return Err("E_EVIDENCE: dry original cap vertex retained in wet pressure integral".into());}
-                        sum=sum.add(Range::interval(q.low.max(0.),q.high));
+                    (Some((vertical,head,rise)),None) if area_above.is_none()=>{
+                        let mut sum=e(0.);
+                        for k in 0..3{
+                            b.charge(42,c)?;
+                            let r=point(k,b)?;
+                            let q=e(head).sub(Range::interval(r[vertical][0],r[vertical][1]).add(e(rise)));
+                            if !q.defined||q.high<0.{return Err("E_EVIDENCE: dry original cap vertex retained in wet pressure integral".into());}
+                            sum=sum.add(Range::interval(q.low.max(0.),q.high));
+                        }
+                        area.mul(sum.div(e(3.)))
                     }
-                    measure=measure.mul(sum.div(e(3.)));
-                }
-                (None,Some((transverse,pivot)))=>{
-                    let mut sum=e(0.);
-                    for p in [&ring[0],&ring[i],&ring[i+1]]{
-                        b.charge(42,c)?;
-                        let (_,r)=p.presentation(b,c)?;
-                        sum=sum.add(Range::interval(r[transverse][0],r[transverse][1]).sub(e(pivot)));
+                    (None,Some((transverse,pivot)))=>{
+                        let mut sum=e(0.);
+                        for k in 0..3{
+                            b.charge(42,c)?;
+                            let r=point(k,b)?;
+                            sum=sum.add(Range::interval(r[transverse][0],r[transverse][1]).sub(e(pivot)));
+                        }
+                        area.mul(sum.div(e(3.)))
                     }
-                    measure=measure.mul(sum.div(e(3.)));
-                }
-                (_,None)=>{},
+                    (_,None)=>area,
+                };
+                *slot=slot.add(measure);
             }
-            area=area.add(measure);
         }
-        if arm.is_some(){
-            if !area.defined{return Err("E_NUMERIC: finite exact native bearing first moment".into());}
-            return Ok(if inside&&outside{area}else{Range::interval(area.low.min(0.),area.high.max(0.))});
+        for (area,arm) in measures.iter_mut().zip(arms){
+            if arm.is_some(){
+                if !area.defined{return Err("E_NUMERIC: finite exact native bearing first moment".into());}
+                if !(inside&&outside){*area=Range::interval(area.low.min(0.),area.high.max(0.));}
+            }else{
+                if !area.defined||area.high<0.{return Err("E_NUMERIC: valid exact native submerged section area".into());}
+                *area=Range::interval(if (strip.is_some()&&wet.is_none())||inside&&outside{area.low.max(0.)}else{0.},area.high);
+            }
         }
-        if !area.defined||area.high<0.{return Err("E_NUMERIC: valid exact native submerged section area".into());}
-        Ok(Range::interval(if (strip.is_some()&&wet.is_none())||inside&&outside{area.low.max(0.)}else{0.},area.high))
+        Ok(measures)
     })
 }
 
@@ -1031,6 +1130,32 @@ mod free_surface_moment_fixtures{
         assert!(encloses(low[1].add(high[1]),0.75));
     }
     #[test]
+    fn exact_lateral_rigid_shell_reuses_source_and_keeps_each_wet_head_independent(){
+        let c=AtomicBool::new(false);
+        let budget=||Budget::new(1<<24,1<<28);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        let original=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let pose=RigidPose{centre:[0.;3],chart:[1.;3],shift:[0.,0.125,0.]};
+        let column=Column{axes:[0,2],extents:[[0.125,0.375],[0.0625,0.625]]};
+        let mut ordinary=budget();let mut prepared=budget();
+        let shell=RigidWetColumn::prepare(&original,column,pose,1,&mut prepared,&c).unwrap();
+        let heads=[0.375,0.125,0.625,0.25,0.875,0.375];
+        let mut first=None;
+        for head in heads{
+            let original=rigid_wet_column(&original,column,pose,1,head,&mut ordinary,&c).unwrap();
+            let actual=shell.at_head(head,&mut prepared,&c).unwrap();
+            for (a,z) in actual.into_iter().zip(original){
+                assert!(a.defined&&z.defined&&a.low<=z.high&&z.low<=a.high);
+            }
+            if head==0.125{assert!(actual.iter().all(|q|q.low==0.&&q.high==0.));}
+            if head==0.375{
+                let comparable=actual.map(|q|(q.low,q.high));
+                if let Some(first)=first{assert_eq!(comparable,first);}else{first=Some(comparable);}
+            }
+        }
+        assert!(prepared.work<ordinary.work);
+    }
+    #[test]
     fn exact_original_bearing_cap_first_moment_matches_separately_integrated_outer_torque(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
         let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
@@ -1063,6 +1188,18 @@ mod free_surface_moment_fixtures{
         let force=rigid_wet_cap(&original,0,0.5,strip,pose,1,0.25,None,&mut b,&c).unwrap();
         let y=rigid_wet_cap(&original,0,0.5,strip,pose,1,0.25,Some(1),&mut b,&c).unwrap();
         let z=rigid_wet_cap(&original,0,0.5,strip,pose,1,0.25,Some(2),&mut b,&c).unwrap();
+        let batch=rigid_wet_cap_load(&original,0,0.5,strip,pose,1,0.25,&mut b,&c).unwrap();
+        let tuple=|v:Range|(v.low,v.high,v.defined);
+        assert_eq!(batch.map(tuple),[force,z,y].map(tuple));
+        // Coincident exterior face: preserve the directed enclosure of
+        // both possible adjacent cap interpretations, including zero.
+        let on_face=rigid_wet_cap_load(&original,0,0.,strip,pose,1,0.25,&mut b,&c).unwrap();
+        assert_eq!(on_face.map(tuple),[None,Some(2),Some(1)].map(|arm|{
+            tuple(rigid_wet_cap(&original,0,0.,strip,pose,1,0.25,arm,&mut b,&c).unwrap())
+        }));
+        assert!(on_face.iter().all(|q|q.low<=0.&&q.high>=0.)&&on_face[0].high>0.);
+        let dry=rigid_wet_cap_load(&original,0,0.5,strip,pose,1,-0.125,&mut b,&c).unwrap();
+        assert_eq!(dry.map(tuple),[(0.,0.,true);3]);
         let has=|r:Range,a:f64|r.low<=a&&a<=r.high;
         assert!(has(force,5./384.)&&has(y,1./1024.)&&has(z,17./6144.));
         let column=Column{axes:[0,2],extents:[[-1.,0.5],[-1.,2.]]};

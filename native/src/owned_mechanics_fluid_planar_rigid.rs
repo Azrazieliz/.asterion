@@ -203,8 +203,8 @@ impl Binding{
         let Some(policy)=self.policy.free_surface else{return Ok(Default::default());};
         let pose=self.pose(h,state)?;
         let (original,_,_)=h.geometry.cross_column_authority();
-        let world=std::array::from_fn::<_,3,_>(|k|e(pose.centre[k]).add(e(pose.shift[k])).add(Range::interval(-self.radius,self.radius)));
-        if world.iter().any(|v|!v.defined){return Err("E_NUMERIC: authentic rigid wetted aperture candidate bounds".into());}
+        let mut bounds=wet::Bounds::new(pose,self.radius)?;
+        let world=bounds.coarse();
         let mut result=std::collections::BTreeMap::new();
         let mut cache=std::collections::BTreeMap::new();
         for face in &h.faces{
@@ -216,7 +216,7 @@ impl Binding{
                 let cell=h.cells[j];
                 let base=bed[cell];floor=floor.max(base);
                 heads[i]=if let Some(&x)=cache.get(&j){x}else{
-                    let head=wet::sample(h,pose,self.radius,j,base,water[cell][0],base,policy,b,c)?.head;
+                    let head=wet::sample(h,&mut bounds,self.radius,j,base,water[cell][0],base,policy,b,c)?.head;
                     b.reserve(128)?;cache.insert(j,head);head
                 };
             }
@@ -271,8 +271,9 @@ impl Binding{
         let Some(p)=self.policy.free_surface else{return Ok(None);};
         let Ok(i)=h.cells.binary_search(&cell)else{return Ok(None);};
         let pose=self.pose(h,state)?;
-        let physical=|q,b:&mut Budget|->Result<Range>{
-            let v=wet::sample(h,pose,self.radius,i,floor,q,datum,p,b,c)?.potential;
+        let mut bounds=wet::Bounds::new(pose,self.radius)?;
+        let mut physical=|q,b:&mut Budget|->Result<Range>{
+            let v=wet::sample(h,&mut bounds,self.radius,i,floor,q,datum,p,b,c)?.potential;
             if floor<datum||!v.defined||v.high<0.{return Err("E_EVIDENCE: valid actual rotated wet water transport gravity potential".into());}
             Ok(Range::interval(v.low.max(0.),v.high))
         };
@@ -317,7 +318,7 @@ fn project_point(p:[f64;3],pose:occupancy::RigidPose,policy:Policy,b:&mut Budget
 }
 #[derive(Clone,Copy)]
 struct ColumnPhase{volume:Range,head:Range,potential:Range,wet:Option<wet::Wet>}
-fn columns(h:&Hull<'_>,route:&Binding,pose:occupancy::RigidPose,water:&[[f64;4]],bed:&[f64],datum:f64,
+fn columns(h:&Hull<'_>,route:&Binding,pose:occupancy::RigidPose,water:&[[f64;4]],bed:&[f64],datum:f64,bounds:&mut Option<wet::Bounds>,
     b:&mut Budget,c:&AtomicBool)->Result<Vec<ColumnPhase>>{
     b.reserve(bytes(h.cells.len(),std::mem::size_of::<ColumnPhase>())?)?;
     let (source,whole,_)=h.geometry.cross_column_authority();
@@ -327,7 +328,8 @@ fn columns(h:&Hull<'_>,route:&Binding,pose:occupancy::RigidPose,water:&[[f64;4]]
         b.charge(205,c)?;
         let p=h.water_column(i,water,bed)?;
         if let Some(policy)=route.policy.free_surface{
-            let clipped=wet::sample(h,pose,route.radius,i,p.original_floor,p.water_depth,datum,policy,b,c)?;
+            let bounds=bounds.as_mut().ok_or("E_INVARIANT: floating column support needs original posed bounds")?;
+            let clipped=wet::sample(h,bounds,route.radius,i,p.original_floor,p.water_depth,datum,policy,b,c)?;
             values.push(ColumnPhase{volume:clipped.volume,head:clipped.head,potential:clipped.potential,wet:Some(clipped)});
             total=total.add(clipped.volume);
             continue;
@@ -368,7 +370,7 @@ fn original_volume_moment(source:&[Triangle],centre:[f64;3],b:&mut Budget,c:&Ato
     Ok(moment)
 }
 fn cap_load(h:&Hull<'_>,route:&Binding,pose:occupancy::RigidPose,columns:&[ColumnPhase],rho_g:Range,whole:Range,original_moment:V,
-    b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    bounds:&mut Option<wet::Bounds>,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     let (source,_,_)=h.geometry.cross_column_authority();
     let mut vertical=zeros();vertical[h.vertical]=e(1.);
     let (volume,wet_arm)=if route.policy.free_surface.is_some(){
@@ -387,17 +389,20 @@ fn cap_load(h:&Hull<'_>,route:&Binding,pose:occupancy::RigidPose,columns:&[Colum
         let left=columns[face.a].head;let right=columns[face.z].head;
         let delta=left.sub(right);
         if delta.low==0.&&delta.high==0.{continue;}
-        let section=|arm,b:&mut Budget|->Result<Range>{
-            if route.policy.free_surface.is_some(){
-                // Each side has its own real head; independently clip
-                // cap water pressure before subtracting opposite sides.
-                Ok(wet::cap(h,pose,route.radius,face,left,arm,b,c)?.sub(wet::cap(h,pose,route.radius,face,right,arm,b,c)?))
-            }else{
+        let [cap_force,tangent_arm,vertical_arm]=if route.policy.free_surface.is_some(){
+            // The one signed section per side gives force and the two
+            // pressure-weighted arms from the same exact clipped ring.
+            let bounds=bounds.as_mut().ok_or("E_INVARIANT: floating cap support needs original posed bounds")?;
+            let a=wet::cap(h,bounds,route.radius,face,left,b,c)?;
+            let z=wet::cap(h,bounds,route.radius,face,right,b,c)?;
+            std::array::from_fn(|i|a[i].sub(z[i]))
+        }else{
+            let section=|arm,b:&mut Budget|->Result<Range>{
                 Ok(occupancy::rigid_section(source,normal,face.level,(tangent,face.strip),pose,arm,b,c)?.mul(delta))
-            }
+            };
+            [section(None,b)?,section(Some(tangent),b)?,section(Some(h.vertical),b)?]
         };
-        let cap_force=section(None,b)?;
-        let mut arm=zeros();arm[tangent]=section(Some(tangent),b)?;arm[h.vertical]=section(Some(h.vertical),b)?;
+        let mut arm=zeros();arm[tangent]=tangent_arm;arm[h.vertical]=vertical_arm;
         let mut n=zeros();n[normal]=e(1.);
         moment=add(moment,cross(arm,n));
         force[normal]=force[normal].add(cap_force);
@@ -414,7 +419,8 @@ pub(super) fn render(h:&Hull<'_>,route:&Binding,phase:State,water:&[[f64;4]],bed
     let pose=route.pose(h,phase)?;
     route.clearance(h,pose.shift.map(e),water,bed,b,c)?;
     let (floors,witness)=b.with_live_scope(|b|->Result<_>{
-        let cells=columns(h,route,pose,water,bed,0.,b,c)?;
+        let mut bounds=route.policy.free_surface.map(|_|wet::Bounds::new(pose,route.radius)).transpose()?;
+        let cells=columns(h,route,pose,water,bed,0.,&mut bounds,b,c)?;
         b.reserve(bytes(h.cells.len(),8)?)?;
         let (_,_,eps)=h.geometry.cross_column_authority();
         let floors=(0..h.cells.len()).map(|i|{
@@ -495,8 +501,9 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&mut [[f64;
             let middle=sample(0.5,b)?;
             let pose=route.pose(h,middle)?;
             route.clearance(h,pose.shift.map(e),water,bed,b,c)?;
-            let fluid=columns(h,route,pose,water,bed,datum,b,c)?;
-            let expected=cap_load(h,route,pose,&fluid,rho_g,whole,original_moment,b,c)?.mul(e(dt));
+            let mut bounds=p.free_surface.map(|_|wet::Bounds::new(pose,route.radius)).transpose()?;
+            let fluid=columns(h,route,pose,water,bed,datum,&mut bounds,b,c)?;
+            let expected=cap_load(h,route,pose,&fluid,rho_g,whole,original_moment,&mut bounds,b,c)?.mul(e(dt));
             let coupling=if let Some(scope)=p.drag{Some(drag::evaluate(h,route,pose,middle,&fluid,water,dt,scope,b,c)?)}else{None};
             let drag_force=coupling.as_ref().map_or_else(zeros,|d|d.body);
             let drag_torque=coupling.as_ref().map_or_else(zeros,|d|d.angular);
@@ -526,7 +533,8 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&mut [[f64;
             for (i,w) in fluid.iter().enumerate(){
                 b.charge(102,c)?;
                 measured=measured.add(if w.wet.is_some(){
-                    wet::exterior(h,pose,route.radius,i,w.head,datum,surface,b,c)?
+                    let bounds=bounds.as_mut().ok_or("E_INVARIANT: floating exterior needs original posed bounds")?;
+                    wet::exterior(h,bounds,route.radius,i,w.head,datum,surface,b,c)?
                 }else{occupancy::rigid_exterior(source,h.columns[i],pose,h.vertical,w.head,datum,s.minimum,b,c)?});
             }
             measured=measured.mul(rho_g).mul(e(dt));
@@ -540,8 +548,10 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&mut [[f64;
                 !inside(dv[k].sub(measured.force[k].add(drag_force[k]).add(if k==h.vertical{weight}else{e(0.)})),s.pressure.impulse_error)){
                 return Err("E_EVIDENCE: independently observed true original six-DOF exterior force or torque disagrees with cap closure".into());
             }
-            let a=columns(h,route,old_pose,water,bed,datum,b,c)?;
-            let z=columns(h,route,end,water,bed,datum,b,c)?;
+            let mut old_bounds=p.free_surface.map(|_|wet::Bounds::new(old_pose,route.radius)).transpose()?;
+            let mut end_bounds=p.free_surface.map(|_|wet::Bounds::new(end,route.radius)).transpose()?;
+            let a=columns(h,route,old_pose,water,bed,datum,&mut old_bounds,b,c)?;
+            let z=columns(h,route,end,water,bed,datum,&mut end_bounds,b,c)?;
             let delta=a.iter().zip(&z).fold(e(0.),|v,(a,z)|v.add(z.potential.sub(a.potential))).mul(rho_g);
             let moved=a.iter().zip(&z).fold(e(0.),|r,(a,z)|{
                 let moved=z.volume.sub(a.volume);

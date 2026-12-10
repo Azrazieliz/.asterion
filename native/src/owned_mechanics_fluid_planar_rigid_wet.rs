@@ -36,36 +36,78 @@ pub(super) fn wave_factor(h:&Hull<'_>,radius:f64,b:&mut Budget,c:&AtomicBool)->R
     if !factor.defined||factor.high<1.{return Err("E_EVIDENCE: finite true storage-aware rigid free-surface clock".into());}
     Ok(factor.high)
 }
-pub(super) fn sample(h:&Hull<'_>,pose:occupancy::RigidPose,radius:f64,cell:usize,base:f64,d:f64,datum:f64,
+// A directed bounding box from all vertices of the same original
+// posed shell. It is an exclusion witness only; any possible wet overlap
+// still reaches the independent exact clipping and pressure sweeps.
+pub(super) struct Bounds{pose:occupancy::RigidPose,sphere:V,posed:Option<V>}
+impl Bounds{
+    pub(super) fn new(pose:occupancy::RigidPose,radius:f64)->Result<Self>{
+        let sphere=std::array::from_fn(|k|e(pose.centre[k]).add(e(pose.shift[k])).add(Range::interval(-radius,radius)));
+        if sphere.iter().any(|q|!q.defined){return Err("E_NUMERIC: valid original spatial column and centre sphere".into());}
+        Ok(Self{pose,sphere,posed:None})
+    }
+    pub(super) fn coarse(&self)->V{self.sphere}
+    pub(super) fn tight(&mut self,h:&Hull<'_>,b:&mut Budget,c:&AtomicBool)->Result<V>{
+        if let Some(bounds)=self.posed{return Ok(bounds);}
+        let pose=self.pose;
+    let (source,_,_)=h.geometry.cross_column_authority();
+    let centre:V=std::array::from_fn(|k|e(pose.centre[k]).add(e(pose.shift[k])));
+    let mut lower=[f64::INFINITY;3];let mut upper=[f64::NEG_INFINITY;3];
+    for face in source{for vertex in face{
+        b.charge(198,c)?;
+        let local=std::array::from_fn(|k|e(vertex[k]).sub(e(pose.centre[k])));
+        let world=add(centre,rotate(local,pose.chart));
+        if world.iter().any(|q|!q.defined){self.posed=Some(self.sphere);return Ok(self.sphere);}
+        for k in 0..3{lower[k]=lower[k].min(world[k].low);upper[k]=upper[k].max(world[k].high);}
+    }}
+    let bounds=std::array::from_fn(|k|Range::interval(lower[k],upper[k]));
+    if bounds.iter().any(|q|!q.defined){self.posed=Some(self.sphere);return Ok(self.sphere);}
+    self.posed=Some(bounds);
+    Ok(bounds)
+    }
+}
+fn outside(bounds:V,column:occupancy::Column,vertical:usize,head:f64)->bool{
+    head<=bounds[vertical].low||column.axes.iter().enumerate().any(|(i,&k)|
+        bounds[k].high<column.extents[i][0]||bounds[k].low>column.extents[i][1])
+}
+pub(super) fn sample(h:&Hull<'_>,bounds:&mut Bounds,radius:f64,cell:usize,base:f64,d:f64,datum:f64,
     p:Policy,b:&mut Budget,c:&AtomicBool)->Result<Wet>{
     if !base.is_finite()||!d.is_finite()||d<0.||!datum.is_finite(){
         return Err("E_EVIDENCE: original finite rigid-body column capacity and water-only depth".into());
     }
+    let pose=bounds.pose;
     let area=e(h.area);let q=e(d);let floor=e(base);
     let bare=floor.add(q);let column=h.columns[cell];
     let centre=std::array::from_fn::<_,3,_>(|k|e(pose.centre[k]).add(e(pose.shift[k])));
-    let sphere=centre.map(|r|r.add(Range::interval(-radius,radius)));
     let water_potential=|head:Range,moment:Range|area.mul(e(0.5)).mul(head.sub(floor).square()).sub(moment)
         .add(area.mul(q).mul(floor.sub(e(datum))));
-    if sphere.iter().any(|r|!r.defined)||!bare.defined{ return Err("E_NUMERIC: valid original spatial column and centre sphere".into()); }
-    if d==0.||bare.high<=sphere[h.vertical].low||(0..2).any(|k|
-        sphere[h.axes[k]].high<column.extents[k][0]||sphere[h.axes[k]].low>column.extents[k][1]){
-        return Ok(Wet{head:bare,volume:e(0.),arm:zeros(),floor_moment:e(0.),potential:water_potential(bare,e(0.)),residual:e(0.)});
-    }
+    if !bare.defined{return Err("E_NUMERIC: valid original spatial column water head".into());}
+    let dry=||Wet{head:bare,volume:e(0.),arm:zeros(),floor_moment:e(0.),potential:water_potential(bare,e(0.)),residual:e(0.)};
+    if d==0.||outside(bounds.coarse(),column,h.vertical,bare.high){return Ok(dry());}
+    let bounds=bounds.tight(h,b,c)?;
+    if outside(bounds,column,h.vertical,bare.high){return Ok(dry());}
     let (source,whole,_)=h.geometry.cross_column_authority();
     let slope=capacity_slope(h,radius)?;
     let [mut lo,mut hi]=[bare.low.max(base),bare.add(whole.div(area)).high];
     if !lo.is_finite()||!hi.is_finite()||hi<lo{return Err("E_NUMERIC: finite original rigid free-surface head bracket".into());}
-    let clip=|height,b:&mut Budget|{
-        if height<=sphere[h.vertical].low{Ok([e(0.);4])}
-        else{occupancy::rigid_wet_column(source,column,pose,h.vertical,height,b,c)}
+    b.with_live_scope(|b|{
+    let mut prepared=None;
+    let mut clip=|height,b:&mut Budget|->Result<[Range;4]>{
+        if height<=bounds[h.vertical].low{return Ok([e(0.);4]);}
+        if prepared.is_none(){
+            prepared=Some(occupancy::RigidWetColumn::prepare(source,column,pose,h.vertical,b,c)?);
+        }
+        prepared.as_ref().ok_or("E_INVARIANT: exact prepared wet column")?.at_head(height,b,c)
     };
     let residual=|head:Range,occluded:Range|area.mul(head.sub(floor)).sub(occluded).sub(area.mul(q));
+    let mut last_clip=None;
     for _ in 0..p.iterations{
         b.charge(126,c)?;
         let centre=lo+0.5*(hi-lo);
         if !(lo<centre&&centre<hi){break;}
-        let lost=clip(centre,b)?[0];
+        let section=clip(centre,b)?;
+        last_clip=Some((centre,section));
+        let lost=section[0];
         let r=residual(e(centre),lost);
         let bracket=e(centre).sub(r.div(slope));
         if !bracket.defined{return Err("E_NUMERIC: independently bounded water capacity derivative and residual".into());}
@@ -78,9 +120,13 @@ pub(super) fn sample(h:&Hull<'_>,pose:occupancy::RigidPose,radius:f64,cell:usize
     if !head.defined||!width.defined||width.high>p.error{
         return Err("E_EVIDENCE: actual rigid free-surface head did not converge within signed budget".into());
     }
-    let low=clip(lo,b)?;let high=if lo==hi{low}else{clip(hi,b)?};
+    let mut final_clip=|height,b:&mut Budget|match last_clip{
+        Some((previous,section)) if height==previous=>Ok(section),
+        _=>clip(height,b),
+    };
+    let low=final_clip(lo,b)?;let high=if lo==hi{low}else{final_clip(hi,b)?};
     let middle=mid(head);
-    let measured=if middle==lo{low}else if middle==hi{high}else{clip(middle,b)?};
+    let measured=if middle==lo{low}else if middle==hi{high}else{final_clip(middle,b)?};
     let volume=Range::interval(low[0].low,high[0].high);
     if !volume.defined||volume.low<0.{return Err("E_EVIDENCE: valid monotone clipped rigid wet volume".into());}
     // Signed first moments need not be monotone. All omitted/added wet
@@ -99,24 +145,28 @@ pub(super) fn sample(h:&Hull<'_>,pose:occupancy::RigidPose,radius:f64,cell:usize
     let potential=water_potential(head,floor_moment);
     if !potential.defined{return Err("E_NUMERIC: physical rigid wet gravity potential".into());}
     Ok(Wet{head,volume,arm,floor_moment,potential,residual:r})
+    })
 }
 /// Fully open unit pressure derivative on a section is bounded by the
 /// original diameter squared; lever magnitude is bounded by the rigid
 /// sphere about the moving COM. No signed arm monotonicity is assumed.
-pub(super) fn cap(h:&Hull<'_>,pose:occupancy::RigidPose,radius:f64,face:&Face,head:Range,arm:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+pub(super) fn cap(h:&Hull<'_>,bounds:&mut Bounds,radius:f64,face:&Face,head:Range,b:&mut Budget,c:&AtomicBool)->Result<V>{
     let (source,_,_)=h.geometry.cross_column_authority();
     let normal=h.axes[face.lane];let tangent=h.axes[1-face.lane];
-    let span=|k:usize|e(pose.centre[k]).add(e(pose.shift[k])).add(Range::interval(-radius,radius));
-    let [x,y,z]=[span(normal),span(h.vertical),span(tangent)];
-    if x.defined&&y.defined&&z.defined&&(face.level<x.low||face.level>x.high||
-        z.high<face.strip[0]||z.low>face.strip[1]||head.high<=y.low){return Ok(e(0.));}
+    let outside=|bounds:V|{
+        let [x,y,z]=[bounds[normal],bounds[h.vertical],bounds[tangent]];
+        face.level<x.low||face.level>x.high||z.high<face.strip[0]||z.low>face.strip[1]||head.high<=y.low
+    };
+    if outside(bounds.coarse())||outside(bounds.tight(h,b,c)?){return Ok(zeros());}
+    let pose=bounds.pose;
     let nominal=mid(head);
-    let result=occupancy::rigid_wet_cap(source,h.axes[face.lane],face.level,(h.axes[1-face.lane],face.strip),pose,h.vertical,nominal,arm,b,c)?;
+    let [force,tangent_arm,vertical_arm]=occupancy::rigid_wet_cap_load(source,normal,face.level,(tangent,face.strip),pose,h.vertical,nominal,b,c)?;
     let spread=head.sub(e(nominal));
     let size=e(radius).mul(e(2.)).square().mul(e(magnitude(spread)));
-    let pad=if arm.is_some(){size.mul(e(radius))}else{size};
-    if !spread.defined||!pad.defined{return Err("E_NUMERIC: independent original pressure cap uncertainty".into());}
-    Ok(result.add(Range::interval(-pad.high,pad.high)))
+    let torque_pad=size.mul(e(radius));
+    if !spread.defined||!size.defined||!torque_pad.defined{return Err("E_NUMERIC: independent original pressure cap uncertainty".into());}
+    let pad=|x:Range,eps:Range|x.add(Range::interval(-eps.high,eps.high));
+    Ok([pad(force,size),pad(tangent_arm,torque_pad),pad(vertical_arm,torque_pad)])
 }
 pub(super) fn surface_area(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let mut total=e(0.);
@@ -129,15 +179,14 @@ pub(super) fn surface_area(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->R
     }
     Ok(total)
 }
-pub(super) fn exterior(h:&Hull<'_>,pose:occupancy::RigidPose,radius:f64,cell:usize,head:Range,datum:f64,area:Range,
+pub(super) fn exterior(h:&Hull<'_>,bounds:&mut Bounds,radius:f64,cell:usize,head:Range,datum:f64,area:Range,
     b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     let (source,_,_)=h.geometry.cross_column_authority();
-    let span=|k:usize|e(pose.centre[k]).add(e(pose.shift[k])).add(Range::interval(-radius,radius));
-    let y=span(h.vertical);
-    let column=h.columns[cell];
-    if y.defined&&head.high<=y.low||column.axes.iter().enumerate().any(|(i,&k)|{
-        let r=span(k);r.defined&&(r.high<column.extents[i][0]||r.low>column.extents[i][1])
-    }){return Ok(Wrench::zero());}
+    let col=h.columns[cell];
+    if outside(bounds.coarse(),col,h.vertical,head.high)||outside(bounds.tight(h,b,c)?,col,h.vertical,head.high){
+        return Ok(Wrench::zero());
+    }
+    let pose=bounds.pose;
     let nominal=mid(head);
     let mut result=occupancy::rigid_wet_exterior(source,h.columns[cell],pose,h.vertical,nominal,datum,b,c)?;
     let pad=area.mul(e(magnitude(head.sub(e(nominal)))));
