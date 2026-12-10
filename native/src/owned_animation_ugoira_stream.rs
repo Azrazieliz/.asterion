@@ -1,7 +1,7 @@
 //! Classic stored ZIP of authenticated native PNG pictures and exact Ugoira
 //! timing, with bounded readback through a conventional archive reader.
-use super::{count,PlaybackPaint,TaskOutputWriter};
-use crate::{operative::{field,Budget,tasks::TaskReadBinding},Result};
+use super::{count,frame_source,PlaybackPaint,TaskOutputWriter};
+use crate::{operative::{Budget,tasks::TaskReadBinding},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{cell::RefCell,io::{self,Read,Seek,SeekFrom}};
@@ -164,12 +164,14 @@ pub(super) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let canvas=(u32::try_from(width)?,u32::try_from(height)?);
     let cap=count(&program["maximumEncodedFrameBytes"])?;
     let schedule_cap=frames.len().checked_mul(128).and_then(|v|v.checked_add(256)).ok_or("E_LIMIT: Ugoira timing archive maximum")?;
-    let live=u64::try_from(frames.len().checked_mul(4096).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: retained Ugoira writer and reader metadata")?)?;
+    let per_frame=if frames.iter().any(|row|!row["journal"].is_null()){4864}else{4096};
+    let live=u64::try_from(frames.len().checked_mul(per_frame).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: retained Ugoira writer, reader and journal index metadata")?)?;
     let memory=b.limits.memory_bytes;
     b.limits.memory_bytes=memory.checked_sub(live).filter(|n|*n>=16<<20)
         .ok_or("E_RESOURCE_EXHAUSTED: actual Ugoira archive and observation workspace")?;
     let result=(||->Result<Value>{
         b.charge(u64::try_from(frames.len())?.checked_mul(256).ok_or("E_LIMIT: complete Ugoira clock bookkeeping")?,0)?;
+        let sources=binding.indexed_frame_sources(frames,b)?;
         let mut clock=crate::owned_ugoira_clock::Clock::new(program)?;
         let mut delays=Vec::new();delays.try_reserve_exact(frames.len())?;
         for (index,frame) in frames.iter().enumerate(){
@@ -184,12 +186,12 @@ pub(super) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         let mut writer=binding.output_writer(namespace,revision,b)?;
         timing.extend_from_slice(b"{\"frames\":[");
         for (index,(frame,delay)) in frames.iter().zip(delays).enumerate(){
-            let handle=&frame["retained"];let actual=binding.actual_handle(handle)?;
+            let(id,actual)=frame_source(sources.as_deref(),index,frame,binding)?;
             if actual.media_type!="image/png"||actual.bytes==0||actual.bytes>u64::try_from(cap)?||
                 actual.bytes>b.limits.memory_bytes/4{
                 return Err("E_LIMIT: bounded authenticated Ugoira source picture".into());
             }
-            let bytes=binding.read(field(handle,"artifact")?,0,actual.bytes,b)?;
+            let bytes=binding.read(id,0,actual.bytes,b)?;
             b.charge(u64::try_from(bytes.len())?.div_ceil(16)+1,0)?;
             let digest=Sha256::digest(&bytes);
             if format!("{:x}",digest)!=actual.sha256{return Err("E_INTEGRITY: actual Ugoira source image digest".into());}

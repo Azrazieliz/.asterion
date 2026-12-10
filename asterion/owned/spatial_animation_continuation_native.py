@@ -380,10 +380,10 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     handles=G(context,"/artifacts/artifacts")
     prior_artifacts=G(context,"/nativeState/artifacts",C([]))
     frame=V("frame")
-    bound=L([("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(frame,"/name")),
-        Q("eq",G(V("item"),"/sha256"),G(frame,"/sha256")))))],
-        R(index=G(frame,"/index"),duration=G(frame,"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
-            V("matches"),"actual-exact-task-retained-spatial-frame"),C(0))))
+    # The native codec performs bounded exact authenticated roster lookup
+    # for the complete ordered frame manifest, including Ugoira output.
+    bound=R(index=G(frame,"/index"),duration=G(frame,"/duration"),
+        journal=R(name=G(frame,"/name"),sha256=G(frame,"/sha256")))
     payload=R(width=C(width),height=C(height),frameCount=G(state,"/frameCount"),duration=G(state,"/motion/duration"),native3D=C(True),complete=C(True))
     construction=R(scene=G(state,"/animated"),retainedE03Scene=G(state,"/scene/nativeRetainedScene",C(None)),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
         view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),

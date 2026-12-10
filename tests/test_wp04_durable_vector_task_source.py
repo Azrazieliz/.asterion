@@ -30,6 +30,10 @@ def test_frame_journal_retains_source_lease_and_exact_independently_sampled_term
     assert any(row.get("path")=="/observation/startRasterDigest" for row in completion)
     assert any(row.get("path")=="/observation/closed" for row in completion)
     assert any(row.get("value")=="asterion.native-animation-frames/1" for row in completion)
+    assert any(row.get("op")=="record" and "journal" in row.get("fields",{}) and
+               {"index","duration"} <= row["fields"].keys() for row in completion)
+    assert not any(row.get("op")=="record" and "retained" in row.get("fields",{}) and
+                   {"index","duration"} <= row["fields"].keys() for row in completion)
 
 
 def test_future_native_vector_journal_reopens_every_phase_and_retains_same_actual_playback():
@@ -107,7 +111,11 @@ def test_future_native_vector_journal_reopens_every_phase_and_retains_same_actua
                 raise AssertionError("Task never published a terminal vector playback record")
         product=check["native_state"]
         artifact,=[row for row in product["artifacts"] if row["filename"].endswith(".apng")]
-        address={**host,"task":task,"stage":observed["task"]["stage"],"artifact":artifact["taskArtifactName"]}
+        address={**host,"task":task,"stage":observed["task"]["stage"]}
+        resolved=library.task({**address,"operation":"resolveArtifact","name":artifact["taskArtifactName"],
+                               "sha256":artifact["sha256"]})
+        assert resolved["stage"]==address["stage"]
+        address["artifact"]=resolved["artifact"]
         info=library.task({**address,"operation":"artifactInfo"})
         assert 0<info["bytes"]<=case["observer"]["maximumBytes"]
         raw=bytearray()

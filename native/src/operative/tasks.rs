@@ -732,6 +732,34 @@ impl Journal{
         if !cp.artifacts.iter().any(|id|id==record){return Err("E_PERMISSION: artifact is not retained by this task checkpoint".into());}
         Ok(serde_json::from_value(read_record(&self.db,record,&self.policy,b)?)?)
     }
+    /// Resolve a produced artifact's descriptive name and actual content
+    /// digest within one authenticated historical checkpoint. The result is
+    /// the immutable record identity, never an ambient filename or alias.
+    pub fn resolve_artifact(&self,task:&str,stage:Option<u64>,name:&str,sha256:&str,b:&mut Budget<'_>)->Result<Value>{
+        if name.is_empty()||name.len()>4096||sha256.len()!=64||
+            !sha256.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')){
+            return Err("E_TYPE: exact retained artifact name and SHA-256 required".into());
+        }
+        let(pin,cp)=self.historical_checkpoint(task,stage,b)?;
+        let scratch=b.limits.memory_bytes.checked_sub(cp.resident_bytes()?)
+            .filter(|n|*n>=64<<10).ok_or("E_RESOURCE_EXHAUSTED: retained checkpoint artifact lookup")?;
+        b.with_memory_cap(scratch,|b|{
+            let mut selected=None;
+            for record in &cp.artifacts{
+                b.charge(u64::try_from(name.len())?.saturating_add(65),0)?;
+                let actual:Artifact=serde_json::from_value(read_record(&self.db,record,&self.policy,b)?)?;
+                if actual.name==name&&actual.sha256==sha256{
+                    if selected.replace(record).is_some(){
+                        return Err("E_INTEGRITY: ambiguous retained artifact name and digest".into());
+                    }
+                }
+            }
+            let record=selected.ok_or("E_PERMISSION: artifact name and digest absent from the pinned task checkpoint")?;
+            let result=json!({"task":task,"stage":cp.stage,"checkpoint":pin,"artifact":record,
+                "name":name,"sha256":sha256,"readOnly":true});
+            b.output(&result)?;Ok(result)
+        })
+    }
     /// Evidence inspection is scoped to an actual checkpoint (or one of its
     /// retained artifacts), never an unrestricted journal record lookup.
     pub fn receipt(&self,task:&str,stage:Option<u64>,artifact:Option<&str>,b:&mut Budget<'_>)->Result<Value>{

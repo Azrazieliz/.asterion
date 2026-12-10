@@ -30,12 +30,12 @@ def _hash_frames(raw,budget,limits,*,png=False):
 def _read(library,host,task,stage,identity,expected,maximum,budget,consume):
     request={**host,"task":task,"stage":stage,"artifact":identity}
     info=library.task({**request,"operation":"artifactInfo"})
-    assert info["sha256"]==expected and 0<info["size"]<=maximum
-    with reserved(budget,info["size"]*2+65536):
+    assert info["sha256"]==expected and 0<info["bytes"]<=maximum
+    with reserved(budget,info["bytes"]*2+65536):
         data=bytearray()
-        while len(data)<info["size"]:
+        while len(data)<info["bytes"]:
             start=len(data)
-            end=min(start+65536,info["size"])
+            end=min(start+65536,info["bytes"])
             chunk=library.task({**request,"operation":"readArtifact","start":start,"end":end})
             assert chunk["actual"] and len(chunk["bytes"])==end-start
             budget.charge(work=end-start)
