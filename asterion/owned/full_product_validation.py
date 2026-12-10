@@ -139,7 +139,7 @@ class FullProductValidation:
                 if request.get("wp04Qualification") is not None:
                     from .wp04_instrument_enrollment import verify_wp04_request_enrollment
                     verify_wp04_request_enrollment(request,frozen,self.instruments)
-                wp04_scenario = validate_worked_request(request, frozen)
+                wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
                 if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D01":
                     from .wp04_d01_qualification import SCHEMA as D01_SCHEMA
                     bound=request["wp04Scenario"].get("d01_attachment") is not None

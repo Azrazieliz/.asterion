@@ -179,7 +179,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -435,6 +435,13 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if d08_enrollment is not None:
             steps.append({"id":"d08-signed-history","kind":"d08SignedHistory","file":"character",
                           "sources":deepcopy(d08_enrollment["sources"])})
+    complete_readers = {}
+    if d15_complete is not None:
+        if fixture != "D15" or admitted_motion is None:
+            fail("D15 complete portable inspection must use the freshly staged K06 after Creator retirement")
+        from .wp04_d15_complete_qualification import extra_steps
+        complete_steps, complete_readers = extra_steps(d15_complete, admitted_motion)
+        steps.extend(complete_steps)
     for identity, (stage, media_types) in outputs.items():
         reader, export = readers[identity], exports[identity]
         if not isinstance(reader, dict) or not isinstance(export, dict) or not isinstance(export.get("pointer"), str):
@@ -480,12 +487,12 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                        **({"executionScope":D24_SCOPE} if fixture=="D24" else
                           {"executionScope":"asterion.d23-precreator-motion-seed/1"} if fixture=="D23" else
                           {"executionScope":D15_CLEAN_SCOPE} if admitted_motion is not None else {})},
-        "outputObservations": deepcopy(readers),
+        "outputObservations": {**deepcopy(readers), **complete_readers},
     }
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None):
+                        replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -513,6 +520,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["d09_attachment"]=deepcopy(d09_attachment)
     if d24_native is not None:
         binding["d24_native"]=deepcopy(d24_native)
+    if d15_complete is not None:
+        binding["d15_complete"]=deepcopy(d15_complete)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -524,17 +533,21 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
     return request
 
 
-def validate_worked_request(request, frozen):
+def validate_worked_request(request, frozen, *, truth=None):
     """Reconstruct the required stage/reader binding from the actual sealed
     request; do not allow a scenario label to replace the native sequence."""
     binding = request.get("wp04Scenario")
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d15_attachment","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d15_attachment","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native","d15_complete"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
+    if fixture=="D15" and truth is not None and (
+            binding.get("d15_complete")!=truth.get("wp04D15Complete") or
+            binding.get("admitted_motion")!=truth.get("wp04PreparedD15Motion")):
+        fail("D15 actual complete portable scope must retain the exact signed candidate and independently frozen display and variation")
     profiles = {"D01": "E01", "D05": "E04", "D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D23":"K06", "D24": "E04"}
     if fixture not in frozen.get("fixtures", ()) or frozen.get("profile") != profiles[fixture]:
         fail("Worked scenario is not allocated to the actual derivative/fixture", fixture=fixture)
@@ -1437,9 +1450,14 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         return result
     if fixture == "D15":
         from .wp04_motion_fit_observation import observe_motion_acquisition
-        return observe_motion_acquisition(native_state,(truth or {}).get("wp04MotionAcquisition"),budget,
-                                          enrollment=(truth or {}).get("wp04PreparedD15Motion"),
-                                          receiving_state_pointer=(truth or {}).get("wp04D15ReceiverStatePointer"))
+        prepared=(truth or {}).get("wp04PreparedD15Motion")
+        result=observe_motion_acquisition(native_state,(truth or {}).get("wp04MotionAcquisition"),budget,
+                                          enrollment=prepared,receiving_state_pointer=(truth or {}).get("wp04D15ReceiverStatePointer"))
+        complete=(truth or {}).get("wp04D15Complete")
+        if complete is not None:
+            from .wp04_d15_complete_qualification import observe
+            result["actualCompleteMotion"]=observe(native_state,records,complete,prepared,budget)
+        return result
     if fixture == "D19":
         from .wp04_replacement_observation import observe_motion_replacement
         report=observe_motion_replacement(native_state,(truth or {}).get("wp04MotionReplacement"),budget)

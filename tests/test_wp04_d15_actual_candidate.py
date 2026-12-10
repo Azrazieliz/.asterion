@@ -13,12 +13,14 @@ from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget,NativeContext,NativeHandle,Offer,OwnedFault
 from asterion.owned.creator import WorkItem
 from asterion.owned.checkpoint19_wp04_scenarios import observe_worked_scenario,validate_worked_request
+from asterion.owned.conventional_observation import observe_outputs
 from asterion.owned.full_product_validation import ObservedProduct
 from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,NativeExperimentSession
 from asterion.owned.package import OwnedNeutralMaterializer
 from asterion.owned.portable_creator import NativeConstructionProvider
 from asterion.owned.wp04_d15_candidate import bind_d15_stereo_originals,d15_replay_source_record,prepare_d15_candidate,validate_d15_attachment
+from asterion.owned.wp04_d15_complete_qualification import OUTPUT,SECTIONS
 from asterion.owned.wp04_spatial_qualification import (
     compile_spatial_qualification,seal_spatial_task,spatial_measurement_input,
 )
@@ -71,6 +73,8 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
                 motion_options=case["readOnlyMotionOptions"],maximum_signed_bytes=case["maximumSignedBytes"],
                 budget=budget,phase_grants=grants)
         trial=deepcopy(case["trial"])
+        if not isinstance(trial.get("d15_complete"),dict):
+            raise OwnedFault("unacquired_acceptance_case","D15 complete K06 needs its actual generated signed loop and independently frozen amplitude/hinge probes.")
         native_truth=trial["truth"]["wp04MotionAcquisition"]
         original_reads={row["sha256"]:row["step"] for row in native_truth["fitViews"]+native_truth["selectionViews"]}
         trial["stages"]["reconstruct-motion"]=[{"request":{
@@ -108,18 +112,27 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
             row,task=seal_spatial_task(compiled,**case["allocation"],instruments=instruments,budget=budget)
             request=task["request"]
             experiment=request["experiments"]["candidate"]
-            assert validate_worked_request(request,row)["primary"]=="motion"
+            assert validate_worked_request(request,row,truth=task["truth"])["primary"]=="motion"
+            assert row["workedObservations"]["D15"]["complete_k06"]=="playback"
             with NativeExperimentSession(library,files,primary="motion",grant=trial_grant,
-                                        phase_grants=grants,budget=budget) as runner, runner.run(experiment) as actual:
+                                        phase_grants=grants,budget=budget) as runner, runner.run(experiment) as actual, observe_outputs(
+                                            actual,request["outputObservations"]["candidate"],budget,scratch_root=scratch) as conventional:
                 assert "creator" not in runner.sessions
-                result=observe_worked_scenario("D15",actual.native_state,{},budget,truth=task["truth"],sources=actual.sources)
+                result=observe_worked_scenario("D15",actual.native_state,conventional.records,budget,truth=task["truth"],sources=actual.sources)
                 assert result["actualPreparedMotion"]["actualCandidateManifest"]==prepared.enrollment["manifestChunk"]
                 assert result["actualPreparedMotion"]["actualCreatorSessionRetired"] is True
+                complete=result["actualCompleteMotion"]
+                assert complete["actualSections"]==list(SECTIONS)
+                assert complete["actualGeneratedLoopSha256"]==conventional.records[OUTPUT]["sha256"]
+                assert complete["actualVariationRejections"]=={"variation-outside":"E_ASSERT","variation-hinge-bound":"E_ASSERT"}
                 product=ObservedProduct(actual.profile,actual.native_state,actual.outputs,actual.receipts,{"wp04-worked-observation":result})
                 measure_task,observation=spatial_measurement_input(task,row,product)
                 for assignment in row["instruments"].values():
                     answer=instruments[assignment["identity"]].measure(measure_task,None,observation,budget)
                     assert answer["verdict"]=="true" and answer["receipt"]
+                forged={**conventional.records[OUTPUT],"sha256":prepared.enrollment["fitRoots"][0]}
+                with pytest.raises(OwnedFault,match="copied original or unrelated native resource"):
+                    observe_worked_scenario("D15",actual.native_state,{OUTPUT:forged},budget,truth=task["truth"],sources=actual.sources)
 
             # Even opening an apparently valid source clip with Creator
             # reachable as an ambient host dependency is not clean reuse.

@@ -78,7 +78,7 @@ def validate_calibration(reference):
     return reference
 
 
-def _loop_measure(record,reference,budget,*,require_repeat=False):
+def _loop_measure(record,reference,budget,*,require_repeat=False,reopened_law=None):
     validate_calibration(reference)
     decoded=record.get("decoded",{})
     frames=decoded.get("frames")
@@ -122,6 +122,8 @@ def _loop_measure(record,reference,budget,*,require_repeat=False):
         angle=math.atan2(a[0]*b[1]-a[1]*b[0],math.fsum(x*y for x,y in zip(a,b,strict=True)))
         if abs(angle-.1*math.sin(math.pi*float(elapsed)))>reference["maximumAngleRadians"]:
             fail("the absolute raw captured phase does not support the independently authored angular law")
+        if reopened_law is not None and abs(angle-reopened_law(elapsed))>reference["maximumAngleRadians"]:
+            fail("independent APNG pixels differ from the actual portable Motion at this exact phase")
         measured.append((elapsed,angle,points))
         elapsed+=duration
     if elapsed!=2 or not any(time not in {0,Fraction(1,2),1,Fraction(3,2)} for time,_,_ in measured):

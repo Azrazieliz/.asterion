@@ -158,9 +158,9 @@ def _d15(truth):
 
 def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equation_tolerances,
                                   owner_policy,max_input_bytes,maximum_elements=4096,maximum_checks=64,
-                                  prepared_motion=None,d09_attachment=None,d15_attachment=None):
+                                  prepared_motion=None,d09_attachment=None,d15_attachment=None,d15_complete=None):
     if (fixture not in SCHEMAS or not isinstance(truth,dict)
-            or set(truth)&{"worked","wp04SpatialAdmission","wp04PreparedD15Motion","wp04D15ReceiverStatePointer"}):
+            or set(truth)&{"worked","wp04SpatialAdmission","wp04PreparedD15Motion","wp04D15ReceiverStatePointer","wp04D15Complete"}):
         _fail("Only real D09/D15 scoped G06 instruments are supported")
     motion=None
     if prepared_motion is not None:
@@ -170,7 +170,8 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         motion=validate_d15_enrollment(prepared_motion.enrollment)
         if (prepared_motion.experiment_file.namespace,prepared_motion.experiment_file.revision)!=(motion["namespace"],motion["revision"]):
             _fail("D15 staged role differs from the frozen signed private K06 revision")
-    request=bind_worked_request(fixture,stages=stages,exports=exports,readers=readers,admitted_motion=motion,d09_attachment=d09_attachment,d15_attachment=d15_attachment)
+    request=bind_worked_request(fixture,stages=stages,exports=exports,readers=readers,admitted_motion=motion,d09_attachment=d09_attachment,
+                                d15_attachment=d15_attachment,d15_complete=d15_complete)
     request["wp04Qualification"]=SCHEMAS[fixture]
     admitted,groups=_d09(truth,readers) if fixture=="D09" else _d15(truth)
     receiving_state_pointer=None
@@ -228,10 +229,24 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
                               _assert("/actualPreparedMotion/actualFitEnvelopeDigest","equal",truth="fitEnvelope"),
                               _assert("/actualPreparedMotion/actualCreatorSessionRetired","equal",literal=True),
                               _assert("/actualPreparedMotion/actualCreatorRequiredByReceivers","equal",literal=False)))
+    observables=_observables(fixture,d15_complete)
+    if d15_complete is not None:
+        from .wp04_d15_complete_qualification import SECTIONS
+        admitted["completeSections"]=list(SECTIONS)
+        m="/actualCompleteMotion"
+        groups.append(([_assert(m+"/actualSections","exact-set",truth="completeSections"),
+                        _assert(m+"/actualGeneratedLoop/actualDecodedFrames","greater-or-equal",literal=16),
+                        _assert(m+"/actualGeneratedLoop/durationSeconds","equal",literal=2),
+                        _assert(m+"/actualVariationSampleCount","equal",literal=7),
+                        _assert(m+"/actualMaximumVariationErrorsRadiansAndRate/0","less-or-equal",literal=1e-8),
+                        _assert(m+"/actualMaximumVariationErrorsRadiansAndRate/1","less-or-equal",literal=1e-8),
+                        _assert(m+"/actualVariationRejections/variation-outside","equal",literal="E_ASSERT"),
+                        _assert(m+"/actualVariationRejections/variation-hinge-bound","equal",literal="E_ASSERT")],
+                       "Actual reopened K06 sections, independently decoded signed generated demonstration, and bounded continuous variation/rejection."))
     if any(len(checks)>maximum_checks for checks,_ in groups):
         _fail("Spatial native independent checks exceed the stated measurement grant")
     independent=[_metric(fixture,key,checks,scope,owner_policy,max_input_bytes)
-                 for key,(checks,scope) in zip(_OBSERVABLES[fixture],groups,strict=True)]
+                 for key,(checks,scope) in zip(observables,groups,strict=True)]
     equations=compile_worked_fixture(fixture,selectors={name:ROOT+"/"+name for name in equation_tolerances},
         tolerances=equation_tolerances,export_policy=owner_policy,max_input_bytes=max_input_bytes,
         maximum_elements=maximum_elements,maximum_checks=maximum_checks)
@@ -239,7 +254,16 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
             "independent_measurements":[*independent,*equations["independent_measurements"]],
             "request":request,"truth":{**deepcopy(truth),**equations["protectedTruth"],"wp04SpatialAdmission":admitted,
                                        **({"wp04PreparedD15Motion":deepcopy(motion),
-                                           "wp04D15ReceiverStatePointer":receiving_state_pointer} if motion is not None else {})}}
+                                           "wp04D15ReceiverStatePointer":receiving_state_pointer} if motion is not None else {}),
+                                       **({"wp04D15Complete":deepcopy(d15_complete)} if d15_complete is not None else {})}}
+
+
+def _observables(fixture, complete):
+    return (*_OBSERVABLES[fixture],"playback") if fixture=="D15" and complete is not None else _OBSERVABLES[fixture]
+
+
+def _worked(fixture, complete):
+    return {**_WITNESSES[fixture],**({"complete_k06":"playback"} if fixture=="D15" and complete is not None else {})}
 
 
 def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
@@ -257,15 +281,17 @@ def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,ann
         if not isinstance(instance,NativeIndependentInstrument) or instance.metric!=metric:
             _fail("Spatial qualification did not reopen its exact signed native instrument",metric=metric)
         return dict(identity=metric,owner=instance.owner,revision=instance.revision,kind="exact")
-    choices={name:binding("G06/"+fixture+"/"+name) for name in _OBSERVABLES[fixture]}
+    complete=compiled["truth"].get("wp04D15Complete")
+    observables=_observables(fixture,complete)
+    choices={name:binding("G06/"+fixture+"/"+name) for name in observables}
     equations=sorted(k for k in metrics if k.startswith(fixture+"/"))
     choices.update({k:binding(k) for k in equations})
     from .wp04_instrument_enrollment import seal_verified_wp04_request
     task=dict(identity=identity,evidence=evidence,independent_group=independent_group,stratum=stratum,profile=_PROFILE[fixture],
               request=seal_verified_wp04_request(compiled,instruments,budget),truth=compiled["truth"])
     row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
-    row.update(gate="G06",fixtures=[fixture],observables=list(_OBSERVABLES[fixture]),instruments=choices,
-               annexClauses=list(annex_clauses),workedObservations={fixture:dict(_WITNESSES[fixture])},workedEquations=equations,
+    row.update(gate="G06",fixtures=[fixture],observables=list(observables),instruments=choices,
+               annexClauses=list(annex_clauses),workedObservations={fixture:_worked(fixture,complete)},workedEquations=equations,
                requestDigest=observed_fingerprint(task["request"],budget),truthDigest=observed_fingerprint(task["truth"],budget))
     return row,task
 
@@ -273,14 +299,18 @@ def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,ann
 def spatial_measurement_input(task,frozen,observed):
     named=task["request"]["wp04Qualification"]
     fixture=next((key for key,definition in SCHEMAS.items() if definition==named),None)
-    if (fixture is None or frozen["profile"]!=_PROFILE[fixture] or frozen["gate"]!="G06"
-            or frozen.get("fixtures")!=[fixture] or frozen.get("workedObservations")!={fixture:_WITNESSES[fixture]}
-            or set(frozen.get("observables",()))!=set(_OBSERVABLES[fixture])
-            or any(frozen["instruments"].get(key,{}).get("identity")!="G06/"+fixture+"/"+key for key in _OBSERVABLES[fixture])
+    if fixture is None:
+        _fail("Spatial compact native observations cannot replace another authored evaluator")
+    complete=task["truth"].get("wp04D15Complete")
+    observables=_observables(fixture,complete)
+    if (frozen["profile"]!=_PROFILE[fixture] or frozen["gate"]!="G06"
+            or frozen.get("fixtures")!=[fixture] or frozen.get("workedObservations")!={fixture:_worked(fixture,complete)}
+            or set(frozen.get("observables",()))!=set(observables)
+            or any(frozen["instruments"].get(key,{}).get("identity")!="G06/"+fixture+"/"+key for key in observables)
             or any(row["kind"]!="exact" for row in frozen["instruments"].values())):
         _fail("Spatial compact native observations cannot replace another authored evaluator")
     record=observed.conventional.get("wp04-worked-observation")
-    if not isinstance(record,dict):
+    if not isinstance(record,dict) or (complete is not None and not isinstance(record.get("actualCompleteMotion"),dict)):
         _fail("Spatial native qualification lacks its actual independently observed worked result")
     scope={**task,"request":{"qualification":named,"fullRequestDigest":frozen["requestDigest"],
                             "fullTruthDigest":frozen["truthDigest"]},
