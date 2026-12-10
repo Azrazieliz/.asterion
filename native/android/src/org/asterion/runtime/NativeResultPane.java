@@ -304,6 +304,25 @@ final class NativeResultPane {
         if(peer.audible){done.run();return;}
         peer.draw(false,done);
     }
+    private static String materialFacts(JSONObject surface,long elapsedMillis){
+        JSONObject state=surface==null?null:surface.optJSONObject("materialState");
+        if(state==null||state.optString("activeLaw").isEmpty())return "";
+        StringBuilder text=new StringBuilder("Picked material at ")
+            .append(String.format(Locale.ROOT,"%.3f s",elapsedMillis/1000.0))
+            .append("\n").append(state.optString("activeLaw").replace('-',' '));
+        for(String[] field:new String[][]{{"slot","Material slot"},{"opacityMode","Opacity"},
+            {"baseLinearRgba","Linear base RGBA"},{"emissiveLinearRgb","Linear emission RGB"},
+            {"roughness","Roughness"},{"metalness","Metalness"},{"dielectricIor","Index of refraction"},
+            {"maskCutoff","Mask cutoff"},{"doubleSided","Two-sided surface"}})
+            if(!state.isNull(field[0]))text.append("\n").append(field[1]).append(": ").append(state.opt(field[0]));
+        for(String[] field:new String[][]{{"baseTexture","Base texture"},{"normalTexture","Normal texture"},
+            {"metallicRoughnessTexture","Metallic–roughness texture"},{"occlusionTexture","Occlusion texture"},{"emissiveTexture","Emission texture"}}){
+            JSONObject map=state.optJSONObject(field[0]);
+            if(map!=null)text.append("\n").append(field[1]).append(": ").append(map.optInt("width"))
+                .append(" × ").append(map.optInt("height")).append(" · UV ").append(map.optInt("uvSet"));
+        }
+        return text.toString();
+    }
     private final class Slot{
         static final int W=480,H=320;
         final LinearLayout root=new LinearLayout(context), orbit=new LinearLayout(context), media=new LinearLayout(context);
@@ -319,7 +338,7 @@ final class NativeResultPane {
         JSONArray isolation=new JSONArray();
         boolean configuringMesh=false;
         final ImageView view=new ImageView(context);
-        final TextView detail=new TextView(context), clock=new TextView(context), selectedTarget=new TextView(context);
+        final TextView detail=new TextView(context), clock=new TextView(context), selectedTarget=new TextView(context), pickedMaterial=new TextView(context);
         final SeekBar seek=new SeekBar(context);
         final CheckBox loop=new CheckBox(context);
         final Button play=action("Play",()->toggle());
@@ -359,7 +378,8 @@ final class NativeResultPane {
             selection.setSelection(index);root.addView(selection);
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
-            root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
+            root.addView(detail);root.addView(selectedTarget);pickedMaterial.setTextIsSelectable(true);
+            pickedMaterial.setVisibility(View.GONE);root.addView(pickedMaterial);read.setVisibility(View.GONE);root.addView(read);
             consumption.setVisibility(View.GONE);root.addView(consumption);
             correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);recognitionReview.setVisibility(View.GONE);root.addView(recognitionReview);
             orbit.setOrientation(1);
@@ -446,8 +466,8 @@ final class NativeResultPane {
                 JSONArray declared=info.optJSONArray("viewerModes");
                 if(declared!=null)for(int i=0;i<declared.length();i++){
                     String value=declared.optString(i);
-                    if(!Arrays.asList("surface","topology","uv","cross-section").contains(value)||modes.contains(value))continue;
-                    modes.add(value);labels.add("surface".equals(value)?"Surface and materials":"topology".equals(value)?"Triangle topology":"uv".equals(value)?"Texture coordinates":"Cross-section");
+                    if(!Arrays.asList("surface","material","topology","uv","cross-section").contains(value)||modes.contains(value))continue;
+                    modes.add(value);labels.add("surface".equals(value)?"Lit surface":"material".equals(value)?"Inspect surface materials":"topology".equals(value)?"Triangle topology":"uv".equals(value)?"Texture coordinates":"Cross-section");
                 }
                 JSONArray parts=info.optJSONArray("components");TreeSet<Integer> sets=new TreeSet<>();
                 if(parts!=null)for(int i=0;i<parts.length();i++){
@@ -480,7 +500,7 @@ final class NativeResultPane {
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
-            yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
+            yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");pickedMaterial.setVisibility(View.GONE);orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
@@ -723,15 +743,24 @@ final class NativeResultPane {
             if(scale<=0)return;double nx=(x-(view.getWidth()-W*scale)*.5)/scale,ny=(y-(view.getHeight()-H*scale)*.5)/scale;
             if(nx<0||nx>=W||ny<0||ny>=H)return;
             pause();position=displayedTime;updateClock();
-            final JSONObject exact=displayedRequest;final int g=++generation;final boolean timed=playable&&!audible&&!mesh;
+            final JSONObject exact=displayedRequest;final int g=++generation;final boolean spatial=mesh,timed=playable&&!audible&&!mesh;
             final long at=displayedTime;
             worker.execute(()->{try{
                 JSONObject request=new JSONObject(exact.toString()).put("method","resultPick").put("width",W).put("height",H).put("x",nx).put("y",ny);
                 if(timed)file.request(pin(exact,"mediaSeek").put("object",exact.getString("object")).put("milliseconds",at).toString());
                 JSONObject response=new JSONObject(file.request(request.toString()));
-                JSONObject target=response.optJSONObject("target");
+                if(spatial){
+                    for(String key:new String[]{"namespace","revision","object"})
+                        if(!exact.getString(key).equals(response.getString(key)))throw new IOException("Selected surface changed displayed result.");
+                    JSONArray size=response.getJSONArray("viewport"),pixel=response.getJSONArray("pixel");
+                    if(size.getInt(0)!=W||size.getInt(1)!=H||pixel.getInt(0)!=(int)Math.floor(nx)||pixel.getInt(1)!=(int)Math.floor(ny))
+                        throw new IOException("Selected surface does not belong to the displayed frame.");
+                }
+                JSONObject target=response.optJSONObject("target"),surface=response.optJSONObject("selection");
+                String material=spatial?materialFacts(surface,at):"";
                 ui.post(()->{if(!open||g!=generation)return;
                     nativeTarget=target;
+                    pickedMaterial.setText(material);pickedMaterial.setVisibility(material.isEmpty()?View.GONE:View.VISIBLE);
                     correct.setEnabled(correction!=null&&correction.optBoolean("available")&&target!=null&&target.optJSONArray("point")!=null);
                     if(target==null){selectedTarget.setText("No native feature at this point.");return;}
                     JSONArray candidates=response.optJSONArray("matches");

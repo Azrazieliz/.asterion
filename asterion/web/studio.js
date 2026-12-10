@@ -432,24 +432,87 @@ async function retainedSurfaceCorrection(card, offer, box, expanded) {
   dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();
 }
 
+// A pointer is a request on the frame that reached the canvas, not
+// on controls that may have changed while that frame was in flight.
+function meshDisplayedPickRequest(frame, bounds, clientX, clientY) {
+  if(!frame||!(bounds.width>0)||!(bounds.height>0)||!Number.isFinite(clientX)||!Number.isFinite(clientY))return null;
+  const x=Math.floor((clientX-bounds.left)*frame.width/bounds.width),y=Math.floor((clientY-bounds.top)*frame.height/bounds.height);
+  if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||x<0||y<0||x>=frame.width||y>=frame.height)return null;
+  return {...frame.pin,object:frame.object,address:frame.object,width:frame.width,height:frame.height,...frame.view,x,y};
+}
+function requireDisplayedMeshPick(hit, request) {
+  if(hit.object!==request.object||hit.namespace!==request.namespace||hit.revision!==request.revision||
+      hit.viewport?.[0]!==request.width||hit.viewport?.[1]!==request.height||hit.pixel?.[0]!==request.x||hit.pixel?.[1]!==request.y)
+    throw Error("The returned surface does not belong to the displayed frame.");
+  return hit.selection;
+}
+function meshMaterialFacts(selection) {
+  const material=selection?.materialState;
+  if(!material||typeof material.activeLaw!=="string")return [];
+  const facts=[["Active law",words(material.activeLaw)]];
+  for(const [key,label] of [["slot","Material slot"],["opacityMode","Opacity"],["baseLinearRgba","Linear base RGBA"],
+      ["emissiveLinearRgb","Linear emission RGB"],["roughness","Roughness"],["metalness","Metalness"],
+      ["dielectricIor","Index of refraction"],["maskCutoff","Mask cutoff"],["doubleSided","Two-sided surface"]]){
+    if(material[key]!==null&&material[key]!==undefined)facts.push([label,display(material[key])]);
+  }
+  for(const [key,label] of [["baseTexture","Base texture"],["normalTexture","Normal texture"],
+      ["metallicRoughnessTexture","Metallic–roughness texture"],["occlusionTexture","Occlusion texture"],["emissiveTexture","Emission texture"]]){
+    const map=material[key];if(map)facts.push([label,map.width+" × "+map.height+" · UV "+map.uvSet]);
+  }
+  return facts;
+}
+
 async function mesh(card, expanded) {
   const box = el("div"), viewport = el("div", null, "mesh-viewport"), canvas = el("canvas"), controls = el("div", null, "view-controls");
   canvas.setAttribute("aria-label", `${card.title}, rotate, zoom and select native features`); canvas.tabIndex = 0; viewport.append(canvas);
-  const description = await rpc("sceneDescribe", { ...nativePin(card), object: card.id, address: card.id });
+  const pin=nativePin(card), description=await rpc("sceneDescribe",{...pin,object:card.id,address:card.id});
+  const materialPane=el("section",null,"detail-section");materialPane.hidden=true;
   const ctx = canvas.getContext("2d"); let yaw = .25, pitch = .1, zoom = 1, mode = "surface", isolation = [], uvSet = 0, sectionAxis = "y", sectionPosition = .5, animationIndex, time = 0, loopAnimation = true, playing = false, playback = 0, lastTick = 0, request;
-  let ticket = 0, pointer = null, moved = false, disposed = false, pending = false;
+  let ticket = 0, pointer = null, moved = false, disposed = false, pending = false, displayed = null, pickTicket = 0, pickRequest = null;
   const camera = () => ({ yaw, pitch, zoom, mode, isolation, uvSet, sectionAxis, sectionPosition, time, loopAnimation, ...(animationIndex == null ? {} : { animation: animationIndex }) });
   const render = async () => { const sequence = ++ticket, width = Math.min(2048, Math.max(320, Math.round(viewport.clientWidth * devicePixelRatio))), height = Math.min(2048, expanded ? Math.round(innerHeight * .7 * devicePixelRatio) : Math.round(width * .86));
-    request?.abort(); request = new AbortController();
-    const response = await fetch("/frame?" + new URLSearchParams({ ...nativePin(card), object: card.id, width, height, ...camera(), isolation: JSON.stringify(isolation), token }), { signal: request.signal });
-    if (!response.ok) throw new Error("The native asset viewport is unavailable for this representation.");
-    const image = await createImageBitmap(await response.blob()); if (!disposed && sequence === ticket) { canvas.width = image.width; canvas.height = image.height; ctx.drawImage(image, 0, 0); } image.close(); };
+    const frame={pin,object:card.id,width,height,view:camera()};
+    request?.abort(); request=new AbortController();
+    const response=await fetch("/frame?"+new URLSearchParams({...pin,object:card.id,width,height,...frame.view,isolation:JSON.stringify(frame.view.isolation),token}),{signal:request.signal});
+    if(!response.ok)throw Error("The native asset viewport is unavailable for this representation.");
+    const image=await createImageBitmap(await response.blob());
+    try {
+      if(!disposed&&sequence===ticket){
+        if(image.width!==width||image.height!==height)throw Error("The native viewport returned an unexpected pixel extent.");
+        canvas.width=width;canvas.height=height;ctx.drawImage(image,0,0);displayed=frame;
+      }
+    } finally {image.close();}
+  };
   const schedule = () => { if (pending || disposed) return; pending = true; requestAnimationFrame(() => { pending = false; if (!disposed) render().catch(reason => { if (reason.name !== "AbortError") error(reason); }); }); };
   canvas.onpointerdown = e => { pointer = [e.clientX, e.clientY]; moved = false; canvas.setPointerCapture(e.pointerId); };
   canvas.onpointermove = e => { if (!pointer) return; const dx = e.clientX - pointer[0], dy = e.clientY - pointer[1]; moved ||= Math.abs(dx) + Math.abs(dy) > 2; yaw += dx * .009; pitch = Math.max(-1.5, Math.min(1.5, pitch + dy * .009)); pointer = [e.clientX, e.clientY]; schedule(); };
-  canvas.onpointerup = async e => { pointer = null; if (moved) return; const r = canvas.getBoundingClientRect(); try {
-    const hit = await rpc("scenePick", { ...nativePin(card), object: card.id, address: card.id, x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height, width: canvas.width, height: canvas.height, ...camera() });
-    if (hit.feature) await selectFeature(card, hit.feature); else if (hit.selection) { state.selection = { ...card.handle, nativeSelection: hit.selection }; selectionCaption(); await showContext(card, { native: hit.selection, evidence: hit.evidence }); } } catch (reason) { error(reason); } };
+  canvas.onpointerup=async e=>{
+    pointer=null;if(moved||disposed)return;
+    const picked=displayed, params=meshDisplayedPickRequest(picked,canvas.getBoundingClientRect(),e.clientX,e.clientY);
+    if(!params)return;
+    const sequence=++pickTicket;
+    pickRequest?.abort();pickRequest=new AbortController();materialPane.hidden=true;
+    try{
+      const hit=await rpc("scenePick",params,pickRequest.signal);
+      if(disposed||sequence!==pickTicket)return;
+      const selection=requireDisplayedMeshPick(hit,params);
+      if(!selection)return;
+      const materials=meshMaterialFacts(selection);
+      if(materials.length){
+        const facts=el("dl");
+        for(const [label,value] of materials)facts.append(el("dt",label),el("dd",value));
+        const frameLabel=picked.view.animation==null?"":" · "+timeLabel(picked.view.time);
+        materialPane.replaceChildren(el("h3","Picked material"),
+          el("p",(selection.name||"Native component")+" · triangle "+selection.triangle+frameLabel,"caption"),facts);
+        materialPane.hidden=false;
+      }
+      if(hit.feature)await selectFeature(card,hit.feature);
+      else{
+        state.selection={...card.handle,nativeSelection:selection};
+        selectionCaption();await showContext(card,{native:selection,evidence:hit.evidence});
+      }
+    }catch(reason){if(!disposed&&sequence===pickTicket)error(reason);}
+  };
   canvas.onpointercancel = () => pointer = null;
   canvas.onwheel = e => { e.preventDefault(); zoom = Math.min(20, Math.max(.1, zoom * Math.exp(-e.deltaY * .001))); schedule(); };
   canvas.onkeydown = e => { if (e.key === "ArrowLeft") yaw -= .1; else if (e.key === "ArrowRight") yaw += .1; else if (e.key === "ArrowUp") pitch = Math.max(-1.55,pitch-.1); else if (e.key === "ArrowDown") pitch = Math.min(1.55,pitch+.1); else return; e.preventDefault(); schedule(); };
@@ -463,7 +526,7 @@ async function mesh(card, expanded) {
   const isolate = el("select"); isolate.setAttribute("aria-label", "Isolate native component"); isolate.append(el("option", "Whole asset")); isolate.firstChild.value = "";
   for (const component of description.components || []) { const option = el("option", component.label || component.name || String(component.node)); option.value = JSON.stringify(component.id); isolate.append(option); }
   isolate.onchange = () => { isolation = isolate.value ? [JSON.parse(isolate.value)] : []; schedule(); }; controls.append(isolate, button("Reset view", () => { yaw = .25; pitch = .1; zoom = 1; isolation = []; isolate.value = ""; schedule(); }));
-  box.append(viewport, controls, sliceControls);
+  box.append(viewport, controls, sliceControls, materialPane);
   const clips = description.animation?.clips || [];
   if (clips.length) { const timeline = el("div", null, "timeline"), clipPicker = el("select"), seek = el("input"), clock = el("output"), looping = el("input"), label = el("label", "Loop");
     clipPicker.setAttribute("aria-label", "Authored animation"); seek.setAttribute("aria-label", "Native animation time"); seek.type = "range"; seek.step = "any"; looping.type = "checkbox"; looping.checked = true; label.prepend(looping);
@@ -482,7 +545,7 @@ async function mesh(card, expanded) {
     }catch(problem){box.append(el("p","Surface correction unavailable: "+problem.message,"caption"));}
   }
   const observer = new ResizeObserver(schedule); observer.observe(viewport);
-  retain(() => { disposed = true; ticket++; request?.abort(); cancelAnimationFrame(playback); observer.disconnect(); }, expanded, card.viewScope); requestAnimationFrame(schedule); return box;
+  retain(() => { disposed = true; ticket++; pickTicket++; request?.abort(); pickRequest?.abort(); cancelAnimationFrame(playback); observer.disconnect(); }, expanded, card.viewScope); requestAnimationFrame(schedule); return box;
 }
 function timeLabel(value) { return `${Math.floor(value / 60)}:${(value % 60).toFixed(2).padStart(5, "0")}`; }
 let audioContext;

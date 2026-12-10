@@ -1292,7 +1292,8 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
                 let frame=mesh_frame(s,grant,held,&key,&asset,width,height,&view,budget,c)?;
                 let _cap=grant.cap(available(s,held)?)?;let _copy=grant.hold(value_memory(&[asset.describe()])?.checked_add(65536).ok_or("E_LIMIT: native scene pick projection")?)?;
                 asset.pick(&frame,pixel("x",width)?,pixel("y",height)?,c)?};
-            result["object"]=json!(id);result["revision"]=snapshot["revision"].clone();result["feature"]=Value::Null;
+            result["object"]=json!(id);result["namespace"]=snapshot["namespace"].clone();
+            result["revision"]=snapshot["revision"].clone();result["feature"]=Value::Null;
             if !result["selection"].is_null(){let bindings=result["selection"]["semanticBindings"].as_array().ok_or("E_TYPE: selection bindings")?;
                 let feature=if bindings.len()==1{bindings[0]["target"].clone()}else{Value::Null};
                 result["feature"]=feature.clone();state["selected"]=json!({"object":pair.unwrap_or(&id),"namespace":snapshot["namespace"],"revision":snapshot["revision"],
