@@ -225,13 +225,74 @@ pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f6
     })?;
     Ok(form.map(|form|move|u|form.range(u)))
 }
+// Preserve correlation in a fixed geometric normal written as
+// sum((cross[k] / common_norm) * displacement[k]) + 0. Simplify the exact
+// affine numerator only after admitting the whole original expression, and
+// divide once by an independently positive enclosure of that same norm.
+fn normalized_plane_gap(value:&Value,path:&Path<'_>,start:f64,program:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<(AffinePath,Range)>>{
+    if value["op"]!="add"{return Ok(None);}
+    let Some(outer)=value["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+    if literal(&outer[1])?!=Some(0.)||outer[0]["op"]!="add"{return Ok(None);}
+    let Some(terms)=outer[0]["args"].as_array().filter(|v|v.len()==3)else{return Ok(None);};
+    let product=|i:usize|terms.get(i).filter(|v|v["op"]=="mul").and_then(|v|v["args"].as_array()).filter(|v|v.len()==2);
+    let fractions=[product(0),product(1),product(2)];
+    let [Some(a),Some(z),Some(u)]=fractions else{return Ok(None);};
+    if [a,z,u].iter().any(|pair|pair[0]["op"]!="div"||
+        pair[0]["args"].as_array().is_none_or(|args|args.len()!=2)){return Ok(None);}
+    b.with_live_scope(|b|{
+        let n=path.previous.len();
+        if position_support(value,n,program,b,c)?.is_none(){return Ok(None);}
+        let denominator=&a[0]["args"][1];
+        if denominator["op"]!="sqrt"{return Ok(None);}
+        let Some(args)=denominator["args"].as_array().filter(|v|v.len()==1)else{return Ok(None);};
+        let extent=crate::native_program::value_bytes(denominator,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(extent.checked_mul(3).ok_or("E_LIMIT: exact shared normal denominator comparison")?,c)?;
+        if z[0]["args"][1]!=*denominator||u[0]["args"][1]!=*denominator{return Ok(None);}
+        let limits=[size(&program["maximumExpressionNodes"])?,size(&program["maximumExpressionDepth"])?];
+        let mut extent=0;
+        let Some(square)=closed_exact(&args[0],n,limits,0,&mut extent,b,c)?else{return Ok(None);};
+        if square<=0.{return Ok(None);}
+        let normal=sqrt_range(exact(square),b,c)?;
+        if !normal.defined||normal.low<=0.{return Ok(None);}
+        let mut numerator=Vec::new();numerator.try_reserve_exact(3)?;
+        for pair in [a,z,u]{
+            let mut extent=0;
+            let Some(coefficient)=closed_exact(&pair[0]["args"][0],n,limits,0,&mut extent,b,c)?else{return Ok(None);};
+            let displacement=super::super::copy(&pair[1],b,c)?;
+            b.reserve(1024)?;
+            let mut factors=Vec::new();factors.try_reserve_exact(2)?;
+            factors.push(json!(coefficient));factors.push(displacement);
+            let mut term=serde_json::Map::new();
+            term.insert("op".into(),json!("mul"));term.insert("args".into(),Value::Array(factors));
+            numerator.push(Value::Object(term));
+        }
+        b.reserve(1024)?;
+        let mut sum=serde_json::Map::new();
+        sum.insert("op".into(),json!("add"));sum.insert("args".into(),Value::Array(numerator));
+        let Some(affine)=Affine::read(&Value::Object(sum),n,true,program,b,c)?else{return Ok(None);};
+        Ok(Some((affine.path(path,start,b,c)?,normal)))
+    })
+}
+pub(in crate::owned_mechanics) fn normalized_plane_predicate(value:&Value,path:&Path<'_>,start:f64,program:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<impl Fn(Range)->Range>>{
+    Ok(normalized_plane_gap(value,path,start,program,b,c)?.map(|(form,normal)|move |u|{
+        let range=form.range(u);if zero(range){range}else{range.div(normal)}
+    }))
+}
 struct Tangent{affine:[Affine;2],path:[AffinePath;2],coefficient:f64,basis_error:f64}
 struct MovingTangent<'a>{frame:super::super::friction::MovingMaterialFrame<'a>,support:[Vec<usize>;2]}
-enum Normal<'a>{Affine(Affine,AffinePath),Nonlinear{expression:&'a Value,coordinates:Vec<usize>}}
+enum Normal<'a>{Affine(Affine,AffinePath),Nonlinear{expression:&'a Value,coordinates:Vec<usize>,normalized_gap:Option<(AffinePath,Range)>}}
 struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,normal_damping:f64,prescribed_compliance:Option<super::super::metric::PrescribedCompliance<'a>>,unilateral:bool,tangent:Option<Tangent>,moving_tangent:Option<MovingTangent<'a>>}
 impl ForceLaw<'_>{
     fn gap(&self,u:Range,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
-        match &self.normal{Normal::Affine(_,path)=>Ok(path.range(u)),Normal::Nonlinear{expression,..}=>evaluate(expression,state,program,b,c)}
+        match &self.normal{
+            Normal::Affine(_,path)=>Ok(path.range(u)),
+            Normal::Nonlinear{normalized_gap:Some((path,normal)),..}=>{
+                let range=path.range(u);Ok(if zero(range){range}else{range.div(*normal)})
+            }
+            Normal::Nonlinear{expression,..}=>evaluate(expression,state,program,b,c),
+        }
     }
     fn rate(&self,u:Range,state:&State<'_>,path:&Path<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         match &self.normal{
@@ -241,7 +302,7 @@ impl ForceLaw<'_>{
     }
     fn partial(&self,i:usize,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         match &self.normal{Normal::Affine(affine,_)=>Ok(exact(affine.coefficients[i])),
-            Normal::Nonlinear{expression,coordinates}=>{
+            Normal::Nonlinear{expression,coordinates,..}=>{
                 if coordinates.binary_search(&i).is_err(){Ok(exact(0.))}
                 else{Ok(evaluate_with_coordinate_partial(expression,state,i,program,b,c)?.1)}
             }}
@@ -596,8 +657,18 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     for i in 0..3{for j in 0..=i{
         b.charge(32,c)?;
         let reference=if i==j{1.}else{0.};
-        if residual(dot(basis[i],basis[j]).sub(exact(reference)),model.frame.basis_tolerance)!=Status::Bound{
-            return Ok(None);
+        let bound=dot(basis[i],basis[j]);
+        let status=residual(bound.sub(exact(reference)),model.frame.basis_tolerance);
+        if status==Status::Violating{return Ok(None);}
+        if status==Status::Unknown{
+            // The interval products may hide exact cancellation in the
+            // original time-prescribed or signed holonomic frame. Recheck
+            // the same Gram entry with its original source correlations.
+            // Never replace an independently rebound geometry normal.
+            if i==2&&fixed_world_normal.is_some(){return Ok(None);}
+            let correlated=super::super::friction::correlated_frame_gram(
+                model.frame.basis[i],model.frame.basis[j],state,program,b,c)?;
+            if residual(correlated.sub(exact(reference)),model.frame.basis_tolerance)!=Status::Bound{return Ok(None);}
         }
     }}
     let [x,y,z]=basis;
@@ -1188,7 +1259,10 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                 let Some(coordinates)=compliant_support(&source["expression"],n,program,b,c)?else{
                     return unresolved("normal-load-needs-actual-coordinate-support-without-velocity-dependence",b);
                 };
-                Normal::Nonlinear{expression:&source["expression"],coordinates}
+                let normalized_gap=if finite.as_ref().is_some_and(|support|support.contains(id)){
+                    normalized_plane_gap(&source["expression"],path,time,program,b,c)?
+                }else{None};
+                Normal::Nonlinear{expression:&source["expression"],coordinates,normalized_gap}
             };
             let (mut tangent,mut moving_tangent)=(None,None);
             let finite_row=finite.as_ref().is_some_and(|v|v.contains(id));
@@ -1591,6 +1665,11 @@ pub(in crate::owned_mechanics) mod tests{
             let displacement=(0..3).map(|k|expr("sub",vec![anchor(&a,wa,k),anchor(&z,wz,k)])).collect::<Vec<_>>();
             let tangents=if let Some(matrix)=&rotation_frame{
                 std::array::from_fn(|column|std::array::from_fn(|axis|matrix[axis][column].clone()))
+            }else if sloping{
+                // The authored support is z=x. Its in-plane x-directed
+                // unit tangent rises with x; world X has a normal component.
+                let diag=std::f64::consts::FRAC_1_SQRT_2;
+                [[diag,0.,diag],[0.,1.,0.]].map(|p|p.map(constant))
             }else{[[1.,0.,0.],[0.,1.,0.]].map(|p|p.map(constant))};
             let friction=json!({"coefficient":if frictional{0.75}else{0.},
                 "unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
@@ -2223,6 +2302,33 @@ pub(in crate::owned_mechanics) mod tests{
             assert_ne!(result["state"],"proved");
             assert_ne!(result["continuousManifoldForceBalance"]["state"],"proved");
         }
+    }
+
+    #[test]
+    fn exact_normalized_plane_gap_keeps_the_shared_denominator_and_affine_sign(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (program,inputs)=finite_patch_fixture(false,true,false,true,0);
+        let source=&inputs["constraints"][0]["expression"];
+        let rates=[0.,0.125,0.];
+        let bound=|gap:&Value,height:f64,b:&mut Budget|{
+            let first=[height,0.125,0.];let last=[height,0.25,0.];
+            let path=Path{previous:&first,previous_velocity:&rates,current:&last,current_velocity:&rates,dt:1.,cubic:false};
+            let u=Range::interval(0.125,0.875);
+            normalized_plane_gap(gap,&path,0.,&program,b,&c).unwrap().map(|(curve,normal)|{
+                let value=curve.range(u);if zero(value){value}else{value.div(normal)}
+            })
+        };
+        assert!(zero(bound(source,0.,&mut b).unwrap()));
+        assert!(bound(source,0.125,&mut b).unwrap().low>0.);
+        assert!(bound(source,-0.125,&mut b).unwrap().high<0.);
+        let mut distinct=source.clone();
+        distinct["args"][0]["args"][0]["args"][0]["args"][1]=json!({"op":"sqrt","args":[1.]});
+        assert!(bound(&distinct,0.,&mut b).is_none());
+        let mut degenerate=source.clone();
+        for row in degenerate["args"][0]["args"].as_array_mut().unwrap(){
+            row["args"][0]["args"][1]=json!({"op":"sqrt","args":[0.]});
+        }
+        assert!(bound(&degenerate,0.,&mut b).is_none());
     }
 
     #[test]

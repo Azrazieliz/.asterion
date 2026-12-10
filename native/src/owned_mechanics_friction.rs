@@ -257,6 +257,23 @@ fn dot_term(first:&[Value],second:&[Value],b:&mut Budget,c:&AtomicBool)->Result<
     b.reserve(bytes(3,std::mem::size_of::<Value>())?)?;let mut terms=Vec::new();terms.try_reserve_exact(3)?;
     for axis in 0..3{let a=super::copy(&first[axis],b,c)?;let z=super::copy(&second[axis],b,c)?;terms.push(term("mul",vec![a,z],b,c)?);}term("add",terms,b,c)
 }
+/// Retain the source correlations when independent scalar intervals
+/// cannot close an authored frame's Gram entry. Each borrowed basis
+/// scalar has already passed the caller's signed source interval limits.
+pub(super) fn correlated_frame_gram(first:&[Value],second:&[Value],state:&super::interval::State<'_>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<super::interval::Range>{
+    b.with_live_scope(|b|{
+        let node_limit=size(&program["maximumExpressionNodes"])?.checked_mul(6).and_then(|v|v.checked_add(4))
+            .ok_or("E_LIMIT: generated cell Gram expression extent")?;
+        let depth_limit=size(&program["maximumExpressionDepth"])?.checked_add(2)
+            .ok_or("E_LIMIT: generated cell Gram expression depth")?;
+        let expression=dot_term(first,second,b,c)?;
+        let mut extent=0;frame_expression_extent(&expression,0,&mut extent,[node_limit,depth_limit],b,c)?;
+        b.reserve(4096)?;
+        let evaluation=json!({"maximumExpressionNodes":extent,"maximumExpressionDepth":depth_limit});
+        super::interval::evaluate(&expression,state,&evaluation,b,c)
+    })
+}
 struct Anchor<'a>{corners:[&'a [Value];3],weights:&'a [Value],face:&'a Value}
 fn authority_anchor<'a>(geometry:&'a Value,scope:&'a Value,anchor:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Anchor<'a>>{
     if scope["component"]!=anchor["component"]||scope["triangle"]!=anchor["triangle"]{

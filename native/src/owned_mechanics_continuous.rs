@@ -191,6 +191,9 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
             // Exact affine predicate enclosure is independent of whether the
             // caller additionally requests a continuous force manifold.
             let affine=super::reactions::manifold::predicate(&constraint["expression"],&path,start,program,b,c)?;
+            let normalized=if affine.is_none()&&timed.as_ref().is_some_and(|windows|windows.contains_key(id)){
+                super::reactions::manifold::normalized_plane_predicate(&constraint["expression"],&path,start,program,b,c)?
+            }else{None};
             while let Some(segment)=queue.pop(){b.charge(1,c)?;let u=Range::interval(segment.low,segment.high);
                 let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
                 let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(dt))))};
@@ -205,6 +208,7 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
                     if exact_oblique{Range::exact(0.)}
                     else if let Some((_,high))=endpoint{Range::interval(0.,*high)}
                     else if let Some(affine)=&affine{b.charge(32,c)?;affine(u)}
+                    else if let Some(normalized)=&normalized{b.charge(48,c)?;normalized(u)}
                     else{interval::evaluate(&constraint["expression"],&state,program,b,c)?}
                 }else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};
                 let class=if bound.defined&&bound.low>=-allowed&&(unilateral||bound.high<=allowed){"proved"}
