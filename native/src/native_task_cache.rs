@@ -138,10 +138,10 @@ impl NativeSession{
                 invocation["receipt"]["body"]!=proof.body||invocation["receipt"]["entry"]!=proof.entry{return Err("E_INTEGRITY: cache insertion execution scope".into());}
             let semantic=semantic_receipt(&invocation["receipt"])?;operative::contracts::require_all(&proof.contract.postconditions,&invocation["result"],b)?;
             let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
-            let mut journal=Journal::open(operative::field(host,"journal")?,policy,true,b)?;journal.validate_claim(call,b)?;
+            let mut journal=Journal::open(operative::field(host,"journal")?,policy,true,b)?;
             let original=json!({"namespace":invocation["namespace"],"revision":invocation["revision"],"mechanism":invocation["mechanism"],
                 "receipt":invocation["receipt"],"dependencies":invocation["dependencies"],"productions":invocation["productions"],"validatedPure":true});
-            let key=journal.cache_call(&proof.scope,inputs,&invocation["result"],&original,&semantic,b)?;
+            let key=journal.cache_call(call,&proof.scope,inputs,&invocation["result"],&original,&semantic,b)?;
             journal.validate_claim(call,b)?;Ok(Some(key))
         })();b.check()?;match result{Ok(value)=>Ok(value),Err(_)=>Ok(None)}
     }

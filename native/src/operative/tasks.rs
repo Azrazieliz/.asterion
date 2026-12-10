@@ -556,13 +556,16 @@ impl Journal{
         if state.spec!=lease.call.spec_digest||state.fence!=lease.call.fence||state.worker.as_deref()!=Some(lease.worker.as_str())||state.claim.as_deref()!=Some(lease.call.idempotence_key.as_str())||state.checkpoint!=lease.call.checkpoint_digest||!active(&state.status){return Err("E_STALE: execution lease was replaced or completed".into());}Ok(state)
     }
     pub fn validate_claim(&self,call:&StageCall,b:&mut Budget<'_>)->Result<()>{
-        b.check()?;let current=required_state(&self.db,&call.spec.id)?;
-        collection::live(&self.db,&call.spec)?;
+        Self::validate_claim_in(&self.db,&self.policy,call,b)
+    }
+    fn validate_claim_in(db:&Connection,policy:&Policy,call:&StageCall,b:&mut Budget<'_>)->Result<()>{
+        b.check()?;let current=required_state(db,&call.spec.id)?;
+        collection::live(db,&call.spec)?;
         if current.status!="running"||current.spec!=call.spec_digest||current.checkpoint!=call.checkpoint_digest||current.fence!=call.fence||current.claim.as_deref()!=Some(call.idempotence_key.as_str()){
             return Err("E_CANCELLED: current task stage authority was revoked".into());}
-        if dependency_health(&self.db,&current.id,&self.policy,b)?.is_some(){return Err("E_DEPENDENCY_INVALIDATED: current task stage dependency".into());}
-        if spec(&self.db,&current,&self.policy,b)?!=call.spec||checkpoint(&self.db,&current,&self.policy,b)?!=call.prior{return Err("E_INTEGRITY: captured task stage changed".into());}
-        let dependencies=resolved_dependencies(&self.db,&call.spec,&call.prior,&self.policy,b)?.ok_or("E_PENDING: captured task dependencies unavailable")?;
+        if dependency_health(db,&current.id,policy,b)?.is_some(){return Err("E_DEPENDENCY_INVALIDATED: current task stage dependency".into());}
+        if spec(db,&current,policy,b)?!=call.spec||checkpoint(db,&current,policy,b)?!=call.prior{return Err("E_INTEGRITY: captured task stage changed".into());}
+        let dependencies=resolved_dependencies(db,&call.spec,&call.prior,policy,b)?.ok_or("E_PENDING: captured task dependencies unavailable")?;
         if dependencies!=call.dependency_fingerprints{return Err("E_REBASE_REQUIRED: current task dependency fingerprints".into());}Ok(())
     }
     pub fn complete(&mut self,lease:&RunLease,outcome:StageOutcome,timing:Timing,a:&dyn Admission,b:&mut Budget<'_>)->Result<TaskState>{
@@ -874,9 +877,24 @@ impl Journal{
             b.output(&receipt)?;Ok(receipt)
         })
     }
-    pub(crate) fn cache_call(&mut self,scope:&PureCallScope,input:&Value,result:&Value,receipt:&Value,semantic_receipt:&Value,b:&mut Budget<'_>)->Result<String>{
+    pub(crate) fn cache_call(&mut self,call:&StageCall,scope:&PureCallScope,input:&Value,result:&Value,receipt:&Value,
+        semantic_receipt:&Value,b:&mut Budget<'_>)->Result<String>{
+        if scope.entry!=call.spec.entry||scope.pins!=call.spec.pins||scope.streams!=call.prior.streams||
+            scope.dependency_fingerprints!=call.dependency_fingerprints{
+            return Err("E_INTEGRITY: retained pure result does not match the captured task scope".into());
+        }
+        self.cache_call_inner(scope,input,result,receipt,semantic_receipt,b,
+            |db,policy,b|Self::validate_claim_in(db,policy,call,b))
+    }
+    fn cache_call_inner(&mut self,scope:&PureCallScope,input:&Value,result:&Value,receipt:&Value,semantic_receipt:&Value,
+        b:&mut Budget<'_>,authorize:impl FnOnce(&Connection,&Policy,&mut Budget<'_>)->Result<()>)->Result<String>{
         let scope_value=serde_json::to_value(scope)?;let key=digest("pure-native-call",&json!({"scope":scope_value,"input":input}))?;
-        let accepted=self.write(b,|db,policy,_,b|{let scope_hash=put_record(db,&scope_value,policy,b)?;let value=json!({"scope":scope_hash,"input":digest("pure-native-input",input)?,"result":result,"receipt":receipt,"semanticReceipt":semantic_receipt});
+        let accepted=self.write(b,|db,policy,_,b|{
+            // A scope receipt retained after a committed source withdrawal
+            // would itself be an unauthorized output even if a later
+            // lookup refused to reuse it. Check inside the same writer.
+            authorize(db,policy,b)?;
+            let scope_hash=put_record(db,&scope_value,policy,b)?;let value=json!({"scope":scope_hash,"input":digest("pure-native-input",input)?,"result":result,"receipt":receipt,"semanticReceipt":semantic_receipt});
             let record=put_record(db,&value,policy,b)?;
             let prior:Option<(String,String)>=db.query_row("SELECT scope,record FROM calls WHERE key=?1",[&key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             // A cold reconstruction after eviction must still agree with
@@ -1153,13 +1171,43 @@ mod attempt_accounting_fixtures{
     }
 
     #[test]
+    fn withdrawal_before_cache_writer_keeps_no_result_observation_or_index()->Result<()>{
+        let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let mut writer=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        let task=spec()?;let initial=writer.submit(task,&Boundary,&mut b)?;
+        let lease=writer.claim_task("unit-worker",&initial.id,&Boundary,&mut b)?.lease.ok_or("fixture initial claim")?;
+        let call=&lease.call;
+        let scope=PureCallScope{entry:call.spec.entry.clone(),context_digest:"ab".repeat(32),pins:call.spec.pins.clone(),
+            numeric_policy:"cd".repeat(32),streams:call.prior.streams.clone(),
+            dependency_fingerprints:call.dependency_fingerprints.clone(),receipt_version:"test".into()};
+        let input=json!({"literal":12});let result=json!({"literal":24});let semantic=json!({"body":"actual"});
+        writer.validate_claim(call,&mut b)?;
+        // A separate writer commits between the adapter's initial live
+        // validation and the first attempt to retain the computed result.
+        let mut revoker=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        let source=&call.spec.pins[0];
+        let withdrawn=revoker.invalidate_source(&source.namespace,&source.revision,&json!({"reason":"withdrawn"}),&mut b)?;
+        assert_eq!(withdrawn["outputPromotionRevoked"],true);
+        let error=writer.cache_call(call,&scope,&input,&result,&json!({"actualExecution":1}),&semantic,&mut b)
+            .expect_err("stale cache writer must be rejected");
+        assert!(error.to_string().contains("E_CANCELLED:"));
+        let key=digest("pure-native-call",&json!({"scope":serde_json::to_value(&scope)?,"input":input}))?;
+        let absent=writer.cache_state(&key,&mut b)?;
+        assert!(absent["record"].is_null());
+        assert!(absent["scope"].is_null());
+        assert!(absent["historicalObservation"].is_null());
+        assert_eq!(absent["conflicted"],false);
+        Ok(())
+    }
+
+    #[test]
     fn disposable_cache_eviction_preserves_history_and_reconstruction_authority()->Result<()>{
         let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
         let task=spec()?;let scope=PureCallScope{entry:task.entry,context_digest:"ab".repeat(32),pins:task.pins,
             numeric_policy:"cd".repeat(32),streams:task.streams,dependency_fingerprints:BTreeMap::new(),receipt_version:"test".into()};
         let input=json!({"literal":12});let result=json!({"literal":24});let semantic=json!({"body":"actual"});
-        let key=journal.cache_call(&scope,&input,&result,&json!({"actualExecution":1}),&semantic,&mut b)?;
+        let key=journal.cache_call_inner(&scope,&input,&result,&json!({"actualExecution":1}),&semantic,&mut b,|_,_,_|Ok(()))?;
         let cold=journal.cache_state(&key,&mut b)?;let record=cold["record"].as_str().ok_or("actual retained record")?.to_owned();
         assert_eq!(journal.cached_call(&scope,&input,&mut b)?.unwrap()["result"],result);
         assert!(journal.evict_cache(&key,&"00".repeat(32),&mut b).is_err());
@@ -1170,11 +1218,11 @@ mod attempt_accounting_fixtures{
         drop(journal);
         let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
         assert!(journal.cached_call(&scope,&input,&mut b)?.is_none());
-        journal.cache_call(&scope,&input,&result,&json!({"actualExecution":2}),&semantic,&mut b)?;
+        journal.cache_call_inner(&scope,&input,&result,&json!({"actualExecution":2}),&semantic,&mut b,|_,_,_|Ok(()))?;
         let reconstructed=journal.cache_state(&key,&mut b)?;
         assert_eq!(reconstructed["semanticResultDigest"],cold["semanticResultDigest"]);
         journal.evict_cache(&key,reconstructed["record"].as_str().unwrap(),&mut b)?;
-        assert!(journal.cache_call(&scope,&input,&json!({"literal":25}),&json!({"actualExecution":3}),&semantic,&mut b).is_err());
+        assert!(journal.cache_call_inner(&scope,&input,&json!({"literal":25}),&json!({"actualExecution":3}),&semantic,&mut b,|_,_,_|Ok(())).is_err());
         assert_eq!(journal.cache_state(&key,&mut b)?["conflicted"],true);
         assert!(journal.cached_call(&scope,&input,&mut b)?.is_none());
         Ok(())
