@@ -357,6 +357,20 @@ mod authored_fixture {
         let failure=crate::owned_surface::verify_export(&impostor,&false_decode,&req,&policy,&mut b,&cancel).unwrap_err();
         assert!(failure.to_string().contains("independent rational"));
 
+        // Moving both the conventional geometry and its native receipt must
+        // not trick the independent observer into authorizing a new placement.
+        let mut shifted=asset.clone();
+        let panel=&mut shifted["components"][0];
+        panel["profileTessellation"]["localToAuthoredFrame"]["origin"][0]=json!(2.);
+        for point in panel["vertices"].as_array_mut().unwrap(){
+            point[0]=json!(point[0].as_f64().unwrap()+2.);
+        }
+        let shifted_bytes=crate::owned_codec::encode(&codec,&json!({"actual":shifted}),&mut b,&cancel)?;
+        let shifted_decoded=crate::owned_codec::decode(&codec,&json!({"bytes":shifted_bytes["bytes"]}),&mut b,&cancel)?;
+        let mut original_scope=prepared["requirements"].clone();original_scope["verifyAuthoredRationalAssembly"]=recipe.clone();
+        let error=crate::owned_surface::verify_export(&shifted,&shifted_decoded,&original_scope,&policy,&mut b,&cancel).unwrap_err();
+        assert!(error.to_string().contains("original signed metric frame"));
+
         // A non-circular authored tube is one true manifold with two end
         // boundaries. Its algebraic material seam remains a separate UV.
         let mut tube=recipe.clone();
