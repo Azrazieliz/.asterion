@@ -1501,21 +1501,68 @@ mod future_liquid_source_fixtures{
         grant["maximumCrossColumnCumulativeActuatorWorkJoules"]=json!(1e-6);
         grant["maximumCrossColumnCells"]=json!(4);
         let sliding_result=animate(&solid_program,&sliding,&mut budget(),&c).unwrap();
-        let mut used_exact_basis=false;
+        // The primary verifier can now prove the original world chord
+        // using correlated retained coordinate differences. It must not
+        // deliberately discard a valid certificate merely to exercise
+        // the exact reparameterization fallback. Check every published
+        // cell, and independently exercise the fallback on those same
+        // actual retained paths below.
         for frame in array(&sliding_result["frames"]).unwrap(){
             let proof=&frame["continuousVerification"];
             let shell=&proof["geometry"];
+            assert_eq!(proof["state"],"proved");
+            assert_eq!(shell["state"],"proved");
+            assert_eq!(shell["coverageComplete"],true);
             assert_eq!(shell["geometry"],sliding["collisionGeometry"]);
             assert_eq!(proof["path"]["endCoordinates"],frame["state"]["coordinates"]);
             assert_eq!(shell["excludedPairs"],json!([]));
             assert_eq!(shell["totalUnorderedPrimitivePairs"],28);
             let basis=&shell["exactCrossColumnChordBasis"];
-            if !basis.is_null(){
-                assert_eq!(basis["component"],"tracer");
-                used_exact_basis=true;
-            }
+            if !basis.is_null(){assert_eq!(basis["component"],"tracer");}
         }
-        assert!(used_exact_basis);
+        let mut replay_budget=budget();
+        let dim=size(&sliding["coordinates"]).unwrap();
+        let bindings=array(&sliding["bindings"]).unwrap();
+        let original=super::super::vector(&sliding["initial"]["coordinates"],dim,&mut replay_budget).unwrap();
+        let rates=super::super::vector(&sliding["initial"]["velocity"],dim,&mut replay_budget).unwrap();
+        let plan=particle::Plan::read(&sliding,&solid_program,1,bindings,&original,&rates,None,&mut replay_budget,&c)
+            .unwrap().unwrap();
+        let mut exact_replays=0;
+        for (i,frame) in array(&sliding_result["frames"]).unwrap().iter().enumerate(){
+            replay_budget.with_live_scope(|b|->Result<()>{
+                let path=&frame["continuousVerification"]["path"];
+                let mut settings=json!({"trajectory":{"interpolation":"linear"},"constraints":[],
+                    "coordinateUnits":vec!["m";dim],"collisionGeometry":sliding["collisionGeometry"],
+                    "clock":{"start":sliding["times"][i],"end":sliding["times"][i+1],"units":"s"},
+                    "time":path["startTime"],"dt":path["dt"]});
+                let a=super::super::vector(&path["startCoordinates"],dim,b)?;
+                let va=super::super::vector(&path["startVelocity"],dim,b)?;
+                let z=super::super::vector(&path["endCoordinates"],dim,b)?;
+                let vz=super::super::vector(&path["endVelocity"],dim,b)?;
+                if let Some(reopened)=cross_column_chord(&solid_program,&settings,bindings,&plan,&a,&va,&z,&vz,b,&c)?{
+                    assert_eq!(reopened["state"],"proved");
+                    let shell=&reopened["geometry"];
+                    assert_eq!(shell["coverageComplete"],true);
+                    assert_eq!(shell["geometry"],sliding["collisionGeometry"]);
+                    assert_eq!(shell["excludedPairs"],json!([]));
+                    assert_eq!(shell["totalUnorderedPrimitivePairs"],28);
+                    assert_eq!(shell["exactCrossColumnChordBasis"]["component"],"tracer");
+                    assert_eq!(reopened["path"],*path);
+                    exact_replays+=1;
+                    // A false world-axis binding cannot be normalized
+                    // into an apparently rigid exact source chord.
+                    let mut wrong=z.clone();
+                    let k=bindings.iter().position(|row|row["id"]==plan.name&&
+                        row["axis"].as_u64()==Some(1)).unwrap();
+                    wrong[k]+=0.03125;
+                    assert!(cross_column_chord(&solid_program,&settings,bindings,&plan,&a,&va,&wrong,&vz,b,&c)?.is_none());
+                    settings["trajectory"]["interpolation"]=json!("cubic-hermite");
+                    assert!(cross_column_chord(&solid_program,&settings,bindings,&plan,&a,&va,&z,&vz,b,&c)?.is_none());
+                }
+                Ok(())
+            }).unwrap();
+        }
+        assert!(exact_replays>0,"independent exact cross-column basis replay");
         let water=&sliding_result["conservation"];
         let transfer=&water["immersedParticleExchange"]["prescribedCrossColumnExchange"];
         assert!(real(&water["initialActualBedLevelsMetres"][0]).unwrap()>0.);
