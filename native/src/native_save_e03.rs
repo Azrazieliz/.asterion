@@ -6,14 +6,31 @@ use super::*;
 use sha2::{Digest as HashDigest,Sha256};
 const PAGE:u64=1<<20;
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum ConventionalAuthority{Local,CalibratedStereo,DirectCharacter}
+enum ConventionalAuthority{Local,CalibratedStereo,DirectCharacter,CalibratedSheet}
 impl ConventionalAuthority{
     fn foreign(self)->Option<&'static str>{
         match self{
             Self::Local=>None,Self::CalibratedStereo=>Some("independently-observed-calibrated-original-stereo"),
             Self::DirectCharacter=>Some("explicitly-shareable-direct-signed-k01-editable-scene"),
+            Self::CalibratedSheet=>Some("independently-observed-calibrated-original-portable-sheet"),
         }
     }
+}
+
+/// An independently inspectable native mesh deliberately has no primary
+/// media resource. Its single conventional alternate is still saveable.
+/// Never confuse that alternate with the native viewport's authority.
+fn conventional_glb_export(result:&Value)->Result<&Value>{
+    let export=result["exports"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
+        .filter(|row|row["format"]=="glb"&&row["resource"].as_str().is_some_and(|s|!s.is_empty()))
+        .ok_or("E_EVIDENCE: exact single retained producer GLB export")?;
+    if result.get("resource").is_some_and(|value|!value.is_null()&&*value!=export["resource"]){
+        return Err("E_INTEGRITY: primary mesh resource and conventional alternate disagree".into());
+    }
+    if result["resource"].is_null()&&result["nativeStateRetained"]!=true{
+        return Err("E_EVIDENCE: missing native primary media requires actual retained editable scene state".into());
+    }
+    Ok(export)
 }
 
 fn retire_unselected_character_view_offer(value:&mut Value){
@@ -183,6 +200,21 @@ impl NativeSession{
         }
         let producer=operative::field(payload,"surfaceProducer")?;
         let is_character=producer.strip_prefix("produce/from-character/").is_some_and(|label|!label.is_empty());
+        let is_sheet=producer.strip_prefix("produce/measured-portable-sheet/").is_some_and(|label|!label.is_empty());
+        if is_sheet{
+            let proof=&payload["exportVerification"];
+            let asset=&payload["asset"];
+            if proof!=&asset["extras"]["asterionMeasuredPortableSheet"]||
+                proof["state"]!="verified-structure"||proof["sourceSha256"]!=artifact["sha256"]||
+                proof["sameWorldTriangles"]!=true||proof["sameStandardUnlitBlend"]!=true||
+                proof["heldoutUsedForFitting"]!=false||
+                proof["actualWorldBoundarySha256"].as_str().is_none_or(|v|v.len()!=64)||
+                proof["retainedOriginals"].as_array().is_none_or(|v|v.len()<3)||
+                proof["observedOriginals"].as_array().is_none_or(|v|v.len()!=proof["retainedOriginals"].as_array().map_or(0,Vec::len))||
+                asset.as_object().is_none_or(|fields|fields.iter().any(|(name,value)|result.get(name)!=Some(value))){
+                return Err("E_EVIDENCE: exact native measured sheet and its calibrated conventional observations must be retained".into());
+            }
+        }
         if consumption.is_empty(){
             if is_character{return Err("E_EVIDENCE: ordinary direct Character retention needs its original live K01 consumption".into());}
             return Ok(ConventionalAuthority::Local);
@@ -213,6 +245,8 @@ impl NativeSession{
                 return Err("E_EVIDENCE: exact independently reopened editable K01 scene under its actual signed original authority; a diffuse preview is not an edit source".into());
             }
             ConventionalAuthority::DirectCharacter
+        }else if is_sheet{
+            ConventionalAuthority::CalibratedSheet
         }else{
             let native=&payload["independentlyMeasuredDepth"];
             let reopened=&payload["independentReopenedDepth"];
@@ -222,7 +256,7 @@ impl NativeSession{
                 reopened["state"]!="independent-original-depth-first-hits"||reopened["usedActualActiveScene"]!=true||
                 reopened["heldoutUsedForFitting"]!=false||reopened["nativeDepthObservation"]!=*native||
                 reopened["reopenedGlbSha256"]!=artifact["sha256"]{
-                return Err("E_SCOPE: foreign evidence may be retained only by exact independently observed stereo or direct editable K01 publication".into());
+                return Err("E_SCOPE: foreign evidence may be retained only by exact independently observed stereo, measured portable sheet or direct editable K01 publication".into());
             }
             ConventionalAuthority::CalibratedStereo
         };
@@ -248,7 +282,7 @@ impl NativeSession{
         let result=&self.generated.get(id).ok_or("E_REFERENT: exact authorized source-derived output retired")?["payload"];
         let construction=operative::field(result,"construction")?;
         let payload=&self.generated.get(construction).ok_or("E_REFERENT: exact independently verified source-derived geometry retired")?["payload"];
-        if result["resource"]!=resource||actual["construction"]!=construction{
+        if conventional_glb_export(result)?["resource"]!=resource||actual["construction"]!=construction{
             return Err("E_EVIDENCE: the same retained source asset and GLB must still authorize publication".into());
         }
         let authority=self.admit_conventional_save(id,result,construction,payload,resource,actual,cancel)?;
@@ -276,7 +310,7 @@ impl NativeSession{
         }
         self.retained_output_right(id,body,"local").ok()?;
         self.retained_output_right(id,body,"export").ok()?;
-        let resource=body["resource"].as_str()?;
+        let resource=conventional_glb_export(body).ok()?["resource"].as_str()?;
         let construction=body["construction"].as_str()?;
         let (artifact,_)=self.retained_local_e03_media(resource).ok()?;
         let constructed=self.generated.get(construction)?;
@@ -290,8 +324,6 @@ impl NativeSession{
         }
         let cancel=AtomicBool::new(false);
         self.admit_conventional_save(id,body,construction,payload,resource,artifact,&cancel).ok()?;
-        let exports=body["exports"].as_array().filter(|rows|rows.len()==1)?;
-        if exports[0]["format"]!="glb"||exports[0]["resource"]!=resource{return None;}
         Some(json!({"object":id,"namespace":self.source.namespace(),"revision":self.source.revision()}))
     }
 
@@ -356,6 +388,41 @@ impl NativeSession{
 
     }
 
+    /// Observe the original optical cohort on the exact retained conventional
+    /// bytes and editable native asset before preparing or committing Save.
+    fn verify_saved_portable_sheet(&self,payload:&Value,buffer:&NativeBuffer,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        let available=self.available_memory()?.min(b.limits.memory_bytes);
+        let room=(available/2).min(crate::scene_asset::RenderBudget::default().decoded_bytes as u64);
+        if room<65536{return Err("E_RESOURCE_EXHAUSTED: measured portable sheet replay workspace".into());}
+        let _held=self.reserve_external(room)?;
+        let mut numerical=crate::owned_inference::Budget::new(room,b.limits.work.saturating_sub(b.work));
+        let replay=match buffer{
+            NativeBuffer::Inline(raw)=>crate::scene_asset::thin_optical_acquisition::verify_saved(
+                &payload["asset"],raw,&payload["exportVerification"],&mut numerical,cancel),
+            NativeBuffer::Checkpoint(_)=>{
+                let size=buffer.len();
+                numerical.reserve(size.checked_mul(2).ok_or("E_LIMIT: retained portable sheet replay bytes")?)?;
+                let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(size)?)?;
+                let mut start=0u64;
+                let page=PAGE.min(b.limits.output_bytes).min(b.limits.memory_bytes/4);
+                if page==0{return Err("E_RESOURCE_EXHAUSTED: measured portable sheet readback page".into());}
+                while start<size{
+                    b.check()?;
+                    let end=start.saturating_add(page).min(size);
+                    raw.extend_from_slice(&buffer.read(start,end,b)?);
+                    start=end;
+                }
+                // The host-side resource reads above have their own budget.
+                // Rebind the remaining numerical work before actual replay.
+                numerical.max_work=numerical.max_work.min(b.limits.work.saturating_sub(b.work));
+                crate::scene_asset::thin_optical_acquisition::verify_saved(
+                    &payload["asset"],&raw,&payload["exportVerification"],&mut numerical,cancel)
+            }
+        };
+        b.record_observed(numerical.work,0,true)?;
+        replay
+    }
+
     pub(super) fn save_local_e03_scene(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if !self.edit||self.signing.is_none()||self.foreign_request(q)||
             self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(3)){
@@ -378,7 +445,8 @@ impl NativeSession{
         self.retained_output_right(output_id,result,"local")?;
         self.retained_output_right(output_id,result,"export")?;
         let old_construction=operative::field(result,"construction")?;
-        let old_resource=operative::field(result,"resource")?;
+        let export=conventional_glb_export(result)?;
+        let old_resource=operative::field(export,"resource")?;
         let (artifact,buffer)=self.retained_local_e03_media(old_resource)?;
         let construction=self.generated.get(old_construction).ok_or("E_REFERENT: actual verified E03 construction")?;
         let payload=&construction["payload"];
@@ -391,9 +459,9 @@ impl NativeSession{
             return Err("E_EVIDENCE: the exact independent conventional readback and native metric construction must be retained".into());
         }
         let authority=self.admit_conventional_save(output_id,result,old_construction,payload,old_resource,artifact,&cancel)?;
-        let export=result["exports"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
-            .filter(|row|row["format"]=="glb"&&row["resource"]==old_resource)
-            .ok_or("E_EVIDENCE: exact retained producer GLB export")?;
+        let measured_sheet_verification=if producer.strip_prefix("produce/measured-portable-sheet/").is_some_and(|label|!label.is_empty()){
+            Some(self.verify_saved_portable_sheet(payload,buffer,b,&cancel)?)
+        }else{None};
         let owner=self.source.reader.manifest().manifest.namespace;
         let namespace=owner.to_string();
         let output_id_new=save_id(owner,output_id,"result").to_string();
@@ -439,6 +507,9 @@ impl NativeSession{
         }
         let mut saved_mesh=result.clone();
         let mut saved_native=payload.clone();
+        if let Some(verification)=measured_sheet_verification{
+            saved_native["nativeSaveVerification"]=verification;
+        }
         for item in [&mut saved_mesh,&mut saved_native]{
             let object=item.as_object_mut().ok_or("E_TYPE: saved actual E03 result")?;
             for field in ["consumption","outputRights"]{object.remove(field);}
@@ -451,7 +522,8 @@ impl NativeSession{
                 compatible_retained_root(item,0,b)?;
             }
         }
-        saved_mesh["resource"]=json!(resource_id);saved_mesh["construction"]=json!(construction_id);
+        if !result["resource"].is_null(){saved_mesh["resource"]=json!(resource_id);}
+        saved_mesh["construction"]=json!(construction_id);
         saved_mesh["exports"][0]["resource"]=json!(resource_id);
         let resource=record(&namespace,&resource_id,"native:resource",json!({"size":artifact["size"],"mime":artifact["mime"],
             "sha256":artifact["sha256"],"filename":export["filename"],"construction":construction_id,"chunks":chunks,
@@ -663,5 +735,26 @@ impl NativeSession{
         let mut result=self.publish(&candidate,expected,b)?;
         result["savedScene"]=ids;result["candidateRevision"]=candidate_revision;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod conventional_save_authority_tests{
+    use super::*;
+    #[test]
+    fn exact_alternate_glb_does_not_replace_independent_native_view_authority()->Result<()>{
+        let independent=json!({"nativeStateRetained":true,"exports":[{"format":"glb","resource":"exact"}]});
+        assert_eq!(conventional_glb_export(&independent)?["resource"],"exact");
+        let primary=json!({"resource":"exact","exports":[{"format":"glb","resource":"exact"}]});
+        assert_eq!(conventional_glb_export(&primary)?["resource"],"exact");
+        let mut changed=independent.clone();changed["resource"]=json!("foreign");
+        assert!(conventional_glb_export(&changed).is_err());
+        let mut changed=independent.clone();changed["nativeStateRetained"]=json!(false);
+        assert!(conventional_glb_export(&changed).is_err());
+        let mut changed=independent.clone();changed["exports"][0]["format"]=json!("png");
+        assert!(conventional_glb_export(&changed).is_err());
+        let mut changed=independent.clone();changed["exports"].as_array_mut().unwrap().push(json!({"format":"glb","resource":"another"}));
+        assert!(conventional_glb_export(&changed).is_err());
+        Ok(())
     }
 }

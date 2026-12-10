@@ -148,13 +148,12 @@ fn observe(asset:&NativeAsset,fit:&Capture,alpha:u8,b:&mut Budget,c:&AtomicBool)
     })
 }
 
-pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let result=b.with_live_scope(|b|{
+fn sheet_shape<'a>(asset:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<&'a Value>{
         let parts=rows(&asset["components"])?;
         let part=parts.first().ok_or("E_SHAPE: actual retained native pane")?;
-        if parts.len()!=1||asset["lengthUnit"]!="m"||!asset["frame"].is_string()||!asset["timeline"].is_null()||
+        if parts.len()!=1||!asset["parts"].is_null()||asset["lengthUnit"]!="m"||!asset["frame"].is_string()||!asset["timeline"].is_null()||
             !asset["sourceGltf"].is_null()||!part["id"].is_string()||
-            ["parentComponent","transform","localTransform","translation","rotation","scale","colors","skin","joint_indices","weights","morphTargets","morph_targets","faceMaterials"]
+            ["parentComponent","transform","nodeTransform","localTransform","translation","rotation","scale","colors","skin","joint_indices","weights","morphTargets","morph_targets","faceMaterials"]
                 .iter().any(|key|part.get(*key).is_some_and(|v|!v.is_null()&&!v.as_array().is_some_and(Vec::is_empty))){
             return Err("E_SCOPE: single static known metric unlayered uncolored pane".into());
         }
@@ -164,10 +163,9 @@ pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)
             return Err("E_BINDING: unambiguous editable-construction mesh channels are needed for standard export".into());
         }
         check_shape(part,b,c)?;
-        let slot=usize::try_from(part["material"].as_u64().ok_or("E_BINDING: measured pane material")?)?;
-        if rows(&asset["materials"])?.get(slot).is_none_or(|v|v["id"]!="unmeasured-diagnostic-surface"){
-            return Err("E_AUTHORITY: a measured sheet cannot overwrite an authored material law".into());
-        }
+        Ok(part)
+}
+fn read_captures(asset:&Value,part:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Capture>>{
         let inputs=rows(originals)?;
         if !(3..=32).contains(&inputs.len()){return Err("E_LIMIT: bounded actual optical fit and holdout originals".into());}
         b.reserve(u64::try_from(inputs.len())?.checked_mul(4096).ok_or("E_LIMIT: calibrated sheet originals")?)?;
@@ -178,6 +176,7 @@ pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)
                 let (value,sha)=super::volume_acquisition::parse_original(raw,b,c)?;
                 b.reserve(crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
                 if raw["sha256"]!=sha.as_str()||raw["resourcePin"]["sha256"]!=sha.as_str()||
+                    ["namespace","revision","object"].iter().any(|key|raw["resourcePin"][*key].as_str().is_none_or(str::is_empty))||
                     raw["resourcePin"]["namespace"]!=raw["handle"]["namespace"]||
                     raw["resourcePin"]["revision"]!=raw["handle"]["revision"]||
                     raw["resourcePin"]["object"]!=raw["handle"]["object"]{
@@ -190,6 +189,9 @@ pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)
             }
             captures.push(capture);
         }
+        Ok(captures)
+}
+fn fit_material(captures:&[Capture],b:&mut Budget,c:&AtomicBool)->Result<([f32;4],Range)>{
         let fit=captures.iter().filter(|v|v.fit).collect::<Vec<_>>();
         let heldout=captures.iter().filter(|v|!v.fit).collect::<Vec<_>>();
         if fit.len()<2||heldout.is_empty()||heldout.iter().any(|v|fit.iter().any(|w|w.back==v.back)){
@@ -227,13 +229,116 @@ pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)
             let display=(srgb_encode(mid(fg) as f32)*255.).round().clamp(0.,255.);
             channels[k]=srgb_decode(display/255.);
         }
+        Ok((channels,transmission))
+}
+fn observe_originals(native:&NativeAsset,independent:&NativeAsset,captures:&[Capture],alpha:u8,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+        b.reserve(u64::try_from(captures.len())?.checked_mul(1024).ok_or("E_LIMIT: retained optical observation rows")?)?;
+        let mut observed=Vec::new();
+        for original in captures{
+            let a=observe(native,original,alpha,b,c)?;
+            let z=observe(independent,original,alpha,b,c)?;
+            if a!=z||a[3]!=255||a[..3].iter().enumerate().any(|(k,v)|{
+                let value=f64::from(srgb_decode(f32::from(*v)/255.));value<original.y[k].low||value>original.y[k].high
+            }){return Err("E_UNACCEPTED: actual native or reopened standard sheet pixels disagree with measured originals".into());}
+            observed.push(json!({"originalSha256":original.original,"calibrationSha256":original.calibration,
+                "partition":if original.fit{"fit"}else{"heldout"},"measuredPixel":original.pixel,"reopenedRgba":z}));
+        }
+        Ok(observed)
+}
+
+fn sheet_material(channels:[f32;4])->Value{
+    json!({"id":"measured-portable-straight-alpha-sheet","base_color":channels,
+        "metallic":0,"roughness":1,"unlit":true,"doubleSided":true,"alphaMode":"BLEND"})
+}
+fn sheet_boundary(asset:&NativeAsset,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    let shell=asset.asset.instances.first().filter(|_|asset.asset.instances.len()==1)
+        .ok_or("E_BINDING: exact measured sheet world geometry")?;
+    b.charge(u64::try_from(shell.geometry.positions.len())?.checked_add(u64::try_from(shell.geometry.triangles.len())?)
+        .and_then(|n|n.checked_mul(64)).ok_or("E_LIMIT: independently decoded sheet boundary")?,c)?;
+    super::volume_absorption::posed_boundary_digest(shell,c)
+}
+fn sheet_proof(asset:&Value,originals:&Value,sha:&Value,boundary:String,observed:Vec<Value>,channels:[f32;4],transmission:Range)->Value{
+    json!({"state":"verified-structure","sourceSha256":sha,
+        "frame":asset["frame"],"component":asset["components"][0]["id"],
+        "actualWorldBoundarySha256":boundary,"retainedOriginals":originals,
+        "sameWorldTriangles":true,"sameStandardUnlitBlend":true,"observedOriginals":observed,
+        "heldoutUsedForFitting":false,"foregroundLinearRgba":channels,
+        "compatibleTransmission":[transmission.low,transmission.high],
+        "scope":"single thin nonrefracting straight-alpha sheet in observed original views; no bulk transport claimed"})
+}
+
+/// Refit from original immutable backing observations, reopen the actual
+/// retained GLB bytes (not a fresh encoding) and re-observe both partitions
+/// on the exact native editable sheet and the conventional artifact.
+pub(crate) fn verify_saved(asset:&Value,raw:&[u8],proof:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let part=sheet_shape(asset,b,c)?;
+        let source=bytes(&proof["sourceSha256"])?;
+        b.charge(u64::try_from(raw.len())?.div_ceil(8)+1,c)?;
+        if proof!=&asset["extras"]["asterionMeasuredPortableSheet"]||proof["state"]!="verified-structure"||
+            hash(raw)!=source||proof["heldoutUsedForFitting"]!=false||
+            proof["frame"]!=asset["frame"]||proof["component"]!=part["id"]{
+            return Err("E_EVIDENCE: exact retained original sheet and actual conventional artifact identity".into());
+        }
+        let originals=&proof["retainedOriginals"];
+        let captures=read_captures(asset,part,originals,b,c)?;
+        let (channels,transmission)=fit_material(&captures,b,c)?;
+        let alpha=(channels[3]*255.).round() as u8;
+        let slot=usize::try_from(part["material"].as_u64().ok_or("E_BINDING: retained measured sheet material slot")?)?;
+        if rows(&asset["materials"])?.get(slot)!=Some(&sheet_material(channels)){
+            return Err("E_BINDING: saved measured sheet differs from actual independent fit".into());
+        }
+        let native=b.with_live_scope(|b|{
+            let policy=render_bound(b);b.charge(policy.fragment_work,c)?;let count=Cell::new(0);
+            let scene=NativeAsset::from_mesh_resources_observed(asset,json!({}),&policy,&|_,_,_|Err("E_DEPENDENCY: measured pane cannot use unresolved texture".into()),c,&count);
+            b.settle_admitted_work(policy.fragment_work,count.get())?;scene
+        })?;
+        b.reserve(native.resident_bytes()?)?;
+        let decoded=b.with_live_scope(|b|{
+            let policy=render_bound(b);b.charge(policy.fragment_work,c)?;let count=Cell::new(0);
+            let scene=NativeAsset::load_observed(raw,&Value::Null,json!({}),&policy,c,&count);
+            b.settle_admitted_work(policy.fragment_work,count.get())?;scene
+        })?;
+        b.reserve(decoded.resident_bytes()?)?;
+        exact_same_sheet(&native,&decoded,b,c)?;
+        let boundary=sheet_boundary(&native,b,c)?;
+        if boundary!=bytes(&proof["actualWorldBoundarySha256"])?||sheet_boundary(&decoded,b,c)?!=boundary{
+            return Err("E_BINDING: retained measured sheet world boundary changed".into());
+        }
+        let observed=observe_originals(&native,&decoded,&captures,alpha,b,c)?;
+        let retained=crate::native_program::value_bytes(originals,b.max_bytes.saturating_sub(b.live_bytes),0)?
+            .checked_add(8192).ok_or("E_LIMIT: actual independently replayed sheet evidence")?;
+        b.reserve(retained)?;b.charge(retained.div_ceil(8)+1,c)?;
+        let expected=sheet_proof(asset,originals,&proof["sourceSha256"],boundary.clone(),observed,channels,transmission);
+        if expected!=*proof{
+            return Err("E_EVIDENCE: original optical fit or independent native and GLB observation receipt changed".into());
+        }
+        let fit=captures.iter().filter(|v|v.fit).count();
+        Ok(json!({"schema":"asterion.e03-native-saved-portable-sheet/1",
+            "state":"reopened-native-and-conventional-original-radiance",
+            "mechanism":"independent-original-backing-fit-and-actual-retained-glb-replay",
+            "sourceSha256":source,"actualWorldBoundarySha256":boundary,
+            "fitOriginalsReopened":fit,"heldoutOriginalsReopened":captures.len()-fit,
+            "heldoutUsedForFitting":false,"conventionalExportAvailable":true}))
+    })
+}
+
+pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let result=b.with_live_scope(|b|{
+        let part=sheet_shape(asset,b,c)?;
+        let slot=usize::try_from(part["material"].as_u64().ok_or("E_BINDING: measured pane material")?)?;
+        if rows(&asset["materials"])?.get(slot).is_none_or(|v|v["id"]!="unmeasured-diagnostic-surface"){
+            return Err("E_AUTHORITY: a measured sheet cannot overwrite an authored material law".into());
+        }
+        let captures=read_captures(asset,part,originals,b,c)?;
+        let (channels,transmission)=fit_material(&captures,b,c)?;
+        let alpha=(channels[3]*255.).round() as u8;
         let size=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(size.checked_add(8192).ok_or("E_LIMIT: retained measured sheet representation")?)?;
         let mut result=asset.clone();
         let materials=result["materials"].as_array_mut().ok_or("E_TYPE: native pane materials")?;
         let slot=materials.len();
-        materials.push(json!({"id":"measured-portable-straight-alpha-sheet","base_color":channels,
-            "metallic":0,"roughness":1,"unlit":true,"doubleSided":true,"alphaMode":"BLEND"}));
+        materials.push(sheet_material(channels));
         result["components"][0]["material"]=json!(slot);
         let native=b.with_live_scope(|b|{
             let policy=render_bound(b);b.charge(policy.fragment_work,c)?;let count=Cell::new(0);
@@ -256,21 +361,12 @@ pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)
         })?;
         b.reserve(independent.resident_bytes()?)?;
         exact_same_sheet(&native,&independent,b,c)?;
-        let mut observed=Vec::new();
-        for original in &captures{
-            let a=observe(&native,original,alpha,b,c)?;
-            let z=observe(&independent,original,alpha,b,c)?;
-            if a!=z||a[3]!=255||a[..3].iter().enumerate().any(|(k,v)|{
-                let value=f64::from(srgb_decode(f32::from(*v)/255.));value<original.y[k].low||value>original.y[k].high
-            }){return Err("E_UNACCEPTED: actual native or reopened standard sheet pixels disagree with measured originals".into());}
-            observed.push(json!({"originalSha256":original.original,"calibrationSha256":original.calibration,
-                "partition":if original.fit{"fit"}else{"heldout"},"measuredPixel":original.pixel,"reopenedRgba":z}));
-        }
-        let export=json!({"state":"verified-structure","sourceSha256":encoded["sha256"],
-            "sameWorldTriangles":true,"sameStandardUnlitBlend":true,"observedOriginals":observed,
-            "heldoutUsedForFitting":false,"foregroundLinearRgba":channels,
-            "compatibleTransmission":[transmission.low,transmission.high],
-            "scope":"single thin nonrefracting straight-alpha sheet in observed original views; no bulk transport claimed"});
+        let observed=observe_originals(&native,&independent,&captures,alpha,b,c)?;
+        let boundary=sheet_boundary(&native,b,c)?;
+        let retained=crate::native_program::value_bytes(originals,b.max_bytes.saturating_sub(b.live_bytes),0)?
+            .checked_mul(3).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained actual sheet originals")?;
+        b.reserve(retained)?;b.charge(retained.div_ceil(8)+1,c)?;
+        let export=sheet_proof(&result,originals,&encoded["sha256"],boundary,observed,channels,transmission);
         result["extras"]["asterionMeasuredPortableSheet"]=export.clone();
         Ok(json!({"asset":result,"encoded":encoded,"exportVerification":export}))
     })?;
@@ -312,6 +408,23 @@ mod fixtures{
         assert_eq!(proof["observedOriginals"][2]["partition"],"heldout");
         assert_eq!(proof["sourceSha256"],result["encoded"]["sha256"]);
         assert_eq!(proof["heldoutUsedForFitting"],false);
+        let mut replay_budget=Budget::new(96<<20,200_000_000);
+        let raw=crate::owned_codec::checked_source_bytes(&result["encoded"],&mut replay_budget,&c)?;
+        let replay=verify_saved(&result["asset"],&raw,proof,&mut replay_budget,&c)?;
+        assert_eq!(replay["fitOriginalsReopened"],2);
+        assert_eq!(replay["heldoutOriginalsReopened"],1);
+        assert_eq!(replay["conventionalExportAvailable"],true);
+        let mut altered=result["asset"].clone();
+        altered["extras"]["asterionMeasuredPortableSheet"]["retainedOriginals"][2]["bytes"]["nativeBytes"][0]=json!(0);
+        let mut replay_budget=Budget::new(96<<20,200_000_000);
+        assert!(verify_saved(&altered,&raw,&altered["extras"]["asterionMeasuredPortableSheet"],&mut replay_budget,&c).is_err());
+        let mut altered=result["asset"].clone();
+        altered["components"][0]["vertices"][0][0]=json!(-1.125);
+        let mut replay_budget=Budget::new(96<<20,200_000_000);
+        assert!(verify_saved(&altered,&raw,proof,&mut replay_budget,&c).is_err());
+        let mut changed_bytes=raw.clone();changed_bytes[0]^=1;
+        let mut replay_budget=Budget::new(96<<20,200_000_000);
+        assert!(verify_saved(&result["asset"],&changed_bytes,proof,&mut replay_budget,&c).is_err());
         let mut budget=Budget::new(96<<20,200_000_000);
         assert!(acquire(&asset,&json!([fit[0],fit[1],original(3,[180,75,215],true)?]),&mut budget,&c).is_err());
         let mut duplicate=asset.clone();duplicate["components"][0]["triangles"][1]=json!([0,1,2]);
