@@ -70,6 +70,45 @@ fn point(source:&Value,path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Bud
 fn vertices(triangle:&Triangle,sources:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<[Point;3]>{
     Ok([point(&sources[triangle.vertices[0]],path,time,u,program,b,c)?,point(&sources[triangle.vertices[1]],path,time,u,program,b,c)?,point(&sources[triangle.vertices[2]],path,time,u,program,b,c)?])
 }
+// For direct retained coordinates, differences commute with the actual
+// linear or Hermite basis. Bound the difference before evaluating time,
+// not by subtracting two independently widened swept boxes. This uses all
+// defining control data (including both velocities for Hermite), so equal
+// endpoints alone can never certify a deforming trajectory as rigid.
+fn direct_relative_cell<const N:usize>(ids:[usize;N],sources:&[Value],path:&Path<'_>,u:Range,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<[Point;N]>>{
+    use super::continuous::bernstein_cell;
+    let mut indices=[[0usize;3];N];
+    for (row,id) in ids.into_iter().enumerate(){
+        let terms=sources[id]["position"].as_array().filter(|v|v.len()==3)
+            .ok_or("E_BINDING: direct relative original vertex extent")?;
+        for (axis,term) in terms.iter().enumerate(){
+            b.charge(12,c)?;
+            if term["op"]!="coordinate"{return Ok(None);}
+            indices[row][axis]=size(&term["index"])?;
+        }
+    }
+    let mut result=[[Range::exact(0.);3];N];
+    let difference=|values:&[f64],i:usize,j:usize|->Result<Range>{
+        let a=*values.get(i).ok_or("E_BINDING: direct original relative coordinate")?;
+        let z=*values.get(j).ok_or("E_BINDING: direct original relative origin")?;
+        Ok(Range::exact(a).sub(Range::exact(z)))
+    };
+    for row in 0..N{for axis in 0..3{
+        b.charge(96,c)?;
+        let i=indices[row][axis];let j=indices[0][axis];
+        let q0=difference(path.previous,i,j)?;
+        let q1=difference(path.current,i,j)?;
+        result[row][axis]=if path.cubic{
+            let v0=difference(path.previous_velocity,i,j)?;
+            let v1=difference(path.current_velocity,i,j)?;
+            let third=Range::exact(path.dt).div(Range::exact(3.));
+            bernstein_cell([q0,q0.add(v0.mul(third)),q1.sub(v1.mul(third)),q1],u)
+        }else{bernstein_cell([q0,q1],u)};
+    }}
+    Ok(all_defined(&result).then_some(result))
+}
+
 // A common translation is removed symbolically, not inferred from equal
 // samples or subtracted as unrelated intervals. Then independent dyadic
 // predicates can prove a genuinely moving oblique boundary contact.
@@ -990,6 +1029,15 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
                     }
                 }
                 if frame_bound.is_none(){
+                    // A native mesh can own separate coordinate indices
+                    // for each moving point, including immersed rigid
+                    // solids. Independently reduce the retained path basis.
+                    if let Some(local)=direct_relative_cell(triangle.vertices,sources,path,u,b,c)?{
+                        let tight=area(local);
+                        if tight.defined&&tight.low>0.{bound=tight;source_relative_area=true;}
+                    }
+                }
+                if frame_bound.is_none()&&(!bound.defined||bound.low<=0.){
                     if relative_source.is_none(){
                         let [a,z,w]=triangle.vertices;
                         relative_source=Some(correlated_narrow::Source::read([a,z,w,a,z,w],sources,
@@ -1878,6 +1926,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;let mut oblique_model=None;let mut prescribed_model=None;let mut articulated_patch_model=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
         let mut correlated_clearance=false;
+        let mut direct_relative_clearance=false;
         let mut independent_pivot_clearance=false;
         let mut correlated_crossing=false;
         let mut focal_source_margins=None;
@@ -1989,6 +2038,29 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }}
             }
             let mut relative_cell=None;
+            if rotating_bearing_frame.is_none()&&moving.is_none()&&sliding_edge.is_none()&&axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation&&!common_metric_frame&&all_defined(&world_a)&&all_defined(&world_z){
+                if let Some([a0,a1,a2,z0,z1,z2])=direct_relative_cell([a0,a1,a2,z0,z1,z2],sources,path,u,b,c)?{
+                    let a=[a0,a1,a2];let z=[z0,z1,z2];
+                    // Translation of the shared origin preserves both the
+                    // metric and every incidence. No contact law is
+                    // synthesized from this path-only geometric evidence.
+                    if zero_thickness{
+                        topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;
+                    }
+                    if topological.is_none(){
+                        let radius=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
+                        if radius.defined{
+                            if let (Some(am),Some(zm))=(midpoint(a),midpoint(z)){
+                                if let Some((direction,_))=separating_axis(a,z,am,zm,radius.high,None,b,c)?{
+                                    axis=Some(direction);
+                                }
+                            }
+                            if axis.is_none(){moving=moving_axis(a,z,radius.high,b,c)?;}
+                        }
+                    }
+                    direct_relative_clearance=topological.is_some()||axis.is_some()||moving.is_some();
+                }
+            }
             if rotating_bearing_frame.is_none()&&moving.is_none()&&sliding_edge.is_none()&&axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation&&!common_metric_frame{
                 let radius=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
                 if radius.defined{
@@ -3019,9 +3091,12 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "worldDirectionEnclosure":proof.direction.map(|v|[v.low,v.high]),"signedGapLower":proof.signed_lower,
                 "physicalThicknessProjectionUpper":proof.thickness_upper,
                 "predicate":if independent_pivot_clearance{"strict original proper support metric and positive independently rotated nonfocal half-spaces"}
+                    else if direct_relative_clearance{"strict actual moving axis using exact shared retained coordinate basis and Euclidean thickness"}
                     else if correlated_clearance{"strict actual moving axis using source-correlated corner differences and Euclidean thickness"}
                     else{"strict actual time-varying face or edge axis in directed world bounds"}})),
-            "sourceCorrelatedMovingNarrowPhase":if correlated_clearance{Some("nine-relative-corner-pair-support-bounds")}
+            "directRetainedCoordinatePathCorrelation":direct_relative_clearance,
+            "sourceCorrelatedMovingNarrowPhase":if direct_relative_clearance{Some("direct-original-coordinate-differences-in-common-retained-trajectory-basis")}
+                else if correlated_clearance{Some("nine-relative-corner-pair-support-bounds")}
                 else if correlated_crossing{Some("strict-oriented-edge-face-incidence-from-original-relative-corners")}
                 else if focal_source_margins.is_some(){Some("signed-focal-seat-on-actual-source-clock")}else{None},
             "topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
@@ -4012,6 +4087,31 @@ fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,f
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn direct_coordinate_motion_reduces_shared_translation_without_masking_deformation(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let start=[0.,0.,0.,1.,0.,0.,0.,1.,0.,0.,0.,1.];
+        let end=std::array::from_fn::<_,12,_>(|i|start[i]+if i%3==0{10.}else{0.});
+        let velocity=std::array::from_fn::<_,12,_>(|i|if i%3==0{10.}else{0.});
+        let vertices=(0..4).map(|i|json!({"position":(0..3).map(|k|
+            json!({"op":"coordinate","index":3*i+k})).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        let triangle=|vertices|Triangle{vertices,radius:0.,bounds:Bounds::empty()};
+        let u=Range::interval(0.,1.);
+        let path=Path{previous:&start,previous_velocity:&velocity,current:&end,current_velocity:&velocity,dt:1.,cubic:true};
+        let [a,z,w,x]=direct_relative_cell([0,1,2,3],&vertices,&path,u,&mut b,&c).unwrap().unwrap();
+        assert_eq!((z[0].low,z[0].high),(1.,1.));
+        assert_eq!(shared_separation(&triangle([0,1,2]),&triangle([0,1,3]),[a,z,w],[a,z,x],&mut b,&c).unwrap(),
+            Some("shared-edge-distinct-planes"));
+        // The identical endpoint translation does not hide a changed
+        // Hermite control that makes the fourth point enter the first face.
+        let mut changed=velocity;changed[11]=-4.;
+        let bad=Path{previous_velocity:&changed,..path};
+        let [a,z,w,x]=direct_relative_cell([0,1,2,3],&vertices,&bad,u,&mut b,&c).unwrap().unwrap();
+        assert!(x[2].low<=0.&&x[2].high>=1.);
+        assert_ne!(shared_separation(&triangle([0,1,2]),&triangle([0,1,3]),[a,z,w],[a,z,x],&mut b,&c).unwrap(),
+            Some("shared-edge-distinct-planes"));
+    }
+
     #[test]
     fn whole_shell_directed_sweep_excludes_distant_pairs_but_inspects_unlisted_overlap(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
