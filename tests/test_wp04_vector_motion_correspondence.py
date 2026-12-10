@@ -11,6 +11,38 @@ import test_knowledge_portable as portable_fixtures
 
 
 class VectorMotionCorrespondence(unittest.TestCase):
+    def test_signed_dispatcher_reserves_actual_input_memory_not_the_maximum_envelope(self):
+        from asterion.owned.package import native_dispatch_body, native_dispatch_relocation
+        identity = "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002"
+        maximum = 64 << 20
+        body = native_dispatch_body(identity, max_input_bytes=maximum, kernel="native.program")
+        def unsigned(raw, offset):
+            value, shift = 0, 0
+            while True:
+                byte = raw[offset]
+                offset += 1
+                value |= (byte & 127) << shift
+                if byte < 128:
+                    return value, offset
+                shift += 7
+        offset = 8
+        memory = None
+        while offset < len(body):
+            section = body[offset]
+            size, offset = unsigned(body, offset + 1)
+            end = offset + size
+            if section == 5:
+                count, cursor = unsigned(body, offset)
+                flags, cursor = unsigned(body, cursor)
+                minimum, cursor = unsigned(body, cursor)
+                limit, cursor = unsigned(body, cursor)
+                self.assertEqual((count, flags, cursor), (1, 1, end))
+                memory = (minimum, limit)
+            offset = end
+        self.assertEqual(memory, (1, 1025))
+        relocated = native_dispatch_relocation(max_input_bytes=maximum, kernel="native.program")
+        self.assertEqual(relocated["prefix"] + identity.encode("ascii") + relocated["suffix"], body)
+
     _seed=portable_fixtures.PortableKnowledgeTests._seed
     _public=portable_fixtures.PortableKnowledgeTests._public
     setUp=portable_fixtures.PortableKnowledgeTests.setUp
