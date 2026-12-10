@@ -634,6 +634,16 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
     assert_eq!(retry["recovery"][0]["status"],"participant_completion_already_durable");
     assert_eq!(retry["recovery"][0]["claimsCurrent"],false);
     assert!(retry["recovery"][0].get("vector").is_none());
+    let done_path=path_b.join("done-remote-common.json");
+    let done=std::fs::read(&done_path)?;
+    let mut invalid:Value=serde_json::from_slice(&done)?;
+    // The pinned old vector is real and hash-valid, but it does not prove
+    // this transaction was applied. A matching decision/proposal alone
+    // must not let exact idempotent retry report durable completion.
+    invalid["vector"]=json!(operative::digest("head-vector",&serde_json::to_value(&pb.parent)?)?);
+    std::fs::write(&done_path,operative::canonical(&invalid)?)?;
+    assert!(request(&exact_recovery,&cancel).unwrap_err().to_string().contains("does not identify this published commit"));
+    std::fs::write(&done_path,done)?;
     let jb=Journal::open(&path_b)?;let visible=jb.current()?;
     assert_eq!(visible.heads[&b.namespace.to_string()],b.new.to_string());
     let mut historical=revoked.clone();historical["operation"]=json!("completion");

@@ -619,6 +619,19 @@ impl Journal {
             if completion["proposal"]!=r.proposal_digest||completion["decision"]!=serde_json::to_value(&r.decision)?{
                 return Err("E_INTEGRITY: accepted completion differs from exact durable decision".into());
             }
+            let pin=completion["vector"].as_str().ok_or("E_INTEGRITY: accepted completion has no exact vector pin")?;
+            let saved=self.vector_budgeted(pin,b)?;
+            drop(completion);
+            if r.decision==Decision::Commit&&(saved.transaction.as_deref()!=Some(id)||saved.epoch<=p.parent.epoch||
+                p.heads.iter().any(|(namespace,revision)|saved.heads.get(namespace)!=Some(revision))){
+                return Err("E_INTEGRITY: accepted completion vector does not identify this published commit".into());
+            }
+            let free=recovery_free(b,vector_memory(&saved)?)?;
+            let current=b.with_memory_cap(free,|b|self.current_budgeted(b))?;
+            if current.epoch<saved.epoch||(current.epoch==saved.epoch&&current!=saved){
+                return Err("E_INTEGRITY: accepted completion vector is not in the visible journal epoch history".into());
+            }
+            drop((saved,current));
             // Report the outcome under the participant's acceptance grant,
             // not historical content or a claim that the head is still current.
             let result=json!({"transaction":id,"decision":r.decision,"status":"participant_completion_already_durable",
