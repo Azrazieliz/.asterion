@@ -2417,6 +2417,10 @@ mod wp04_lossless_source_tests{
             let bytes=output["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|value|value.as_u64().unwrap()as u8).collect::<Vec<_>>();
             let incorrect=json!([{"numerator":3,"denominator":100},{"numerator":1,"denominator":20}]);
             assert!(crate::owned_video::verify_lossless_export(format,&bytes,&frames,1,1,&incorrect,2,&mut b,&c).is_err());
+            // The second independently presented frame must be checked too.
+            let mut altered=frames.clone();altered[1][0]^=1;
+            assert!(crate::owned_video::verify_lossless_export(format,&bytes,&altered,1,1,&durations,2,&mut b,&c).is_err());
+            assert!(crate::owned_video::verify_lossless_export(format,&bytes[..bytes.len()/2],&frames,1,1,&durations,2,&mut b,&c).is_err());
         }
     }
 }

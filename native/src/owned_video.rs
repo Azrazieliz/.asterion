@@ -1342,7 +1342,7 @@ mod tests{
         use std::io::Write;
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<24,1<<24);
-        let mut bytes=b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut bytes=Vec::with_capacity(4096);bytes.extend(b"\x89PNG\r\n\x1a\n");
         let mut header=Vec::new();header.extend(1u32.to_be_bytes());header.extend(1u32.to_be_bytes());
         header.extend([8,6,0,0,0]);
         png_chunk(&mut bytes,b"IHDR",&header,&mut b,&c)?;
@@ -1361,7 +1361,7 @@ mod tests{
         png_chunk(&mut bytes,b"fcTL",&frame_control(0),&mut b,&c)?;
         png_chunk(&mut bytes,b"IDAT",&compressed(red)?,&mut b,&c)?;
         png_chunk(&mut bytes,b"fcTL",&frame_control(1),&mut b,&c)?;
-        let prefix=bytes.clone();
+        let mut prefix=Vec::with_capacity(4096);prefix.extend_from_slice(&bytes);
         let mut data=2u32.to_be_bytes().to_vec();data.extend(compressed(green)?);
         png_chunk(&mut bytes,b"fdAT",&data,&mut b,&c)?;
         png_chunk(&mut bytes,b"IEND",&[],&mut b,&c)?;
@@ -1375,7 +1375,10 @@ mod tests{
             observed.push((index,image.get_pixel(0,0).0));Ok(())
         };
         let (streamed,stream_clock,stream_metadata,stream_total)=apng(&bytes,&policy,&mut Budget::new(1<<24,1<<24),&c,Some(&mut visit))?;
-        assert!(streamed.is_empty());assert_eq!(stream_total,total);assert_eq!(stream_clock,clock);
+        assert!(streamed.is_empty());assert_eq!(stream_total,total);assert_eq!(stream_clock.len(),clock.len());
+        for ((a,ad),(z,zd)) in stream_clock.iter().zip(&clock){
+            assert_eq!(a.sub(*z)?.n,0);assert_eq!(ad.unwrap().sub(zd.unwrap())?.n,0);
+        }
         assert_eq!(stream_metadata,metadata);assert_eq!(observed,vec![(0,red),(1,green)]);
         // A bad sequence with a correct CRC is still rejected, even after
         // the first frame was delivered to a streaming observer.
@@ -1507,8 +1510,14 @@ pub(crate) fn verify_lossless_export(format:&str,bytes:&[u8],frames:&[Vec<u8>],w
     b.charge(0,c)?;
     let schedule=requested.as_array().filter(|v|!v.is_empty()&&v.len()==frames.len()).ok_or("E_CLOCK: native export proof schedule")?;
     let pixels=amount(width,height)?;
+    // Compressed archive length is not a bound on decoded table/index
+    // storage. Tiny Ugoira frame members still require distinct ZIP entries
+    // and timing rows. Derive a conservative metadata envelope from expected
+    // native frame coverage; actual allocations remain charged to the caller.
+    let metadata_bytes=amount(frames.len().checked_add(1).ok_or("E_LIMIT: animation metadata rows")?,4096)?
+        .checked_add(65536).ok_or("E_LIMIT: animation metadata extent")?.max(bytes.len());
     let decoded_limits=json!({"maximumFrames":frames.len(),"maximumFramePixels":pixels,"maximumPixels":amount(pixels,frames.len())?,
-        "maximumMetadataBytes":bytes.len().max(65536),"maximumEncodedFrameBytes":bytes.len()});
+        "maximumMetadataBytes":metadata_bytes,"maximumEncodedFrameBytes":bytes.len()});
     // The encoder's retained frame planes and final bytes remain live while
     // the reader parses metadata and decodes independent image buffers.
     let baseline=b.live_bytes;
