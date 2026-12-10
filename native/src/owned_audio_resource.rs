@@ -321,6 +321,108 @@ fn decode_compressed(source:RangeSource,profile:Profile,mut window:Option<Window
         "implementation":"authenticated-range-symphonia-packet-window"}))
 }
 
+// Symphonia 0.5.5 allocates the packet buffer from the ISO sample
+// size before next_packet() hands control back to us. Authenticate these
+// size authorities before the demuxer is opened, including other tracks
+// because packet selection occurs inside the demuxer.
+fn mp4_word(source:&mut impl ImageByteSource,at:usize,end:usize)->Result<u32>{
+    if at.checked_add(4).is_none_or(|z|z>end){return Err("E_TRUNCATED: original MP4 sample-size authority".into());}
+    Ok(u32::from_be_bytes(read_exact::<4>(source,at)?))
+}
+fn mp4_packet_bound(size:u32,packet:usize)->Result<()>{
+    if u64::from(size)>packet as u64{return Err("E_BUDGET: declared original MP4 packet extent".into());}
+    Ok(())
+}
+fn mp4_packet_table(source:&mut impl ImageByteSource,kind:[u8;4],start:usize,end:usize,packet:usize,
+    b:&mut owned_inference::Budget,c:&AtomicBool)->Result<()>{
+    let version_flags=mp4_word(source,start,end)?;
+    let flags=version_flags&0x00ff_ffff;
+    let offset=|n:usize|start.checked_add(n).ok_or("E_LIMIT: original MP4 sample-size offset");
+    match &kind{
+        b"stsz"=>{
+            let constant=mp4_word(source,offset(4)?,end)?;
+            let count=usize::try_from(mp4_word(source,offset(8)?,end)?)?;
+            let first=offset(12)?;
+            let length=if constant==0{product(count,4)?}else{0};
+            if first.checked_add(length)!=Some(end){return Err("E_TRUNCATED: original MP4 sample-size table extent".into());}
+            if constant!=0&&count>0{mp4_packet_bound(constant,packet)?;}
+            b.charge(u64::try_from(count)?,c)?;
+            if constant==0{for i in 0..count{
+                b.charge(1,c)?;mp4_packet_bound(mp4_word(source,first+4*i,end)?,packet)?;
+            }}
+        },
+        b"trex"=>{mp4_packet_bound(mp4_word(source,offset(16)?,end)?,packet)?;},
+        b"tfhd"=>{
+            let mut field=8usize;
+            if flags&1!=0{field+=8;}
+            if flags&2!=0{field+=4;}
+            if flags&8!=0{field+=4;}
+            if flags&16!=0{mp4_packet_bound(mp4_word(source,offset(field)?,end)?,packet)?;}
+        },
+        b"trun"=>{
+            let count=usize::try_from(mp4_word(source,offset(4)?,end)?)?;
+            let mut first=offset(8)?;
+            if flags&1!=0{let _=mp4_word(source,first,end)?;first+=4;}
+            if flags&4!=0{
+                let first_flags=mp4_word(source,first,end)?;first+=4;
+                // The pinned demuxer can interpret these first-sample
+                // bits as a duration/size even when the corresponding
+                // per-row arrays are not present. Fail closed on ambiguity.
+                if (first_flags&4!=0&&flags&0x100==0)||(first_flags&0x200!=0&&flags&0x200==0){
+                    return Err("E_CAPABILITY: inconsistent original MP4 fragment sample authority".into());
+                }
+            }
+            let stride=usize::try_from((flags&0xf00).count_ones())?*4;
+            if first.checked_add(product(count,stride)?)!=Some(end){
+                return Err("E_TRUNCATED: original MP4 fragment sample array extent".into());
+            }
+            b.charge(u64::try_from(count)?,c)?;
+            if flags&0x200!=0{
+                let within=if flags&0x100!=0{4}else{0};
+                for i in 0..count{
+                    b.charge(1,c)?;
+                    mp4_packet_bound(mp4_word(source,first+i*stride+within,end)?,packet)?;
+                }
+            }
+        },
+        _=>{},
+    }
+    Ok(())
+}
+fn inspect_mp4_size_authorities(source:&mut impl ImageByteSource,mut at:usize,end:usize,parent:[u8;4],depth:usize,
+    maximum:usize,packet:usize,b:&mut owned_inference::Budget,c:&AtomicBool)->Result<usize>{
+    if depth>7{return Err("E_LIMIT: original MP4 sample metadata nesting".into());}
+    let mut metadata=0usize;
+    while at<end{
+        b.charge(1,c)?;
+        let size=mp4_word(source,at,end)?;let mut tag=[0u8;4];
+        if at.checked_add(8).is_none_or(|v|v>end){return Err("E_TRUNCATED: original MP4 atom header".into());}
+        source.read_at(at+4,&mut tag)?;
+        let (length,header)=if size==0{(end-at,8)}else if size==1{
+            if at.checked_add(16).is_none_or(|v|v>end){return Err("E_TRUNCATED: original MP4 extended atom header".into());}
+            (usize::try_from(u64::from_be_bytes(read_exact::<8>(source,at+8)?))?,16)
+        }else{(size as usize,8)};
+        let next=at.checked_add(length).filter(|v|*v<=end).ok_or("E_TRUNCATED: original MP4 atom extent")?;
+        if length<header{return Err("E_MEDIA: invalid original MP4 atom extent".into());}
+        if depth==0&&&tag!=b"mdat"{
+            metadata=metadata.checked_add(length).filter(|n|*n<=maximum).ok_or("E_BUDGET: original MP4 non-payload metadata extent")?;
+        }
+        let start=at+header;
+        match (&parent,&tag){
+            (b"root",b"moov"|b"moof")|(b"moov",b"trak"|b"mvex")|(b"trak",b"mdia")|
+            (b"mdia",b"minf")|(b"minf",b"stbl")|(b"moof",b"traf")=>{
+                inspect_mp4_size_authorities(source,start,next,tag,depth+1,maximum,packet,b,c)?;
+            },
+            (b"stbl",b"stsz")|(b"mvex",b"trex")|(b"traf",b"tfhd"|b"trun")=>{
+                mp4_packet_table(source,tag,start,next,packet,b,c)?;
+            },
+            _=>{},
+        }
+        at=next;
+    }
+    Ok(metadata)
+}
+
 /// Bound actual container metadata before opening a demuxer. For indexed
 /// containers, charge the full non-media atom extent, not the audio payload.
 fn admitted_metadata(source:&mut impl ImageByteSource,mime:&str,maximum:usize,packet:usize,b:&mut owned_inference::Budget,c:&AtomicBool)->Result<usize>{
@@ -372,16 +474,7 @@ fn admitted_metadata(source:&mut impl ImageByteSource,mime:&str,maximum:usize,pa
         b.release((pending.len()as u64)*128);
         Ok(metadata.max(65536))
     }else if matches!(mime,"audio/mp4"|"audio/x-m4a"|"audio/m4a"|"video/mp4"){
-        let mut metadata=0usize;
-        while at<len{
-            b.charge(1,c)?;let h=read_exact::<8>(source,at)?;
-            let small=u32::from_be_bytes(h[..4].try_into()?);
-            let (n,header)=if small==0{(len-at,8)}else if small==1{(usize::try_from(u64::from_be_bytes(read_exact::<8>(source,at+8)?))?,16)}else{(small as usize,8)};
-            if n<header{return Err("E_MEDIA: invalid original MP4 atom extent".into());}
-            if &h[4..]!=b"mdat"{metadata=metadata.checked_add(n).filter(|n|*n<=maximum).ok_or("E_BUDGET: original MP4 non-payload metadata extent")?;}
-            at=at.checked_add(n).filter(|v|*v<=len).ok_or("E_TRUNCATED: original MP4 atom")?;
-        }
-        Ok(metadata.max(65536))
+        Ok(inspect_mp4_size_authorities(source,0,len,*b"root",0,maximum,packet,b,c)?.max(65536))
     }else{Err("E_UNSUPPORTED: authenticated original audio container".into())}
 }
 
@@ -456,6 +549,30 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
 mod future_tests{
     use super::*;
     use crate::operative::Limits;
+    #[test]
+    fn original_mp4_admits_normal_and_fragment_packet_extents_before_decoder_use()->Result<()>{
+        fn atom(tag:&[u8;4],body:Vec<u8>)->Vec<u8>{
+            let mut out=u32::try_from(body.len()+8).expect("small source fixture").to_be_bytes().to_vec();
+            out.extend(tag);out.extend(body);out
+        }
+        let words=|values:&[u32]|values.iter().flat_map(|x|x.to_be_bytes()).collect::<Vec<_>>();
+        let table=atom(b"stsz",words(&[0,0,2,14,18]));
+        let regular=atom(b"moov",atom(b"trak",atom(b"mdia",atom(b"minf",atom(b"stbl",table)))));
+        let track_header=atom(b"tfhd",words(&[0x10,1,16]));
+        let fragment_sizes=atom(b"trun",words(&[0x300,2,1024,23,1024,21]));
+        let fragmented=atom(b"moof",atom(b"traf",[track_header,fragment_sizes].concat()));
+        let c=AtomicBool::new(false);
+        for(raw,largest)in [(regular,18usize),(fragmented,23usize)]{
+            let mut budget=owned_inference::Budget::new(1<<20,1<<20);
+            let mut source=crate::owned_video::SliceSource(&raw);
+            assert!(admitted_metadata(&mut source,"audio/mp4",1<<20,largest,&mut budget,&c).is_ok());
+            let mut budget=owned_inference::Budget::new(1<<20,1<<20);
+            assert!(admitted_metadata(&mut source,"audio/mp4",1<<20,largest-1,&mut budget,&c)
+                .unwrap_err().to_string().contains("packet extent"));
+        }
+        Ok(())
+    }
+
     #[test]
     fn complete_authenticated_flac_returns_one_source_clock_and_actual_planar_codes()->Result<()>{
         let c=AtomicBool::new(false);
