@@ -1,0 +1,318 @@
+"""D21 frozen physical package and offline CPU controls.
+
+The evaluator selects only independently pinned portable inputs. The three
+package readers and the isolated production worker run in distinct trials:
+starting a JavaScript subprocess from the socket-confined worker is prohibited.
+No reference package, truth receipt or product observation is fabricated.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import math
+import re
+
+from .checkpoint19_worked_fixtures import compile_worked_fixture, numerical_references
+from .contracts import OwnedFault, digest
+from .independent_metrics import compile_instrument
+from .process_trial import process_policy
+from .wp03_visual_trials import (
+    eq, exact_measure, flat_image_trial, freeze_visual_task, name, nonzero,
+    positive, reader, result_path, task_steps, truth_check,
+)
+
+
+PACKAGES = {"visual": "E01", "character": "K01", "theme": "K03", "style": "K04"}
+PIN_FIELDS = {"namespace", "revision", "signedManifestChunk", "closureDigest"}
+HEX64 = re.compile(r"[0-9a-f]{64}")
+OFFLINE_SCOPE = "asterion.d21-portable-reference-cpu/1"
+OUTPUT = "d21-offline-plate"
+
+
+def fail(message, **details):
+    raise OwnedFault("incomplete_worked_fixture", message, **details)
+
+
+def _pins(values, roles):
+    if not isinstance(values, dict) or set(values) != set(roles):
+        fail("D21 must pin each actual portable package exactly")
+    for row in values.values():
+        if (not isinstance(row, dict) or set(row) != PIN_FIELDS or not isinstance(row["namespace"], str)
+                or not row["namespace"] or any(not isinstance(row[field], str) or not HEX64.fullmatch(row[field])
+                    for field in PIN_FIELDS - {"namespace"})):
+            fail("D21 requires full immutable namespace, revision, signed manifest and closure pins")
+    for field in ("namespace", "revision", "signedManifestChunk"):
+        if len({row[field] for row in values.values()}) != len(roles):
+            fail("D21 retains physically separate owner and package identities", field=field)
+    return deepcopy(values)
+
+
+def d21_package_trial(*, pins, essential_omissions):
+    """Observe actual signed packages and actual separately granted omitted copies."""
+    pins = _pins(pins, PACKAGES)
+    if not isinstance(essential_omissions, dict) or not essential_omissions:
+        fail("D21 needs a real essential absence on an independently allocated physical copy")
+    if len(essential_omissions) > len(PACKAGES):
+        fail("D21 needs a bounded omission from each selected package")
+    for role, value in essential_omissions.items():
+        if role not in PACKAGES or not isinstance(value, str) or not HEX64.fullmatch(value):
+            fail("D21 needs an actual independently selected essential chunk digest")
+    steps = []
+    for role in PACKAGES:
+        steps.extend([
+            {"id": "owned-" + role, "kind": "closure", "file": role, "includeReplay": True},
+            {"id": "readers-" + role, "kind": "threeReaders", "file": role,
+             "includeReplay": True, "includeOptional": False},
+        ])
+        if role in essential_omissions:
+            steps.append({"id": "missing-" + role, "kind": "closureVariant", "file": role,
+                          "variant": "d21-essential-" + role, "omittedDigest": essential_omissions[role]})
+    return {"fixture": "D21",
+            "request": {"experiments": {"candidate": {"schema": "asterion.native-experiment/1",
+                "steps": steps, "immutableReceivers": list(PACKAGES)}}},
+            "truth": {"D21PackagePins": pins, "D21Essential": deepcopy(essential_omissions)}}
+
+
+def d21_package_instruments(*, roles, export_policy, max_input_bytes, maximum_elements):
+    """Separate closure, three-reader agreement, and real physical omission oracles."""
+    if not roles or not set(roles) <= set(PACKAGES) or len(set(roles)) != len(roles):
+        fail("D21 must bind the exact preselected essential-omission roster")
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes,
+            "maximum_elements": maximum_elements}
+    closure, readers, omissions = [], [], []
+    for role, profile in PACKAGES.items():
+        root = result_path("owned-" + role)
+        closure.extend([eq(root + "/materialized", True), eq(root + "/authority", "authorized-for-observation")])
+        closure.extend(truth_check(root + "/" + key, "/D21PackagePins/" + role + "/" + key)
+                       for key in sorted(PIN_FIELDS))
+        comp = result_path("readers-" + role, "/comparison")
+        readers.append(eq(comp + "/verdict", "true"))
+        for index in range(3):
+            prefix = result_path("readers-" + role, "/observations/" + str(index))
+            readers.extend([eq(prefix + "/closure/complete", True), eq(prefix + "/closure/includeReplay", True),
+                            eq(prefix + "/report/profile", profile), eq(prefix + "/report/ignoredTailBytes", 0),
+                            eq(prefix + "/report/authority", "authorized-for-observation")])
+            readers.extend(truth_check(prefix + "/" + ("closure" if key == "closureDigest" else "report") + "/" + key,
+                                       "/D21PackagePins/" + role + "/" + key) for key in sorted(PIN_FIELDS))
+        if role in roles:
+            missing = result_path("missing-" + role)
+            omissions.extend([truth_check(missing + "/omittedDigest", "/D21Essential/" + role),
+                              eq(missing + "/actualLocatorAbsent", True),
+                              eq(missing + "/requiredClosureRejected", True),
+                              nonzero(missing + "/omittedRawBytes")])
+    return [exact_measure("D21/materialized_closure", "", closure + omissions, **args),
+            exact_measure("D21/three_readers", "", readers, **args),
+            exact_measure("D21/essential_missing_rejection", "", omissions, **args)]
+
+
+def _cpu(policy):
+    actual = process_policy(policy)
+    if actual["requireCpuDispatch"] is not True:
+        fail("D21 must require actual CPU-only dispatch under the isolated process host")
+    return actual
+
+
+def d21_offline_trial(action_object, *, pins, policy, library_sha256, instruction, seed,
+                      extent, pixel, limits, maximum_bytes, knowledge=None, regions=None):
+    """Freeze either the exact clipped compositing case or the separate default case.
+
+    The PNG export is independently decoded outside the process. The source
+    capture stays inside the same process as the actual product task. This
+    constructor does not allocate dependencies or create the portable files.
+    """
+    policy = _cpu(policy)
+    if not isinstance(library_sha256, str) or not HEX64.fullmatch(library_sha256):
+        fail("D21 needs the independently allocated reference runtime's exact digest")
+    if (not isinstance(extent, (list, tuple)) or len(extent) != 2 or
+            any(type(axis) is not int or axis <= 0 for axis in extent)):
+        fail("D21 needs a valid independent PNG extent")
+    clipped = knowledge is not None
+    roles = tuple(PACKAGES) if clipped else ("visual",)
+    pins = _pins(pins, roles)
+    args = {"extent": list(extent), "maximum_bytes": positive(maximum_bytes)}
+    if clipped:
+        fields = {"characterSources", "characterSelections", "themeSource", "themeSelection",
+                  "styleKnowledgeSource", "styleSelection"}
+        if not isinstance(knowledge, dict) or set(knowledge) != fields or not all(knowledge.values()):
+            fail("D21 cannot omit Character geometry, Theme staging or Style realization")
+        if (not isinstance(knowledge["themeSelection"], dict) or not isinstance(knowledge["styleSelection"], dict)
+                or knowledge["themeSelection"].get("directRealization", "conditioning") != "conditioning"
+                or knowledge["styleSelection"].get("directRealization") != "drawing"
+                or knowledge["styleSelection"].get("subject") is not None):
+            fail("D21 clipped compositing needs separately realized native Style over the admitted Theme state")
+        if (not isinstance(pixel, (list, tuple)) or len(pixel) != 2
+                or any(type(i) is not int or not 0 <= i < extent[n] for n, i in enumerate(pixel))):
+            fail("D21 needs one independently registered composite pixel within the admitted export")
+        inputs = deepcopy(knowledge)
+        inputs.update(instruction=name(instruction), seed=seed, nativeInputs={},
+                      nativeConstruction=None, nativeDrawing=None,
+                      protectedFeatures=deepcopy(knowledge["styleSelection"].get("protectedFeatures", [])))
+        trial = {"fixture": "D21", "request": {"experiments": {"candidate": task_steps(action_object, inputs, limits)}},
+                 "truth": {"worked": {"D21": numerical_references("D21")}}}
+        trial["truth"]["D21OfflineSample"] = {"extent": list(extent), "pixel": list(pixel)}
+        trial["request"]["outputObservations"] = {"candidate": {OUTPUT: reader(extent, maximum_bytes)}}
+    else:
+        if pixel is not None:
+            fail("D21 unclipped generation cannot borrow the Character sample")
+        trial = flat_image_trial(action_object, instruction=instruction, seed=seed, limits=limits, regions=regions or {},
+                                 immutable=roles, identity="D21", **args)
+    request = trial["request"]
+    experiment = request["experiments"]["candidate"]
+    experiment["immutableReceivers"] = list(roles)
+    experiment["executionScope"] = OFFLINE_SCOPE
+    experiment["d21PortablePins"] = pins
+    if clipped:
+        experiment["steps"][1]["artifacts"][0]["id"] = OUTPUT
+    request["processTrials"] = {"candidate": policy}
+    trial["truth"]["D21PackagePins"] = deepcopy(pins)
+    trial["truth"]["processObservation"] = {"policy": deepcopy(policy), "experiment": digest(experiment),
+                                            "librarySha256": library_sha256}
+    return trial
+
+
+def admit_d21_host(session, experiment, fixed):
+    """Validate actual live, pure portable host allocation inside the isolated worker."""
+    roles = tuple(PACKAGES) if "character" in fixed else ("visual",)
+    pins = _pins(experiment.get("d21PortablePins"), roles)
+    if session.primary != "visual" or set(session.files) != set(fixed) or set(fixed) != set(roles):
+        fail("D21 execution must use all and only the allocated E01 and its exact portable Knowledge")
+    paths = [session.paths[role] for role in roles]
+    for i, current in enumerate(paths):
+        if any(current.samefile(other) for other in paths[:i]):
+            fail("D21 requires independently portable physical package files")
+    for role in roles:
+        actual = session.files[role]
+        options = session.options[role]
+        if (actual.profile != PACKAGES[role] or (actual.namespace, actual.revision) !=
+                (pins[role]["namespace"], pins[role]["revision"]) or actual.allowed_effects
+                or any(options.get(key) for key in ("construct", "edit", "signingKeyFile", "publication"))):
+            fail("D21 cannot retarget or update an exact portable closure", role=role)
+        if role != "visual" and (actual.operation_capabilities or options.get("dependencies")):
+            fail("D21 clipped Knowledge must be separately portable and immutable", role=role)
+    deps = session.options["visual"].get("dependencies", [])
+    from pathlib import Path
+    if (not isinstance(deps, list) or len(deps) != len(roles)-1 or
+            any(not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in deps) or
+            {(Path(row["path"]).resolve(strict=True), row.get("revision")) for row in deps} !=
+            {(session.paths[role], pins[role]["revision"]) for role in roles if role != "visual"}):
+        fail("D21 reference worker must open exactly the separately pinned clips, or none")
+    return {"schema": OFFLINE_SCOPE, "portablePins": pins}
+
+
+def d21_closure_matches(result, scope, role):
+    pin = scope["portablePins"][role]
+    if (result.get("authority") != "authorized-for-observation"
+            or result.get("materialized") is not True or any(result.get(key) != value for key, value in pin.items())):
+        fail("D21 actual retained bytes differ from the independently pinned complete portable closure", role=role)
+
+
+def freeze_d21_task(trial, *, instrument_pins, **allocation):
+    """Freeze real per-case metric and worked-role links in the global G01 plan."""
+    if trial.get("fixture") != "D21":
+        fail("This allocation belongs to checkpoint D21 only")
+    if "processTrials" not in trial["request"]:
+        expected = {"materialized_closure": "D21/materialized_closure", "three_independent_readers": "D21/three_readers"}
+        worked = {"actual_portable_materialization": "materialized_closure", "three_readers": "three_independent_readers",
+                  "essential_missing_rejection": "materialized_closure"}
+        equations = []
+    else:
+        expected = {"offline_cpu": "D21/offline_cpu"}
+        worked = {"network_confinement": "offline_cpu", "cpu_only": "offline_cpu"}
+        if "D21OfflineSample" in trial["truth"]:
+            expected["effects"] = "D21/clipped_effect"
+            worked.update(native_knowledge_calls="effects", decoded_png="effects")
+            equations = ["D21/composited_linear_rgb"]
+            expected[equations[0]] = equations[0]
+        else:
+            expected["effects"] = "D21/unclipped_generation"
+            worked["unclipped_generation"] = "effects"
+            equations = []
+    if (not isinstance(instrument_pins, dict) or set(instrument_pins) != set(expected)
+            or any(not isinstance(instrument_pins[key], dict) or instrument_pins[key].get("identity") != metric
+                   or instrument_pins[key].get("kind") != "exact" for key, metric in expected.items())):
+        fail("Each D21 case must use its genuine pinned independent process, effect and equation instruments")
+    return freeze_visual_task(trial, profile="E01", gate="G01", instrument_pins=instrument_pins,
+                              worked_observations=worked, worked_equations=equations, **allocation)
+
+
+def _linear(code):
+    value = code / 65535
+    return value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4
+
+
+def _srgb(value):
+    return value * 12.92 if value <= .0031308 else 1.055 * value ** (1 / 2.4) - .055
+
+
+def observe_d21_pixel(record, frozen, *, source_pin, budget):
+    """Project exact independently decoded bytes, not a proposed native sample."""
+    if (not isinstance(record, dict) or record.get("mediaType") != "image/png"
+            or (record.get("namespace"), record.get("revision")) != (source_pin["namespace"], source_pin["revision"])):
+        fail("D21 exact PNG must come from the retained offline producer revision")
+    actual = record.get("decoded", {})
+    if actual.get("decoder") != "independent-still-expanded-rgba16/1" or not isinstance(actual.get("frames"), list) or len(actual["frames"]) != 1:
+        fail("D21 requires one actual independently decoded PNG frame")
+    frame = actual["frames"][0]
+    pixel, extent = frozen["pixel"], frozen["extent"]
+    width, height = extent
+    x, y = pixel
+    if (not 0 <= x < width or not 0 <= y < height or [frame.get("width"), frame.get("height")] != extent
+            or frame.get("sampleFormat") != "rgba16-expanded"
+            or frame.get("colorAuthority", {}).get("kind") != "srgb"
+            or type(frame.get("decodedSourceBitDepth")) is not int or frame["decodedSourceBitDepth"] not in (8, 16)):
+        fail("D21 needs the exact registered pixel, extent and declared standard sRGB transfer")
+    rgba = frame.get("rgba")
+    if getattr(rgba, "shape", None) != (height, width, 4) or getattr(getattr(rgba, "dtype", None), "str", None) != "<u2":
+        fail("D21 independent PNG decoder did not retain the actual full code plane")
+    budget.charge(work=64)
+    level = (1 << frame["decodedSourceBitDepth"]) - 1
+    scale = 65535 // level
+    observed = [int(code) for code in rgba[y, x]]
+    linear = numerical_references("D21")["composited_linear_rgb"]
+    expected = [math.floor(_srgb(value) * level + .5) * scale for value in linear] + [65535]
+    return {"extent": list(extent), "pixel": list(pixel), "linearRgb": [_linear(code) for code in observed[:3]],
+            "exactEncodedComposite": observed == expected, "observedCodes": observed, "opaque": observed[3] == 65535,
+            "sourceBitDepth": frame["decodedSourceBitDepth"], "artifactSha256": record["sha256"]}
+
+
+def d21_offline_instruments(*, clipped, export_policy, max_input_bytes, maximum_elements, maximum_checks):
+    """Bind the independent process, actual native clip calls and decoded pixel."""
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes,
+            "maximum_elements": maximum_elements}
+    if type(clipped) is not bool or maximum_elements < 32 or maximum_checks < 4:
+        fail("D21 isolated process evidence needs its full preregistered bounds")
+    process = {"operation": "evaluation.measure/D21/offline_cpu", "export_policy": deepcopy(export_policy),
+               "max_input_bytes": positive(max_input_bytes),
+               "specification": {"schema": "asterion.independent-measurement/1", "metric": "D21/offline_cpu",
+                  "measure": "process-observation", "kind": "exact",
+                  "actual": "/native_state/processObservation", "truth": "/processObservation",
+                  "maximumElements": maximum_elements, "maximumChecks": maximum_checks, "maximumLoss": 0,
+                  "observationScope": "D21 actual isolated CPU product operation and parent-observed limits"}}
+    compile_instrument(process)
+    checks = [eq("/native_state/receiverUnchanged", True),
+              eq(result_path("output", "/records/0/payload/native2D"), True)]
+    measurement = [process]
+    if clipped:
+        witness = "/conventional/d21-independent-pixel"
+        checks.extend([truth_check(witness + "/extent", "/D21OfflineSample/extent"),
+                       truth_check(witness + "/pixel", "/D21OfflineSample/pixel"),
+                       eq(witness + "/exactEncodedComposite", True), eq(witness + "/opaque", True)])
+        root = result_path("construction", "/records/0/payload/knowledgeCooperation")
+        for path, role, contract in (("/characters/0/invocation", "character", "asterion.character.correspondence/1"),
+                                     ("/theme/invocation", "theme", "asterion.theme.construct/1"),
+                                     ("/style/invocation", "style", "asterion.style.apply/1")):
+            checks.append(eq(root + path + "/contract", contract))
+            checks.extend(truth_check(root + path + "/source/" + field, "/D21PackagePins/" + role + "/" + field)
+                          for field in ("namespace", "revision"))
+        # The exact encoded-value oracle above must also pass; this tolerance
+        # only accounts for inverse transfer after source-depth quantization.
+        measurement.extend(compile_worked_fixture("D21",
+            selectors={"composited_linear_rgb": witness + "/linearRgb"},
+            tolerances={"composited_linear_rgb": .005}, maximum_checks=maximum_checks,
+            **args)["independent_measurements"])
+    else:
+        checks.extend([eq("/independentVisual/images/flat/extentMatches", True),
+                       eq("/independentVisual/images/flat/mediaType", "image/png"),
+                       eq(result_path("start", "/capturedSourceProfiles"), [])])
+    measurement.append(exact_measure("D21/" + ("clipped_effect" if clipped else "unclipped_generation"),
+                                     "", checks, **args))
+    return measurement

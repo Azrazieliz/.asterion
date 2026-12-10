@@ -258,6 +258,19 @@ class FullProductValidation:
                 if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
                 process_trials = {side: process_policy(policy) for side, policy in process_trials.items()}
+                d21_sample = task["truth"].get("D21OfflineSample")
+                from .d21_portable_trials import OFFLINE_SCOPE as D21_SCOPE, OUTPUT as D21_OUTPUT, observe_d21_pixel
+                d21_experiment = experiments["candidate"]
+                if d21_experiment.get("executionScope") == D21_SCOPE or d21_sample is not None:
+                    if (d21_experiment.get("executionScope") != D21_SCOPE or "D21" not in frozen["fixtures"]
+                            or set(experiments) != {"candidate"} or set(process_trials) != {"candidate"}
+                            or process_trials["candidate"]["requireCpuDispatch"] is not True):
+                        fail("incomplete_validation", "D21 production must run in its exact isolated reference CPU process")
+                    portable_pins = d21_experiment.get("d21PortablePins")
+                    if not isinstance(portable_pins, dict) or portable_pins != task["truth"].get("D21PackagePins"):
+                        fail("invalid_validation", "D21 execution and independent evaluation pin different portable closures")
+                    if ("character" in portable_pins) != (d21_sample is not None):
+                        fail("invalid_validation", "D21 clipped compositing and unclipped production require separate actual trials")
                 required = set(frozen["observables"])
                 d21 = frozen.get("workedObservations", {}).get("D21", {})
                 offline_observables = ({"offline_cpu"} & required) | {name for key, name in d21.items() if key in {"network_confinement", "cpu_only"}}
@@ -439,6 +452,19 @@ class FullProductValidation:
                                 projector=short_layer_projection(wp04_short_layer,budget)
                             decoded = lifetime.enter_context(observe_outputs(result, reader_requests, budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root, frame_projection=projector))
+                            if side == "candidate" and d21_experiment.get("executionScope") == D21_SCOPE:
+                                actual_scope = result.native_state.get("executionScope")
+                                if actual_scope != {"schema": D21_SCOPE, "portablePins": portable_pins}:
+                                    fail("invalid_observation", "D21 result omitted its actual independent portable admission")
+                                if d21_sample is not None:
+                                    key = "d21-independent-pixel"
+                                    if key in decoded.records:
+                                        fail("invalid_observation", "Candidate bytes cannot impersonate the D21 pixel observer")
+                                    witness = observe_d21_pixel(decoded.records.get(D21_OUTPUT), d21_sample,
+                                                                source_pin=portable_pins["visual"], budget=budget)
+                                    owner = lifetime.enter_context(MemoryOwner(budget))
+                                    owner.claim(witness)
+                                    decoded.records[key] = witness
                             if side == "candidate" and wp04_scenario is not None:
                                 if primary != wp04_scenario["primary"]:
                                     fail("incompatible_host", "Actual worked native primary differs from the frozen scenario")

@@ -1256,12 +1256,15 @@ class NativeExperimentSession:
             scope = experiment.get("executionScope")
             execution_scope = None
             if scope is not None:
+                from .d21_portable_trials import OFFLINE_SCOPE as D21_SCOPE, admit_d21_host, d21_closure_matches
                 from .wp04_planar_dependency_scope import D24_SCOPE, admit_planar_host
                 from .wp04_d23_seed_observation import D23_SCOPE,admit_precreator_host
                 from .wp04_d15_candidate import D15_CLEAN_SCOPE,admit_d15_acquisition
                 from .wp04_k01_measured_reuse import EXECUTION_SCOPE as K01_REUSE_SCOPE,admit_measured_k01_reuse
                 from .wp04_g02_retained_character import EXECUTION_SCOPE as G02_RETAINED_SCOPE,admit_retained_character_reuse
-                if scope==D24_SCOPE and self.primary=="animation" and self.files[self.primary].profile=="E04":
+                if scope == D21_SCOPE:
+                    execution_scope = admit_d21_host(self, experiment, fixed)
+                elif scope==D24_SCOPE and self.primary=="animation" and self.files[self.primary].profile=="E04":
                     execution_scope={"schema":scope,"hostGrants":admit_planar_host(
                         self.files,self.options,self.paths,self.revisions,fixed,self.budget,retained=owner)}
                 elif scope==D23_SCOPE and self.primary=="motion" and self.files[self.primary].profile=="K06":
@@ -1281,7 +1284,10 @@ class NativeExperimentSession:
                 for role in sorted(fixed):
                     if time.monotonic() >= deadline:
                         fail("resource_exhausted", "Independent closure observations exceeded the frozen experiment wall grant")
-                    result = self.closure_observation(role, include_manifest_profiles=execution_scope is not None)
+                    result = self.closure_observation(role, include_replay=scope == D21_SCOPE,
+                                                      include_manifest_profiles=execution_scope is not None and scope != D21_SCOPE)
+                    if scope == D21_SCOPE:
+                        d21_closure_matches(result, execution_scope, role)
                     if scope==D24_SCOPE and any(row["profile"]=="E03" for row in result["requiredManifestProfiles"]):
                         fail("incomplete_worked_fixture", "D24 signed required dependency closure contains a 3D specialist",role=role)
                     if scope in ("asterion.wp04.measured-k01-self-owned-consumers/1","asterion.wp04.g02-retained-k01-clean-signed-consumers/1") and role!="original" and any(
