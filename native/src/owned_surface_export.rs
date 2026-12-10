@@ -1357,7 +1357,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let morph_bytes=crate::native_program::value_bytes(&refined_morphs,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(morph_bytes)?;
             let rational_replay=if rational_recipe.is_null(){Value::Null}else{
-                rational_surface::observe(rational_recipe,part,component,&indices,coordinate_error,b,c)?
+                rational_surface::observe(rational_recipe,part,component,&indices,coordinate_error,normal_error,b,c)?
             };
             b.reserve(crate::native_program::value_bytes(&rational_replay,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let edit=actual_edit(&mesh,&check,policy,b,c)?;

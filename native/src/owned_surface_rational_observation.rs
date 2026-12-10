@@ -10,25 +10,37 @@ fn basis(degree:usize,t:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
     }
     Ok(row)
 }
-fn authored(controls:&[[f64;4]],shape:[usize;2],param:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Point>{
+fn authored(controls:&[[f64;4]],shape:[usize;2],param:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<(Point,Point)>{
     let [width,height]=shape;
     let u=basis(width-1,param[0],b,c)?;let v=basis(height-1,param[1],b,c)?;
-    let mut sum=[0.;4];
-    for (row,&y) in controls.chunks_exact(width).zip(&v){
-        for (control,&x) in row.iter().zip(&u){
-            b.charge(16,c)?;
-            let w=x*y*control[3];
-            for i in 0..3{sum[i]+=w*control[i];}
-            sum[3]+=w;
+    let ul=basis(width-2,param[0],b,c)?;let vl=basis(height-2,param[1],b,c)?;
+    let mut sum=[0.;4];let mut du=[0.;4];let mut dv=[0.;4];
+    let slope=|row:&[f64],i:usize|{
+        let previous=i.checked_sub(1).map_or(0.,|k|row[k]);
+        (row.len() as f64)*(previous-row.get(i).copied().unwrap_or(0.))
+    };
+    for (j,row) in controls.chunks_exact(width).enumerate(){
+        for (i,&point) in row.iter().enumerate(){
+            b.charge(42,c)?;
+            let h=[point[3]*point[0],point[3]*point[1],point[3]*point[2],point[3]];
+            let a=u[i]*v[j];let x=slope(&ul,i)*v[j];let y=u[i]*slope(&vl,j);
+            for k in 0..4{sum[k]+=a*h[k];du[k]+=x*h[k];dv[k]+=y*h[k];}
         }
     }
     if sum[3]<=0.||!sum[3].is_finite(){return Err("E_NUMERIC: original rational control witness denominator".into());}
-    let world=std::array::from_fn(|i|sum[i]/sum[3]);
+    let world:Point=std::array::from_fn(|i|sum[i]/sum[3]);
     if world.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: independently evaluated tensor rational point".into());}
-    Ok(world)
+    let normalize=|a:Point|->Result<Point>{
+        let n=length(a);
+        if n<=0.||!n.is_finite(){return Err("E_NUMERIC: independent rational tangent normal undefined".into());}
+        Ok(a.map(|v|v/n))
+    };
+    let x=normalize(std::array::from_fn(|i|du[i]-world[i]*du[3]))?;
+    let y=normalize(std::array::from_fn(|i|dv[i]-world[i]*dv[3]))?;
+    Ok((world,normalize(cross(x,y))?))
 }
 
-pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value],maximum_error:f64,
+pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value],maximum_error:f64,maximum_normal_error:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let exact_recipe=array(&recipe["components"])?.iter().find(|row|row["id"]==component["id"]);
@@ -38,7 +50,7 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
         let width=control_rows.first().map(array).transpose()?.map_or(0,Vec::len);
         if width<2||height<2{return Err("E_EXPORT: exact rational source control extent".into());}
         let n=width.checked_mul(height).ok_or("E_LIMIT: rational source control population")?;
-        b.reserve(bytes(n,64)?.checked_add(bytes(width.checked_add(height).ok_or("E_LIMIT: rational source axes")?,8)?).ok_or("E_LIMIT: rational independent control evaluator")?)?;
+        b.reserve(bytes(n,64)?.checked_add(bytes(width.checked_add(height).ok_or("E_LIMIT: rational source axes")?,16)?).ok_or("E_LIMIT: rational independent control evaluator")?)?;
         let mut controls=Vec::with_capacity(n);
         for row in control_rows{
             let points=array(row)?;
@@ -60,9 +72,9 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
             .max(length(sub(cross(u,v),z)));
         if frame_error>1.0e-10{return Err("E_EXPORT: actual rational shape uses proper retained metric frame".into());}
         let positions=array(&part["vertices"])?;
-        let coordinates=array(&part["uv"])?;
+        let coordinates=array(&part["uv"])?;let normals=array(&part["normals"])?;
         let top=array(&component["topologyVertices"])?;
-        if positions.len()!=top.len()||positions.len()!=coordinates.len(){return Err("E_EXPORT: authored tensor chart was split inconsistently".into());}
+        if positions.len()!=top.len()||positions.len()!=coordinates.len()||positions.len()!=normals.len(){return Err("E_EXPORT: authored tensor chart was split inconsistently".into());}
         let cells=indices.len().checked_div(6).filter(|n|*n!=0&&indices.len()%6==0)
             .ok_or("E_EXPORT: actual complete rational quadrilateral triangulation")?;
         // Infer the actual square grid size from independent accessor counts,
@@ -72,28 +84,32 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
         if steps.checked_mul(steps)!=Some(cells)||!steps.is_power_of_two(){return Err("E_EXPORT: conforming dyadic tensor mesh extent".into());}
         let stride=steps.checked_add(1).ok_or("E_LIMIT: reopened tensor chart stride")?;
         let vertices=stride.checked_mul(stride).ok_or("E_LIMIT: reopened tensor chart population")?;
-        b.reserve(bytes(vertices,32)?)?;
-        let mut seen=vec![None::<Point>;vertices];let mut actual_max=0f64;
+        b.reserve(bytes(vertices,64)?)?;
+        let mut seen=vec![None::<(Point,Point)>;vertices];let mut actual_max=0f64;let mut normal_max=0f64;
         for (i,(xyz,tex)) in positions.iter().zip(coordinates).enumerate(){
             b.charge(48,c)?;
             let id=count(&top[i])?;
-            let value=vector::<3>(xyz)?;
+            let value=vector::<3>(xyz)?;let shading=vector::<3>(&normals[i])?;
             let lookup=seen.get_mut(id).ok_or("E_EXPORT: rational chart topology index outside actual grid")?;
             let param=[(id%stride) as f64/steps as f64,(id/stride) as f64/steps as f64];
             let uv=vector::<2>(tex)?;
             let agreement=(0..2).all(|k|(uv[k]-(0.03+0.94*param[k])/3.).abs()<=1.0e-7);
             if !agreement{return Err("E_EXPORT: decoded UV does not identify the actual rational material point".into());}
             if let Some(prior)=lookup{
-                if *prior!=value{return Err("E_EXPORT: independently seen rational grid seams disagree".into());}
+                if *prior!=(value,shading){return Err("E_EXPORT: independently seen rational grid seams disagree".into());}
                 continue;
             }
-            let p=authored(&controls,[width,height],param,b,c)?;
+            let (p,n)=authored(&controls,[width,height],param,b,c)?;
             let expected=add(origin,add(scale(u,p[0]),add(scale(v,p[1]),scale(z,p[2]))));
             let residual=length(sub(expected,value));
             if !residual.is_finite()||residual>maximum_error*3.{
                 return Err("E_EXPORT: conventional patch differs from independent rational basis evaluation".into());
             }
-            actual_max=actual_max.max(residual);*lookup=Some(value);
+            let normal_residual=length(sub(shading,add(scale(u,n[0]),add(scale(v,n[1]),scale(z,n[2])))));
+            if !normal_residual.is_finite()||normal_residual>maximum_normal_error*3.{
+                return Err("E_EXPORT: conventional shading differs from independent rational tangent basis".into());
+            }
+            actual_max=actual_max.max(residual);normal_max=normal_max.max(normal_residual);*lookup=Some((value,shading));
         }
         if seen.iter().any(|row|row.is_none()){return Err("E_EXPORT: actual decoded rational patch is missing a grid vertex".into());}
         for (i,faces) in indices.chunks_exact(6).enumerate(){
@@ -106,7 +122,7 @@ pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value
             }
         }
         Ok(json!({"state":"independently-reopened-rational-control-surface","actualGridVertices":vertices,
-            "actualGridTriangles":indices.len()/3,"largestReopenedVertexDistanceMetres":actual_max,
+            "actualGridTriangles":indices.len()/3,"largestReopenedVertexDistanceMetres":actual_max,"largestReopenedAnalyticNormalDifference":normal_max,
             "observer":"direct Bernstein basis; does not reuse production de Casteljau subdivisions",
             "wholeSurfaceBoundIsSeparate":true,"originalMeasurementClaimed":false}))
     })

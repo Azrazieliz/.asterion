@@ -1,7 +1,7 @@
 //! An editable positive-weight tensor-product Bézier surface. The retained
 //! controls are the construction authority; the conforming triangle chart is
 //! a bounded realization, not a reconstruction or a collection of loft slices.
-use super::{cap,number,positive,quad,MetricPart,PathChart,V3};
+use super::{cap,cross,number,positive,quad,unit,MetricPart,PathChart,V3};
 use crate::{owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
@@ -55,6 +55,25 @@ impl Net {
         let u=self.width-1;let v=(self.height-1)*self.width;
         [self.controls[0],self.controls[u],self.controls[v],self.controls[u+v]]
     }
+    fn normal(&self,i:usize)->Result<V3> {
+        let w=self.width;let h=self.height;
+        let x=if i%2==0{0}else{w-1};
+        let y=if i/2==0{0}else{h-1};
+        let at=self.controls[y*w+x];
+        let value=at.point()?;
+        let derivative=|a:H,z:H|->Result<V3>{
+            let dw=z.value[3]-a.value[3];
+            let u=std::array::from_fn(|k|(z.value[k]-a.value[k])-value[k]*dw);
+            // The common scale (degree, positive sample weight and dyadic
+            // domain width) does not change direction.
+            unit(u)
+        };
+        let (ua,uz)=if x==0{(x,x+1)}else{(x-1,x)};
+        let (va,vz)=if y==0{(y,y+1)}else{(y-1,y)};
+        let du=derivative(self.controls[y*w+ua],self.controls[y*w+uz])?;
+        let dv=derivative(self.controls[va*w+x],self.controls[vz*w+x])?;
+        unit(cross(du,dv))
+    }
     fn bound(&self,corners:[V3;4],b:&mut Budget,c:&AtomicBool)->Result<f64> {
         let [a,u,v,z]=corners.map(|p|p.map(Range::exact));
         // Compare the rational patch to the bilinear interpolation of the exact
@@ -93,7 +112,7 @@ fn l1(values:[Range;3])->Result<f64>{
     if !result.defined{return Err("E_UNIDENTIFIED: finite spatial patch radius".into());}
     Ok(result.high)
 }
-struct Grid { steps:usize, points:Vec<Option<V3>>, worst:f64,tolerance:f64 }
+struct Grid { steps:usize, points:Vec<Option<V3>>, normals:Vec<Option<V3>>, worst:f64,tolerance:f64 }
 impl Grid {
     fn cover(&mut self,net:&Net,x:usize,y:usize,width:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
         if width==1{
@@ -108,7 +127,12 @@ impl Grid {
             }
             let bound=net.bound(corners,b,c)?;
             self.worst=self.worst.max(bound);
-            return Ok(bound<=self.tolerance);
+            if bound>self.tolerance{return Ok(false);}
+            for (i,&id) in ids.iter().enumerate(){
+                b.charge(96,c)?;
+                if self.normals[id].is_none(){self.normals[id]=Some(net.normal(i)?);}
+            }
+            return Ok(true);
         }
         let half=width/2;
         for (dx,u) in net.split(true,b,c)?.iter().enumerate(){
@@ -147,14 +171,16 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
             let point_count=stride.checked_mul(stride).ok_or("E_LIMIT: tensor patch vertices")?;
             let face_count=steps.checked_mul(steps).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: tensor patch faces")?;
             let active=b.with_live_scope(|b|->Result<Option<MetricPart>>{
-                let memory=point_count.checked_mul(96).and_then(|v|v.checked_add(face_count.checked_mul(64)?))
+                let memory=point_count.checked_mul(168).and_then(|v|v.checked_add(face_count.checked_mul(64)?))
                     .ok_or("E_LIMIT: simultaneous tensor output and grid")?;
                 b.reserve(u64::try_from(memory)?)?;
                 b.charge(u64::try_from(point_count)?,c)?;
-                let mut grid=Grid{steps,points:vec![None;point_count],worst:0.,tolerance};
+                let mut grid=Grid{steps,points:vec![None;point_count],normals:vec![None;point_count],worst:0.,tolerance};
                 if !grid.cover(&net,0,0,steps,b,c)?{return Ok(None);}
                 let vertices=grid.points.into_iter().collect::<Option<Vec<_>>>()
                     .ok_or("E_INTEGRITY: missing admitted tensor patch corner")?;
+                let normals=grid.normals.into_iter().collect::<Option<Vec<_>>>()
+                    .ok_or("E_INTEGRITY: missing admitted rational patch normal")?;
                 let coordinates=(0..stride).map(|i|i as f64/steps as f64).collect::<Vec<_>>();
                 let mut part=MetricPart{vertices,faces:Vec::with_capacity(face_count),axial:None,profile:None};
                 for y in 0..steps{
@@ -165,18 +191,18 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
                     }
                 }
                 part.profile=Some(PathChart{parameters:coordinates.clone(),heights:coordinates,closed:false,
-                    bounds:[[0.,0.],[1.,1.]],ring_size:stride,cross_section_uv:Vec::new(),
+                    bounds:[[0.,0.],[1.,1.]],ring_size:stride,cross_section_uv:Vec::new(),smooth_normals:Some(normals),
                     accuracy:json!({"construction":"positive rational tensor-product Bezier with conforming dyadic chart",
                         "controlRows":height,"controlColumns":width,"dyadicSubdivisionDepth":level,
                         "requestedLocalDeviationMetres":tolerance,"directedLocalDeviationUpperMetres":grid.worst,
-                        "originalCalibrationClaimed":false,"actualPlanarCaps":false})});
+                        "originalCalibrationClaimed":false,"actualPlanarCaps":false,"actualAnalyticTangentNormals":true})});
                 Ok(Some(part))
             })?;
             if let Some(part)=active{return Ok(part);}
         }
         Err("E_UNIDENTIFIED: tensor patch cannot meet its surface tolerance within the actual mesh grant".into())
     })?;
-    let retained=result.vertices.len().checked_mul(64).and_then(|v|v.checked_add(result.faces.len().checked_mul(64)?))
+    let retained=result.vertices.len().checked_mul(96).and_then(|v|v.checked_add(result.faces.len().checked_mul(64)?))
         .and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: actual retained rational surface output")?;
     b.reserve(u64::try_from(retained)?)?;
     Ok(result)

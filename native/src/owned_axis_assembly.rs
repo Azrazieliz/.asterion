@@ -27,7 +27,7 @@ impl Frame{
 #[path="owned_rational_profile_loft.rs"]mod rational_loft;
 #[path="owned_rational_surface_patch.rs"]mod rational_patch;
 #[path="owned_axis_assembly_ports.rs"]mod ports;
-struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,bounds:[[f64;2];2],ring_size:usize,cross_section_uv:Vec<[f64;2]>,accuracy:Value}
+struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,bounds:[[f64;2];2],ring_size:usize,cross_section_uv:Vec<[f64;2]>,smooth_normals:Option<Vec<V3>>,accuracy:Value}
 struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>,axial:Option<(usize,f64)>,profile:Option<PathChart>}
 fn quad(part:&mut MetricPart,a:usize,z:usize,q:usize,w:usize,label:&'static str){
     part.faces.push(([a,z,q],label));
@@ -141,7 +141,11 @@ fn output_part(part:MetricPart,id:&str,frame:&Frame,material:usize,attached:bool
             let (chart,wrap,coordinate)=authored_uv(i,indices,label,&part.vertices,part.axial,part.profile.as_ref(),index,k)?;
             let id=atlas_ids.len();
             chart_ids.push(*atlas_ids.entry((chart,index,wrap)).or_insert(id));
-            vertices.push(local[k]);normals.push(normal);topology.push(index);
+            let shading=if let Some(source)=part.profile.as_ref().and_then(|chart|chart.smooth_normals.as_ref()){
+                let n=*source.get(index).ok_or("E_INTEGRITY: complete rational patch normal chart")?;
+                unit(add(scale(frame.u,n[0]),add(scale(frame.v,n[1]),scale(frame.axis,n[2]))))?
+            }else{normal};
+            vertices.push(local[k]);normals.push(shading);topology.push(index);
             let base=[(chart%3)as f64,(chart/3)as f64];
             uv.push(std::array::from_fn::<_,2,_>(|j|(base[j]+0.03+0.94*coordinate[j])/3.0));
         }
@@ -334,7 +338,7 @@ mod authored_fixture {
         impostor["extras"]["asterionAxisAssembly"]["nativeInputs"]=false_recipe.clone();
         false_decode["document"]["extras"]["asterionAxisAssembly"]["nativeInputs"]=false_recipe;
         let failure=crate::owned_surface::verify_export(&impostor,&false_decode,&req,&policy,&mut b,&cancel).unwrap_err();
-        assert!(failure.to_string().contains("independent rational basis evaluation"));
+        assert!(failure.to_string().contains("independent rational"));
         Ok(())
     }
     #[test]
