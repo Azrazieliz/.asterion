@@ -1148,7 +1148,7 @@ mod tests{
         let mut forged=measured["native"].clone();
         forged["weights"][0]=json!([0.5,0.5]);
         assert!(element_skin::reopen_isolated_skin(&skeletal,&forged,poses,skin_policy,&mut b,&c).is_err());
-        forged=measured["native"].clone();forged["joints"][1]["parent"]=Value::Null;
+        forged=measured["native"].clone();forged["joints"][1]["parent"]=json!(0);
         assert!(element_skin::reopen_isolated_skin(&skeletal,&forged,poses,skin_policy,&mut b,&c).is_err());
         forged=measured["native"].clone();forged["inverse_bind_matrices"][1][0][3]=json!(0.125);
         assert!(element_skin::reopen_isolated_skin(&skeletal,&forged,poses,skin_policy,&mut b,&c).is_err());
