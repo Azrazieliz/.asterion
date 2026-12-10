@@ -1168,7 +1168,10 @@ mod future_calibrated_fixture{
         assert!((fit.depth-2.).abs()<0.13&&fit.correlation>0.97);
         // Refinement does not bypass the independently requested ambiguity gate.
         let strict=Numerics{margin:0.01,..p};
-        assert!(best(a,z,point,[1.4,2.8],strict,&mut vec![0.;strict.width],&mut b,&c).unwrap().is_none());
+        // Independent invocation: grant the same finite work and memory limits,
+        // not the depleted remainder of the preceding positive observation.
+        let mut strict_budget=Budget::new(1<<32,1<<27);
+        assert!(best(a,z,point,[1.4,2.8],strict,&mut vec![0.;strict.width],&mut strict_budget,&c).unwrap().is_none());
     }
 
     #[test]
