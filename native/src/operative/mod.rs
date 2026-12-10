@@ -103,7 +103,7 @@ impl Limits {
 pub struct Budget<'a> {
     pub limits: Limits, pub work: u64, pub read_bytes: u64,
     pub output_bytes: u64, pub branches: u64, cancel: &'a AtomicBool,
-    reads:Option<Arc<ReadMeter>>,
+    parent_cancel:Option<&'a AtomicBool>,reads:Option<Arc<ReadMeter>>,
 }
 /// One verified-byte grant shared by every nested call of a task. Metadata,
 /// parameter chunks and native ranges charge it before their actual read.
@@ -128,7 +128,7 @@ impl ReadMeter{
 impl<'a> Budget<'a> {
     pub fn cancellation(&self) -> &'a AtomicBool { self.cancel }
     pub fn new(limits: Limits, cancel: &'a AtomicBool) -> Self {
-        Self { limits, work: 0, read_bytes: 0, output_bytes: 0, branches: 0, cancel,reads:None }
+        Self { limits, work: 0, read_bytes: 0, output_bytes: 0, branches: 0, cancel,parent_cancel:None,reads:None }
     }
     pub fn with_reads(limits:Limits,cancel:&'a AtomicBool,reads:Arc<ReadMeter>)->Self{let mut budget=Self::new(limits,cancel);budget.reads=Some(reads);budget}
     /// Lend only the free portion of the ambient memory ceiling to one
@@ -142,6 +142,20 @@ impl<'a> Budget<'a> {
         self.limits.memory_bytes=previous;
         result
     }
+    /// Stage promotion uses its watchdog signal directly while retaining the
+    /// host cancellation check and the original work/read/output ledger.
+    pub(crate) fn with_task_cancellation<'stage,T>(&mut self,watchdog:&'stage AtomicBool,work:impl FnOnce(&mut Budget<'stage>)->Result<T>)->Result<T>
+        where 'a:'stage
+    {
+        self.check()?;
+        if self.parent_cancel.is_some(){return Err("E_INTEGRITY: task promotion cancellation scope is already bound".into());}
+        let mut stage=Budget{limits:self.limits.clone(),work:self.work,read_bytes:self.read_bytes,output_bytes:self.output_bytes,
+            branches:self.branches,cancel:watchdog,parent_cancel:Some(self.cancel),reads:self.reads.clone()};
+        stage.check()?;
+        let result=work(&mut stage);
+        self.work=stage.work;self.read_bytes=stage.read_bytes;self.output_bytes=stage.output_bytes;self.branches=stage.branches;
+        result
+    }
     pub fn read_meter(&self)->Option<Arc<ReadMeter>>{self.reads.clone()}
     pub(crate) fn nested_read_meter(&self,maximum:u64)->Arc<ReadMeter>{
         Arc::new(ReadMeter::nested(maximum,self.reads.clone()))
@@ -152,7 +166,9 @@ impl<'a> Budget<'a> {
         self.check()?;self.read_bytes=self.read_bytes.checked_add(bytes).filter(|read|*read<=self.limits.read_bytes).ok_or("E_RESOURCE_EXHAUSTED: observed native read bytes")?;Ok(())
     }
     pub fn check(&self) -> Result<()> {
-        if self.cancel.load(Ordering::Acquire) { Err("E_CANCELLED: output promotion revoked".into()) } else { Ok(()) }
+        if self.cancel.load(Ordering::Acquire)||self.parent_cancel.is_some_and(|cancel|cancel.load(Ordering::Acquire)){
+            Err("E_CANCELLED: output promotion revoked".into())
+        }else{Ok(())}
     }
     pub fn charge(&mut self, work: u64, read: u64) -> Result<()> {
         self.check()?;

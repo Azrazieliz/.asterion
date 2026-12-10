@@ -420,7 +420,10 @@ impl Journal{
         (||->Result<T>{let transaction=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let result=action(&transaction,&self.policy,&self.root,b)?;b.check()?;
             let used:u64=transaction.query_row("SELECT value FROM statistics WHERE key='bytes'",[],|r|r.get(0))?;
-            if used>self.policy.max_store_bytes{return Err("E_RESOURCE_EXHAUSTED: retained task bytes".into());}transaction.commit()?;Ok(result)
+            if used>self.policy.max_store_bytes{return Err("E_RESOURCE_EXHAUSTED: retained task bytes".into());}
+            // This is the last reversible edge. Any observed cancellation
+            // rolls back staged blobs, receipt, checkpoint and task head.
+            b.check()?;transaction.commit()?;Ok(result)
         })().map_err(storage_error)
     }
     pub fn storage(&self,b:&mut Budget<'_>)->Result<Value>{b.charge(4096,0)?;let result=self.storage.describe()?;b.output(&result)?;Ok(result)}
@@ -1103,6 +1106,52 @@ mod attempt_accounting_fixtures{
         let(pin,checkpoint)=journal.historical_checkpoint(&initial.id,None,&mut b)?;
         assert_eq!(pin,initial.checkpoint);assert!(checkpoint.artifacts.is_empty());Ok(())
     }
+    struct InterruptWhilePromoting<'a>(&'a AtomicBool);
+    impl Admission for InterruptWhilePromoting<'_>{
+        fn validate(&self,_:&TaskSpec,_:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{
+            b.charge(7,11)?;
+            self.0.store(true,Ordering::Release);
+            Ok(())
+        }
+        fn rebase(&self,_:&TaskSpec,_:&Checkpoint,_:&TaskSpec,_:&mut Budget<'_>)->Result<()>{Err("test requires no rebase".into())}
+        fn outcome(&self,_:&StageCall,_:&StageOutcome,b:&mut Budget<'_>)->Result<()>{b.charge(1,0)}
+    }
+    #[test]
+    fn stage_watchdog_cancels_checkpoint_promotion_without_refunding_work()->Result<()>{
+        let directory=tempfile::tempdir()?;
+        let outer=AtomicBool::new(false);let stage=AtomicBool::new(false);
+        let meter=Arc::new(super::super::ReadMeter::new(Limits::default().read_bytes));
+        let mut b=Budget::with_reads(Limits::default(),&outer,meter.clone());
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        let initial=journal.submit(spec()?,&Boundary,&mut b)?;
+        let lease=journal.claim_task("unit-worker",&initial.id,&Boundary,&mut b)?.lease.ok_or("fixture initial claim")?;
+        let output=||StageOutcome{status:StageStatus::Completed,phase:"complete".into(),native_state:json!({"actual":42}),
+            continuation:Value::Null,streams:lease.call.prior.streams.clone(),outputs:vec![OwnedBytes{name:"held".into(),role:"evidence".into(),
+                media_type:"application/octet-stream".into(),bytes:vec![1,2,3],stream:None,receipt:json!({"source":"fixture"})}],
+            retained_artifacts:BTreeSet::new(),receipt:json!({"producer":"future fixture"}),pure:false,work:1,read_bytes:0};
+        let timing=||Timing{wall_nanos:1,thread_cpu_nanos:1,process_cpu_nanos:1,process_cpu_is_shared:true};
+        let previous=(b.work,b.read_bytes,meter.used());
+        let stopped=b.with_task_cancellation(&stage,|b|journal.complete(&lease,output(),timing(),&InterruptWhilePromoting(&stage),b));
+        assert!(stopped.unwrap_err().to_string().contains("E_CANCELLED"));
+        assert!(!outer.load(Ordering::Acquire));
+        assert!(b.work>=previous.0+7&&b.read_bytes>=previous.1+11);
+        assert_eq!(b.read_bytes-previous.1,meter.used()-previous.2);
+        let (pin,checkpoint)=journal.historical_checkpoint(&initial.id,None,&mut b)?;
+        assert_eq!(pin,initial.checkpoint);assert!(checkpoint.artifacts.is_empty());
+        assert_eq!(journal.db.query_row("SELECT COUNT(*) FROM blobs",[],|row|row.get::<_,u64>(0))?,0);
+        journal.abandon(&lease,&json!({"reason":"watchdog"}),&mut b)?;
+        drop(lease);
+        journal.resume(&initial.id,&Boundary,&mut b)?;
+        let retry=journal.claim_task("retry-worker",&initial.id,&Boundary,&mut b)?.lease.ok_or("fixture retry claim")?;
+        let fresh=AtomicBool::new(false);
+        let outcome=StageOutcome{status:StageStatus::Completed,phase:"new completion".into(),native_state:Value::Null,
+            continuation:Value::Null,streams:retry.call.prior.streams.clone(),outputs:vec![],retained_artifacts:BTreeSet::new(),
+            receipt:Value::Null,pure:false,work:1,read_bytes:0};
+        let completed=b.with_task_cancellation(&fresh,|b|journal.complete(&retry,outcome,timing(),&Boundary,b))?;
+        assert_eq!(completed.status,"completed");
+        Ok(())
+    }
+
     #[test]
     fn disposable_cache_eviction_preserves_history_and_reconstruction_authority()->Result<()>{
         let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);

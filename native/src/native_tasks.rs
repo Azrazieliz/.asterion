@@ -267,7 +267,13 @@ fn run_next_inner(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,connected:boo
                 b.output_bytes+=emitted.min(stage.output_bytes);
                 if emitted>stage.output_bytes{return Err("E_INTEGRITY: task callback exceeded admitted output bytes".into());}
                 if stage_cancel.load(Ordering::Acquire){Err(watchdog.reason().unwrap_or_else(||"E_CANCELLED: task stage".into()).into())}
-                else{journal.complete(&lease,outcome,timing?,&a,b)}
+                else{
+                    let timing=timing?;
+                    b.with_task_cancellation(stage_cancel.as_ref(),|b|journal.complete(&lease,outcome,timing,&a,b))
+                        .map_err(|error|if error.to_string().starts_with("E_CANCELLED:"){
+                            watchdog.reason().map(Into::into).unwrap_or(error)
+                        }else{error})
+                }
             }
             Err(error)=>{
                 let measured=operative::sandbox::failed_work(error.as_ref());
