@@ -335,6 +335,13 @@ mod future_stream_regressions{
         drop(reader);
         let mut b=Budget::new(limits(),&cancel);
         let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        // A committed stage has no authority to publish again, but its
+        // live operating-system lease still excludes another executor.
+        let blocked=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?;
+        assert!(blocked.lease.is_none());
+        assert!(blocked.pending.iter().any(|entry|entry["reason"]=="live_execution_lease"));
+        assert!(journal.validate_claim(&first.call,&mut b).is_err());
+        drop(first);
         let next=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("resumed actual window claim")?;
         let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&next.call);
         let tail=&next.call.prior.continuation["nativeTail"];
@@ -346,6 +353,7 @@ mod future_stream_regressions{
         let outcome=outcome_for(&actual,&binding,&next.call,&mut b)?;
         let mut persistence=Budget::new(limits(),&cancel);
         journal.complete(&next,outcome,timing(),&Boundary,&mut persistence)?;
+        drop(next);
         let mut b=Budget::new(limits(),&cancel);
         let final_claim=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("actual final animation claim")?;
         let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&final_claim.call);

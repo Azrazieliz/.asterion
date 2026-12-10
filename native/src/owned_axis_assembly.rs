@@ -311,7 +311,7 @@ mod authored_fixture {
             "radialInterfaces":[]});
         let policy=json!({"maximumVertices":3072,"maximumFaces":1024,"maximumComponents":4,"maximumOperations":16,
             "maximumSweeps":8,"maximumCharts":128,"maximumChartFaces":1024,"maximumPairChecks":500000,
-            "maximumConstraintEdges":32,"maximumVertexSources":4,"maximumFaceSources":4,"maximumSkinInfluences":4,
+            "maximumConstraintEdges":3072,"maximumVertexSources":4,"maximumFaceSources":4,"maximumSkinInfluences":4,
             "maximumSolverIterations":20,"maximumOutputVertices":3072,"maximumLabelBytes":64,"minimumDoubleArea":1.0e-12,
             "splitRatio":1.5,"collapseRatio":0.4,"maximumSurfaceDeviation":0.01,"minimumFaceNormalCosine":0.5,
             "creaseCosine":0.5,"maximumSkinWeightChange":0.2,"minimumFlipImprovement":0.0,"uvTolerance":1.0e-10,
@@ -321,6 +321,15 @@ mod authored_fixture {
             "maximumExportNormalError":1.0e-6,"maximumExportUVError":1.0e-6,"maximumExportWeightError":1.0e-6,
             "exportEditRatio":0.01,"maximumEditTrials":32});
         let designed=construct(&recipe,&limits,&mut b,&cancel)?;
+        // The authorized tessellation has up to 1024 triangles and
+        // therefore no more than 3072 directed edge incidences. Preserve
+        // the bounded resource policy instead of imposing a 32-edge grant
+        // unrelated to the selected rational patch refinement.
+        let mut restricted=policy.clone();
+        restricted["maximumConstraintEdges"]=json!(32);
+        let denied=crate::owned_surface::prepare_retained(&designed["asset"],&restricted,&mut b,&cancel).err()
+            .ok_or("restricted rational edge budget accepted")?;
+        assert!(denied.to_string().contains("edge constraints"));
         let prepared=crate::owned_surface::prepare_retained(&designed["asset"],&policy,&mut b,&cancel)?;
         let asset=&prepared["asset"];
         let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
