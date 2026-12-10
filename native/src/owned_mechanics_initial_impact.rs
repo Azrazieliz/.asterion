@@ -931,7 +931,7 @@ mod fixtures{
         let frame=json!({"state":{"coordinates":[1.,0.,0.,1.125,0.,0.],"velocity":preview["velocity"]}});
         let error=super::super::reactions::manifold::verify_configuration_drift(
             &program,&interior,&preview,&frame,&mut Budget::new(1<<28,1<<31),&c).unwrap_err();
-        assert!(error.to_string().contains("configuration drift"),"{error}");
+        assert_eq!(error.to_string(),"E_EVIDENCE: original configuration kinetic/force law does not prove reaction-free affine drift");
         assert!(super::super::execute(&program,&interior,&mut Budget::new(1<<28,1<<31),&c).is_err());
     }
 
