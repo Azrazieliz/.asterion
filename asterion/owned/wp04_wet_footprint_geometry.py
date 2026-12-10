@@ -153,6 +153,52 @@ def reconstruct(config, geometry, bindings, initial, topology, rows, columns,
     return cells, ordered, areas, winding
 
 
+
+def bind_open_liquid_source(config, fluid, original_beds, budget, number, fail):
+    """Bind the zero-clock state to the authored nonperiodic liquid input.
+
+    A retained trajectory cannot choose a different initial conserved state
+    and then use that substituted state as its own conservation reference.
+    Fixed beds are also original authorities, not solver-selected elevations.
+    Moving/immersed boundaries keep their separate native bed mechanism.
+    """
+    cells = len(original_beds)
+    original, retained = config.get("initialState"), fluid.get("initialState")
+    if (not isinstance(original, list) or not isinstance(retained, list)
+            or len(original) != cells or len(retained) != cells):
+        fail("G06 actual open liquid initial storage differs from original cell roster")
+    for source, observed in zip(original, retained, strict=True):
+        budget.charge(work=64)
+        if (not isinstance(source, list) or not isinstance(observed, list)
+                or len(source) != 4 or len(observed) != 4):
+            fail("G06 actual open liquid initial storage lacks a complete original cell")
+        # Native grid admission converts the authored JSON values to binary64.
+        # Compare exactly in that representation; do not apply the later
+        # physical drift tolerance to initial depth, dye or either discharge.
+        if any(number(float(number(a))) != number(z) for a, z in zip(source, observed, strict=True)):
+            fail("G06 actual open liquid initial storage changed the original conserved state")
+    dynamic = any(config.get(k) is not None for k in (
+        "immersedParticle", "immersedFleet", "immersedPlanarSolid", "movingBottomCoupling"))
+    if dynamic:
+        return None
+    expected = tuple(number(v) for v in original_beds)
+    verify_fixed_liquid_bed(expected, fluid.get("actualCellBedLevelsMetres"), budget, number, fail)
+    if "initialActualBedLevelsMetres" in fluid:
+        verify_fixed_liquid_bed(expected, fluid["initialActualBedLevelsMetres"], budget, number, fail)
+    return expected
+
+
+def verify_fixed_liquid_bed(expected, actual, budget, number, fail):
+    if expected is None:
+        return
+    if not isinstance(actual, list) or len(actual) != len(expected):
+        fail("G06 actual fixed liquid bed lacks the original cell roster")
+    for source, observed in zip(expected, actual, strict=True):
+        budget.charge(work=16)
+        if source != number(observed):
+            fail("G06 actual fixed liquid bed changed the original elevation authority")
+
+
 def observe_phase(layout, world, values, beds, targets, key, rows, columns,
                   dx, dz, extent, volume_limit, dye_limit, budget, number, fail):
     cells, faces, areas, winding = layout
