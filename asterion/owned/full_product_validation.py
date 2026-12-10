@@ -337,10 +337,11 @@ class FullProductValidation:
                                 submission = None
                                 if experiment.get("recovery") is not None or experiment.get("publicationRecovery") is not None:
                                     submission = recovery_submission(experiment, self.plan.identity, identity, side)
+                                crash_options={"d22_crash":d22_crash} if side=="candidate" and d22_crash is not None else {}
                                 evidence = self.process_host.run(identity, side, experiment, process_trials[side],
                                     store=self.trial_store, budget=budget, grants=frozenset(grants), submission=submission,
                                     independent_instruments=frozen["instruments"] if shared_enrollment else None,
-                                    d22_crash=d22_crash if side=="candidate" else None)
+                                    **crash_options)
                                 row["executionEvidence"][side] = evidence
                                 retained.claim(state)
                                 save_evaluation_record(self.journal, state, budget)

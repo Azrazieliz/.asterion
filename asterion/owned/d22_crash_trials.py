@@ -119,6 +119,12 @@ def journal_bindings(config,participants):
         directories[role]=resolved
     if len(set(directories.values()))!=3:
         fail("D22 crash participant and coordinator journals must be independently allocated")
+    # Native read-only coherent admission opens the existing coordinator
+    # journal lock even before a decision exists. The host must allocate
+    # that actual empty journal; the observer must not manufacture one.
+    lock=directories["coordinator"]/"LOCK"
+    if lock.is_symlink() or not lock.is_file():
+        fail("D22 first pending read needs an independently initialized empty native coordinator journal lock")
     return directories
 
 
