@@ -242,6 +242,36 @@ mod future_stream_regressions{
         assert!(binding.produced(&reference,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut persistence).is_err());Ok(())
     }
     #[test]
+    fn recovered_artifact_ranges_address_only_real_intersected_chunks_and_reject_bad_layout()->Result<()>{
+        let directory=tempfile::tempdir()?;let inputs=tempfile::tempdir()?;
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+        let unit=BLOB_BYTES;let mut original=vec![0x16;unit];
+        original.extend(vec![0x29;unit]);original.extend(vec![0x3c;unit]);original.extend([0x4d;17]);
+        let path=inputs.path().join("original");std::fs::write(&path,&original)?;
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        journal.submit_with_inputs(specification("fixed-chunk-range"),&[SourceFile{name:"original".into(),
+            role:"authored-original".into(),media_type:"application/octet-stream".into(),path,
+            bytes:original.len()as u64,receipt:json!({"actualFixture":"exact retained chunk addressing"})}],&Boundary,&mut b)?;
+        let (_,cp)=journal.historical_checkpoint("fixed-chunk-range",Some(0),&mut b)?;
+        let id=&cp.artifacts[0];let buffer=HistoricalBuffer::capture(&journal,"fixed-chunk-range",0,id,&mut b)?;
+        let mut range=Budget::new(limits(),&cancel);
+        let start=(2*unit-3)as u64;let end=(2*unit+4)as u64;
+        assert_eq!(buffer.read(start,end,&mut range)?,[0x29,0x29,0x29,0x3c,0x3c,0x3c,0x3c]);
+        assert_eq!(range.read_bytes,2*unit as u64);
+        let before=range.read_bytes;
+        assert_eq!(buffer.read((3*unit+14)as u64,(3*unit+17)as u64,&mut range)?,[0x4d;3]);
+        assert_eq!(range.read_bytes-before,17);
+        let before=range.read_bytes;
+        assert!(buffer.read(unit as u64,unit as u64,&mut range)?.is_empty());
+        assert_eq!(range.read_bytes,before);
+        assert!(buffer.read(0,original.len()as u64+1,&mut range).is_err());
+        let mut wrong=journal.artifact_info("fixed-chunk-range",Some(0),id,&mut b)?;
+        wrong.chunks[0].bytes-=1;wrong.chunks[1].bytes+=1;
+        assert!(wrong.validate_layout(&mut b).unwrap_err().to_string().contains("fixed chunk layout"));
+        buffer.verify(&mut b)?;
+        Ok(())
+    }
+    #[test]
     fn altered_bytes_forged_handle_and_wrong_owner_never_publish()->Result<()>{
         let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
         let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;journal.submit(specification("tampered-stream"),&Boundary,&mut b)?;
