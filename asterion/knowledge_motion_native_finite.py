@@ -6,11 +6,19 @@ from .owned.knowledge_reconstruction_native import All,Flat,G as DefaultG,Max,No
 from .knowledge_motion_finite_rotation import QUANTITY as JOINT_ORIENTATION,functions as quaternion_functions,call as quaternion_call
 from .knowledge_motion_native_orientation_fit import original_orientation_fit_functions,orientation_fit_call
 from .knowledge_motion_native_affine_fit import affine_original_fit_functions,affine_call,delta,elapsed
+from .owned.construction_native import kind_is
 
 FIT_KIND="finite-observed-field"
 OPERATION="motion.sample-observed-interval"
 PROGRAM_ROLE="wp04:finite-motion-observed-interval"
 SCHEMA="asterion.fitted-native-finite-motion/1"
+
+
+def finite_clock(value):
+    """Normalize the existing exact pair input and native rational clock."""
+    pair=L([("clockPair",Require(Q("eq",Len(value),C(2)),value,"exact finite Motion numerator/denominator pair"))],
+        _rational(R(numerator=At(V("clockPair"),C(0)),denominator=At(V("clockPair"),C(1)))))
+    return T(kind_is(value,"array"),pair,_rational(value))
 
 
 def finite_motion_functions(policy):
@@ -155,7 +163,7 @@ def finite_motion_functions(policy):
     # seconds. Do not reject distinct rational original keys merely because
     # their absolute binary64 projections coincide.
     raw_samples=g(V("track"),"/samples")
-    exact_sample=L([("clock",_rational(g(V("item"),"/time")))],
+    exact_sample=L([("clock",finite_clock(g(V("item"),"/time")))],
         Merge(V("item"),R(exactTime=V("clock"),time=_rational(V("clock"),floating=True))))
     observed=V("samples")
     i=V("i")
@@ -245,6 +253,6 @@ def program(laws):
     selected=T(Q("eq",I("/system"),C("")),At(Require(Q("eq",Len(keys),C(1)),keys,
         "choose-one-actual-finite-Motion-system"),C(0)),I("/system"))
     body=L([("laws",laws),("selected",selected),("law",At(V("laws"),V("selected"))),
-            ("times",Map(I("/times"),_rational(V("item"))))],
+            ("times",Map(I("/times"),finite_clock(V("item"))))],
         Require(Both(Q("eq",g(V("law"),"/schema"),C(SCHEMA)),monotone),result,"ordered-real-finite-Motion-sample-clock"))
     return Program(body,{**quaternion_functions(),"slope":{"parameters":["segment"],"body":slope}})

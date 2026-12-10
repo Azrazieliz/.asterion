@@ -602,6 +602,7 @@ impl Reader {
         let mut current=self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: current semantic admission")?;
         for(table,proof)in proofs{current.entry(table).or_insert(proof);}
         Ok(())
+    }
     /// An unpublished private reader shares a real committed source prefix.
     /// Its own resident allocation does not include that separately retained
     /// Arc. Aggregate owners count this source once using `shared_prefix`.
