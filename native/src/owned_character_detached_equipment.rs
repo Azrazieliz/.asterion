@@ -67,6 +67,7 @@ fn cover(target:Triangle,donors:&Bank,used:&mut usize,maximum:usize,b:&mut Budge
         let reference=rational(target,b,c)?;
         let sign=RationalVertex::orientation(&reference[0],&reference[1],&reference[2],axis,b,c)?;
         let mut cells=Vec::<[RationalVertex;3]>::new();let mut ids=Vec::new();
+        let mut correspondence=Vec::new();
         for (index,triangle) in candidates{
             spend(used,1,maximum,b,c)?;
             if (0..3).any(|k|{let a=bounds(target,k);let z=bounds(*triangle,k);a[1]<z[0]||z[1]<a[0]}){continue;}
@@ -102,19 +103,36 @@ fn cover(target:Triangle,donors:&Bank,used:&mut usize,maximum:usize,b:&mut Budge
             if poly.len()<3{continue;}
             b.reserve(retained(&poly)?)?;
             let first=cells.len();
+            let original=rational(*triangle,b,c)?;
             for i in 1..poly.len()-1{
                 let orientation=RationalVertex::orientation(&poly[0],&poly[i],&poly[i+1],axis,b,c)?;
                 if orientation==Ordering::Equal{continue;}
                 if orientation!=sign{return Err("E_INTEGRITY: detached clipping reversed target incidence".into());}
                 spend(used,1,maximum,b,c)?;
-                b.reserve(retained(&[poly[0].clone(),poly[i].clone(),poly[i+1].clone()])?)?;
-                cells.push([poly[0].clone(),poly[i].clone(),poly[i+1].clone()]);
-            }
-            if cells.len()!=first{
-                let original=rational(*triangle,b,c)?;
                 if RationalVertex::orientation(&original[0],&original[1],&original[2],axis,b,c)?!=sign{
                     return Ok(None);
                 }
+                // Retain the actual overlap chart, not just a list of faces.
+                // Exact world vertices are independently rebound to both
+                // oriented original triangles with outward barycentric
+                // enclosures. This is geometry correspondence only.
+                let cell=[poly[0].clone(),poly[i].clone(),poly[i+1].clone()];
+                b.reserve(retained(&cell)?)?;
+                let mut mapped=Vec::new();
+                for vertex in &cell{
+                    let target=vertex.barycentric([&reference[0],&reference[1],&reference[2]],&plane,b,c)?
+                        .ok_or("E_INTEGRITY: detached overlap escaped target triangle")?;
+                    let donor=vertex.barycentric([&original[0],&original[1],&original[2]],&plane,b,c)?
+                        .ok_or("E_INTEGRITY: detached overlap escaped original donor triangle")?;
+                    b.reserve(1024)?;
+                    mapped.push(json!({"exactWorldPoint":vertex.wire(b,c)?,
+                        "targetBarycentricEnclosures":target,"donorBarycentricEnclosures":donor}));
+                }
+                b.reserve(256)?;
+                correspondence.push(json!({"donorTriangle":index,"vertices":mapped}));
+                cells.push(cell);
+            }
+            if cells.len()!=first{
                 b.reserve(64)?;ids.push(*index);
             }
             let bytes=retained(&poly)?;drop(poly);b.release(bytes);
@@ -124,7 +142,8 @@ fn cover(target:Triangle,donors:&Bank,used:&mut usize,maximum:usize,b:&mut Budge
         b.reserve(u64::try_from(count)?.checked_mul(64).ok_or("E_LIMIT: detached partition references")?)?;
         let tiles=cells.iter().map(|v|[&v[0],&v[1],&v[2]]).collect::<Vec<_>>();
         if !RationalVertex::exact_partition([&reference[0],&reference[1],&reference[2]],&tiles,&plane,b,c)?{return Ok(None);}
-        Ok(Some(json!({"sourceTriangles":ids,"exactOrientedPartition":true,"clippedCells":count})))
+        Ok(Some(json!({"sourceTriangles":ids,"exactOrientedPartition":true,"clippedCells":count,
+            "clippedCellCorrespondence":correspondence})))
     })?;
     if let Some(ref proof)=result{b.reserve(crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
     Ok(result)
@@ -225,7 +244,25 @@ mod fixtures{
         let faces=[[0,1,3],[0,3,2],[0,4,5],[0,5,1]];
         let both=bank(&points,&faces,&mut b,&c).unwrap();
         let mut used=0;
-        assert!(cover([points[0],points[1],points[2]],&both,&mut used,1024,&mut b,&c).unwrap().is_some());
+        let target=[points[0],points[1],points[2]];
+        let proof=cover(target,&both,&mut used,1024,&mut b,&c).unwrap().unwrap();
+        let plane=RationalPlane::from_triangle(target,&mut b,&c).unwrap();
+        let reference=rational(target,&mut b,&c).unwrap();
+        let mut midpoint=false;
+        for cell in proof["clippedCellCorrespondence"].as_array().unwrap(){
+            let index=count(&cell["donorTriangle"]).unwrap();
+            let donor=rational(faces[index].map(|i|points[i]),&mut b,&c).unwrap();
+            for mapped in cell["vertices"].as_array().unwrap(){
+                let vertex=RationalVertex::read(&mapped["exactWorldPoint"],&mut b,&c).unwrap();
+                let a=vertex.barycentric([&reference[0],&reference[1],&reference[2]],&plane,&mut b,&c).unwrap().unwrap();
+                let z=vertex.barycentric([&donor[0],&donor[1],&donor[2]],&plane,&mut b,&c).unwrap().unwrap();
+                assert_eq!(mapped["targetBarycentricEnclosures"],json!(a));
+                assert_eq!(mapped["donorBarycentricEnclosures"],json!(z));
+                if a==[[0.,0.],[0.5,0.5],[0.5,0.5]]{midpoint=true;}
+            }
+        }
+        assert!(midpoint);
+        assert_eq!(proof["clippedCells"],proof["clippedCellCorrespondence"].as_array().unwrap().len());
         assert!(cover([points[0],points[4],points[1]],&both,&mut used,1024,&mut b,&c).unwrap().is_some());
         assert!(cover([points[0],points[2],points[1]],&both,&mut used,1024,&mut b,&c).unwrap().is_none());
         let incomplete=bank(&points,&faces[1..],&mut b,&c).unwrap();

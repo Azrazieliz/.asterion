@@ -1136,6 +1136,36 @@ mod tests{
         assert_eq!(measured["native"]["isolation"]["bodyGeometryIncluded"],false);
         assert_eq!(measured["native"]["joint_indices"],json!([[0,1],[0,1],[0,1]]));
         assert_eq!(measured["heldoutUsedForFitting"],false);
+        assert_eq!(measured["actualReopenedIsolatedSkinVerification"]["state"],"exact-reopened-isolated-native-pose-bank");
+        assert_eq!(measured["actualReopenedIsolatedSkinVerification"]["originalPoseCount"],rows.len());
+        let rig=&actual["nativeRiggedBody"];
+        let skeletal=json!({"matrixConvention":rig["matrixConvention"],"joints":rig["joints"],
+            "inverse_bind_matrices":rig["inverse_bind_matrices"],"components":[{"vertices":xyz,"triangles":[[0,1,2]],
+            "joint_indices":measured["native"]["joint_indices"],"weights":measured["native"]["weights"]}]});
+        let poses=actual["measuredPoseLibrary"].as_array().unwrap();
+        let skin_policy=&policy["skinPolicy"];
+        assert!(element_skin::reopen_isolated_skin(&skeletal,&measured["native"],poses,skin_policy,&mut b,&c).is_ok());
+        let mut forged=measured["native"].clone();
+        forged["weights"][0]=json!([0.5,0.5]);
+        assert!(element_skin::reopen_isolated_skin(&skeletal,&forged,poses,skin_policy,&mut b,&c).is_err());
+        forged=measured["native"].clone();forged["joints"][1]["parent"]=json!(0);
+        assert!(element_skin::reopen_isolated_skin(&skeletal,&forged,poses,skin_policy,&mut b,&c).is_err());
+        forged=measured["native"].clone();forged["inverse_bind_matrices"][1][0][3]=json!(0.125);
+        assert!(element_skin::reopen_isolated_skin(&skeletal,&forged,poses,skin_policy,&mut b,&c).is_err());
+        // Remove an irrelevant original sibling and independently reopen
+        // actual retained parent edges on the unchanged enrolled controls.
+        let mut enlarged=skeletal.clone();
+        let sibling=json!({"id":"unused-garment-test-joint","parent":0,"translation":[0.,0.,0.],
+            "rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]});
+        enlarged["joints"].as_array_mut().unwrap().push(sibling.clone());
+        enlarged["inverse_bind_matrices"].as_array_mut().unwrap().push(rig["inverse_bind_matrices"][0].clone());
+        let enlarged_poses=poses.iter().cloned().map(|mut pose|{
+            pose["joints"].as_array_mut().unwrap().push(sibling.clone());pose
+        }).collect::<Vec<_>>();
+        let mut enlarged_policy=skin_policy.clone();enlarged_policy["maximumJoints"]=json!(3);
+        let reopened=element_skin::reopen_isolated_skin(&enlarged,&measured["native"],&enlarged_poses,&enlarged_policy,&mut b,&c).unwrap();
+        assert_eq!(reopened["originalJointCount"],3);
+        assert_eq!(reopened["retainedJointCount"],2);
         let mut observed=actual.clone();
         observed["bodySurface"]=json!("retained-independently-verified-open-metric-surface");
         observed["actualIndependentRestDepthReplay"]=json!({"state":"verified-reopened-open-depth-surface"});
@@ -1173,6 +1203,8 @@ mod tests{
         assert_eq!(partial["observedSurfaceScope"]["originalFaces"],json!([0]));
         assert_eq!(partial["observedSurfaceScope"]["unresolvedOriginalFaces"],json!([1]));
         assert_eq!(partial["heldoutUsedForFitting"],false);
+        assert_eq!(partial["actualReopenedIsolatedSkinVerification"]["actualEffectiveMatricesExactlyEqual"],true);
+        assert_eq!(partial["actualReopenedIsolatedSkinVerification"]["actualPositiveInfluenceVertices"],3);
         // Different tracked interior locations in each independently
         // captured garment pose, with no shared rest vertex sampling.
         let mut sparse_authority=partial_authority.clone();
