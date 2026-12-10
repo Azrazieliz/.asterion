@@ -28,7 +28,7 @@ BIND = "wp04SignedSkinFinitePlayback"
 ADMISSION = "wp04SignedSkinFiniteAdmission"
 OUTPUT = "wp04-g06-signed-skin-finite-motion"
 LIVE = "skin-finite-output"
-ROLES = ("producer", "character", "motion", "original")
+ROLES = ("producer", "character", "motion", "original", "conformance")
 OBSERVABLES = ("new_rig_motion", "playback")
 PROBE_SCHEMA = "asterion.native-semantic-surface-raster-probe/1"
 
@@ -63,6 +63,16 @@ def _attachment(a, pin, operation):
             and isinstance(a["policy"]["bindings"].get(operation), dict))
 
 
+def _binding_evaluator(attachment, operation, evaluator):
+    """The native router reads the witness's independently owned signed file."""
+    bindings = attachment.get("policy",{}).get("bindings",{})
+    declaration = bindings.get(operation) if isinstance(bindings,dict) else None
+    if not isinstance(declaration,dict) or declaration.get("evaluatorNamespace") != evaluator["namespace"]:
+        return False
+    witness = declaration.get("witness")
+    return isinstance(witness,dict) and witness.get("evaluator_revision") == evaluator["revision"]
+
+
 def _roots(roots, count):
     return isinstance(roots, list) and len(roots) >= count and all(map(_sha, roots)) and len(set(roots)) == len(roots)
 
@@ -92,6 +102,9 @@ def recipe(b):
             or not _owned(motion["profileObject"], sources["motion"]) or not _token(motion["system"]) or not _token(motion["joint"])
             or not _roots(motion["constructionRoots"], 4) or not _attachment(motion["attachment"], sources["motion"], SAMPLE)):
         fail("ordinary producer requires exact live Character and finite original Motion grants, never inline rig data")
+    if not (_binding_evaluator(char["attachment"],METRIC_SCENE_OPERATION,sources["conformance"])
+            and _binding_evaluator(motion["attachment"],SAMPLE,sources["conformance"])):
+        fail("the exact K01 and K06 compatibility witnesses must use the separately signed conformance file")
     fit_roots = set(char["constructionRoots"]) | set(motion["constructionRoots"])
     if (not isinstance(prod, dict) or set(prod) != {"operation", "card", "offerPath", "inputs"}
             or not _token(prod["operation"]) or not prod["operation"].startswith("produce/finite-spatial-motion/")
@@ -207,11 +220,11 @@ def validate_host(session, binding):
                 or (role != "producer" and (file.allowed_effects or options.get("edit") or options.get("dependencies")))):
             fail("no construction, training, publication or write authority may be mounted in the independent replay")
     dependencies = session.options["producer"].get("dependencies")
-    if (files["producer"].allowed_effects != frozenset({"clipAttach"}) or not isinstance(dependencies, list) or len(dependencies) != 2
+    if (files["producer"].allowed_effects != frozenset({"clipAttach"}) or not isinstance(dependencies, list) or len(dependencies) != 3
             or any(not isinstance(dep, dict) or not _token(dep.get("path")) for dep in dependencies)
             or {(Path(dep["path"]).resolve(strict=True), dep.get("revision")) for dep in dependencies}
-            != {(paths[role], files[role].revision) for role in ("character", "motion")}):
-        fail("ordinary E04 may mount only the signed Character and signed Motion; not the original evaluation cameras")
+            != {(paths[role], files[role].revision) for role in ("character", "motion", "conformance")}):
+        fail("E04 may mount signed Character, Motion and their independent conformance authority, never the original evaluation cameras")
 
 
 def _construction(native):

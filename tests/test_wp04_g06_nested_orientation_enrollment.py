@@ -50,7 +50,7 @@ def test_future_actual_nested_k06_quaternion_clocks_with_untouched_stereo_and_ed
         shutil.copyfile(producer["path"],target)
         files = {role:ExperimentFile(Path(f["path"]),f["namespace"],f["revision"],f["profile"],f["opening"])
                  for role,f in frozen.items() if role!="producer"}
-        dependencies = [{"path":frozen[role]["path"],"revision":frozen[role]["revision"]} for role in ("character","parent","child")]
+        dependencies = [{"path":frozen[role]["path"],"revision":frozen[role]["revision"]} for role in ("character","parent","child","conformance")]
         files["producer"] = ExperimentFile(target,producer["namespace"],producer["revision"],"E04",
             {**producer["opening"],"dependencies":dependencies},writable_root=scratch,allowed_effects=frozenset({"clipAttach"}))
         backend = SessionBackend(independent,expected_namespace=evaluator["namespace"],expected_revision=evaluator["revision"])

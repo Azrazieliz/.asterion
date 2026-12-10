@@ -56,7 +56,7 @@ def test_future_actual_finite_k06_hinge_poses_independent_k01_skin_under_untouch
         shutil.copyfile(producer["path"],target)
         files = {role:ExperimentFile(Path(f["path"]),f["namespace"],f["revision"],f["profile"],f["opening"])
                  for role,f in frozen.items() if role!="producer"}
-        dependencies = [{"path":frozen[role]["path"],"revision":frozen[role]["revision"]} for role in ("character","motion")]
+        dependencies = [{"path":frozen[role]["path"],"revision":frozen[role]["revision"]} for role in ("character","motion","conformance")]
         files["producer"] = ExperimentFile(target,producer["namespace"],producer["revision"],"E04",
             {**producer["opening"],"dependencies":dependencies},writable_root=scratch,allowed_effects=frozenset({"clipAttach"}))
         backend = SessionBackend(independent,expected_namespace=evaluator["namespace"],expected_revision=evaluator["revision"])

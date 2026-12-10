@@ -25,7 +25,7 @@ from .wp04_depth_observation import dot, projection, sub
 from .wp04_finite_concurrent_qualification import _numerical, _ref, _token
 from .wp04_finite_hinge_qualification import PINS, SAMPLE, _positive, _sha
 from .wp04_finite_rig_qualification import (
-    PROBE_SCHEMA, _attachment, _construction, _handle, _invoke, _owned, _probe, _roots, _skin_corners,
+    PROBE_SCHEMA, _attachment, _binding_evaluator, _construction, _handle, _invoke, _owned, _probe, _roots, _skin_corners,
 )
 from .wp04_motion_fit_observation import intersect_stereo
 
@@ -34,7 +34,7 @@ BIND = "wp04NestedLocalOrientation"
 ADMISSION = "wp04NestedOrientationAdmission"
 OUTPUT = "wp04-g06-nested-orientation-observation"
 GLB, LIVE = "nested-actual-glb", "nested-actual-apng"
-ROLES = ("producer", "character", "parent", "child", "original")
+ROLES = ("producer", "character", "parent", "child", "original", "conformance")
 TRACKS = ("parent", "child")
 OBSERVABLES = ("new_rig_motion", "editable_reimport", "playback")
 CAMERA_SCHEMA = "asterion.wp04.independent-nested-rig-camera/1"
@@ -101,6 +101,9 @@ def recipe(b):
             and _numerical(p["barycentric"], 3) and all(0 < v < 1 for v in p["barycentric"])
             and abs(sum(p["barycentric"])-1) <= 1e-12 and _numerical([p["maximumPixelDepthErrorMetres"]], 1)
             and p["maximumPixelDepthErrorMetres"] > 0, "probe two genuine role-bound surface interiors")
+    check(_binding_evaluator(character["attachment"],METRIC_SCENE_OPERATION,sources["conformance"])
+          and all(_binding_evaluator(tracks[r]["attachment"],SAMPLE,sources["conformance"]) for r in TRACKS),
+          "all three exact K01/K06 witness bindings must refer to the distinct signed conformance dependency")
     a, z = (tracks[r] for r in TRACKS)
     check(a["joint"] != z["joint"] and a["markerRGBA"] != z["markerRGBA"] and a["probe"]["id"] != z["probe"]["id"]
         and (a["probe"]["component"], a["probe"]["triangle"]) != (z["probe"]["component"], z["probe"]["triangle"]),
@@ -211,10 +214,10 @@ def validate_host(session, binding):
               "no evaluation/original file may be writable or mounted as a producer dependency")
     dependencies = session.options["producer"].get("dependencies")
     check(files["producer"].allowed_effects == frozenset({"clipAttach"}) and isinstance(dependencies, list)
-          and len(dependencies) == 3 and all(isinstance(d, dict) and _token(d.get("path")) for d in dependencies)
+          and len(dependencies) == 4 and all(isinstance(d, dict) and _token(d.get("path")) for d in dependencies)
           and {(Path(d["path"]).resolve(strict=True), d.get("revision")) for d in dependencies}
-              == {(paths[r], files[r].revision) for r in ("character", *TRACKS)},
-          "mount exactly the three owned producer inputs and no held-out cameras")
+              == {(paths[r], files[r].revision) for r in ("character", *TRACKS, "conformance")},
+          "mount exact producer inputs and read-only compatibility evaluator, never held-out camera evidence")
 
 
 def _measure_markers(frame, colors, maximum, budget):
