@@ -566,6 +566,23 @@ fn surface_clock_key(key:&Value,time:f32,limit:Option<f64>,b:&mut Budget,c:&Atom
     Ok(drift)
 }
 
+fn verify_embedded_surface_clock(timeline:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if !timeline["cloth"].as_array().into_iter().flatten().any(|row|row.get("portableClockProjection").is_some()){
+        return Ok(());
+    }
+    let container=gltf::binary::Glb::from_slice(bytes)?;
+    let document=b.with_live_scope(|b|->Result<bool>{
+        let size=u64::try_from(container.json.len())?;
+        b.reserve(size.checked_mul(8).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: exact conventional clock document")?)?;
+        b.charge(size.checked_mul(2).ok_or("E_LIMIT: actual rational clock document")?,c)?;
+        let value:Value=serde_json::from_slice(&container.json)?;
+        let extras=&value["animations"][0]["extras"];
+        Ok(extras["nativeClock"]==timeline["times"]&&extras["duration"]==timeline["duration"])
+    })?;
+    if !document{return Err("E_EXPORT: bounded native surface projection lost its exact original rational clock and duration".into());}
+    Ok(())
+}
+
 pub(super) fn prepare_authored_cubic_surface(track:&mut Value,vertices:usize,keys:&[Value],times:&[f32],b:&mut Budget,c:&AtomicBool)->Result<()>{
     if track["interpolation"]!="CUBICSPLINE"||track.get("derivativeClockScales").is_some()||track.get("times").is_some()||
         keys.len()!=times.len()||row(&track["positions"])?.len()!=keys.len(){
@@ -1101,7 +1118,7 @@ mod tests{
                 "velocities":[still,[[0.,0.,2.];3],still],"outgoingVelocities":[null,[[0.,0.,-4.];3],null]}],
                 "times":[a,mid,z],"duration":z}});
         let (bytes,observed)=super::super::glb(&scene,&mut b,&c).unwrap();
-        let proof=&observed["surfaces"][0];
+        let proof=&observed["observedDirectWorldSurfaces"][0];
         assert_eq!(proof["separateOutgoingSurfaceTangentsCompared"],1);
         assert_eq!(proof["bothGeometryProofsCoveredAllVertexSegments"],true);
         let reopened=gltf::Gltf::from_slice(&bytes).unwrap();
@@ -1116,7 +1133,7 @@ mod tests{
         let policy=json!({"schema":"asterion.native-surface-portable-clock/1","maximumKeyDisplacementSeconds":2e-8});
         scene["timeline"]["cloth"][0]["portableClockProjection"]=policy;
         let (bytes,observed)=super::super::glb(&scene,&mut b,&c).unwrap();
-        let clock=&observed["surfaces"][0]["authoredClockReadback"];
+        let clock=&observed["observedDirectWorldSurfaces"][0]["authoredClockReadback"];
         assert_eq!(clock["exactConventionalClock"],false);
         assert!(clock["actualAllKeyAndIntervalClockDriftUpperSeconds"].as_f64().unwrap()<=2e-8);
         assert_eq!(clock["continuousShapeComparedAtActualAffineSegmentPhase"],true);
@@ -2055,7 +2072,7 @@ fn verify_world_surface(
         "authoredClockReadback":authored.map(|_|json!({"nativeExactRationalsRetained":true,
             "actualAllKeyAndIntervalClockDriftUpperSeconds":verified_clock_drift,
             "exactConventionalClock":verified_clock_drift==0.,"admittedClockDriftSeconds":limit,
-            "continuousShapeComparedAtActualAffineSegmentPhase":cubic})) ,
+            "continuousShapeComparedAtActualAffineSegmentPhase":cubic})),
         "separateOutgoingSurfaceTangentsCompared":split_count,
         "maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum),
         "decodedGeometryBoundedVertexSegments":reopened_bounded,"decodedGeometryUnresolvedVertexSegments":reopened_unresolved,
@@ -2174,6 +2191,7 @@ pub(super) fn observe_ordinary_scene_bytes(source:&Value,bytes:&[u8],b:&mut Budg
         let binary=decoded.blob.as_deref().ok_or("E_EXPORT: ordinary portable geometry has no conventional binary data")?;
         let active=active_geometry_domain(source,&decoded.document,binary,true,b,c)?;
         let timeline=&source["timeline"];
+        verify_embedded_surface_clock(timeline,bytes,b,c)?;
         let mut surfaces=if timeline["cloth"].is_null(){BTreeMap::new()}else{authored_surface_tracks(timeline,&[],b,c)?};
         let channels=if timeline["channels"].is_null(){&[][..]}else{row(&timeline["channels"])?};
         b.reserve(u64::try_from(channels.len())?.checked_mul(192).ok_or("E_LIMIT: ordinary authored curve walk")?)?;
@@ -2248,6 +2266,7 @@ pub(super) fn observe_authored_cubic_bytes(source:&Value,bytes:&[u8],b:&mut Budg
         let decoded=gltf::Gltf::from_slice(bytes)?;
         let binary=decoded.blob.as_deref().ok_or("E_EXPORT: actual authored cubic bytes have no binary samples")?;
         let active=active_geometry(source,&decoded.document,binary,b,c)?;
+        verify_embedded_surface_clock(timeline,bytes,b,c)?;
         let mut surfaces=authored_surface_tracks(timeline,&[],b,c)?;
         let mut joints=if timeline["channels"].is_null(){BTreeMap::new()}else{authored_joint_channels(timeline,&[],b,c)?};
         let mut animations=decoded.animations();
@@ -2296,6 +2315,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let keys=row(&timeline["times"])?;let joints=row(&source["joints"])?;
         let cubic=track["interpolation"]=="cubic-hermite";
         let mut authored=authored_joint_channels(timeline,bindings,b,c)?;let authored_count=authored.len();
+        verify_embedded_surface_clock(timeline,bytes,b,c)?;
         let mut authored_surfaces=authored_surface_tracks(timeline,bindings,b,c)?;
         let mut authored_components=authored_component_channels(timeline,bindings,&authored_surfaces,b,c)?;
         let authored_component_count=authored_components.len();
