@@ -382,11 +382,51 @@ pub(crate) fn read_material_document(core:&[u8])->Result<gltf::Document>{
     if root.extensions_required.iter().any(|name|name==CLEARCOAT)&&!root.extensions_used.iter().any(|name|name==CLEARCOAT){
         return Err("E_TYPE: exact clearcoat requirement must also be declared used".into());
     }
-    // gltf 1.4 has no clearcoat validator. Keep the exact original JSON,
-    // and validate this one owned layer explicitly while its core verifies
-    // every remaining required extension and reference.
-    root.extensions_required.retain(|name|name!=CLEARCOAT);
-    Ok(gltf::Document::from_json(root)?)
+    // gltf 1.4 can deserialize specular but its required-extension
+    // validator rejects it. Asterion owns the implementation; retain the
+    // original document unchanged and independently admit the typed layer.
+    const SPECULAR:&str="KHR_materials_specular";
+    let required_specular=root.extensions_required.iter().any(|name|name==SPECULAR);
+    if required_specular{
+        if !root.extensions_used.iter().any(|name|name==SPECULAR){
+            return Err("E_TYPE: required specular must also be declared used".into());
+        }
+        // Check the actual original texture indices before typed access,
+        // which may assume references have already been validated.
+        let original:Value=serde_json::from_slice(core)?;
+        let mut layers=0usize;
+        for row in original["materials"].as_array().into_iter().flatten(){
+            if let Some(layer)=row.pointer("/extensions/KHR_materials_specular"){
+                if !layer.is_object(){return Err("E_TYPE: actual required specular layer".into());}
+                layers=layers.checked_add(1).ok_or("E_LIMIT: specular layers")?;
+                for name in ["specularTexture","specularColorTexture"]{
+                    if let Some(map)=layer.get(name){
+                        let index=usize::try_from(map["index"].as_u64().ok_or("E_BINDING: required specular texture index")?)?;
+                        if index>=root.textures.len(){return Err("E_BINDING: required specular texture is absent".into());}
+                    }
+                }
+            }
+        }
+        if layers==0{return Err("E_SCOPE: required specular has no actual material layer".into());}
+    }
+    // Clearcoat is validated by its native layer reader. Specular below
+    // uses the same factor and texture checks as the native renderer.
+    // Unknown required extensions remain subject to glTF core validation.
+    root.extensions_required.retain(|name|name!=CLEARCOAT&&name!=SPECULAR);
+    let doc=gltf::Document::from_json(root)?;
+    if required_specular{
+        let mut count=0usize;
+        for m in doc.materials(){
+            if let Some(s)=m.specular(){
+                Specular::checked(s.specular_factor(),s.specular_color_factor(),
+                    s.specular_texture().map(texture_info).transpose()?,
+                    s.specular_color_texture().map(texture_info).transpose()?)?;
+                count=count.checked_add(1).ok_or("E_LIMIT: decoded specular layers")?;
+            }
+        }
+        if count==0{return Err("E_SCOPE: no decoded required specular layer".into());}
+    }
+    Ok(doc)
 }
 fn coat_map(doc:&gltf::Document,info:&Value)->Result<Texture>{
     if !info.is_object(){return Err("E_TYPE: indexed standard clearcoat texture info".into());}

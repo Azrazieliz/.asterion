@@ -809,8 +809,15 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             // Keep the original palette ordinals, even when parents follow their children.
             normalized["skeleton"]=json!(skeleton);
         }
-        normalized["materials"]=json!(mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter()
-            .map(scene_material).collect::<Result<Vec<_>>>()?);
+        // A geometry-only component assembly has no material authority to
+        // normalize. Treat omission as an empty catalog, never invent a
+        // material or accept an explicit malformed catalog. The primitive
+        // exporter below still rejects all references outside this catalog.
+        let materials=match mesh.get("materials"){
+            Some(value)=>value.as_array().ok_or("E_TYPE: actual material array")?.as_slice(),
+            None=>&[],
+        };
+        normalized["materials"]=json!(materials.iter().map(scene_material).collect::<Result<Vec<_>>>()?);
     }
     if let Some(cloth)=normalized.pointer_mut("/timeline/cloth").and_then(|value|match value.take(){
         Value::Array(rows)=>Some(rows),_=>None,
@@ -2331,6 +2338,28 @@ mod wp04_glb_source_tests {
         assert_eq!(binding.reader(|_|opened.blob.as_deref()).read_inverse_bind_matrices().unwrap().next().unwrap()[3],[-1.,0.,0.,1.]);
         let curve=opened.document.animations().next().unwrap().channels().next().unwrap();
         assert_eq!(curve.reader(|_|opened.blob.as_deref()).read_inputs().unwrap().collect::<Vec<_>>(),[0.,1./3.,1.]);
+    }
+
+    #[test]
+    fn geometry_only_components_export_without_inventing_material_authority(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<25);
+        let source=json!({"components":[{"id":"surface","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],
+            "triangles":[[0,1,2]]}]});
+        let (bytes,_)=glb(&source,&mut b,&c).unwrap();
+        let opened=gltf::Gltf::from_slice(&bytes).unwrap();
+        assert_eq!(opened.document.materials().len(),0);
+        let primitive=opened.document.meshes().next().unwrap().primitives().next().unwrap();
+        assert_eq!(primitive.material().index(),None);
+        for (field,invalid) in [("material",json!(0)),("faceMaterials",json!([0])),
+            ("material",json!("unavailable"))]{
+            let mut candidate=source.clone();
+            candidate["components"][0][field]=invalid;
+            assert!(glb(&candidate,&mut Budget::new(1<<24,1<<25),&c).is_err());
+        }
+        let mut malformed=source;
+        malformed["materials"]=Value::Null;
+        assert!(glb(&malformed,&mut Budget::new(1<<24,1<<25),&c).is_err());
     }
 
     #[test]
