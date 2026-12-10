@@ -1549,7 +1549,10 @@ pub(in crate::owned_mechanics) mod tests{
         let (mut program,mut inputs)=data();
         program["maximumExpressionNodes"]=json!(4096);
         program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]=json!(true);
-        program["frictionSolve"]=json!({"basisTolerance":1e-8});
+        // This authored finite-contact fixture is also executed through
+        // XPBD, which needs the complete explicit tangent solver policy.
+        program["frictionSolve"]=json!({"basisTolerance":1e-8,"pivotTolerance":1e-9,
+            "maximumIterations":24,"multiplierTolerance":1e-9});
         program["collision"]=json!({"maximumVertices":6,"maximumTriangles":2,"maximumPairs":1,
             "maximumCoverageCells":4,"leafTriangles":2,"maximumIntervals":8,"maximumDepth":4,
             "minimumParameterWidth":0.01,"allowBoundSurfaceContact":true,
@@ -1761,6 +1764,7 @@ pub(in crate::owned_mechanics) mod tests{
             assert!(seat["tangentLoadNewtons"].is_null());
         }
         program["operation"]=json!("constrained-step-stage");
+        program["forceSolve"]["maximumProjectionSweepsPerStage"]=json!(8);
         let staged=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
         assert_eq!(staged["state"],"completed");
         assert_eq!(staged["solution"]["continuousVerification"],*proof);
@@ -1823,6 +1827,7 @@ pub(in crate::owned_mechanics) mod tests{
         assert!((material_delta-(0.125+(2.*located-1.)*0.125)).abs()<1e-12);
         assert_eq!(work,vec![(1,1.)]);
         program["operation"]=json!("constrained-step-stage");
+        program["forceSolve"]["maximumProjectionSweepsPerStage"]=json!(8);
         let staged=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
         assert_eq!(staged["state"],"completed");
         assert_eq!(staged["solution"]["continuousVerification"],*proof);
@@ -2331,6 +2336,7 @@ pub(in crate::owned_mechanics) mod tests{
                 rate[0].as_f64().is_some_and(|v|v<=0.)&&rate[1].as_f64().is_some_and(|v|v>=0.)
         }));
         program["operation"]=json!("constrained-step-stage");
+        program["forceSolve"]["maximumProjectionSweepsPerStage"]=json!(8);
         let stage=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
         assert_eq!(stage["state"],"completed");
         assert_eq!(stage["solution"]["continuousVerification"],*proof);

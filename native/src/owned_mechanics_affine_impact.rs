@@ -1661,17 +1661,20 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
             }
             let observed=&result["integration"]["initialContactImpact"];
             let dt=real(&interval["dt"])?;
-            if result["converged"]!=true||
-                (!pending.is_null()&&observed["actualPostImpactVelocity"]!=preview["velocity"])||
-                result["state"]["velocity"].as_array().is_none_or(|v|v.len()!=n||
-                    v.iter().zip(&current_velocity).enumerate().any(|(i,(j,x))|{
+            let converged=result["converged"]==true;
+            let impact_matches=pending.is_null()||observed["actualPostImpactVelocity"]==preview["velocity"];
+            let velocity_matches=result["state"]["velocity"].as_array().is_some_and(|v|v.len()==n&&
+                    v.iter().zip(&current_velocity).enumerate().all(|(i,(j,x))|{
                         let expected=if let Some((a,jerk))=&time_coefficients{
                             *x+dt*(a[i]+0.5*dt*jerk[i])
                         }else{*x+dt*acceleration[i]};
-                        j.as_f64()!=Some(expected)
-                    }))||
-                result["constraintGeneralizedImpulse"].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|j|j.as_f64()!=Some(0.))){
-                return Err("E_EVIDENCE: no independently admitted impulse-free affine flight cell after the actual signed jump".into());
+                        j.as_f64()==Some(expected)
+                    }));
+            let impulse_free=result["constraintGeneralizedImpulse"].as_array().is_some_and(|v|v.len()==n&&v.iter().all(|j|j.as_f64()==Some(0.)));
+            if !(converged&&impact_matches&&velocity_matches&&impulse_free){
+                return Err(format!("E_EVIDENCE: no independently admitted impulse-free affine flight cell after the actual signed jump (converged={}, impact={}, velocity={}, impulse-free={}; discrete-force={}, continuous={}, geometry={})",
+                    converged,impact_matches,velocity_matches,impulse_free,result["forceVerification"]["state"],
+                    result["continuousVerification"]["state"],result["continuousVerification"]["geometry"]["state"]).into());
             }
             result["integration"]["affineDiscoveryOriginalWindow"]=copy(clock,b,c)?;
             result["integration"]["constantForceBallisticDiscovery"]=json!(ballistic&&affine_time.is_none());

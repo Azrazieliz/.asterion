@@ -166,7 +166,13 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
         document.as_object_mut().ok_or("E_INTEGRITY: admitted core GLB document")?.remove("animations");
     }else{document["animations"]=Value::Array(core);}
     for key in ["extensionsUsed","extensionsRequired"]{
-        if let Some(registered)=document[key].as_array_mut(){registered.retain(|v|v!=EXT);}
+        // Mutable indexing inserts JSON null for an absent optional field.
+        // Such a null is not a valid glTF extension registry. Preserve absence
+        // and reject an explicitly malformed registry rather than normalizing it.
+        if let Some(value)=document.get_mut(key){
+            let registered=value.as_array_mut().ok_or("E_TYPE: actual GLB extension registry must be an array")?;
+            registered.retain(|v|v!=EXT);
+        }
     }
     Ok(Some(Imported{core_json:serde_json::to_vec(&document)?,clips,has_production_lens,has_direct_light_track}))
 }

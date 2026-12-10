@@ -680,11 +680,17 @@ impl Event{
         Ok(Self{clock:clock.clone(),terminal,policy,receipt})
     }
     pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],jerk:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
-        if result["state"]["coordinates"]!=json!(self.terminal)||
-            result["state"]["velocity"]!=self.receipt["representativeImpulse"]["originalVelocity"]||
-            result["converged"]!=true||result["continuousVerification"]["state"]!="proved"||
-            (!jerk.is_empty()&&result["integration"]["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"]!=true){
-            return Err("E_EVIDENCE: bounded event candidate did not retain the actual verified incoming path".into());
+        // Preserve every exact acceptance predicate while exposing which
+        // independent boundary rejected the candidate.
+        let coordinates_match=result["state"]["coordinates"]==json!(self.terminal);
+        let velocity_match=result["state"]["velocity"]==self.receipt["representativeImpulse"]["originalVelocity"];
+        let converged=result["converged"]==true;
+        let continuous=result["continuousVerification"]["state"]=="proved";
+        let force_reopened=jerk.is_empty()||result["integration"]["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"]==true;
+        if !(coordinates_match&&velocity_match&&converged&&continuous&&force_reopened){
+            return Err(format!("E_EVIDENCE: bounded event candidate did not retain the actual verified incoming path (coordinates={}, velocity={}, converged={}, continuous={}, force-reopened={}; discrete-force={}, geometry={})",
+                coordinates_match,velocity_match,converged,continuous,force_reopened,
+                result["forceVerification"]["state"],result["continuousVerification"]["geometry"]["state"]).into());
         }
         let n=acceleration.len();
         let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
