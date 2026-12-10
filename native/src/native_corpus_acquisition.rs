@@ -153,8 +153,8 @@ fn actual_motion_source_roots(evidence:&Value,b:&mut Budget<'_>)->Result<BTreeMa
             for observation in package["observations"].as_array().ok_or("E_EVIDENCE: actual Motion package observations")?{
                 b.charge(1,0)?;
                 let selection=&observation["originalMotion"];
-                let stereo=matches!(selection["kind"].as_str(),Some("stereo-hinge"|"stereo-world-point"));
-                if !matches!(selection["kind"].as_str(),Some("video-region"|"animation-channel"|"native-json"|"stereo-hinge"|"stereo-world-point")){continue;}
+                let stereo=matches!(selection["kind"].as_str(),Some("stereo-hinge"|"stereo-world-point"|"stereo-local-orientation"));
+                if !matches!(selection["kind"].as_str(),Some("video-region"|"animation-channel"|"native-json"|"stereo-hinge"|"stereo-world-point"|"stereo-local-orientation")){continue;}
                 let first=operative::field(selection,"sourceRoot")?;
                 let companion=if stereo{
                     let root=operative::field(selection,"companionRoot")?;
@@ -823,6 +823,23 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn both_actual_camera_roots_are_needed_for_an_enrolled_local_orientation(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&c);
+        let first=Digest::domain(b"test",b"separate left camera").to_string();
+        let other=Digest::domain(b"test",b"separate right camera").to_string();
+        let mut evidence=json!([{"groups":["real-camera-work"],"native":{"reconstructionEvidence":{
+            "schema":"asterion.native-reconstruction-evidence/1","derivative":"K06","observations":[{
+                "sourceWork":"real-camera-work","sourceRoots":[first,other],
+                "originalMotion":{"kind":"stereo-local-orientation","sourceRoot":first,"companionRoot":other}}]}}}]);
+        let actual=actual_motion_source_roots(&evidence,&mut b).unwrap();
+        assert_eq!(actual.len(),2);
+        assert!(actual[&first].contains("real-camera-work")&&actual[&other].contains("real-camera-work"));
+        let observed=&mut evidence[0]["native"]["reconstructionEvidence"]["observations"][0];
+        observed["sourceRoots"]=json!([first]);
+        assert!(actual_motion_source_roots(&evidence,&mut b).is_err());
+    }
+
     #[test]fn prepared_motion_may_select_a_resource_but_cannot_invent_its_work_or_root(){
         let c=AtomicBool::new(false);
         let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&c);
