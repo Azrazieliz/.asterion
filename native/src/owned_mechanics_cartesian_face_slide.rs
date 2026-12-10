@@ -978,9 +978,13 @@ mod future_sustained_friction{
             (CarrierClock::Reversing,1,true,false,super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND),
             (CarrierClock::Reversing,1,false,true,super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND),
         ]{
+            // Direct and staged receipts are alive together within one
+            // scenario only; their disposal cannot reset cumulative work.
+            budget.with_live_scope(|budget|->Result<()>{
             let (mut program,inputs)=scene_with_carrier_clock(false,false,true,independent,local_rotor,clock);
-            let direct=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
-            assert_eq!(direct["converged"],true);
+            let direct=super::super::execute(&program,&inputs,budget,&cancel)?;
+            assert_eq!(direct["converged"],true,"{kind}: {}",
+                super::super::continuous::failure_location(&direct["continuousVerification"]));
             let proof=&direct["continuousVerification"]["continuousManifoldForceBalance"];
             assert_eq!(proof["solverMultipliersUsed"],false);
             assert_eq!(proof["loadedFiniteCoulombProved"],true);
@@ -1012,9 +1016,11 @@ mod future_sustained_friction{
             if independent{reversal("independentBodyAngleRateRadiansPerSecond");}
             if local_rotor{reversal("actualRotorAngularRateRadiansPerSecond");}
             program["operation"]=json!("constrained-step-stage");
-            let stage=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
+            let stage=super::super::execute(&program,&inputs,budget,&cancel)?;
             assert_eq!(stage["state"],"completed");
             assert_eq!(stage["solution"]["continuousVerification"],direct["continuousVerification"]);
+            Ok(())
+            })?;
         }
         let (program,mut inputs)=scene_with_carrier_clock(false,false,true,false,false,CarrierClock::AxialReversing);
         // The extra geometric domain cannot silently turn a wrong authored
