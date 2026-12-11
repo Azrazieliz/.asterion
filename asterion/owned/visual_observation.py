@@ -102,6 +102,76 @@ def compare_stills(before, after, policy, budget):
         "colorAuthority": before["colorAuthority"], "selectionDigest": digest(runs)}
 
 
+def compare_reference_restoration(before, after, comparison, frozen, budget):
+    """Adjudicate one localized restoration against withheld exact sample codes.
+
+    This is a technical fidelity instrument for a frozen restoration objective,
+    not an aesthetic score, whole-image recovery, or owner acceptance. Actual
+    PNGs remain untouched. Only an independently admissible strict improvement
+    can propose replacing the raw result.
+    """
+    required = {"referenceSha256", "referenceSamples", "minimumCodeImprovement"}
+    if not isinstance(frozen, dict) or set(frozen) != required:
+        fail("invalid_observation", "Reference restoration needs a frozen objective and exact withheld samples")
+    reference = frozen["referenceSha256"]
+    samples = frozen["referenceSamples"]
+    minimum = frozen["minimumCodeImprovement"]
+    if (not isinstance(reference, str) or len(reference) != 64
+            or any(c not in "0123456789abcdef" for c in reference)
+            or not isinstance(samples, list) or not samples or type(minimum) is not int
+            or not 1 <= minimum <= len(samples) * 3 * 65535):
+        fail("invalid_observation", "Invalid independently frozen reference or restoration margin")
+
+    # The reference pin and sample values are held by the frozen evaluator,
+    # never admitted into the candidate production request. The evaluator's
+    # evidence enrollment must establish their relation to the source reference.
+    answer = {"scope": "exact independently frozen restoration samples",
+              "referenceSha256": reference, "samples": len(samples),
+              "minimumCodeImprovement": minimum, "ownerAcceptance": "not-observed",
+              "rawError": None, "candidateError": None, "improvement": None,
+              "selected": "raw", "reason": "exact_protected_or_alpha_sample_authority_not_preserved"}
+    if comparison["verdict"] != "true" or comparison["alphaEqual"] is not True:
+        return answer
+
+    runs = comparison["runs"]
+    left, right = before["rgba"], after["rgba"]
+    before_error = after_error = cursor = 0
+    previous = (-1, -1)
+    reference_alpha_mismatch = False
+    for sample in samples:
+        budget.charge(work=12)
+        if (not isinstance(sample, list) or len(sample) != 6
+                or any(type(v) is not int for v in sample)):
+            fail("invalid_observation", "Each withheld reference sample must be [row, column, red, green, blue, alpha]")
+        y, x, r, g, b, a = sample
+        if (not 0 <= y < left.shape[0] or not 0 <= x < left.shape[1]
+                or not all(0 <= code <= 65535 for code in (r, g, b, a))
+                or a == 0 or (y, x) <= previous):
+            fail("invalid_observation", "Withheld reference samples must be sorted, unique, visible and in the common source extent")
+        previous = (y, x)
+        while cursor < len(runs):
+            row, start, length = runs[cursor]
+            if (row, start + length - 1) >= (y, x):
+                break
+            budget.charge(work=1)
+            cursor += 1
+        if cursor == len(runs) or not (row == y and start <= x < start + length):
+            fail("invalid_observation", "Withheld reference sample must belong to the independently editable union")
+        reference_alpha_mismatch |= int(left[y, x, 3]) != a
+        for channel, target in enumerate((r, g, b)):
+            before_error += abs(int(left[y, x, channel]) - target)
+            after_error += abs(int(right[y, x, channel]) - target)
+    if reference_alpha_mismatch:
+        return {**answer, "reason": "withheld_reference_alpha_differs"}
+    improvement = before_error - after_error
+    complete = len(samples) == comparison["editablePixels"]
+    eligible = complete and improvement >= minimum
+    reason = ("incomplete_withheld_reference_coverage" if not complete else
+              "strict_measured_fidelity_improvement" if eligible else "insufficient_measured_improvement")
+    return {**answer, "rawError": before_error, "candidateError": after_error,
+            "improvement": improvement, "selected": "candidate" if eligible else "raw", "reason": reason}
+
+
 def observe_visual_edits(outcome, policies, truth, budget):
     """Derive compact actual evidence for exact, independently frozen edits."""
     if not isinstance(policies, dict) or not isinstance(truth, dict):
@@ -115,7 +185,8 @@ def observe_visual_edits(outcome, policies, truth, budget):
         if original == edited or not {original, edited} <= outcome.outputs.keys():
             fail("invalid_observation", "Visual comparison requires two distinct actual registered artifacts")
         frozen = truth.get(policy["truthKey"])
-        if not isinstance(frozen, dict) or set(frozen) not in ({"extent", "editableRuns", "protectedPoints"}, {"extent", "editableRuns", "protectedPoints", "regions"}):
+        required = {"extent", "editableRuns", "protectedPoints"}
+        if not isinstance(frozen, dict) or not required <= set(frozen) <= required | {"regions", "restoration"}:
             fail("invalid_observation", "Missing independently frozen exact editable domain")
         extent, points = frozen["extent"], frozen["protectedPoints"]
         if (not isinstance(extent, list) or len(extent) != 2 or any(type(n) is not int or n <= 0 for n in extent)
@@ -142,6 +213,12 @@ def observe_visual_edits(outcome, policies, truth, budget):
             if "regions" in frozen and measured["extent"] == frozen["extent"] and measured["originalExtent"] == frozen["extent"]:
                 measured["originalRegions"] = observe_regions(frames_a[0], frozen["regions"], budget)
                 measured["editedRegions"] = observe_regions(frames_b[0], frozen["regions"], budget)
+            if "restoration" in frozen:
+                restoration = compare_reference_restoration(frames_a[0], frames_b[0],
+                    {**measured, "runs": frozen["editableRuns"]}, frozen["restoration"], budget)
+                selected = source if restoration["selected"] == "raw" else target
+                measured["restoration"] = {**restoration, "selectedArtifact": selected["identity"],
+                    "selectedSha256": selected["sha256"]}
             records[identity] = {"scope": "actual independent original/edit RGBA code comparison",
                 "decoder": source["decoded"]["decoder"], "originalSha256": source["sha256"],
                 "editedSha256": target["sha256"], "originalMediaType": source["mediaType"],
