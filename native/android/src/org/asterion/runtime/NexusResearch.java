@@ -414,6 +414,30 @@ public final class NexusResearch {
         }finally{active=null;}
     }
 
+    /** Reuse one existing signed transport step for the exact pending
+     * per-series child chosen by the native population journal. The parent
+     * cannot invent provider URLs, labels or permissions. */
+    synchronized String advancePopulation(NativePackage runtime,String encoded)throws IOException{
+        try{
+            JSONObject request=new JSONObject(encoded);
+            JSONObject report=new JSONObject(runtime.requestDirect(encoded));
+            NexusCorpusClient.require("asterion.native-research-population/1".equals(report.getString("protocol"))&&
+                request.getString("run").equals(report.getString("run")),"E_INTEGRITY: exact population journal");
+            JSONObject child=report.optJSONObject("nextHostStep");
+            if(child==null)return report.toString();
+            NexusCorpusClient.require("nativeResearch".equals(child.getString("method"))&&"advance".equals(child.getString("operation"))&&
+                child.getString("run").equals(report.getJSONObject("active").getString("run")),
+                "E_SCOPE: population transport is restricted to its active child");
+            JSONObject actual=new JSONObject(advance(runtime,child.toString()));
+            NexusCorpusClient.require(child.getString("run").equals(actual.getString("run")),"E_INTEGRITY: population child's transport receipt");
+            report.put("transportChild",new JSONObject().put("run",actual.getString("run"))
+                .put("sequence",actual.getLong("sequence")).put("phase",actual.getString("phase")));
+            return report.toString();
+        }catch(IOException error){throw error;}catch(Exception error){
+            throw new IOException("E_PENDING: inspect the durable population frontier before retrying",error);
+        }
+    }
+
     /** No unbounded background work: one native step and at most one source
      * page or one original restoration/acquisition per activation. A failed
      * transport never pretends that the source is definitively unavailable. */

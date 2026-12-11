@@ -75,7 +75,10 @@ public final class NativePackage implements Closeable {
     public String request(String json) throws IOException {
         NexusResearch research=nexusResearch;
         if(research!=null){try{org.json.JSONObject request=new org.json.JSONObject(json);
-            if("nativeResearch".equals(request.optString("method"))&&"advance".equals(request.optString("operation")))return research.advance(this,json);
+            if("nativeResearch".equals(request.optString("method"))){
+                if("advance".equals(request.optString("operation")))return research.advance(this,json);
+                if("populationAdvance".equals(request.optString("operation")))return research.advancePopulation(this,json);
+            }
         }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native research request envelope",error);}}
         NexusAcquisition acquisition=nexusAcquisition;
         if(acquisition!=null){try{org.json.JSONObject request=new org.json.JSONObject(json);

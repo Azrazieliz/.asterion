@@ -8,6 +8,7 @@ use ed25519_dalek::Signer;
 #[path="native_research_portraits.rs"]mod portraits;
 #[path="native_research_capture.rs"]mod capture;
 #[path="native_research_calibration.rs"]mod calibration;
+#[path="native_research_population.rs"]mod population;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|x|format!("{x:02x}")).collect()}
 pub(super) fn sign(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -504,8 +505,12 @@ impl NativeSession{
             return Err("E_STALE: contextual research receiver pin changed".into());
         }
         let c=self.research_configuration()?;let id=label(q,"run",128)?;
-        if id=="research-preferences"{return Err("E_PERMISSION: reserved research preference checkpoint".into());}
-        let op=label(q,"operation",64)?;let work=Work::open(&c,&id,!matches!(op.as_str(),"inspect"|"hostPreflight"|"receiptDigest"|"sourceHostPreflight"|"captureDigest"|"captureStatus"|"sourceRequirements"|"canonicalHostPreflight"|"canonicalReceiptDigest"))?;
+        let op=label(q,"operation",64)?;
+        if op.starts_with("population"){return self.research_population(&c,q,&id,&op,b,&cancel);}
+        if id=="research-preferences"||id.starts_with("research-population-"){
+            return Err("E_PERMISSION: reserved research checkpoint role".into());
+        }
+        let work=Work::open(&c,&id,!matches!(op.as_str(),"inspect"|"hostPreflight"|"receiptDigest"|"sourceHostPreflight"|"captureDigest"|"captureStatus"|"sourceRequirements"|"canonicalHostPreflight"|"canonicalReceiptDigest"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         let scope=scope(self,&c)?;
         let mut s=if let Some(s)=current{

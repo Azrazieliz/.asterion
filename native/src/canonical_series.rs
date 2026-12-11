@@ -171,6 +171,16 @@ fn checked_entry(store:&impl ChunkRead,objects:MerkleMap,namespace:NamespaceId,i
 /// index. An unrestricted catalog selector is needed for name resolution and
 /// population metadata: partial leases must not disclose hidden alias owners.
 pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,budget:&mut Budget<'_>)->Result<Value>{
+    query_inner(reader,q,lease,now,budget,None)
+}
+// Only an already verified signed E09 population checkpoint can supply
+// this position. The live K07 read lease is still checked below; the old
+// ephemeral lease fingerprint is not treated as a durable resume grant.
+pub(crate) fn population_page(reader:&Reader,after:Option<&str>,limit:u64,lease:&operative::leases::Lease,now:u64,budget:&mut Budget<'_>)->Result<Value>{
+    query_inner(reader,&json!({"revision":reader.revision().to_string(),"mode":"page","limit":limit}),
+        lease,now,budget,after)
+}
+fn query_inner(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,budget:&mut Budget<'_>,signed_position:Option<&str>)->Result<Value>{
     let manifest=&reader.manifest().manifest;
     let namespace=manifest.namespace;let revision=reader.revision().to_string();
     lease.check(&namespace.to_string(),&revision,"query",now)?;
@@ -237,11 +247,19 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         "page"=>{
             let limit=q["limit"].as_u64().filter(|n|(1..=512).contains(n)).ok_or("E_LIMIT: canonical series page")? as usize;
             let plan=operative::digest("canonical-series-page/1",&json!({"revision":revision,"root":index.ids.root.map(|h|h.to_string()),"lease":lease.fingerprint()?}))?;
-            let cursor=q.get("cursor").filter(|v|!v.is_null()).map(|cursor|->Result<RangeCursor>{
-                if cursor["revision"]!=revision||cursor["query"]!=plan{return Err("E_STALE: canonical series page cursor".into());}
-                let code=operative::field(cursor,"after")?;parse(code)?;
-                Ok(RangeCursor{root:index.ids.root,after:code.as_bytes().to_vec(),end_exclusive:None})
-            }).transpose()?;
+            let cursor=if let Some(code)=signed_position{
+                parse(code)?;
+                if checked_entry(&store,objects,namespace,&index,code)?.is_none(){
+                    return Err("E_STALE: signed E09 population resume position absent from exact K07".into());
+                }
+                Some(RangeCursor{root:index.ids.root,after:code.as_bytes().to_vec(),end_exclusive:None})
+            }else{
+                q.get("cursor").filter(|v|!v.is_null()).map(|cursor|->Result<RangeCursor>{
+                    if cursor["revision"]!=revision||cursor["query"]!=plan{return Err("E_STALE: canonical series page cursor".into());}
+                    let code=operative::field(cursor,"after")?;parse(code)?;
+                    Ok(RangeCursor{root:index.ids.root,after:code.as_bytes().to_vec(),end_exclusive:None})
+                }).transpose()?
+            };
             // Verify the exact signed index's full ordering before claiming a
             // complete scan. A resource-limited query fails rather than
             // returning a silently truncated or invented population.
