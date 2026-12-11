@@ -147,5 +147,61 @@
     "partnerContract": "spec/nexus-corpus-contract.v1.json",
     "consumerContract": "native/android/nexus-corpus-contract-v1.json",
     "observationKind": "read-only exact source, not endpoint execution, packaging or phone acceptance"
+  },
+  "approvedHostConsolidation": {
+    "state": "owner-approved separate host implementation; not yet implemented or authorized to modify hosts in WP09",
+    "wp09IsNotBlockedOnThisHostIntegration": true,
+    "destinationOrder": [
+      "Library",
+      "Organising",
+      "Downloading",
+      "Astra"
+    ],
+    "navigation": "four logical destinations in existing contextual floating navigation; content first, no permanent navigation bar or duplicate module directory",
+    "referenceReview": "Use Organising Review where available: actual attributable images, proposed identity, canonical series, continuity/transformation, and source. Batch approval, rejection, and replacement. Approval is not proof of all attributes, 3D completeness, or unrestricted reuse.",
+    "astraAuthority": {
+      "implementation": {
+        "repository": "Azrazieliz/AsterionArt",
+        "branch": "work/astra-unified-20261201",
+        "revision": "27bf07f996cb5c5031080c47415a1351d7e838f0"
+      },
+      "nativeFileReader": {
+        "branch": "implementation/asterion-v2-reader",
+        "revision": "fc6d952584d2776985d7118da264d9a4f029c733"
+      },
+      "preserve": [
+        "existing project semantics and durability",
+        "complete five-phase Artwork workflow where applicable",
+        "independent Originals workflows",
+        "actual typed native controls and outputs",
+        "raw output and independent best-valid refinement",
+        "no duplicate derivative UI"
+      ]
+    },
+    "derivativeMapping": {
+      "Art": [
+        "E01",
+        "E02",
+        "E04",
+        "K02"
+      ],
+      "Sound": [
+        "E05",
+        "E06"
+      ],
+      "Writer": [
+        "E07"
+      ],
+      "Foundry": [
+        "E03"
+      ]
+    },
+    "boundaries": {
+      "Nexus": "Single canonical Library authority; real provider access, download/stream/storage, organization/review, owner-approved effects, shared resources and durable job hosting.",
+      "Astra": "Production UX and project workflow; direct typed calls to canonical .asterion derivatives, no model/prompt handoff or mandatory third-party AI.",
+      "AsterionFiles": "One portable neutral format and native runtime; per-derivative authority, computation, native UI and independent portability, loaded only when needed.",
+      "Control": "Existing authorized shared browser/specialized tooling; remains separate. No browser duplication or Control-intelligence replacement."
+    },
+    "evidenceAndExecution": "No host consolidation, provider activity, device operations, builds, training or operational qualification performed. Final WP09 pin is not yet available. Preserve Nexus's existing exact provisional gitlink until authorized handoff."
   }
 }
