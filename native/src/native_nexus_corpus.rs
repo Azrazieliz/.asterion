@@ -386,6 +386,28 @@ fn retiring_capture<'a>(key:&str,row:&'a Value)->Result<(&'a str,&'a str,Namespa
     Ok((namespace,revision,parsed))
 }
 
+/// Share only one exact authenticated bank count within an activation. The
+/// graph still has independent stage cursors and real preparations.
+fn curriculum_bank_counts(recipe:&Value,mut bank:impl FnMut(&str,&mut Budget<'_>)->Result<u64>,b:&mut Budget<'_>)
+    ->Result<(BTreeMap<String,u64>,BTreeMap<String,String>)>{
+    let mut counts=BTreeMap::new();let mut corpora=BTreeMap::new();
+    let mut bank_counts=BTreeMap::<&str,u64>::new();
+    for stage in recipe["stages"].as_array().ok_or("E_TYPE: actual acquired curriculum")?{
+        b.branch()?;
+        let corpus=operative::field(stage,"corpus")?;
+        let count=match bank_counts.entry(corpus){
+            std::collections::btree_map::Entry::Occupied(previous)=>*previous.get(),
+            std::collections::btree_map::Entry::Vacant(slot)=>{
+                let count=bank(corpus,b)?;
+                slot.insert(count);count
+            }
+        };
+        let name=operative::field(stage,"name")?;
+        counts.insert(name.to_owned(),count);corpora.insert(name.to_owned(),corpus.to_owned());
+    }
+    Ok((counts,corpora))
+}
+
 impl NativeSession{
     pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
         let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
@@ -426,8 +448,11 @@ impl NativeSession{
     fn nexus_needed(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let profile=self.corpus_profile(b)?;let mut selected=BTreeSet::new();
         match state["phase"].as_str(){
             Some("proposal")=>{for row in state["request"]["evidence"].as_array().ok_or("E_TYPE: actual architecture source selections")?{selected.insert((operative::field(row,"corpus")?.to_owned(),row["ordinal"].as_u64().ok_or("E_TYPE: original source ordinal")?));}},
-            Some("acquisition")=>{let(_,enrollment)=self.corpus_enrollment(&profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;let proposal=&state["proposal"]["result"]["architectureProposal"];let checked=self.admit_corpus_proposal(configuration,&profile,&enrollment,proposal,b)?;let mut counts=BTreeMap::new();let mut corpora=BTreeMap::new();
-                for stage in checked.recipe["stages"].as_array().ok_or("E_TYPE: actual acquired curriculum")?{let corpus=operative::field(stage,"corpus")?;let actual=self.corpus_info(configuration,corpus,b,cancel)?;let name=operative::field(stage,"name")?;counts.insert(name.to_owned(),actual["count"].as_u64().ok_or("E_TYPE: acquired curriculum corpus extent")?);corpora.insert(name.to_owned(),corpus.to_owned());}
+            Some("acquisition")=>{let(_,enrollment)=self.corpus_enrollment(&profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;let proposal=&state["proposal"]["result"]["architectureProposal"];let checked=self.admit_corpus_proposal(configuration,&profile,&enrollment,proposal,b)?;
+                let(counts,corpora)=curriculum_bank_counts(&checked.recipe,|corpus,b|{
+                    let actual=self.corpus_info(configuration,corpus,b,cancel)?;
+                    actual["count"].as_u64().ok_or_else(||"E_TYPE: acquired curriculum corpus extent".into())
+                },b)?;
                 for(stage,ordinal)in expected_window(&checked.recipe,&state["acquisitionCheckpoint"],&counts)?{selected.insert((corpora[&stage].clone(),ordinal));}},
             Some("fitting"|"assembly")=>{return Ok(state.get("proposalOriginals").cloned().unwrap_or_else(||json!({})));},
             _=>return Ok(json!({})),
@@ -573,6 +598,20 @@ mod future_source_and_recovery_cases{
         assert!(retiring_capture("other",&row).is_err());
         row["handle"]["namespace"]=json!(other.to_string());
         assert!(retiring_capture("capture",&row).is_err());
+    }
+    #[test]fn two_typed_stages_share_one_count_without_collapsing_their_independent_cursors(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let recipe=json!({"steps":8,"stepsPerCheckpoint":2,"stages":[
+            {"name":"colour","corpus":"authorised-stills","weight":1},
+            {"name":"depth","corpus":"authorised-stills","weight":1}]});
+        let mut reads=Vec::new();
+        let(counts,corpora)=curriculum_bank_counts(&recipe,|name,_|{
+            reads.push(name.to_owned());Ok(9)
+        },&mut b).unwrap();
+        assert_eq!(reads,["authorised-stills"]);
+        assert_eq!(corpora["colour"],"authorised-stills");assert_eq!(corpora["depth"],"authorised-stills");
+        let checkpoint=json!({"step":2,"cursors":{"colour":4,"depth":8}});
+        assert_eq!(expected_window(&recipe,&checkpoint,&counts).unwrap(),vec![("colour".into(),4),("depth".into(),8)]);
     }
     #[test]fn adjacent_window_reuses_only_exact_live_originals_under_a_repeated_occurrence(){
         let one=json!({"pin":{"originalSha256":"aa"},"nativeIdentity":{"namespace":"one"},
