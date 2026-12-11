@@ -164,9 +164,10 @@ def pregraph_case(trace_candidate,produced_candidate,member,mask,truth,producer,
         "orderedJointPattern":pattern,"sourceEvidenceGroups":groups,"cueGroupsAdditive":False,"posteriorAsserted":False,"exclusionAuthority":False}
 
 
-def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,output,pregraph_case_truth=None,grouped_fit=False):
+def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,output,pregraph_case_truth=None,grouped_fit=False,graph_replay=False):
     args={"export_policy":export_policy,"max_input_bytes":max_input_bytes,"maximum_elements":maximum_elements}
     root="/conventional/"+output+"/candidateReplay"
+    graph_checks=[truth_check(root+"/graphReplay/"+label,"/D14/annotation/graphReplay/"+label) for label in ("A","B")] if graph_replay else []
     grouped_checks=[]
     if grouped_fit:
         from .d14_grouped_fit_observation import checks
@@ -179,7 +180,7 @@ def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,outpu
             eq(root+"/exhaustiveAndIndexedAgree",True),eq(root+"/observedE08PriorityPosting",True),
             truth_check(root+"/A","/D14/annotation/candidateReplay/frontiers/A"),
             truth_check(root+"/B","/D14/annotation/candidateReplay/frontiers/B"),
-            *(pregraph_checks(output,pregraph_case_truth) if pregraph_case_truth is not None else []), *grouped_checks],**args),
+            *(pregraph_checks(output,pregraph_case_truth) if pregraph_case_truth is not None else []), *grouped_checks, *graph_checks],**args),
     }
 
 
@@ -372,6 +373,30 @@ def observe_candidates(native,records,binding,annotation,output,members,matched,
                 budget.charge(work=len(cues)+1)
                 if [cue.get("family") for cue in cues if cue.get("rangeOverlap") is True]!=interval_hits[position][identity]:
                     fail("D14 retained E08 interval support differs from exhaustive signed K07 measurements")
+            if "graphReplay" in binding:
+                # Inspect the independently reopened, actually retained output of the native
+                # K01 graph comparison rather than the taxonomy postcondition that calls for it.
+                chart=annotation["graphReplay"][label]
+                matches={item["identity"]:item for item in rows if item["identity"] in chart}
+                handles={(h["namespace"],h["revision"],h["object"]) for h in binding["characters"]}
+                if set(matches)!=set(chart):
+                    fail("D14 omitted an independently allocated actual Character comparison")
+                for item in matches.values():
+                    link=item.get("character") or {}
+                    graph=item.get("graph") or {}
+                    source=graph.get("source") or {}
+                    assignments=graph.get("assignments")
+                    address=tuple(link.get(field) for field in ("namespace","revision","object"))
+                    budget.charge(work=1)
+                    if (address not in handles or source.get("revision")!=link.get("revision")
+                            or source.get("profile")!=link.get("object") or graph.get("receiverModified") is not False
+                            or type(graph.get("searchWork")) is not int or graph["searchWork"]<1
+                            or not isinstance(assignments,list) or not assignments
+                            or not any(a.get("state") in {"assigned","unresolved-correspondence"} for a in assignments)):
+                        fail("D14 graph result is absent, unrelated to the pinned Character, or a taxonomy-only result")
+                    if label=="A" and not any(a.get("state")=="assigned" for a in assignments):
+                        fail("D14 positive case contains no native supported correspondence")
+                projected.setdefault("graphReplay",{})[label]=[identity for identity in chart if identity in matches]
             projected[label]=eligible[position]
             projected["observedE08PriorityPosting"]|=priority
             if selected_identity is not None:

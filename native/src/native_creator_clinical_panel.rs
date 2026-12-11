@@ -2,6 +2,9 @@
 //! Study registration/qualification is independent and never implied here.
 use super::*;
 
+#[path="native_creator_clinical_candidate.rs"]mod candidate;
+pub(super) use candidate::require_clinical_review;
+
 const PIXEL_FIELDS:[&str;7]=["width","height","background","colorSpace","regions","paths","layers"];
 
 fn drawn_native<'a>(capture:&'a Value,construction:&str)->Result<&'a Value>{

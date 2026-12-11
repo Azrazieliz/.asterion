@@ -17,8 +17,10 @@ fn bind(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Value>
     }
 }
 fn public_candidate(candidate:&Value)->Value{
-    json!({"namespace":candidate["namespace"],"revision":candidate["revision"],"object":candidate["object"],"manifestChunk":candidate["manifestChunk"],
-        "sha256":candidate["candidateSha256"],"bytes":candidate["candidateBytes"],"profile":candidate["profile"]})
+    let mut value=json!({"namespace":candidate["namespace"],"revision":candidate["revision"],"object":candidate["object"],"manifestChunk":candidate["manifestChunk"],
+        "sha256":candidate["candidateSha256"],"bytes":candidate["candidateBytes"],"profile":candidate["profile"]});
+    if let Some(studies)=candidate.get("clinicalStudies"){value["clinicalStudies"]=studies.clone();}
+    value
 }
 fn nonfatal(error:&dyn std::error::Error)->bool{
     let text=error.to_string();!["E_CANCELLED","E_RESOURCE_EXHAUSTED","E_LIMIT","E_PENDING","E_REVOKED"].iter().any(|prefix|text.starts_with(prefix))

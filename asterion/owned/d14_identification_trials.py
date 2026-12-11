@@ -89,7 +89,7 @@ def _runs(rows,pixels,budget=None):
 
 
 def _plan(binding):
-    if not isinstance(binding,dict) or set(binding)-{"candidateReplay","swappedCrops","pregraphCase","groupedFit","canonicalFamilyTrace"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
+    if not isinstance(binding,dict) or set(binding)-{"candidateReplay","swappedCrops","pregraphCase","groupedFit","canonicalFamilyTrace","graphReplay"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
         fail("D14 needs the exact ordinary production action, pinned K07/K01 clips and independently frozen original")
     prod=binding["producer"]
     if (not isinstance(prod,dict) or set(prod)!={"namespace","revision"} or not _owner(prod["namespace"])
@@ -114,7 +114,7 @@ def _plan(binding):
 
 
 def _truth(annotation,budget=None):
-    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay","abstention","pregraphCase","groupedFitPolicy","canonicalFamilyTrace"}!={"grid","supports","minimumIoU","families","terms"}:
+    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay","abstention","pregraphCase","groupedFitPolicy","canonicalFamilyTrace","graphReplay"}!={"grid","supports","minimumIoU","families","terms"}:
         fail("D14 requires frozen independent support and taxonomy evidence, not product screenshots")
     grid=annotation["grid"]
     supports=annotation["supports"]
@@ -204,8 +204,10 @@ def d14_subject_trial(*,binding,annotation,export_policy,max_input_bytes,maximum
     if "candidateReplay" in binding:
         from .d14_candidate_replay import candidate_instruments
         instruments.update(candidate_instruments(**args,output=OUTPUT,pregraph_case_truth=annotation.get("pregraphCase"),
-            grouped_fit="groupedFit" in binding))
+            grouped_fit="groupedFit" in binding, graph_replay="graphReplay" in binding))
         worked.update({"canonical_order":"canonical_order","indexed_candidate_sets":"indexed_exhaustive_equivalence"})
+        if "graphReplay" in binding:
+            worked["native_graph_matching"]="indexed_exhaustive_equivalence"
         if "abstention" in annotation:
             from .d14_abstention import abstention_measure
             instruments["known_unknowns"]=abstention_measure(**args,output=OUTPUT,truth=annotation["abstention"])
@@ -231,6 +233,18 @@ def _candidate_evidence(binding,annotation,budget=None):
     if "candidateReplay" in binding:
         from .d14_candidate_replay import candidate_plan,candidate_truth
         candidate_truth(annotation["candidateReplay"],candidate_plan(binding["candidateReplay"]),budget)
+    if ("graphReplay" in binding)!=("graphReplay" in annotation):
+        fail("D14 scope must enroll the exact expected K01 comparison set independently")
+    if "graphReplay" in binding:
+        roster=annotation["graphReplay"]
+        if (binding["graphReplay"] is not True or "candidateReplay" not in binding
+                or not isinstance(roster,dict) or set(roster)!={"A","B"}):
+            fail("D14 native graph judgment needs independently allocated subject-specific candidates")
+        for subject, identities in roster.items():
+            if (not isinstance(identities,list) or not 1<=len(identities)<=16
+                    or not all(isinstance(item,str) for item in identities) or len(set(identities))!=len(identities)
+                    or not set(identities)<=set(annotation["candidateReplay"]["frontiers"][subject])):
+                fail("D14 exact graph-trace candidate does not belong to its subject frontier")
     if ("pregraphCase" in binding)!=("pregraphCase" in annotation):
         fail("D14 pregraph candidate observation requires its frozen independent reference")
     if "pregraphCase" in annotation:
@@ -266,7 +280,7 @@ def verify_d14_request(request,frozen,truth,budget):
     declaration=request.get(KEY)
     observed=frozen.get("workedObservations",{}).get("D14",{})
     if declaration is None:
-        if observed.get("actual_subject_masks")=="subject_masks" or "all_applicable_families" in observed:
+        if observed.get("actual_subject_masks")=="subject_masks" or set(observed)&{"all_applicable_families","native_graph_matching"}:
             fail("D14 actual subject mask acceptance cannot enroll a generic observer without the native route")
         return None
     d14=truth.get("D14",{})
@@ -290,6 +304,8 @@ def verify_d14_request(request,frozen,truth,budget):
     expected_coverage={"indexed_candidate_sets":"indexed_exhaustive_equivalence","canonical_order":"canonical_order"} if "candidateReplay" in declaration else {}
     if candidate_coverage!=expected_coverage or not set(expected_coverage.values())<=set(frozen["instruments"]):
         fail("D14 candidate frontier and canonical-order gates require the actual paired native routes")
+    if observed.get("native_graph_matching") != ("indexed_exhaustive_equivalence" if "graphReplay" in declaration else None):
+        fail("D14 must bind native graph matching to actual signed K01 comparison results")
     family_coverage=observed.get("all_applicable_families")
     if ("canonicalFamilyTrace" in declaration)!=(family_coverage=="canonical_family_trace"
             and "canonical_family_trace" in frozen["instruments"]) or (

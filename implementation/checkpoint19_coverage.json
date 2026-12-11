@@ -7010,7 +7010,7 @@
       "id": "D01",
       "requirement": "Unfamiliar Character, direct use",
       "source_line": 543,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/knowledge_voice.py",
@@ -7038,7 +7038,8 @@
         "native/src/native_snapshot.rs",
         "native/src/native_wire.rs",
         "native/src/neutral_view.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/operative/contracts.rs",
+        "asterion/owned/wp04_d01_qualification.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
@@ -7046,9 +7047,7 @@
         "tests/test_native_semantic_conformance.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source omission in this scoped trace; empirical execution, actual inputs and judgment remain separate.",
       "key": "D01@543",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7059,24 +7058,21 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "connected exact route and admission source inspection",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D01)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/wp04_d01_qualification.py",
+          "asterion/owned/full_product_validation.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "Requires an actually completed held-out K01 geometry+marking E01 two-camera trace; direct source edges, exact projection/deformation and independent visible/cropped PNG checks, immutable E01.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
       "id": "D02",
       "requirement": "Unfamiliar Art Style, direct use",
       "source_line": 547,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/knowledge_style.py",
@@ -7133,7 +7129,8 @@
         "native/src/owned_inverse_parameters.rs",
         "native/src/owned_inverse_transport.rs",
         "native/tests/checkpoint19_inverse_transport.rs",
-        "tests/test_native_inverse_production.py"
+        "tests/test_native_inverse_production.py",
+        "asterion/owned/d02_drawing_trials.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
@@ -7141,9 +7138,7 @@
         "tests/test_native_analytic_drawing.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source omission in this scoped trace; empirical execution, actual inputs and judgment remain separate.",
       "key": "D02@547",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7156,17 +7151,14 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "connected exact route and admission source inspection",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D02)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/d02_drawing_trials.py",
+          "asterion/owned/full_product_validation.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "Requires the actual unfamiliar K01/K04/E01 source route, altered cage geometry, protected anchors, curve/salience, material and raster measurements; exact independent observer.",
+        "source_complete": true,
+        "runtime_verified": false
       },
       "latestConnectedSourceReadback": {
         "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
@@ -7258,7 +7250,7 @@
       "id": "D04",
       "requirement": "Unfamiliar Artist, original composition",
       "source_line": 555,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_native_fit.py",
@@ -7307,7 +7299,8 @@
         "native/src/owned_audio_stream.rs",
         "native/src/owned_codec.rs",
         "native/src/owned_signal.rs",
-        "native/src/owned_signal_graph.rs"
+        "native/src/owned_signal_graph.rs",
+        "asterion/owned/d04_artist_trials.py"
       ],
       "future_tests": [
         "native/tests/checkpoint19_tasks.rs",
@@ -7317,9 +7310,7 @@
         "tests/test_native_long_sound.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source omission in this scoped trace; empirical execution, actual inputs and judgment remain separate.",
       "key": "D04@555",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7331,17 +7322,14 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "connected exact route and admission source inspection",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D04)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/d04_artist_trials.py",
+          "asterion/owned/full_product_validation.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "Actual K05 audition, E05 sound, exact K05 callback, indexed anchor displacement and bounded source fit, independent decoded WAV/FLAC, four numeric and six exact trace requirements.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -7432,7 +7420,7 @@
       "id": "D06",
       "requirement": "Ordinary anime Artwork with Character, Theme and Art Style",
       "source_line": 563,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/owned/checkpoint19_worked_fixtures.py",
         "asterion/owned/conformance.py",
@@ -7449,16 +7437,15 @@
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/production_native.py",
-        "asterion/owned/training.py"
+        "asterion/owned/training.py",
+        "asterion/owned/d06_drawing_trials.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
         "tests/test_native_analytic_drawing.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source omission in this scoped trace; empirical execution, actual inputs and judgment remain separate.",
       "key": "D06@563",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7466,17 +7453,14 @@
         "C19-RESUME-32"
       ],
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "connected exact route and admission source inspection",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D06)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/d06_drawing_trials.py",
+          "asterion/owned/full_product_validation.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "Requires actual E01 output and exact K01/K03/K04 direct use without Methodology, real contact/visibility recovery and independent actual PNG and marking.",
+        "source_complete": true,
+        "runtime_verified": false
       },
       "latestConnectedSourceReadback": {
         "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
@@ -8137,7 +8121,7 @@
       "id": "D14",
       "requirement": "Multi-subject taxonomy-directed identification",
       "source_line": 601,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/checkpoint19_worked_fixtures.py",
@@ -8179,16 +8163,15 @@
         "native/src/owned_inverse_parameters.rs",
         "native/src/owned_inverse_transport.rs",
         "native/tests/checkpoint19_inverse_transport.rs",
-        "tests/test_native_inverse_production.py"
+        "tests/test_native_inverse_production.py",
+        "asterion/owned/d14_candidate_replay.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
         "tests/test_independent_metrics.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source omission in this scoped trace; empirical execution, actual inputs and judgment remain separate.",
       "key": "D14@601",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8200,17 +8183,14 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "connected exact route and admission source inspection",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D14)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/d14_candidate_replay.py",
+          "asterion/owned/full_product_validation.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "Requires the actual frozen E08 attribution sources plus complete successful independent observation coverage for masks, canonical family and exact order, indexed/exhaustive replay, graph matching, abstention, and actual crop swap. Frozen graph probes match exact K01 native source on independently reopened retained evidence.",
+        "source_complete": true,
+        "runtime_verified": false
       },
       "latestGroupedFitCarrierSourceReadback": {
         "baseline": "bb8502bdf86f34abed25a76849fd09a07a973102",
@@ -25539,6 +25519,20 @@
         "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
       ],
       "remaining": "Whole-group closure awaits the separately owned K01 clinical incorporation and independent E09/D26 readback. Actual competence, corpus, file delivery and device performance are unexecuted."
+    },
+    "connectedSourceCorrections20261211_protectedFusionAndClinical": {
+      "defectSourceClosure": [
+        "ASRC-008",
+        "ASRC-012"
+      ],
+      "protectedOrdinaryTraces": [
+        "D01",
+        "D02",
+        "D04",
+        "D06",
+        "D14"
+      ],
+      "pending": "ASRC-013, no product/CI/acquisition/training/qualification"
     }
   },
   "wp04": {

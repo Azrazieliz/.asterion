@@ -119,6 +119,9 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
         state["request"]["obligations"].as_array().is_none_or(|rows|rows.iter().any(|row|row.as_str().is_none_or(|key|!witnesses.contains_key(key)))){
         return Err("E_INCOMPLETE: a required independently observed construction obligation did not pass".into());
     }
+    if candidate["clinicalStudies"].is_object()||state["clinicalPreparation"].is_object(){
+        clinical_panel::require_clinical_review(state,witnesses.get("clinical_pair"))?;
+    }
     if let Some(original)=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
         let preservation=&state["originalPreservation"];
         if witnesses.get("original_character_preservation").is_none_or(|witness|witness["verdict"]!="true")||
@@ -236,6 +239,11 @@ fn summary(state:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
         configuration["privateClinicalPanelStageGrant"]==true&&configuration["privateClinicalStudyGrant"]==true{
         result["privateClinicalInspectionGranted"]=json!(true);
     }
+    if !published&&state["candidate"]["clinicalStudies"].is_object(){
+        result["clinicalCandidate"]=json!({"studies":state["candidate"]["clinicalStudies"],
+            "manifestChunk":state["candidate"]["manifestChunk"],"candidateSha256":state["candidate"]["candidateSha256"],
+            "independentReleaseRequired":true,"published":false});
+    }
     if !published&&state["candidate"]["privateClinicalDraft"]==true{
         let source=&state["candidate"];
         result["privateClinicalSource"]=json!({"namespace":source["namespace"],"revision":source["revision"],
@@ -316,7 +324,7 @@ impl NativeSession{
     pub(super) fn creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
         if operation=="reviewPlanStatus"{return self.creator_plan_status(&configuration,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"|"clinicalCandidateStudy"|"clinicalCandidatePanel"){return Err("E_OPERATION: native File Creator work operation".into());}
+        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"|"clinicalCandidateStudy"|"clinicalCandidatePanel"|"prepareClinicalCandidate"){return Err("E_OPERATION: native File Creator work operation".into());}
         let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"|"clinicalCandidateStudy"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         // Memory is appended by a separate owner session. An interrupted job
@@ -342,8 +350,13 @@ impl NativeSession{
             return self.creator_clinical_candidate_study(work,configuration,&state,q,b,&cancel);
         }
         if operation=="preview"{
-            let state=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;
+            let mut state=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;
             if q.get("clinicalPanel").is_some(){
+                // Preview still addresses the original signed private parent,
+                // never a hypothetical child of the newly prepared candidate.
+                if state["clinicalPreparation"]["privateSource"].is_object(){
+                    state["candidate"]=state["clinicalPreparation"]["privateSource"].take();
+                }
                 return self.preview_clinical_panel(work,configuration,&state,q,b);
             }
             let candidate=&state["candidate"];
@@ -372,7 +385,13 @@ impl NativeSession{
             if let Some(preview)=creator_reopen_editable_body_preview(&child,&state,b)?{
                 // Same object selection as the ordinary native mesh viewer;
                 // do not touch the live Character or replace its profile root.
-                child.view_state["selected"]=json!({"object":preview["object"]});
+                if candidate["clinicalStudies"].is_object(){
+                    // Keep the private inferred body inspectable without
+                    // obscuring the actual model and the reviewed pair.
+                    result["clinicalStudies"]=candidate["clinicalStudies"].clone();
+                }else{
+                    child.view_state["selected"]=json!({"object":preview["object"]});
+                }
                 result["editableBodyPreview"]=preview;
             }
             b.output(&result)?;b.check()?;
@@ -512,6 +531,13 @@ impl NativeSession{
                 self.creator_recover_publication(configuration,&mut state,b)?;
                 if state["publication"]["published"]!=true{state["phase"]=json!("cancelled");}
                 else{self.creator_restore_view(configuration,&mut state,b,&cancel)?;}
+                return work.save(&mut state,&key,configuration,b);
+            }
+            if operation=="prepareClinicalCandidate"{
+                // The authenticated journal changes only after both approvals,
+                // a fresh structural admission and byte-exact materialization.
+                // No advance, learning, review or publication in this call.
+                self.creator_prepare_clinical(work,configuration,&mut state,q,b,&cancel)?;
                 return work.save(&mut state,&key,configuration,b);
             }
             if matches!(state["phase"].as_str(),Some("cancelled")){return Ok(());}

@@ -730,6 +730,7 @@ def _observe_private_pair(session, step, steps, results, fixed, artifacts, deadl
                 "observed": [{"feature": pair["fit"]["feature"], "legend": pair["legend"],
                               "triangleMetres": pair["triangleMetres"],
                               "barycentricEnclosure": pair["fit"]["barycentricEnclosure"],
+                              "registrations": {role: pair[role]["registration"]["object"] for role in _ROLES},
                               "steps": selected} for pair, selected in zip(pairs, selections)],
                 "scope": "registered-landmarks-and-visible-palette-only", "wholeBodyEstablished": False,
                 "canonicalMutation": False, "empiricalAcceptance": False}

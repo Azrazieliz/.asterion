@@ -197,6 +197,7 @@ class FullProductValidation:
                 selection as d18_impact_selection, observe as d18_impact_observe, reconcile as d18_impact_reconcile)
             d18_allocations, d18_observations = {}, {}
             exact_d24 = set()
+            protected_worked = {name: {} for name in ('D01', 'D02', 'D06', 'D14')}
             from .wp04_d24_qualification import has_exact_d24_native_route, exact_d24_succeeded
             from .d23_bootstrap_join import (requirements as d23_requirements, reopen as d23_reopen,
                                              observe as d23_observe, reconcile as d23_reconcile,
@@ -266,6 +267,9 @@ class FullProductValidation:
                 from .d11_sound_trials import (OUTPUT as D11_OUTPUT, freeze_route as d11_route,
                                                 observe_trial as observe_d11, validate_session as validate_d11_session)
                 d11_sound = d11_route(request, frozen, task["truth"], budget)
+                from .d04_artist_trials import (OUTPUT as D04_OUTPUT, freeze_route as d04_route,
+                                                observe_trial as observe_d04, validate_session as validate_d04_session)
+                d04_artist = d04_route(request, frozen, task["truth"], budget)
                 from .d02_drawing_trials import (OUTPUT as D02_OUTPUT, freeze_route as d02_route,
                                                  observe_trial as observe_d02, validate_session as validate_d02_session)
                 d02_drawing = d02_route(request, frozen, task["truth"], budget)
@@ -287,6 +291,11 @@ class FullProductValidation:
                     bound=request["wp04Scenario"].get("d01_attachment") is not None
                     if bound!=(request.get("wp04Qualification")==D01_SCHEMA) or bound!=("wp04D01Enrollment" in task["truth"]):
                         fail("invalid_validation","Normal D01 admission requires the exact sealed original native authority and evaluator scope")
+                    if bound:
+                        protected_worked["D01"][identity] = frozen.get("workedObservations", {}).get("D01", {})
+                for name, admitted in (("D02", d02_drawing), ("D06", d06_drawing), ("D14", d14_attribution)):
+                    if admitted is not None:
+                        protected_worked[name][identity] = frozen.get("workedObservations", {}).get(name, {})
                 if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D08":
                     from .wp04_d08_qualification import SCHEMA as D08_SCHEMA
                     binding=request["wp04Scenario"].get("d08_enrollment")
@@ -442,6 +451,7 @@ class FullProductValidation:
                                     wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme, d27_theme,
                                     d17_released, d18_cutover, d18_portable, d23_theme_scope,
                                 )))
+                            needs_admitted_host |= side == "candidate" and d04_artist is not None
                             if needs_admitted_host and side in process_trials:
                                 fail("incompatible_host", "Scoped trials require the actual host's distinct file admission, not an unbound process trial")
                             evidence = row["executionEvidence"].get(side)
@@ -494,6 +504,8 @@ class FullProductValidation:
                                         validate_d12_session(session, d12_voice)
                                     if side == "candidate" and d11_sound is not None:
                                         validate_d11_session(session, d11_sound)
+                                    if side == "candidate" and d04_artist is not None:
+                                        validate_d04_session(session, d04_artist)
                                     if side == "candidate" and d16_theme is not None:
                                         validate_d16_session(session, d16_theme)
                                     if side == "candidate" and d27_theme is not None:
@@ -756,6 +768,13 @@ class FullProductValidation:
                                 observer_owner = lifetime.enter_context(MemoryOwner(budget))
                                 observer_owner.claim(witness)
                                 decoded.records[D11_OUTPUT] = witness
+                            if side == "candidate" and d04_artist is not None:
+                                if D04_OUTPUT in decoded.records or primary != "artist":
+                                    fail("invalid_observation", "D04 requires the admitted original Artist and independent observer")
+                                witness = observe_d04(result, decoded.records, d04_artist, budget)
+                                observer_owner = lifetime.enter_context(MemoryOwner(budget))
+                                observer_owner.claim(witness)
+                                decoded.records[D04_OUTPUT] = witness
                             if side == "candidate" and d02_drawing is not None:
                                 if D02_OUTPUT in decoded.records:
                                     fail("invalid_observation", "An artifact cannot impersonate the D02 independent drawing observation")
@@ -1099,13 +1118,37 @@ class FullProductValidation:
             # regression and unaffected-witness requirements have passed.
             actual_d24 = sorted(identity for identity in exact_d24 if exact_d24_succeeded(state["tasks"].get(identity, {})))
             unverified_d24 = {identity for identity, task in expected.items() if "D24" in task.get("fixtures", ())} if not actual_d24 else set()
-            unverified = unverified_impact | unverified_bootstrap | unverified_d24
+            from .checkpoint19_worked_fixtures import REQUIRED_OBSERVATIONS
+            protected_rows, missing_protected, unverified_protected = {}, {}, set()
+            for fixture, allocations in protected_worked.items():
+                # Frozen exact readers and scoped actual comparator outputs above are
+                # necessary. A generic success concerning the same fixture is not a substitute.
+                proven = {name: [] for name in REQUIRED_OBSERVATIONS[fixture]}
+                for identity, mapping in allocations.items():
+                    work = state["tasks"].get(identity, {})
+                    if work.get("complete") is not True or work.get("finalFailure") is not False:
+                        continue
+                    readings = work.get("observations", {})
+                    if any(item.get("kind") != "exact" or item.get("verdict") != "true" for item in readings.values()):
+                        continue
+                    for name, key in mapping.items():
+                        if name in proven and key in readings:
+                            proven[name].append(identity)
+                relevant = {identity for identity, item in expected.items() if fixture in item.get("fixtures", ())}
+                missing = sorted(name for name, identities in proven.items() if not identities)
+                if relevant and missing:
+                    missing_protected[fixture] = missing
+                    unverified_protected.update(relevant)
+                protected_rows[fixture] = proven
+            unverified = unverified_impact | unverified_bootstrap | unverified_d24 | unverified_protected
             rows = ({**row, "complete": False} if identity in unverified else row
                     for identity, row in state["tasks"].items())
             review = self.plan.reconcile_observations(rows)
             review["d18ReverseImpact"] = impacts
             review["d23Bootstrap"] = bootstrap
             review["d24ExactNativeTrials"] = actual_d24
+            review["protectedWorkedTraceObservations"] = protected_rows
+            review["missingProtectedWorkedTraceObservations"] = missing_protected
             review["completedTasks"] = sum(row["complete"] for identity, row in state["tasks"].items() if identity not in unverified)
             review["failedTasks"] = {identity: row["failure"] for identity, row in state["tasks"].items() if "failure" in row}
             review["sourceCompleteness"] = "requires_separate_source_reconciliation"

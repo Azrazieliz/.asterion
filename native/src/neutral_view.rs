@@ -1002,9 +1002,23 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
                 if let Some(card_value)=model{card(s,&snapshot,card_value,&mut f,[24.,y,left-gap*0.5,row],&grant,held,c)?;}
                 if let Some(card_value)=identity{card(s,&snapshot,card_value,&mut f,[24.+left+gap*0.5,y,available-left-gap*0.5,row],&grant,held,c)?;}y+=row+gap;
             }else{for card_value in [model,identity].into_iter().flatten(){let row=if card_value["medium"]=="identity"{440.}else{420.};card(s,&snapshot,card_value,&mut f,[24.,y,available,row],&grant,held,c)?;y+=row+gap;}}
-            for roles in [["character.canonical","character.clinical"],["character.details",""],["character.clothing","character.weapons"],["character.equipment",""]]{
+            // A reviewed ordinary pair still has exactly one clinical
+            // singleton. Move only its reciprocal detail alongside it.
+            grant.charge((cards.len()as u64).checked_mul(2).ok_or("E_LIMIT: clinical companion lookup")?)?;
+            let peer=cards.iter().find(|v|v["role"]=="character.clinical"&&v["native"]["clinicalPerspective"]=="fit")
+                .and_then(|fit|cards.iter().find(|v|v["role"]=="character.details"&&v["native"]["clinicalPerspective"]=="heldout"&&
+                    v["id"]==fit["native"]["clinicalPeer"]&&v["native"]["clinicalPeer"]==fit["id"]))
+                .and_then(|v|v["id"].as_str());
+            let groups:&[[&str;2]]=if peer.is_some(){
+                &[["character.canonical",""],["","character.clinical"],["character.details",""],["character.clothing","character.weapons"],["character.equipment",""]]
+            }else{
+                &[["character.canonical","character.clinical"],["character.details",""],["character.clothing","character.weapons"],["character.equipment",""]]
+            };
+            for roles in groups{
                 grant.charge((cards.len()as u64).checked_mul(4).ok_or("E_LIMIT: character card layout work")?)?;
-                let grouped=|value:&&Value|roles.iter().any(|role|!role.is_empty()&&value["role"]==*role);
+                let grouped=|value:&&Value|if peer.is_some()&&value["id"].as_str()==peer{
+                    roles[1]=="character.clinical"
+                }else{roles.iter().any(|role|!role.is_empty()&&value["role"]==*role)};
                 let count=cards.iter().filter(grouped).count();
                 let columns=if width>=700.{2}else{1};let cw=(available-gap*(columns-1) as f32)/columns as f32;
                 for (i,card_value) in cards.iter().filter(grouped).enumerate(){card(s,&snapshot,card_value,&mut f,[24.+(i%columns) as f32*(cw+gap),y+(i/columns) as f32*540.,cw,520.],&grant,held,c)?;}

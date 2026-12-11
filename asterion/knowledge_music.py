@@ -315,8 +315,9 @@ def motif_transform_functions(era, functions, prefix="music"):
     by_degree = lambda degree: Map(V("events"), Merge(V("event"), R(degree=degree, pitch=pitch(degree))), "event")
     transpose = by_degree(Z("add", G(V("event"), "/degree"), G(V("operator"), "/degrees")))
     inversion = by_degree(Z("sub", Z("mul", C(2), G(V("operator"), "/pivotDegree")), G(V("event"), "/degree")))
-    displacement = Map(V("events"), Merge(V("event"), R(startTick=Z("add", G(V("event"), "/startTick"),
-        Call("music.convert-ticks", G(V("operator"), "/ticks"), C(era["rhythmTicksPerBeat"]), V("resolution"))))), "event")
+    delay = Call("music.convert-ticks", G(V("operator"), "/ticks"), C(era["rhythmTicksPerBeat"]), V("resolution"))
+    shifted = Z("add", G(V("event"), "/startTick"), delay)
+    displacement = Map(V("events"), Merge(V("event"), R(startTick=shifted)), "event")
     all_items = lambda rows, condition, name="item": Q("eq", Len(Filter(rows, condition, name)), Len(rows))
     numerator, denominator = G(V("operator"), "/numerator"), G(V("operator"), "/denominator")
     representable = all_items(V("events"), Both(*(
@@ -329,6 +330,15 @@ def motif_transform_functions(era, functions, prefix="music"):
     indices = G(V("operator"), "/indices")
     valid_indices = Both(Q("gt", Len(indices), C(0)), all_items(indices, Both(
         Q("ge", V("item"), C(0)), Q("lt", V("item"), Len(V("events"))))))
+    # An indexed displacement changes only the chosen attacks, not the end
+    # of the note or its successors. Keep the original whole-phrase operator
+    # when indices are absent. The existing ordered/domain/harmony checks
+    # reject an impossible onset, empty gate or invalid target anchor.
+    move_anchor = L([("event", At(V("events"), V("eventIndex")))],
+        T(Q("in", V("eventIndex"), indices), Merge(V("event"), R(startTick=shifted,
+            durationTicks=Z("sub", G(V("event"), "/durationTicks"), delay))), V("event")))
+    displacement = T(Q("in", C("indices"), {"op": "keys", "value": V("operator")}),
+        T(valid_indices, Map(Range(C(0), Len(V("events"))), move_anchor, "eventIndex"), C(None)), displacement)
     fragment = L([("selected", Map(G(V("operator"), "/indices"), At(V("events"), V("item")))),
         ("origin", G(At(V("selected"), C(0)), "/startTick"))],
         Map(V("selected"), Merge(V("event"), R(startTick=Z("sub", G(V("event"), "/startTick"), V("origin")))), "event"))
@@ -697,6 +707,13 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
                 for transform in material["transformations"]:
                     if not transform["steps"] or any(step["kind"] not in ("retain", "transpose", "invert", "displace", "augment", "fragment", "resequence", "closure") for step in transform["steps"]):
                         fail("invalid_motif_relation", "A motif transformation must contain actual supported native operators")
+                    for operator in transform["steps"]:
+                        if operator["kind"] == "displace" and "indices" in operator:
+                            targets = operator["indices"]
+                            if (type(operator.get("ticks")) is not int or not isinstance(targets, list) or not targets
+                                    or any(type(index) is not int or index < 0 for index in targets)
+                                    or len(set(targets)) != len(targets)):
+                                fail("invalid_motif_relation", "Indexed displacement needs integral timing and distinct native anchors")
     period = era["pitch"]["tuning"]["semitonesPerOctave"]
     for grammar_id, grammar in harmony_grammars.items():
         compile_sequence(prefix + ".harmony." + grammar_id, grammar, resolution, functions)
@@ -1159,6 +1176,29 @@ def infer_native_motif_relation(source, target, *, budget):
                 if ratio != 1:
                     operators.append({"kind": "augment", "numerator": ratio.numerator, "denominator": ratio.denominator})
                 return operators or [{"kind": "retain"}]
+    # Same-length returns can articulate an anchor late while keeping the
+    # original release. Learn that relation, not four unrelated note values.
+    # Closing degrees are revalidated against the actual destination harmony
+    # by the existing closure operator before a branch can be selected.
+    if len(source) == len(target) and len(source) >= 2:
+        changes = {}
+        for index, (before, after) in enumerate(zip(source, target)):
+            budget.charge(work=4)
+            delta = ((after["startTick"] - target[0]["startTick"])
+                     - (before["startTick"] - source[0]["startTick"]))
+            if (after["durationTicks"] <= 0 or before["durationTicks"] != after["durationTicks"] + delta
+                    or delta < 0 or (index + 1 < len(source) and before["degree"] != after["degree"])):
+                return None
+            if delta:
+                changes.setdefault(delta, []).append(index)
+        if changes:
+            operators = [{"kind": "displace", "indices": indices, "ticks": delta}
+                         for delta, indices in sorted(changes.items())]
+            if source[-1]["degree"] != target[-1]["degree"]:
+                degree = target[-1]["degree"]
+                operators.append({"kind": "closure", "indices": [len(source)-1],
+                                  "minimumDegree": degree, "maximumDegree": degree})
+            return operators
     return None
 
 

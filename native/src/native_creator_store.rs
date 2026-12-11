@@ -216,7 +216,7 @@ fn specialist_roots_for<'a>(bindings:&'a Value,id:&str,record:&Value)->Result<Op
 /// The first drawing needs a real signed source before its private E01
 /// clip can be issued. Never invent a placeholder or accept a producer's
 /// own claim that a missing clinical role is complete.
-fn initial_clinical_source(configuration:&Value,state:&Value,target:&Value,b:&mut Budget<'_>)->Result<bool>{
+pub(super) fn initial_clinical_source(configuration:&Value,state:&Value,target:&Value,b:&mut Budget<'_>)->Result<bool>{
     let native=&state["native"];
     if native["discovery"].get("privateClinicalDraft").is_some(){
         return Err("E_PERMISSION: reserved private clinical discovery entry".into());
@@ -470,6 +470,9 @@ impl NativeSession{
         }
         let draft=initial_clinical_source(configuration,state,target,b)?;
         if draft{binding["privateClinicalDraft"]=json!(true);}
+        if let Some(prepared)=state.get("clinicalPreparation"){
+            binding["clinicalPreparation"]=prepared["assessmentDigest"].clone();
+        }
         let pin=operative::digest("native-creator-materialization",&binding)?;
         let stage=work.root.join(format!("candidate-{pin}.asterion"));let maximum=configuration["maximumCandidateBytes"].as_u64().filter(|value|*value>=neutral::container::HEADER_BYTES).ok_or("E_RESOURCE: actual candidate byte extent")?;
         discard_interrupted_staging(work,&pin,b)?;
@@ -583,6 +586,9 @@ impl NativeSession{
         let target=target(configuration,&state["request"])?;
         if target["publicationGrant"]!=true{return Err("E_PERMISSION: exact target publication grant is absent".into());}
         admitted(state,&configuration["evaluator"])?;
+        if let Some(prepared)=state.get("clinicalPreparation"){
+            self.creator_check_clinical_signatures(configuration,prepared,b)?;
+        }
         let candidate=&state["candidate"];let source=Path::new(operative::field(candidate,"candidateFile")?);let destination=Path::new(operative::field(target,"path")?);
         if source==destination{return Err("E_PERMISSION: independent candidate review and canonical target must remain separate".into());}
         let maximum=configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: actual native candidate bound")?;

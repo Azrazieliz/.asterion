@@ -88,3 +88,63 @@ bilinear probes of the retained PNGs; check the first visible swatch page,
 legend ink beneath each view, and all signed legend-to-pigment bindings.
 The retained frame permits owner inspection. This samples presentation,
 not OCR, total body correspondence, empirical fitness, or artistic approval.
+
+## Preparing an ordinary K01 from the independently assessed pair
+
+This path applies only to a fresh reconstruction rejected solely for
+the missing clinical singleton. Before starting the job, freeze an
+explicit clinicalPreparationOwner authority namespace in the Creator
+configuration, distinct from the automatic file key, E09, E01, judge
+and annotator. Include clinical_pair in the target, request and approved
+independent plan obligations. The plan must include bounded unprojected
+get/objects inspections with id = {"$observed":"/candidate/clinicalStudies/fit"},
+then likewise heldout and model. The identifiers are supplied only from
+the actual rematerialized candidate. The signed plan, its independent
+operations, original evidence grants, K01 target and owner policy remain
+unchanged. An existing job cannot acquire these powers by changing a request.
+
+Only after real independent observePrivateClinicalPair with atlasArtifact,
+hold the exact signed annotation revision as a pinned E09 dependency.
+The report names the two independent registration objects per feature.
+Neither this report nor its display sample establishes whole-body quality.
+A separate expert must assess both illustrations, the retained calibrated
+evidence and the actual canonical model, not just the inferred body preview.
+
+The nativeCreator operation prepareClinicalCandidate takes job, assessment,
+reviewerProof and ownerProof. The signed assessment contains:
+
+- schema: asterion.clinical-pair-assessment/1; scope: prepare-only.
+- job and identity from the original work, namespace of K01, approved
+  planDigest, reviewer (frozen evaluator namespace), owner
+  (clinicalPreparationOwner), model (actual character.model object).
+- clinicalPanel: exact six-field preview from clinicalCandidatePanel;
+  report: unchanged protected paired measurement including its atlas.
+- findings: each of identityAndIntrinsicProportions,
+  neutralPoseIndependentOfCostume, ageAppropriateNonsexual,
+  fullBodyAndPerspectives, agreementWithActualModel,
+  paletteMaterialsAndLegends, artisticQualityAndIndependence and
+  provenanceAndUncertainty requires an individual nonempty rationale
+  and verdict accept-for-candidate. No producer generates these judgments.
+
+Both proofs are the ordinary publicKey/signature hex Ed25519 statements
+over the ASCII operative digest of the same assessment. The respective
+domains are native-k01-independent-clinical-assessment/v1 and
+native-k01-owner-clinical-preparation-only/v1. No secret, path, drawing
+replacement or published status is a request input.
+
+The work lock retains the original source, pair and rejection history.
+After signature, signed registration, camera, drawing and artifact checks,
+E09 creates separate editable representation IDs, rehashes and retains
+the exact PNG evidence as bounded spans, updates the ordinary singleton,
+held-out detail, identity maps and profile, then applies normal K01 structural
+admission to a new file. Preview without clinicalPanel selects that file;
+with clinicalPanel it still addresses the private parent. The ordinary
+atlas groups the two reciprocal editable cards with their respective keys.
+
+Success means **unpublished, inspection pending**. Independent closure,
+full-object reads of both views and the actual model, the frozen tasks,
+the clinical_pair witness and every prior obligation remain mandatory.
+The actual reviewed bytes alone are eligible for a later separately
+granted E09 publication. Generic initial publication cannot substitute.
+No canonical body replacement, observed-landmark enrollment into the new
+revision, exporter qualification, G11 pass or empirical quality is inferred.

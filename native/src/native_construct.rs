@@ -694,6 +694,14 @@ fn publish_candidate_inner<'a>(q:&Value,cancel:&AtomicBool,budget:&mut operative
     FileExt::try_lock_shared(&candidate)?;
     let reader=crate::native_open::reader(source,crate::native_storage::limits(budget.limits.memory_bytes)?,None,Some(&trust),budget)?;
     deny_clinical_publication(&reader.manifest().manifest)?;
+    let manifest=&reader.manifest().manifest;
+    if manifest.profile==Some(Profile::Knowledge(1))&&manifest.parents.is_empty()&&
+        matches!(&manifest.discovery,cbor::Value::Map(fields) if fields.iter().any(|(k,v)|
+            matches!(k,cbor::Value::Text(id) if id=="nativeCreatorBinding")&&
+            matches!(v,cbor::Value::Map(rows) if rows.iter().any(|(key,_)|
+                matches!(key,cbor::Value::Text(id) if id=="clinicalPreparation"))))){
+        return Err("E_PERMISSION: an initial clinical candidate requires its exact independent Creator review and publication".into());
+    }
     if reader.revision()!=revision||reader.manifest().manifest.namespace!=namespace||q["manifestChunk"]!=reader.commit().manifest_digest.to_string(){
         return Err("E_STALE: reviewed candidate file identity changed".into());
     }

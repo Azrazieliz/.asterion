@@ -2566,8 +2566,6 @@
     }
   },
   "defectsStillOpen": [
-    "ASRC-008",
-    "ASRC-012",
     "ASRC-013"
   ],
   "lock": {
@@ -6043,5 +6041,33 @@
     "source": "asterion/owned/d07_protected_fusion.py",
     "finalSourceComplete": false,
     "executed": false
+  },
+  "connectedSourceCorrections20261211_protectedFusionAndClinical": {
+    "ASRC-008": {
+      "repair": "The supported ordinary signed E03/E04/K01/K06 geometry, material, contact, motion and parallel visual paths are connected. Editable vector motion now takes the scoped periods and intensities exactly; its durable and cold readback uses actual selected state. The E09 private pair independently binds both drawn views, model and measurements; a new first ordinary K01 candidate keeps editable plates and actual images, requires separate whole-panel expert and owner signatures, and remains unpublished until ordinary independent release.",
+      "qualification": "Authored D01/D05/D08/D09/D10/G02/G06 and whole clinical reopen and acceptance routes stand separately under ASRC-013. Actual original evidence, acquisition, held-out performance and owner artistic judgment are unexecuted. No new media or closure extrapolation beyond supported semantics.",
+      "paths": [
+        "asterion/owned/animation_vector_motion.py",
+        "asterion/owned/creator_clinical_panel_observation.py",
+        "native/src/native_creator_clinical_candidate.rs",
+        "native/src/native_creator_verify.rs",
+        "native/src/neutral_view.rs"
+      ]
+    },
+    "ASRC-012": {
+      "repair": "The finite acquisition, calibration, autonomous authorized local/external research, exact evidence preparation, signed roster and Character reference population, cross-derivative cooperation and Creator evolution paths are connected. Owned K02 inducts executable rules from actual fit evidence, E09 derives target-local acquired-parameter fitting after relocation, and the exact sixteen-profile noncircular first revision and matched before/after sources are bound. No pre-existing classified Library or completed database is assumed.",
+      "qualification": "Actual originals, owner approvals, opened Nexus and source provider scopes, trained parameters, 16 initial files and held-out experiments have not been produced or exercised. The independent scenarios evaluating acquisition are ASRC-013 rather than a duplicate source omission.",
+      "paths": [
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/closure_acquisition_native.py",
+        "asterion/knowledge_methodology_concepts.py",
+        "native/src/native_research_population.rs",
+        "native/src/native_collection_runner.rs",
+        "native/src/native_joint_identity_calibration.rs"
+      ]
+    },
+    "sourceComplete": false,
+    "role": "source-only",
+    "remaining": "Finish ASRC-013 corrections and reconcile the surviving coverage rows before pinning Nexus."
   }
 }

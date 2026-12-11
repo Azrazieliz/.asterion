@@ -303,8 +303,8 @@ def _signal_digest(signal, frames, channels, gain, budget):
                         budget, native=True, domain=DOMAIN, fail=fail)
 
 
-def _actual_pcm(outcome, records, native_artifact, mode, extension, index, source, route, budget):
-    name = _label(mode, extension, index)
+def _actual_pcm(outcome, records, native_artifact, mode, extension, index, source, route, budget, *, identity=None):
+    name = identity or _label(mode, extension, index)
     artifact, row = outcome.outputs.get(name), records.get(name, {})
     decoded = row.get("decoded", {})
     if (not isinstance(native_artifact, dict) or native_artifact.get("mime") != MIME[extension]
