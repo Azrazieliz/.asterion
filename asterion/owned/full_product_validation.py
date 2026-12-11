@@ -208,6 +208,8 @@ class FullProductValidation:
                 d22_history_geometry=validate_history_geometry(request,frozen,task["truth"])
                 from .d22_crash_trials import OUTPUT as D22_CRASH_OUTPUT,verify_crash_request
                 d22_crash=verify_crash_request(request,frozen)
+                from .d13_writing_trials import OUTPUT as D13_OUTPUT, freeze_route as d13_route, observe_trial as observe_d13
+                d13_writing = d13_route(request, frozen, task["truth"], budget)
                 from .d14_identification_trials import verify_d14_request
                 d14_attribution=verify_d14_request(request,frozen,task["truth"],budget)
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
@@ -523,6 +525,13 @@ class FullProductValidation:
                                     owner = lifetime.enter_context(MemoryOwner(budget))
                                     owner.claim(witness)
                                     decoded.records[key] = witness
+                            if side == "candidate" and d13_writing is not None:
+                                if D13_OUTPUT in decoded.records or primary != d13_writing["producer"]:
+                                    fail("invalid_observation", "An artifact or alternate Writer cannot substitute the D13 independent observation")
+                                witness = observe_d13(result, d13_writing, budget)
+                                observer_owner = lifetime.enter_context(MemoryOwner(budget))
+                                observer_owner.claim(witness)
+                                decoded.records[D13_OUTPUT] = witness
                             if side == "candidate" and wp04_scenario is not None:
                                 if primary != wp04_scenario["primary"]:
                                     fail("incompatible_host", "Actual worked native primary differs from the frozen scenario")

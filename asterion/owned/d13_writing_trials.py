@@ -1,0 +1,254 @@
+"""Independent D13 clock and conventional document observation.
+
+The retained native plan provides event identities and times, not its own
+verdict. The sealed reviewer allocation names the actual story roles. Reading
+the export checks the literal result, not whether its narration is licensed;
+the latter still needs the separate semantic instrument.
+"""
+from fractions import Fraction
+from hashlib import sha256
+import re
+from uuid import UUID
+
+from .contracts import OwnedFault, digest
+from .conformance import reserved
+from .g11_clean_writing import independently_observe_text
+
+
+REQUEST = "d13WritingRoute"
+TRUTH = "D13IndependentWriting"
+OUTPUT = "d13-independent-native-document"
+SCHEMA = "asterion.d13-independent-writing-observation/1"
+MIME = {"txt": "text/plain", "markdown": "text/markdown",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+ROLES = ("closure", "clue", "approach", "ferry", "retrieval")
+
+
+def _fail(message):
+    raise OwnedFault("invalid_d13_writing", message)
+
+
+def _token(value):
+    return isinstance(value, str) and 0 < len(value) <= 256
+
+
+def _pin(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def _owner(value):
+    try:
+        return str(UUID(value)) == value
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def freeze_route(request, frozen, truth, budget):
+    route = request.get(REQUEST)
+    enrolled = truth.get(TRUTH)
+    if "D13" not in frozen.get("fixtures", ()):
+        if route is not None or enrolled is not None:
+            _fail("An unrelated trial cannot borrow the D13 exact document route")
+        return None
+    if (frozen.get("profile") != "E07" or not isinstance(route, dict)
+            or set(route) != {"producer", "step", "artifact", "format", "maximumBytes"}
+            or any(not _token(route[key]) for key in ("producer", "step", "artifact"))
+            or route["format"] not in ("txt", "markdown", "docx")
+            or type(route["maximumBytes"]) is not int or not 1 <= route["maximumBytes"] <= 16_777_216):
+        _fail("D13 requires its actual E07 production and bounded document capture")
+    if (not isinstance(enrolled, dict) or set(enrolled) !=
+            {"evidence", "namespace", "revision", "events", "maximumEvents", "maximumEdges"}
+            or not frozen.get("evidence") or enrolled["evidence"] != frozen["evidence"]
+            or not _owner(enrolled["namespace"]) or not _pin(enrolled["revision"])
+            or not isinstance(enrolled["events"], dict) or set(enrolled["events"]) != set(ROLES)
+            or not all(_token(value) for value in enrolled["events"].values())
+            or len(set(enrolled["events"].values())) != len(ROLES)
+            or type(enrolled["maximumEvents"]) is not int or not 5 <= enrolled["maximumEvents"] <= 4096
+            or type(enrolled["maximumEdges"]) is not int or not 3 <= enrolled["maximumEdges"] <= 65536):
+        _fail("D13 needs independently frozen story event and E07 file identities")
+    experiment = request.get("experiments", {}).get("candidate", {})
+    steps = experiment.get("steps")
+    if (experiment.get("schema") != "asterion.native-experiment/1" or not isinstance(steps, list)
+            or not 1 <= len(steps) <= 4096):
+        _fail("D13 requires a bounded actual native experiment")
+    selected = []
+    for step in steps:
+        budget.charge(work=1)
+        if isinstance(step, dict) and step.get("id") == route["step"]:
+            selected.append(step)
+    if len(selected) != 1:
+        _fail("D13 has no unambiguous actual Writing production step")
+    step = selected[0]
+    call = step.get("request")
+    mode = route["format"]
+    if (step.get("file") != route["producer"] or step.get("kind", "request") != "request"
+            or "expectedError" in step or not isinstance(call, dict) or call.get("method") != "nativeInvoke"
+            or call.get("revision") != enrolled["revision"]
+            or not isinstance(call.get("operation"), str)
+            or re.fullmatch(r"produce/[A-Za-z0-9_.-]{1,160}", call["operation"]) is None
+            or not isinstance(call.get("inputs"), dict)
+            or call["inputs"].get("outputFormat", "txt") != mode
+            or step.get("artifacts") != [{"id": route["artifact"], "pointer": "/result/artifacts/0",
+                "kind": "inline-codec", "mediaTypes": [MIME[mode]], "maximumBytes": route["maximumBytes"]}]):
+        _fail("D13 must observe the actual conventional resource from its revision-pinned E07 call")
+    return {**route, "truth": enrolled, "method": call["operation"], "requestDigest": digest(call)}
+
+
+def _minutes(value):
+    if type(value) is int and 0 <= value <= 1440:
+        return Fraction(value)
+    if isinstance(value, dict) and set(value) == {"numerator","denominator"}:
+        n, d = value["numerator"], value["denominator"]
+        if type(n) is int and type(d) is int and 0 < d <= 10**9 and 0 <= n <= 1440*d:
+            return Fraction(n,d)
+    literal = str(value) if type(value) is float else value
+    if isinstance(literal,str) and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,9})?",literal):
+        minutes = Fraction(literal)
+        if minutes <= 1440:
+            return minutes
+    _fail("D13 exact story minutes must be integral or rational, never guessed")
+
+
+def independent_clock(body, truth, budget):
+    memory = body.get("narrativeMemory")
+    causal = body.get("causalTrace")
+    plan = body.get("plan")
+    if (not isinstance(memory, dict) or not isinstance(causal, dict) or not isinstance(plan, dict)
+            or causal.get("canonicalWrite") is not False):
+        _fail("D13 has no actual retained causal event graph")
+    events, planned = memory.get("events"), plan.get("events")
+    if (not isinstance(events, dict) or not 5 <= len(events) <= truth["maximumEvents"]
+            or not isinstance(planned, list) or not 1 <= len(planned) <= len(events)):
+        _fail("D13 actual event roster exceeds the independent observation grant")
+    budget.charge(work=len(events)+len(planned))
+    planned_ids = set()
+    for row in planned:
+        if not isinstance(row, dict) or not _token(row.get("id")) or row["id"] in planned_ids:
+            _fail("D13 planned event roster is malformed or repeats an event")
+        native = events.get(row["id"])
+        if (not isinstance(native, dict) or row.get("time") != native.get("time")
+                or row.get("duration") != native.get("duration")):
+            _fail("D13 selected plan and actual retained event clock disagree")
+        planned_ids.add(row["id"])
+    by_role = truth["events"]
+    if not {by_role[key] for key in ("approach", "ferry", "retrieval")} <= planned_ids:
+        _fail("D13 has no actual selected engineer rescue branch")
+    traces = causal.get("trace")
+    if not isinstance(traces,list) or not 0 < len(traces) <= len(events):
+        _fail("D13 causal journal omitted its executed plan")
+    observed = {}
+    total_edges = 0
+    for row in traces:
+        budget.charge(work=1)
+        if (not isinstance(row, dict) or not _token(row.get("event")) or row["event"] in observed
+                or row["event"] not in events or not isinstance(row.get("causes"), list)):
+            _fail("D13 causal observation has no unique actual event identity")
+        edges = row["causes"]
+        total_edges += len(edges)
+        if total_edges > truth["maximumEdges"]:
+            _fail("D13 causal edge roster exceeds the measured scope")
+        budget.charge(work=len(edges))
+        if (any(not _token(edge) or edge not in events for edge in edges)
+                or len(set(edges)) != len(edges) or edges != events[row["event"]].get("causes")):
+            _fail("D13 replayed causal dependencies disagree with actual selected events")
+        observed[row["event"]] = edges
+    def supported(later, earlier):
+        if later not in observed:
+            return False
+        seen, pending = {later}, [later]
+        while pending:
+            event = pending.pop()
+            for cause in observed.get(event, ()):
+                budget.charge(work=1)
+                if cause == earlier:
+                    return True
+                if cause not in seen:
+                    seen.add(cause)
+                    pending.append(cause)
+        return False
+    clocks = []
+    for role in ROLES:
+        row = events.get(by_role[role])
+        if not isinstance(row, dict) or row.get("id") != by_role[role]:
+            _fail("D13 omitted an independently selected event identity")
+        clocks.append((_minutes(row.get("time")), _minutes(row.get("duration"))))
+    closure, clue, approach, ferry, retrieval = clocks
+    # Compute independently from the controlling trace. Minute 977 is the
+    # first ferry; duration of the wait is not a producer-supplied event.
+    arrival = clue[0]+4
+    depart = max(arrival, 16*60+17)
+    landing = depart+7
+    finish = landing+6
+    if (closure[0] != 16*60 or clue[0] != 16*60+12 or approach != (clue[0],4)
+            or ferry != (depart,7) or retrieval != (landing,6)
+            or depart > 16*60+30 or finish > 16*60+35
+            or not all(supported(by_role[later],by_role[earlier]) for later,earlier in
+                       (("approach","clue"), ("ferry","approach"), ("retrieval","ferry")))):
+        _fail("Actual engineer rescue branch violates independently calculated times or causal dependencies")
+    return {"bridgeClosureMinutes": int(closure[0]), "engineerTimelineMinutes":
+            [int(point) for point in (clue[0],arrival,depart,landing,finish)],
+            "unchangedDeadlineMinutes": 16*60+35, "replayedDependenciesVerified": True}
+
+
+def observe_trial(outcome, route, budget):
+    state = outcome.native_state
+    truth = route["truth"]
+    namespace, revision = truth["namespace"], truth["revision"]
+    file = state.get("files", {}).get(route["producer"])
+    row = state.get("steps", {}).get(route["step"], {})
+    result, proof = row.get("result"), row.get("observation")
+    if (file != {"namespace":namespace,"revision":revision,"profile":"E07"}
+            or not isinstance(result,dict) or not isinstance(proof,dict)
+            or proof.get("actualNativeDispatch") is not True
+            or proof.get("nativeOperation") != route["method"]
+            or proof.get("sourceNamespace") != namespace or proof.get("sourceRevision") != revision
+            or proof.get("requestDigest") != route["requestDigest"]):
+        _fail("D13 actual production does not match the independently frozen Writer")
+    # Keep hashing work proportional to the bounded actual native observation,
+    # including both semantic tables and the native codec octets.
+    from .ownership import inventory
+    size = sum(inventory(result).values())
+    with reserved(budget, size*3+4096):
+        budget.charge(work=size)
+        if proof.get("resultDigest") != digest(result):
+            _fail("D13 retained E07 result differs from the actual native dispatch")
+    value = result.get("result")
+    if not isinstance(value,dict) or value.get("state") != "unaccepted-candidate":
+        _fail("D13 requires the actual ordinary owned E07 result")
+    objects, artifacts, output = (value.get(key) for key in ("objects","artifacts","outputs"))
+    if (not isinstance(objects,list) or len(objects)!=2 or not all(isinstance(item,dict) for item in objects)
+            or not isinstance(artifacts,list) or len(artifacts)!=1 or not isinstance(artifacts[0],dict)
+            or not isinstance(output,list) or len(output)!=1):
+        _fail("D13 production must expose its exact native construction and document")
+    body = next((item.get("payload") for item in objects if item.get("type") == "owned:E07-construction"
+                 and item.get("id") == value.get("construction")),None)
+    shown = next((item.get("payload") for item in objects if item.get("type") == "media:text"
+                  and item.get("id") == output[0]),None)
+    art = artifacts[0]
+    exports = shown.get("exports") if isinstance(shown, dict) else None
+    document = outcome.outputs.get(route["artifact"])
+    mime = MIME[route["format"]]
+    if (not isinstance(body,dict) or not isinstance(shown,dict) or not _token(art.get("id"))
+            or shown.get("construction") != value.get("construction") or art.get("construction") != value.get("construction")
+            or shown.get("resource") != art["id"] or not isinstance(exports,list) or len(exports)!=1
+            or not isinstance(exports[0],dict) or exports[0].get("format") != route["format"]
+            or exports[0].get("resource") != art["id"] or exports[0].get("filename") != art.get("filename")
+            or not isinstance(shown.get("text"),str) or not shown["text"] or shown["text"] != body.get("text")
+            or document is None or document.identity != route["artifact"]
+            or document.resource is not None or document.media_type != mime or art.get("mime") != mime
+            or (document.namespace,document.revision) != (namespace,revision)
+            or not 0 < document.size <= route["maximumBytes"] or document.sha256 != art.get("sha256")):
+        _fail("D13 retained bytes are not the conventional output of the observed native plan")
+    with reserved(budget,len(shown["text"])*4+4096):
+        raw_text = shown["text"].encode("utf-8")
+        budget.charge(work=len(raw_text))
+        text_bytes, text_hash = len(raw_text), sha256(raw_text).hexdigest()
+    with outcome.sources.read(document,budget) as raw:
+        decoded = independently_observe_text(raw,mime,
+            {"text":shown["text"],"textBytes":text_bytes,"textSha256":text_hash},budget)
+        if decoded["rawSha256"] != document.sha256 or decoded["rawBytes"] != document.size:
+            _fail("D13 independent reader returned another conventional document")
+    with reserved(budget,4096+truth["maximumEvents"]*512+truth["maximumEdges"]*32):
+        clock = independent_clock(body,truth,budget)
+    return {"schema":SCHEMA,"document":decoded,"storyClock":clock,"namespace":namespace,"revision":revision,
+            "originalAcceptedBranchOnly":True,"licensedNarrationEstablished":False,"qualityEstablished":False}
