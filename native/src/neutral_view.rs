@@ -976,7 +976,13 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
     let descriptor=describe(&snapshot,&if selected(s).is_some(){json!({"headerOnly":true})}else{json!({"section":section["id"]})},&grant)?;
     let _descriptor=grant.hold(value_memory(&[&descriptor])?)?;
     if descriptor["humanFacing"]==false{return Err("E_MACHINE_ONLY: Identification Taxonomy exposes native queries and operations".into());}
-    let held=value_memory(&[&snapshot,&descriptor])?.checked_add(196608).ok_or("E_LIMIT: retained layout metadata")?;
+    let matched=if section["id"]=="evolution"&&selected(s).is_none(){
+        grant.with_budget(|budget|s.matched_evolution_study(budget))?
+    }else{None};
+    let review_bytes=matched.as_ref().map(|view|value_memory(&[view])).transpose()?.unwrap_or(0);
+    let _review=grant.hold(review_bytes)?;
+    let held=value_memory(&[&snapshot,&descriptor])?.checked_add(196608).and_then(|n|n.checked_add(review_bytes))
+        .ok_or("E_LIMIT: retained layout metadata")?;
     let ui=Ui{session:s,grant:&grant,held,cancel:c};
     if u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(65536)).is_none_or(|n|n>available(s,held).unwrap_or(0)){return Err("E_RESOURCE_EXHAUSTED: native layout framebuffer".into());}
     grant.charge(u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(8)).ok_or("E_LIMIT: native layout initialization work")?)?;
@@ -1013,6 +1019,27 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
                 }
             }
         }else{
+            if let Some(view)=matched.as_ref(){
+                let _labels=grant.hold(review_bytes.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: Evolution labels")?)?;
+                let before=view["baseline"].as_str().ok_or("E_INTEGRITY: matched baseline")?;
+                let after=view["candidate"].as_str().ok_or("E_INTEGRITY: matched candidate")?;
+                let disposition=match view["disposition"].as_str(){
+                    Some("eligible")=>"Eligible under the frozen policy",
+                    Some("deferred_for_insufficient_independent_evidence")=>"Insufficient independent evidence",
+                    _=>"Failed or unverified requirement",
+                };
+                let message=format!("Independent review: {:.12} to {:.12}. Coverage {}. {}. {} Lower paired loss is better. Examples below are separate development evidence.",
+                    before,after,view["coverage"],disposition,if view["initialExperiment"]==true{"Initial comparison only; promotion prohibited."}else{"No promotion implied."});
+                y+=ui.paragraph(&mut f,[24.,y,available,height.max(560.)],&message,15.,INK)?;
+                for row in view["metrics"].as_array().ok_or("E_INTEGRITY: matched measures")?{
+                    grant.charge(1)?;
+                    let label=format!("{} / {}: {} (change {}, upper bound {}, {} groups). Metric bound {}.",
+                        row["metric"].as_str().unwrap_or(""),row["stratum"].as_str().unwrap_or(""),row["direction"].as_str().unwrap_or(""),
+                        row["pairedMean"],row["upperBound"],row["groups"],if row["pass"]==true{"met"}else{"not met"});
+                    y+=ui.paragraph(&mut f,[24.,y,available,height.max(560.)],&label,14.,INK)?;
+                }
+                y+=gap;
+            }
             if descriptor["profile"]=="E09"&&section["id"]=="laboratory"&&s.research_view_capability()["available"]==true{
                 let _scope=grant.hold(8192)?;
                 let mut research=action(&snapshot,"nativeResearchSurface");research["revision"]=snapshot["revision"].clone();

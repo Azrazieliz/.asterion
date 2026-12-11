@@ -3584,6 +3584,16 @@ async function showSection(id) {
   const content = await renderSections(state.file, id); if (generation !== state.generation) return; by("content").replaceChildren();
   if (state.file.missing?.length) by("content").append(el("p", "Required native content or operations for this section are unavailable in this revision.", "incomplete-note"));
   if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy"));
+  if(id==="evolution"&&state.file.matchedEvolution){
+    const m=state.file.matchedEvolution, panel=el("section",null,"card-body");
+    panel.append(el("h2","Independent matched review"),el("p","Baseline "+m.baseline+" → candidate "+m.candidate,"copy"),
+      el("p","Coverage "+m.coverage+". "+words(m.disposition)+". "+(m.initialExperiment?"Initial comparison only; promotion prohibited.":"No promotion implied."),"copy"),
+      el("p","Paired loss = candidate minus baseline. Lower is better. Statistical bounds are reported separately from the observed direction.","copy"));
+    for(const row of m.metrics)panel.append(el("p",row.metric+" / "+row.stratum+": "+row.direction+" ("+row.pairedMean+"), upper bound "+row.upperBound+
+      ", "+row.groups+" independent groups. Metric bound "+(row.pass?"met.":"not met."),"copy"));
+    panel.append(el("p","Review "+m.reviewDigest+". Development examples below are separate from protected evaluation.","caption"));
+    by("content").append(panel);
+  }
   if(id==="laboratory"){const scope=researchScope(state.file,state.capabilities?.research);if(scope){const panel=el("section",null,"card-body"),output=el("div");panel.append(button("Research series and review characters",()=>launchResearch(scope,output),"primary"),output);by("content").append(panel);}}
   by("content").append(content);
 }

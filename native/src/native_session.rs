@@ -1405,6 +1405,14 @@ impl NativeSession {
                     retained=retained.checked_add(extra).filter(|bytes|*bytes<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete derivative descriptor")?;
                     b.charge(extra.div_ceil(32)+1,0)?;result[key]=value.clone();
                 }}
+                if method=="derivativeDescribe"&&q["section"]=="evolution"&&!self.foreign_request(&q)&&
+                    q["hostView"]!=true&&q["outputView"]!=true&&q["headerOnly"]!=true{
+                    let cap=b.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: Evolution description")?;
+                    let _held=self.reserve_external(retained)?;
+                    if let Some(view)=b.with_memory_cap(cap,|b|self.matched_evolution_study(b))?{
+                        result["matchedEvolution"]=view;
+                    }
+                }
                 b.output(&result)?;
                 Ok(result)
             }

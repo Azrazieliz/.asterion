@@ -74,6 +74,11 @@ fn animation_overlap(left:u64,right:u64,offset:i64)->Result<[u64;3]>{
     if length>u64::from(u32::MAX)*50{return Err("E_LIMIT: shared Motion comparison transport clock".into());}
     Ok([u64::try_from(from)?,u64::try_from(from+offset)?,length])
 }
+fn sequence_comparison(snapshot:&Value,card:&Value,pair:&Value)->bool{
+    card["medium"]=="animation-study"||
+        (card["medium"]=="evolution"&&snapshot["profile"]=="E04"&&pair["matchedStudy"].is_object()&&
+         pair["before"].is_object()&&pair["after"].is_object()&&pair["alignment"]["offsetSeconds"].as_f64()==Some(0.))
+}
 fn active_pair<'a>(state:&'a Value,snapshot:&Value,id:&str,index:usize,left:&str,right:&str)->Option<&'a Value>{
     let pair=&state["animationStudyPair"];
     (pair["study"]==id&&pair["index"].as_u64()==Some(index as u64)&&pair["revision"]==snapshot["revision"]&&
@@ -177,7 +182,7 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     }
     let mut samples=[None,None];
     if let (Some(right),Some(pair))=(selected.right,selected.pair){
-        if card["medium"]=="animation-study"&&pair["alignment"].get("offsetSeconds").is_some(){
+        if sequence_comparison(snapshot,card,pair)&&pair["alignment"].get("offsetSeconds").is_some(){
             let (left,right)=(identity(selected.left,snapshot)?,identity(right,snapshot)?);
             let active=active_pair(&s.view_state,snapshot,id,index,left,right);
             let playing=active.is_some()&&s.view_state["playing"]==true;
@@ -239,7 +244,9 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,gran
         object(snapshot,left)?;if let Some(right)=selected.right{object(snapshot,identity(right,snapshot)?)?;}
         if q["operation"]=="point"{return images::pick(s,snapshot,&selected,id,index,q,grant,held,state,c);}
         if q["operation"]=="animation-compare"{
-            if card["medium"]!="animation-study"{return Err("E_SCOPE: paired Motion transport is confined to actual animation studies".into());}
+            if !selected.pair.is_some_and(|pair|sequence_comparison(snapshot,&card,pair)){
+                return Err("E_SCOPE: paired Motion transport is confined to actual animation studies".into());
+            }
             let candidate=selected.right.ok_or("E_TYPE: two actual Motion study outputs")?;
             for reference in [selected.left,candidate]{
                 if reference.get("projection").is_some()||reference.get("nativePath").is_some(){

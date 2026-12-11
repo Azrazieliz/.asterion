@@ -540,7 +540,92 @@ fn bind(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Value>
     Ok(value.clone())
 }
 
+// A display is not a new evaluation. Only a host-pinned checkpoint and its
+// separate independent signature can provide measured changes. Keep private
+// cases, allocation contents, grader inputs and proof material out of the UI.
+fn matched_measure(row:&Value)->Result<Value>{
+    let delta=finite(&row["pairedMean"])?;
+    let upper=finite(&row["upperBound"])?;
+    let count=row["groups"].as_u64().filter(|n|*n>0).ok_or("E_EVALUATION: actual independent groups")?;
+    let pass=row["pass"].as_bool().ok_or("E_EVALUATION: signed metric decision")?;
+    let (metric,stratum)=(operative::field(row,"metric")?,operative::field(row,"stratum")?);
+    if metric.is_empty()||stratum.is_empty()||upper<delta{return Err("E_EVALUATION: incomplete signed matched measure".into());}
+    Ok(json!({"metric":metric,"stratum":stratum,"groups":count,"pairedMean":delta,"upperBound":upper,"pass":pass,
+        "direction":if delta<0.{"lower loss"}else if delta>0.{"higher loss"}else{"unchanged loss"}}))
+}
+
 impl NativeSession{
+    pub(crate) fn matched_evolution_study(&self,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let Some(config)=self.task_runtime.as_ref().and_then(|v|v.get("evolution"))else{return Ok(None);};
+        let Some(selection)=config.get("matchedReviewStudy")else{return Ok(None);};
+        if self.output_only||!matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(3|4))){
+            return Ok(None);
+        }
+        if config["evolutionGrant"]!=true||self.source.reader.authority()!=AuthorityState::Authorized||
+            selection.as_object().is_none_or(|fields|fields.len()!=2){
+            return Err("E_PERMISSION: owner-granted exact matched study required".into());
+        }
+        let cycle=operative::field(selection,"cycle")?;
+        initial_cycle_access(config,cycle,"inspect")?;
+        let work=Work::open(config,cycle,false)?;
+        let owner=self.source.namespace();
+        let state=work.load_pin(operative::field(selection,"stateDigest")?,owner,&self.trust,b)?;
+        retained_cycle_scope(config,cycle,&state)?;
+        let held=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+        let _held=self.reserve_external(held)?;
+        let remaining=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: matched review state")?;
+        b.with_memory_cap(remaining,|b|{
+            let plan=&state["plan"];let holder=&state["review"];let envelope=&holder["review"];
+            let body=&envelope["body"];let decision=&body["decision"];
+            let baseline=matched_baseline_revision(&state).as_str().ok_or("E_EVIDENCE: exact matched baseline")?;
+            let candidate=operative::field(&state["candidate"],"revision")?;
+            let issuer=operative::field(&config["evaluator"],"namespace")?;
+            let evaluator=operative::field(&config["evaluator"],"revision")?;
+            if Digest::from_str(baseline)?==Digest::from_str(candidate)?||
+                (self.source.revision()!=baseline&&self.source.revision()!=candidate&&state["baseline"]!=self.source.revision())||
+                state["planDigest"]!=config["approvedPlanDigest"]||plan["ownerNamespace"]!=owner||
+                plan["evaluatorNamespace"]!=issuer||plan["scope"]!=config["authorizedScope"]||
+                plan["releasePolicy"]["evaluator_revision"]!=evaluator||issuer==owner||
+                envelope["issuer"]!=issuer||envelope["domain"]!="independent-review"||
+                body["namespace"]!=owner||body["scope"]!=plan["scope"]||body["evaluatorRevision"]!=evaluator||
+                body["truthRevision"]!=plan["releasePolicy"]["truth_revision"]||body["retiredToDevelopment"]!=true||
+                body["policyDigest"]!=plan["partition"]["policy_revision"]||decision["policy"]!=plan["releasePolicy"]["id"]||
+                [body,decision].iter().any(|r|r["baseline"]!=baseline||r["candidate"]!=candidate||r["allocation"]!=cycle){
+                return Err("E_INTEGRITY: matched study is outside the actual owner, pair, evaluator or frozen policy".into());
+            }
+            for (domain,input,expected) in [("owned-learning-plan",plan,&state["planDigest"]),
+                ("evidence-partition",&plan["partition"],&body["partitionDigest"]),
+                ("evaluator-record",envelope,&holder["reviewDigest"]),("independent-review",body,&envelope["digest"])]{
+                let scratch=operative::canonical_scratch(input,&mut |n|b.charge(n,0))?;
+                if scratch.checked_add(8192).is_none_or(|n|n>b.limits.memory_bytes){
+                    return Err("E_RESOURCE_EXHAUSTED: matched review verification".into());
+                }
+                let digest=operative::digest_metered(domain,input,&mut |n|b.charge(n,0))?;
+                if expected.as_str()!=Some(digest.as_str()){return Err("E_INTEGRITY: matched review digest".into());}
+                if domain=="independent-review"{
+                    b.charge(6_400_000,0)?;
+                    verify_statement_with(&self.trust,issuer,&envelope["proof"],||Ok(digest))?;
+                }
+            }
+            let rows=decision["metrics"].as_array().ok_or("E_EVALUATION: signed paired measures")?;
+            let coverage=finite(&decision["coverage"])?;
+            if !(0.0..=1.0).contains(&coverage)||!matches!(decision["disposition"].as_str(),
+                Some("eligible"|"deferred_for_insufficient_independent_evidence"|"failed_or_unverified_requirement")){
+                return Err("E_EVALUATION: independent coverage and disposition".into());
+            }
+            let extent=crate::native_program::value_bytes(decision,b.limits.memory_bytes,0)?
+                .checked_mul(3).and_then(|n|n.checked_add(32768)).filter(|n|*n<=b.limits.memory_bytes)
+                .ok_or("E_RESOURCE_EXHAUSTED: matched metric projection")?;
+            let _output=self.reserve_external(extent)?;b.charge(extent.div_ceil(16),0)?;
+            let mut measures=Vec::new();measures.try_reserve_exact(rows.len())?;
+            for row in rows{b.charge(1,0)?;measures.push(matched_measure(row)?);}
+            let mut view=json!({"baseline":baseline,"candidate":candidate,"reviewDigest":holder["reviewDigest"],
+                "coverage":coverage,"disposition":decision["disposition"],"initialExperiment":state["initialExperiment"].is_object()});
+            view["metrics"]=Value::Array(measures);
+            Ok(Some(view))
+        })
+    }
+
     fn cycle_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|v|v.get("evolution")).ok_or("E_PERMISSION: no host-granted native evolution runtime")?;
         if configuration["executionAuthorized"]!=true||configuration["evolutionGrant"]!=true||!self.compute||!self.edit||self.signing.is_none()||self.output_only{
@@ -936,6 +1021,18 @@ impl NativeSession{
 #[cfg(test)]
 mod numerical_rollback_fixture{
     use super::*;
+
+    #[test]
+    fn observed_loss_direction_is_neither_a_release_nor_a_statistical_verdict()->Result<()>{
+        let mut row=json!({"metric":"continuity","stratum":"turn","groups":2,"pairedMean":-0.25,
+            "upperBound":0.12,"pass":false,"privateCases":["not for display"]});
+        let view=matched_measure(&row)?;
+        assert_eq!(view["direction"],"lower loss");assert_eq!(view["pass"],false);
+        assert!(view.get("privateCases").is_none());
+        row["pairedMean"]=json!(0.1);assert_eq!(matched_measure(&row)?["direction"],"higher loss");
+        row["groups"]=json!(0);assert!(matched_measure(&row).is_err());
+        Ok(())
+    }
 
     #[test]
     fn compact_nexus_history_reopens_exact_legacy_and_compact_prefixes()->Result<()>{

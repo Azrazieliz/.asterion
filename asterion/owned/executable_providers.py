@@ -33,6 +33,52 @@ STUDY_ROLES = {
 }
 
 
+def _matched_evolution_pair(profile, pair, assembly, admitted, evidence):
+    """Reuse an admitted before/after study, never infer a grade from its labels."""
+    alignment = pair.get("alignment")
+    if profile not in ("E03", "E04") or not isinstance(alignment, dict) or "matchedRequestEvidence" not in alignment:
+        return None
+    root = alignment["matchedRequestEvidence"]
+    request = admitted.get(root) if isinstance(root, str) else None
+
+    def digest(value):
+        return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+    if not request or not digest(request.get("sha256")) or type(request.get("bytes")) is not int or request["bytes"] <= 0:
+        raise OwnedFault("unavailable_evidence", "A matched study needs the original admitted request bytes")
+    if profile == "E04" and (type(alignment.get("offsetSeconds")) not in (int, float) or alignment["offsetSeconds"] != 0):
+        raise OwnedFault("invalid_clock", "A matched sequence must start on its actual shared source clock")
+    mime = "model/gltf-binary" if profile == "E03" else "image/apng"
+    objects = assembly.records["objects"]
+    arms = []
+    for side in ("before", "after"):
+        ref = pair.get(side)
+        if not isinstance(ref, dict) or set(ref) - {"object", "label"} or not isinstance(ref.get("object"), str):
+            raise OwnedFault("incomplete_study", "Matched studies require two complete local native artifacts")
+        asset = objects.get(ref["object"], {}).get("payload", {})
+        resource = objects.get(asset.get("resource"), {}) if isinstance(asset.get("resource"), str) else {}
+        data = resource.get("payload", {})
+        origin = asset.get("provenance")
+        if resource.get("type") != "native:resource" or asset.get("mime") != mime or data.get("mime") != mime \
+                or not data.get("chunks") or type(data.get("size")) is not int or data["size"] <= 0 \
+                or data["size"] != asset.get("bytes") or not digest(asset.get("sha256")) or data.get("sha256") != asset["sha256"] \
+                or not isinstance(origin, dict) or origin.get("namespace") != assembly.namespace or not digest(origin.get("revision")) \
+                or origin.get("requestDigest") != request["sha256"] or origin.get("sealed") is not False \
+                or origin.get("partition") != "development" or type(origin.get("seed")) is not int or not 0 <= origin["seed"] < 2**64:
+            raise OwnedFault("unbound_study", "Only actual unsealed, request-bound development artifacts may be compared")
+        arms.append((ref["object"], origin["revision"], origin["seed"], asset["sha256"]))
+    before, after = arms
+    if before[0] == after[0] or before[1] == after[1] or before[2] != after[2]:
+        raise OwnedFault("mismatched_study", "Matched development outputs require distinct revisions and the same seed")
+    return {"label": "Matched development example", "description": "Same granted request and seed. Not protected evaluation.",
+        "before": {"object": before[0], "label": "Baseline " + before[1][:12]},
+        "after": {"object": after[0], "label": "Candidate " + after[1][:12]},
+        "alignment": {"offsetSeconds": 0} if profile == "E04" else {},
+        "matchedStudy": {"evidence": evidence, "requestEvidence": root, "requestDigest": request["sha256"],
+            "baseline": before[1], "candidate": after[1], "seed": before[2],
+            "beforeSha256": before[3], "afterSha256": after[3]}}
+
+
 def spatial_schema(limits):
     number = {"type": "number", "maxDigits": 20}
     integer = {"type": "integer", "minimum": 0, "maxDigits": 20}
@@ -2968,6 +3014,7 @@ class ExecutableNativeConstructor:
                 "inputSlots":[{"id":"evidence","label":"Authorized source evidence","acceptedMimeTypes":["image/png","audio/wav","video/mp4","model/gltf-binary","text/plain","application/json"],
                     "extensions":[],"required":False,"multiple":True,"maxBytes":configuration["maximum_evidence_bytes"],"nativeRoles":["evidence"]}],
                 "providerEffects":"host-authorized-acquisition-construction-and-publication"},role="executable.production")
+        matched=[]
         roles=set()
         for study in configuration["studies"]:
             source=actual.get(study["evidence"])
@@ -2986,6 +3033,9 @@ class ExecutableNativeConstructor:
                 for key in ("reference","generated","before","after"):
                     if key in pair:
                         pair[key]["object"]=mapping[pair[key]["object"]]
+                retained_pair=_matched_evolution_pair(item.derivative,pair,assembly,actual,study["evidence"])
+                if retained_pair is not None:
+                    matched.append(retained_pair)
             for demo in payload.get("demonstrations",()):
                 demo["object"]=mapping[demo["object"]]
             studies.append({"id":assembly.identity("study/"+study["id"]),"payload":payload,"operations":study["operations"]})
@@ -2995,6 +3045,7 @@ class ExecutableNativeConstructor:
         assembly.object("evolution/current","owned:evolution-evidence",{"title":"Acquired revision","status":"trained-candidate",
             "evidence":list(item.evidence_roots),"acquisitionComponents":assets.get("acquisition_components",[]),
             "independentAcceptance":"pending","sourceRevision":item.expected_revision,
+            **({"comparisons":matched,"brief":"Matched development artifacts only. Protected measurements require a separately granted independent review."} if matched else {}),
             "improvements":[],"regressions":[],"boundaries":configuration["declared_boundaries"]},role="executable.evolution")
         assembly.data={"domain":item.derivative,"architecture":spec.record(),"resourceProfiles":capacities,
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}

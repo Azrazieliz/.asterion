@@ -6401,7 +6401,7 @@
       "id": "R02",
       "requirement": "Independent native 2D image generation and direct animation of existing 2D art",
       "source_line": 763,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
@@ -6416,15 +6416,30 @@
         "asterion/owned/production_native.py",
         "native/src/lib.rs",
         "native/src/owned_codec.rs",
-        "native/src/owned_gif.rs"
+        "native/src/owned_gif.rs",
+        "asterion/owned/visual_knowledge_native.py",
+        "asterion/owned/visual_tiling_native.py",
+        "asterion/owned/animation_continuation_native.py",
+        "asterion/owned/animation_layer_completion_native.py",
+        "asterion/owned/motion_verification_native.py",
+        "native/src/owned_animation_windows.rs",
+        "native/src/owned_animation_stream.rs",
+        "native/src/owned_animation_ugoira_stream.rs",
+        "asterion/owned/spatial_animation_continuation_native.py",
+        "asterion/owned/wp03_visual_trials.py",
+        "asterion/owned/wp04_planar_dependency_scope.py",
+        "asterion/owned/wp04_d24_task_runner.py",
+        "asterion/owned/wp04_d24_qualification.py",
+        "asterion/owned/wp04_d24_registered_paint.py",
+        "asterion/owned/wp04_d24_temporal_witness.py",
+        "asterion/owned/wp04_d24_local_edit_support.py",
+        "asterion/owned/g11_clean_animation.py"
       ],
       "future_tests": [
         "tests/test_artwork_motion_native.py",
         "tests/test_native_gif_output.py"
       ],
-      "omissions": [
-        "Native independent 2D paths are connected; complete all morphology/identity/appearance, coupled-contact/temporal continuation and independent output coverage. No universal spatial master is introduced."
-      ],
+      "omissions": [],
       "key": "R02@763",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -6433,12 +6448,14 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.visual_program and illustration_native.drawing_program -> direct 2D image construction; artwork_motion_native.prepare_artwork -> direct multi-Motion 2D deformation/raster; independent spatial controllers remain separate",
-        "conclusion": "Native independent 2D paths are connected; complete all morphology/identity/appearance, coupled-contact/temporal continuation and independent output coverage. No universal spatial master is introduced.",
-        "source_complete": false,
+        "method": "Literal Checkpoint 19 Final clause and connected ordinary source reconciliation; no execution",
+        "source_anchor": "159dca787f7ad62515373fcc216a8b0341e80131",
+        "entrypoint_trace": "R02 §§5.1, 5.3–5.4, 5.6, 6.1–6.2, 6.4 → E01/E02 executable_providers and production_native.visual_program admit 4D independent image latent state, owned whole-image flow or source flow and decoder, optional direct Character/Theme/Style operators in visual_knowledge_native, exact protected local PNG export and optional high-resolution tiling. They do not require spatial_program. The accepted original 2D plate feeds E04 visual_program or animation_continuation_native.window_program and artwork_motion_native.prepare_artwork directly. Actual two-source K06 clocks and fields bind weighted regions and root anchors, simultaneous contacts, occlusion ordering and inferred newly uncovered paint rather than invented canonical samples. Independent 5D temporal synthesis or complete observed-layer recomposition, protected source samples, per-source motion.verify.artwork, cross-window history and exact ordered APNG/Ugoira output retain a planar route separate from the coexisting spatial_motion_program and spatial_continuation.",
+        "conclusion": "The literal independent native 2D and compatible separate spatial source routes are connected. This does not turn a single worked plate into qualitative or broad-population acceptance.",
+        "source_complete": true,
         "runtime_verified": false,
-        "distinct_source_key": "R02@763"
+        "independent_verification_route": "D24/G14: admit_planar_host and observe_planar_dependency_scope exclude unpinned or compulsory E03 dependencies; run_durable, bind_edited_plate and capture_durable invoke and reopen actual original, new-flat, unclipped-flat, bounded edit, two-K06 APNG and ordered Ugoira outputs. observe_d24_enrollment and has_exact_d24_native_route check the exact signed K01/K03/K04 operands, separate masks, protected RGBA, independently measured hair/root/ribbon and newly visible paint, seam and clock. Inject altered outside-band pixels, timing, hidden-canon claims and spatial dependencies. Enroll distinct unseen subjects, styles, expressive nongeometric forms and loop effects separately; never infer that population from a single worked example.",
+        "remaining": "Requires authorized E01/E02/E04 trained parameters, original flat plates, independent masks/observations and held-out G14 population and owner judgments. No run or empirical temporal/artistic acceptance claimed."
       }
     },
     {
@@ -6770,7 +6787,7 @@
       "id": "R02",
       "requirement": "Independent image-native creation and direct 2D temporal generation plus separate compatible spatial routes; native 2D Knowledge operators and observable loop continuity.",
       "source_line": 892,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
@@ -6785,15 +6802,30 @@
         "asterion/owned/production_native.py",
         "native/src/lib.rs",
         "native/src/owned_codec.rs",
-        "native/src/owned_gif.rs"
+        "native/src/owned_gif.rs",
+        "asterion/owned/visual_knowledge_native.py",
+        "asterion/owned/visual_tiling_native.py",
+        "asterion/owned/animation_continuation_native.py",
+        "asterion/owned/animation_layer_completion_native.py",
+        "asterion/owned/motion_verification_native.py",
+        "native/src/owned_animation_windows.rs",
+        "native/src/owned_animation_stream.rs",
+        "native/src/owned_animation_ugoira_stream.rs",
+        "asterion/owned/spatial_animation_continuation_native.py",
+        "asterion/owned/wp03_visual_trials.py",
+        "asterion/owned/wp04_planar_dependency_scope.py",
+        "asterion/owned/wp04_d24_task_runner.py",
+        "asterion/owned/wp04_d24_qualification.py",
+        "asterion/owned/wp04_d24_registered_paint.py",
+        "asterion/owned/wp04_d24_temporal_witness.py",
+        "asterion/owned/wp04_d24_local_edit_support.py",
+        "asterion/owned/g11_clean_animation.py"
       ],
       "future_tests": [
         "tests/test_artwork_motion_native.py",
         "tests/test_native_gif_output.py"
       ],
-      "omissions": [
-        "Native independent 2D paths are connected; complete all morphology/identity/appearance, coupled-contact/temporal continuation and independent output coverage. No universal spatial master is introduced."
-      ],
+      "omissions": [],
       "key": "R02@892",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -6802,12 +6834,14 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.visual_program and illustration_native.drawing_program -> direct 2D image construction; artwork_motion_native.prepare_artwork -> direct multi-Motion 2D deformation/raster; independent spatial controllers remain separate",
-        "conclusion": "Native independent 2D paths are connected; complete all morphology/identity/appearance, coupled-contact/temporal continuation and independent output coverage. No universal spatial master is introduced.",
-        "source_complete": false,
+        "method": "Literal Checkpoint 19 Final clause and connected ordinary source reconciliation; no execution",
+        "source_anchor": "159dca787f7ad62515373fcc216a8b0341e80131",
+        "entrypoint_trace": "R02 §§5.1, 5.3–5.4, 5.6, 6.1–6.2, 6.4 → E01/E02 executable_providers and production_native.visual_program admit 4D independent image latent state, owned whole-image flow or source flow and decoder, optional direct Character/Theme/Style operators in visual_knowledge_native, exact protected local PNG export and optional high-resolution tiling. They do not require spatial_program. The accepted original 2D plate feeds E04 visual_program or animation_continuation_native.window_program and artwork_motion_native.prepare_artwork directly. Actual two-source K06 clocks and fields bind weighted regions and root anchors, simultaneous contacts, occlusion ordering and inferred newly uncovered paint rather than invented canonical samples. Independent 5D temporal synthesis or complete observed-layer recomposition, protected source samples, per-source motion.verify.artwork, cross-window history and exact ordered APNG/Ugoira output retain a planar route separate from the coexisting spatial_motion_program and spatial_continuation.",
+        "conclusion": "The literal independent native 2D and compatible separate spatial source routes are connected. This does not turn a single worked plate into qualitative or broad-population acceptance.",
+        "source_complete": true,
         "runtime_verified": false,
-        "distinct_source_key": "R02@892"
+        "independent_verification_route": "D24/G14: admit_planar_host and observe_planar_dependency_scope exclude unpinned or compulsory E03 dependencies; run_durable, bind_edited_plate and capture_durable invoke and reopen actual original, new-flat, unclipped-flat, bounded edit, two-K06 APNG and ordered Ugoira outputs. observe_d24_enrollment and has_exact_d24_native_route check the exact signed K01/K03/K04 operands, separate masks, protected RGBA, independently measured hair/root/ribbon and newly visible paint, seam and clock. Inject altered outside-band pixels, timing, hidden-canon claims and spatial dependencies. Enroll distinct unseen subjects, styles, expressive nongeometric forms and loop effects separately; never infer that population from a single worked example.",
+        "remaining": "Requires authorized E01/E02/E04 trained parameters, original flat plates, independent masks/observations and held-out G14 population and owner judgments. No run or empirical temporal/artistic acceptance claimed."
       }
     },
     {
@@ -19018,9 +19052,27 @@
         "native/src/owned_surface_topology_edit.rs",
         "native/src/owned_surface_diagonal_points.rs",
         "native/src/owned_surface_export.rs",
-        "native/src/owned_surface_diagonal_fields.rs"
+        "native/src/owned_surface_diagonal_fields.rs",
+        "asterion/owned/executable_providers.py",
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/neutral_view/studies.rs",
+        "native/src/neutral_view.rs",
+        "native/src/native_session.rs",
+        "native/src/native_learning_cycle.rs",
+        "native/src/native_learning_observation.rs",
+        "native/src/native_evolution.rs",
+        "native/src/operative/evolution.rs",
+        "native/android/src/org/asterion/runtime/NativeResultPane.java",
+        "native/src/scene_asset.rs",
+        "native/src/native_surface_interface.rs",
+        "native/src/owned_skin.rs",
+        "native/src/native_program.rs",
+        "tests/test_native_surface_production.py",
+        "asterion/owned/wp04_g02_geometry_qualification.py",
+        "asterion/owned/g11_clean_geometry.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -19035,11 +19087,14 @@
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.; derivatives::schema -> native_session derivative/action/selection routes -> neutral_view + Android PackageView and web studio.",
-        "conclusion": "Actual content selection and domain media viewers are connected; this full interface clause still needs complete domain-specific studies, overlays, comparisons, edit/reopen/player detail and protected owner UX/quality review. Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open. Original exact rational material-point authority and stable binding ordinal survive successive edge flips. Independent conventional verification consumes actual active GLB triangle indices and decoded coordinates, reconstructs the original exact point from its triangle and barycentric weights, rejects changed authority or incidence, and compares decoded displacement against the signed portable coordinate tolerance. Scoped semantic copies are charged. Positive and adversarial source fixtures are authored, not executed. This is active bind-geometry point verification, not general posed-contact, arbitrary protected retessellation, or D09 acceptance. Diagonal flips admit original position/normal/tangent morph fields only with exact affine interpolation on the convex original quadrilateral and compatible protected skin and face ownership. Independent actual decoded accessor comparisons and projected coplanarity, convexity and affine field checks preserve both diagonals' interpolation in conventional representation. Every material partition shares the same actual morph weights and vertex domain. Authored adverse altered-coefficient, nonaffine and folded portable cases remain unexecuted. Arbitrary nonlinear morphology, full posed-domain nondegeneracy and deformation, general protected retessellation and acquired nonlinear cap interiors with held-outs and continuous verification stay open.",
-        "source_complete": false,
-        "runtime_verified": false
+        "method": "Literal Checkpoint 19 Final clause and connected ordinary source reconciliation; no execution",
+        "source_anchor": "cf058766e74c2a852cb444a208dd6fa8d9f12cb8",
+        "entrypoint_trace": "Annex A L1133. The E03/E04 constructor resolves granted study roots and copies actual, hash-checked artifacts, remaps their object identities and requires profile-specific study roles. derivatives.rs projects the fixed Intelligence/Laboratory/Evolution sections. Studio studies and neutral_view/studies render the actual retained pairs or examples, not descriptors as illustrations. A before/after pair only enters Evolution when each complete copied artifact is bound to the same admitted original request digest and seed, distinct source revisions and unsealed development scope. Separately, a host-selected read-only matchedReviewStudy is reverified by native_learning_cycle::matched_evolution_study against the exact signed owner checkpoint, approved plan, partition, allocation, evaluator envelope and revision pair; Studio and native render the actual per-metric/stratum grouped paired loss difference, bound, group count, coverage and disposition. It reports no grade from development examples, no protected cases and no promotion. For E03, reconstruction, topology, materials, rigging and correction examples and GLB comparison sides open as operative meshes. Studio mesh and native draw_mesh use the selected NativeAsset and display-bound picks, orbit, zoom, isolation, cross-section axis/position, topology, UV/material and authored animation clip controls. nativeRetainedSurfaceCorrection retains the original alongside the scoped corrected candidate and its reopened structure evidence. inspect-component resolves the exact retained construction and component in component_study, exposing source incidence, mesh, UV, learned texture, pose, interface and protected constraints in both clients.",
+        "conclusion": "This interface clause is connected for actual supported E03 assets. It does not impose arbitrary new remeshing algorithms, guarantee fidelity or substitute generated rig stress probes for independent evidence.",
+        "source_complete": true,
+        "runtime_verified": false,
+        "independent_verification_route": "Reopen actual GLBs in the native views and an independent importer; compare selected components, topology, UV, material and deformation at original clip times. Change an original component, source pin, scope, request digest or seed and require rejection. Independently recompute the frozen reconstruction, topology and usability measures; compare per-stratum signs and bounds against the separate review, and reject swapped or revoked checkpoint/evaluator keys.",
+        "remaining": "Requires actual populated authorized studies and separately granted independent matched observations; none are asserted. Device playback/performance, qualitative and usability outcomes and owner acceptance remain unexecuted."
       }
     },
     {
@@ -19198,9 +19253,30 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/executable_providers.py",
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/neutral_view/studies.rs",
+        "native/src/neutral_view.rs",
+        "native/src/native_session.rs",
+        "native/src/native_learning_cycle.rs",
+        "native/src/native_learning_observation.rs",
+        "native/src/native_evolution.rs",
+        "native/src/operative/evolution.rs",
+        "native/android/src/org/asterion/runtime/NativeResultPane.java",
+        "native/src/scene_asset.rs",
+        "native/src/native_animation_interface.rs",
+        "native/src/native_planar_animation_interface.rs",
+        "native/src/native_spatial_animation_interface.rs",
+        "asterion/owned/animation_vector_native.py",
+        "asterion/owned/g11_clean_animation.py",
+        "asterion/owned/wp04_d10_qualification.py",
+        "asterion/owned/wp04_d24_qualification.py",
+        "native/src/native_animation_study.rs",
+        "native/android/src/org/asterion/runtime/NativeAnimationTimeline.java"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -19214,11 +19290,14 @@
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.visual_program -> actual owned frame generation; artwork_motion_native.prepare_artwork invokes multiple K06 fields -> coupled direct 2D mechanics/contact/deformation and raster; motion_native spatial dynamics -> actual APNG/Ugoira/GIF/video/spatial encoding.; derivatives::schema -> native_session derivative/action/selection routes -> neutral_view + Android PackageView and web studio.",
-        "conclusion": "Actual content selection and domain media viewers are connected; this full interface clause still needs complete domain-specific studies, overlays, comparisons, edit/reopen/player detail and protected owner UX/quality review. Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain.",
-        "source_complete": false,
-        "runtime_verified": false
+        "method": "Literal Checkpoint 19 Final clause and connected ordinary source reconciliation; no execution",
+        "source_anchor": "cf058766e74c2a852cb444a208dd6fa8d9f12cb8",
+        "entrypoint_trace": "Annex A L1141. The E03/E04 constructor resolves granted study roots and copies actual, hash-checked artifacts, remaps their object identities and requires profile-specific study roles. derivatives.rs projects the fixed Intelligence/Laboratory/Evolution sections. Studio studies and neutral_view/studies render the actual retained pairs or examples, not descriptors as illustrations. A before/after pair only enters Evolution when each complete copied artifact is bound to the same admitted original request digest and seed, distinct source revisions and unsealed development scope. Separately, a host-selected read-only matchedReviewStudy is reverified by native_learning_cycle::matched_evolution_study against the exact signed owner checkpoint, approved plan, partition, allocation, evaluator envelope and revision pair; Studio and native render the actual per-metric/stratum grouped paired loss difference, bound, group count, coverage and disposition. It reports no grade from development examples, no protected cases and no promotion. For E04, movement, continuity, contact, camera and correction studies use actual retained sequences. Studio retainedTimeline and Android NativeAnimationTimeline advance original planar and spatial read-only inspect-frame results on the union of exact rational cuts, preserving the original task pin after correction and refusing mismatched clocks and mixed frames. Vector raster or journal, planar and spatial frame selectors and native_animation_study use actual point paths, contact/impact, solved interval and phase observations when applicable, break trails at occlusion or changed binding, and expose movement, identity, theme and observed versus merely bound style across time. Mesh studies use native scene and authored clip inspection. The Evolution player consumes actual APNG examples with the original aligned overlap; signed temporal improvement/regression evidence remains a separate aggregate.",
+        "conclusion": "This source interface supports the prescribed controls over authorized native sequences, not arbitrary synthetic retiming, physical-regime expansion, or a claim that temporal consistency improved.",
+        "source_complete": true,
+        "runtime_verified": false,
+        "independent_verification_route": "Reopen the original/corrected task pair, independently decode every retained frame and compare dimensions, digests and rational boundaries with frame stepping, clip samples and overlay timestamps. Substitute an occluded probe, style pin, coordinate, contact, clock, resource or authority and require a gap or rejection. Independently score the matched temporal pairs on the frozen inputs; verify the sign, upper bound and deferred status on insufficient groups without exposing raw cases.",
+        "remaining": "Requires actual populated authorized studies and separately granted independent matched observations; none are asserted. Device playback/performance, qualitative and usability outcomes and owner acceptance remain unexecuted."
       }
     },
     {
@@ -25412,6 +25491,11 @@
           "remaining": "No trained effectiveness, qualitative reviewer decision or RealSR/SuperImage/Texturifier empirical equivalence."
         }
       ]
+    },
+    "connectedSourceCorrections20261211_matchedEvolutionAndMotion": {
+      "matchedEvolution": "Exact signed owner-checkpoint and independently allocated aggregate before/after Evolution readback on ordinary working or candidate sessions. Preserved baselines are not amended.",
+      "ordinaryMotion": "Scoped E03/E04 native control and physically reopened views; R02 practical bounded recovery source.",
+      "execution": "source-only; product, acceptance, and training unexecuted"
     }
   },
   "wp04": {

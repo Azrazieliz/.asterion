@@ -31,6 +31,42 @@ def test_owned_surface_texture_profile_requires_bounded_exact_dimensions_and_sch
             texture_policy({**profile,**patch},spec,4096)
 
 
+@pytest.mark.parametrize("profile,mime", [("E03","model/gltf-binary"), ("E04","image/apng")])
+def test_evolution_binding_rejects_relabelled_sides_and_cannot_issue_a_grade(profile,mime):
+    # Binding policy only, not a decoder test or an empirical case.
+    from types import SimpleNamespace
+    from asterion.owned.executable_providers import _matched_evolution_pair
+    objects={}
+    admitted={"request":{"sha256":"a"*64,"bytes":42}}
+    assembly=SimpleNamespace(namespace="subject",records={"objects":objects})
+    pair={"alignment":{"matchedRequestEvidence":"request","offsetSeconds":0},
+          "before":{"object":"left"},"after":{"object":"right"},"improvements":["untrusted grade"]}
+    for side,revision in [("left","1"*64),("right","2"*64)]:
+        objects[side]={"payload":{"resource":side+"-resource","mime":mime,"sha256":"b"*64,"bytes":9,
+            "provenance":{"namespace":"subject","revision":revision,"requestDigest":"a"*64,
+                "sealed":False,"partition":"development","seed":12}}}
+        objects[side+"-resource"]={"type":"native:resource","payload":{"mime":mime,"sha256":"b"*64,"size":9,"chunks":["policy-only"]}}
+    def bind():
+        return _matched_evolution_pair(profile,pair,assembly,admitted,"study")
+    assert bind()["matchedStudy"]["candidate"]=="2"*64 and "improvements" not in bind()
+    origin=objects["right"]["payload"]["provenance"]
+    for field,value in [("seed",13),("partition","sealed"),("sealed",True),("requestDigest","f"*64),
+            ("revision","1"*64),("namespace","other")]:
+        old=origin[field]
+        origin[field]=value
+        with pytest.raises(OwnedFault):
+            bind()
+        origin[field]=old
+    if profile=="E04":
+        pair["alignment"]["offsetSeconds"]=0.01
+        with pytest.raises(OwnedFault):
+            bind()
+        pair["alignment"]["offsetSeconds"]=0
+    objects["left-resource"]["payload"]["sha256"]="c"*64
+    with pytest.raises(OwnedFault):
+        bind()
+
+
 def digest_file(path):
     digest=sha256()
     with Path(path).open("rb") as source:
