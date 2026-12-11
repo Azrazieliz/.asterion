@@ -13,9 +13,29 @@ pub(super) struct Capture {
     pub chunk_bytes:u64,pub maximum_file_bytes:u64,pub maximum_work:u64,pub expected_revision:Option<String>,
 }
 
+// The charge includes one byte of allowance for observing EOF. Reopening an
+// authenticated retained package instead meters the package reads it actually
+// performs and must not require this separate incoming-payload allowance.
+fn admit_original_payload_read(expected:u64,budget:&Budget<'_>)->Result<()> {
+    if expected.checked_add(1).is_none_or(|bytes|bytes>budget.limits.read_bytes.saturating_sub(budget.read_bytes)){
+        return Err("E_RESOURCE_EXHAUSTED: selected original payload and EOF read grant".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod future_original_authority_tests{
     use super::*;
+    #[test]fn full_original_payload_admits_exact_bytes_and_the_final_eof_probe(){
+        let cancel=AtomicBool::new(false);
+        let mut limits=operative::Limits::default();limits.read_bytes=1001;
+        let mut budget=Budget::new(limits,&cancel);
+        assert!(admit_original_payload_read(1000,&budget).is_ok());
+        assert!(admit_original_payload_read(1001,&budget).is_err());
+        assert!(admit_original_payload_read(u64::MAX,&budget).is_err());
+        budget.charge(0,1).unwrap();
+        assert!(admit_original_payload_read(1000,&budget).is_err());
+    }
     #[test]fn cached_bytes_do_not_extend_an_expired_original_grant(){assert!(original_live(Some(&json!({"expiresAtEpochMs":0}))).is_err());}
     #[test]fn original_receipt_cannot_change_its_expected_byte_identity(){
         let query=json!({"expectedSha256":"expected-fixture-byte-identity","sourceReceipt":{"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false,"originalBytes":18,"mime":"image/png","originalSha256":"other"}});
@@ -315,8 +335,8 @@ impl NativeSession{
         if q["sourceReceipt"]["contract"]=="asterion.web-original/1"&&capture.is_none(){return Err("E_PERMISSION: web source capture needs its authenticated native research reservation".into());}
         let original=original_receipt(q,expected,mime)?;
         let maximum=q["maximumBytes"].as_u64().unwrap_or(8u64<<30);
-        if ((!before.is_file())&&!(sequential&&original.is_some()))||expected>maximum||expected>budget.limits.read_bytes.saturating_sub(budget.read_bytes){
-            return Err("E_RESOURCE_EXHAUSTED: selected original type/extent/read grant".into());
+        if ((!before.is_file())&&!(sequential&&original.is_some()))||expected>maximum{
+            return Err("E_RESOURCE_EXHAUSTED: selected original type/extent grant".into());
         }
         let available=budget.limits.memory_bytes.min(self.available_memory()?);
         if let Some(capture)=capture{if capture.path.exists(){
@@ -330,8 +350,9 @@ impl NativeSession{
             let observed_metadata=snapshot.record("objects",&capture.metadata.to_string(),budget)?.ok_or("E_INCOMPLETE: retained original metadata")?;
             if observed_metadata!=metadata_record(capture.metadata,receipt)?{return Err("E_STALE: retained paired source metadata changed".into());}
             let metadata_digest=json!(operative::digest("native-acquisition-native-record",&observed_metadata)?);original_live(original.as_ref())?;
-            return self.register_original(q,budget,capture.namespace,capture.object,source,trust,&signing,original.as_ref(),Some(capture),mime,expected,operative::field(q,"expectedSha256")?,metadata_digest,&capture.path);
+            return self.register_original(q,budget,capture.namespace,capture.object,source,trust,&signing,original.as_ref(),Some(capture),mime,expected,operative::field(q,"expectedSha256")?,metadata_digest,&capture.path,false);
         }}
+        admit_original_payload_read(expected,budget)?;
         let block_bytes=if let Some(capture)=capture{if capture.chunk_bytes>available/64{return Err("E_RESOURCE_EXHAUSTED: exact acquisition source chunk layout requires its declared working memory".into());}capture.chunk_bytes}else{(1u64<<20).min(available/64)};
         if block_bytes<4096{return Err("E_RESOURCE_EXHAUSTED: selected original streaming buffer".into());}
         let chunks_count=expected.div_ceil(block_bytes);
@@ -417,11 +438,11 @@ impl NativeSession{
             }else{budget.check()?;std::fs::hard_link(&file,&capture.path)?;operative::durable::sync_directory(capture.path.parent().ok_or("E_PATH: acquisition source cache")?)?;}
             capture.path.clone()
         }else{file.clone()};
-        let result=self.register_original(q,budget,namespace,id,source,trust,&signing,original.as_ref(),capture,mime,size,&sha256,metadata_digest,&retained_path)?;
+        let result=self.register_original(q,budget,namespace,id,source,trust,&signing,original.as_ref(),capture,mime,size,&sha256,metadata_digest,&retained_path,true)?;
         if let Some(directory)=directory{self.incoming.push(directory);}Ok(result)
     }
     fn register_original(&mut self,q:&Value,budget:&mut Budget<'_>,namespace:NamespaceId,id:SemanticId,source:Arc<Reader>,trust:TrustedKeys,signing:&ed25519_dalek::SigningKey,
-        original:Option<&Value>,capture:Option<&Capture>,mime:&str,size:u64,sha256:&str,metadata_digest:Value,retained_path:&Path)->Result<Value>{
+        original:Option<&Value>,capture:Option<&Capture>,mime:&str,size:u64,sha256:&str,metadata_digest:Value,retained_path:&Path,payload_read:bool)->Result<Value>{
         let revision=source.revision();let available=budget.limits.memory_bytes.min(self.available_memory()?);let request_memory=crate::native_program::value_bytes(q,available,0)?.checked_mul(3).ok_or("E_LIMIT: input request workspace")?;
         budget.charge(6_400_000,0)?;
         let lease_suffix=if let Some(receipt)=original{operative::digest("nexus-source-live-grant",receipt)?}else{String::new()};
@@ -446,7 +467,8 @@ impl NativeSession{
         let mut result=json!({"namespace":namespace.to_string(),"revision":revision.to_string(),"object":id.to_string(),"resource":id.to_string(),"mime":mime,"size":size,"sha256":sha256,
             "native_type":"native:resource","lease":lease.id,"lease_epoch":lease.epoch,"generation":generation,"selector":"",
             "filename":q["filename"],"manifestChunk":source.manifest().chunk_digest()?.to_string(),"state":"observed_input","receiverUnchanged":true,
-            "retainedNativeBytes":source.commit().committed_end,"metadataObject":capture.map(|v|v.metadata.to_string()),"metadataDigest":metadata_digest,"sourceGrantExpires":lease.expires});
+            "retainedNativeBytes":source.commit().committed_end,"originalPayloadBytesRead":if payload_read{size}else{0},
+            "nativeInputPackageBuilt":payload_read,"metadataObject":capture.map(|v|v.metadata.to_string()),"metadataDigest":metadata_digest,"sourceGrantExpires":lease.expires});
         budget.output(&result)?;budget.check()?;
         clips.insert((self.source.namespace().into(),self.source.revision().into(),namespace.to_string(),revision.to_string()),policy);drop(clips);drop(book);
         self.trust=Arc::new(trust);self.dependencies.insert(namespace.to_string(),source.clone());
