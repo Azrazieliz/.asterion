@@ -287,6 +287,7 @@ class FullProductValidation:
                 from .g11_clean_style import OUTPUT as G11_STYLE_OUTPUT, observe_retained as observe_clean_style
                 from .g11_clean_artist import OUTPUT as G11_ARTIST_OUTPUT, observe_retained as observe_clean_artist
                 from .g11_clean_identification import OUTPUT as G11_IDENTIFICATION_OUTPUT, observe_retained as observe_clean_identification
+                from .g11_clean_creator import OUTPUT as G11_SUCCESSOR_OUTPUT, observe_retained as observe_clean_successor
                 process_trials = request.get("processTrials", {})
                 if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
@@ -709,6 +710,8 @@ class FullProductValidation:
                                         output_key,observe_clean=G11_ARTIST_OUTPUT,observe_clean_artist
                                     elif "identification" in g11_created:
                                         output_key,observe_clean=G11_IDENTIFICATION_OUTPUT,observe_clean_identification
+                                    elif "successor" in g11_created:
+                                        output_key,observe_clean=G11_SUCCESSOR_OUTPUT,observe_clean_successor
                                     elif "motion" in g11_created:
                                         output_key,observe_clean=G11_MOTION_OUTPUT,observe_clean_motion
                                     elif "taxonomy" in g11_created:

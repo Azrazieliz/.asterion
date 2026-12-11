@@ -210,9 +210,11 @@ def execute_identification(runner, child_file, scope, deadline, artifacts):
             dispatched = steps["operate"]["observation"]
             image = trial.outputs.get(ORIGINAL)
             pin = scope["source"]
-            if (not isinstance(source, dict) or not _identity(source.get("resource"), child_file.namespace)
+            if (not isinstance(source, dict) or not _owner(source.get("namespace")) or source["namespace"] == child_file.namespace
+                    or not _sha(source.get("revision")) or not _identity(source.get("resource"), source["namespace"])
+                    or source.get("state") != "observed_input" or source.get("sha256") != pin["sha256"] or source.get("size") != pin["size"]
                     or image is None or image.media_type != "image/png" or image.size != pin["size"] or image.sha256 != pin["sha256"]
-                    or (image.namespace, image.revision) != (child_file.namespace, child_file.revision)
+                    or (image.namespace, image.revision) != (source["namespace"], source["revision"])
                     or imported.get("hostBinding") != scope["hostBinding"] or imported.get("requestDigest") != digest(_import(scope))
                     or imported.get("resultDigest") != digest(source) or dispatched.get("actualNativeDispatch") is not True
                     or dispatched.get("nativeOperation") != scope["operation"] or dispatched.get("sourceNamespace") != child_file.namespace
@@ -224,7 +226,7 @@ def execute_identification(runner, child_file, scope, deadline, artifacts):
                 physical = runner._capture(raw, identity=ORIGINAL, role=runner.primary, media_type="image/png")
                 if physical.sha256 != pin["sha256"] or physical.size != pin["size"]:
                     _fail("Retained E08 original does not match the actual native source read")
-                artifacts[ORIGINAL] = replace(physical, namespace=child_file.namespace, revision=child_file.revision)
+                artifacts[ORIGINAL] = replace(physical, namespace=source["namespace"], revision=source["revision"])
             observed = _observe(steps["operate"]["result"], child_file.namespace, scope, source, runner.budget)
             return {**observed, "originalArtifact": ORIGINAL, "sourceHandle": source}, {"import": imported, "operate": dispatched}
 
@@ -246,8 +248,10 @@ def observe_retained(outcome, route, budget):
         _fail("Retained E08 does not establish exact source and actual clean dispatch")
     source = actual.get("sourceHandle")
     imported, dispatched = (receipts[key] for key in ("import", "operate"))
-    if (not isinstance(source, dict) or not _identity(source.get("resource"), namespace)
-            or imported.get("hostBinding") != scope["hostBinding"] or imported.get("requestDigest") != digest(_import(scope))
+    if (not isinstance(source, dict) or not _owner(source.get("namespace")) or source["namespace"] == namespace
+            or not _sha(source.get("revision")) or not _identity(source.get("resource"), source["namespace"])
+            or source.get("state") != "observed_input" or source.get("sha256") != scope["source"]["sha256"]
+            or source.get("size") != scope["source"]["size"] or imported.get("hostBinding") != scope["hostBinding"] or imported.get("requestDigest") != digest(_import(scope))
             or imported.get("resultDigest") != digest(source) or dispatched.get("actualNativeDispatch") is not True or dispatched.get("nativeOperation") != scope["operation"]
             or dispatched.get("sourceNamespace") != namespace or dispatched.get("sourceRevision") != revision
             or dispatched.get("requestDigest") != digest(_request(scope, revision, source))):
@@ -256,7 +260,7 @@ def observe_retained(outcome, route, budget):
     groups = actual.get("subjects")
     if (original is None or actual.get("originalArtifact") != ORIGINAL or original.sha256 != pin["sha256"]
             or original.size != pin["size"] or original.media_type != "image/png"
-            or (original.namespace, original.revision) != (namespace, revision)
+            or (original.namespace, original.revision) != (source["namespace"], source["revision"])
             or actual.get("canonicalIdentityAcceptanceEstablished") is not False
             or actual.get("imageOrder") != truth["familyOrders"]["image"]
             or not isinstance(groups, list) or len(groups) != len(truth["subjects"])):

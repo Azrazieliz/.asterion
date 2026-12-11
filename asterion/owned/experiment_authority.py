@@ -64,7 +64,7 @@ OPERATIONS = {
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
     "nativeLearningCycle": {"start", "advance", "inspect", "cancel"},
     "nativeReview": {"result"},
-    "nativeCreator": {"start", "advance", "inspect", "preview", "cancel"},
+    "nativeCreator": {"start", "advance", "inspect", "preview", "cancel", "successorEvidence"},
     "nativeOriginalCharacter": {"prepare", "start", "inspect", "advance", "cancel", "preview"},
     "nativeCollection": {"start", "inspect", "enumerate", "advance", "list", "pause", "resume", "cancel", "recover", "retry", "inspectEntry", "sweep"},
     # Canonical submission/admission is intentionally excluded from the
@@ -84,7 +84,7 @@ READ_ONLY = {
     "nativeImport": {None},
     "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect"},
     "nativeReview": {"result"},
-    "nativeCreator": {"inspect", "preview"},
+    "nativeCreator": {"inspect", "preview", "successorEvidence"},
     "nativeOriginalCharacter": {"prepare", "inspect", "preview"},
     "nativeCollection": {"inspect", "list"},
     "nativeResearch": {"inspect", "sourceRequirements"},

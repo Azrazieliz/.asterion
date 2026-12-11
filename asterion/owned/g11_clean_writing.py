@@ -121,7 +121,7 @@ def execute(runner, role, step, results, artifacts, deadline):
     from .native_experiments import ExperimentFile, NativeExperimentSession
     from . import (g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual,
                    g11_clean_taxonomy, g11_clean_motion,
-                   g11_clean_character, g11_clean_methodology, g11_clean_theme, g11_clean_style, g11_clean_artist, g11_clean_identification)
+                   g11_clean_character, g11_clean_methodology, g11_clean_theme, g11_clean_style, g11_clean_artist, g11_clean_identification, g11_clean_creator)
     capture = step.get("created", {}).get("observedStep")
     kind=step.get("kind")
     extra={g11_clean_character.KIND:("K01","character",g11_clean_character),
@@ -129,7 +129,8 @@ def execute(runner, role, step, results, artifacts, deadline):
            g11_clean_theme.KIND:("K03","theme",g11_clean_theme),
            g11_clean_style.KIND:("K04","style",g11_clean_style),
            g11_clean_artist.KIND:("K05","artist",g11_clean_artist),
-           g11_clean_identification.KIND:("E08","identification",g11_clean_identification)}
+           g11_clean_identification.KIND:("E08","identification",g11_clean_identification),
+           g11_clean_creator.KIND:("E09","successor",g11_clean_creator)}
     if kind in extra:
         desired_profile,key,module=extra[kind]
         operation=module.validate_step(step,capture,role)
@@ -243,6 +244,8 @@ def execute(runner, role, step, results, artifacts, deadline):
                     observed_output={"styleObservation":g11_clean_style.capture_style(dispatched["result"],operation,runner.budget)}
                 elif desired_profile=="K05":
                     observed_output={"artistObservation":g11_clean_artist.capture_artist(dispatched["result"],operation,runner.budget)}
+                elif desired_profile=="E09":
+                    observed_output={"successorObservation":g11_clean_creator.capture_successor(dispatched["result"],operation,runner,role,results,physical,deadline)}
                 elif desired_profile=="K06":
                     observed_output={"motionObservation":g11_clean_motion.capture_motion(dispatched["result"],operation,runner.budget)}
                 elif desired_profile in {"E01","E02"}:
