@@ -3,7 +3,7 @@
 //! https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
 //! VP8L uses bounded entropy history and transform maps; VP8 uses rolling
 //! macroblock rows, bounded arithmetic partitions and synchronized alpha.
-use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation_details}};
+use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,RasterExtent,exif_presentation_details}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -394,6 +394,20 @@ fn digest(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<
     }
     Ok(format!("{:x}",hash.finalize()))
 }
+/// Use the same still-image RIFF/VP8/VP8L and EXIF layout admission as
+/// raster decoding, then hash the original without decoding its entropy.
+pub(crate) fn probe_webp_extent(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<RasterExtent>{
+    b.with_live_scope(|b|{
+        b.reserve(72<<10)?;
+        let layout=layout(source,maximum,b,c)?;
+        let digest=digest(source,b,c)?;
+        let(w,h)=if layout.orientation>=5{(layout.height,layout.width)}else{(layout.width,layout.height)};
+        Ok(RasterExtent{extent:[u32::try_from(w)?,u32::try_from(h)?],depth:8,digest,
+            srgb_intent:layout.srgb_intent,icc_present:layout.icc_present,png_color:None,
+            other_color_metadata:layout.other_color_metadata})
+    })
+}
+
 /// None identifies an admitted lossy VP8 picture. Its caller may explicitly
 /// use the pre-existing nonstreamed compatibility path; it must not claim
 /// the lossless bounded mechanism decoded it.

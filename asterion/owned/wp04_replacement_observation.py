@@ -3,6 +3,7 @@ from fractions import Fraction
 import math
 from .conformance import rational
 from .contracts import OwnedFault
+from .d19_numerical_certificate import SCHEMA as FIXED_CERTIFICATE, binary_points, certified_error, fixed_law, fixed_transform
 from .native_experiments import exact_pointer
 
 
@@ -59,13 +60,9 @@ def observe_motion_replacement(native,reference,budget):
     alternative=reference["unfamiliar"]
     if not isinstance(alternative,dict) or set(alternative)!={"phase","position","velocity","role"}:
         fail("D19 unfamiliar motion requires its own independent actual mechanical witness")
-    # Independent derivative for (Rz(theta) p), not a second invocation of
-    # either tested E04 point-transform contract.
-    angle=.1*math.sin(2*math.pi*float(phase))
-    rate=.1*math.pi*math.cos(2*math.pi*float(phase))
-    x,y=.40*math.cos(angle),.40*math.sin(angle)
-    expected=(x,y,0.)
-    expected_derivative=(-y*rate,x*rate,0.)
+    # Exact independent enclosures for the stipulated fixed position and
+    # derivative; neither production transform nor floating trig is reused.
+    expected,expected_derivative=fixed_transform((.40,0.,0.),fixed_law(budget),budget)
     recorded={}
     max_position=0.
     max_velocity=0.
@@ -88,10 +85,14 @@ def observe_motion_replacement(native,reference,budget):
                 or not isinstance(support.get("lease"),str) or not support["lease"]):
             fail("D19 actual retained native Motion object/lease was not recorded", step=name)
         actual_pos,actual_vel=vector(record.get("position")),vector(record.get("velocity"))
-        selected=alternative if name=="unfamiliar" else {"phase":reference["phase"],"position":list(expected),
-                    "velocity":list(expected_derivative),"role":role}
-        position_error=vec_error(actual_pos,vector(selected["position"]))
-        velocity_error=vec_error(actual_vel,vector(selected["velocity"]))
+        if name=="unfamiliar":
+            selected=alternative
+            position_error=vec_error(actual_pos,vector(selected["position"]))
+            velocity_error=vec_error(actual_vel,vector(selected["velocity"]))
+        else:
+            selected={"phase":reference["phase"],"role":role}
+            position_error=certified_error(actual_pos,expected,q_limit,budget)
+            velocity_error=certified_error(actual_vel,expected_derivative,v_limit,budget)
         if (rational(record.get("phase"))!=rational(selected["phase"]) or record.get("role")!=selected["role"]
                 or position_error>q_limit or velocity_error>v_limit):
             fail("D19 actual receiver failed the independent compatibility witness", step=name)
@@ -99,9 +100,10 @@ def observe_motion_replacement(native,reference,budget):
         max_velocity=max(max_velocity,velocity_error)
         recorded[name]=(support,actual_pos,actual_vel)
     before,after,history=(recorded[name] for name in ("before","after","history"))
-    if (before[0]!=after[0] or before!=history or vec_error(before[1],after[1])>q_limit
-            or vec_error(before[2],after[2])>v_limit):
-        fail("D19 revision changed clip authority, differential behavior, or exact predecessor replay")
+    if before[0]!=after[0] or before!=history:
+        fail("D19 revision changed clip authority or exact predecessor replay")
+    differential_position=certified_error(after[1],binary_points(before[1]),q_limit,budget)
+    differential_velocity=certified_error(after[2],binary_points(before[2]),v_limit,budget)
     adverse=steps["adverse"]
     observation=adverse["observation"]
     result=adverse["result"]
@@ -110,8 +112,9 @@ def observe_motion_replacement(native,reference,budget):
             or not any(word in result.get("message","").casefold() for word in ("role","incompatib","tolerance","contract","binding"))):
         fail("D19 purported rejection did not exercise the actual incompatible native operation")
     report={"actualCompatibleReceivers":2,"actualUnfamiliarMotionExercised":True,
-            "actualPredecessorReplayUnchanged":True,"positionError":vec_error(before[1],after[1]),
-            "velocityError":vec_error(before[2],after[2]),"actualAdverseRejection":result["actualError"],
+            "actualPredecessorReplayUnchanged":True,"positionError":differential_position,
+            "velocityError":differential_velocity,"actualAdverseRejection":result["actualError"],
+            "actualD19FixedNumericalCertificate":FIXED_CERTIFICATE,
             "maximumActualIndependentPositionErrorMetres":max_position,
             "maximumActualIndependentVelocityErrorMetresPerSecond":max_velocity}
     if "d19-signed-replacement" in steps:

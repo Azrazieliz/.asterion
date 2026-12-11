@@ -30,7 +30,7 @@ def image_window_functions(plan):
     mime = get(info, "/mime")
     header_codec = bounded_image_codec(mime)
     header_supported = or_(*(compare("eq", mime, const(name))
-                             for name in ("image/png", "image/jpeg", "image/tiff")))
+                             for name in ("image/png", "image/jpeg", "image/tiff", "image/bmp", "image/x-ms-bmp", "image/gif", "image/webp")))
     header_probe = query("conditionImage", codec=header_codec, mode=const("native-source-extent"),
         conditioningExtent=const([1, 1]), conditioningChannels=const(channels), maximumPixels=const(maximum),
         maximumSourceBytes=const(plan["maximum_source_bytes"]), window=const(None))

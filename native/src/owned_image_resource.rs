@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,probe_png_extent,probe_jpeg_extent,probe_tiff_extent,image_color},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,probe_png_extent,probe_jpeg_extent,probe_tiff_extent,probe_bmp_extent,probe_gif_extent,probe_webp_extent,image_color},operative::Budget,Result};
 use serde_json::{json,Value};
 
 #[path="owned_image_region_measurements.rs"]mod region_measurements;
@@ -85,7 +85,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let source_window=mode=="native-source-window";
     let artwork_canvas=mode=="native-artwork-canvas";
     let header_probe=mode=="native-source-extent";
-    if header_probe&&(!matches!(codec,"png"|"jpeg"|"tiff")||output!=[1,1]||window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
+    if header_probe&&(!matches!(codec,"png"|"jpeg"|"tiff"|"bmp"|"gif"|"webp")||output!=[1,1]||window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
         return Err("E_TYPE: authenticated source extent must use an admitted header codec without raster projection".into());
     }
     if artwork_canvas&&(window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
@@ -144,6 +144,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 "png"=>probe_png_extent(&mut source,maximum,&mut numeric,cancel)?,
                 "jpeg"=>probe_jpeg_extent(&mut source,maximum,&mut numeric,cancel)?,
                 "tiff"=>probe_tiff_extent(&mut source,maximum,&mut numeric,cancel)?,
+                "bmp"=>probe_bmp_extent(&mut source,maximum,&mut numeric,cancel)?,
+                "gif"=>probe_gif_extent(&mut source,maximum,&mut numeric,cancel)?,
+                "webp"=>probe_webp_extent(&mut source,maximum,&mut numeric,cancel)?,
                 _=>return Err("E_INVARIANT: authenticated source extent codec was not admitted".into()),
             };
             if !header.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: authenticated image extent digest mismatch".into());}
@@ -405,6 +408,73 @@ mod future_tests{
         assert_eq!(probe["sourceSha256"],json!(format!("{:x}",Sha256::digest(&tiff))));
         q["mode"]=json!("native-source-window");q["origin"]=json!([0,0]);
         assert!(query(&tiff,"image/tiff",&q).is_err());
+
+        // Top-down indexed BMP with exact physical extent and one palette
+        // entry; the second source pixel falsely refers to index one.
+        let mut bmp=[0u8;62];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&62u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&58u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&2i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&(-1i32).to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&8u16.to_le_bytes());
+        bmp[34..38].copy_from_slice(&4u32.to_le_bytes());
+        bmp[46..50].copy_from_slice(&1u32.to_le_bytes());
+        bmp[59]=1;
+        q["codec"]=json!("bmp");q["mode"]=json!("native-source-extent");
+        q.as_object_mut().unwrap().remove("origin");
+        for mime in ["image/bmp","image/x-ms-bmp"]{
+            let probe=query(&bmp,mime,&q)?;
+            assert_eq!(probe["native"]["width"],2);assert_eq!(probe["native"]["height"],1);
+            assert_eq!(probe["native"]["rasterSamplesDecoded"],false);assert!(probe.get("pixels").is_none());
+            assert_eq!(probe["sourceSha256"],json!(format!("{:x}",Sha256::digest(bmp))));
+        }
+        let mut truncated=bmp[..61].to_vec();
+        truncated[2..6].copy_from_slice(&61u32.to_le_bytes());
+        assert!(query(&truncated,"image/bmp",&q).is_err());
+        q["mode"]=json!("native-source-window");q["origin"]=json!([0,0]);
+        assert!(query(&bmp,"image/bmp",&q).is_err());
+        bmp[59]=0;
+        assert!(query(&bmp,"image/bmp",&q).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn gif_and_webp_extent_authenticate_framing_without_claiming_entropy()->Result<()>{
+        // GIF logical canvas 2x1, one admitted still, correct sub-block
+        // framing, but the first LZW code is not an initial clear.
+        let gif=[b"GIF89a".as_slice(),&[2,0,1,0,0x80,0,0],&[0,0,0,255,255,255],
+            &[0x2c,0,0,0,0,2,0,1,0,0,2,1,0,0,0x3b]].concat();
+        // Simple WebP RIFF, VP8L extent 2x1, empty coded body and exact RIFF
+        // pad. This is intentionally not an independently observed raster.
+        let webp=b"RIFF\x12\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x01\x00\x00\x00\x00";
+        let cancel=AtomicBool::new(false);
+        let budget=||Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:8<<20,depth:32,branches:1000},&cancel);
+        let query=|bytes:&[u8],mime:&str,request:&Value|->Result<Value>{
+            let info=json!({"size":bytes.len(),"mime":mime,"sha256":format!("{:x}",Sha256::digest(bytes))});
+            condition(request,&info,&mut budget(),|a,z,b|{
+                b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+            })
+        };
+        for (codec,mime,raw) in [("gif","image/gif",gif.as_slice()),("webp","image/webp",webp.as_slice())]{
+            let mut q=json!({"codec":codec,"mode":"native-source-extent","maximumSourceBytes":65536,
+                "maximumPixels":2,"conditioningExtent":[1,1],"conditioningChannels":4,"window":null});
+            let probe=query(raw,mime,&q)?;
+            assert_eq!(probe["native"]["width"],2);assert_eq!(probe["native"]["height"],1);
+            assert_eq!(probe["sourceSha256"],json!(format!("{:x}",Sha256::digest(raw))));
+            assert_eq!(probe["native"]["rasterSamplesDecoded"],false);assert!(probe.get("pixels").is_none());
+            assert!(query(&raw[..raw.len()-1],mime,&q).is_err());
+            if codec=="gif"{
+                let mut animated=raw[..raw.len()-1].to_vec();
+                animated.extend_from_slice(&raw[19..]);
+                assert!(query(&animated,mime,&q).is_err());
+            }
+            q["mode"]=json!("native-source-window");q["origin"]=json!([0,0]);
+            assert!(query(raw,mime,&q).is_err());
+        }
         Ok(())
     }
 

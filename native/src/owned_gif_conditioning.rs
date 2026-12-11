@@ -2,7 +2,7 @@
 //! row at a time; even interlaced/offset images never retain a logical canvas.
 //! A multi-frame GIF has a distinct temporal meaning and is never silently
 //! reduced to its first frame by a still-image request.
-use super::{png_conditioning::{ImageByteSource,ProjectionGrid,ScanlineProjection,ExactPngTile},Budget};
+use super::{png_conditioning::{ImageByteSource,ProjectionGrid,ScanlineProjection,ExactPngTile,RasterExtent},Budget};
 use crate::Result;
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -152,7 +152,7 @@ pub(super) fn interlace_y(mut row:usize,h:usize,interlaced:bool)->Result<usize>{
     }
     Err("E_INTEGRITY: GIF interlace incidence".into())
 }
-fn rows<S:ImageByteSource>(r:&mut Reader<'_,S>,head:&Header,b:&mut Budget,c:&AtomicBool,
+fn visit_still<S:ImageByteSource>(r:&mut Reader<'_,S>,head:&Header,raster:bool,b:&mut Budget,c:&AtomicBool,
     mut sink:impl FnMut(usize,&[Pixel],&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
     let mut pending=None::<Option<u8>>;let mut seen=false;
     loop{
@@ -194,6 +194,11 @@ fn rows<S:ImageByteSource>(r:&mut Reader<'_,S>,head:&Header,b:&mut Budget,c:&Ato
                 let palette=local.as_ref().or(head.global.as_ref()).ok_or("E_MEDIA: GIF raster lacks actual palette")?;
                 let transparent=pending.take().flatten();
                 if let Some(i)=transparent{palette.pixel(i)?;}
+                let minimum=r.byte(b,c)?;
+                if !raster{
+                    if !(2..=8).contains(&minimum){return Err("E_MEDIA: GIF LZW minimum code size".into());}
+                    r.skip_blocks(b,c)?;seen=true;continue;
+                }
                 let fill=if transparent.is_some(){[0;4]}else{
                     head.global.as_ref().map(|p|p.pixel(head.background)).transpose()?.unwrap_or([0;4])
                 };
@@ -202,7 +207,7 @@ fn rows<S:ImageByteSource>(r:&mut Reader<'_,S>,head:&Header,b:&mut Budget,c:&Ato
                 for ry in 0..head.height{
                     if ry<y||ry>=y+h{b.charge(u64::try_from(head.width)?,c)?;sink(ry,&row,b,c)?;}
                 }
-                let minimum=r.byte(b,c)?;let mut at=0usize;
+                let mut at=0usize;
                 lzw(r,minimum,count(w,h)?,usize::MAX,b,c,|index,b,c|{
                     let pixel=palette.pixel(index)?;let col=at%w;
                     row[x+col]=if transparent==Some(index){fill}else{pixel};at+=1;
@@ -221,6 +226,20 @@ fn rows<S:ImageByteSource>(r:&mut Reader<'_,S>,head:&Header,b:&mut Budget,c:&Ato
         }
     }
 }
+/// Authenticate exactly the admitted single still's framing, palette scope,
+/// canvas and original bytes. Compressed LZW code validity is not a geometry
+/// observation and is required when the selected pixels are requested.
+pub(crate) fn probe_gif_extent(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<RasterExtent>{
+    b.with_live_scope(|b|{
+        b.reserve(SCRATCH)?;
+        let mut r=Reader::new(source);let h=Header::read(&mut r,maximum,b,c)?;
+        visit_still(&mut r,&h,false,b,c,|_,_,_,_|Ok(()))?;
+        let digest=r.finish()?;
+        Ok(RasterExtent{extent:[u32::try_from(h.width)?,u32::try_from(h.height)?],depth:8,
+            digest,srgb_intent:None,icc_present:false,png_color:None,other_color_metadata:false})
+    })
+}
+
 pub(crate) fn decode_gif_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,
     output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<Projection>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
@@ -232,7 +251,7 @@ pub(crate) fn decode_gif_projection(source:&mut impl ImageByteSource,maximum:usi
         if pixels==0||pixels>maximum{return Err("E_BUDGET: GIF projection extent".into());}
         b.reserve(u64::try_from(ScanlineProjection::allocation(out)?)?)?;
         let mut projection=ScanlineProjection::new([h.width,h.height],1,selected.map(|v|v as usize),out,grid,None,b,c)?;
-        rows(&mut r,&h,b,c,|y,row,b,c|projection.row(y,0,1,h.width,|x|Ok(row[x]),b,c))?;
+        visit_still(&mut r,&h,true,b,c,|y,row,b,c|projection.row(y,0,1,h.width,|x|Ok(row[x]),b,c))?;
         let hash=r.finish()?;Ok((projection.finish(b,c)?,extent,selected,hash))
     })();
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: GIF output bytes")?}else{0};
@@ -250,7 +269,7 @@ pub(crate) fn decode_gif_exact_tile(source:&mut impl ImageByteSource,maximum:usi
         b.reserve(u64::try_from(count(n,8)?)?)?;
         let mut tile=Vec::new();tile.try_reserve_exact(n)?;tile.resize(n,[0u16;4]);
         let vw=w.min(head.width-x);let vh=h.min(head.height-y);let mut covered=0usize;
-        rows(&mut r,&head,b,c,|ry,row,b,c|{
+        visit_still(&mut r,&head,true,b,c,|ry,row,b,c|{
             if ry>=y&&ry-y<vh{
                 b.charge(u64::try_from(vw)?.checked_mul(4).ok_or("E_LIMIT: GIF tile work")?,c)?;
                 for tx in 0..vw{tile[(ry-y)*w+tx]=row[x+tx].map(|v|u16::from(v)*257);covered+=1;}

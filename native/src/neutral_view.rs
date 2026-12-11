@@ -326,12 +326,12 @@ fn blit(f:&mut Frame,rgba:&[u8],w:u32,h:u32,r:[f32;4],clip:[f32;4],c:&AtomicBool
     }}Ok(())
 }
 fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
-    draw_image_linked(s,snapshot,card,f,r,expanded,grant,held,c,None)
+    draw_image_linked(s,snapshot,card,f,r,expanded,grant,held,c,None,None)
 }
-fn draw_image_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool,paired_asset:Option<&str>)->Result<()>{
+fn draw_image_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool,paired_asset:Option<&str>,study_sample:Option<u64>)->Result<()>{
     let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: image viewport retention")?;let _cap=grant.cap(available(s,live)?)?;
-    let time_ms=s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50));
-    let animated=matches!(card["medium"].as_str(),Some("animation"|"animation-study"))||card["native"]["frames"].is_array()||s.view_state["media"]==card["id"];
+    let time_ms=study_sample.unwrap_or_else(||s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50)));
+    let animated=study_sample.is_some()||matches!(card["medium"].as_str(),Some("animation"|"animation-study"))||card["native"]["frames"].is_array()||s.view_state["media"]==card["id"];
     let(native_bytes,encoded)=crate::native_program::canonical_extent(&card["native"],grant.memory(),0)?;
     if native_bytes.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>grant.memory()){return Err("E_RESOURCE_EXHAUSTED: image source identity scratch".into());}
     grant.charge(encoded.checked_mul(4).ok_or("E_LIMIT: image source hash work")?)?;
@@ -656,7 +656,7 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         let gap=16.;let half=(r[2]-gap)*0.5;
         let pair=card["id"].as_str().filter(|_|expanded);
         let below=palette_panel_height(&card["illustration"],half).min((r[3]-12.).max(0.));
-        draw_image_linked(s,snapshot,&card["illustration"],f,[r[0],r[1],half,(r[3]-below).max(1.)],expanded,grant,held,c,pair)?;
+        draw_image_linked(s,snapshot,&card["illustration"],f,[r[0],r[1],half,(r[3]-below).max(1.)],expanded,grant,held,c,pair,None)?;
         palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-below+8.,half,(below-8.).max(0.)],&ui,
             card["id"].as_str())?;
         return draw_mesh_linked(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c,pair);
@@ -974,12 +974,12 @@ fn media_animation_index(state:&Value,id:&str,requested:Option<u64>)->u64{
 }
 fn bind_media_clock(state:&mut Value,id:&str,info:&Value,seek:Option<u64>)->Result<()>{
     let changed=state["media"]!=id||state["animation"]!=info["animation"]||
-        state["animationStart"]!=info["startSeconds"]||!state["mediaRange"].is_null();
+        state["animationStart"]!=info["startSeconds"]||!state["mediaRange"].is_null()||state["animationStudyPair"].is_object();
     if let Some(time)=seek.or_else(||changed.then_some(0)){
         let next=state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: media generation")?;
         state["tick"]=json!(time/50);state["timeMs"]=json!(time);state["mediaGeneration"]=json!(next);
     }
-    state["media"]=json!(id);state["mediaRange"]=Value::Null;
+    state["media"]=json!(id);state["mediaRange"]=Value::Null;state["animationStudyPair"]=Value::Null;
     state["animation"]=info["animation"].clone();state["animationStart"]=info["startSeconds"].clone();
     Ok(())
 }
@@ -1175,7 +1175,11 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
             if let Some(value)=q.get("search"){if value.as_str().is_none_or(|v|v.len()>4096){return Err("E_LIMIT: graph search".into());}state["graphSearch"]=value.clone();}
             if let Some(value)=q.get("offset"){if value.as_u64().is_none_or(|v|v>100_000){return Err("E_LIMIT: graph page".into());}state["graphOffset"]=value.clone();}},
         "toggle"=>{if state["media"].is_null(){return Err("E_UNAVAILABLE: no selected playable media".into());}state["playing"]=json!(state["playing"]!=true);},
-        "tick"=>{let tick=q["tick"].as_u64().filter(|v|*v<=u32::MAX as u64).ok_or("E_RANGE: media tick")?;state["tick"]=json!(tick);state["timeMs"]=json!(tick*50);},
+        "tick"=>{let tick=q["tick"].as_u64().filter(|v|*v<=u32::MAX as u64).ok_or("E_RANGE: media tick")?;
+            if !state["animationStudyPair"].is_object()||state["playing"]==true{
+                let remainder=if state["animationStudyPair"].is_object(){state["timeMs"].as_u64().unwrap_or(0)%50}else{0};
+                state["tick"]=json!(tick);state["timeMs"]=json!(tick*50+remainder);
+            }},
         "textScale"=>{let percent=q["percent"].as_u64().filter(|v|(75..=200).contains(v)).ok_or("E_RANGE: text scale")?;state["textScale"]=json!(percent);},
         _=>return Err("E_INVARIANT: presentation-only dispatch".into()),
     }

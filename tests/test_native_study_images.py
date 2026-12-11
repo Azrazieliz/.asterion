@@ -77,6 +77,53 @@ class NativeStudyImages(unittest.TestCase):
                 session.request({"method": "viewStudy", "object": study, "index": 0, "mode": "difference"})
 
 
+class NativeStudyMotion(unittest.TestCase):
+    _seed = _knowledge_fixture.PortableKnowledgeTests._seed
+    _public = _knowledge_fixture.PortableKnowledgeTests._public
+    setUp = _knowledge_fixture.PortableKnowledgeTests.setUp
+
+    def test_paired_native_animations_seek_and_loop_against_their_signed_shared_clock(self):
+        def clip(name, intervals, colors):
+            frames = [{"durationMs": delay, "width": 16, "height": 16,
+                "regions": [{"d": "M0 0 L16 0 L16 16 L0 16 Z", "fill": color}]}
+                for delay, color in zip(intervals, colors)]
+            return self.assembly.object(name, "motion:loop", {"title": name, "frames": frames, "loop": True})
+
+        left = clip("reference-motion", [77, 146], ["#801020", "#107020"])
+        right = clip("variation-motion", [105, 182], ["#102080", "#a08010"])
+        study = self.assembly.object("motion-variation-study", "motion:study", {
+            "comparisons": [{"reference": left, "generated": right,
+                "alignment": {"offsetSeconds": {"numerator": 87, "denominator": 1000}}}]})
+        self.assembly.object("asterion.profile", "asterion:profile", {
+            "content": {"motion.variation": [study], "motion.loops": [left, right]}, "data": {}, "operations": {}})
+        native = self.assembly.finish()
+        exports = {**native["exports"], "asterion.profile": {"object": self.profile_id,
+            "contract": ordinary_contract("future-regression", "profile", [], ["native"]),
+            "policy": {}, "closureRoots": [{"table": "objects", "id": self.profile_id}]}}
+        path = self.root / "native-motion-study-counterexample.asterion"
+        trust = {self.namespace: [self._public]}
+        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace, "profile": "K06",
+            "signingKeyFile": str(self.key), "trustedKeys": trust, "records": native["records"], "chunks": native["chunks"],
+            "exports": exports, "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
+        req = {"method": "viewStudy", "object": study, "index": 0, "operation": "animation-compare"}
+        with self.library.open(path, trustedKeys=trust) as session:
+            started = session.request({**req, "command": "play"})
+            self.assertEqual((started["durationMs"], started["referenceTimeMs"], started["candidateTimeMs"]), (200, 0, 87))
+            sought = session.request({**req, "command": "seek", "milliseconds": 157})
+            self.assertEqual((sought["referenceTimeMs"], sought["candidateTimeMs"]), (157, 244))
+            session.request({"method": "tick", "tick": 4})
+            paused = session.request({**req, "command": "pause"})
+            self.assertEqual((paused["timeMs"], paused["referenceTimeMs"], paused["candidateTimeMs"]), (7, 7, 94))
+            session.request({"method": "tick", "tick": 5})
+            before = session.request({"method": "viewState"})
+            self.assertEqual(before["timeMs"], 7)
+            with self.assertRaises(Exception):
+                session.request({**req, "command": "seek", "milliseconds": 200})
+            self.assertEqual(session.request({"method": "viewState"}), before)
+            session.request({"method": "mediaSelect", "object": right, "playing": False})
+            self.assertIsNone(session.request({"method": "viewState"})["animationStudyPair"])
+
+
 class StudyPassAdmission(unittest.TestCase):
     def test_study_admission_requires_actual_layer_incidence(self):
         records = {"objects": {"source": {"payload": {"layers": [{"paths": [{"id": "actual"}]}]}}}}

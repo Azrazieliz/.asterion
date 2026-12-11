@@ -1,7 +1,7 @@
 //! Bounded authenticated BMP raster and RLE4/RLE8 decoding. Native original
 //! code samples and actual bottom-up/top-down row incidence are preserved.
 //! The whole compressed source and the whole decoded canvas are never retained.
-use super::{png_conditioning::{ImageByteSource,ProjectionGrid,ScanlineProjection,ExactPngTile},image_color::{ColorTransform,MAX_PROFILE},Budget};
+use super::{png_conditioning::{ImageByteSource,ProjectionGrid,ScanlineProjection,ExactPngTile,RasterExtent},image_color::{ColorTransform,MAX_PROFILE},Budget};
 use crate::Result;
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -159,6 +159,19 @@ impl Header{
         })
     }
 }
+/// Authenticate the original, geometry and declared BMP pixel range
+/// without interpreting indexed samples or expanding RLE rows. A subsequent
+/// selected raster window still performs all of its own code validation.
+pub(crate) fn probe_bmp_extent(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<RasterExtent>{
+    b.with_live_scope(|b|{
+        b.reserve(SCRATCH)?;
+        let mut r=Reader::new(source);let h=Header::read(&mut r,maximum,b,c)?;
+        let digest=r.finish(b,c)?;
+        Ok(RasterExtent{extent:[u32::try_from(h.width)?,u32::try_from(h.height)?],depth:h.depth,
+            digest,srgb_intent:h.srgb_intent,icc_present:h.profile.is_some(),png_color:None,other_color_metadata:h.other_color})
+    })
+}
+
 pub(super) fn profile(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<u8>>>{
     b.reserve(SCRATCH)?;
     let mut r=Reader::new(source);let h=Header::read(&mut r,usize::MAX,b,c)?;

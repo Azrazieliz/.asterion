@@ -8,6 +8,7 @@ from .checkpoint19_worked_fixtures import compile_worked_fixture
 from .checkpoint19_wp04_scenarios import bind_worked_request
 from .conformance import NativeIndependentInstrument, rational
 from .contracts import OwnedFault, digest
+from .d19_numerical_certificate import SCHEMA as FIXED_CERTIFICATE, binary_points, certified_error, fixed_law, fixed_transform
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
 from .native_experiments import resolve_observed
@@ -168,7 +169,10 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
               "equationTolerances":deepcopy(equation_tolerances)}
     checks={
         "compatible_replacement":[_assert("/actualSignedMechanismReplacement/actualNativeDispatchComparisons","equal",literal=4),
+                                  _assert("/actualD19FixedNumericalCertificate","equal",literal=FIXED_CERTIFICATE),
                                   _assert("/d19IndependentlyMeasuredBatchPoints","equal",literal=len(_KNOWN_BATCH)),
+                                  _assert("/maximumDifferentialBatchPositionMetres","less-or-equal",truth="/positionTolerance"),
+                                  _assert("/maximumDifferentialBatchVelocityMetresPerSecond","less-or-equal",truth="/velocityTolerance"),
                                   _assert("/maximumBatchPositionErrorMetres","less-or-equal",truth="/positionTolerance"),
                                   _assert("/maximumBatchVelocityErrorMetresPerSecond","less-or-equal",truth="/velocityTolerance"),
                                   _assert("/actualSignedOperation","equal",truth="/operation"),
@@ -325,33 +329,38 @@ def observe_d19_enrollment(native,report,enrolled,budget):
     points=enrolled.get("knownBatchPoints")
     if points!=[list(row) for row in _KNOWN_BATCH]:
         _fail("exact independently frozen portable batch scope differs")
-    phase=float(rational(_KNOWN_PHASE))
-    theta=.1*math.sin(2*math.pi*phase)
-    rate=.1*math.pi*math.cos(2*math.pi*phase)
-    c,s=math.cos(theta),math.sin(theta)
+    law=fixed_law(budget)
+    bounds=[fixed_transform(point,law,budget) for point in points]
     raw={}
     max_batch_pos=max_batch_vel=0.
-    from .wp04_replacement_observation import vector,vec_error
+    from .wp04_replacement_observation import vector
     for stage in ("before","after","history"):
         actual=steps[stage]["result"]["result"].get("pointTransforms")
         if not isinstance(actual,list) or len(actual)!=len(points):
             _fail("actual E04 ordinary invocation did not produce the complete portable point batch")
         raw[stage]=actual
-        for (x,y,z),sample in zip(points,actual,strict=True):
+        for (position,velocity),sample in zip(bounds,actual,strict=True):
             budget.charge(work=64)
             if not isinstance(sample,dict) or set(sample)!={"position","velocity"}:
                 _fail("one actual retained batch sample has no position and derivative")
-            px,py=c*x-s*y,s*x+c*y
-            max_batch_pos=max(max_batch_pos,vec_error(vector(sample["position"]),(px,py,z)))
-            max_batch_vel=max(max_batch_vel,vec_error(vector(sample["velocity"]),(-py*rate,px*rate,0.)))
+            max_batch_pos=max(max_batch_pos,certified_error(vector(sample["position"]),position,enrolled["positionTolerance"],budget))
+            max_batch_vel=max(max_batch_vel,certified_error(vector(sample["velocity"]),velocity,enrolled["velocityTolerance"],budget))
     if (raw["before"]!=raw["history"] or max_batch_pos>enrolled["positionTolerance"]
             or max_batch_vel>enrolled["velocityTolerance"]):
         _fail("actual portable batch disagrees with independent positions, derivatives, or exact historical replay")
+    difference_pos=difference_vel=0.
+    for old,new in zip(raw["before"],raw["after"],strict=True):
+        difference_pos=max(difference_pos,certified_error(vector(new["position"]),binary_points(vector(old["position"])),
+                                                            enrolled["positionTolerance"],budget))
+        difference_vel=max(difference_vel,certified_error(vector(new["velocity"]),binary_points(vector(old["velocity"])),
+                                                            enrolled["velocityTolerance"],budget))
     actual_after=steps["after"]["result"]["result"]
     angles=_observe_angle_cases(native,signed,enrolled,budget)
     return report|angles|{"actualNativeSignedScope":closure_pins,"actualSignedOperation":signed["operation"],
         "d19IndependentlyMeasuredBatchPoints":len(points),"maximumBatchPositionErrorMetres":max_batch_pos,
         "maximumBatchVelocityErrorMetresPerSecond":max_batch_vel,
+        "maximumDifferentialBatchPositionMetres":difference_pos,
+        "maximumDifferentialBatchVelocityMetresPerSecond":difference_vel,
         "actualSignedContractFidelity":signed_fidelity,
         "actualUnfamiliarSource":actual_sources["unfamiliar"],"actualRejectedIncompatibleRole":rejected_role,
         "retargeted_tip_metres":actual_after["position"],

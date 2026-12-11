@@ -432,6 +432,36 @@ def observe_d08_conditioned_clinical_artwork(construction, k01_reply, scope, bud
             "typedMorphologyLandmarks":len(conditioned["landmarks"]),"independentArtisticAcceptance":"pending"}
 
 
+def _observe_d08_clinical_canvas(construction, envelope, frame, budget):
+    """Measure the real independent still, not content descriptions or hidden RGB."""
+    native=construction.get("native") if isinstance(construction,dict) else None
+    if not isinstance(native,dict) or not isinstance(frame,dict):
+        _fail("clinical readback requires actual native editable and independently decoded canvases")
+    width,height=(frame.get(key) for key in ("width","height"))
+    rgba=frame.get("rgba")
+    if (type(width) is not int or type(height) is not int or width<=0 or height<=0
+            or any(container.get("width")!=width or container.get("height")!=height for container in (native,envelope))
+            or envelope.get("plays") is not None or not isinstance(rgba,bytes) or len(rgba)!=4*width*height
+            or not _sha(frame.get("rgbaSha256"))):
+        _fail("clinical PNG header, presented samples and retained native candidate must share one exact canvas")
+    # Count visible samples and compare associated-alpha codes, so different
+    # hidden RGB under fully transparent pixels cannot certify a visible result.
+    budget.charge(work=width*height)
+    visible=0
+    nonconstant=False
+    a0=rgba[3]
+    r0,g0,b0=(rgba[channel]*a0 for channel in range(3))
+    for offset in range(0,len(rgba),4):
+        alpha=rgba[offset+3]
+        visible+=alpha!=0
+        if not nonconstant:
+            nonconstant=(alpha!=a0 or rgba[offset]*alpha!=r0 or rgba[offset+1]*alpha!=g0 or rgba[offset+2]*alpha!=b0)
+    if not visible or not nonconstant:
+        _fail("clinical PNG is transparent or has no spatially varying visible content")
+    return {"width":width,"height":height,"visiblePixels":visible,"actualDecodedRgbaSha256":frame["rgbaSha256"],
+            "nonconstantVisibleRaster":True}
+
+
 def observe_d08_clinical_trial(native,records,clinical,budget):
     validate_d08_clinical(clinical)
     steps=native["steps"]
@@ -480,7 +510,8 @@ def observe_d08_clinical_trial(native,records,clinical,budget):
             or decoded.get("decoder")!="independent-pillow/1" or not isinstance(decoded.get("envelope"),dict)
             or decoded["envelope"].get("frames") or not isinstance(frames,list) or len(frames)!=1):
         _fail("the same E01 construction must independently reopen its actual conventional still PNG")
-    report=observe_d08_conditioned_clinical_artwork(constructions[0].get("payload"),k01_reply,{
+    construction=constructions[0].get("payload")
+    report=observe_d08_conditioned_clinical_artwork(construction,k01_reply,{
         "characterNamespace":original["namespace"],"characterRevision":original["revision"],
         "characterMechanism":original["mechanism"],"artworkNamespace":artwork["namespace"],
         "artworkRevision":artwork["revision"],"decoderMechanism":artwork["decoderMechanism"],
@@ -491,8 +522,9 @@ def observe_d08_clinical_trial(native,records,clinical,budget):
             or any(character.get(key)!=value for key,value in clinical["selection"]["character"].items())
             or [row["feature"] for row in actual["landmarks"]]!=clinical["selection"]["features"]):
         _fail("the independently reopened K01 result differs from the frozen intrinsic selection and ordered landmark set")
+    canvas=_observe_d08_clinical_canvas(construction,decoded["envelope"],frames[0],budget)
     return {**report,"actualNativeConstruction":construction_id,"actualConventionalPng":record["sha256"],
-            "independentAnatomicalAcceptance":"pending"}
+            "actualIndependentCanvas":canvas,"independentAnatomicalAcceptance":"pending"}
 
 
 def seal_d08_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
