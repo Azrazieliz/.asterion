@@ -2394,9 +2394,10 @@ async function operationOutputs(result, box, owner, expanded) {
   }
   return count;
 }
-function methodologySelection(descriptor, defaults = {}, draft = null) {
+function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {}) {
   const box = el("section", null, "card-body"), search = el("input"), picker = el("select"), selected = el("div", null, "actions"), count = el("output");
   const choices = [], slots = [], scores = {};
+  const fixedSelections = Object.hasOwn(fixed, "selections"), fixedControls = Object.hasOwn(fixed, "controls");
   const walk = (id, parent, active) => {
     if (active.has(id)) throw new Error("Cyclic Methodology branch.");
     const node = descriptor.nodes[id]; if (!node) throw new Error("Unavailable Methodology branch.");
@@ -2412,9 +2413,10 @@ function methodologySelection(descriptor, defaults = {}, draft = null) {
   };
   for (const id of descriptor.roots) walk(id, "", new Set());
   const wildcard = { kind: "wildcard", value: "X", label: "Wildcard ×" };
-  for (const row of defaults.selections || []) {
-    const choice = row.kind === "wildcard" ? wildcard : choices.find(c => c.kind === row.kind && c.value === row.value);
+  for (const row of (fixedSelections ? fixed.selections : defaults.selections) || []) {
+    const choice = row.kind === "wildcard" && row.value === "X" ? wildcard : choices.find(c => c.kind === row.kind && c.value === row.value);
     if (choice) slots.push(choice);
+    else if (fixedSelections) slots.push({ kind: row.kind, value: row.value, label: row.value + " · " + row.kind });
     else throw new Error("A selected Methodology slot is unavailable at this exact revision: "+row.value);
   }
   let visible = [];
@@ -2426,17 +2428,27 @@ function methodologySelection(descriptor, defaults = {}, draft = null) {
     picker.replaceChildren(...visible.map((c, i) => { const option = el("option", c.label); option.value = String(i); return option; }));
   };
   const refresh = () => {
-    count.textContent = slots.length + " selected concept slots";
-    if(draft){draft.selected = true; draft.selections = slots.map(({kind,value}) => ({kind,value}));}
-    selected.replaceChildren(...slots.map((choice, index) => button(choice.label + " · Remove", () => { slots.splice(index, 1); refresh(); })));
+    count.textContent = slots.length + (fixedSelections ? " concept slots bound by this operation" : " selected concept slots");
+    if(draft&&!fixedSelections){draft.selected = true; draft.selections = slots.map(({kind,value}) => ({kind,value}));}
+    selected.replaceChildren(...slots.map((choice, index) => fixedSelections ? el("p", choice.label, "caption")
+      : button(choice.label + " · Remove", () => { slots.splice(index, 1); refresh(); })));
   };
   search.oninput = filter;
   const addWildcard = button("Add wildcard ×", () => { slots.push(wildcard); refresh(); }); addWildcard.disabled = !choices.length;
-  box.append(el("h3", "Concept selection"), search, picker, button("Add selected concept or branch", () => {
-    if (picker.value !== "" && visible[Number(picker.value)]) { slots.push(visible[Number(picker.value)]); refresh(); }
-  }), addWildcard, count, selected);
-  filter(); refresh();
+  box.append(el("h3", "Concept selection"));
+  if(!fixedSelections) {
+    box.append(search, picker, button("Add selected concept or branch", () => {
+      if (picker.value !== "" && visible[Number(picker.value)]) { slots.push(visible[Number(picker.value)]); refresh(); }
+    }), addWildcard);
+    filter();
+  }
+  box.append(count, selected); refresh();
+  if(fixedControls)box.append(el("p","Scores bound by this operation","caption"));
   for (const [id, declaration] of Object.entries(descriptor.controls || {})) {
+    if(fixedControls){
+      if(fixed.controls&&Object.hasOwn(fixed.controls,id))box.append(el("p",(declaration.label||id)+" · "+fixed.controls[id],"caption"));
+      continue;
+    }
     const row = el("label", declaration.label || id, "control"), slider = el("input"), readout = el("output");
     const initial = defaults.controls?.[id] ?? declaration.default;
     if (!Number.isFinite(initial) || initial < -100 || initial > 100) throw new Error("Saved score is outside the signed visual control range.");
@@ -2447,9 +2459,12 @@ function methodologySelection(descriptor, defaults = {}, draft = null) {
     if (declaration.description) box.append(el("p", declaration.description, "copy"));
   }
   return { box, bind() {
-    if (!slots.length) throw new Error("Select at least one concept, branch or wildcard.");
-    return { selections: slots.map(({kind, value}) => ({kind, value})), controls: {...scores},
-      ...(descriptor.fixedCount == null ? {} : {count:descriptor.fixedCount}) };
+    if (!fixedSelections&&!slots.length) throw new Error("Select at least one concept, branch or wildcard.");
+    // Locked fields are injected by the exact prepared action, not rebuilt
+    // from a displayed draft (which may contain default or extra slots).
+    return { ...(fixedSelections ? {} : {selections:slots.map(({kind,value}) => ({kind,value}))}),
+      ...(fixedControls ? {} : {controls:{...scores}}),
+      ...(descriptor.fixedCount == null || Object.hasOwn(fixed,"count") ? {} : {count:descriptor.fixedCount}) };
   }};
 }
 function contextKnowledge(card) {
@@ -2511,11 +2526,12 @@ async function production(card, expanded) {
     if(!d || d.action!==name || d.object!==card.id || d.namespace!==nativePin(card).namespace || d.revision!==nativePin(card).revision)throw new Error("The prepared form does not belong to this exact operation.");
     const fixed = d.fixedInputs || {}, defaults = d.inputDefaults || {}, task = taskFor(card,name), local = {...card, taskCooperation:{}, taskProducer:null};
     const method = d.methodologySelection ? methodDraft(card) : null;
-    const ownMethod = method ? methodologySelection(d.methodologySelection, {...defaults,...(method.selected ? {selections:method.selections}:{}),controls:{...(defaults.controls||{}),...method.controls}},method) : null;
+    const ownMethod = method ? methodologySelection(d.methodologySelection, {...defaults,...(method.selected ? {selections:method.selections}:{}),controls:{...(defaults.controls||{}),...method.controls}},method,fixed) : null;
     if(ownMethod)form.append(ownMethod.box);
     const controls = (d.parameterControls || []).filter(p => !Object.hasOwn(fixed,p.id) && !(ownMethod && p.id==="count" && d.methodologySelection.fixedCount!=null));
     for(const field of controls)if(!Object.hasOwn(task.parameters,field.id)&&Object.hasOwn(defaults,field.id))task.parameters[field.id]=defaults[field.id];
-    if(ownMethod && d.methodologySelection.fixedCount!=null)form.append(el("p","Population: "+d.methodologySelection.fixedCount,"caption"));
+    if(ownMethod&&(Object.hasOwn(fixed,"count")||d.methodologySelection.fixedCount!=null))
+      form.append(el("p","Population: "+(Object.hasOwn(fixed,"count")?fixed.count:d.methodologySelection.fixedCount),"caption"));
     if(d.producerRole)form.append(nativeProducer(local,d.producers || [],d.producerRole));
     for(const slot of d.cooperationSlots || []){if(Object.hasOwn(fixed,slot.id))form.append(el("p",(slot.label||words(slot.id))+": bound by this operation","caption"));else form.append(nativeCooperation(local,slot));}
     for(const slot of d.inputSlots || []){

@@ -17,7 +17,8 @@ final class NativeMethodologyPane {
         Choice(String id,String kind,String label){this.id=id;this.kind=kind;this.label=label;}
     }
     private final Context context;
-    private final JSONObject descriptor;
+    private final JSONObject descriptor,fixed;
+    private final boolean fixedSelections,fixedControls;
     private final LinearLayout root, selected;
     private final Spinner picker;
     private final TextView count;
@@ -25,47 +26,61 @@ final class NativeMethodologyPane {
     private final ArrayList<Choice> choices=new ArrayList<>(), visible=new ArrayList<>(), slots=new ArrayList<>();
     private final LinkedHashMap<String,Double> scores=new LinkedHashMap<>();
 
-    NativeMethodologyPane(Context context,JSONObject descriptor,JSONObject defaults)throws Exception{
+    NativeMethodologyPane(Context context,JSONObject descriptor,JSONObject defaults,JSONObject fixedInputs)throws Exception{
         this.context=context;this.descriptor=descriptor;
+        fixed=fixedInputs==null?new JSONObject():new JSONObject(fixedInputs.toString());
+        fixedSelections=fixed.has("selections");fixedControls=fixed.has("controls");
         root=new LinearLayout(context);root.setOrientation(LinearLayout.VERTICAL);
         selected=new LinearLayout(context);selected.setOrientation(LinearLayout.VERTICAL);
         JSONObject nodes=descriptor.getJSONObject("nodes"), entries=descriptor.getJSONObject("entries");
         JSONArray roots=descriptor.getJSONArray("roots");
         for(int i=0;i<roots.length();i++)walk(roots.getString(i),"",nodes,entries,new HashSet<String>());
         TextView heading=new TextView(context);heading.setText("Concept selection");root.addView(heading);
-        search=new EditText(context);search.setSingleLine(true);search.setHint("Find a branch or leaf");root.addView(search);
-        picker=new Spinner(context);picker.setContentDescription("Select a Methodology branch or leaf");root.addView(picker);
-        Button add=new Button(context);add.setAllCaps(false);add.setText("Add selected concept or branch");root.addView(add);
+        search=new EditText(context);search.setSingleLine(true);search.setHint("Find a branch or leaf");
+        picker=new Spinner(context);picker.setContentDescription("Select a Methodology branch or leaf");
+        Button add=new Button(context);add.setAllCaps(false);add.setText("Add selected concept or branch");
         add.setOnClickListener(v->{int i=picker.getSelectedItemPosition();if(i>=0&&i<visible.size()){slots.add(visible.get(i));renderSelected();}});
         Button wildcard=new Button(context);wildcard.setAllCaps(false);wildcard.setText("Add wildcard ×");wildcard.setEnabled(!choices.isEmpty());
-        wildcard.setOnClickListener(v->{slots.add(new Choice("X","wildcard","Wildcard ×"));renderSelected();});root.addView(wildcard);
+        wildcard.setOnClickListener(v->{slots.add(new Choice("X","wildcard","Wildcard ×"));renderSelected();});
+        if(!fixedSelections){root.addView(search);root.addView(picker);root.addView(add);root.addView(wildcard);}
         count=new TextView(context);root.addView(count);root.addView(selected);
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             public void onTextChanged(CharSequence s,int start,int before,int count){filter();}
             public void afterTextChanged(Editable e){}
         });
-        JSONArray existing=defaults.optJSONArray("selections");
+        JSONObject initial=fixedSelections?fixed:defaults;
+        JSONArray existing=initial.isNull("selections")?null:initial.getJSONArray("selections");
         if(existing!=null)for(int i=0;i<existing.length();i++){
             JSONObject row=existing.getJSONObject(i);
             String kind=row.getString("kind"), id=row.getString("value");
-            if("wildcard".equals(kind)){slots.add(new Choice("X","wildcard","Wildcard ×"));continue;}
-            for(Choice choice:choices)if(choice.kind.equals(kind)&&choice.id.equals(id)){slots.add(choice);break;}
+            if("wildcard".equals(kind)&&"X".equals(id)){slots.add(new Choice(id,kind,"Wildcard ×"));continue;}
+            Choice retained=null;
+            for(Choice choice:choices)if(choice.kind.equals(kind)&&choice.id.equals(id)){retained=choice;break;}
+            if(retained==null){
+                if(!fixedSelections)throw new IOException("A retained Methodology slot is unavailable at this exact revision: "+id);
+                retained=new Choice(id,kind,id+" · "+kind);
+            }
+            slots.add(retained);
         }
-        filter();renderSelected();
-        JSONObject controls=descriptor.getJSONObject("controls"), values=defaults.optJSONObject("controls");
+        if(!fixedSelections)filter();renderSelected();
+        JSONObject controls=descriptor.getJSONObject("controls");
+        JSONObject scoreInputs=fixedControls?fixed:defaults;
+        JSONObject values=scoreInputs.isNull("controls")?null:scoreInputs.getJSONObject("controls");
+        if(fixedControls){TextView note=new TextView(context);note.setText("Scores bound by this operation");root.addView(note);}
         for(Iterator<String> keys=controls.keys();keys.hasNext();){
             String id=keys.next();JSONObject declaration=controls.getJSONObject(id);
             String label=declaration.optString("label",id);
+            if(fixedControls&&(values==null||!values.has(id)))continue;
             TextView title=new TextView(context);root.addView(title);
+            if(fixedControls){title.setText(label+" · "+values.get(id));continue;}
             if(!declaration.isNull("description")){TextView detail=new TextView(context);detail.setText(declaration.optString("description"));root.addView(detail);}
             SeekBar slider=new SeekBar(context);slider.setMax(2000);slider.setContentDescription(label);
-            double initial=values==null?0:values.optDouble(id,0);
-            if(!Double.isFinite(initial)||initial< -100||initial>100)throw new IOException("The saved score is outside the signed control range.");
+            double initialScore=initialScore(declaration,values,id);
             // Preserve an existing fractional value exactly until a deliberate
             // slider movement. The display step is not a native constraint.
-            slider.setProgress((int)Math.round((initial+100)*10));scores.put(id,initial);root.addView(slider);
-            title.setText(label+" · "+initial);
+            slider.setProgress((int)Math.round((initialScore+100)*10));scores.put(id,initialScore);root.addView(slider);
+            title.setText(label+" · "+initialScore);
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
                 public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user){double value=progress/10.0-100;scores.put(id,value);title.setText(label+" · "+value);}}
                 public void onStartTrackingTouch(SeekBar bar){}
@@ -94,19 +109,32 @@ final class NativeMethodologyPane {
         picker.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));
     }
     private void renderSelected(){
-        selected.removeAllViews();count.setText(slots.size()+" selected concept slots");
+        selected.removeAllViews();count.setText(slots.size()+(fixedSelections?" concept slots bound by this operation":" selected concept slots"));
         for(int i=0;i<slots.size();i++){
+            if(fixedSelections){TextView row=new TextView(context);row.setText(slots.get(i).label);selected.addView(row);continue;}
             final int index=i;Button remove=new Button(context);remove.setAllCaps(false);
             remove.setText(slots.get(i).label+" · Remove");remove.setOnClickListener(v->{slots.remove(index);renderSelected();});selected.addView(remove);
         }
     }
+    static double initialScore(JSONObject declaration,JSONObject existing,String id)throws Exception{
+        Object value=existing!=null&&!existing.isNull(id)?existing.get(id):declaration.get("default");
+        if(!(value instanceof Number))throw new IOException("The saved score is not a native numeric control.");
+        double score=((Number)value).doubleValue();
+        if(!Double.isFinite(score)||score< -100||score>100)throw new IOException("The saved score is outside the signed control range.");
+        return score;
+    }
+    static void bindFields(JSONObject inputs,JSONObject fixed,JSONArray editedSelections,JSONObject editedControls,Long count)throws Exception{
+        if(!fixed.has("selections")&&editedSelections.length()==0)throw new IOException("Select at least one concept, branch or wildcard.");
+        inputs.put("selections",fixed.has("selections")?fixed.get("selections"):editedSelections);
+        inputs.put("controls",fixed.has("controls")?fixed.get("controls"):editedControls);
+        if(fixed.has("count"))inputs.put("count",fixed.get("count"));
+        else if(count!=null)inputs.put("count",count);
+    }
     void bind(JSONObject inputs)throws Exception{
-        if(slots.isEmpty())throw new IOException("Select at least one concept, branch or wildcard.");
         JSONArray selections=new JSONArray();
-        for(Choice choice:slots)selections.put(new JSONObject().put("kind",choice.kind).put("value",choice.id));
+        if(!fixedSelections)for(Choice choice:slots)selections.put(new JSONObject().put("kind",choice.kind).put("value",choice.id));
         JSONObject controls=new JSONObject();
-        for(Map.Entry<String,Double> entry:scores.entrySet())controls.put(entry.getKey(),entry.getValue());
-        inputs.put("selections",selections).put("controls",controls);
-        if(!descriptor.isNull("fixedCount"))inputs.put("count",descriptor.getLong("fixedCount"));
+        if(!fixedControls)for(Map.Entry<String,Double> entry:scores.entrySet())controls.put(entry.getKey(),entry.getValue());
+        bindFields(inputs,fixed,selections,controls,descriptor.isNull("fixedCount")?null:descriptor.getLong("fixedCount"));
     }
 }

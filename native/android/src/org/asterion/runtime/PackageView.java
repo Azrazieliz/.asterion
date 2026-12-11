@@ -269,7 +269,7 @@ public final class PackageView extends View implements AutoCloseable {
                 form.addView(optional,0);
             }
             JSONObject method=descriptor.optJSONObject("methodologySelection");
-            final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs);
+            final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs,fixedInputs);
             if(methodology!=null)form.addView(methodology.view());
             JSONObject originals=inputs.optJSONObject("nativeInputs")==null?new JSONObject():new JSONObject(inputs.getJSONObject("nativeInputs").toString());JSONArray slots=descriptor.optJSONArray("inputSlots");
             final AlertDialog[] productionDialog={null};
