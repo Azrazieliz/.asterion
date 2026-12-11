@@ -12,6 +12,20 @@ fn retained_visual_correction_base(construction:&Value)->&Value{
     construction.pointer(path).unwrap_or(&Value::Null)
 }
 
+fn refinement_uses_raw_baseline(raw:&Value,candidate:&Value,construction:&Value)->bool{
+    let baseline=&candidate["rawBaseline"];
+    let handle=&baseline["source"];
+    // The artifact lineage is already retained by the actual production
+    // task. Neither a request-supplied verdict nor an owner review is a
+    // substitute for a technical evaluator over this exact pair.
+    construction["schema"]=="asterion.retained-tiled-visual-construction/1"&&
+        construction["revision"]==raw["revision"]&&
+        construction["editSelection"]["schema"]=="asterion.image-region-correction/1"&&
+        baseline["replacement"]=="not-authorized"&&baseline["sha256"]==raw["sha256"]&&
+        handle["object"]==raw["resource"]&&handle["namespace"]==raw["namespace"]&&handle["revision"]==raw["revision"]&&
+        construction["source"]["handle"]==*handle&&construction["source"]["sha256"]==raw["sha256"]
+}
+
 fn visual_benchmark_baseline(offer:&Value,namespace:&str,current:&str,producer:&Value)->bool{
     offer["namespace"]==namespace&&offer["operation"]==*producer&&
         offer["revision"].as_str().is_some_and(|revision|revision!=current)
@@ -1031,6 +1045,50 @@ impl NativeSession{
             "replacement":"not-authorized"});
         let width=native["width"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result width")?;
         let height=native["height"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result height")?;
+        if q["operation"]=="prepareIndependentComparison"{
+            let candidate_id=operative::field(q,"candidateObject")?;
+            if candidate_id==id{return Err("E_SCOPE: comparison needs a distinct retained correction candidate".into());}
+            let candidate=self.generated.get(candidate_id).ok_or("E_REFERENT: actual retained correction candidate")?;
+            let candidate_payload=&candidate["payload"];
+            if candidate["type"]!="media:image"||candidate_payload["role"]!="executable.results"||
+                candidate_payload["mime"]!="image/png"||candidate_payload["width"].as_u64()!=Some(width)||
+                candidate_payload["height"].as_u64()!=Some(height){
+                return Err("E_SCOPE: refinement comparison needs exact same-canvas retained raster results".into());
+            }
+            let candidate_resource=operative::field(candidate_payload,"resource")?;
+            let candidate_construction=operative::field(candidate_payload,"construction")?;
+            if candidate_resource==resource||candidate_construction==construction{
+                return Err("E_INTEGRITY: correction candidate must retain its own construction and artifact".into());
+            }
+            let child=self.generated.get(candidate_construction).ok_or("E_INCOMPLETE: retained correction candidate construction")?;
+            let child_payload=&child["payload"];
+            if child["type"]!=format!("owned:{profile}-construction")||child_payload["profile"]!=profile||
+                !refinement_uses_raw_baseline(&raw_baseline,candidate_payload,child_payload){
+                return Err("E_BINDING: retained candidate correction does not originate from this exact raw raster".into());
+            }
+            let candidate_info=self.resource_info_bounded(candidate_resource,b)?;
+            if !self.artifacts.contains_key(candidate_resource)||candidate_info["mime"]!="image/png"||
+                candidate_info["construction"]!=candidate_construction{
+                return Err("E_INTEGRITY: actual correction candidate does not bind its retained artifact".into());
+            }
+            for(identity,payload)in [(candidate_id,candidate_payload),(candidate_construction,child_payload),(candidate_resource,&candidate_info)]{
+                self.retained_output_right(identity,payload,"local")?;
+                self.check_output_retention(&payload["consumption"],"local",&cancel)?;
+            }
+            let candidate_digest=operative::field(&candidate_info,"sha256")?;
+            decode_hex::<32>(candidate_digest)?;
+            let exact_tie=candidate_digest==raw_digest;
+            let response=json!({"schema":"asterion.retained-raster-refinement-comparison/1","profile":profile,
+                "extent":[width,height],"rawBaseline":raw_baseline,
+                "candidate":{"object":candidate_id,"construction":candidate_construction,"resource":candidate_resource,
+                    "namespace":self.source.namespace(),"revision":self.source.revision(),"sha256":candidate_digest},
+                "selected":{"object":id,"sha256":raw_digest},
+                "comparisonState":if exact_tie{"exact-encoded-tie"}else{"requires-independent-measurement"},
+                "requiredEvidence":{"actualDecodedSamples":true,"independentlyFrozenEditableRegion":true,
+                    "exactProtectedAlphaAndColorPreservation":true,"strictReferenceImprovement":true},
+                "candidatePromoted":false,"canonicalPublication":false});
+            b.output(&response)?;return Ok(response);
+        }
         let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual producer profile")?;
         let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual producer profile record")?;
         let mut choices=Vec::new();
@@ -1631,6 +1689,21 @@ impl NativeSession{
 #[cfg(test)]
 mod retained_raster_tests{
     use super::*;
+
+    #[test]
+    fn refinement_pair_rejects_stale_raw_identity_even_for_retained_candidate(){
+        let raw=json!({"resource":"raw-png","namespace":"owner","revision":"exact","sha256":"original"});
+        let handle=json!({"object":"raw-png","namespace":"owner","revision":"exact"});
+        let candidate=json!({"rawBaseline":{"source":handle.clone(),"sha256":"original","replacement":"not-authorized"}});
+        let mut construction=json!({"schema":"asterion.retained-tiled-visual-construction/1","revision":"exact",
+            "source":{"handle":handle,"sha256":"original"},"editSelection":{"schema":"asterion.image-region-correction/1"}});
+        assert!(refinement_uses_raw_baseline(&raw,&candidate,&construction));
+        construction["source"]["sha256"]=json!("another-original");
+        assert!(!refinement_uses_raw_baseline(&raw,&candidate,&construction));
+        construction["source"]["sha256"]=json!("original");
+        construction["source"]["handle"]["revision"]=json!("another-revision");
+        assert!(!refinement_uses_raw_baseline(&raw,&candidate,&construction));
+    }
 
     #[test]
     fn retained_tiled_raster_uses_actual_prior_typed_conditioning(){
