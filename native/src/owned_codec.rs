@@ -1858,13 +1858,67 @@ pub(crate) use stereo_surface::motion_hinge::observe as observe_stereo_hinge;
 pub(crate) fn checked_source_bytes(inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let encoded=&inputs["bytes"];
     let encoded=encoded.get("nativeBytes").unwrap_or(encoded).as_array().ok_or("E_TYPE: native encoded byte string")?;
-    b.reserve(u64::try_from(encoded.len())?)?;
-    b.charge(u64::try_from(encoded.len())?,c)?;
-    let mut bytes=Vec::with_capacity(encoded.len());
-    for item in encoded{bytes.push(u8::try_from(item.as_u64().ok_or("E_TYPE: encoded byte")?)?);}
-    b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: source media extent".into());}
-    Ok(bytes)
+    let extent=u64::try_from(encoded.len())?;
+    b.reserve(extent)?;
+    let result=(||->Result<Vec<u8>>{
+        b.charge(0,c)?;
+        let mut bytes=Vec::new();
+        bytes.try_reserve_exact(encoded.len())?;
+        for block in encoded.chunks(4096){
+            b.charge(u64::try_from(block.len())?.checked_mul(2).ok_or("E_LIMIT: source byte work")?,c)?;
+            for item in block{bytes.push(u8::try_from(item.as_u64().ok_or("E_TYPE: encoded byte")?)?);}
+        }
+        Ok(bytes)
+    })();
+    if result.is_err(){b.release(extent);}
+    result
 }
+/// Read conventional PCM/float32 directly into the retained planar values.
+fn decode_conventional_wav(bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Value,u64)>{
+    let mut reader=hound::WavReader::new(Cursor::new(bytes))?;
+    let spec=reader.spec();
+    let channels=usize::from(spec.channels);
+    let count=usize::try_from(reader.len())?;
+    if channels==0||count%channels!=0{return Err("E_TYPE: actual finite waveform extent".into());}
+    let frames=count/channels;
+    let retained=u64::try_from(count)?
+        .checked_mul(u64::try_from(std::mem::size_of::<Value>())?)
+        .and_then(|n|n.checked_add(4096))
+        .ok_or("E_LIMIT: decoded WAV value tree")?;
+    b.reserve(retained)?;
+    b.charge(u64::try_from(count)?,c)?;
+    let mut values=Vec::new();
+    values.try_reserve_exact(count)?;
+    values.resize(count,Value::Null);
+    fn project(
+        samples:impl Iterator<Item=Result<f32>>,values:&mut [Value],channels:usize,frames:usize,
+        b:&mut Budget,c:&AtomicBool,
+    )->Result<()>{
+        let mut samples=samples;
+        for i in 0..values.len(){
+            if i%4096==0{b.charge(u64::try_from((values.len()-i).min(4096))?,c)?;}
+            let sample=samples.next().ok_or("E_TRUNCATED: actual declared waveform extent")??;
+            if !sample.is_finite(){return Err("E_TYPE: actual finite waveform extent".into());}
+            values[(i%channels)*frames+i/channels]=Value::from(sample);
+        }
+        if samples.next().is_some(){return Err("E_TYPE: actual finite waveform extent".into());}
+        Ok(())
+    }
+    if spec.sample_format==hound::SampleFormat::Float{
+        project(reader.samples::<f32>().map(|x|Ok(x?)),&mut values,channels,frames,b,c)?;
+    }else{
+        let divisor=(1u64.checked_shl(u32::from(spec.bits_per_sample.saturating_sub(1)))
+            .ok_or("E_RANGE: PCM depth")?)as f32;
+        project(reader.samples::<i32>().map(|x|Ok((x? as f32)/divisor)),&mut values,channels,frames,b,c)?;
+    }
+    let mut digest=Sha256::new();
+    for block in bytes.chunks(64*1024){b.charge(u64::try_from(block.len())?,c)?;digest.update(block);}
+    let mut output=json!({"audio":{"shape":[1,channels,frames]},"sampleRate":spec.sample_rate,
+        "sourceSha256":format!("{:x}",digest.finalize())});
+    output["audio"]["values"]=Value::Array(values);
+    Ok((output,retained))
+}
+
 pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
     if program["format"]=="stereo-surface"{return stereo_surface::reconstruct(inputs,&program["stereo"],b,c);}
@@ -2018,14 +2072,15 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         }else{crate::owned_video::decode(program,inputs,&bytes,b,c)},
         "wav"=>{
             if program["sampleFormat"]=="float64"{return crate::owned_signal::blocks::decode_float_wav(bytes,b,c);}
-            let mut reader=hound::WavReader::new(Cursor::new(&bytes))?;let spec=reader.spec();let frames=reader.duration()as usize;let channels=usize::from(spec.channels);
-            let extent=byte_extent(&[frames,channels,4])?;b.reserve(u64::try_from(extent)?)?;
-            let samples=if spec.sample_format==hound::SampleFormat::Float{reader.samples::<f32>().map(|x|Ok(x?)).collect::<Result<Vec<_>>>()?}
-                else{let divisor=(1u64.checked_shl(u32::from(spec.bits_per_sample.saturating_sub(1))).ok_or("E_RANGE: PCM depth")?)as f32;reader.samples::<i32>().map(|x|Ok((x? as f32)/divisor)).collect::<Result<Vec<_>>>()?};
-            if samples.len()!=frames*channels||samples.iter().any(|x|!x.is_finite()){return Err("E_TYPE: actual finite waveform extent".into());}
-            let mut values=Vec::with_capacity(samples.len());for channel in 0..channels{for frame in 0..frames{values.push(samples[frame*channels+channel]);}}
-            b.charge(u64::try_from(samples.len())?,c)?;b.release(u64::try_from(extent)?);
-            Ok(json!({"audio":{"shape":[1,channels,frames],"values":values},"sampleRate":spec.sample_rate,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
+            // The input bytes and single final output are admitted together.
+            // Truncation, nonfinite samples and revocation relinquish only
+            // this decode's memory, leaving already-consumed work charged.
+            let decoded=b.with_live_scope(|b|decode_conventional_wav(&bytes,b,c));
+            let original_extent=u64::try_from(bytes.len())?;
+            drop(bytes);b.release(original_extent);
+            let (output,retained)=decoded?;
+            b.reserve(retained)?;
+            Ok(output)
         },
         "text-original"=>{
             let mime=inputs["sourceMime"].as_str().filter(|value|!value.is_empty()).ok_or("E_TYPE: actual original text MIME")?;
@@ -2781,6 +2836,53 @@ mod wp04_glb_source_tests {
 #[cfg(test)]
 mod wp04_lossless_source_tests{
     use super::*;
+    #[test]
+    fn conventional_wav_admits_exact_planar_output_and_releases_decode_scratch() -> Result<()> {
+        let c=AtomicBool::new(false);
+        let mut raw=Cursor::new(Vec::new());
+        let spec=hound::WavSpec{channels:2,sample_rate:8_000,bits_per_sample:16,sample_format:hound::SampleFormat::Int};
+        {
+            let mut writer=hound::WavWriter::new(&mut raw,spec)?;
+            for sample in [-32_768i16,16_384,8_192,-8_192]{writer.write_sample(sample)?;}
+            writer.finalize()?;
+        }
+        let bytes=raw.into_inner();
+        let program=json!({"schema":"asterion.codec/1","format":"wav"});
+        let input=json!({"bytes":{"nativeBytes":bytes}});
+        let mut b=Budget::new(1<<20,1<<20);
+        b.reserve(31)?;
+        let decoded=decode(&program,&input,&mut b,&c)?;
+        assert_eq!(decoded["audio"],json!({"shape":[1,2,2],"values":[-1.,0.25,0.5,-0.25]}));
+        assert_eq!(decoded["sampleRate"],8_000);
+        assert_eq!(decoded["sourceSha256"],format!("{:x}",Sha256::digest(&bytes)));
+        assert_eq!(b.live_bytes,31+4096+4*std::mem::size_of::<Value>()as u64);
+        assert_eq!(b.peak_bytes,b.live_bytes+bytes.len()as u64);
+
+        let mut tight=Budget::new(b.peak_bytes-1,1<<20);
+        tight.reserve(31)?;
+        assert!(decode(&program,&input,&mut tight,&c).is_err());
+        assert_eq!(tight.live_bytes,31);
+        assert!(tight.work>0);
+
+        let short=&bytes[..bytes.len()-1];
+        let mut truncated=Budget::new(1<<20,1<<20);
+        truncated.reserve(31)?;
+        assert!(decode(&program,&json!({"bytes":short}),&mut truncated,&c).is_err());
+        assert_eq!(truncated.live_bytes,31);
+        assert!(truncated.work>0);
+
+        let mut invalid=Budget::new(1<<20,1<<20);
+        invalid.reserve(31)?;
+        assert!(decode(&program,&json!({"bytes":[82,73,70,256]}),&mut invalid,&c).is_err());
+        assert_eq!(invalid.live_bytes,31);
+        assert!(invalid.work>0);
+
+        let cancelled=AtomicBool::new(true);
+        assert!(decode(&program,&input,&mut invalid,&cancelled).is_err());
+        assert_eq!(invalid.live_bytes,31);
+        Ok(())
+    }
+
     #[test]
     fn ordinary_png_witness_binds_actual_quantized_rgba_before_encoding(){
         let c=AtomicBool::new(false);
