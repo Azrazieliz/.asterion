@@ -13,6 +13,7 @@ use super::learning_cycle::Work;
 #[path="native_creator_retained.rs"]mod retained;
 #[path="native_creator_voice.rs"]mod voice;
 #[path="native_creator_experience.rs"]pub(super) mod experience;
+#[path="native_creator_clinical_panel.rs"]mod clinical_panel;
 #[path="native_creator_specialists.rs"]mod specialists;
 #[path="native_creator_calibration.rs"]mod calibration;
 
@@ -302,7 +303,7 @@ impl NativeSession{
     pub(super) fn creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
         if operation=="reviewPlanStatus"{return self.creator_plan_status(&configuration,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"|"clinicalCandidateStudy"){return Err("E_OPERATION: native File Creator work operation".into());}
+        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"|"clinicalCandidateStudy"|"clinicalCandidatePanel"){return Err("E_OPERATION: native File Creator work operation".into());}
         let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"|"clinicalCandidateStudy"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         // Memory is appended by a separate owner session. An interrupted job
@@ -318,6 +319,10 @@ impl NativeSession{
         let scope=authority_scope(configuration)?;
         if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-creator/1"||state["scope"]!=scope||state["baseline"]!=self.source.revision()){
             return Err("E_REBASE_REQUIRED: actual Creator source, target or independent policy differs from its durable job".into());
+        }
+        if operation=="clinicalCandidatePanel"{
+            let state=current.ok_or("E_UNAVAILABLE: exact actual Creator work")?;
+            return self.creator_clinical_panel(work,configuration,&state,q,b,&cancel);
         }
         if operation=="clinicalCandidateStudy"{
             let state=current.ok_or("E_UNAVAILABLE: exact actual Creator work")?;
