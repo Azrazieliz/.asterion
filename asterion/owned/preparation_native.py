@@ -110,6 +110,7 @@ def spatial_motion_preparation(operation,source,*,clip,windows,field_prefix="mot
 
 def source_program(namespace, plan, operations, *, tokenizer_operation=None, token_capacity=None, tokenizer=None):
     modality = plan["modality"]
+    text_original = modality == "text" and plan.get("verified_original_text_mime") is True
     inputs = {"op": "input", "path": ""}
     handle, selection = get(inputs, "/resource"), get(inputs, "/selection")
     functions = resource_functions(with_preflight=True)
@@ -119,7 +120,7 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         ("decoded", get(native_invocation(namespace, operations[plan["entries"]["decode"]], record(bytes=get(var("read"), "/bytes"),
             **({"track": get(selection, "/track", None)} if modality in ("audio", "video") else {}),
             **({"schedule": get(selection, "/schedule", None)} if modality == "video" else {}),
-            **({"sourceMime": get(var("read"), "/metadata/mime")} if modality == "text" else {}))), "/result"))]
+            **({"sourceMime": get(var("read"), "/metadata/mime")} if text_original else {}))), "/result"))]
     if modality == "image":
         functions.update(image_window_functions(plan))
         # Do not call read_resource or materialize the full decoded raster.
@@ -163,9 +164,10 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         if tokenizer_operation is None or token_capacity is None or tokenizer is None:
             raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")
         decoded_sha = get(var("decoded"), "/sourceSha256")
+        if text_original:
+            prefix.append(("exact_text_original", require(compare("eq", decoded_sha, get(var("read"), "/resourcePin/sha256")),
+                const(True), "decoded-document-projection-must-bind-the-exact-signed-original")))
         prefix.extend([
-            ("exact_text_original", require(compare("eq", decoded_sha, get(var("read"), "/metadata/sha256")),
-                const(True), "decoded-document-projection-must-bind-the-exact-signed-original")),
             ("text", get(var("decoded"), "/text")), ("start", get(selection, "/start", 0)), ("end", get(selection, "/end", None)),
             ("end", branch(compare("eq", var("end"), const(None)), length(var("text")), var("end"))),
             ("selected", require(and_(compare("ge", var("start"), const(0)), compare("gt", var("end"), var("start")), compare("le", var("end"), length(var("text")))),
@@ -178,8 +180,8 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             targets=record(shape=const([1, token_capacity - 1]), dtype=const("int64"), values=map_(range_(const(token_capacity - 1)), "index",
                 branch(compare("lt", integer("add", var("index"), const(1)), count), at(tokens, integer("add", var("index"), const(1))), const(-100)))))
         source = merge(source, record(start=var("start"), end=var("end"), units=const("Unicode scalar positions"),
-            decodedSourceSha256=decoded_sha, documentCoverage=get(var("decoded"), "/native/documentCoverage", None),
-            tokens=count, tokenizer=const(tokenizer), literalDigest={"op": "digest", "domain": "native-acquisition-literal", "value": var("selected")}))
+            tokens=count, tokenizer=const(tokenizer), literalDigest={"op": "digest", "domain": "native-acquisition-literal", "value": var("selected")},
+            **({"decodedSourceSha256": decoded_sha, "documentCoverage": get(var("decoded"), "/native/documentCoverage", None)} if text_original else {})))
     elif modality == "geometry":
         # Exact decoded geometry remains native: point/face/rig fields can be
         # selected directly or projected by an owned fitted construction graph.

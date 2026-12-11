@@ -2412,6 +2412,7 @@ class ExecutableNativeConstructor:
                         # separate linguistic reconstruction provider.
                         codec(prefix+"source-text","text",kernel="media.decode",**selected["decode_limits"])
                         observation_entries["decode"]=codec(prefix+"source-text-original","text-original",kernel="media.decode",**selected["decode_limits"])
+                        observation_plan["verified_original_text_mime"]=True
                     else:
                         observation_entries["decode"]=geometry_decode if modality=="geometry" else codec(prefix+"source-"+modality,format_,kernel="media.decode",**selected["decode_limits"])
                     if modality in ("image","audio","video"):
