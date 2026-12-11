@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "b2b4f569a43077c7f2bdf3af5dd184ec138990f3",
+  "sourceAnchor": "e22eb1457293e761bce90b345a62de1914b4c521",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3295,7 +3295,7 @@
   },
   "sixLaneSourcePass20261211_1145": {
     "checkpointBefore": "5d19e9e766f9799032389222052384bace52d184",
-    "sourceAnchor": "b2b4f569a43077c7f2bdf3af5dd184ec138990f3",
+    "sourceAnchor": "e22eb1457293e761bce90b345a62de1914b4c521",
     "phase": "strictly-code-only",
     "qualificationPerformed": false,
     "commits": {
@@ -3320,13 +3320,15 @@
       "a3f5678fe9b6a653530472e830b61ff8602d44f6": "Multiple actual typed graph stages sharing a bank reuse the exact verified bank count within a requirements window without sharing their sampling cursors or changing preparation authority.",
       "1da78ab959b09e9cd2227673e616de7883d193c8": "PNG/JPEG original extent probes authenticate exact header/orientation for E09 grid planning without an extra entropy decode; actual observation still validates and decodes pixel data.",
       "16d44a12875397931f6d0d34dbb94eb48e60afb8": "Saved E03 environment composition normalizes exact original named or inline materials before namespacing. E04 preserves absent material instead of acquiring an appended or Character slot.",
-      "b2b4f569a43077c7f2bdf3af5dd184ec138990f3": "Both actual K02 Laboratory forms preserve the exact signed selection, sparse control map or population count rather than expanding editable defaults into locked parameters."
+      "b2b4f569a43077c7f2bdf3af5dd184ec138990f3": "Both actual K02 Laboratory forms preserve the exact signed selection, sparse control map or population count rather than expanding editable defaults into locked parameters.",
+      "e22eb1457293e761bce90b345a62de1914b4c521": "D14/G10 optionally runs independently enrolled real K07 subject-family traversals before image families, compares protected order and authority pins, and verifies exact retained E08 observations without conflating absent evidence with canonical facts."
     },
     "remaining": [
       "Fused read verification and checkpoint moves do not close history directory rescans or shared prepared/corpus storage scalability.",
       "The exact current-phase planning, MIME and rendering readbacks leave shared one-button cross-derivative scheduling and other original-media, geometry and contact verification obligations open.",
       "D13 later-departure criteria, selected viewpoint and inverse discourse order are authored but not executed; acceptance requires independent enrolled input, real product execution and qualitative literary evaluation. No D/G gate accepted.",
-      "ASRC-007/008/012/013 remain open; no final pin, product files, Nexus modification, test/build, acquisition, training or device work."
+      "ASRC-007/008/012/013 remain open; no final pin, product files, Nexus modification, test/build, acquisition, training or device work.",
+      "D14 held-out visibility/identity cohort and general G10 acceptance remain unestablished; the source comparator requires independent actual family-roster enrollment and makes no measurement or canonical mutation."
     ]
   }
 }

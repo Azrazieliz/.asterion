@@ -1639,10 +1639,10 @@
       "scope": "Exact incoming-payload accounting and authority-preserving reuse of originally captured input."
     },
     "sixLaneSourcePass20261211_1145": {
-      "sourceAnchor": "b2b4f569a43077c7f2bdf3af5dd184ec138990f3",
+      "sourceAnchor": "e22eb1457293e761bce90b345a62de1914b4c521",
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "finalSourceComplete": false,
-      "scope": "Signed learning state and bounded preparation storage, exact current-bank and noncircular parent selection, original image and video preparation, E03/E04 material production and verification, D13, and actual Android/web operation controls."
+      "scope": "Signed learning state and bounded preparation storage, exact current-bank and noncircular parent selection, original image and video preparation, E03/E04 material production and verification, D13, and actual Android/web operation controls. Exact independent D14/G10 K07 family replay."
     }
   },
   "wp04LatestParallelSource": {
