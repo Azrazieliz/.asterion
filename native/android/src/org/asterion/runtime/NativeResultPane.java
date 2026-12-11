@@ -387,6 +387,7 @@ final class NativeResultPane {
         final SeekBar seek=new SeekBar(context);
         final CheckBox loop=new CheckBox(context);
         final Button play=action("Play",()->toggle());
+        final Button pickCoordinates=action("Inspect viewport pixel",()->selectFramePixel());
         final Button read=action("Read actual written work",()->readText());
         final Button consumption=action("Knowledge used for this result",()->inspectConsumption(currentHandle,0));
         final Button correct=action("Correct selected image region",()->correctRegion());
@@ -428,6 +429,8 @@ final class NativeResultPane {
             selection.setSelection(index);root.addView(selection);
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
+            pickCoordinates.setVisibility(View.GONE);root.addView(pickCoordinates);
+            selectedTarget.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             root.addView(detail);root.addView(selectedTarget);pickedMaterial.setTextIsSelectable(true);
             pickedMaterial.setVisibility(View.GONE);root.addView(pickedMaterial);read.setVisibility(View.GONE);root.addView(read);
             consumption.setVisibility(View.GONE);root.addView(consumption);
@@ -577,6 +580,7 @@ final class NativeResultPane {
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
+            pickCoordinates.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");pickedMaterial.setVisibility(View.GONE);orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;nextWaveOrigin=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
@@ -884,11 +888,53 @@ final class NativeResultPane {
                 ui.post(()->{if(open&&g==generation){phraseRange=range;position=start*1000/rate;audioSource.setText("Complete retained audio · exact interval loop");updateClock();toggle();}});
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
         }
+        void selectFramePixel(){
+            if(!open||displayedRequest==null||presentation==null||!(mesh||presentation.optBoolean("image")))return;
+            pause();
+            // The modal operates on the bitmap already on screen. Retire queued renders
+            // so neither animation ticks nor a pending camera projection can replace it.
+            final int parked=++generation;final JSONObject pinnedFrame=displayedRequest;
+            LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
+            TextView guidance=new TextView(context);
+            guidance.setText("Displayed native frame: "+W+" by "+H+" pixels; coordinates start at zero.");
+            panel.addView(guidance);
+            String[] axes={"Column (X)", "Row (Y)"};int[] limits={W,H};EditText[] fields=new EditText[axes.length];
+            for(int i=0;i<fields.length;i++){
+                TextView label=new TextView(context);label.setText(axes[i]+" · 0 to "+(limits[i]-1));
+                EditText field=new EditText(context);field.setId(View.generateViewId());label.setLabelFor(field.getId());
+                field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);field.setSingleLine(true);
+                field.setText(Integer.toString(limits[i]/2));fields[i]=field;panel.addView(label);panel.addView(field);
+            }
+            AlertDialog form=new AlertDialog.Builder(context).setTitle("Inspect a displayed native pixel")
+                .setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Inspect",null).create();
+            form.setOnShowListener(d->form.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                if(!open||generation!=parked||displayedRequest!=pinnedFrame){
+                    form.dismiss();
+                    if(open)selectedTarget.setText("The displayed frame changed. Open pixel inspection again.");
+                    return;
+                }
+                int[] pixel=new int[fields.length];
+                for(int i=0;i<fields.length;i++){
+                    try{pixel[i]=Integer.parseInt(fields[i].getText().toString());}
+                    catch(NumberFormatException e){pixel[i]=-1;}
+                    if(pixel[i]<0||pixel[i]>=limits[i]){
+                        fields[i].setError("Enter a whole number from 0 to "+(limits[i]-1)+".");
+                        fields[i].requestFocus();return;
+                    }
+                }
+                form.dismiss();pickDisplayedPixel(pixel[0]+.5,pixel[1]+.5);
+            }));
+            form.show();
+        }
         void pick(float x,float y){
             if(!open||displayedRequest==null||presentation==null||!(mesh||presentation.optBoolean("image")))return;
             float scale=Math.min((float)view.getWidth()/W,(float)view.getHeight()/H);
             if(scale<=0)return;double nx=(x-(view.getWidth()-W*scale)*.5)/scale,ny=(y-(view.getHeight()-H*scale)*.5)/scale;
-            if(nx<0||nx>=W||ny<0||ny>=H)return;
+            pickDisplayedPixel(nx,ny);
+        }
+        void pickDisplayedPixel(double nx,double ny){
+            if(!open||displayedRequest==null||presentation==null||!(mesh||presentation.optBoolean("image"))||
+               !Double.isFinite(nx)||!Double.isFinite(ny)||nx<0||nx>=W||ny<0||ny>=H)return;
             pause();position=displayedTime;updateClock();
             final JSONObject exact=displayedRequest;final int g=++generation;final boolean spatial=mesh,timed=playable&&!audible&&!mesh;
             final long at=displayedTime;
@@ -1492,6 +1538,7 @@ final class NativeResultPane {
                 ui.post(()->{
                     if(open&&g==generation){
                         clearFrame();frame=bitmap;displayedRequest=q;displayedTime=at;view.setImageBitmap(bitmap);
+                        pickCoordinates.setVisibility(isMesh||presentation.optBoolean("image")?View.VISIBLE:View.GONE);
                         Runnable finish=()->{if(primary&&open&&g==generation&&playing==this&&!audible)ui.postDelayed(next,30);completed.run();};
                         if(primary)syncPeer(this,finish);else finish.run();
                     }else{bitmap.recycle();completed.run();}
