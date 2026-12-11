@@ -21660,6 +21660,22 @@
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "note": "Same-original D16 continuation authored; the full independent scenarios and acceptance system remain open."
+    },
+    "connectedSourceCorrections20261211_1350": {
+      "sourceAnchor": "22a2fccdb0afb243a4c1f77b86557096b8ce4651",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 85,
+        "architectureDecisions": 80,
+        "annexA": 78
+      },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
     }
   },
   "last_remote_preservation": {
@@ -22438,7 +22454,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "42b051506a8af54be50f230275ffe3aad09861f9",
+    "reviewedSourceAnchor": "22a2fccdb0afb243a4c1f77b86557096b8ce4651",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22509,6 +22525,11 @@
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "finalSourceComplete": false,
       "scope": "Signed journal streaming, authenticated audio/video, E03 static placement, D13 original rescue clock, and Android run/input lifecycle."
+    },
+    "connectedSourceCorrections20261211_1350": {
+      "sourceAnchor": "22a2fccdb0afb243a4c1f77b86557096b8ce4651",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
   "wp04": {
