@@ -96,6 +96,35 @@ def _partition(triangle):
     return tuple(tuple(tuple(v[k] for v in vertex) for vertex in split) for k in range(2))
 
 
+def _prove_facet_area(paths,parts,depth,visit,t0,t1):
+    """Independently prove that no scoped moving triangle loses its area."""
+    def prove(area,remaining,start,end,part,ordinal):
+        visit()
+        # A nonzero area-vector component of fixed sign certifies the whole
+        # cell, including both endpoints. De Casteljau subdivisions allow
+        # ordinary rotation through a component's zero without rejecting it.
+        if any(all(sign*x>=0 for x in axis) and sign*axis[0]>0 and sign*axis[-1]>0
+               for axis in area for sign in (-1,1)):
+            return
+        middle=(start+end)/2
+        for phase,value in ((start,[p[0] for p in area]),(middle,[_at_half(p) for p in area]),(end,[p[-1] for p in area])):
+            if not any(value):
+                raise OwnedFault("independent_collapsed_swept_facet",
+                                 "Actual moving source triangle loses its finite area",
+                                 component=part,triangle=ordinal,phase=[phase.numerator,phase.denominator])
+        if not remaining:
+            fail("G06 exact moving source facet area remains unresolved within the frozen work")
+        halves=tuple(_split(p) for p in area)
+        prove(tuple(p[0] for p in halves),remaining-1,start,middle,part,ordinal)
+        prove(tuple(p[1] for p in halves),remaining-1,middle,end,part,ordinal)
+
+    for part in sorted(parts):
+        for ordinal,incidence in parts[part].items():
+            first,second,third=(paths[i] for i in incidence)
+            left,right=_subtract(second,first),_subtract(third,first)
+            prove(_cross(left,right),depth,t0,t1,part,ordinal)
+
+
 def _eval_linear(components,state,budget):
     values=state["coordinates"]
     result=[]
@@ -193,6 +222,12 @@ def observe_swept_triangles(geometry,bindings,clocks,states,interpolation,policy
             contacts[key]=True
         cells=pairs=0
         travelled=set()
+        def visit():
+            nonlocal cells
+            cells+=1
+            budget.charge(work=192)
+            if cells>policy["maximumCells"]:
+                fail("G06 exact moving facet and separating-axis proofs exceed the frozen work")
         for k,(start,end) in enumerate(zip(clocks[:-1],clocks[1:],strict=True)):
             old,new=states[k],states[k+1]
             if end<=start:
@@ -205,12 +240,9 @@ def observe_swept_triangles(geometry,bindings,clocks,states,interpolation,policy
                     paths[idx]=tuple((a,(2*a+b)/3,(a+2*b)/3,b) for a,b in zip(p0,p1,strict=True))
                 else:
                     paths[idx]=tuple(_cubic(expr,old,new,end-start,budget) for expr in point)
+            _prove_facet_area(paths,parts,policy["maximumDepth"],visit,start,end)
             def prove(a,b,depth,t0,t1,start_contact,end_contact):
-                nonlocal cells
-                cells+=1
-                budget.charge(work=128)
-                if cells>policy["maximumCells"]:
-                    fail("G06 exact moving separating axes exceed the frozen work")
+                visit()
                 for gap in _gap_curves(a,b,budget):
                     if _gap_proved(gap,allow_start=start_contact,allow_end=end_contact):
                         return

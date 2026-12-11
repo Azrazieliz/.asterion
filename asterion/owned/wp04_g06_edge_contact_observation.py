@@ -11,7 +11,7 @@ from itertools import product
 from .conformance import rational, reserved
 from .wp04_continuous_observation import _checked, _cubic, _number, fail
 from .wp04_g06_swept_observation import (
-    _cross, _dot, _gap_curves, _gap_proved, _pair_points, _partition, _policy, _subtract,
+    _cross, _dot, _gap_curves, _gap_proved, _pair_points, _partition, _policy, _prove_facet_area, _subtract,
 )
 from .wp04_depth_observation import cross, dot, sub
 
@@ -354,6 +354,7 @@ def observe_edge_contact(construction, original_motion, policy, budget):
             if cursor!=1:
                 fail("actual native force coverage is incomplete")
             paths={idx:tuple(poly(e) for e in point) for idx,point in points.items()}
+            _prove_facet_area(paths,parts,sweep["maximumDepth"],visit,clocks[k],clocks[k+1])
             def prove(a,b,depth):
                 visit()
                 if any(_gap_proved(gap,allow_start=False,allow_end=False) for gap in _gap_curves(a,b,budget)):

@@ -216,6 +216,34 @@ def test_g06_polynomial_swept_motion_counterexample_crosses_between_safe_keys():
     assert failure.value.code=="independent_between_key_piercing"
 
 
+def test_g06_separated_source_face_cannot_collapse_between_two_nondegenerate_keys():
+    bindings=[{"id":"fold"},{"id":"carrier"}]
+    c=lambda index:{"op":"coordinate","index":index}
+    geometry={"sourceBindings":bindings,"positionUnit":"m","frame":"world",
+              "vertices":[{"position":p} for p in (
+                 [0,0,c(1)],[1,0,c(1)],[0,c(0),c(1)],
+                 [0,0,2],[1,0,2],[0,1,2])],
+              "triangles":[{"source":{"component":"fold","triangle":0},"vertices":[0,1,2],"thickness":0},
+                           {"source":{"component":"support","triangle":0},"vertices":[3,4,5],"thickness":0}]}
+    policy={"componentPairs":[["fold","support"]],"contacts":[],"maximumVertices":6,"maximumTriangles":2,
+            "maximumExpressions":128,"maximumPairs":16,"maximumCells":256,"maximumDepth":12}
+    clocks=[Fraction(0),Fraction(1)]
+    work=Budget(max_work=10**7,max_bytes=64<<20,max_outputs=1<<20)
+    # Both ordinary layers move. Separation by height alone remains true
+    # throughout the second case, yet the fold reverses with zero area.
+    geometry["vertices"][3]["position"][2]={"op":"add","args":[2,c(1)]}
+    geometry["vertices"][4]["position"][2]={"op":"add","args":[2,c(1)]}
+    geometry["vertices"][5]["position"][2]={"op":"add","args":[2,c(1)]}
+    old={"coordinates":[1,0]}
+    safe={"coordinates":[2,1]}
+    folded={"coordinates":[-1,1]}
+    assert observe_swept_triangles(geometry,bindings,clocks,[old,safe],"linear",policy,work)["actualCheckedFacetIntervals"]==1
+    with pytest.raises(OwnedFault) as failure:
+        observe_swept_triangles(geometry,bindings,clocks,[old,folded],"linear",policy,work)
+    assert failure.value.code=="independent_collapsed_swept_facet"
+    assert failure.value.details["phase"]==[1,2]
+
+
 @pytest.mark.parametrize("variant",["SWEEP","WET"])
 def test_future_ordinary_g06_spatial_journal_mechanics_and_actual_playback(variant):
     path=os.environ.get("ASTERION_WP04_G06_"+variant+"_CASE")
