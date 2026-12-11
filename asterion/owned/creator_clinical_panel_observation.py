@@ -149,6 +149,10 @@ def inspect_private_clinical_panel(path, issued, *, open_options, maximum_packag
                                 "canvas": [width, height], "nativeRecordDigest": record_digest,
                                 "pngSha256": sha256(data).hexdigest(), "rgbaSha256": decoded[0]["rgbaSha256"]})
             reader.unchanged_source()
+            after = os.fstat(stream.fileno())
+            if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                fail("The private clinical candidate changed during independent physical readback")
     if observations[0]["rgbaSha256"] == observations[1]["rgbaSha256"]:
         fail("Distinct signed metadata cannot substitute for separately produced clinical images")
     return {"schema": "asterion.independently-observed-private-clinical-panel/1",
