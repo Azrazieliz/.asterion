@@ -1,6 +1,6 @@
-"""G11 Writer production in a fresh ordinary session after Creator closes.
+"""G11 clean producer opening after Creator closes, with a Writer observer.
 
-The independently held-out brief goes only to the actual published Writer.
+The independently held-out brief goes only to the actual published derivative.
 This route establishes exact transport, owned dispatch and text/codec agreement;
 literary, factual and causal acceptance still requires its separate evaluator.
 """
@@ -48,27 +48,27 @@ def validate_step(step, capture, producer):
 
 def _copy_verified(artifact, source_path, destination, maximum, runner, deadline):
     if type(artifact.size) is not int or not 0 < artifact.size <= maximum:
-        _fail("The exact created Writer exceeds the separately granted ordinary package extent")
+        _fail("The exact created package exceeds the separately granted ordinary package extent")
     descriptor = os.open(source_path, os.O_RDONLY | getattr(os,"O_NOFOLLOW",0))
     with os.fdopen(descriptor,"rb") as source, destination.open("xb") as target, reserved(runner.budget, 128 << 10):
         before = os.fstat(source.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_size != artifact.size:
-            _fail("The exact captured Writer is no longer an admitted ordinary file")
+            _fail("The exact captured package is no longer an admitted ordinary package")
         fingerprint = sha256()
         count = 0
         while block := source.read(min(65536, artifact.size - count + 1)):
             if time.monotonic() >= deadline:
-                _fail("The clean Writer admission exceeded the frozen wall grant")
+                _fail("The clean producer admission exceeded the frozen wall grant")
             runner.budget.charge(work=len(block), output=len(block))
             count += len(block)
             if count > artifact.size:
-                _fail("The exact captured Writer changed extent during isolation")
+                _fail("The exact captured package changed extent during isolation")
             target.write(block)
             fingerprint.update(block)
         after = os.fstat(source.fileno())
         identity = lambda st: (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
         if count!=artifact.size or fingerprint.hexdigest()!=artifact.sha256 or identity(before)!=identity(after):
-            _fail("The ordinary Writer copy differs from the independently retained package bytes")
+            _fail("The ordinary clean copy differs from the independently retained package bytes")
 
 
 def _request(writing, revision):
@@ -119,56 +119,69 @@ def _observe_text(native, maximum, budget):
 
 def execute(runner, role, step, results, artifacts, deadline):
     from .native_experiments import ExperimentFile, NativeExperimentSession
+    from . import g11_clean_voice
     capture = step.get("created", {}).get("observedStep")
-    writing = validate_step(step,capture,role)
+    kind=step.get("kind")
+    if kind==g11_clean_voice.KIND:
+        operation=g11_clean_voice.validate_step(step,capture,role)
+        desired_profile="E06"
+        create_request=g11_clean_voice.request
+    else:
+        operation=validate_step(step,capture,role)
+        desired_profile="E07"
+        create_request=_request
     row = results.get(capture,{})
     observed, record = row.get("result",{}), row.get("observation",{})
     creator = runner.files[role]
     profile, namespace, revision = (observed.get(key) for key in ("profile","namespace","revision"))
-    if (runner.primary!=role or creator.profile!="E09" or profile!="E07" or not namespace or not revision
+    if (runner.primary!=role or creator.profile!="E09" or profile!=desired_profile or not namespace or not revision
             or namespace==creator.namespace or runner.capture_root is None or runner._closed
             or record.get("operation")!="independent_created_package" or record.get("file")!=role):
-        _fail("An actual separate Writer package must be independently captured before clean use")
+        _fail("The created derivative must be independently captured before clean use")
     target=creator.created_package_targets.get(record.get("targetGrant"))
     artifacts_for_source=[art for art in artifacts.values() if
         (art.namespace,art.revision,art.sha256,art.size)==(namespace,revision,observed.get("sha256"),observed.get("size"))]
-    if (target is None or target.namespace!=namespace or target.profile!="E07" or len(artifacts_for_source)!=1
+    if (target is None or target.namespace!=namespace or target.profile!=desired_profile or len(artifacts_for_source)!=1
             or any(art.resource is not None for art in artifacts.values())):
-        _fail("Clean Writer requires one physical output and no still-live producer resources")
+        _fail("Clean use requires one physical output and no still-live producer resources")
     physical=artifacts_for_source[0]
     source=target.validate(creator.writable_root)
     if physical.path!=str(source):
-        _fail("Clean Writer copy is not the independent physical observation destination")
+        _fail("Clean-use copy is not the independent physical observation destination")
     trust=creator.options.get("trustedKeys", {})
     if not isinstance(trust,dict) or not trust.get(namespace):
-        _fail("Clean Writer has no independently allocated target public trust")
+        _fail("Clean use has no independently allocated target public trust")
     options={"trustedKeys":{namespace:trust[namespace]},"revokedKeys":creator.options.get("revokedKeys",()),
              "minimumEpochs":{namespace:creator.options.get("minimumEpochs",{}).get(namespace,0)}}
-    with TemporaryDirectory(prefix="asterion-g11-writer-",dir=runner.capture_root) as private:
+    with TemporaryDirectory(prefix="asterion-g11-clean-",dir=runner.capture_root) as private:
         path=Path(private)/"observed.asterion"
         _copy_verified(physical,source,path,min(target.maximum_bytes,runner.grant.read_bytes),runner,deadline)
         for opened in tuple(runner.sessions):
             runner._close_file(opened)
         if runner.sessions:
-            _fail("Clean Writer must not retain an open Creator or any other producer session")
+            _fail("Clean use must not retain an open Creator or any other producer session")
         left=int(deadline-time.monotonic())
         if left <= 0:
-            _fail("No frozen wall allowance remains for ordinary Writer operation")
+            _fail("No frozen wall allowance remains for ordinary clean use")
         grant=replace(runner.grant,wall_seconds=min(left,runner.grant.wall_seconds),maximum_steps=1)
-        file=ExperimentFile(path,namespace,revision,"E07",options)
-        with NativeExperimentSession(runner.library,{"writer":file},primary="writer",grant=grant,budget=runner.budget,
+        file=ExperimentFile(path,namespace,revision,desired_profile,options)
+        with NativeExperimentSession(runner.library,{"created":file},primary="created",grant=grant,budget=runner.budget,
                 phase_grants=runner.phase_grants) as child:
-            recipe={"schema":"asterion.native-experiment/1","steps":[{"id":"write","file":"writer","request":_request(writing,revision)}]}
+            recipe={"schema":"asterion.native-experiment/1","steps":[{"id":"operate","file":"created","request":create_request(operation,revision)}]}
             with child.run(recipe) as trial:
-                dispatched=trial.native_state["steps"]["write"]
+                dispatched=trial.native_state["steps"]["operate"]
                 observation=dispatched["observation"]
-                if (observation.get("actualNativeDispatch") is not True or observation.get("nativeOperation")!=writing["operation"]
+                if (observation.get("actualNativeDispatch") is not True or observation.get("nativeOperation")!=operation["operation"]
                         or observation.get("sourceNamespace")!=namespace or observation.get("sourceRevision")!=revision):
-                    _fail("Clean Writer produced no actual ordinary dispatch from the exact published file")
-                text=_observe_text(dispatched["result"],grant.output_bytes,runner.budget)
-                result={"namespace":namespace,"revision":revision,"profile":"E07","sourceSha256":physical.sha256,
-                    "creatorActive":False,"ordinaryReadOnlyOpening":True,"textObservation":text}
-                proof={"operation":KIND,"source":capture,"requestDigest":observation["requestDigest"],
+                    _fail("Clean use must observe an ordinary native dispatch from the exact published file")
+                if desired_profile=="E06":
+                    observed_output={"voiceObservation":g11_clean_voice.capture_voice(dispatched["result"],operation,
+                        runner,role,artifacts,(namespace,revision))}
+                else:
+                    observed_output={"textObservation":_observe_text(dispatched["result"],grant.output_bytes,runner.budget)}
+                result={"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
+                    "creatorActive":False,"ordinaryReadOnlyOpening":True,**observed_output}
+                proof={"operation":kind,"source":capture,"requestDigest":observation["requestDigest"],
                     "resultDigest":observation["resultDigest"],"actualNativeDispatch":True,
                     "nativeReceipt":observation["nativeReceipt"],"nativeBudget":observation["nativeBudget"],
                     "wallNanoseconds":observation["wallNanoseconds"]}

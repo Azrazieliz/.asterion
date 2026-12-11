@@ -1662,11 +1662,12 @@ class NativeExperimentSession:
                         owner.claim(artifacts)
                         observation={"operation":"independent_created_package","file":role,"source":step["source"],
                                      "targetGrant":step["target"],"implementation":"asterion.independent-python-reader/1"}
-                    elif kind == "g11CleanWriting":
+                    elif kind in {"g11CleanWriting","g11CleanVoice"}:
                         from .g11_clean_writing import execute
                         if index!=len(steps)-1 or fixed or recovery is not None or publication is not None:
-                            fail("invalid_experiment", "Ordinary G11 Writer is the terminal independently scoped operation")
+                            fail("invalid_experiment", "Ordinary G11 clean use is the terminal independently scoped operation")
                         result,observation=execute(self,role,step,results,artifacts,deadline)
+                        owner.claim(artifacts)
                     elif kind == "captureFrame":
                         width, height = step.get("width"), step.get("height")
                         if type(width) is not int or type(height) is not int or min(width, height) <= 0 or width * height > 16_777_216:

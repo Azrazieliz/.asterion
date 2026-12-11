@@ -274,6 +274,7 @@ class FullProductValidation:
                 from .g11_created_trials import OUTPUT as G11_OUTPUT, frozen_route as g11_route, observe_created as observe_g11
                 g11_created = g11_route(request, frozen)
                 from .g11_clean_writing import OUTPUT as G11_WRITING_OUTPUT, observe_retained as observe_clean_writing
+                from .g11_clean_voice import OUTPUT as G11_VOICE_OUTPUT, observe_retained as observe_clean_voice
                 process_trials = request.get("processTrials", {})
                 if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
@@ -684,11 +685,13 @@ class FullProductValidation:
                                 evidence_owner.claim(created_witness)
                                 decoded.records[G11_OUTPUT] = created_witness
                                 if "clean" in g11_created:
-                                    if G11_WRITING_OUTPUT in decoded.records:
-                                        fail("invalid_observation", "An artifact cannot impersonate the independently opened Writer result")
-                                    clean_witness=observe_clean_writing(result,g11_created,budget)
+                                    output_key, observe_clean = ((G11_VOICE_OUTPUT,observe_clean_voice) if "voice" in g11_created
+                                        else (G11_WRITING_OUTPUT,observe_clean_writing))
+                                    if output_key in decoded.records:
+                                        fail("invalid_observation", "An artifact cannot impersonate independently observed clean use")
+                                    clean_witness=observe_clean(result,g11_created,budget)
                                     evidence_owner.claim([created_witness,clean_witness])
-                                    decoded.records[G11_WRITING_OUTPUT]=clean_witness
+                                    decoded.records[output_key]=clean_witness
                             outputs[side] = ObservedProduct(effective_profile, result.native_state, result.outputs, result.receipts, decoded.records, visual)
                             if not completed:
                                 retained.claim(state)

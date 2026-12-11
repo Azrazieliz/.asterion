@@ -62,3 +62,22 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
         experiment["immutableReceivers"] = ["creator"]
         with self.assertRaises(OwnedFault):
             frozen_route(request,frozen)
+
+    def test_exact_voice_terminal_probe_has_separate_playable_artifact_and_no_borrowed_identity(self):
+        request, frozen = self.fixture()
+        steps=request["experiments"]["candidate"]["steps"]
+        steps[0]["request"]["request"]["derivative"]="E06"
+        frozen["profile"]="E06"
+        steps[3]={"id":"speak","file":"creator","kind":"g11CleanVoice",
+            "created":{"observedStep":"package","pointer":""},
+            "voice":{"operation":"produce/voice","inputs":{"transcript":"A distinctly held-out speech passage."},
+                     "seed":17,"wavArtifact":"voice","maximumAudioBytes":65536,"maximumFrames":8192}}
+        route=frozen_route(request,frozen)
+        self.assertEqual((route["clean"],route["voice"]["wavArtifact"]),("speak","voice"))
+        steps[3]["voice"]["wavArtifact"]="writer"
+        with self.assertRaises(OwnedFault):
+            frozen_route(request,frozen)
+        steps[3]["voice"]["wavArtifact"]="voice"
+        steps[3]["voice"]["inputs"]["voiceIdentity"]={"namespace":"other"}
+        with self.assertRaises(OwnedFault):
+            frozen_route(request,frozen)

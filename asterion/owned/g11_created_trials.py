@@ -76,20 +76,26 @@ def frozen_route(request, frozen):
     sealed = {**route,"profile":frozen["profile"],"mode":mode,"job":started["job"],"target":capture["target"],
         "startDigest":digest(started),"finishDigest":digest(finished),"startBinding":started["hostBinding"],
         "finishBinding":finished["hostBinding"]}
-    from .g11_clean_writing import KIND, validate_step
-    clean_steps = [step for step in steps if step.get("kind")==KIND]
-    if frozen["profile"]=="E07":
+    from . import g11_clean_writing, g11_clean_voice
+    ordinary={"E07": (g11_clean_writing, "writing", "instruction"),
+              "E06": (g11_clean_voice, "voice", "transcript")}
+    clean_kinds={module.KIND for module,_,_ in ordinary.values()}
+    clean_steps = [step for step in steps if step.get("kind") in clean_kinds]
+    if frozen["profile"] in ordinary:
+        module,key,brief=ordinary[frozen["profile"]]
         if (len(clean_steps)!=1 or clean_steps[0] is not steps[-1] or index[route["capture"]]>=len(steps)-1
                 or experiment.get("immutableReceivers") or experiment.get("recovery") is not None
                 or experiment.get("publicationRecovery") is not None):
-            _fail("E07 G11 construction requires the clean ordinary Writer operation after actual output capture")
-        writing = validate_step(clean_steps[0],route["capture"],route["producer"])
+            _fail(f'{frozen["profile"]} G11 construction requires its clean ordinary operation after actual output capture')
+        operation=module.validate_step(clean_steps[0],route["capture"],route["producer"])
         goals=objective["objective"].get("goals", {})
-        if isinstance(goals,dict) and writing["inputs"]["instruction"]==goals.get("instruction"):
-            _fail("Clean E07 production needs its distinct independently frozen held-out brief")
-        sealed.update(clean=clean_steps[0]["id"],writing=writing)
+        if isinstance(goals,dict) and operation["inputs"][brief] in (goals.get(brief),goals.get("instruction")):
+            _fail("Clean production needs its distinct independently frozen held-out brief")
+        if key=="voice" and operation["wavArtifact"]==route["artifact"]:
+            _fail("Clean Voice playback and physical package must have distinct output identities")
+        sealed.update({"clean":clean_steps[0]["id"],key:operation})
     elif clean_steps:
-        _fail("Ordinary G11 Writer probe cannot qualify a different derivative")
+        _fail("Ordinary G11 probe cannot qualify a different derivative")
     return sealed
 
 
