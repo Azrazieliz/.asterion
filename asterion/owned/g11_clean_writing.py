@@ -120,10 +120,20 @@ def _observe_text(native, maximum, budget):
 def execute(runner, role, step, results, artifacts, deadline):
     from .native_experiments import ExperimentFile, NativeExperimentSession
     from . import (g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual,
-                   g11_clean_taxonomy, g11_clean_motion)
+                   g11_clean_taxonomy, g11_clean_motion,
+                   g11_clean_character, g11_clean_methodology, g11_clean_theme, g11_clean_style, g11_clean_artist)
     capture = step.get("created", {}).get("observedStep")
     kind=step.get("kind")
-    if kind==g11_clean_taxonomy.KIND:
+    extra={g11_clean_character.KIND:("K01","character",g11_clean_character),
+           g11_clean_methodology.KIND:("K02","methodology",g11_clean_methodology),
+           g11_clean_theme.KIND:("K03","theme",g11_clean_theme),
+           g11_clean_style.KIND:("K04","style",g11_clean_style),
+           g11_clean_artist.KIND:("K05","artist",g11_clean_artist)}
+    if kind in extra:
+        desired_profile,key,module=extra[kind]
+        operation=module.validate_step(step,capture,role)
+        create_request=getattr(module,"request",None)
+    elif kind==g11_clean_taxonomy.KIND:
         operation=g11_clean_taxonomy.validate_step(step,capture,role)
         desired_profile="K07"
     elif kind==g11_clean_motion.KIND:
@@ -187,7 +197,9 @@ def execute(runner, role, step, results, artifacts, deadline):
         left=int(deadline-time.monotonic())
         if left <= 0:
             _fail("No frozen wall allowance remains for ordinary clean use")
-        calls=(g11_clean_taxonomy.requests(operation,revision) if desired_profile=="K07"
+        multi=extra.get(kind) if desired_profile in ["K02","K03"] else None
+        calls=(multi[2].requests(operation,revision) if multi else
+               g11_clean_taxonomy.requests(operation,revision) if desired_profile=="K07"
                else {"operate":create_request(operation,revision)})
         if len(calls)>runner.grant.maximum_steps:
             _fail("Clean file measurements exceed the frozen native call grant")
@@ -198,6 +210,12 @@ def execute(runner, role, step, results, artifacts, deadline):
             recipe={"schema":"asterion.native-experiment/1","steps":[{"id":key,"file":"created","request":call}
                 for key,call in calls.items()]}
             with child.run(recipe) as trial:
+                if multi:
+                    _, extra_key, extra_module=multi
+                    observed_extra,receipts=getattr(extra_module,"capture_"+extra_key)(trial,operation,namespace,revision,runner.budget)
+                    return ({"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
+                        "creatorActive":False,"ordinaryReadOnlyOpening":True,extra_key+"Observation":observed_extra},
+                        {"operation":kind,"source":capture,"actualNativeDispatch":True,"invocations":receipts})
                 if desired_profile=="K07":
                     taxonomy,receipts=g11_clean_taxonomy.capture_taxonomy(trial,operation,namespace,revision,runner.budget)
                     return ({"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
@@ -208,7 +226,13 @@ def execute(runner, role, step, results, artifacts, deadline):
                 if (observation.get("actualNativeDispatch") is not True or observation.get("nativeOperation")!=operation["operation"]
                         or observation.get("sourceNamespace")!=namespace or observation.get("sourceRevision")!=revision):
                     _fail("Clean use must observe an ordinary native dispatch from the exact published file")
-                if desired_profile=="K06":
+                if desired_profile=="K01":
+                    observed_output={"characterObservation":g11_clean_character.capture_character(dispatched["result"],operation,runner.budget,namespace,revision)}
+                elif desired_profile=="K04":
+                    observed_output={"styleObservation":g11_clean_style.capture_style(dispatched["result"],operation,runner.budget)}
+                elif desired_profile=="K05":
+                    observed_output={"artistObservation":g11_clean_artist.capture_artist(dispatched["result"],operation,runner.budget)}
+                elif desired_profile=="K06":
                     observed_output={"motionObservation":g11_clean_motion.capture_motion(dispatched["result"],operation,runner.budget)}
                 elif desired_profile in {"E01","E02"}:
                     observed_output={"visualObservation":g11_clean_visual.capture_visual(dispatched["result"],operation,

@@ -1663,7 +1663,8 @@ class NativeExperimentSession:
                         observation={"operation":"independent_created_package","file":role,"source":step["source"],
                                      "targetGrant":step["target"],"implementation":"asterion.independent-python-reader/1"}
                     elif kind in {"g11CleanWriting","g11CleanVoice","g11CleanSound","g11CleanAnimation","g11CleanGeometry",
-                                  "g11CleanVisual","g11CleanTaxonomy","g11CleanMotion"}:
+                                  "g11CleanVisual","g11CleanTaxonomy","g11CleanMotion",
+                                  "g11CleanCharacter","g11CleanMethodology","g11CleanTheme","g11CleanStyle","g11CleanArtist"}:
                         from .g11_clean_writing import execute
                         if index!=len(steps)-1 or fixed or recovery is not None or publication is not None:
                             fail("invalid_experiment", "Ordinary G11 clean use is the terminal independently scoped operation")

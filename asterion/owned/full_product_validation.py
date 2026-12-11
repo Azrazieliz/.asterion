@@ -281,6 +281,11 @@ class FullProductValidation:
                 from .g11_clean_visual import OUTPUT as G11_VISUAL_OUTPUT, observe_retained as observe_clean_visual
                 from .g11_clean_taxonomy import OUTPUT as G11_TAXONOMY_OUTPUT, observe_retained as observe_clean_taxonomy
                 from .g11_clean_motion import OUTPUT as G11_MOTION_OUTPUT, observe_retained as observe_clean_motion
+                from .g11_clean_character import OUTPUT as G11_CHARACTER_OUTPUT, observe_retained as observe_clean_character
+                from .g11_clean_methodology import OUTPUT as G11_METHODOLOGY_OUTPUT, observe_retained as observe_clean_methodology
+                from .g11_clean_theme import OUTPUT as G11_THEME_OUTPUT, observe_retained as observe_clean_theme
+                from .g11_clean_style import OUTPUT as G11_STYLE_OUTPUT, observe_retained as observe_clean_style
+                from .g11_clean_artist import OUTPUT as G11_ARTIST_OUTPUT, observe_retained as observe_clean_artist
                 process_trials = request.get("processTrials", {})
                 if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
@@ -691,7 +696,17 @@ class FullProductValidation:
                                 evidence_owner.claim(created_witness)
                                 decoded.records[G11_OUTPUT] = created_witness
                                 if "clean" in g11_created:
-                                    if "motion" in g11_created:
+                                    if "character" in g11_created:
+                                        output_key,observe_clean=G11_CHARACTER_OUTPUT,observe_clean_character
+                                    elif "methodology" in g11_created:
+                                        output_key,observe_clean=G11_METHODOLOGY_OUTPUT,observe_clean_methodology
+                                    elif "theme" in g11_created:
+                                        output_key,observe_clean=G11_THEME_OUTPUT,observe_clean_theme
+                                    elif "style" in g11_created:
+                                        output_key,observe_clean=G11_STYLE_OUTPUT,observe_clean_style
+                                    elif "artist" in g11_created:
+                                        output_key,observe_clean=G11_ARTIST_OUTPUT,observe_clean_artist
+                                    elif "motion" in g11_created:
                                         output_key,observe_clean=G11_MOTION_OUTPUT,observe_clean_motion
                                     elif "taxonomy" in g11_created:
                                         output_key,observe_clean=G11_TAXONOMY_OUTPUT,observe_clean_taxonomy
