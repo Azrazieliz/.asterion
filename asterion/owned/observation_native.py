@@ -91,7 +91,8 @@ def observation_program(namespace, plan, operations):
         ("extent", require(compare("le", get(var("read"), "/metadata/size"), const(plan["maximum_source_bytes"])), const(True), "actual-source-bytes-within-observation-grant")),
         ("decoded_source", branch(direct_image, var("read"), get(native_invocation(namespace, entries["decode"], record(bytes=actual_bytes)), "/result")) if modality == "image" else get(native_invocation(namespace, entries["decode"], record(bytes=actual_bytes,
             **({"track":get(inputs, "/track", None)} if modality in ("audio", "video") else {}),
-            **({"schedule":get(inputs, "/schedule", None)} if modality == "video" else {}))), "/result") if modality not in ("audio", "video") else var("read")),
+            **({"schedule":get(inputs, "/schedule", None)} if modality == "video" else {}),
+            **({"sourceMime":get(var("read"), "/metadata/mime")} if modality == "text" else {}))), "/result") if modality not in ("audio", "video") else var("read")),
     ]
     interpret = bind([
         ("selected", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
@@ -142,7 +143,11 @@ def observation_program(namespace, plan, operations):
         observed = concat(array(interpret), textures)
     else:
         prefix.extend([
-            ("selection", record(text=get(var("decoded_source"), "/text"), start=const(0), end=length(get(var("decoded_source"), "/text")), units=const("Unicode scalar positions"))),
+            ("exact_text_original", require(branch(compare("eq",get(var("decoded_source"),"/sourceSha256",None),const(None)),const(True),
+                compare("eq",get(var("decoded_source"),"/sourceSha256"),get(var("read"),"/metadata/sha256"))),
+                const(True),"decoded-document-projection-must-bind-the-exact-signed-original")),
+            ("selection", record(text=get(var("decoded_source"), "/text"), start=const(0), end=length(get(var("decoded_source"), "/text")),
+                units=const("Unicode scalar positions"), documentCoverage=get(var("decoded_source"),"/native/documentCoverage",None))),
             ("decoded", get(native_invocation(namespace, entries["observe"], record(captured_context=record(source=sample_source,
                 nativeText=get(var("decoded_source"), "/text"), objective=get(inputs, "/objective")))), "/result")),
         ])

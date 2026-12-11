@@ -177,12 +177,12 @@ class ExecutableNativeConstructor:
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
-                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_ in ("gif","apng","ugoira","mov") or settings.get("layout") in ("image-tiles","native-exact-correction") else [])]
+                "text":["text"],"text-original":["text","sourceSha256","native"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_ in ("gif","apng","ugoira","mov") or settings.get("layout") in ("image-tiles","native-exact-correction") else [])]
             if settings.get("optionalMechanicalExport") or settings.get("optionalObservedFiniteExport"):
                 outputs=["state","status","artifact"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
-                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations",*(["plays"] if settings.get("playCountInput") else [])] if format_ in ("apng","gif","ugoira","mov") and settings.get("layout")!="animation-frames" else [input_],
+                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes","sourceMime"] if kernel=="media.decode" and format_=="text-original" else ["bytes"] if kernel=="media.decode" else [input_,"durations",*(["plays"] if settings.get("playCountInput") else [])] if format_ in ("apng","gif","ugoira","mov") and settings.get("layout")!="animation-frames" else [input_],
                     outputs,nullable=("track","schedule") if kernel=="media.decode" and format_=="video" else ("track",) if kernel=="media.decode" and format_=="audio" else ())})
             return name
 
@@ -2363,7 +2363,13 @@ class ExecutableNativeConstructor:
                         "maximum_source_bytes":selected["maximum_source_bytes"],"calibration":assets["observation_calibration"][modality],
                         "context_width":spec.context_width,"context_shape":context_shape}
                     format_={"image":"image","audio":"audio","video":"video","geometry":"glb","text":"text"}[modality]
-                    observation_entries["decode"]=geometry_decode if modality=="geometry" else codec(prefix+"source-"+modality,format_,kernel="media.decode",**selected["decode_limits"])
+                    if modality=="text":
+                        # Still enroll the literal-only reader used by the
+                        # separate linguistic reconstruction provider.
+                        codec(prefix+"source-text","text",kernel="media.decode",**selected["decode_limits"])
+                        observation_entries["decode"]=codec(prefix+"source-text-original","text-original",kernel="media.decode",**selected["decode_limits"])
+                    else:
+                        observation_entries["decode"]=geometry_decode if modality=="geometry" else codec(prefix+"source-"+modality,format_,kernel="media.decode",**selected["decode_limits"])
                     if modality in ("image","audio","video"):
                         extent=selected["source_extent"]
                         dimensions={"image":2,"audio":1,"video":3}[modality]

@@ -2012,6 +2012,13 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             b.charge(u64::try_from(samples.len())?,c)?;b.release(u64::try_from(extent)?);
             Ok(json!({"audio":{"shape":[1,channels,frames],"values":values},"sampleRate":spec.sample_rate,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
         },
+        "text-original"=>{
+            let mime=inputs["sourceMime"].as_str().filter(|value|!value.is_empty()).ok_or("E_TYPE: actual original text MIME")?;
+            if mime==document::DOCX_MIME{return document::decode_main_text(program,&bytes,b,c);}
+            b.charge(u64::try_from(bytes.len())?,c)?;
+            let digest=format!("{:x}",Sha256::digest(&bytes));
+            Ok(json!({"text":String::from_utf8(bytes)?,"sourceSha256":digest,"native":{"sourceFormat":"utf-8"}}))
+        },
         "text"=>Ok(json!({"text":String::from_utf8(bytes)?})),
         "json"=>{
             let maximum=program["maximumBytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: explicit source JSON byte bound")?;
