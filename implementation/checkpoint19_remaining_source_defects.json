@@ -74,7 +74,17 @@
           "sha": "92c026b16d3652617edf52f5cb3a84b9e0ecd56d",
           "scope": "Retain exact selected native video frames and unpadded clock positions/durations, with source commitments instead of repeated source-wide clock and metadata."
         }
-      ]
+      ],
+      "connectedSourceCorrections20261211_1227": {
+        "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+        "scope": "ASRC-007",
+        "outcome": "Project actual decoded compressed audio planes without the duplicate capacity-sized interleaved buffer; project managed image results without a duplicate planar numeric array and poll cancellation during projection.",
+        "source": [
+          "native/src/owned_audio_resource.rs",
+          "native/src/owned_image_resource.rs"
+        ],
+        "verification": "Typed Symphonia sample conversion and authored stereo written-extent/nonfinite regression; managed image wire-output fixtures retained. No producer/consumer equivalence, decoder-peak, directory-scan or corpus-scale claim."
+      }
     },
     {
       "id": "ASRC-008",
@@ -172,7 +182,7 @@
       "state": "open",
       "source_complete": false,
       "runtime_verified": false,
-      "wp09": "WP04 final handoff outstanding; preserve actual independent swept-geometry/contact and animation source on its owner branch until ready.",
+      "wp09": "WP04 is merged; do not reopen the specialist handoff. Integrated Character, material, geometry, Motion and independent contact/correspondence source obligations remain open.",
       "wp09CurrentSourceAdvances": [
         "Fresh standalone E03/E04 use after E09 closes: independent GLB component position/winding equivalence, APNG lossless frame equivalence, exact uniform animation cadence.",
         "Fresh standalone K06 Motion traces use exact clocks and actual native positions and rates against separately frozen held-out observations. No continuous mechanics claim."
@@ -186,7 +196,19 @@
           "sha": "42b051506a8af54be50f230275ffe3aad09861f9",
           "scope": "Optional G11 K01 separately reopens the existing signed clinical drawing and physical PNG, checking its actual editable paths, distinct enrolled fit and held-out views, exact metric body correspondence and selected independent opaque footprint. Unobserved/inferred labels do not pass the observed landmark criterion; this does not add a mandatory canonical plate type, qualify inferred anatomy, or establish whole-illustration quality or generation."
         }
-      ]
+      ],
+      "connectedSourceCorrections20261211_1227": {
+        "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+        "scope": "ASRC-008",
+        "outcome": "Enforce each retained native material texture digest on cold and warm reads; include independent visible exact-clock endpoint contradictions in K06 without granting interior selection coverage.",
+        "source": [
+          "native/src/scene_native.rs",
+          "native/src/scene_asset.rs",
+          "asterion/knowledge_motion_native_finite.py",
+          "tests/test_native_knowledge_reconstruction.py"
+        ],
+        "verification": "Authored native digest and independent source-clock regressions; clinical Character construction and full geometric/contact verification remain open."
+      }
     },
     {
       "id": "ASRC-012",
@@ -336,7 +358,17 @@
           "sha": "1ff62578a26ba51765c8e15d4c5f0d4209e9e805",
           "scope": "Exact MIME and verified byte pin from signed original text or DOCX into the existing authorized document preparation/tokenization route; DOCX main body, no layout claim."
         }
-      ]
+      ],
+      "connectedSourceCorrections20261211_1227": {
+        "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+        "scope": "ASRC-012",
+        "outcome": "Rebind reviewed portraits to exact revived original occurrence after grant renewal and distinguish equal bytes from distinct original receipts in actual Android review and native E09 handoff.",
+        "source": [
+          "native/src/native_research_admission.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+        ],
+        "verification": "Authored source regressions for renewal, ambiguity and substitution; autonomous population and shared cross-derivative scheduling remain open."
+      }
     },
     {
       "id": "ASRC-013",
@@ -468,7 +500,17 @@
           "sha": "42b051506a8af54be50f230275ffe3aad09861f9",
           "scope": "Optional G11 K01 separately reopens the existing signed clinical drawing and physical PNG, checking its actual editable paths, distinct enrolled fit and held-out views, exact metric body correspondence and selected independent opaque footprint. Unobserved/inferred labels do not pass the observed landmark criterion; this does not add a mandatory canonical plate type, qualify inferred anatomy, or establish whole-illustration quality or generation."
         }
-      ]
+      ],
+      "connectedSourceCorrections20261211_1227": {
+        "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+        "scope": "ASRC-013",
+        "outcome": "Bind ordinary D13 to the exact frozen Writer; persist independently reopened G11 and D14 derived observations in the trial digest before acceptance.",
+        "source": [
+          "asterion/owned/full_product_validation.py",
+          "tests/test_full_product_recovery_integrity.py"
+        ],
+        "verification": "Authored witness-substitution regression; final D/G source and all empirical acceptance remain open."
+      }
     }
   ],
   "external_dependencies": [
@@ -1643,6 +1685,11 @@
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "finalSourceComplete": false,
       "scope": "Signed learning state and bounded preparation storage, exact current-bank and noncircular parent selection, original image and video preparation, E03/E04 material production and verification, D13, and actual Android/web operation controls. Exact independent D14/G10 K07 family replay."
+    },
+    "connectedSourceCorrections20261211_1227": {
+      "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
   "wp04LatestParallelSource": {

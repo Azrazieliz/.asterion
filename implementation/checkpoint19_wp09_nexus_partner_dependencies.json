@@ -4,7 +4,7 @@
   "sourceAnchor": "fc2694fc80ddd5e43225d671e4d08518e2bdf79b",
   "partnerRepository": "Azrazieliz/AsterionNexus",
   "partnerBranch": "work/nexus-production-correction-20261206",
-  "partnerObservedCommit": "4a27ddf648c04c3806c01b876255333c95ae85fa",
+  "partnerObservedCommit": "07bcf5a36bd5651c6e1d4da3a528854e245d3298",
   "status": "wp04-integrated-wp09-audit-open; partner-provisional-pin-and-qualification-open",
   "required": [
     {
@@ -203,5 +203,13 @@
       "Control": "Existing authorized shared browser/specialized tooling; remains separate. No browser duplication or Control-intelligence replacement."
     },
     "evidenceAndExecution": "No host consolidation, provider activity, device operations, builds, training or operational qualification performed. Final WP09 pin is not yet available. Preserve Nexus's existing exact provisional gitlink until authorized handoff."
+  },
+  "connectedSourceCorrections20261211_1227": {
+    "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+    "partnerObservedCommit": "07bcf5a36bd5651c6e1d4da3a528854e245d3298",
+    "observedVendorGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "finalPin": null,
+    "mayAdvancePin": false,
+    "proof": "Exact Nexus gitlink read at observed commit. Neither repository nor partner runtime pin changed by this read."
   }
 }

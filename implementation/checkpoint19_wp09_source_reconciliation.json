@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "e22eb1457293e761bce90b345a62de1914b4c521",
+  "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3329,6 +3329,73 @@
       "D13 later-departure criteria, selected viewpoint and inverse discourse order are authored but not executed; acceptance requires independent enrolled input, real product execution and qualitative literary evaluation. No D/G gate accepted.",
       "ASRC-007/008/012/013 remain open; no final pin, product files, Nexus modification, test/build, acquisition, training or device work.",
       "D14 held-out visibility/identity cohort and general G10 acceptance remain unestablished; the source comparator requires independent actual family-roster enrollment and makes no measurement or canonical mutation."
+    ]
+  },
+  "connectedSourceCorrections20261211_1227": {
+    "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+    "baseline": "170a6bda379816171eb73231b610e9b14492d39b",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "Project actual decoded compressed audio planes without the duplicate capacity-sized interleaved buffer; project managed image results without a duplicate planar numeric array and poll cancellation during projection.",
+        "source": [
+          "native/src/owned_audio_resource.rs",
+          "native/src/owned_image_resource.rs"
+        ],
+        "verification": "Typed Symphonia sample conversion and authored stereo written-extent/nonfinite regression; managed image wire-output fixtures retained. No producer/consumer equivalence, decoder-peak, directory-scan or corpus-scale claim."
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Enforce each retained native material texture digest on cold and warm reads; include independent visible exact-clock endpoint contradictions in K06 without granting interior selection coverage.",
+        "source": [
+          "native/src/scene_native.rs",
+          "native/src/scene_asset.rs",
+          "asterion/knowledge_motion_native_finite.py",
+          "tests/test_native_knowledge_reconstruction.py"
+        ],
+        "verification": "Authored native digest and independent source-clock regressions; clinical Character construction and full geometric/contact verification remain open."
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "Rebind reviewed portraits to exact revived original occurrence after grant renewal and distinguish equal bytes from distinct original receipts in actual Android review and native E09 handoff.",
+        "source": [
+          "native/src/native_research_admission.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+        ],
+        "verification": "Authored source regressions for renewal, ambiguity and substitution; autonomous population and shared cross-derivative scheduling remain open."
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "Bind ordinary D13 to the exact frozen Writer; persist independently reopened G11 and D14 derived observations in the trial digest before acceptance.",
+        "source": [
+          "asterion/owned/full_product_validation.py",
+          "tests/test_full_product_recovery_integrity.py"
+        ],
+        "verification": "Authored witness-substitution regression; final D/G source and all empirical acceptance remain open."
+      },
+      {
+        "scope": "E01/E02 refinement",
+        "outcome": "Rank multiple independently reopened retained same-canvas restoration candidates using one frozen objective and immutable raw reference; return raw on a tie or no admissible improvement.",
+        "source": [
+          "native/src/native_action_forms.rs",
+          "asterion/owned/visual_observation.py"
+        ],
+        "verification": "Authored exact ranking regression; no claim of independent artistic quality, learned enhancement or material realization equivalence."
+      },
+      {
+        "scope": "E09.4 / D23",
+        "outcome": "Recheck exact frozen work groups, trial count and cross-trial original-root disjointness for a completed Creator successor suite on retained admission.",
+        "source": [
+          "native/src/native_creator_successor.rs"
+        ],
+        "verification": "Authored disjointness, cross-revision original alias and protected partition regression. Actual bootstrap, retained operative files and successor trials not executed."
+      }
     ]
   }
 }

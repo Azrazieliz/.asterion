@@ -21432,7 +21432,18 @@
       "AnnexA-L1191",
       "AnnexA-L1200"
     ],
-    "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json"
+    "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json",
+    "connectedSourceCorrections20261211_1227": {
+      "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+      "sourceComplete": false,
+      "remainingPartial": {
+        "requirements": 85,
+        "architectureDecisions": 80,
+        "annexA": 78
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "note": "Narrow source corrections do not resolve the entire requirement rows. Follow the exact accepted revisions and independent verification route; runtime qualification is separate."
+    }
   },
   "last_remote_preservation": {
     "commit": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
