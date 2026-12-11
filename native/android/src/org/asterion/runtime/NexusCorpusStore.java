@@ -91,8 +91,8 @@ public final class NexusCorpusStore implements Closeable {
             try{
                 int version=db.getVersion();
                 if(version==0)createSchema(db);
-                else if(version!=5)upgradeSchema(db,version);
-                if(version!=5)db.setVersion(5);
+                else if(version!=6)upgradeSchema(db,version);
+                if(version!=6)db.setVersion(6);
                 checkStorage();
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
@@ -119,14 +119,50 @@ public final class NexusCorpusStore implements Closeable {
         createObservedAdmissions(database);
         createVerificationFrontier(database);
         createObservedQueryBindings(database);
+        createObservedCounts(database);
     }
 
     private static void upgradeSchema(SQLiteDatabase database,int oldVersion){
-        if(oldVersion<1||oldVersion>4)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
+        if(oldVersion<1||oldVersion>5)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
         if(oldVersion==1)createObservedTables(database);
         if(oldVersion<3)createObservedAdmissions(database);
         if(oldVersion<4)createVerificationFrontier(database);
-        createObservedQueryBindings(database);
+        if(oldVersion<5)createObservedQueryBindings(database);
+        createObservedCounts(database);
+    }
+
+    private static void createObservedCounts(SQLiteDatabase db){
+        // Backfill once, in the same bounded schema transaction. The existing
+        // (run,state,ordinal) index supplies GROUP BY order without a sort.
+        // Subsequently even a per-page progress check reads at most six rows.
+        db.execSQL("CREATE TABLE observed_counts(run TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('excluded-by-mime-policy','unrequested','unavailable','pending','verified','failed')),population INTEGER NOT NULL CHECK(typeof(population)='integer' AND population>=0),PRIMARY KEY(run,state),FOREIGN KEY(run) REFERENCES observed_runs(id) ON DELETE CASCADE)");
+        db.execSQL("INSERT INTO observed_counts(run,state,population) SELECT run,state,COUNT(*) FROM observed_assets INDEXED BY observed_work GROUP BY run,state");
+        db.execSQL("CREATE TRIGGER observed_count_insert AFTER INSERT ON observed_assets BEGIN "
+            +"INSERT OR IGNORE INTO observed_counts VALUES(NEW.run,NEW.state,0); "
+            +"UPDATE observed_counts SET population=population+1 WHERE run=NEW.run AND state=NEW.state; "
+            +"SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'invalid observed insert counter') END; END");
+        db.execSQL("CREATE TRIGGER observed_count_update AFTER UPDATE OF state ON observed_assets WHEN OLD.state<>NEW.state BEGIN "
+            +"UPDATE observed_counts SET population=population-1 WHERE run=OLD.run AND state=OLD.state; "
+            +"SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing observed state counter') END; "
+            +"INSERT OR IGNORE INTO observed_counts VALUES(NEW.run,NEW.state,0); "
+            +"UPDATE observed_counts SET population=population+1 WHERE run=NEW.run AND state=NEW.state; "
+            +"SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'invalid observed state counter') END; END");
+        db.execSQL("CREATE TRIGGER observed_count_delete AFTER DELETE ON observed_assets BEGIN "
+            +"UPDATE observed_counts SET population=population-1 WHERE run=OLD.run AND state=OLD.state; END");
+    }
+
+    static JSONObject observedCounts(SQLiteDatabase db,String id,long expected)throws Exception{
+        JSONObject counts=new JSONObject();
+        long total=0;
+        try(Cursor c=db.rawQuery("SELECT state,population FROM observed_counts WHERE run=?",new String[]{id})){
+            while(c.moveToNext()){
+                long count=c.getLong(1);
+                total=Math.addExact(total,count);
+                if(count>0)counts.put(c.getString(0),count);
+            }
+        }
+        NexusCorpusClient.require(total==expected,"E_INTEGRITY: observed state counts do not match the retained frontier");
+        return counts;
     }
 
     private void releasePath(){synchronized(OWNED_PATHS){OWNED_PATHS.remove(databaseFile);}}
@@ -299,10 +335,7 @@ public final class NexusCorpusStore implements Closeable {
     public synchronized JSONObject observedProgress(String id)throws IOException{
         try(Cursor row=db.rawQuery("SELECT collection_id,collection_policy,authority_epoch,cursor,next_ordinal,enumerated FROM observed_runs WHERE id=?",new String[]{id})){
             NexusCorpusClient.require(row.moveToFirst(),"E_UNAVAILABLE: observed acquisition inventory");
-            JSONObject counts=new JSONObject();
-            try(Cursor c=db.rawQuery("SELECT state,COUNT(*) FROM observed_assets WHERE run=? GROUP BY state",new String[]{id})){
-                while(c.moveToNext())counts.put(c.getString(0),c.getLong(1));
-            }
+            JSONObject counts=observedCounts(db,id,row.getLong(4));
             boolean enumerated=row.getInt(5)!=0;
             return new JSONObject().put("inventoryId",id).put("collectionId",row.getString(0)).put("mimes",new JSONArray(row.getString(1)))
                 .put("authorityEpoch",row.getString(2)).put("cursor",row.isNull(3)?JSONObject.NULL:row.getString(3)).put("nextOrdinal",row.getLong(4))

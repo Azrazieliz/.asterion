@@ -58,6 +58,44 @@ public final class NexusVerificationSchedulingTest extends AndroidTestCase {
         assertFalse(NexusCorpusStore.isVerificationQueueFull(new IOException("E_PARTNER_STALE: Selected provider revision changed")));
     }
 
+    public void testObservedCountsTrackStateTransitionAndRollback()throws Exception{
+        asset(0,"pending");asset(1,"excluded-by-mime-policy");asset(2,"pending");
+        JSONObject counts=NexusCorpusStore.observedCounts(db,"run",3);
+        assertEquals(2L,counts.getLong("pending"));
+        assertEquals(1L,counts.getLong("excluded-by-mime-policy"));
+        db.execSQL("UPDATE observed_assets SET state='verified' WHERE asset='source-0'");
+        db.beginTransaction();try{
+            db.execSQL("UPDATE observed_assets SET state='failed' WHERE asset='source-2'");
+            assertEquals(1L,NexusCorpusStore.observedCounts(db,"run",3).getLong("failed"));
+        }finally{db.endTransaction();}
+        counts=NexusCorpusStore.observedCounts(db,"run",3);
+        assertEquals(1L,counts.getLong("verified"));
+        assertEquals(1L,counts.getLong("pending"));
+        assertFalse(counts.has("failed"));
+        db.execSQL("DELETE FROM observed_assets WHERE asset='source-1'");
+        counts=NexusCorpusStore.observedCounts(db,"run",2);
+        assertFalse(counts.has("excluded-by-mime-policy"));
+        try{
+            NexusCorpusStore.observedCounts(db,"run",3);
+            fail("A damaged acquisition frontier must not report completion");
+        }catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_INTEGRITY:"));}
+    }
+
+    public void testVersionFiveBackfillsExistingRows()throws Exception{
+        asset(0,"pending");asset(1,"verified");asset(2,"unavailable");
+        db.execSQL("UPDATE observed_runs SET next_ordinal=3,enumerated=1 WHERE id='run'");
+        for(String suffix:new String[]{"insert","update","delete"})db.execSQL("DROP TRIGGER observed_count_"+suffix);
+        db.execSQL("DROP TABLE observed_counts");
+        db.setVersion(5);db.close();db=null;
+        try(NexusCorpusStore migrated=new NexusCorpusStore(getContext(),file,4*1024*1024)){
+            JSONObject progress=migrated.observedProgress("run"),counts=progress.getJSONObject("counts");
+            assertEquals(1L,counts.getLong("pending"));
+            assertEquals(1L,counts.getLong("verified"));
+            assertEquals(1L,counts.getLong("unavailable"));
+            assertFalse(progress.getBoolean("compatibleOriginalsVerified"));
+        }
+    }
+
     public void testTerminalFailureNeverLooksLikeProgressOrDisappearsFromSelection()throws Exception{
         JSONObject counts=new JSONObject().put("verified",5).put("failed",1);
         JSONObject progress=new JSONObject().put("enumerated",true).put("counts",counts);
