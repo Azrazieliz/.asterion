@@ -1045,7 +1045,9 @@ impl NativeSession{
             "replacement":"not-authorized"});
         let width=native["width"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result width")?;
         let height=native["height"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result height")?;
-        if q["operation"]=="prepareIndependentComparison"{
+        // The qualification alias cannot enter the edit invocation branch,
+        // even if the request supplies an unrelated operation.
+        if q["method"]=="nativeRefinementComparison"||q["operation"]=="prepareIndependentComparison"{
             let candidate_id=operative::field(q,"candidateObject")?;
             if candidate_id==id{return Err("E_SCOPE: comparison needs a distinct retained correction candidate".into());}
             let candidate=self.generated.get(candidate_id).ok_or("E_REFERENT: actual retained correction candidate")?;

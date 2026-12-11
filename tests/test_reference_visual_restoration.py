@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from asterion.owned.contracts import Budget, OwnedFault
+from asterion.owned.contracts import Budget, OwnedFault, digest
 from asterion.owned.visual_observation import observe_visual_edits
 
 
@@ -14,14 +14,14 @@ class ExactReferenceRestoration(TestCase):
     def setUp(self):
         self.budget = Budget(32 << 20, 1_000_000, 16 << 20)
         self.policy = {"restoration": {
-            "original": "raw", "edited": "detail", "truthKey": "reference",
+            "original": "raw", "edited": "detail", "truthKey": "reference", "pairStep": "actual-pair",
             "reader": {"maximumFrames": 1, "maximumPixels": 3, "sampleFormat": "rgba16-expanded"}}}
         self.truth = {"reference": {"extent": [3, 1], "editableRuns": [[0, 0, 2]],
             "protectedPoints": {"preserved": [2, 0]}, "restoration": {
                 "referenceSha256": "c" * 64, "minimumCodeImprovement": 300,
                 "referenceSamples": [[0, 0, 50, 50, 50, 65535], [0, 1, 100, 100, 100, 65535]]}}}
 
-    def observe(self, candidate, truth=None):
+    def observe(self, candidate, truth=None, *, stale_pair=False):
         def rgba(codes):
             return np.array([[[code, code, code, 65535] for code in codes]], dtype="<u2")
 
@@ -33,9 +33,24 @@ class ExactReferenceRestoration(TestCase):
 
         records = {"raw": output("raw", "a", rgba([0, 0, 65535])),
                    "detail": output("detail", "b", candidate if isinstance(candidate, np.ndarray) else rgba(candidate))}
+        def member(which):
+            return {"object": which, "sha256": records[which]["sha256"], "resource": which+"-png",
+                    "namespace": "producer", "revision": "immutable"}
+
+        pair = {"schema": "asterion.retained-raster-refinement-comparison/1", "profile": "E01", "extent": [3, 1],
+            "rawBaseline": member("raw"), "candidate": member("detail"), "selected": member("raw"),
+            "candidatePromoted": False, "canonicalPublication": False, "comparisonState": "requires-independent-measurement"}
+        if stale_pair:
+            pair["candidate"]["resource"] = "another-png"
+        observed = {"operation": "nativeRefinementComparison", "nativeRequestMethod": "nativeRefinementComparison",
+            "nativeOperation": "prepareIndependentComparison", "actualNativeDispatch": True, "sourceNamespace": "producer",
+            "sourceRevision": "immutable", "resultDigest": digest(pair)}
+        outputs = {key: SimpleNamespace(media_type="image/png", **member(key)) for key in records}
+        outcome = SimpleNamespace(profile="E01", outputs=outputs,
+            native_state={"steps": {"actual-pair": {"result": pair, "observation": observed}}})
         from contextlib import nullcontext
         with patch("asterion.owned.visual_observation.observe_outputs", return_value=nullcontext(SimpleNamespace(records=records))) as reader:
-            measured = observe_visual_edits(SimpleNamespace(outputs=records), self.policy,
+            measured = observe_visual_edits(outcome, self.policy,
                                             truth if truth is not None else self.truth, self.budget)
         self.assertEqual(set(reader.call_args.args[1]), {"raw", "detail"})
         return measured["restoration"]["restoration"]
@@ -56,6 +71,10 @@ class ExactReferenceRestoration(TestCase):
         altered_alpha = np.array([[[50, 50, 50, 60000], [100, 100, 100, 65535],
                                   [65535, 65535, 65535, 65535]]], dtype="<u2")
         self.assertEqual(self.observe(altered_alpha)["selectedArtifact"], "raw")
+
+    def test_same_pixels_under_another_resource_cannot_reuse_comparison(self):
+        with self.assertRaises(OwnedFault):
+            self.observe([50, 100, 65535], stale_pair=True)
 
     def test_incomplete_or_unbound_reference_never_promotes(self):
         truth = deepcopy(self.truth)

@@ -1092,7 +1092,7 @@ impl NativeSession {
             "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
-            "nativeResultCorrection"=>self.result_correction(&q,&mut b,cancel.clone()),
+            "nativeResultCorrection"|"nativeRefinementComparison"=>self.result_correction(&q,&mut b,cancel.clone()),
             "nativeStructuralCorrection"=>self.structural_correction(&q,&mut b,cancel.clone()),
             "nativeRetainedAnimationCorrection"=>self.retained_animation_correction(&q,&mut b,cancel.clone()),
             "nativeRecognitionCorrection"=>self.recognition_correction(&q,&mut b,cancel.clone()),

@@ -172,6 +172,49 @@ def compare_reference_restoration(before, after, comparison, frozen, budget):
             "improvement": improvement, "selected": "candidate" if eligible else "raw", "reason": reason}
 
 
+def _require_restoration_pair(outcome, policy, budget):
+    """Match both later decoded artifacts to the actual producer-owned lineage.
+
+    Frozen truth determines the technical objective; neither the pair handoff
+    nor edited-file metadata supplies the reference or proves improvement.
+    """
+    step_id = policy.get("pairStep")
+    if not isinstance(step_id, str) or not step_id:
+        fail("invalid_observation", "Reference restoration needs its frozen native raw/candidate comparison step")
+    steps = outcome.native_state.get("steps")
+    step = steps.get(step_id) if isinstance(steps, dict) else None
+    if not isinstance(step, dict) or not isinstance(step.get("observation"), dict):
+        fail("invalid_observation", "Actual retained native comparison observation is missing")
+    dispatch = step["observation"]
+    pair = step.get("result")
+    if (dispatch.get("operation") != "nativeRefinementComparison"
+            or dispatch.get("nativeRequestMethod") != "nativeRefinementComparison"
+            or dispatch.get("nativeOperation") != "prepareIndependentComparison"
+            or dispatch.get("actualNativeDispatch") is not True
+            or not isinstance(pair, dict) or pair.get("schema") != "asterion.retained-raster-refinement-comparison/1"
+            or pair.get("profile") not in ("E01", "E02") or pair["profile"] != outcome.profile
+            or pair.get("candidatePromoted") is not False or pair.get("canonicalPublication") is not False):
+        fail("invalid_observation", "Reference restoration requires an actual separately recorded read-only native comparison")
+    budget.charge(work=1)
+    if dispatch.get("resultDigest") != digest(pair):
+        fail("stale_receipt", "Retained raw/candidate comparison differs from its actual native dispatch")
+    for role, identity in (("rawBaseline", policy["original"]), ("candidate", policy["edited"])):
+        actual, expected = outcome.outputs[identity], pair.get(role)
+        if (actual.media_type != "image/png" or not actual.resource or not isinstance(expected, dict)
+                or (actual.namespace, actual.revision) != (dispatch.get("sourceNamespace"), dispatch.get("sourceRevision"))
+                or any(expected.get(key) != getattr(actual, key) for key in ("namespace", "revision", "sha256", "resource"))):
+            fail("stale_receipt", "Reference restoration artifact is not the actual retained comparison member", artifact=identity)
+    raw, candidate = pair["rawBaseline"], pair["candidate"]
+    selected = pair.get("selected")
+    tie = raw["sha256"] == candidate["sha256"]
+    if (not isinstance(selected, dict) or any(not isinstance(member.get("object"), str) or not member["object"]
+            for member in (raw, candidate)) or raw["object"] == candidate["object"]
+            or selected.get("object") != raw["object"] or selected.get("sha256") != raw["sha256"]
+            or pair.get("comparisonState") != ("exact-encoded-tie" if tie else "requires-independent-measurement")):
+        fail("stale_receipt", "Native comparison has an invalid immutable raw fallback")
+    return {"step": step_id, "digest": dispatch["resultDigest"], "extent": pair.get("extent")}
+
+
 def observe_visual_edits(outcome, policies, truth, budget):
     """Derive compact actual evidence for exact, independently frozen edits."""
     if not isinstance(policies, dict) or not isinstance(truth, dict):
@@ -179,7 +222,9 @@ def observe_visual_edits(outcome, policies, truth, budget):
     records = {}
     for identity, policy in policies.items():
         budget.charge(work=1)
-        if not isinstance(identity, str) or not identity or not isinstance(policy, dict) or set(policy) != {"original", "edited", "reader", "truthKey"}:
+        policy_roles = {"original", "edited", "reader", "truthKey"}
+        if (not isinstance(identity, str) or not identity or not isinstance(policy, dict)
+                or set(policy) not in (policy_roles, policy_roles | {"pairStep"})):
             fail("invalid_observation", "A visual comparison requires exact registered original/output roles")
         original, edited = policy["original"], policy["edited"]
         if original == edited or not {original, edited} <= outcome.outputs.keys():
@@ -193,6 +238,13 @@ def observe_visual_edits(outcome, policies, truth, budget):
                 or not isinstance(points, dict) or not points):
             fail("invalid_observation", "Exact image extent and protected point observations are mandatory")
         width, height = extent
+        pair = None
+        if "restoration" in frozen:
+            pair = _require_restoration_pair(outcome, policy, budget)
+            if pair["extent"] != extent:
+                fail("stale_receipt", "Native comparison extent differs from the independently frozen restoration objective")
+        elif "pairStep" in policy:
+            fail("invalid_observation", "A retained restoration pair requires an independently frozen restoration objective")
         for name, point in points.items():
             if (not isinstance(name, str) or not name or not isinstance(point, list) or len(point) != 2
                     or any(type(n) is not int for n in point) or not (0 <= point[0] < width and 0 <= point[1] < height)):
@@ -218,7 +270,8 @@ def observe_visual_edits(outcome, policies, truth, budget):
                     {**measured, "runs": frozen["editableRuns"]}, frozen["restoration"], budget)
                 selected = source if restoration["selected"] == "raw" else target
                 measured["restoration"] = {**restoration, "selectedArtifact": selected["identity"],
-                    "selectedSha256": selected["sha256"]}
+                    "selectedSha256": selected["sha256"], "nativePairStep": pair["step"],
+                    "nativePairResultDigest": pair["digest"]}
             records[identity] = {"scope": "actual independent original/edit RGBA code comparison",
                 "decoder": source["decoded"]["decoder"], "originalSha256": source["sha256"],
                 "editedSha256": target["sha256"], "originalMediaType": source["mediaType"],

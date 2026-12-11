@@ -38,7 +38,8 @@ INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "q
     "viewIsolate", "viewImage", "viewPalette", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
     "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare", "nativeText",
     "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence",
-    "resultPick", "resultPresentation", "nativeRecognitionCorrection", "nativeConstructedView"})
+    "resultPick", "resultPresentation", "nativeRecognitionCorrection", "nativeConstructedView",
+    "nativeRefinementComparison"})
 EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand",
     "nativeRetainedAnimationCorrection", "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
@@ -578,12 +579,13 @@ class NativeExperimentSession:
                 "wallNanoseconds": elapsed, "nativeReceipt": receipt, "nativeBudget": observed,
                 "workAccounting": accounting, "outputAccounting": output_accounting,
                 "replyBytes": reply_bytes, "chargedOutputBytes": output}
-            if method == "nativeInvoke":
+            if method in {"nativeInvoke", "nativeRefinementComparison"}:
                 # Positive proof belongs to the actual host dispatch, not to
                 # the producer result. Expected-error evidence is recorded by
                 # the separate exception path and cannot impersonate success.
+                operation = "prepareIndependentComparison" if method == "nativeRefinementComparison" else request.get("operation")
                 observation.update(actualNativeDispatch=True, nativeRequestMethod=method,
-                    nativeOperation=request.get("operation"), sourceNamespace=self.files[role].namespace,
+                    nativeOperation=operation, sourceNamespace=self.files[role].namespace,
                     sourceRevision=self.revisions[role])
             if binding is not None:
                 observation["hostBinding"] = binding
