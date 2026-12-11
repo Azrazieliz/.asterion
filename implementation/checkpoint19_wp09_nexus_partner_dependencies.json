@@ -235,5 +235,11 @@
     "mayAdvancePin": false,
     "finalPin": null,
     "sourcePrerequisite": "Nexus can wire the ordinary granted population surface when the upstream final pin is genuinely ready; do not make a provisional pin from this batch."
+  },
+  "connectedSourceCorrections20261211_1320": {
+    "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "sourcePrerequisite": "Nexus can wire the granted population and signed research-to-collection routes only from the genuinely closed upstream pin. No separate host integration performed."
   }
 }

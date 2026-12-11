@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+  "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3688,6 +3688,87 @@
           "tests/test_initial_seed_authority.py"
         ],
         "limit": "The source is not an acquired cohort, completed public release or a claim that sixteen initial files were materialized."
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1320": {
+    "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+    "baseline": "08f8bba029d5b7c453a74ea31177cf6483b7f4b7",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Parsed six changed Python sources and six Java sources in Java 8 source mode; checked one JavaScript module syntax and exact Git paths. No project build, product import, execution or tests.",
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "TIFF source extent mode authenticates the exact original digest, orientation and strip/tile ranges without decoding an unrelated first strip. GIF clock and viewport queries validate all frames and compose only the needed visible source rectangle.",
+        "source": [
+          "native/src/owned_tiff_conditioning.rs",
+          "native/src/owned_image_resource.rs",
+          "asterion/owned/image_window_native.py",
+          "native/src/owned_video_animation_window.rs",
+          "native/src/owned_video_packet_window.rs"
+        ],
+        "limit": "APNG still uses a full native composition canvas; final selected decode and independent measured media/corpus scale remain separate."
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Mixed physical contact numerically and independently shares the exact finite-support child roster, verifies original geometry and SI loads per subcell, and admits cross-coupled frictionless normals only with directed nonsingular, non-tensile load proof.",
+        "source": [
+          "native/src/owned_mechanics_viscous.rs",
+          "native/src/owned_mechanics_timed_projection.rs",
+          "native/src/owned_mechanics_continuous.rs",
+          "native/src/owned_mechanics_step.rs"
+        ],
+        "limit": "No general friction/impulse closure, physical qualification, or independently originated clinical Character artwork claim."
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "A separately authorized ordinary Research owner can prepare the exact signed admitted Character roster in Collection against current K07. Existing signed scope reopens idempotently; eligible subset completion stops without being labeled full population.",
+        "source": [
+          "native/src/native_research.rs",
+          "native/src/native_collection.rs",
+          "native/src/operative/tasks_collection.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+          "native/android/src/org/asterion/runtime/NativeCollection.java",
+          "native/android/src/org/asterion/runtime/NativeCollectionPane.java"
+        ],
+        "limit": "The action prepares only; actual independent construction, publication, association, and full autonomous population have not been executed."
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "Ordinary D06 runs exact immutable K01/K03/K04 contributions and E01 analytic original/repaired PNGs without Methodology; independent source checks actual contact, occlusion and projected marks in reopened outputs.",
+        "source": [
+          "asterion/owned/d06_drawing_trials.py",
+          "tests/test_d06_drawing_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "limit": "No factorial Knowledge, qualitative or empirical gate claim; complete independent D/G source remains open."
+      },
+      {
+        "scope": "E01/E02 restoration",
+        "outcome": "Explicit correction now proves learned-candidate incidence on visible selected output, skips fully hidden original codes and respects actual RGB/RGBA authority. Supported producers preserve exact original transparency by default with an intentional edit option.",
+        "source": [
+          "native/src/owned_image_stream.rs",
+          "native/src/owned_image_stream_tests.rs",
+          "native/src/owned_codec.rs",
+          "native/src/native_action_forms.rs",
+          "native/android/src/org/asterion/runtime/NativeResultPane.java",
+          "asterion/web/studio.js"
+        ],
+        "limit": "No trained weight, named-tool equivalence, or artistic result claimed."
+      },
+      {
+        "scope": "Initial noncircular materialization",
+        "outcome": "An exact full sixteen-profile direct bootstrap roster preflights distinct owners, private paths and publication destinations; it stages K01 through E08 first and E09 last without overwriting existing initial bytes.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "tests/test_initial_seed_authority.py"
+        ],
+        "limit": "Private staging is not acquisition, operative competency, authorization to start the Creator, validation, publication or delivery. No initial files were staged."
       }
     ]
   }

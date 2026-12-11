@@ -129,6 +129,19 @@
           "native/src/native_nexus_corpus.rs"
         ],
         "limit": "No measured storage or corpus-scale claim; other original-media paths remain subject to exact verification."
+      },
+      "connectedSourceCorrections20261211_1320": {
+        "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+        "scope": "ASRC-007",
+        "outcome": "TIFF source extent mode authenticates the exact original digest, orientation and strip/tile ranges without decoding an unrelated first strip. GIF clock and viewport queries validate all frames and compose only the needed visible source rectangle.",
+        "source": [
+          "native/src/owned_tiff_conditioning.rs",
+          "native/src/owned_image_resource.rs",
+          "asterion/owned/image_window_native.py",
+          "native/src/owned_video_animation_window.rs",
+          "native/src/owned_video_packet_window.rs"
+        ],
+        "limit": "APNG still uses a full native composition canvas; final selected decode and independent measured media/corpus scale remain separate."
       }
     },
     {
@@ -295,6 +308,18 @@
           "tests/test_native_knowledge_reconstruction.py"
         ],
         "limit": "Guides do not supply independent clinical generation, hidden anatomy certainty, or artistic acceptance."
+      },
+      "connectedSourceCorrections20261211_1320": {
+        "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+        "scope": "ASRC-008",
+        "outcome": "Mixed physical contact numerically and independently shares the exact finite-support child roster, verifies original geometry and SI loads per subcell, and admits cross-coupled frictionless normals only with directed nonsingular, non-tensile load proof.",
+        "source": [
+          "native/src/owned_mechanics_viscous.rs",
+          "native/src/owned_mechanics_timed_projection.rs",
+          "native/src/owned_mechanics_continuous.rs",
+          "native/src/owned_mechanics_step.rs"
+        ],
+        "limit": "No general friction/impulse closure, physical qualification, or independently originated clinical Character artwork claim."
       }
     },
     {
@@ -503,6 +528,20 @@
           "native/android/tests/org/asterion/runtime/NativeResearchPopulationNavigationTest.java"
         ],
         "limit": "No auto-submit or auto-admit, actual Nexus grants, independent Series evidence and real population remain separate."
+      },
+      "connectedSourceCorrections20261211_1320": {
+        "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+        "scope": "ASRC-012",
+        "outcome": "A separately authorized ordinary Research owner can prepare the exact signed admitted Character roster in Collection against current K07. Existing signed scope reopens idempotently; eligible subset completion stops without being labeled full population.",
+        "source": [
+          "native/src/native_research.rs",
+          "native/src/native_collection.rs",
+          "native/src/operative/tasks_collection.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+          "native/android/src/org/asterion/runtime/NativeCollection.java",
+          "native/android/src/org/asterion/runtime/NativeCollectionPane.java"
+        ],
+        "limit": "The action prepares only; actual independent construction, publication, association, and full autonomous population have not been executed."
       }
     },
     {
@@ -693,6 +732,17 @@
           "tests/test_d02_drawing_trials.py"
         ],
         "limit": "No whole G05 source closure, acquired artist cohort or qualitative result."
+      },
+      "connectedSourceCorrections20261211_1320": {
+        "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+        "scope": "ASRC-013",
+        "outcome": "Ordinary D06 runs exact immutable K01/K03/K04 contributions and E01 analytic original/repaired PNGs without Methodology; independent source checks actual contact, occlusion and projected marks in reopened outputs.",
+        "source": [
+          "asterion/owned/d06_drawing_trials.py",
+          "tests/test_d06_drawing_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "limit": "No factorial Knowledge, qualitative or empirical gate claim; complete independent D/G source remains open."
       }
     }
   ],
@@ -1891,6 +1941,11 @@
     },
     "connectedSourceCorrections20261211_1313": {
       "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1320": {
+      "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
