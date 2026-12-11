@@ -141,9 +141,31 @@ pub(crate) fn json_extent(bytes:&[u8],b:&mut Budget<'_>)->Result<u64>{
 pub(crate) fn decode_json_bounded(bytes:&[u8],b:&mut Budget<'_>)->Result<Value>{
     json_extent(bytes,b)?;
     b.check()?;let value:Value=serde_json::from_slice(bytes)?;
-    let owned=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;let(native,encoded)=crate::native_program::canonical_extent(&value,b.limits.memory_bytes,0)?;
-    if owned.checked_add(native.checked_mul(2).ok_or("E_LIMIT: journal canonical scratch")?).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).and_then(|n|n.checked_add(bytes.len()as u64)).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: journal canonical memory".into());}
-    b.charge(encoded.div_ceil(32),0)?;if canonical(&value)?!=bytes{return Err("E_INTEGRITY: journal canonical bytes".into());}Ok(value)
+    let owned=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;
+    let scratch=super::canonical_scratch(&value,&mut |work|b.charge(work,0))?;
+    if owned.checked_add(scratch).and_then(|n|n.checked_add(bytes.len()as u64)).and_then(|n|n.checked_add(8192))
+        .is_none_or(|n|n>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: journal canonical memory".into());
+    }
+    // A verified journal still requires byte-exact canonical JSON, but the
+    // raw input and decoded tree already coexist. Compare the canonical
+    // writer's bounded blocks directly; never retain a second raw encoding.
+    struct Exact<'a>{bytes:&'a [u8],offset:usize}
+    impl Write for Exact<'_>{
+        fn write(&mut self,part:&[u8])->std::io::Result<usize>{
+            let next=self.offset.checked_add(part.len()).ok_or_else(||std::io::Error::other("E_LIMIT: journal exact comparison extent"))?;
+            if self.bytes.get(self.offset..next)!=Some(part){
+                return Err(std::io::Error::other("E_INTEGRITY: journal canonical bytes"));
+            }
+            self.offset=next;
+            Ok(part.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut exact=Exact{bytes,offset:0};
+    super::canonical_write_metered(&value,&mut exact,&mut |work|b.charge(work.div_ceil(32)+1,0))?;
+    if exact.offset!=bytes.len(){return Err("E_INTEGRITY: journal canonical bytes".into());}
+    Ok(value)
 }
 fn journal_bytes(value:&Value,b:&mut Budget<'_>)->Result<Vec<u8>>{
     let limit=b.limits.memory_bytes;
@@ -992,6 +1014,28 @@ pub fn coordinate(proposals:&BTreeMap<String,Proposal>,participants:&mut [&mut d
 mod lock_fixtures{
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn exact_journal_decode_does_not_need_a_second_canonical_buffer()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let value=json!({"name":"e\u{301}","roots":(0..4096).map(|row|format!("{row:064x}")).collect::<Vec<_>>()});
+        let exact=canonical(&value)?;
+        let mut room=Budget::new(Limits{memory_bytes:64<<20,work:32<<20,..Limits::default()},&cancel);
+        let parsed=json_extent(&exact,&mut room)?;
+        let normalized:Value=serde_json::from_slice(&exact)?;
+        let owned=crate::native_program::value_bytes(&normalized,room.limits.memory_bytes,0)?;
+        let scratch=super::super::canonical_scratch(&normalized,&mut |_|Ok(()))?;
+        let limit=(parsed+2*exact.len()as u64).max(owned+scratch+exact.len()as u64)+8192;
+        let (old_native,old_wire)=crate::native_program::canonical_extent(&normalized,room.limits.memory_bytes,0)?;
+        assert!(limit<owned+2*old_native+2*old_wire+exact.len()as u64);
+        let mut bounded=Budget::new(Limits{memory_bytes:limit,work:32<<20,..Limits::default()},&cancel);
+        assert_eq!(decode_json_bounded(&exact,&mut bounded)?,normalized);
+        assert!(decode_json_bounded(br#"{"a":1,"a":1}"#,&mut room).is_err());
+        assert!(decode_json_bounded(br#"{"b":2,"a":1}"#,&mut room).is_err());
+        assert!(decode_json_bounded(b"{\"a\":1} ",&mut room).is_err());
+        assert!(decode_json_bounded(br#"{"name":"e\u0301"}"#,&mut room).is_err());
+        Ok(())
+    }
 
     #[test]
     fn same_handle_and_separate_handles_cannot_borrow_a_live_journal_reservation()->Result<()>{
