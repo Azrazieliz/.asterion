@@ -96,6 +96,17 @@ def _partition(triangle):
     return tuple(tuple(tuple(v[k] for v in vertex) for vertex in split) for k in range(2))
 
 
+def _split_area_component(curve):
+    # Cross-products of two cubic edge paths are degree-six Bernstein
+    # polynomials, not the cubic vertex paths accepted by _split.
+    left,right=[curve[0]],[curve[-1]]
+    while len(curve)>1:
+        curve=tuple(_checked((a+b)/2) for a,b in zip(curve,curve[1:]))
+        left.append(curve[0])
+        right.append(curve[-1])
+    return tuple(left),tuple(reversed(right))
+
+
 def _prove_facet_area(paths,parts,depth,visit,t0,t1):
     """Independently prove that no scoped moving triangle loses its area."""
     def prove(area,remaining,start,end,part,ordinal):
@@ -114,7 +125,7 @@ def _prove_facet_area(paths,parts,depth,visit,t0,t1):
                                  component=part,triangle=ordinal,phase=[phase.numerator,phase.denominator])
         if not remaining:
             fail("G06 exact moving source facet area remains unresolved within the frozen work")
-        halves=tuple(_split(p) for p in area)
+        halves=tuple(_split_area_component(p) for p in area)
         prove(tuple(p[0] for p in halves),remaining-1,start,middle,part,ordinal)
         prove(tuple(p[1] for p in halves),remaining-1,middle,end,part,ordinal)
 
