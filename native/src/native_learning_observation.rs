@@ -380,17 +380,24 @@ fn description(reader:&Reader,operations:&Value,weights:&Value,b:&mut Budget<'_>
 
 fn pair_scope(plan:&Value,state:&Value,case:&Value,sealed:bool,b:&mut Budget<'_>)->Result<Value>{
     b.charge(crate::native_program::value_bytes(case,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
-    for pin in [&state["baseline"],&state["candidate"]["revision"],&state["planDigest"]]{
+    let baseline=matched_baseline_revision(state);
+    for pin in [baseline,&state["candidate"]["revision"],&state["planDigest"]]{
         Digest::from_str(pin.as_str().ok_or("E_EVIDENCE: exact retained matched learning revision or plan")?)?;
     }
-    if state["baseline"]==state["candidate"]["revision"]{
+    if baseline==&state["candidate"]["revision"]{
         return Err("E_EVIDENCE: matched learning arms must retain distinct revisions".into());
     }
-    Ok(json!({"schema":"asterion.learning-pair-scope/1","cycle":state["id"],
-        "owner":state["owner"],"plan":state["planDigest"],"baseline":state["baseline"],
+    let mut scope=json!({"schema":"asterion.learning-pair-scope/1","cycle":state["id"],
+        "owner":state["owner"],"plan":state["planDigest"],"baseline":baseline,
         "candidate":state["candidate"]["revision"],"caseDigest":operative::digest("learning-pair-case",case)?,
         "evidenceId":case["evidenceId"],"sealed":sealed,"evaluator":plan["evaluatorNamespace"],
-        "evaluatorRevision":plan["releasePolicy"]["evaluator_revision"]}))
+        "evaluatorRevision":plan["releasePolicy"]["evaluator_revision"]});
+    if state["initialExperiment"].is_object(){
+        let before=operative::field(&state["initialComparisonBaseline"],"sha256")?;Digest::from_str(before)?;
+        let after=operative::field(&state["candidate"],"candidateSha256")?;Digest::from_str(after)?;
+        scope["baselineSha256"]=json!(before);scope["candidateSha256"]=json!(after);
+    }
+    Ok(scope)
 }
 fn validate_retained_pair(plan:&Value,state:&Value,case:&Value,result:&Value,sealed:bool,
     partition:&operative::evolution::Partition,b:&mut Budget<'_>)->Result<()>{
@@ -501,8 +508,41 @@ fn validate_d18_pair_scope(plan:&Value,b:&mut Budget<'_>)->Result<()>{
             }
         }
     }
-    if named&&(near==0||orders.iter().any(BTreeSet::is_empty)||!orders[0].is_disjoint(&orders[1])){
-        return Err("E_EVIDENCE: D18 release requires sealed near-singular fallback and guarded timing in both orders".into());
+    if named{
+        if near==0||orders.iter().any(BTreeSet::is_empty)||!orders[0].is_disjoint(&orders[1]){
+            return Err("E_EVIDENCE: D18 release requires sealed near-singular fallback and guarded timing in both orders".into());
+        }
+        let regression=&plan["d18ProtectedRegression"];
+        if !regression.as_object().is_some_and(|fields|fields.len()==3){
+            return Err("E_EVIDENCE: D18 requires independently frozen paired quality, completion and precise contact regression, not speed alone".into());
+        }
+        let mut unique=BTreeSet::new();let mut strata=None;
+        let release:operative::evolution::ReleasePolicy=serde_json::from_value(plan["releasePolicy"].clone())?;
+        let sealed=plan["sealed"]["cases"].as_array().ok_or("E_EVIDENCE: actual D18 protected regression cases")?;
+        for role in ["quality","completion","contact"]{
+            let identity=operative::field(regression,role)?;
+            let rule=release.metrics.iter().find(|r|r.id==identity).ok_or("E_EVALUATION: D18 regression is not in the protected paired policy")?;
+            if !unique.insert(identity)||speed.is_some_and(|(metric,_)|metric==identity)||rule.strata.is_empty()||
+                strata.replace(&rule.strata).is_some_and(|prior|prior!=&rule.strata)||
+                !rule.allowed_degradation.is_finite()||rule.allowed_degradation>=rule.loss_max-rule.loss_min||
+                rule.required_gain.is_some(){
+                return Err("E_EVALUATION: D18 requires a distinct nontrivial matched nonregression margin for each same protected stratum".into());
+            }
+            for stratum in &rule.strata{
+                b.branch()?;
+                let mut groups=BTreeSet::new();
+                for case in sealed{
+                    b.charge(1,0)?;
+                    if case.get("candidateDomainRejection").is_none()&&case["metrics"].as_array().is_some_and(|metrics|
+                        metrics.iter().any(|metric|metric["metric"]==identity&&metric["stratum"]==stratum.as_str())){
+                        groups.insert(operative::field(case,"independentGroup")?);
+                    }
+                }
+                if groups.len()<rule.minimum_groups{
+                    return Err("E_EVIDENCE: D18 protected stratum lacks enough independently enrolled actual paired regression cases".into());
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -610,7 +650,7 @@ pub(super) fn batch(plan:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
         }
         append_completed_pair(case,result,&mut observations)?;
     }
-    Ok(json!({"candidate":state["candidate"]["revision"],"baseline":state["baseline"],"evaluator_revision":plan["releasePolicy"]["evaluator_revision"],
+    Ok(json!({"candidate":state["candidate"]["revision"],"baseline":matched_baseline_revision(state),"evaluator_revision":plan["releasePolicy"]["evaluator_revision"],
         "truth_revision":plan["releasePolicy"]["truth_revision"],"allocation":state["id"],"observations":observations,"exact_results":exact,
         "attempted":attempted,"completed":completed,"signed_by":state["plan"]["evaluatorNamespace"],"signature":null}))
 }
@@ -651,7 +691,12 @@ impl NativeSession{
         b.output(&result)?;Ok(result)
     }
     pub(super) fn learning_case(&self,configuration:&Value,plan:&Value,state:&Value,case:&Value,sealed:bool,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        let baseline=operative::field(state,"baseline")?;let candidate=&state["candidate"];
+        let baseline=matched_baseline_revision(state).as_str().ok_or("E_EVIDENCE: signed matched baseline revision")?;
+        let baseline_path=self.cycle_comparison_baseline_path(configuration,state)?;
+        let candidate=&state["candidate"];
+        let initial=state["initialExperiment"].is_object();
+        let baseline_sha=initial.then(||operative::field(&state["initialComparisonBaseline"],"sha256")).transpose()?;
+        let candidate_sha=initial.then(||operative::field(candidate,"candidateSha256")).transpose()?;
         let candidate_revision=operative::field(candidate,"revision")?;
         if Digest::from_str(baseline)?==Digest::from_str(candidate_revision)?{
             return Err("E_EVIDENCE: matched before/after comparison requires a distinct candidate revision".into());
@@ -675,8 +720,8 @@ impl NativeSession{
         }
         let rejection=if d17_conflict{Some(worked_d17::RANK_MARKER)}else{generic_rejection};
         if rejection.is_some()&&!sealed{return Err("E_EVIDENCE: negative native release case is protected only".into());}
-        let execute=|path:&Path,revision:&str,negative:Option<&str>,permit_success:bool,b:&mut Budget<'_>|->Result<Value>{
-            let(child,_memory)=self.cycle_child(path,revision,configuration,b)?;
+        let execute=|path:&Path,revision:&str,whole_file_sha:Option<&str>,negative:Option<&str>,permit_success:bool,b:&mut Budget<'_>|->Result<Value>{
+            let(child,_memory)=self.cycle_child_with_bytes(path,revision,whole_file_sha,configuration,b)?;
             if child.source.namespace()!=operative::field(state,"owner")?{
                 return Err("E_INTEGRITY: matched learning arm is not the frozen owner package".into());
             }
@@ -702,12 +747,12 @@ impl NativeSession{
         let retain=|outcome:&Value,b:&mut Budget<'_>|self.reserve_external(crate::native_program::value_bytes(outcome,b.limits.memory_bytes,0)?);
         let old_guard=d17_conflict.then_some(worked_d17::RANK_MARKER);
         let (left,_left,right,_right)=if pairing.as_ref().is_some_and(|p|!p.baseline_first){
-            let right=execute(candidate_path,candidate_revision,rejection,d17_conflict,b)?;let right_mem=retain(&right,b)?;
-            let left=execute(&self.path,baseline,old_guard,true,b)?;let left_mem=retain(&left,b)?;
+            let right=execute(candidate_path,candidate_revision,candidate_sha,rejection,d17_conflict,b)?;let right_mem=retain(&right,b)?;
+            let left=execute(baseline_path,baseline,baseline_sha,old_guard,true,b)?;let left_mem=retain(&left,b)?;
             (left,left_mem,right,right_mem)
         }else{
-            let left=execute(&self.path,baseline,old_guard,true,b)?;let left_mem=retain(&left,b)?;
-            let right=execute(candidate_path,candidate_revision,rejection,d17_conflict,b)?;let right_mem=retain(&right,b)?;
+            let left=execute(baseline_path,baseline,baseline_sha,old_guard,true,b)?;let left_mem=retain(&left,b)?;
+            let right=execute(candidate_path,candidate_revision,candidate_sha,rejection,d17_conflict,b)?;let right_mem=retain(&right,b)?;
             (left,left_mem,right,right_mem)
         };
         let evaluator=&configuration["evaluator"];

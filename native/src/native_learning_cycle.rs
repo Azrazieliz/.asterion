@@ -351,6 +351,25 @@ impl Work{
     }
 }
 
+fn matched_baseline_revision(state:&Value)->&Value{
+    if state["initialExperiment"].is_object(){&state["initialComparisonBaseline"]["revision"]}else{&state["baseline"]}
+}
+
+fn initial_baseline_grant(configuration:&Value)->Result<(&Path,&str,&str)>{
+    let grant=&configuration["initialBenchmarkBaseline"];
+    if grant.as_object().is_none_or(|fields|fields.len()!=3||
+        fields.keys().any(|key|!matches!(key.as_str(),"path"|"revision"|"sha256"))){
+        return Err("E_PERMISSION: a separate exact preserved first-baseline observation grant is required".into());
+    }
+    let path=Path::new(operative::field(grant,"path")?);
+    if !path.is_absolute()||path.as_os_str().len()>4096||!std::fs::symlink_metadata(path)?.file_type().is_file(){
+        return Err("E_PERMISSION: initial experiment baseline must be a host-selected ordinary physical file".into());
+    }
+    let revision=operative::field(grant,"revision")?;Digest::from_str(revision)?;
+    let hash=operative::field(grant,"sha256")?;Digest::from_str(hash)?;
+    Ok((path,revision,hash))
+}
+
 fn initial_experiment_policy(configuration:&Value,plan:&Value,episodes:&[Value])->Result<Value>{
     let limits=&configuration["initialMatchedExperiment"];
     if limits["authorized"]!=true||limits.as_object().is_none_or(|fields|fields.len()!=5||
@@ -405,6 +424,7 @@ fn summary(state:&Value)->Value{
 }
 fn summary_bounded(work:&Work,state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut result=summary(state);
+    if state["initialExperiment"].is_object(){result["comparisonBaseline"]=state["initialComparisonBaseline"].clone();}
     // The verified CURRENT pin is the exact rollback selector; hosts may
     // retain it with each observed sequence without accessing the journal.
     result["stateDigest"]=json!(work.current_pin(b)?.ok_or("E_INVARIANT: missing signed CURRENT")?);
@@ -448,11 +468,15 @@ impl NativeSession{
         Ok(limits)
     }
     fn cycle_child(&self,path:&Path,revision:&str,configuration:&Value,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
+        self.cycle_child_with_bytes(path,revision,None,configuration,b)
+    }
+    fn cycle_child_with_bytes(&self,path:&Path,revision:&str,whole_file_sha:Option<&str>,configuration:&Value,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
         let limits=self.cycle_limits(configuration,b)?;let reservation=self.reserve_external(limits.memory_bytes)?;
-        let options=json!({"compute":true,"edit":false,"caller":"asterion-independent-learning-observer","revision":revision,"budget":limits,"accelerationQualifications":*self.acceleration_qualifications,
+        let mut options=json!({"compute":true,"edit":false,"caller":"asterion-independent-learning-observer","revision":revision,"budget":limits,"accelerationQualifications":*self.acceleration_qualifications,
             "trustedKeys":self.trust.keys.iter().map(|(namespace,keys)|(namespace.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
             "revokedKeys":self.trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),
             "minimumEpochs":self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>()});
+        if let Some(hash)=whole_file_sha{options["preservedBaselineSha256"]=json!(hash);}
         let previous=b.limits.clone();
         b.limits=Limits{work:b.work.saturating_add(limits.work).min(previous.work),
             read_bytes:b.read_bytes.saturating_add(limits.read_bytes).min(previous.read_bytes),
@@ -460,8 +484,36 @@ impl NativeSession{
             branches:b.branches.saturating_add(limits.branches).min(previous.branches),
             memory_bytes:limits.memory_bytes,depth:limits.depth};
         let opened=NativeSession::open_metered(path,&options,b);b.limits=previous;let session=opened?;b.check()?;
-        if session.source.revision()!=revision{return Err("E_STALE: learning child opened another pinned revision".into());}
+        if session.source.revision()!=revision||whole_file_sha.is_some_and(|hash|
+            session.source.reader.preserved_sha256().is_none_or(|actual|actual.to_string()!=hash)){
+            return Err("E_STALE: learning child opened another pinned revision or physical artifact".into());
+        }
         Ok((session,reservation))
+    }
+    fn cycle_first_baseline(&self,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let(path,revision,hash)=initial_baseline_grant(configuration)?;
+        let (first,_memory)=self.cycle_child_with_bytes(path,revision,Some(hash),configuration,b)?;
+        let reader=&first.source.reader;let manifest=&reader.manifest().manifest;
+        if first.source.namespace()!=self.source.namespace()||
+            manifest.profile!=self.source.reader.manifest().manifest.profile||
+            !manifest.parents.is_empty()||reader.commit().previous_trailer.is_some()||reader.recovery().retained_logical_revision{
+            return Err("E_EVIDENCE: initial experiment needs this owner's first signed logical and physical operative file".into());
+        }
+        // The current producer may retain newly consented episodes, but may
+        // not substitute changed mechanisms or parameters for the first file.
+        super::creator::experience::memory_only_between(&first.source,&self.source,b)?;
+        Ok(json!({"revision":revision,"sha256":hash,"manifestChunk":reader.manifest().chunk_digest()?.to_string(),
+            "comparedToMemoryRevision":self.source.revision(),"memoryOnlyOperativeEquivalent":true}))
+    }
+    fn cycle_comparison_baseline_path<'a>(&'a self,configuration:&'a Value,state:&Value)->Result<&'a Path>{
+        if !state["initialExperiment"].is_object(){return Ok(&self.path);}
+        let (path,revision,hash)=initial_baseline_grant(configuration)?;
+        let retained=&state["initialComparisonBaseline"];
+        if retained["revision"]!=revision||retained["sha256"]!=hash||retained["memoryOnlyOperativeEquivalent"]!=true||
+            retained["comparedToMemoryRevision"]!=state["baseline"]{
+            return Err("E_STALE: original initial comparison baseline grant differs from its signed checkpoint".into());
+        }
+        Ok(path)
     }
     fn cycle_plan(&self,configuration:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
         let evaluator=&configuration["evaluator"];
@@ -521,8 +573,12 @@ impl NativeSession{
         request["evaluatorNamespace"]=configuration["evaluator"]["namespace"].clone();request["evaluatorFile"]=configuration["evaluator"]["file"].clone();
         request["policy"]=plan["releasePolicy"].clone();request["policyProof"]=plan["policyProof"].clone();request["partition"]=plan["partition"].clone();
         request["partitionProof"]=plan["partitionProof"].clone();request["scope"]=plan["scope"].clone();request["allocation"]=state["id"].clone();
-        request["target"]=json!({"namespace":state["owner"],"candidate":state["candidate"]["revision"],"baseline":state["baseline"],
-            "candidateFile":state["candidate"]["candidateFile"],"baselineFile":self.path});
+        request["target"]=json!({"namespace":state["owner"],"candidate":state["candidate"]["revision"],"baseline":matched_baseline_revision(state),
+            "candidateFile":state["candidate"]["candidateFile"],"baselineFile":self.cycle_comparison_baseline_path(configuration,state)?});
+        if state["initialExperiment"].is_object(){
+            request["target"]["baselineSha256"]=state["initialComparisonBaseline"]["sha256"].clone();
+            request["target"]["candidateSha256"]=state["candidate"]["candidateSha256"].clone();
+        }
         request["trustedKeys"]=json!(self.trust.keys.iter().map(|(namespace,keys)|(namespace.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>());
         request["revokedKeys"]=json!(self.trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>());
         request["minimumEpochs"]=json!(self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>());
@@ -566,7 +622,11 @@ impl NativeSession{
             let episodes=q["episodes"].as_array().filter(|v|!v.is_empty()&&v.len()<=64).ok_or("E_LIMIT: exact bounded episode input set")?;
             let experiment=if operation=="startExperiment"{Some(initial_experiment_policy(&configuration,&plan,episodes)?)}else{None};
             let mut request=json!({"owner":self.source.namespace(),"baseline":self.source.revision(),"episodes":episodes,"plan":plan_digest});
-            if let Some(policy)=experiment.as_ref(){request["initialExperiment"]=policy.clone();}
+            let first=if let Some(policy)=experiment.as_ref(){
+                request["initialExperiment"]=policy.clone();
+                let first=self.cycle_first_baseline(&configuration,b)?;
+                request["initialComparisonBaseline"]=first.clone();Some(first)
+            }else{None};
             if let Some(current)=current{
                 if current["requestDigest"]!=operative::digest("learning-cycle-request",&request)?{return Err("E_CONFLICT: learning cycle identity reused for another trial".into());}
                 return summary_bounded(&work,&current,b);
@@ -597,6 +657,7 @@ impl NativeSession{
                 "protectedTruth":"independent evaluator only","canonicalPublication":false,
                 "acquisitionRollbackGenerations":configuration["acquisitionRollbackGenerations"]});
             if let Some(policy)=experiment{initial["initialExperiment"]=policy;}
+            if let Some(first)=first{initial["initialComparisonBaseline"]=first;}
             initial
         }else{current.ok_or("E_UNAVAILABLE: actual learning cycle")?};
         let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: retained native learning cycle state")?;
@@ -711,7 +772,7 @@ impl NativeSession{
             "protected-allocation"=>{
                 let existing=self.cycle_authority(configuration,plan,state,"allocation",b,json!({}))?;
                 if existing["found"]==true{
-                    if existing["allocation"]["candidate"]!=state["candidate"]["revision"]||existing["allocation"]["baseline"]!=state["baseline"]{
+                    if existing["allocation"]["candidate"]!=state["candidate"]["revision"]||&existing["allocation"]["baseline"]!=matched_baseline_revision(state){
                         return Err("E_EVALUATION: retained allocation belongs to another adaptive candidate".into());}
                     state["allocation"]=existing;
                 }else{

@@ -12,7 +12,7 @@ use super::learning_cycle::Work;
 #[path="native_creator_action.rs"]mod action;
 #[path="native_creator_retained.rs"]mod retained;
 #[path="native_creator_voice.rs"]mod voice;
-#[path="native_creator_experience.rs"]mod experience;
+#[path="native_creator_experience.rs"]pub(super) mod experience;
 #[path="native_creator_specialists.rs"]mod specialists;
 #[path="native_creator_calibration.rs"]mod calibration;
 

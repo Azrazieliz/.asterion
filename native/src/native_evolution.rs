@@ -126,12 +126,17 @@ fn validate_release(policy:&ReleasePolicy)->Result<()>{
     if !shares.is_finite()||shares>1.{return Err("E_EVALUATION: family error shares exceed frozen allowance".into());}Ok(())
 }
 fn pinned_source(path:&str,revision:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
+    pinned_source_with_bytes(path,revision,None,trust,b)
+}
+fn pinned_source_with_bytes(path:&str,revision:&str,sha256:Option<&str>,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
     let memory=b.limits.memory_bytes/4;if memory<1<<20{return Err("E_RESOURCE_EXHAUSTED: independent source opening memory".into());}
     let mut limits=ReadLimits::default();limits.live_decode_bytes=limits.live_decode_bytes.min(memory);
     limits.directory_entries=limits.directory_entries.min(usize::try_from(memory/512)?);
     limits.directory_bytes=limits.directory_bytes.min(memory/4);limits.raw_record_bytes=limits.raw_record_bytes.min(memory/2);
     limits.stored_record_bytes=limits.stored_record_bytes.min(memory/2);limits.recovery_scan_bytes=limits.recovery_scan_bytes.min(memory/4);
-    crate::native_open::reader(Path::new(path),limits,Some(revision.parse()?),Some(trust),b)
+    if let Some(hash)=sha256{
+        b.with_memory_cap(memory,|b|crate::native_open::reader_preserved(Path::new(path),limits,revision.parse()?,hash.parse()?,trust,b))
+    }else{crate::native_open::reader(Path::new(path),limits,Some(revision.parse()?),Some(trust),b)}
 }
 fn complete_source(reader:&Reader,b:&mut Budget<'_>)->Result<()> {
     let memory=b.limits.memory_bytes/4;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);
@@ -148,8 +153,10 @@ fn target(q:&Value,authority:&Authority,budget:&mut Budget<'_>)->Result<(String,
     let candidate=operative::field(&q["target"],"candidate")?;let baseline=operative::field(&q["target"],"baseline")?;
     if candidate==baseline{return Err("E_EVALUATION: identical candidate and baseline".into());}
     let mut profile=None;
-    for(key,revision)in [("candidateFile",candidate),("baselineFile",baseline)]{
-        let reader=pinned_source(operative::field(&q["target"],key)?,revision,&authority.trust,budget)?;
+    let physical=!q["target"]["candidateSha256"].is_null()||!q["target"]["baselineSha256"].is_null();
+    for(key,pin,revision)in [("candidateFile","candidateSha256",candidate),("baselineFile","baselineSha256",baseline)]{
+        let hash=physical.then(||operative::field(&q["target"],pin)).transpose()?;
+        let reader=pinned_source_with_bytes(operative::field(&q["target"],key)?,revision,hash,&authority.trust,budget)?;
         if reader.manifest().manifest.namespace.to_string()!=namespace{return Err("E_AUTHORITY: evaluation target changed independent owner".into());}
         if let Some(expected)=profile{if reader.manifest().manifest.profile!=expected{return Err("E_TYPE: target derivative changed during evolution".into());}}
         profile=Some(reader.manifest().manifest.profile);complete_source(&reader,budget)?;

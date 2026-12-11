@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 
 from .contracts import OwnedFault, digest
+from . import d18_paired_impact as paired
 from .d18_projector_native import OPERATION
 
 
@@ -45,7 +46,7 @@ def _record(token):
 def requirements(truth, frozen, known, cutover):
     value = truth.get(REQUIRED)
     if cutover is None:
-        if value is not None:
+        if value is not None or paired.BASELINES in truth:
             fail("Only D18 can allocate its protected reverse-impact suite")
         return None
     if (not isinstance(value, dict) or set(value) != set(ROLES) or not all(_record(v) for v in value.values())
@@ -57,7 +58,8 @@ def requirements(truth, frozen, known, cutover):
         if (linked.get("gate") != gate or any(linked.get("instruments", {}).get(name, {}).get("kind") != "exact"
                                              for name in instruments)):
             fail("D18 reverse-impact role is not allocated to its existing independent exact gate instruments")
-    return {"tasks": dict(value), "namespace": cutover["namespace"], "baseline": cutover["baseline"], "candidate": cutover["candidate"]}
+    return {"tasks": dict(value), "baselines": paired.baselines(truth, frozen, known, value, ROLES),
+            "namespace": cutover["namespace"], "baseline": cutover["baseline"], "candidate": cutover["candidate"]}
 
 
 def _numbers(value, count):
@@ -141,7 +143,8 @@ def selection(truth, frozen, experiments, known):
                 or not isinstance(request.get("affineProjectorSource"), dict)):
             fail("D18 loop must be the actual ordinary retained spatial task with a leased periodic position boundary")
     extra = _appearance_scope(value, matches[0]) if value["role"] == "appearance" else {}
-    return {**value, **extra, "kind": matches[0].get("kind", "request")}
+    pair = paired.selection(truth, value, matches[0], APPEARANCE_FIELDS)
+    return {**value, **extra, **pair, "kind": matches[0].get("kind", "request")}
 
 
 def _producer_rows(outcome, binding, budget):
@@ -349,6 +352,8 @@ def observe(outcome, decoded, binding, budget):
     result = {"cutover": binding["cutover"], "role": binding["role"], "producer": binding["producer"],
               "namespace": binding["namespace"], "revision": binding["revision"], "actualProjectorUses": uses,
               "nativeDependencyDigest": digest(rows)}
+    if binding["role"] in AFFECTED:
+        result.update(arm=binding["arm"], workload=binding["workload"])
     if binding["role"] == "loop":
         result["actualPeriodicBoundary"] = _loop(outcome, binding, uses, budget)
     if binding["role"] == "appearance":
@@ -397,6 +402,7 @@ def reconcile(allocations, observations, rows):
                               **({"retainedArtifact": actual["retainedArtifact"]} if role in MEDIA else {}),
                               **({"appearanceReadback": actual["appearanceReadback"]} if role == "appearance" else {}),
                               **({"actualPeriodicBoundary": actual["actualPeriodicBoundary"]} if role == "loop" else {})}
+        paired.matches(cutover, allocation, observations, rows, accepted, failed, ROLES)
         reports[cutover] = {"satisfied": not failed, "actualExistingGateWitnesses": accepted,
                             "unverified": failed, "releaseCandidate": allocation["candidate"]}
     return reports
