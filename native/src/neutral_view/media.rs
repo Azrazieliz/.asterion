@@ -230,15 +230,76 @@ fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<ima
         return apng_read(BufReader::with_capacity(32<<10,Resource::with_grant(grant,id)?),&timeline,
             time_ms,c,grant.memory(),&|work|grant.charge(work));
     }
-    let raw=grant.all(id,64<<20,c)?;let _held=grant.hold(raw.capacity()as u64+64)?;
-    decode_still_granted(grant,&raw,c)
+    still_resource(grant,id,length,c)
 }
 fn still(grant:&Grant<'_>,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
     if resource_id(value).is_err()&&(value["paths"].is_array()||value["regions"].is_array()||value["layers"].is_array()){
         return native_illustration(grant,value,c);
     }
-    let id=resource_id(value)?;let raw=grant.all(id,64<<20,c)?;let _held=grant.hold(raw.capacity()as u64+64)?;
-    decode_still_granted(grant,&raw,c)
+    let id=resource_id(value)?;let length=Resource::with_grant(grant,id)?.size;
+    still_resource(grant,id,length,c)
+}
+fn still_resource(grant:&Grant<'_>,id:&str,length:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    const MAX_SOURCE:u64=64<<20;
+    check(c)?;
+    if length==0||length>MAX_SOURCE{return Err("E_LIMIT: representation source extent".into());}
+    let prefix=grant.read(id,0,length.min(33))?;
+    if u64::try_from(prefix.len())?!=length.min(33){return Err("E_INTEGRITY: exact still source prefix".into());}
+    let extent=match image::guess_format(&prefix)?{
+        image::ImageFormat::Png=>png_still_extent(&prefix)?,
+        image::ImageFormat::Jpeg=>{
+            // The pinned image JPEG adapter's constructor calls read_to_end.
+            // Keep the existing decoder and pixel semantics, not a purported
+            // streaming adapter that would stage a second complete copy.
+            drop(prefix);
+            let raw=grant.all(id,usize::try_from(MAX_SOURCE)?,c)?;
+            let _held=grant.hold(u64::try_from(raw.capacity())?.checked_add(64).ok_or("E_LIMIT: native JPEG input buffer")?)?;
+            return decode_still_granted(grant,&raw,c);
+        }
+        _=>return Err("E_CAPABILITY: native image decoder format".into()),
+    };
+    drop(prefix);
+    grant.charge(length.checked_mul(8).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: still image header work")?)?;
+    let pixels=u64::from(extent.0).checked_mul(u64::from(extent.1)).filter(|n|*n>0&&*n<=67_108_864)
+        .ok_or("E_LIMIT: native image dimensions")?;
+    let converted=pixels.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: image conversion memory")?;
+    let minimum=pixels.checked_mul(8).ok_or("E_LIMIT: PNG decoder working memory")?;
+    let room=grant.memory().checked_sub(converted).and_then(|n|n.checked_sub(minimum))
+        .filter(|n|*n>=16<<10).ok_or("E_RESOURCE_EXHAUSTED: PNG decoder and verified ranges")?;
+    // The full opaque decoder, output conversion, retained buffered range and
+    // the package's independent verification/allocation must fit concurrently.
+    let block=(room/16).clamp(1024,4<<20).min(length);
+    let buffered=block.checked_add(8192).ok_or("E_LIMIT: PNG buffered range workspace")?;
+    let read_workspace=(room-buffered)/2;
+    let decode=minimum+(room-buffered-read_workspace);
+    let work=pixels.checked_mul(256).and_then(|n|n.checked_add(length.checked_mul(4)?))
+        .ok_or("E_LIMIT: bounded image decode work")?;
+    grant.charge(work)?;
+    let source=Resource::with_grant(grant,id)?;
+    if source.size!=length{return Err("E_INTEGRITY: still source extent changed".into());}
+    let _hold=grant.hold(buffered+converted+decode)?;
+    decode_png_still_read(BufReader::with_capacity(usize::try_from(block)?,source),extent,decode,c)
+}
+fn png_still_extent(header:&[u8])->Result<(u32,u32)>{
+    if header.len()!=33||&header[..8]!=b"\x89PNG\r\n\x1a\n"||&header[8..16]!=b"\0\0\0\x0dIHDR"{
+        return Err("E_ENCODING: exact PNG still header".into());
+    }
+    // The independent codec validates the header CRC, legal PNG fields,
+    // a second dimension binding and the actual produced sample extent.
+    Ok((u32::from_be_bytes(header[16..20].try_into()?),u32::from_be_bytes(header[20..24].try_into()?)))
+}
+fn decode_png_still_read(mut source:impl io::BufRead+Seek,extent:(u32,u32),decode:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    let mut limits=image::Limits::default();limits.max_alloc=Some(decode);
+    limits.max_image_width=Some(extent.0);limits.max_image_height=Some(extent.1);
+    check(c)?;
+    let mut decoder=image::ImageReader::with_format(&mut source,image::ImageFormat::Png);decoder.limits(limits);
+    let image=decoder.decode()?.into_rgba8();
+    if image.dimensions()!=extent{return Err("E_INTEGRITY: decoded image extent".into());}
+    // Reading the raster can finish before the original's final package
+    // blocks. Reproduce the old exact resource authentication, including
+    // such trailing bytes, without retaining them or changing PNG semantics.
+    io::copy(&mut source,&mut io::sink())?;
+    check(c)?;Ok(image)
 }
 fn decode_still_granted(grant:&Grant<'_>,raw:&[u8],c:&AtomicBool)->Result<image::RgbaImage>{
     // Format probing and dimension discovery may scan input before the main
@@ -1206,6 +1267,29 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
 mod deferred_media_contracts{
     use super::*;
     use std::io::Write;
+    #[test]
+    fn still_png_ranged_codec_reproduces_bytes_and_reads_past_raster()->Result<()>{
+        use image::ImageEncoder as _;
+        let cancel=AtomicBool::new(false);
+        let mut raw=Vec::new();let pixels=[12,51,202,19,51,72,194,88];
+        image::codecs::png::PngEncoder::new(&mut raw).write_image(&pixels,2,1,image::ExtendedColorType::Rgba8)?;
+        let extent=png_still_extent(&raw[..33])?;
+        assert_eq!(extent,(2,1));
+        assert_eq!(decode_png_still_read(BufReader::with_capacity(11,Cursor::new(&raw)),extent,1<<20,&cancel)?,
+            decode_still(&raw,&cancel)?);
+        assert!(decode_png_still_read(BufReader::new(Cursor::new(&raw)),(3,1),1<<20,&cancel).is_err());
+        struct EndRefused<'a>{source:Cursor<&'a[u8]>}
+        impl Read for EndRefused<'_>{
+            fn read(&mut self,out:&mut[u8])->io::Result<usize>{let n=self.source.read(out)?;
+                if n==0&&!out.is_empty(){return Err(io::Error::other("refused final verified resource block"));}Ok(n)}
+        }
+        impl Seek for EndRefused<'_>{
+            fn seek(&mut self,to:SeekFrom)->io::Result<u64>{self.source.seek(to)}
+        }
+        let refused=BufReader::with_capacity(11,EndRefused{source:Cursor::new(raw.as_slice())});
+        assert!(decode_png_still_read(refused,extent,1<<20,&cancel).is_err());
+        Ok(())
+    }
     fn vectors(value:&Value)->Result<image::RgbaImage>{
         Ok(rasterize_illustration_bounded(value,None,&|_,_,_|Err("unexpected raster dependency".into()),&AtomicBool::new(false),2<<20,2_000_000)?.0)
     }
