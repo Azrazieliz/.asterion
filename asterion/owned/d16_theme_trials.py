@@ -48,7 +48,7 @@ def _tokens(v,minimum,maximum):
     return (isinstance(v,list) and minimum<=len(v)<=maximum and all(_token(x) for x in v) and len(set(v))==len(v))
 
 
-def _validate(route,brief,truth,evidence):
+def _validate(route,brief,truth,evidence,*,dynamic_original=False):
     if (not isinstance(route,dict) or set(route)!={"roles","versions","maximumRules","maximumComponents","maximumSemanticBytes",
               "maximumPixels","maximumBytes"}
             or not isinstance(route["roles"],dict) or set(route["roles"])!=set(ROLES)
@@ -63,10 +63,11 @@ def _validate(route,brief,truth,evidence):
         fail("D16 independently freezes original authority, two authored versions and direct relationships")
     sources=truth["sources"]
     for role,source in sources.items():
-        fields={"namespace","revision","manifestChunk","closureDigest"} | (
+        runtime_theme=role=="theme" and dynamic_original
+        fields={"namespace"} if runtime_theme else {"namespace","revision","manifestChunk","closureDigest"} | (
             {"resolveMechanism","studyMechanism"} if role=="theme" else {"mechanism","operation"})
         if (not isinstance(source,dict) or set(source)!=fields or not all(_token(x) for x in source.values())
-                or any(not _pin(source[key]) for key in ("revision","manifestChunk","closureDigest"))
+                or (not runtime_theme and any(not _pin(source[key]) for key in ("revision","manifestChunk","closureDigest")))
                 or (role=="artwork" and not source["operation"].startswith("produce/"))):
             fail("D16 must enroll exact independently authorized signed original and actual study producer")
     if sources["theme"]["namespace"]==sources["artwork"]["namespace"]:
@@ -193,6 +194,12 @@ def freeze_route(request,frozen,truth,budget):
         if case is not None or held is not None:
             fail("An unrelated trial cannot borrow a D16 independent Theme study")
         return None
+    if case is None and frozen.get("gate")=="G11":
+        from .d16_created_continuation import is_enrolled_request
+        if is_enrolled_request(request):
+            # The captured-target continuation is checked by the actual
+            # G11 original route. Never accept it as a static read-only case.
+            return None
     if case is None and held is None and not (set(frozen.get("workedObservations",{}).get("D16",())) & set(WORKED)
             or "D16/guide_scene_illuminance_lux" in frozen.get("workedEquations",())):
         return None

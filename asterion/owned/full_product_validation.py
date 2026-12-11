@@ -514,6 +514,11 @@ class FullProductValidation:
                                 if (not isinstance(actual_process, dict) or actual_process.get("schema") != "asterion.independent-process-observation/1"
                                         or actual_process.get("policy") != process_trials[side] or actual_process.get("experiment") != digest(experiment)):
                                     fail("unavailable_observation", "Actual retained process observation is missing or differs from frozen policy")
+                            if side == "candidate" and g11_created is not None and g11_created.get("d16Continuation") is not None:
+                                study = result.native_state["steps"].get(g11_created["clean"], {}).get("result", {}).get("d16Continuation")
+                                if isinstance(study, dict) and study.get("unavailable"):
+                                    fail("invalid_d16_same_original", "D16 original was captured, but its same-original study is unavailable",
+                                         reason=study.get("detail"))
                             reader_requests = request.get("outputObservations", {}).get(side, {})
                             projector=None
                             if side=="candidate" and wp04_scenario is not None:
@@ -815,6 +820,14 @@ class FullProductValidation:
                                         publication = observe_original_publication(result, g11_created, created_witness, clean_witness, budget)
                                         evidence_owner.claim(publication)
                                         decoded.records[D16_PUBLICATION_OUTPUT] = publication
+                                        if g11_created.get("d16Continuation") is not None:
+                                            from .d16_created_continuation import observe_continuation
+                                            if D16_OUTPUT in decoded.records:
+                                                fail("invalid_observation", "An artifact cannot impersonate the D16 same-original study")
+                                            linked = observe_continuation(result,decoded.records,publication,clean_witness,
+                                                                          g11_created["d16Continuation"],budget)
+                                            evidence_owner.claim(linked)
+                                            decoded.records[D16_OUTPUT] = linked
                             if side == "candidate" and d14_attribution is not None and "swappedCrops" in d14_attribution["binding"]:
                                 from .d14_swapped_crops import OUTPUT as D14_SWAP_OUTPUT, observe_swap
                                 if D14_SWAP_OUTPUT in decoded.records or "baseline" not in outputs:

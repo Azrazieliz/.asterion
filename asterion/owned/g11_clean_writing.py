@@ -255,9 +255,26 @@ def execute(runner, role, step, results, artifacts, deadline):
                 if multi:
                     _, extra_key, extra_module=multi
                     observed_extra,receipts=getattr(extra_module,"capture_"+extra_key)(trial,operation,namespace,revision,runner.budget)
-                    return ({"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
-                        "creatorActive":False,"ordinaryReadOnlyOpening":True,extra_key+"Observation":observed_extra},
-                        {"operation":kind,"source":capture,"actualNativeDispatch":True,"invocations":receipts})
+                    result = {"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
+                              "creatorActive":False,"ordinaryReadOnlyOpening":True,extra_key+"Observation":observed_extra}
+                    if desired_profile=="K03" and "d16Continuation" in step:
+                        from .d16_created_continuation import KEY, run_continuation
+                        if len(results)+len(calls)+3>runner.grant.maximum_steps:
+                            _fail("Same-original Theme continuation exceeds the actual aggregate native step allowance")
+                        trial.close()
+                        child.close()
+                        try:
+                            result[KEY]=run_continuation(runner,step,path,physical,observed,options,artifacts,deadline)
+                        except Exception as error:
+                            # A denied or unavailable follow-on must not erase
+                            # the already captured original publication report.
+                            # Cancellation and exhaustion must not allocate a
+                            # substitute result outside the effective grant.
+                            code=getattr(error,"code","unclassified_d16_study_failure")
+                            if code in {"cancelled","E_CANCELLED","resource_exhausted","E_RESOURCE_EXHAUSTED"}:
+                                raise
+                            result[KEY]={"unavailable":code,"detail":str(error)[:4096]}
+                    return result,{"operation":kind,"source":capture,"actualNativeDispatch":True,"invocations":receipts}
                 if desired_profile=="K07":
                     taxonomy,receipts=g11_clean_taxonomy.capture_taxonomy(trial,operation,namespace,revision,runner.budget)
                     return ({"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,

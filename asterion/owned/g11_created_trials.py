@@ -162,6 +162,11 @@ def frozen_route(request, frozen, *, truth=None):
         if "theme" not in sealed or "themeTruth" not in sealed:
             _fail("D16 original publication requires actual clean complete-version reopening of the created K03")
         sealed["d16OriginalPublication"] = True
+    if clean_steps and "d16Continuation" in clean_steps[0]:
+        from .d16_created_continuation import freeze_continuation
+        if "theme" not in sealed or truth is None:
+            _fail("D16 captured-target continuation cannot use another clean derivative")
+        sealed["d16Continuation"] = freeze_continuation(clean_steps[0],sealed,frozen,truth,request)
     return sealed
 
 

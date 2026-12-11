@@ -42,7 +42,8 @@ def _unique(values, maximum, *, nonempty=False):
 
 
 def validate_step(step, capture, producer):
-    if (not isinstance(step, dict) or set(step) != {"id", "kind", "file", "created", "theme"}
+    fields = {"id", "kind", "file", "created", "theme"}
+    if (not isinstance(step, dict) or set(step) not in (fields, fields | {"d16Continuation"})
             or step["kind"] != KIND or step["file"] != producer
             or step["created"] != {"observedStep": capture, "pointer": ""}):
         _fail("Clean Theme selects only its independently captured Creator output")
