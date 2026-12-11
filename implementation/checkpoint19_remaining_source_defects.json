@@ -64,6 +64,16 @@
           "sha": "a840c5b107c2ed00418ca69849ef2bebb4ef38a5",
           "scope": "Bound additional active Symphonia sample and packet clock allocations; demuxer metadata/internal buffer limits remain distinct."
         }
+      ],
+      "wp09SixLaneSourcePass20261211_0914": [
+        {
+          "sha": "acc8cff5c496ca8a6214c9fb199e0c6be6a578e5",
+          "scope": "Retain full authenticated original audio packet clocks on the complete native read; directly project known-length samples to the final planar values."
+        },
+        {
+          "sha": "92c026b16d3652617edf52f5cb3a84b9e0ecd56d",
+          "scope": "Retain exact selected native video frames and unpadded clock positions/durations, with source commitments instead of repeated source-wide clock and metadata."
+        }
       ]
     },
     {
@@ -166,6 +176,12 @@
       "wp09CurrentSourceAdvances": [
         "Fresh standalone E03/E04 use after E09 closes: independent GLB component position/winding equivalence, APNG lossless frame equivalence, exact uniform animation cadence.",
         "Fresh standalone K06 Motion traces use exact clocks and actual native positions and rates against separately frozen held-out observations. No continuous mechanics claim."
+      ],
+      "wp09SixLaneSourcePass20261211_0914": [
+        {
+          "sha": "7d8b213db5d6fa02b91e40433421a5e36aa103cd",
+          "scope": "Independently match E03 conventional active parent forest and TRS or affine rest maps against the editable native asset."
+        }
       ]
     },
     {
@@ -298,6 +314,20 @@
           "sha": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
           "scope": "Use the same bounded digest for consumed E08 pages and connect private acquired-lineage proof to the exact independently read final package SHA, revision, sealed acquisition request, scheduler and sample-bank pins. Separately exclude actual proposal/fitting-only inputs and optimizer occurrences without exposing the private corpus."
         }
+      ],
+      "wp09SixLaneSourcePass20261211_0914": [
+        {
+          "sha": "b125931af76acda5c8884c463f928bf51965edf9",
+          "scope": "Stream journal envelope signing and immutable staging with the same canonical bytes; avoid a duplicate full input tree or output bytes."
+        },
+        {
+          "sha": "7febcdd1dce5090912a403b2d1896b2b10684be5",
+          "scope": "Check shared journal canonical readback against raw bytes in bounded writer blocks without a duplicate full encoding."
+        },
+        {
+          "sha": "92c026b16d3652617edf52f5cb3a84b9e0ecd56d",
+          "scope": "Retain exact selected native video frames and unpadded clock positions/durations, with source commitments instead of repeated source-wide clock and metadata."
+        }
       ]
     },
     {
@@ -411,6 +441,16 @@
         {
           "sha": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
           "scope": "Use the same bounded digest for consumed E08 pages and connect private acquired-lineage proof to the exact independently read final package SHA, revision, sealed acquisition request, scheduler and sample-bank pins. Separately exclude actual proposal/fitting-only inputs and optimizer occurrences without exposing the private corpus."
+        }
+      ],
+      "wp09SixLaneSourcePass20261211_0914": [
+        {
+          "sha": "7d8b213db5d6fa02b91e40433421a5e36aa103cd",
+          "scope": "Independently match E03 conventional active parent forest and TRS or affine rest maps against the editable native asset."
+        },
+        {
+          "sha": "d3d46e20025b4c951bad0b3b542afe55ceb59db2",
+          "scope": "Independently bind D13 to actual pinned E07 execution and conventional output; derive original rescue clock and compare the reopened physical document."
         }
       ]
     }
@@ -825,7 +865,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
+    "reviewedSourceAnchor": "d3d46e20025b4c951bad0b3b542afe55ceb59db2",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -1563,6 +1603,12 @@
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "finalSourceComplete": false,
       "scope": "Exact acquired E08 membership-to-publication source path; independent Writing exports; native clip selection and bounded decoder/digest improvements."
+    },
+    "sixLaneSourcePass20261211_0914": {
+      "sourceAnchor": "d3d46e20025b4c951bad0b3b542afe55ceb59db2",
+      "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "finalSourceComplete": false,
+      "scope": "Signed journal streaming, authenticated audio/video, E03 static placement, D13 original rescue clock, and Android run/input lifecycle."
     }
   },
   "wp04LatestParallelSource": {
