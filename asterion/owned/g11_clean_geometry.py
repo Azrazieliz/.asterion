@@ -1,7 +1,8 @@
-"""G11 ordinary E03 clean-use proof of local editable geometry and portable GLB.
+"""G11 ordinary E03 clean-use proof of editable geometry and portable GLB.
 
-Independently unpack every actual position and oriented triangle in the active
-glTF scene. This is not a rig, world transform, material or artistic verdict.
+Independently unpack actual positions, oriented triangles, parent incidence and
+static rest transforms in the active glTF scene. This is not a proof of
+skinning, deformation, materials or artistic quality.
 """
 from __future__ import annotations
 
@@ -87,6 +88,78 @@ def _face_hash(faces, budget):
     return fingerprint.hexdigest()
 
 
+_IDENTITY_TRANSLATION = [0.0, 0.0, 0.0]
+_IDENTITY_ROTATION = [0.0, 0.0, 0.0, 1.0]
+_IDENTITY_SCALE = [1.0, 1.0, 1.0]
+
+
+def _f32_vector(values, width):
+    if (not isinstance(values, list) or len(values) != width
+            or any(type(x) not in (int, float) or (type(x) is int and x.bit_length() > 128)
+                   or not math.isfinite(x) or abs(x) > 3.4028234663852886e38 for x in values)):
+        _fail("Static component placement lacks a finite conventional f32 vector")
+    layout = "<" + "f" * width
+    return list(unpack_from(layout, pack(layout, *values)))
+
+
+def _rest_transform(matrix, trs):
+    if matrix is not None:
+        if trs is not None:
+            _fail("A component has competing matrix and TRS placement authority")
+        values = _f32_vector(matrix, 16)
+        if [values[i] for i in (3, 7, 11, 15)] != [0.0, 0.0, 0.0, 1.0]:
+            _fail("Static component placement is not affine")
+        return {"matrix": values}
+    fields = trs or {}
+    translation = _f32_vector(fields.get("translation", _IDENTITY_TRANSLATION), 3)
+    rotation = _f32_vector(fields.get("rotation", _IDENTITY_ROTATION), 4)
+    scale = _f32_vector(fields.get("scale", _IDENTITY_SCALE), 3)
+    if abs(math.fsum(x*x for x in rotation) - 1.0) > 1e-5 or 0.0 in scale:
+        _fail("Conventional component TRS must have unit rotation and nonsingular scales")
+    # q and -q express the same static rotation. Canonicalizing this sign
+    # never makes a different rotation, scale or translation pass.
+    if next(value for value in rotation if value != 0.0) < 0:
+        rotation = [-x for x in rotation]
+    return {"translation": translation, "rotation": rotation, "scale": scale}
+
+
+def _native_placement(part, identity):
+    parent = part.get("parentComponent")
+    if parent is not None and (not isinstance(parent, str) or not 0 < len(parent) <= 4096 or parent == part[identity]):
+        _fail("Native E03 frame has no exact other parent component identity")
+    matrix, flat, trs = (part.get(k) for k in ("transform", "flatNodeMatrix", "nodeTransform"))
+    if matrix is not None:
+        if identity != "id" or flat is not None:
+            _fail("Native E03 contains competing or unsupported static affine authorities")
+        if not isinstance(matrix, list) or len(matrix) != 4:
+            _fail("Native component placement is not a four-by-four affine matrix")
+        matrix = [value for row in matrix for value in _f32_vector(row, 4)]
+        convention = part.get("matrixConvention")
+        if convention in (None, "row-major"):
+            matrix = [matrix[row*4+column] for column in range(4) for row in range(4)]
+        elif convention != "column-major":
+            _fail("A native affine transform lacks its matrix convention")
+    if trs is not None:
+        if (not isinstance(trs, dict) or trs.get("schema") != "asterion.native-component-trs/1"
+                or not set(trs) <= {"schema", "translation", "rotation", "scale"} or len(trs) < 2):
+            _fail("Native component placement lacks its exact typed local TRS authority")
+    skinned = bool(part.get("joint_indices") if identity == "id" else part.get("joints"))
+    morphing = any(bool(part.get(k)) for k in ("morphTargets", "morph_targets", "finalWorldDeformation"))
+    return {"parentComponent": parent, "restTransform": _rest_transform(flat if flat is not None else matrix, trs),
+            "deforming": skinned or morphing}
+
+
+def _glb_placement(node, parent, mesh):
+    if node.get("extensions") or mesh.get("extensions"):
+        _fail("Unexamined GLB extensions can change the active component's placement")
+    fields = {k: node[k] for k in ("translation", "rotation", "scale") if k in node}
+    if "matrix" in node and node["matrix"] is None:
+        _fail("Conventional component matrix is not an affine vector")
+    morphing = "weights" in node or "weights" in mesh or any("targets" in row for row in mesh["primitives"])
+    return {"parentComponent": parent, "restTransform": _rest_transform(node.get("matrix"), fields or None),
+            "deforming": "skin" in node or morphing}
+
+
 def native_geometry(asset, scope, budget):
     if not isinstance(asset, dict):
         _fail("Actual E03 construction carries no editable native asset")
@@ -101,7 +174,7 @@ def native_geometry(asset, scope, budget):
     if not 0 < len(rows) <= scope["maximumComponents"]:
         _fail("Native component count escaped the frozen grant")
     result, total_vertices, total_faces = {}, 0, 0
-    with reserved(budget, 4096 + 512 * len(rows)):
+    with reserved(budget, 4096 + 2048 * len(rows)):
         for part in rows:
             name = part.get(identity) if isinstance(part, dict) else None
             if not isinstance(name, str) or not 0 < len(name) <= 4096 or name in result:
@@ -113,14 +186,20 @@ def native_geometry(asset, scope, budget):
             if (not 3 <= len(vertices) <= 2**32-1 or not faces
                     or total_vertices > scope["maximumVertices"] or total_faces > scope["maximumTriangles"]):
                 _fail("Native geometry escaped independently frozen vertex or triangle limits")
-            budget.charge(work=len(vertices) * 12 + len(faces) * 12)
+            budget.charge(work=len(vertices) * 12 + len(faces) * 12 + 128)
             positions = sha256()
             for row in vertices:
                 positions.update(_position(row))
             with reserved(budget, 4096 + 256 * len(faces)):
                 triangles = _face_hash([_oriented(face, len(vertices)) for face in faces], budget)
             result[name] = {"vertices": len(vertices), "triangles": len(faces), "positionSha256": positions.hexdigest(),
-                            "orientedIncidenceSha256": triangles}
+                            "orientedIncidenceSha256": triangles, "placement": _native_placement(part, identity)}
+        # The independent conventional graph below must be a forest. Require
+        # every declared native parent to be present in the exact mesh roster,
+        # not a hidden package object or invented transform carrier.
+        if any(pin["placement"]["parentComponent"] is not None and pin["placement"]["parentComponent"] not in result
+               for pin in result.values()):
+            _fail("Native E03 component depends on an unobserved parent")
     return result
 
 
@@ -166,11 +245,16 @@ def _scene_meshes(doc, maximum, budget):
         _fail("GLB has no bounded active mesh roster")
     with reserved(budget, 4096 + 512 * len(nodes) + 256 * len(meshes)):
         visited, used = set(), set()
-        queue = list(reversed(_array(_entry(scenes, doc.get("scene")).get("nodes"))))
+        roots = _array(_entry(scenes, doc.get("scene")).get("nodes"))
+        if not 0 < len(roots) <= len(nodes):
+            _fail("GLB active scene roots do not fit the actual node roster")
+        queue = [(index, None, 0) for index in reversed(roots)]
         result = {}
         while queue:
             budget.charge(work=64)
-            node_index = queue.pop()
+            node_index, parent_index, depth = queue.pop()
+            if depth > 256:
+                _fail("GLB static component hierarchy escaped the bounded independent depth")
             node = _entry(nodes, node_index)
             if node_index in visited:
                 _fail("GLB scene contains shared or cyclic presentation nodes")
@@ -178,7 +262,7 @@ def _scene_meshes(doc, maximum, budget):
             children = _array(node.get("children", []))
             if len(queue) + len(children) > len(nodes) - len(visited):
                 _fail("GLB scene node incidence is not a bounded tree")
-            queue.extend(reversed(children))
+            queue.extend((child, node_index, depth+1) for child in reversed(children))
             if "mesh" not in node:
                 continue
             index = node["mesh"]
@@ -187,8 +271,14 @@ def _scene_meshes(doc, maximum, budget):
             if (index in used or not isinstance(name, str) or not 0 < len(name) <= 4096
                     or name in result or mesh.get("name") != name):
                 _fail("Actual GLB component is repeated or lost its native mesh/node identity")
+            parent = None
+            if parent_index is not None:
+                parent_node = _entry(nodes, parent_index)
+                parent = parent_node.get("name")
+                if "mesh" not in parent_node or parent not in result:
+                    _fail("GLB component is attached to a non-native or unobserved parent frame")
             used.add(index)
-            result[name] = mesh
+            result[name] = (mesh, node, parent)
         if len(used) != len(meshes):
             _fail("GLB contains geometry that is not actually reachable from its active scene")
         return result
@@ -201,7 +291,7 @@ def independently_observe_glb(raw, expected, scope, budget):
     for name, pins in expected.items():
         budget.charge(work=64)
         if (not isinstance(name, str) or not isinstance(pins, dict)
-                or set(pins) != {"vertices", "triangles", "positionSha256", "orientedIncidenceSha256"}
+                or set(pins) != {"vertices", "triangles", "positionSha256", "orientedIncidenceSha256", "placement"}
                 or any(type(pins[k]) is not int or pins[k] <= 0 for k in ("vertices", "triangles"))):
             _fail("Retained native geometry has malformed independent pins")
         total_vertices += pins["vertices"]
@@ -209,7 +299,7 @@ def independently_observe_glb(raw, expected, scope, budget):
         if total_vertices > scope["maximumVertices"] or total_triangles > scope["maximumTriangles"]:
             _fail("Retained native geometry escaped its frozen aggregate extent")
     json_end, binary_bytes = _glb_extent(raw)
-    with reserved(budget, (json_end - 20) * 32 + 8192):
+    with reserved(budget, (json_end - 20) * 32 + 8192 + 2048 * len(expected)):
         doc = strict_json(raw[20:json_end], budget)
         asset = doc.get("asset") if isinstance(doc, dict) else None
         if not isinstance(asset, dict) or asset.get("version") != "2.0":
@@ -217,7 +307,7 @@ def independently_observe_glb(raw, expected, scope, budget):
         buffers = _array(doc.get("buffers"))
         if (len(buffers) != 1 or not isinstance(buffers[0], dict) or "uri" in buffers[0]
                 or type(buffers[0].get("byteLength")) is not int
-                or not 0 < binary_bytes - 3 <= buffers[0]["byteLength"] <= binary_bytes):
+                or not max(1, binary_bytes - 3) <= buffers[0]["byteLength"] <= binary_bytes):
             _fail("GLB geometry requires a single entirely embedded buffer")
         available = buffers[0]["byteLength"]
         binary = memoryview(raw)[json_end + 8:]
@@ -225,7 +315,7 @@ def independently_observe_glb(raw, expected, scope, budget):
         if set(meshes) != set(expected):
             _fail("Active conventional GLB component identities differ from the actual native asset")
         result = {}
-        for name, mesh in meshes.items():
+        for name, (mesh, node, parent) in meshes.items():
             pins = expected[name]
             primitives = _array(mesh.get("primitives"))
             if not 0 < len(primitives) <= pins["triangles"]:
@@ -260,13 +350,20 @@ def independently_observe_glb(raw, expected, scope, budget):
                     if not all(map(math.isfinite, values)):
                         _fail("Independent GLB has nonfinite positions")
                     positions.update(binary[begin:begin + 12])
+                placement = _glb_placement(node, parent, mesh)
+                if placement != pins["placement"]:
+                    _fail("Active conventional GLB parent, rest pose or deformation mode does not match native E03")
                 summary = {"vertices": count, "triangles": len(faces), "positionSha256": positions.hexdigest(),
-                           "orientedIncidenceSha256": _face_hash(faces, budget)}
+                           "orientedIncidenceSha256": _face_hash(faces, budget), "placement": placement}
                 if summary != pins:
                     _fail("Independent GLB local positions or oriented triangle multiplicities differ from native E03")
                 result[name] = summary
-        return {"actualComponents": result, "worldPlacementEstablished": False,
-                "materialAndRigEquivalenceEstablished": False}
+        # Equality of the parent forest and local affine maps implies equality
+        # of every composed world map. It proves placement of the actual
+        # decoded static vertices, not skin/morph evaluation or motion.
+        static = not doc.get("animations") and not any(pin["placement"]["deforming"] for pin in result.values())
+        return {"actualComponents": result, "componentRestPlacementEstablished": True,
+                "worldPlacementEstablished": static, "materialAndRigEquivalenceEstablished": False}
 
 
 def capture_geometry(native, geometry, runner, role, artifacts, source_pin):
