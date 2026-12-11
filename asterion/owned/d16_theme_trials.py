@@ -409,4 +409,8 @@ def observe_trial(outcome,records,binding,budget):
             "actualTwoCompleteVersions":True,"actualUnchangedPersistedOriginal":True,"actualChangedRoles":True,
             "actualHeldOutGazeContact":True,"actualControlledNativeStudy":True,"actualIndependentlyReopenedStudyPNGs":True,
             "actualVersions":details,"changedRoles":changed,"canonicalPublicationEstablished":False,
+            "actualStudySource":{"namespace":before[roles["theme"]]["namespace"],
+                "revision":before[roles["theme"]]["revision"],
+                "signedManifestChunk":before[roles["theme"]]["signedManifestChunk"],
+                "requiredClosureDigest":before[roles["theme"]]["closureDigest"]},
             "artisticAcceptanceEstablished":False}

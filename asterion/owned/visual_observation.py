@@ -68,7 +68,7 @@ def compare_stills(before, after, policy, budget):
     runs = policy["editableRuns"]
     budget.charge(work=len(runs))
     editable = selection_rows(width, height, runs)
-    protected_changed = editable_changed = alpha_changed = 0
+    protected_changed = editable_changed = alpha_changed = transparent_editable = transparent_edited = 0
     cursor = 0
     # Row-bounded scratch; no complete expanded mask or difference tensor.
     with reserved(budget, width * 16 + 4096):
@@ -83,6 +83,9 @@ def compare_stills(before, after, policy, budget):
             changed = np.any(left[y] != right[y], axis=1)
             editable_changed += int(np.count_nonzero(changed & mask))
             protected_changed += int(np.count_nonzero(changed & ~mask))
+            hidden = mask & (left[y, :, 3] == 0)
+            transparent_editable += int(np.count_nonzero(hidden))
+            transparent_edited += int(np.count_nonzero(changed & hidden))
             alpha_changed += int(np.count_nonzero(left[y, :, 3] != right[y, :, 3]))
         for identity, point in policy["protectedPoints"].items():
             budget.charge(work=len(runs) + 1)
@@ -97,6 +100,7 @@ def compare_stills(before, after, policy, budget):
     return {**result, "verdict": "true" if not protected_changed else "false",
         "protectedPixels": width * height - editable, "editablePixels": editable,
         "changedProtectedPixels": protected_changed, "changedEditablePixels": editable_changed,
+        "transparentEditablePixels": transparent_editable, "changedTransparentEditablePixels": transparent_edited,
         "alphaEqual": alpha_changed == 0, "changedAlphaPixels": alpha_changed,
         "originalRGBA16Digest": before["rgbaSha256"], "editedRGBA16Digest": after["rgbaSha256"],
         "colorAuthority": before["colorAuthority"], "selectionDigest": digest(runs)}
@@ -129,10 +133,18 @@ def compare_reference_restoration(before, after, comparison, frozen, budget):
               "referenceSha256": reference, "samples": len(samples),
               "minimumCodeImprovement": minimum, "ownerAcceptance": "not-observed",
               "rawError": None, "candidateError": None, "improvement": None,
+              "transparentEditablePixels": comparison.get("transparentEditablePixels", 0),
+              "preservesTransparentSourceCodes": comparison.get("changedTransparentEditablePixels", 0) == 0,
               "selected": "raw", "reason": "exact_protected_or_alpha_sample_authority_not_preserved"}
     if comparison["verdict"] != "true" or comparison["alphaEqual"] is not True:
         return answer
-
+    if not answer["preservesTransparentSourceCodes"]:
+        return {**answer, "reason": "transparent_source_codes_changed"}
+    # Fully transparent source pixels have no visible target sample. They
+    # satisfy coverage only by exact retained RGBA, never by ignoring RGB.
+    visible_editable = comparison["editablePixels"] - answer["transparentEditablePixels"]
+    if not 0 <= visible_editable <= comparison["editablePixels"]:
+        fail("invalid_observation", "Invalid transparent and visible restoration coverage")
     runs = comparison["runs"]
     left, right = before["rgba"], after["rgba"]
     before_error = after_error = cursor = 0
@@ -164,7 +176,7 @@ def compare_reference_restoration(before, after, comparison, frozen, budget):
     if reference_alpha_mismatch:
         return {**answer, "reason": "withheld_reference_alpha_differs"}
     improvement = before_error - after_error
-    complete = len(samples) == comparison["editablePixels"]
+    complete = len(samples) == visible_editable
     eligible = complete and improvement >= minimum
     reason = ("incomplete_withheld_reference_coverage" if not complete else
               "strict_measured_fidelity_improvement" if eligible else "insufficient_measured_improvement")
@@ -360,6 +372,8 @@ def refinement_selection_request(outcome, policies, truth, identity, authorizati
                   "referenceAlphaMatches": restoration["rawError"] is not None and restoration["candidateError"] is not None,
                   "editablePixels": measured["editablePixels"], "protectedPixels": measured["protectedPixels"],
                   "changedEditablePixels": measured["changedEditablePixels"],
+                  "transparentEditablePixels": restoration["transparentEditablePixels"],
+                  "preservesTransparentSourceCodes": restoration["preservesTransparentSourceCodes"],
                   "referenceSamples": restoration["samples"], "rawError": restoration["rawError"],
                   "candidateError": restoration["candidateError"]}}
     proof = sign_review(_refinement_statement_digest("retained-raster-refinement-review", review))

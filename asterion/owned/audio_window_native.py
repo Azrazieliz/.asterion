@@ -66,7 +66,7 @@ def audio_window_functions(plan):
     }
 
 
-def complete_audio_request(handle, track, limits, maximum_source_bytes):
+def complete_audio_request(handle, track, limits, maximum_source_bytes, *, standard_wave_impulse=False):
     """Bounded complete PCM for operations that actually consume all samples.
 
     The native query authenticates the source revision and clock by range,
@@ -78,7 +78,7 @@ def complete_audio_request(handle, track, limits, maximum_source_bytes):
         raise OwnedFault("invalid_observation_profile", "Actual complete PCM source limits required")
     admitted = {k: const(limits[k]) for k in (*required, "maximumPacketBytes", "maximumMetadataBytes") if k in limits}
     return {"op":"native.query", "request":scoped_request(handle, operation=const("conditionAudio"),
-        id=get(handle,"/object"), mode=const("complete"), track=track,
+        id=get(handle,"/object"), mode=const("complete-standard-wave-impulse" if standard_wave_impulse else "complete"), track=track,
         maximumSourceBytes=const(maximum_source_bytes), **admitted)}
 
 

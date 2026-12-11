@@ -21,7 +21,7 @@ class ExactReferenceRestoration(TestCase):
                 "referenceSha256": "c" * 64, "minimumCodeImprovement": 300,
                 "referenceSamples": [[0, 0, 50, 50, 50, 65535], [0, 1, 100, 100, 100, 65535]]}}}
 
-    def observe(self, candidate, truth=None, *, stale_pair=False):
+    def observe(self, candidate, truth=None, *, stale_pair=False, original=None):
         def rgba(codes):
             return np.array([[[code, code, code, 65535] for code in codes]], dtype="<u2")
 
@@ -31,7 +31,7 @@ class ExactReferenceRestoration(TestCase):
                     "frames": [{"width": 3, "height": 1, "sampleFormat": "rgba16-expanded", "bitDepth": 16,
                                 "colorAuthority": "fixed", "rgbaSha256": hash_character * 64, "rgba": pixels}]}}
 
-        records = {"raw": output("raw", "a", rgba([0, 0, 65535])),
+        records = {"raw": output("raw", "a", rgba([0, 0, 65535]) if original is None else original),
                    "detail": output("detail", "b", candidate if isinstance(candidate, np.ndarray) else rgba(candidate))}
         def member(which):
             return {"object": which, "sha256": records[which]["sha256"], "resource": which+"-png",
@@ -93,6 +93,21 @@ class ExactReferenceRestoration(TestCase):
         modified["extent"] = [4, 1]
         with self.assertRaises(OwnedFault):
             statement(modified)
+
+    def test_unchanged_unobservable_color_does_not_block_visible_restoration(self):
+        original=np.array([[[17,31,42,0],[0,0,0,65535],[65535,65535,65535,65535]]],dtype="<u2")
+        candidate=original.copy()
+        candidate[0,1,:3]=100
+        truth=deepcopy(self.truth)
+        truth["reference"]["restoration"]["referenceSamples"]=[[0,1,100,100,100,65535]]
+        actual=self.observe(candidate,truth,original=original)
+        self.assertEqual(actual["selectedArtifact"],"detail")
+        self.assertEqual(actual["transparentEditablePixels"],1)
+        self.assertTrue(actual["preservesTransparentSourceCodes"])
+        candidate[0,0,0]=18
+        actual=self.observe(candidate,truth,original=original)
+        self.assertEqual(actual["selectedArtifact"],"raw")
+        self.assertEqual(actual["reason"],"transparent_source_codes_changed")
 
     def test_incomplete_or_unbound_reference_never_promotes(self):
         truth = deepcopy(self.truth)

@@ -1543,7 +1543,8 @@ class ExecutableNativeConstructor:
                         contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                     plan.update(kind="native-score-audio",structure_capacity=profile["token_capacity"],samples=extent[0],sample_rate=spec.sample_rate,
                         channels=spec.input_channels,master_ceiling=profile["master_ceiling"],maximum_output_samples=profile["maximum_output_samples"],
-                        maximum_source_bytes=profile["maximum_source_bytes"],source_audio_limits=profile["source_audio"],physical_acoustics=physical_acoustics)
+                        maximum_source_bytes=profile["maximum_source_bytes"],source_audio_limits=profile["source_audio"],
+                        impulse_source_limit=min(maximum_input,profile["maximum_source_bytes"]),physical_acoustics=physical_acoustics)
                     if physical_acoustics["maximumSamples"]<profile["maximum_output_samples"]:
                         raise OwnedFault("invalid_resource_profile","Physical source and retained tail need their complete admitted native sample extent")
                     native_entries["structure"]=decoder(prefix+"structure",structure_schema(**{**assets["sound_structure_limits"],

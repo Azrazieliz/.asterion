@@ -29,6 +29,8 @@ def _role(step, expected):
 
 def frozen_route(request, frozen, *, truth=None):
     """Bind the actual E09 sequence in the already independently sealed request."""
+    from .d16_original_publication import validate_original_allocation
+    d16_original_publication = validate_original_allocation(frozen)
     mode = frozen.get("constructionMode")
     names = set(frozen["observables"]) & set(TRACKS.values())
     route = request.get(REQUEST)
@@ -156,6 +158,10 @@ def frozen_route(request, frozen, *, truth=None):
             sealed["successorTruth"]=g11_clean_creator.seal_case(truth,frozen,operation,steps[:-1],route["producer"],started["job"])
     elif clean_steps:
         _fail("Ordinary G11 probe cannot qualify a different derivative")
+    if d16_original_publication:
+        if "theme" not in sealed or "themeTruth" not in sealed:
+            _fail("D16 original publication requires actual clean complete-version reopening of the created K03")
+        sealed["d16OriginalPublication"] = True
     return sealed
 
 

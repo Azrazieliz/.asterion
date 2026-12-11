@@ -6,6 +6,7 @@ from .contracts import OwnedFault
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
 from .production_native import length,arithmetic,integer,native_invocation,native_result,uuid_functions,value_functions,resource_functions,scoped_request
 from .identification_native import filter_,all_,keys,object_
+from .audio_window_native import complete_audio_request
 
 
 def rational(value):return {"op":"rational","value":value}
@@ -155,14 +156,28 @@ def sound_program(namespace,plan,operations):
     functions.update(acoustic_functions(namespace,plan,entries))
     zero_state=array(map_({"op":"range","start":const(0),"end":get(var("state"),"/signal/shape/1")},"channel",const(0.)),
         map_({"op":"range","start":const(0),"end":get(var("state"),"/signal/shape/1")},"channel",const(0.)))
+    impulse_source=get(var("effect"),"/impulse")
+    impulse_track=get(impulse_source,"/track",None)
+    impulse_limit=plan.get("impulse_source_limit")
+    legacy_impulse=bind([
+        ("raw",call("read_resource",impulse_source) if impulse_limit is None else
+               call("read_resource_bounded",impulse_source,const(impulse_limit))),
+    ],get(native_invocation(namespace,entries["impulse_decode"],
+        record(bytes=get(var("raw"),"/bytes"),track=impulse_track)),"/result"))
+    # A positive native admission cannot fall back on any hash, input,
+    # cancellation or sample failure. Legacy profiles/layouts keep their
+    # already signed conventional codec and resampling path.
+    impulse_decode=legacy_impulse if impulse_limit is None else bind([
+        ("bounded",complete_audio_request(impulse_source,impulse_track,plan["source_audio_limits"],impulse_limit,
+             standard_wave_impulse=True)),
+    ],branch(compare("eq",get(var("bounded"),"/rangeBackedImpulse"),const(True)),var("bounded"),legacy_impulse))
     functions["effect"]=function(["state","effect"],branch(compare("eq",get(var("effect"),"/operation"),const("gain")),
         get(native_invocation(namespace,entries["gain"],record(signal=get(var("state"),"/signal"),sampleRate=const(plan["sample_rate"]),gain=get(var("effect"),"/gain"))),"/result"),
         branch(compare("eq",get(var("effect"),"/operation"),const("biquad")),
         get(native_invocation(namespace,entries["filter"],record(signal=get(var("state"),"/signal"),sampleRate=const(plan["sample_rate"]),
             coefficients=get(var("effect"),"/coefficients"),state=branch(compare("eq",get(var("effect"),"/state",None),const(None)),zero_state,get(var("effect"),"/state")))),"/result"),
         require(compare("eq",get(var("effect"),"/operation"),const("convolution")),bind([
-            ("raw",call("read_resource",get(var("effect"),"/impulse"))),
-            ("decoded",get(native_invocation(namespace,entries["impulse_decode"],record(bytes=get(var("raw"),"/bytes"),track=get(var("effect"),"/impulse/track",None))),"/result")),
+            ("decoded",impulse_decode),
             ("impulse",branch(compare("eq",get(var("decoded"),"/sampleRate"),const(plan["sample_rate"])),get(var("decoded"),"/audio"),
                 get(native_invocation(namespace,entries["resample"],record(signal=get(var("decoded"),"/audio"),sourceRate=get(var("decoded"),"/sampleRate"),sampleRate=const(plan["sample_rate"]))),"/result/signal"))),
         ],get(native_invocation(namespace,entries["convolve"],record(signal=get(var("state"),"/signal"),impulse=var("impulse"),sampleRate=const(plan["sample_rate"]))),"/result")),"admitted-native-signal-effect"))))

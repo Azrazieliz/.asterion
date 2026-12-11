@@ -45,6 +45,75 @@ pub(super) fn bootstrap_anchor(objective:&Value,matches:&[Value])->Option<Value>
     Digest::from_str(row["entryDigest"].as_str()?).ok()?;
     Some(json!({"canonicalId":row["canonicalId"],"object":row["object"],"entryDigest":row["entryDigest"],"series":series}))
 }
+fn local_pending_rebase_frontier(action:&Value)->Result<(String,BTreeSet<String>,BTreeSet<String>)>{
+    let code=label(action,"canonicalNamespace",8)?;
+    if action["operation"]!="add"||!matches!(code.as_str(),"SE"|"CH"){
+        return Err("E_PERMISSION: only an unchanged local staged SE or CH allocation can be rebound".into());
+    }
+    let entry=&action["entry"];
+    let mut names=BTreeSet::from([label(entry,"canonicalName",2048)?]);
+    for alias in array(entry,"aliases",4096)?{
+        let text=alias.as_str().or_else(||alias["text"].as_str()).ok_or("E_TYPE: approved alias during K07 rebind")?;
+        crate::canonical_series::normalize(text)?;
+        names.insert(text.into());
+    }
+    let mut series=BTreeSet::new();
+    if code=="CH"{
+        series.insert(label(entry,"series_code",128)?);
+        for link in array(entry,"relationships",4096)?{
+            if link["target"]["canonicalNamespace"]!="SE"{return Err("E_PERMISSION: unsupported automatic local relationship rebind".into());}
+            series.insert(label(&link["target"],"canonicalId",128)?);
+        }
+    }else if !action["parentId"].is_null(){
+        series.insert(label(action,"parentId",128)?);
+    }
+    Ok((code,names,series))
+}
+fn local_pending_rebase_evidence(session:&NativeSession,frontier:&(String,BTreeSet<String>,BTreeSet<String>),b:&mut Budget<'_>)->Result<Value>{
+    let profile=session.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object.to_string();
+    let row=session.source.record("objects",&profile,b)?.ok_or("E_INCOMPLETE: actual K07 scope")?;
+    let taxonomy=&row["payload"]["data"]["taxonomy"];
+    crate::canonical_catalog::require_mutable_native_view(taxonomy)?;
+    if !taxonomy["externalAuthority"].is_null(){
+        return Err("E_PERMISSION: external canonical authority requires its explicitly reviewed continuation".into());
+    }
+    let signers=session.source.reader.manifest().signatures.iter().map(|signature|signature.key).collect::<BTreeSet<_>>();
+    let query=|mut request:Value,b:&mut Budget<'_>|->Result<Value>{
+        request["revision"]=json!(session.source.revision());
+        let result=crate::canonical_catalog::query(&session.source.reader,&request,&session.lease(),session.now,b)?;
+        if result["revision"]!=session.source.revision()||result["complete"]!=true{
+            return Err("E_INTEGRITY: exact authenticated K07 rebind query was not complete".into());
+        }
+        Ok(result)
+    };
+    let(code,names,series)=frontier;
+    let definition=query(json!({"mode":"namespaces","name":code}),b)?;
+    let mut definitions=array(&definition,"entries",4096)?.iter().filter(|row|row["canonicalNamespace"]==*code);
+    let definition=definitions.next().filter(|row|row["state"]=="active"&&row["definition"].is_object())
+        .ok_or("E_AUTHORITY: active exact allocation namespace required during K07 rebind")?;
+    if definitions.next().is_some(){return Err("E_INTEGRITY: ambiguous active K07 allocation namespace".into());}
+    let mut alternatives=BTreeMap::new();
+    for name in names{
+        b.branch()?;
+        let resolved=query(json!({"mode":"resolve","canonicalNamespace":code,"name":name,"locale":"*","scope":"*"}),b)?;
+        let mut rows=BTreeMap::new();
+        for row in array(&resolved,"entries",4096)?{
+            b.branch()?;
+            if rows.insert(entry_id(row)?,pin(row,"entryDigest")?).is_some(){
+                return Err("E_INTEGRITY: duplicate exact K07 rebind alias candidate".into());
+            }
+        }
+        alternatives.insert(name,rows);
+    }
+    let mut parents=BTreeMap::new();
+    for id in series{
+        b.branch()?;
+        let row=actual_entry(session,"SE",id,b)?;
+        parents.insert(id,pin(&row,"entryDigest")?);
+    }
+    Ok(json!({"namespace":session.source.namespace(),"profile":profile,"signers":signers,"definition":definition["definition"],
+        "nameAlternatives":alternatives,"seriesTargets":parents}))
+}
 fn actual_entry(session:&NativeSession,code:&str,id:&str,b:&mut Budget<'_>)->Result<Value>{
     let result=crate::canonical_catalog::query(&session.source.reader,&json!({"revision":session.source.revision(),"canonicalNamespace":code,"mode":"get","canonicalId":id}),&session.lease(),session.now,b)?;
     let entries=array(&result,"entries",1)?;let row=entries.first().ok_or("E_UNAVAILABLE: actual approved canonical identity")?;
@@ -489,7 +558,28 @@ impl NativeSession{
                 if actual["object"]!=object_id{return Err("E_INTEGRITY: recovered canonical index object".into());}
                 wrote=true;actual
             }else{
-                if pending["expectedRevision"]!=current{return Err("E_REBASE_REQUIRED: K07 changed before approved allocation; no identity allocated".into());}
+                if pending["expectedRevision"]!=current{
+                    if !authority.is_null(){
+                        return Err("E_REBASE_REQUIRED: external K07 changed before approved allocation; no identity allocated".into());
+                    }
+                    let prior_revision=pin(&pending,"expectedRevision")?;
+                    let frontier=local_pending_rebase_frontier(action)?;
+                    let prior={
+                        let(prior,_prior_memory)=self.collection_taxonomy(c,Some(&prior_revision),false,b)?;
+                        local_pending_rebase_evidence(&prior,&frontier,b)?
+                    };
+                    let latest=local_pending_rebase_evidence(&taxonomy,&frontier,b)?;
+                    if prior!=latest{
+                        return Err("E_REBASE_REQUIRED: K07 changed the reviewed namespace, aliases, or Series authority; no identity allocated".into());
+                    }
+                    // Make the same signed owner intent resumable at this
+                    // independently compared revision. Allocation is a
+                    // separate following step; no ID is predicted here.
+                    let witness=operative::digest("research-local-k07-rebound-frontier",&latest)?;
+                    s["admission"]["pending"]["expectedRevision"]=json!(current);
+                    s["admission"]["pending"]["localRevisionRebind"]=json!({"from":prior_revision,"to":current,"frontierDigest":witness});
+                    return Ok(());
+                }
                 let previous=b.limits.memory_bytes;
                 let result=if authority.is_null(){
                     taxonomy.maintain_canonical_inner(&current,action,b)
@@ -692,6 +782,17 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn pending_local_rebind_selects_only_existing_approved_names_and_series_targets(){
+        let mut action=json!({"operation":"add","canonicalNamespace":"CH","entry":{"canonicalName":"Same name","aliases":["Alias",{"text":"Second alias"}],
+            "series_code":"SE0042","relationships":[{"target":{"canonicalNamespace":"SE","canonicalId":"SE0042"}}]}});
+        let (code,names,series)=local_pending_rebase_frontier(&action).unwrap();
+        assert_eq!(code,"CH");assert_eq!(names,BTreeSet::from(["Alias".into(),"Same name".into(),"Second alias".into()]));
+        assert_eq!(series,BTreeSet::from(["SE0042".into()]));
+        action["entry"]["relationships"][0]["target"]["canonicalNamespace"]=json!("CH");
+        assert!(local_pending_rebase_frontier(&action).is_err());
+        assert!(local_pending_rebase_frontier(&json!({"operation":"retire","canonicalNamespace":"CH"})).is_err());
+    }
     #[test]
     fn exact_existing_unassociated_character_can_bootstrap_without_allocating_again(){
         let objective=json!({"mode":"update-characters","seriesScope":"SE0042"});

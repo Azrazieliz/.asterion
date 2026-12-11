@@ -52,11 +52,21 @@ fn refinement_candidate_wins(
     let samples = count("referenceSamples")?;
     let changed = count("changedEditablePixels")?;
     let protected = count("protectedPixels")?;
+    let transparent=match (measurement.get("transparentEditablePixels"),measurement.get("preservesTransparentSourceCodes")){
+        (None,None)=>0, // Retained legacy proof measured the entire editable region.
+        (Some(_),Some(status))=>{
+            let preserved=status.as_bool().ok_or("E_EVIDENCE: exact transparent source-code preservation result")?;
+            if !preserved{return Ok(false);}
+            count("transparentEditablePixels")?
+        },
+        _=>return Err("E_EVIDENCE: no transparent restoration exemption without exact preservation evidence".into()),
+    };
+    let visible=editable.checked_sub(transparent).ok_or("E_EVIDENCE: transparent editable pixels exceed the selected domain")?;
     if editable == 0 || protected == 0 || editable.checked_add(protected) != Some(area)
-        || samples > editable || changed > editable {
+        || samples > visible || changed > visible {
         return Err("E_EVIDENCE: invalid restoration pixel accounting".into());
     }
-    if samples != editable || changed == 0 || measurement["referenceAlphaMatches"] != true {
+    if samples != visible || changed == 0 || measurement["referenceAlphaMatches"] != true {
         return Ok(false);
     }
     let envelope = samples.checked_mul(3 * 65535).ok_or("E_LIMIT: exact restoration error envelope")?;
@@ -1979,6 +1989,24 @@ mod retained_raster_tests{
         measured["preservesAlpha"] = json!(true);
         measured["candidateError"] = json!(2 * 3 * 65535 + 1);
         assert!(refinement_candidate_wins(&measured,3,1,false).is_err());
+    }
+
+    #[test]
+    fn exact_hidden_source_codes_complete_coverage_without_fabricated_visible_samples()->Result<()>{
+        let mut measurement=json!({"exactColorAuthority":true,"preservesProtected":true,"preservesAlpha":true,
+            "editablePixels":2,"protectedPixels":1,"changedEditablePixels":1,
+            "referenceSamples":1,"referenceAlphaMatches":true,"rawError":450,"candidateError":0,
+            "transparentEditablePixels":1,"preservesTransparentSourceCodes":true});
+        assert!(refinement_candidate_wins(&measurement,3,300,false)?);
+        measurement["preservesTransparentSourceCodes"]=json!(false);
+        assert!(!refinement_candidate_wins(&measurement,3,300,false)?);
+        measurement["preservesTransparentSourceCodes"]=json!(true);
+        measurement["transparentEditablePixels"]=json!(2);
+        assert!(refinement_candidate_wins(&measurement,3,300,false).is_err());
+        measurement["transparentEditablePixels"]=json!(1);
+        measurement.as_object_mut().unwrap().remove("preservesTransparentSourceCodes");
+        assert!(refinement_candidate_wins(&measurement,3,300,false).is_err());
+        Ok(())
     }
 
     #[test]

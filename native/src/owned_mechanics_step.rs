@@ -807,6 +807,36 @@ mod timed_projection_tests{
         }
         assert_eq!(children[0]["integration"]["sourceClock"]["end"],point(1,1));
         assert_eq!(children[1]["integration"]["sourceClock"]["start"],point(1,1));
+        // The mixed proof lives outside the common continuous record.
+        // A forged retained prefix must not survive final independent replay.
+        program["operation"]=json!("constrained-step-stage");
+        let run=|request:&Value|super::super::execute(&program,request,&mut Budget::new(1<<28,1<<30),&c);
+        let mut prefix=None;
+        let mut staged=inputs;
+        for _ in 0..64{
+            let reply=run(&staged)?;
+            assert_eq!(reply["state"],"yielded");
+            staged["frontier"]=reply["frontier"].clone();
+            if reply["frontier"]["nextSegment"]==1{prefix=Some(staged.clone());break;}
+        }
+        let prefix=prefix.ok_or("actual original mixed child prefix did not yield")?;
+        let mut forged=prefix.clone();
+        forged["frontier"]["frames"][0]["integration"]["independentViscousContinuousBalance"]
+            ["actualCoordinateReports"][0]["maximumObservedAbsoluteSimultaneousReactionNewtons"]=json!(123.);
+        for (mut request,changed) in [(prefix,false),(forged,true)]{
+            let mut completed=false;
+            for _ in 0..64{
+                match run(&request){
+                    Ok(reply) if reply["state"]=="yielded"=>request["frontier"]=reply["frontier"].clone(),
+                    Ok(reply)=>{assert!(!changed);assert_eq!(reply["state"],"completed");
+                        assert_eq!(reply["solution"]["segmentFrames"][0]["integration"]["independentViscousContinuousBalance"],
+                            output["segmentFrames"][0]["integration"]["independentViscousContinuousBalance"]);completed=true;break;},
+                    Err(error)=>{assert!(changed);assert!(error.to_string().contains("mixed contact loads do not reobserve"));
+                        completed=true;break;},
+                }
+            }
+            assert!(completed,"actual staged mixed-load replay did not settle");
+        }
         Ok(())
     }
 

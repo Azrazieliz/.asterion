@@ -808,6 +808,13 @@ class FullProductValidation:
                                     clean_witness=observe_clean(result,g11_created,budget)
                                     evidence_owner.claim([created_witness,clean_witness])
                                     decoded.records[output_key]=clean_witness
+                                    if g11_created.get("d16OriginalPublication"):
+                                        from .d16_original_publication import OUTPUT as D16_PUBLICATION_OUTPUT, observe_original_publication
+                                        if D16_PUBLICATION_OUTPUT in decoded.records:
+                                            fail("invalid_observation", "An artifact cannot impersonate the D16 fresh original publication witness")
+                                        publication = observe_original_publication(result, g11_created, created_witness, clean_witness, budget)
+                                        evidence_owner.claim(publication)
+                                        decoded.records[D16_PUBLICATION_OUTPUT] = publication
                             if side == "candidate" and d14_attribution is not None and "swappedCrops" in d14_attribution["binding"]:
                                 from .d14_swapped_crops import OUTPUT as D14_SWAP_OUTPUT, observe_swap
                                 if D14_SWAP_OUTPUT in decoded.records or "baseline" not in outputs:

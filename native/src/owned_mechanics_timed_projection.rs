@@ -452,6 +452,25 @@ fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Op
             // real directed path, finite geometry, Coulomb loads and actual
             // spatial observations independently of retained XPBD diagnostics.
             let observed=super::super::continuous::verify(program,child,&previous,&previous_velocity,&current,&velocity,b,c)?;
+            // The directed mixed-load observer has its own integration
+            // envelope outside continuousVerification. Reproduce that
+            // certificate from this exact restored path and original force
+            // authority rather than trusting a serialized proof or rerunning
+            // the numerical producer.
+            let (mixed_metric,mixed_load)=if let Some(metric)=super::super::viscous::Viscous::read(child,program,n,b,c)?{
+                let path=super::super::continuous::Path{previous:&previous,previous_velocity:&previous_velocity,
+                    current:&current,current_velocity:&velocity,dt:*dt,
+                    cubic:child["trajectory"]["interpolation"]=="cubic-hermite"};
+                let proof=metric.observe_continuous(child,program,&path,&observed["geometry"],b,c)?;
+                (metric.receipt(),proof)
+            }else{(Value::Null,Value::Null)};
+            let mixed_work=super::super::held(&mixed_metric,b,c)?.checked_add(super::super::held(&mixed_load,b,c)?)
+                .ok_or("E_LIMIT: restored independent mixed load evidence size")?;
+            b.charge(mixed_work,c)?;
+            if integration["viscousMetric"]!=mixed_metric||integration["independentViscousContinuousBalance"]!=mixed_load||
+                !mixed_load.is_null()&&mixed_load["wholeIntervalCovered"]!=true{
+                return Err("E_BINDING: restored finite mixed contact loads do not reobserve from their original trajectory and geometry".into());
+            }
             let endpoints=super::super::cartesian_face_slide::detached_endpoints(program,child,&observed["geometry"],b,c)?
                 .ok_or("E_BINDING: restored signed approach/release did not reach its original physical endpoint")?;
             if !endpoints.is_empty()&&integration["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"]!=Value::Array(endpoints){

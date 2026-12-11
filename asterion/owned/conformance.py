@@ -1147,6 +1147,8 @@ class CompleteProductPlan:
                 if not isinstance(mapping,dict) or not mapping or not set(mapping)<=set(REQUIRED_OBSERVATIONS[fixture]) or any(name not in observables for name in mapping.values()):
                     fail("incomplete_validation","A worked behavior must select an actual independently measured gate observable",task=identity,fixture=fixture)
                 worked_coverage[fixture].update(mapping)
+            from .d16_original_publication import validate_original_allocation
+            validate_original_allocation(task)
             for name in ("requestDigest", "truthDigest"):
                 value = task.get(name)
                 if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
