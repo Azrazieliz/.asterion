@@ -36,6 +36,25 @@ mod future_original_authority_tests{
         budget.charge(0,1).unwrap();
         assert!(admit_original_payload_read(1000,&budget).is_err());
     }
+    #[test]fn connected_media_mime_aliases_preserve_exact_original_source_receipts()->Result<()>{
+        let mut receipt=json!({"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false,
+            "originalBytes":18,"originalSha256":"a".repeat(64),"assetId":"original","assetRevision":"asset-r1",
+            "metadataRevision":"metadata-r1","providerPackage":"provider","snapshotId":"snapshot",
+            "snapshotRevision":"snapshot-r1","taxonomyRevision":"taxonomy-r1","purpose":"library_read",
+            "providerSigner":"b".repeat(64),"canonicalAssociations":[],"observations":[],"ratings":[],
+            "corrections":[],"sourceGroups":["original-cohort"],"metadata":{},"expiresAtEpochMs":u64::MAX});
+        for mime in ["image/bmp","image/x-ms-bmp","video/quicktime","video/x-ivf",
+            "application/x-ugoira","audio/x-wav","audio/mp4"]{
+            assert!(admitted_input_mime(mime),"{mime}");
+            receipt["mime"]=json!(mime);
+            let request=json!({"sourceReceipt":receipt.clone(),"expectedSha256":"a".repeat(64)});
+            assert_eq!(original_receipt(&request,18,mime)?.unwrap()["mime"],mime);
+            assert!(original_receipt(&request,18,"application/octet-stream").is_err());
+        }
+        for mime in ["image/unknown","video/*","audio/unsupported","application/x-executable",
+            "image/bmp; charset=utf-8"]{assert!(!admitted_input_mime(mime),"{mime}");}
+        Ok(())
+    }
     #[test]fn cached_bytes_do_not_extend_an_expired_original_grant(){assert!(original_live(Some(&json!({"expiresAtEpochMs":0}))).is_err());}
     #[test]fn original_receipt_cannot_change_its_expected_byte_identity(){
         let query=json!({"expectedSha256":"expected-fixture-byte-identity","sourceReceipt":{"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false,"originalBytes":18,"mime":"image/png","originalSha256":"other"}});
@@ -71,6 +90,24 @@ pub(super) fn immutable_web_receipt(receipt:&Value)->Result<Value>{
 /// source offsets. More elaborate binary document decoders remain distinct.
 pub(super) fn research_text_mime(mime:&str)->bool{
     matches!(mime,"text/plain"|"text/markdown"|"text/csv"|"text/tab-separated-values"|"application/json"|"application/x-ndjson"|"text/html"|"application/xhtml+xml"|"application/xml"|"text/xml")
+}
+// Preserve the provider's exact MIME across capture and later immutable
+// readback. The additional spellings below already have connected bounded
+// image, audio or packet-video readers; admission never normalizes to a
+// different media type or substitutes for the downstream byte/codec checks.
+fn admitted_input_mime(mime:&str)->bool{
+    matches!(mime,
+        "image/png"|"image/apng"|"image/jpeg"|"image/webp"|"image/gif"|"image/tiff"|
+        "image/bmp"|"image/x-ms-bmp"|"model/gltf-binary"|
+        "audio/wav"|"audio/x-wav"|"audio/wave"|"audio/vnd.wave"|
+        "audio/flac"|"audio/x-flac"|"audio/ogg"|"application/ogg"|"audio/vorbis"|
+        "audio/mpeg"|"audio/mp3"|"audio/aac"|"audio/aacp"|"audio/mp4"|"audio/x-m4a"|"audio/m4a"|
+        "video/mp4"|"video/quicktime"|"video/x-quicktime"|"application/mp4"|
+        "video/webm"|"audio/webm"|"video/x-matroska"|"video/matroska"|
+        "video/ivf"|"video/x-ivf"|"video/vp8"|"video/gif"|"video/apng"|
+        "application/zip"|"application/x-zip-compressed"|"application/x-ugoira"|
+        "application/ugoira"|"video/ugoira"|"application/pdf"|"application/octet-stream"|
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document")||research_text_mime(mime)
 }
 pub(super) fn immutable_original_receipt(receipt:&Value)->Result<Value>{
     if receipt["contract"]=="asterion.web-original/1"{immutable_web_receipt(receipt)}else{immutable_nexus_receipt(receipt)}
@@ -307,10 +344,7 @@ impl NativeSession{
     }
     pub(super) fn import_resource_capture(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool,capture:Option<&Capture>)->Result<Value>{
         let path=Path::new(operative::field(q,"path")?);let mime=operative::field(q,"mime")?;
-        let admitted=["image/png","image/apng","image/jpeg","image/webp","image/gif","image/tiff","model/gltf-binary",
-            "audio/wav","audio/flac","audio/ogg","audio/mpeg","video/mp4","video/webm","application/zip","text/plain",
-            "application/pdf","application/octet-stream","application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
-        if !admitted.contains(&mime)&&!research_text_mime(mime){return Err("E_TYPE: conventional input media type".into());}
+        if !admitted_input_mime(mime){return Err("E_TYPE: conventional input media type".into());}
         budget.charge(1,0)?;
         #[cfg(target_os="android")]
         let mut input=android_original_pipe::open(path)?;
