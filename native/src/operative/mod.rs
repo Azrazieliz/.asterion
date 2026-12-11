@@ -86,7 +86,7 @@ pub(crate) fn digest_metered(domain:&str,value:&Value,charge:&mut impl FnMut(u64
     let bytes=canonical_count_metered(value,charge)?;
     digest_write_metered(domain,value,bytes,std::io::sink(),charge)
 }
-fn canonical_write_metered<W:std::io::Write,F:FnMut(u64)->Result<()>>(value:&Value,writer:W,charge:&mut F)->Result<()>{
+pub(crate) fn canonical_write_metered<W:std::io::Write,F:FnMut(u64)->Result<()>>(value:&Value,writer:W,charge:&mut F)->Result<()>{
     struct Meter<'a,W,F>{inner:W,charge:&'a mut F,pending:u64}
     impl<W:std::io::Write,F:FnMut(u64)->Result<()>> std::io::Write for Meter<'_,W,F>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{

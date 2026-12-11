@@ -2,10 +2,30 @@
 //! checkpoint admits exact slot digests; the sidecar is never source authority.
 use super::*;
 use sha2::{Digest as HashDigest,Sha256};
-use std::io::{Read,Write};
+use std::io::{BufWriter,Read,Write};
 
 const DEFAULT_SLOTS:usize=32;
 const CACHE_SCHEMA:&str="asterion.scoped-preparation-cache/1";
+
+/// Keep the existing raw SHA-256 slot digest while emitting one bounded
+/// canonical projection. Never hold the encoded observation in a second Vec.
+struct SlotWriter<W>{output:W,hash:Sha256,left:u64}
+impl<W:Write> Write for SlotWriter<W>{
+    fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+        let left=self.left.checked_sub(bytes.len()as u64)
+            .ok_or_else(||std::io::Error::other("E_LIMIT: prepared cache slot exceeded measured extent"))?;
+        self.output.write_all(bytes)?;
+        self.hash.update(bytes);self.left=left;Ok(bytes.len())
+    }
+    fn flush(&mut self)->std::io::Result<()>{self.output.flush()}
+}
+fn write_slot<W:Write>(output:W,body:&Value,extent:u64,b:&mut Budget<'_>)->Result<String>{
+    let mut writer=SlotWriter{output,hash:Sha256::new(),left:extent};
+    operative::canonical_write_metered(body,&mut writer,&mut |work|b.charge(work,0))?;
+    if writer.left!=0{return Err("E_INTEGRITY: prepared cache slot did not match its measured extent".into());}
+    writer.flush()?;
+    Ok(format!("{:x}",writer.hash.finalize()))
+}
 
 pub(super) struct Cache<'a>{work:&'a Work,scope:String,slots:usize,limit:u64,entries:serde_json::Map<String,Value>}
 impl<'a> Cache<'a>{
@@ -68,14 +88,14 @@ impl<'a> Cache<'a>{
         let _raw=session.reserve_external(working)?;
         let mut file=std::fs::File::open(&path)?;
         let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size)?)?;
-        let mut block=[0u8;8192];
+        let mut block=[0u8;8192];let mut digest=Sha256::new();
         while (bytes.len()as u64)<size{
             let part=usize::try_from(size-bytes.len()as u64)?.min(block.len());
             b.charge(part as u64,part as u64)?;
             file.read_exact(&mut block[..part])?;
-            bytes.extend_from_slice(&block[..part]);
+            digest.update(&block[..part]);bytes.extend_from_slice(&block[..part]);
         }
-        if file.metadata()?.len()!=size||format!("{:x}",Sha256::digest(&bytes))!=row["sha256"].as_str().unwrap_or_default(){return Ok(None);}
+        if file.metadata()?.len()!=size||format!("{:x}",digest.finalize())!=row["sha256"].as_str().unwrap_or_default(){return Ok(None);}
         // The verified signed digest binds the encoded bytes. Measure
         // their exact JSON shape before decoding and carry the admitted
         // reservation with the returned value until its consumer releases it.
@@ -90,6 +110,11 @@ impl<'a> Cache<'a>{
         if self.limit<1024{return Ok(());}
         let name=slot(key,self.slots)?;
         let mut size=1024u64;
+        for key in fields.keys(){
+            b.branch()?;
+            size=size.checked_add(key.len()as u64).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: exact prepared cache field roster")?;
+            if size>self.maximum_entry()||size>b.limits.memory_bytes/16{return Ok(());}
+        }
         for value in fields.values().chain(receipts){
             b.branch()?;
             size=size.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
@@ -98,13 +123,12 @@ impl<'a> Cache<'a>{
         }
         let _body=session.reserve_external(size.checked_mul(2).ok_or("E_LIMIT: preparation cache projection workspace")?)?;
         let body=json!({"schema":CACHE_SCHEMA,"key":key,"fields":fields,"preparation":receipts});
-        let (scratch,encoded)=crate::native_program::canonical_extent(&body,b.limits.memory_bytes,0)?;
-        if encoded>self.limit||encoded>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(());}
-        let _encoding=session.reserve_external(scratch.checked_mul(2).and_then(|n|n.checked_add(encoded))
-            .ok_or("E_LIMIT: exact preparation cache encoding workspace")?)?;
-        let bytes=operative::canonical(&body)?;
-        let length=u64::try_from(bytes.len())?;
-        if length==0||length>encoded{return Err("E_INTEGRITY: preparation cache encoding exceeded its measured extent".into());}
+        let scratch=operative::canonical_scratch(&body,&mut |work|b.charge(work,0))?;
+        let working=scratch.checked_add(8192+1024).ok_or("E_LIMIT: exact preparation cache encoding workspace")?;
+        if working>b.limits.memory_bytes.saturating_sub(size.saturating_mul(2)){return Ok(());}
+        let _encoding=session.reserve_external(working)?;
+        let length=operative::canonical_count_metered(&body,&mut |work|b.charge(work,0))?;
+        if length==0||length>self.limit||length>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(());}
         let label=format!("prepared-observation-{name}");
         let path=self.work.root.join(format!("{label}.json"));
         let scratch=self.work.root.join(format!("{label}.pending"));
@@ -122,16 +146,16 @@ impl<'a> Cache<'a>{
             Err(error) if error.to_string()=="E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant"=>return Ok(()),
             Err(error)=>return Err(error),
         }
-        b.charge(length.checked_mul(4).ok_or("E_LIMIT: prepared cache integrity work")?,0)?;
         input_store::retain_output(b,length)?;
-        let digest=format!("{:x}",Sha256::digest(&bytes));
-        let result=(||->Result<()>{
+        let result=(||->Result<String>{
             let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&scratch)?;
-            file.write_all(&bytes)?;file.sync_all()?;drop(file);b.check()?;
-            operative::durable::replace(&scratch,&path)
+            let digest=write_slot(BufWriter::with_capacity(8192,&mut file),&body,length,b)?;
+            file.sync_all()?;drop(file);b.check()?;
+            operative::durable::replace(&scratch,&path)?;
+            Ok(digest)
         })();
         if result.is_err(){let _=std::fs::remove_file(&scratch);}
-        result?;
+        let digest=result?;
         self.entries.insert(name,json!({"key":key,"bytes":length,"sha256":digest}));
         Ok(())
     }
@@ -166,6 +190,20 @@ pub(super) fn transferable(value:&Value,b:&mut Budget<'_>,depth:u32)->Result<boo
 
 #[cfg(test)]mod source_fixtures{
     use super::*;
+    #[test]fn streamed_slot_preserves_legacy_bytes_digest_and_admitted_extent()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(Limits::default(),&cancel);
+        let value=json!({"schema":CACHE_SCHEMA,"key":"fixture","fields":{"locale":"a\u{301}","sample":[-0.0,1.0,2.0]}});
+        let expected=operative::canonical(&value)?;
+        let extent=expected.len()as u64;
+        let mut actual=Vec::new();
+        let digest=write_slot(&mut actual,&value,extent,&mut budget)?;
+        assert_eq!(digest,format!("{:x}",Sha256::digest(&expected)));
+        assert_eq!(actual,expected);
+        assert!(write_slot(std::io::sink(),&value,extent-1,&mut budget).is_err());
+        assert!(write_slot(std::io::sink(),&value,extent+1,&mut budget).is_err());
+        Ok(())
+    }
     #[test]fn renewable_authority_is_never_the_content_pin_or_a_second_source(){
         let handle=json!({"namespace":"owner","revision":"exact","object":"source","lease":"old"});
         let mut renewed=handle.clone();renewed["lease"]=json!("new");
