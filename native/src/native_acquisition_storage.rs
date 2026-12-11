@@ -392,8 +392,12 @@ impl Storage{
         if total!=expected||format!("{:x}",full.finalize())!=operative::field(record,"sha256")?{return Err("E_INTEGRITY: complete acquired native tensor hash/extent".into());}Ok(())
     }
     pub(super) fn verify_result(&self,result:&Value,b:&mut Budget<'_>)->Result<()> {
-        let bytes=crate::native_program::value_bytes(result,b.limits.memory_bytes,0)?;b.charge(bytes.checked_mul(4).ok_or("E_LIMIT: actual acquisition result binding")?,0)?;
-        let actual=operative::digest("native-acquisition-result",result)?;
+        let resident=crate::native_program::value_bytes(result,b.limits.memory_bytes,0)?;
+        let scratch=operative::canonical_scratch(result,&mut |n|b.charge(n,0))?;
+        if resident.checked_add(scratch).is_none_or(|n|n>b.limits.memory_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: acquisition result verification workspace".into());
+        }
+        let actual=operative::digest_metered("native-acquisition-result",result,&mut |n|b.charge(n,0))?;
         if self.result.lock().map_err(|_|"E_INTERNAL: observed native acquisition result")?.as_ref()!=Some(&actual){
             return Err("E_INTEGRITY: portable acquisition return differs from the actually executed numerical acquisition".into());
         }Ok(())
@@ -729,16 +733,22 @@ impl CheckpointStorage for Storage{
         })
     }
     fn observed_result(&self,result:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
-        let memory=crate::native_program::value_bytes(result,b.max_bytes,0)?;b.reserve(memory.checked_mul(4).ok_or("E_LIMIT: numerical acquisition result fingerprint")?)?;
-        let outcome=(||{
-            b.charge(memory.checked_mul(4).ok_or("E_LIMIT: acquisition result work")?,c)?;
-            let digest=operative::digest("native-acquisition-result",result)?;
+        let digest=b.with_live_scope(|b|{
+            let scratch=operative::canonical_scratch(result,&mut |n|b.charge(n,c))?;
+            b.reserve(scratch)?;
+            operative::digest_metered("native-acquisition-result",result,&mut |n|b.charge(n,c))
+        })?;
+        b.with_live_scope(|b|{
             // Only the exact returned checkpoint can make numerical spans
             // durable. Scratch-only activations and intermediate gradients
             // cannot be referenced by a published state or by another call.
             let mut records=Vec::new();
             if let Some(rows)=result["checkpoint"]["parameters"].as_object(){
-                for row in rows.values(){for name in ["tensor","first","second"]{records.push(&row[name]);}}
+                let pointers=(rows.len()as u64).checked_mul((3*std::mem::size_of::<&Value>())as u64).and_then(|n|n.checked_add(512))
+                    .ok_or("E_LIMIT: checkpoint publication record index")?;
+                b.reserve(pointers)?;
+                records.try_reserve_exact(rows.len().checked_mul(3).ok_or("E_LIMIT: checkpoint publication record count")?)?;
+                for row in rows.values(){b.charge(1,c)?;for name in ["tensor","first","second"]{records.push(&row[name]);}}
             }
             self.retain_live(&records,b,c)?;
             for record in records{
@@ -758,7 +768,7 @@ impl CheckpointStorage for Storage{
                 return Err("E_INVARIANT: unpublished scratch retained by acquisition".into());
             }
             *self.result.lock().map_err(|_|"E_INTERNAL: observed acquisition result")?=Some(digest);Ok(())
-        })();b.release(memory*4);outcome
+        })
     }
 }
 
@@ -771,6 +781,35 @@ mod tests{
         let bytes=b"actual retained native parameter bytes";let mut stream=chunk_hash(bytes.len()as u64);
         stream.update(&bytes[..7]);stream.update(&bytes[7..]);
         assert_eq!(format!("{:x}",stream.finalize()),Digest::chunk(ChunkKind::NATIVE,bytes).to_string());
+    }
+    #[test]
+    fn large_lineage_fingerprint_keeps_canonical_bytes_and_bounds_workspace(){
+        let root=tempfile::tempdir().unwrap();
+        let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits{work:10_000_000,..Limits::default()},&c);
+        let storage=Storage::open(root.path(),1<<20,None,&mut host).unwrap();
+        storage.admit_metadata(1<<16).unwrap();
+        let roots=(0..4096u64).map(|id|format!("{id:064x}")).collect::<Vec<_>>();
+        let mut actual=json!({"lineage":roots,"note":"e\u{301}","metadata":{"origin":"owned","signed":false}});
+        let resident=crate::native_program::value_bytes(&actual,8<<20,0).unwrap();
+        let scratch=operative::canonical_scratch(&actual,&mut |_|Ok(())).unwrap();
+        assert!(scratch<32<<10);
+        let canonical=operative::canonical(&actual).unwrap();
+        let domain=b"native-acquisition-result";
+        let mut hash=Sha256::new();
+        hash.update(b"ASTERION/request/v1\0");hash.update((domain.len()as u64).to_le_bytes());hash.update(domain);
+        hash.update((canonical.len()as u64).to_le_bytes());hash.update(&canonical);
+        let expected=format!("{:x}",hash.finalize());
+        let mut numeric=NumericBudget::new(resident+(32<<10),10_000_000);
+        numeric.reserve(resident).unwrap();
+        storage.observed_result(&actual,&mut numeric,&c).unwrap();
+        assert_eq!(storage.result.lock().unwrap().as_ref(),Some(&expected));
+        assert_eq!(numeric.live_bytes,resident);
+        storage.verify_result(&actual,&mut host).unwrap();
+        actual["lineage"][4095]=json!("substituted");
+        assert!(storage.verify_result(&actual,&mut host).is_err());
+        let err=operative::digest_metered("native-acquisition-result",&actual,&mut |_|Err("E_CANCELLED: fixture revoked".into())).unwrap_err();
+        assert!(err.to_string().contains("E_CANCELLED"));
     }
     #[test]
     fn acquired_values_remain_streamed_immutable_spans_across_checkpoint_recovery(){

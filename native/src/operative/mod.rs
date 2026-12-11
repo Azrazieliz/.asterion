@@ -47,7 +47,42 @@ pub fn write_canonical(value:&Value,writer:&mut impl std::io::Write)->Result<()>
         }Ok(())
     }write(value,writer,0)
 }
+/// Bound only the peak temporary canonical writer state. The caller separately
+/// accounts for the resident input document. Arrays are streamed: their
+/// total extent is work, not an additional resident JSON projection.
+pub(crate) fn canonical_scratch(value:&Value,charge:&mut impl FnMut(u64)->Result<()>)->Result<u64>{
+    fn walk(value:&Value,depth:u32,charge:&mut impl FnMut(u64)->Result<()>)->Result<u64>{
+        if depth>128{return Err("E_LIMIT: canonical request depth".into());}
+        const FRAME:u64=1024;
+        let text_scratch=|s:&str|->Result<u64>{
+            if s.is_ascii(){Ok(0)}else{(s.len()as u64).checked_mul(16).and_then(|n|n.checked_add(1024)).ok_or_else(||"E_LIMIT: canonical Unicode scratch".into())}
+        };
+        charge(1)?;
+        match value{
+            Value::Array(values)=>{
+                let mut peak=0;for child in values{peak=peak.max(walk(child,depth+1,charge)?);}
+                FRAME.checked_add(peak).ok_or_else(||"E_LIMIT: canonical array scratch".into())
+            }
+            Value::Object(values)=>{
+                let mut own=FRAME;
+                for key in values.keys(){
+                    charge(key.len()as u64+1)?;
+                    let text=text_scratch(key)?;
+                    own=own.checked_add(256).and_then(|n|n.checked_add(text)).ok_or("E_LIMIT: canonical object key scratch")?;
+                }
+                let mut peak=0;for child in values.values(){peak=peak.max(walk(child,depth+1,charge)?);}
+                own.checked_add(peak).ok_or_else(||"E_LIMIT: canonical object scratch".into())
+            }
+            Value::String(s)=>{charge(s.len()as u64+1)?;FRAME.checked_add(text_scratch(s)?).ok_or_else(||"E_LIMIT: canonical string scratch".into())}
+            _=>Ok(FRAME),
+        }
+    }
+    walk(value,0,charge)
+}
 pub fn digest(domain: &str, value: &Value) -> Result<String> {
+    digest_metered(domain,value,&mut |_|Ok(()))
+}
+pub(crate) fn digest_metered(domain:&str,value:&Value,charge:&mut impl FnMut(u64)->Result<()>)->Result<String>{
     struct Count(u64);impl std::io::Write for Count{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{self.0=self.0.checked_add(bytes.len()as u64).ok_or_else(||std::io::Error::other("E_LIMIT: canonical byte extent"))?;Ok(bytes.len())}
         fn flush(&mut self)->std::io::Result<()>{Ok(())}
@@ -56,11 +91,33 @@ pub fn digest(domain: &str, value: &Value) -> Result<String> {
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{self.0.update(bytes);Ok(bytes.len())}
         fn flush(&mut self)->std::io::Result<()>{Ok(())}
     }
-    let mut count=Count(0);write_canonical(value,&mut count)?;
+    struct Meter<'a,W,F>{inner:W,charge:&'a mut F,pending:u64}
+    impl<W:std::io::Write,F:FnMut(u64)->Result<()>> std::io::Write for Meter<'_,W,F>{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            // Check before handing another bounded block to the hash. An
+            // unusually long string must not delay cancellation for its length.
+            let mut left=bytes;
+            while !left.is_empty(){
+                let n=left.len().min(8192-self.pending as usize);
+                self.pending+=n as u64;
+                if self.pending==8192{(self.charge)(self.pending).map_err(|error|std::io::Error::other(error.to_string()))?;self.pending=0;}
+                self.inner.write_all(&left[..n])?;
+                left=&left[n..];
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{self.inner.flush()}
+    }
+    fn pass<W:std::io::Write,F:FnMut(u64)->Result<()>>(value:&Value,writer:W,charge:&mut F)->Result<()>{
+        let mut writer=Meter{inner:writer,charge,pending:0};
+        write_canonical(value,&mut writer)?;
+        (writer.charge)(writer.pending)?;Ok(())
+    }
+    let mut count=Count(0);pass(value,&mut count,charge)?;
     let mut h = Sha256::new();
     h.update(b"ASTERION/request/v1\0");
     h.update((domain.len() as u64).to_le_bytes()); h.update(domain.as_bytes());
-    h.update(count.0.to_le_bytes());write_canonical(value,&mut Hash(&mut h))?;
+    h.update(count.0.to_le_bytes());pass(value,Hash(&mut h),charge)?;
     Ok(format!("{:x}", h.finalize()))
 }
 pub fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
