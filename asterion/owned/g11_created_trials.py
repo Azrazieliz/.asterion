@@ -73,9 +73,24 @@ def frozen_route(request, frozen):
             or capture.get("source") != {"observedStep": route["finish"], "pointer": ""}
             or capture.get("observeRequiredManifestProfiles") is not True):
         _fail("G11 must capture its own newly constructed target with actual required closure traversal")
-    return {**route,"profile":frozen["profile"],"mode":mode,"job":started["job"],"target":capture["target"],
+    sealed = {**route,"profile":frozen["profile"],"mode":mode,"job":started["job"],"target":capture["target"],
         "startDigest":digest(started),"finishDigest":digest(finished),"startBinding":started["hostBinding"],
         "finishBinding":finished["hostBinding"]}
+    from .g11_clean_writing import KIND, validate_step
+    clean_steps = [step for step in steps if step.get("kind")==KIND]
+    if frozen["profile"]=="E07":
+        if (len(clean_steps)!=1 or clean_steps[0] is not steps[-1] or index[route["capture"]]>=len(steps)-1
+                or experiment.get("immutableReceivers") or experiment.get("recovery") is not None
+                or experiment.get("publicationRecovery") is not None):
+            _fail("E07 G11 construction requires the clean ordinary Writer operation after actual output capture")
+        writing = validate_step(clean_steps[0],route["capture"],route["producer"])
+        goals=objective["objective"].get("goals", {})
+        if isinstance(goals,dict) and writing["inputs"]["instruction"]==goals.get("instruction"):
+            _fail("Clean E07 production needs its distinct independently frozen held-out brief")
+        sealed.update(clean=clean_steps[0]["id"],writing=writing)
+    elif clean_steps:
+        _fail("Ordinary G11 Writer probe cannot qualify a different derivative")
+    return sealed
 
 
 def observe_created(outcome, route, frozen, budget):

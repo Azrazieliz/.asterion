@@ -17,7 +17,9 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
         capture = {"id":"package","file":"creator","kind":"captureCreatedPackage","artifact":"writer",
                    "target":"qualified-writer","source":{"observedStep":"finish","pointer":""},
                    "observeRequiredManifestProfiles":True}
-        request = {"experiments":{"candidate":{"schema":"asterion.native-experiment/1","steps":[start,finish,capture]}},
+        clean = {"id":"write","file":"creator","kind":"g11CleanWriting","created":{"observedStep":"package","pointer":""},
+                 "writing":{"operation":"produce/prose","inputs":{"instruction":"Write from a separate held-out brief"},"seed":17}}
+        request = {"experiments":{"candidate":{"schema":"asterion.native-experiment/1","steps":[start,finish,capture,clean]}},
                    "g11CreatedPackage":{"producer":"creator","namespace":target,"artifact":"writer",
                                         "start":"begin","finish":"finish","capture":"package"}}
         frozen = {"gate":"G11","profile":"E07","constructionMode":"original","observables":["all_sixteen_original"]}
@@ -27,6 +29,7 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
         request, frozen = self.fixture()
         route = frozen_route(request, frozen)
         self.assertEqual((route["profile"],route["mode"],route["job"]),("E07","original","writer-job"))
+        self.assertEqual(route["clean"], "write")
         self.assertNotIn("accepted",route)
 
     def test_substituted_target_mode_job_or_package_reference_is_rejected(self):
@@ -43,3 +46,19 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
             frozen_route(altered, frozen)
         with self.assertRaises(OwnedFault):
             frozen_route(request,{**frozen,"constructionMode":"reconstruction"})
+
+    def test_writer_cannot_reuse_creator_brief_or_escape_exact_clean_open(self):
+        request, frozen = self.fixture()
+        experiment = request["experiments"]["candidate"]
+        steps = experiment["steps"]
+        steps[0]["request"]["request"]["objective"]["goals"] = {"instruction":steps[3]["writing"]["inputs"]["instruction"]}
+        with self.assertRaises(OwnedFault):
+            frozen_route(request,frozen)
+        del steps[0]["request"]["request"]["objective"]["goals"]
+        steps[3]["writing"]["inputs"]["memoryHandle"] = {"namespace":"creator"}
+        with self.assertRaises(OwnedFault):
+            frozen_route(request,frozen)
+        del steps[3]["writing"]["inputs"]["memoryHandle"]
+        experiment["immutableReceivers"] = ["creator"]
+        with self.assertRaises(OwnedFault):
+            frozen_route(request,frozen)
