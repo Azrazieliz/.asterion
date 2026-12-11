@@ -2503,9 +2503,10 @@ def resolve_theme(theme):
                                variation.get("mode") == "alternatives" and value in variation["values"])
                     if not allowed:
                         fail("illegal_refinement", "Version parameter changes an unlicensed shared constraint", version=identity, rule=name, parameter=parameter)
-                permitted = (mode == "fixed" and local.get("value", shared.get("value")) == shared.get("value") or
-                             mode == "range" and finite(policy["minimum"]) <= finite(local["value"]) <= finite(policy["maximum"]) or
-                             mode == "alternatives" and local["value"] in policy["values"] or
+                inherited_value = local.get("value", shared.get("value"))
+                permitted = (mode == "fixed" and inherited_value == shared.get("value") or
+                             mode == "range" and finite(policy["minimum"]) <= finite(inherited_value) <= finite(policy["maximum"]) or
+                             mode == "alternatives" and inherited_value in policy["values"] or
                              mode == "extend-role" and set(local.get("roles", ())) <= set(policy["roles"]) and local.get("value", shared.get("value")) == shared.get("value"))
                 if not permitted:
                     fail("illegal_refinement", "Version refinement exceeds shared permitted variation", version=identity, rule=name)

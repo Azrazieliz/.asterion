@@ -514,9 +514,11 @@ fn permits_refinement(shared:&Value,local:&Value)->Result<bool>{
             _=>false,
         };if !allowed{return Ok(false);}
     }}
+    // A parameter-only refinement still uses the shared main value.
+    let inherited_value=local.get("value").unwrap_or(&shared["value"]);
     match policy["mode"].as_str(){
-        Some("range")=>{let v=number(&local["value"])?;Ok(v>=number(&policy["minimum"])?&&v<=number(&policy["maximum"])?)}
-        Some("alternatives")=>Ok(array(&policy["values"])?.contains(&local["value"])),
+        Some("range")=>{let v=number(inherited_value)?;Ok(v>=number(&policy["minimum"])?&&v<=number(&policy["maximum"])?)}
+        Some("alternatives")=>Ok(array(&policy["values"])?.contains(inherited_value)),
         Some("extend-role")=>{
             let allowed:BTreeSet<_>=strings(&policy["roles"])?.into_iter().collect();
             let selected:BTreeSet<_>=strings(&local["roles"])?.into_iter().collect();Ok(selected.is_subset(&allowed)&&

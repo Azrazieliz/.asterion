@@ -517,9 +517,11 @@ fn permits(shared: &Value, local: &Value, p: &mut Projection<'_, '_>) -> Result<
         };
         if !allowed { return Ok(false); }
     }
+    // Match the portable resolver: a local parameter delta can inherit the main value.
+    let inherited_value = local.get("value").unwrap_or(&shared["value"]);
     match policy["mode"].as_str() {
-        Some("range") => { let value = number(&local["value"])?; Ok(value >= number(&policy["minimum"])? && value <= number(&policy["maximum"])?) },
-        Some("alternatives") => contains(&policy["values"], &local["value"], p),
+        Some("range") => { let value = number(inherited_value)?; Ok(value >= number(&policy["minimum"])? && value <= number(&policy["maximum"])?) },
+        Some("alternatives") => contains(&policy["values"], inherited_value, p),
         Some("extend-role") => {
             for role in local["roles"].as_array().into_iter().flatten() { if !contains(&policy["roles"], role, p)? { return Ok(false); } }
             match local.get("value") { Some(value) => p.equal(value, &shared["value"]), None => Ok(true) }
@@ -527,6 +529,27 @@ fn permits(shared: &Value, local: &Value, p: &mut Projection<'_, '_>) -> Result<
         Some("fixed") | None => match local.get("value") { Some(value) => p.equal(value, &shared["value"]), None => Ok(true) },
         _ => Err("E_UNSUPPORTED: Theme refinement policy".into()),
     }
+}
+
+fn theme_rule_values(applied: &mut Value, local: &Value, extend_roles: bool, p: &mut Projection<'_, '_>) -> Result<()> {
+    if let Some(value) = local.get("value") { p.put_copy(applied, "value", value)?; }
+    if let Some(value) = local.get("roles") {
+        if extend_roles {
+            if applied["roles"].is_null() { put!(p, applied, "roles", p.array()?); }
+            let roles = applied.get_mut("roles").ok_or("E_INTERNAL: Theme role list")?;
+            for role in value.as_array().ok_or("E_TYPE: Theme role refinement")? {
+                if !contains(roles, role, p)? { push!(p, roles, p.copy(role)?); }
+            }
+        } else { p.put_copy(applied, "roles", value)?; }
+    }
+    if let Some(values) = local.get("parameters") {
+        if applied["parameters"].is_null() { put!(p, applied, "parameters", p.object()?); }
+        let parameters = applied.get_mut("parameters").ok_or("E_INTERNAL: Theme parameter map")?;
+        for (name, value) in values.as_object().ok_or("E_TYPE: Theme parameter refinement map")? {
+            p.put_copy(parameters, name, value)?;
+        }
+    }
+    Ok(())
 }
 
 fn conflict(p: &mut Projection<'_, '_>, conflicts: &mut Value, field: &str, id: &str, code: &str) -> Result<()> {
@@ -576,17 +599,19 @@ fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Resu
                     p.put_copy(&mut failure, "shared", rule)?; p.put_copy(&mut failure, "local", local)?; p.push(&mut conflicts, failure)?;
                     p.drop_value(applied)?; p.drop_value(origin)?; continue;
                 }
-                for field in ["value", "roles", "parameters"] { if let Some(value) = local.get(field) { p.put_copy(&mut applied, field, value)?; } }
+                theme_rule_values(&mut applied, local, rule["variation"]["mode"] == "extend-role", p)?;
                 put!(p, &mut origin, "origin", p.string("shared-specialization")?); put!(p, &mut origin, "version", p.string(id)?);
                 p.put_copy(&mut origin, "local", local)?;
             }
             if let Some(local) = overrides.get(rule_id) {
                 if !matches!(rule["obligation"].as_str(), Some("preferred" | "preference")) ||
-                    (rule["variation"]["allowOverridePreference"] != true && rule["overrideAllowed"] != true) || local["authority"].is_null() || local["rationale"].as_str().is_none() {
+                    (rule["variation"]["allowOverridePreference"] != true && rule["overrideAllowed"] != true) ||
+                    local["authority"].as_str().is_none_or(str::is_empty) || local["rationale"].as_str().is_none_or(str::is_empty) ||
+                    local.get("obligation").is_some_and(|class| class != &rule["obligation"]) {
                     conflict(p, &mut conflicts, "rule", rule_id, "E_UNAUTHORIZED_OVERRIDE")?;
                     p.drop_value(applied)?; p.drop_value(origin)?; continue;
                 }
-                p.put_copy(&mut applied, "value", &local["value"])?;
+                theme_rule_values(&mut applied, local, false, p)?;
                 p.drop_value(origin)?; origin = p.object()?;
                 put!(p, &mut origin, "origin", p.string("authorized-preference-override")?);
                 put!(p, &mut origin, "sharedRule", p.string(rule_id)?); put!(p, &mut origin, "version", p.string(id)?);
