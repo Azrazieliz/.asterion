@@ -87,12 +87,18 @@ final class NativeEditorialPane implements AutoCloseable {
     private void move(boolean forward){if(page==null||busy)return;try{
         long[] offsets=new long[2];boolean changed=false;
         for(int side=0;side<2;side++){JSONObject p=pane(side);if(p==null)continue;offsets[side]=forward?(p.isNull("nextOffset")?p.getLong("offset"):p.getLong("nextOffset")):p.getLong("previousOffset");changed|=offsets[side]!=p.getLong("offset");}
-        if(changed)navigate(comparison().getLong("unit"),offsets[0],offsets[1],-1);
+        if(changed)navigate(comparison().getLong("unit"),offsets[0],offsets[1],comparison().getLong("structureAfter"));
     }catch(Exception error){failure(error);}}
     private void navigate(long unit,long source,long target,long structure){if(disposed||dialog==null||busy)return;try{
         JSONObject q=request("compare").put("unit",unit).put("sourceOffset",source).put("targetOffset",target).put("maximumCharacters",PAGE);
         if(structure>=0)q.put("structureAfter",structure);busy=true;final long ticket=++generation;
-        worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;try{display(result);}catch(Exception error){failure(error);}});}
+        worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));NativeTextPane.verifyPinnedReply(q,result);
+            JSONObject actual=result.getJSONObject("comparison");
+            if(actual.getLong("unit")!=unit||structure>=0&&actual.getLong("structureAfter")!=structure||
+                (actual.optJSONObject("source")==null?0:actual.getJSONObject("source").getLong("offset"))!=source||
+                (actual.optJSONObject("target")==null?0:actual.getJSONObject("target").getLong("offset"))!=target)
+                throw new IOException("The paired editorial cursor changed.");
+            host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;try{display(result);}catch(Exception error){failure(error);}});}
             catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
     }catch(Exception error){failure(error);}}
     private static boolean boundary(String text,int offset){return !(offset>0&&offset<text.length()&&Character.isLowSurrogate(text.charAt(offset))&&Character.isHighSurrogate(text.charAt(offset-1)));}
@@ -103,7 +109,7 @@ final class NativeEditorialPane implements AutoCloseable {
         if(ask&&!page.optBoolean("conversationAvailable"))throw new IOException("This source grants inspection without owner conversation.");
         JSONObject q=request("select").put("textPath",p.getString("textPath")).put("sha256",p.getString("sha256"))
             .put("start",p.getLong("start")+literal.codePointCount(0,a)).put("end",p.getLong("start")+literal.codePointCount(0,z)).put("text",literal.substring(a,z)).put("ask",ask);
-        busy=true;final long ticket=++generation;worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));host.post(()->{
+        busy=true;final long ticket=++generation;worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));NativeTextPane.verifyPinnedReply(q,result);host.post(()->{
             if(disposed||dialog==null||ticket!=generation)return;busy=false;try{if(ask){JSONObject prompt=result.getJSONObject("commandPrompt");dialog.dismiss();conversation.open(prompt);}
                 else context.show(result.getJSONObject("selection").getJSONObject("textRange"));}catch(Exception error){failure(error);}});
         }catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});

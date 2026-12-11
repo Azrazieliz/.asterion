@@ -36,6 +36,7 @@ final class NativeTextPane implements AutoCloseable {
     private long generation;
     private boolean disposed,busy;
     private static final int CHARACTERS=8192;
+    private static final int STRUCTURE_PAGE=32;
 
     NativeTextPane(View host,NativePackage file,ExecutorService worker,Conversation conversation,java.util.function.Consumer<JSONObject> openCorrection){
         this.host=host;this.file=file;this.worker=worker;this.conversation=conversation;this.openCorrection=openCorrection;
@@ -84,7 +85,7 @@ final class NativeTextPane implements AutoCloseable {
         for(String key:new String[]{"lease","lease_epoch","generation","hostView","outputView"})if(page.has(key))q.put(key,page.get(key));
         return q;
     }
-    private static void verifyPinnedReply(JSONObject q,JSONObject reply)throws Exception{
+    static void verifyPinnedReply(JSONObject q,JSONObject reply)throws Exception{
         if(!"asterion.native-text/1".equals(reply.getString("protocol"))||!q.getString("operation").equals(reply.getString("operation")))
             throw new IOException("Unexpected native document operation.");
         for(String key:new String[]{"namespace","revision","object"})
@@ -115,19 +116,31 @@ final class NativeTextPane implements AutoCloseable {
         previous.setEnabled(start>0);next.setEnabled(!actual.isNull("next"));ask.setEnabled(actual.optBoolean("conversationAvailable"));
         correct.setVisibility(actual.optBoolean("retainedCorrectionAvailable")?View.VISIBLE:View.GONE);correct.setEnabled(true);
         navigation.removeAllViews();JSONArray structure=actual.getJSONArray("structure");
-        if(structure.length()>128)throw new IOException("The native structure page exceeds its bound.");
+        if(structure.length()>STRUCTURE_PAGE)throw new IOException("The native structure page exceeds its bound.");
+        final long after=actual.optLong("structureAfter",0);
         for(int i=0;i<structure.length();i++){
             final JSONObject entry=structure.getJSONObject(i);String title=entry.optString("title");if(title.isEmpty())title="Passage "+(entry.getInt("index")+1);
-            navigation.addView(button(title,()->{try{JSONObject q=request("read").put("textPath",entry.getString("textPath")).put("start",entry.getLong("start"))
-                .put("maximumCharacters",Math.min(CHARACTERS,Math.max(1,entry.getLong("end")-entry.getLong("start"))));load(q);}catch(Exception error){failure(error);}}));
+            navigation.addView(button(title,()->{if(page!=actual||busy)return;try{
+                load(readPage(entry.getString("textPath"),entry.getLong("start"),
+                    Math.min(CHARACTERS,Math.max(1,entry.getLong("end")-entry.getLong("start"))),after));
+            }catch(Exception error){failure(error);}}));
         }
-        long after=actual.optLong("structureAfter",0);if(after>0)navigation.addView(button("Previous structure",()->structure(Math.max(0,after-32))));
+        if(after>0)navigation.addView(button("Previous structure",()->structure(Math.max(0,after-STRUCTURE_PAGE))));
         if(!actual.isNull("structureNext")){final long cursor=actual.getLong("structureNext");navigation.addView(button("More structure",()->structure(cursor)));}
     }
-    private void structure(long after){try{load(request("read").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256"))
-        .put("start",page.getLong("start")).put("maximumCharacters",CHARACTERS).put("structureAfter",after));}catch(Exception error){failure(error);}}
+    private JSONObject readPage(String path,long start,long maximum,long after)throws Exception{
+        JSONObject q=request("read").put("textPath",path).put("start",start).put("maximumCharacters",maximum)
+            .put("structureAfter",after).put("structureLimit",STRUCTURE_PAGE);
+        if(path.equals(page.getString("textPath")))q.put("sha256",page.getString("sha256"));
+        return q;
+    }
+    private void structure(long after){if(page==null||busy)return;try{
+        long start=page.getLong("start"),end=page.getLong("end");
+        // Browsing the outline alone must not replace the exact visible passage.
+        load(readPage(page.getString("textPath"),start,Math.max(1,end-start),after));
+    }catch(Exception error){failure(error);}}
     private void move(long change){if(page==null||busy)return;try{long start=change>0?page.getLong("next"):Math.max(0,page.getLong("start")+change);
-        load(request("read").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256")).put("start",start).put("maximumCharacters",CHARACTERS));
+        load(readPage(page.getString("textPath"),start,CHARACTERS,page.optLong("structureAfter",0)));
     }catch(Exception error){failure(error);}}
     private void compare(){if(disposed||dialog==null||busy)return;try{JSONObject q=request("compare").put("open",true);final long ticket=++generation;busy=true;
         worker.execute(()->{try{JSONObject actual=new JSONObject(file.request(q.toString()));verifyPinnedReply(q,actual);host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;show(actual);});}
