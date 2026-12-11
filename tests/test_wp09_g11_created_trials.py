@@ -1,0 +1,45 @@
+from copy import deepcopy
+import unittest
+
+from asterion.owned.contracts import OwnedFault
+from asterion.owned.g11_created_trials import frozen_route
+
+
+class G11CreatedTrackSourceTest(unittest.TestCase):
+    def fixture(self):
+        target = "private-writer"
+        body = {"target": "qualified-writer", "derivative": "E07", "mode": "original",
+                "objective": {"namespace": target}}
+        start = {"id":"begin","file":"creator","request":{"method":"nativeCreator","operation":"start",
+                "hostBinding":"begin-grant","job":"writer-job","request":body}}
+        finish = {"id":"finish","file":"creator","request":{"method":"nativeCreator","operation":"inspect",
+                  "hostBinding":"inspect-grant","job":"writer-job"}}
+        capture = {"id":"package","file":"creator","kind":"captureCreatedPackage","artifact":"writer",
+                   "target":"qualified-writer","source":{"observedStep":"finish","pointer":""},
+                   "observeRequiredManifestProfiles":True}
+        request = {"experiments":{"candidate":{"schema":"asterion.native-experiment/1","steps":[start,finish,capture]}},
+                   "g11CreatedPackage":{"producer":"creator","namespace":target,"artifact":"writer",
+                                        "start":"begin","finish":"finish","capture":"package"}}
+        frozen = {"gate":"G11","profile":"E07","constructionMode":"original","observables":["all_sixteen_original"]}
+        return request, frozen
+
+    def test_exact_writer_construction_scope_has_no_empirical_verdict(self):
+        request, frozen = self.fixture()
+        route = frozen_route(request, frozen)
+        self.assertEqual((route["profile"],route["mode"],route["job"]),("E07","original","writer-job"))
+        self.assertNotIn("accepted",route)
+
+    def test_substituted_target_mode_job_or_package_reference_is_rejected(self):
+        request, frozen = self.fixture()
+        for index, key, value in ((0,"file","writer"),(2,"target","another-target"),(2,"source",{"observedStep":"begin","pointer":""}),
+                                  (2,"observeRequiredManifestProfiles",False)):
+            altered=deepcopy(request)
+            altered["experiments"]["candidate"]["steps"][index][key]=value
+            with self.assertRaises(OwnedFault):
+                frozen_route(altered, frozen)
+        altered=deepcopy(request)
+        altered["experiments"]["candidate"]["steps"][1]["request"]["job"]="different"
+        with self.assertRaises(OwnedFault):
+            frozen_route(altered, frozen)
+        with self.assertRaises(OwnedFault):
+            frozen_route(request,{**frozen,"constructionMode":"reconstruction"})

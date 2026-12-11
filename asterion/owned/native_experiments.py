@@ -717,8 +717,10 @@ class NativeExperimentSession:
         The producer's result selects only its signed identity, never a path.
         A separately allocated target capability supplies the destination.
         """
-        if set(step) != {"id","file","kind","artifact","target","source"}:
-            fail("invalid_experiment", "A physical package observation has only an exact target and preceding result")
+        fields = {"id","file","kind","artifact","target","source"}
+        required_profiles = step.get("observeRequiredManifestProfiles") is True
+        if set(step) != fields | ({"observeRequiredManifestProfiles"} if required_profiles else set()):
+            fail("invalid_experiment", "A physical package observation requires its exact target and preceding result")
         if not isinstance(step["target"],str):
             fail("permission_denied", "Created-file observation needs an independently granted target name")
         file = self.files[role]
@@ -764,7 +766,10 @@ class NativeExperimentSession:
             limits=ReaderLimits(read_bytes=self.grant.read_bytes,closure_bytes=self.grant.read_bytes)
             with IndependentPackageReader(stream,self.budget,limits=limits, trusted_keys=file.options["trustedKeys"],
                     revoked_keys=file.options.get("revokedKeys",()),minimum_epoch=file.options.get("minimumEpochs",{}),revision=revision) as reader:
-                report=reader.report();closure=reader.closure(include_replay=True);tables=reader.verify_semantic_tables();reader.unchanged_source()
+                report=reader.report()
+                closure=reader.closure(include_replay=True)
+                required = reader.closure(include_manifest_profiles=True) if required_profiles else None
+                tables=reader.verify_semantic_tables();reader.unchanged_source()
                 if (report["namespace"]!=target.namespace or report["revision"]!=revision or report["profile"]!=target.profile
                         or report["authority"]!="authorized-for-observation" or report["ignoredTailBytes"]!=0 or not closure["complete"]):
                     fail("invalid_publication", "Independent physical reader did not observe the actual complete signed created file")
@@ -775,6 +780,8 @@ class NativeExperimentSession:
         observed={"namespace":target.namespace,"revision":revision,"profile":target.profile,"job":result["job"],
                   "sha256":artifact.sha256,"size":artifact.size,"report":report,"closure":closure,"semanticTables":tables,
                   "registeredTarget":deepcopy(handle)}
+        if required_profiles:
+            observed["requiredClosure"] = required
         return artifact,observed
 
     def _capture_inline_codec(self, result, export, role):

@@ -1151,10 +1151,16 @@ class CompleteProductPlan:
             coverage[task["gate"]].update(task["observables"])
             if not task.get("independent_group") or not task.get("evidence") or not task.get("instruments") or not task.get("stratum"):
                 fail("incomplete_validation", "Each actual task needs independent source, stratum, instrument and observation bindings", task=identity)
+
             if task["gate"] == "G11":
-                if task.get("constructionMode") == "original":
+                from .g11_created_trials import TRACKS
+                named = set(observables) & set(TRACKS.values())
+                mode = task.get("constructionMode")
+                if named and named != {TRACKS.get(mode) if isinstance(mode,str) else None}:
+                    fail("invalid_validation", "G11 track observable is outside its independently frozen construction mode", task=identity)
+                if named == {TRACKS["original"]}:
                     originals.add(task["profile"])
-                elif task.get("constructionMode") == "reconstruction":
+                elif named == {TRACKS["reconstruction"]}:
                     reconstructions.add(task["profile"])
         if seen_profiles != PROFILES or seen_fixtures != FIXTURES or seen_annex != set(annex_clauses):
             fail("incomplete_validation", "Declared release scope contains requirements with no actual task")

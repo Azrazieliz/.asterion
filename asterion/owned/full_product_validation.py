@@ -271,6 +271,8 @@ class FullProductValidation:
                     fail("invalid_validation", "Actual trial must bind its candidate and optional comparison sequences")
                 if any(binding["kind"] == "empirical" for binding in frozen["instruments"].values()) and "baseline" not in experiments:
                     fail("incomplete_validation", "Paired empirical observations require the actual frozen comparison")
+                from .g11_created_trials import OUTPUT as G11_OUTPUT, frozen_route as g11_route, observe_created as observe_g11
+                g11_created = g11_route(request, frozen)
                 process_trials = request.get("processTrials", {})
                 if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
@@ -403,8 +405,13 @@ class FullProductValidation:
                                     else:
                                         submission = recovery_submission(experiment, self.plan.identity, identity, side)
                                         observed = actual_execution.enter_context(session.run(experiment, retained_store=self.trial_store, submission_binding=submission))
-                                    if side == "candidate" and observed.profile != frozen["profile"]:
-                                        fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
+                                    if side == "candidate":
+                                        if g11_created is not None:
+                                            # The primary runs E09; the actual published bytes
+                                            # establish the independently allocated derivative.
+                                            observe_g11(observed, g11_created, frozen, budget)
+                                        elif observed.profile != frozen["profile"]:
+                                            fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
                                     if needs_wp04_host:
                                         if side == "candidate" and wp04_finite_hinge is not None:
                                             validate_hinge_host(session, wp04_finite_hinge)
@@ -441,8 +448,14 @@ class FullProductValidation:
                                         or admission["primary"] not in result.native_state.get("files", {})):
                                     fail("invalid_observation", "Retained product lacks its exact independent WP04 host admission")
                                 primary = admission["primary"]
-                            if side == "candidate" and result.profile != frozen["profile"]:
-                                fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
+                            created_witness = None
+                            effective_profile = result.profile
+                            if side == "candidate":
+                                if g11_created is not None:
+                                    created_witness = observe_g11(result, g11_created, frozen, budget)
+                                    effective_profile = created_witness["profile"]
+                                elif result.profile != frozen["profile"]:
+                                    fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
                             if side in process_trials:
                                 actual_process = result.native_state.get("processObservation")
                                 if (not isinstance(actual_process, dict) or actual_process.get("schema") != "asterion.independent-process-observation/1"
@@ -663,7 +676,13 @@ class FullProductValidation:
                             if (completed or side in row["actualOutputs"]) and previous != fingerprint:
                                 fail("replay_changed", "Independent decoding of retained trial evidence changed")
                             row["actualOutputs"][side] = fingerprint
-                            outputs[side] = ObservedProduct(result.profile, result.native_state, result.outputs, result.receipts, decoded.records, visual)
+                            if created_witness is not None:
+                                if G11_OUTPUT in decoded.records:
+                                    fail("invalid_observation", "An actual artifact cannot impersonate the independent G11 physical witness")
+                                evidence_owner = lifetime.enter_context(MemoryOwner(budget))
+                                evidence_owner.claim(created_witness)
+                                decoded.records[G11_OUTPUT] = created_witness
+                            outputs[side] = ObservedProduct(effective_profile, result.native_state, result.outputs, result.receipts, decoded.records, visual)
                             if not completed:
                                 retained.claim(state)
                                 save_evaluation_record(self.journal, state, budget)

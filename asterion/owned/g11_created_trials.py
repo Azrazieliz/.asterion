@@ -1,0 +1,153 @@
+"""Independent physical-output binding for the two G11 construction tracks."""
+from __future__ import annotations
+
+import re
+
+from .contracts import OwnedFault, digest
+
+
+REQUEST = "g11CreatedPackage"
+OUTPUT = "g11-independent-created-package"
+TRACKS = {"original": "all_sixteen_original", "reconstruction": "all_sixteen_reconstruction"}
+
+
+def _fail(message):
+    raise OwnedFault("invalid_g11_construction", message)
+
+
+def _token(value):
+    return isinstance(value, str) and 0 < len(value) <= 256
+
+
+def _pin(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def _role(step, expected):
+    return step.get("file") == expected and "expectedError" not in step
+
+
+def frozen_route(request, frozen):
+    """Bind the actual E09 sequence in the already independently sealed request."""
+    mode = frozen.get("constructionMode")
+    names = set(frozen["observables"]) & set(TRACKS.values())
+    route = request.get(REQUEST)
+    if not names:
+        if REQUEST in request:
+            _fail("An unrelated trial cannot borrow the G11 created package route")
+        return None
+    if frozen["gate"] != "G11" or names != {TRACKS.get(mode) if isinstance(mode,str) else None}:
+        _fail("An all-derivative G11 observation must name its exact construction track")
+    if (not isinstance(route, dict) or set(route) != {"producer","namespace","artifact","start","finish","capture"}
+            or not all(_token(value) for value in route.values())):
+        _fail("G11 requires a frozen Creator role, created target namespace and three observed steps")
+    experiment = request["experiments"]["candidate"]
+    if experiment.get("schema") != "asterion.native-experiment/1" or not isinstance(experiment.get("steps"), list):
+        _fail("G11 requires the actual native experiment and its ordered step roster")
+    steps = experiment["steps"]
+    if not all(isinstance(step, dict) and _token(step.get("id")) for step in steps):
+        _fail("G11 native steps need stable exact identities")
+    index = {step["id"]: i for i, step in enumerate(steps)}
+    if (len(index) != len(steps) or not all(route[key] in index for key in ("start","finish","capture"))
+            or not index[route["start"]] < index[route["finish"]] < index[route["capture"]]):
+        _fail("G11 requires an actual start before a finished publication and independent physical capture")
+    start, finish, capture = (steps[index[route[key]]] for key in ("start","finish","capture"))
+    if not all(_role(step, route["producer"]) for step in (start,finish,capture)):
+        _fail("G11 construction and physical capture must use the exact same actual Creator host role")
+    def native(step, operations):
+        call = step.get("request")
+        if (step.get("kind", "request") != "request" or not isinstance(call, dict)
+                or call.get("method") != "nativeCreator" or call.get("operation") not in operations
+                or not _token(call.get("job")) or not _token(call.get("hostBinding"))):
+            _fail("G11 must dispatch the exact owner-granted durable native Creator operation")
+        return call
+
+    started, finished = native(start, {"start"}), native(finish, {"advance","inspect"})
+    objective = started.get("request")
+    if (not isinstance(objective, dict) or not isinstance(objective.get("objective"), dict)
+            or objective.get("derivative") != frozen["profile"] or objective.get("mode") != mode
+            or objective["objective"].get("namespace") != route["namespace"]
+            or started["job"] != finished["job"] or capture.get("target") != objective.get("target")
+            or not _token(capture.get("target")) or capture.get("kind") != "captureCreatedPackage"
+            or capture.get("artifact") != route["artifact"]
+            or capture.get("source") != {"observedStep": route["finish"], "pointer": ""}
+            or capture.get("observeRequiredManifestProfiles") is not True):
+        _fail("G11 must capture its own newly constructed target with actual required closure traversal")
+    return {**route,"profile":frozen["profile"],"mode":mode,"job":started["job"],"target":capture["target"],
+        "startDigest":digest(started),"finishDigest":digest(finished),"startBinding":started["hostBinding"],
+        "finishBinding":finished["hostBinding"]}
+
+
+def observe_created(outcome, route, frozen, budget):
+    """Read live or byte-retained native dispatch and the independent byte reader."""
+    state = outcome.native_state
+    steps, files = state.get("steps", {}), state.get("files", {})
+    producer = files.get(route["producer"])
+    if (not isinstance(producer, dict) or producer.get("profile") != "E09"
+            or not _pin(producer.get("revision")) or producer.get("namespace") == route["namespace"]
+            or any(binding["owner"] in (producer.get("namespace"),route["namespace"])
+                   for binding in frozen["instruments"].values())):
+        _fail("G11 requires an actual separate Creator producer, target and independent evaluator")
+    def step(name):
+        row = steps.get(route[name], {})
+        result, record = row.get("result"), row.get("observation")
+        if not isinstance(result, dict) or not isinstance(record, dict):
+            _fail("G11 lost its actual native or independent physical observation")
+        return result, record
+
+    start, start_o = step("start")
+    finish, finish_o = step("finish")
+    for result, observation, operations, key in (
+            (start,start_o,{"start"},"start"), (finish,finish_o,{"advance","inspect"},"finish")):
+        budget.charge(work=1)
+        if (observation.get("operation") != "nativeCreator" or observation.get("nativeOperation") not in operations
+                or observation.get("requestDigest") != route[key + "Digest"]
+                or observation.get("hostBinding") != route[key + "Binding"]
+                or result.get("protocol") != "asterion.native-creator/1" or result.get("job") != route["job"]
+                or result.get("producerNamespace") != producer["namespace"] or result.get("producerRevision") != producer["revision"]
+                or result.get("derivative") != route["profile"]):
+            _fail("G11 retained native start/finish no longer binds the producer, job, exact request and derivative")
+    resumed = start.get("published") is True
+    if (type(start.get("published")) is not bool or finish.get("published") is not True
+            or finish.get("phase") != "complete" or finish.get("namespace") != route["namespace"]
+            or finish.get("status") != "independently_admitted_native_file" or not _pin(finish.get("revision"))
+            or (resumed and (start.get("namespace"),start.get("revision"),start.get("status")) !=
+                (finish["namespace"],finish["revision"],finish["status"]))):
+        _fail("G11 requires an actual construction publication, not a readmitted or substituted candidate")
+    created, read_o = step("capture")
+    artifact = outcome.outputs.get(route["artifact"])
+    report = created.get("report", {})
+    closure = created.get("requiredClosure", {})
+    profiles = closure.get("reachableManifestProfiles", ())
+    revision = finish["revision"]
+    identity = (route["namespace"], revision, route["profile"])
+    if (read_o.get("operation") != "independent_created_package"
+            or read_o.get("implementation") != "asterion.independent-python-reader/1"
+            or read_o.get("file") != route["producer"] or read_o.get("targetGrant") != route["target"]
+            or read_o.get("source") != {"observedStep":route["finish"],"pointer":""}
+            or artifact is None or artifact.media_type != "application/x-asterion"
+            or (artifact.namespace,artifact.revision) != identity[:2]
+            or not _pin(artifact.sha256) or created.get("sha256") != artifact.sha256
+            or created.get("size") != artifact.size or created.get("job") != route["job"]
+            or tuple(report.get(key) for key in ("namespace","revision","profile")) != identity
+            or report.get("authority") != "authorized-for-observation" or report.get("ignoredTailBytes") != 0
+            or not created.get("semanticTables") or created.get("closure", {}).get("complete") is not True
+            or closure.get("complete") is not True or closure.get("includeReplay") is not False
+            or closure.get("includeOptional") is not False or not _pin(closure.get("closureDigest"))
+            or not isinstance(profiles,list)):
+        _fail("G11 retained file is not the independently read translated target and required byte closure")
+    actual_identity, creator_required = False, False
+    for row in profiles:
+        budget.charge(work=1)
+        if not isinstance(row,dict):
+            _fail("G11 required closure contains an invalid manifest identity")
+        pin = tuple(row.get(key) for key in ("namespace","revision","profile"))
+        actual_identity |= pin == identity
+        creator_required |= pin[0] == producer["namespace"]
+    if not actual_identity or creator_required:
+        _fail("G11 target is missing from its actual closure or still requires the Creator identity")
+    return {"schema":"asterion.g11-physical-construction/1","mode":route["mode"],"job":route["job"],
+        "producerNamespace":producer["namespace"],"producerRevision":producer["revision"],
+        "namespace":identity[0],"revision":identity[1],"profile":identity[2],
+        "sha256":artifact.sha256,"bytes":artifact.size,"requiredClosureDigest":closure["closureDigest"],
+        "producerRequired":False,"resumedOwnPublication":resumed,"behaviorAcceptanceEstablished":False}
