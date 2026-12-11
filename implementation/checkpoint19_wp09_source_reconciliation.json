@@ -6037,5 +6037,11 @@
         "remaining": "No trained effectiveness, qualitative reviewer decision or RealSR/SuperImage/Texturifier empirical equivalence."
       }
     ]
+  },
+  "connectedSourceCorrections20261211_d07ProtectedFusion": {
+    "D07": "Normal FullProduct requires the protected K02 three-carrier trace, real native same-seed complete subset replay, independent operand computation, separately opened E01 PNG/E03 GLB and actual exact three-output blinded review. Source only; no assertion of acquired carriers, worked fixture outcomes or artistic evaluation.",
+    "source": "asterion/owned/d07_protected_fusion.py",
+    "finalSourceComplete": false,
+    "executed": false
   }
 }

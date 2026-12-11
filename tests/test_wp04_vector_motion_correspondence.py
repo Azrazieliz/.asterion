@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from asterion.knowledge_motion import compile_motion_mechanical_fields
+from asterion.knowledge_motion import compile_motion_mechanical_fields, mechanical_fields_contract
 from asterion.knowledge_motion_retarget import compile_motion_retarget
 from asterion.knowledge_motion_samples import compile_motion_samples, sample_contract
 from asterion.knowledge_providers import C, Call, G, I, L, List, Program, R, V, ordinary_contract
@@ -76,9 +76,7 @@ class VectorMotionCorrespondence(unittest.TestCase):
                 dependencies=[prototype,self.profile_id])
             m_name=assembly.operation("motion.retarget")
             assembly.program("motion.mechanical-fields",compile_motion_mechanical_fields(motion,self.profile_id,m_name),
-                ordinary_contract("motion","mechanical-fields",["start","end",*rw,"periods"],
-                    ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
-                    nullable=[*rw,"periods"]),dependencies=[self.profile_id,m_name])
+                mechanical_fields_contract(),dependencies=[self.profile_id,m_name])
             own=assembly.operation("motion.mechanical-fields")
             assembly.program("motion.sample-fields",compile_motion_samples(own),sample_contract(),dependencies=[self.profile_id,own])
 
@@ -87,7 +85,8 @@ class VectorMotionCorrespondence(unittest.TestCase):
         p=Program(L([("page",{"op":"native.query","request":req}),
             ("pin",R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),object=C(self.profile_id)))],
             R(fields=Call("vector.motion.fields",List(R(namespace=G(V("pin"),"/namespace"),revision=G(V("pin"),"/revision"),
-                operation=C("motion.sample-fields"))),I("/drawing"),V("pin"),C(clock),C(clock[-1])))),fn)
+                operation=C("motion.sample-fields"),periods=G(I(),"/periods",C(None)),
+                intensities=G(I(),"/intensities",C(None)))),I("/drawing"),V("pin"),C(clock),C(clock[-1])))),fn)
         field,=self.invoke(p,{"drawing":logical},["fields"],setup=setup,data={"motion":motion})["fields"]
         assert field["layer"]=="selected-paint" and field["frame"]=="canvas-plane"
         assert field["period"]==[2,1] and len(field["correspondenceDigest"])==64
@@ -160,6 +159,29 @@ class VectorMotionCorrespondence(unittest.TestCase):
         assert ribbon["two-curve-layer"]["samples"]==by_id["ribbon-swing"]["samples"]
         second_value=ribbon["complementary-ink"]["samples"][1]["value"]
         assert abs(second_value[0]+1.)<1e-10 and abs(second_value[1]-6.)<1e-10
+
+        # A selected 3/2 s period cannot close over 2 s. Preserve it in
+        # both charts and keep the direct opacity baseline unchanged.
+        motion["drivers"]["ribbon-swing"]["periodInterval"]=[[1,1],[2,1]]
+        for item in motion["drivers"].values():
+            item["intensityVariation"]={"mode":"harmonic-amplitude","interval":[0.25,1.5]}
+        request={"drawing":divergent,"periods":{"ribbon-swing":[3,2]},
+            "intensities":{"ribbon-swing":0.5,"native-mark-coverage":0.25}}
+        varied=self.invoke(p,request,["fields"],setup=setup,data={"motion":motion})["fields"]
+        assert len(varied)==4
+        for row in varied:
+            if row["driver"]=="ribbon-swing":
+                assert row["period"]==row["continuousDisplacement"]["period"]==[3,2]
+                assert row["periodChoice"]["ownerSelected"] and not row["periodChoice"]["valid"]
+                assert row["periodChoice"]["originalPeriod"]==[2,1]
+                assert row["intensityApplication"]["factor"]==0.5
+                self.assertAlmostEqual(row["samples"][1]["value"][1],3.*3.**0.5/2.)
+            else:
+                assert row["driver"]=="native-mark-coverage" and row["period"]==[2,1]
+                assert row["continuousAppearance"]["offset"]==[0.7]
+                self.assertAlmostEqual(row["samples"][1]["value"][0],0.75)
+        with self.assertRaisesRegex(Exception,"actual-owned-Motion-intensity-envelope"):
+            self.invoke(p,{**request,"intensities":{"ribbon-swing":2.}},["fields"],setup=setup,data={"motion":motion})
 
         # Do not silently drop a source-owned dependency by partitioning.
         # The next archive cannot bind the same-frame field as part of the

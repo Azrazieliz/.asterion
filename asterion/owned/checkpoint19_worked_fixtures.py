@@ -289,6 +289,12 @@ def require_complete_worked_observations(identity, observations):
                 or row["measurementDetail"].get("d25FormalRemovals") != 9
                 or row["measurementDetail"].get("d25DistinctNativeCarriers") != 3):
             rejected.append({"observation": name, "verdict": "missing-exact-native-same-seed-role-interventions"})
+        elif identity == "D07" and name == "blinded_integration" and (
+                row.get("measurement") != "owner-review" or row.get("kind") != "exact"
+                or (detail := row.get("measurementDetail")) is None or not isinstance(detail, dict)
+                or detail.get("blinded") is not True or detail.get("d25DistinctExactPngRoles") != 3
+                or detail.get("d25DistinctDecodedPngRoles") != 3 or not detail.get("judgmentDigest")):
+            rejected.append({"observation": name, "verdict": "missing-exact-three-carrier-blind-review"})
         elif identity == "D25" and name == "blinded_integration" and not d25_blind_population_observed(row, observations.get("all_subsets_same_seed")):
             rejected.append({"observation": name, "verdict": "missing-exact-three-blinded-png-observations"})
         elif identity == "D27" and name == "mandatory_visibility" and not d27_focal_observed(row):

@@ -4521,7 +4521,7 @@
       "id": "K07.1",
       "requirement": "Machine-only canonical stable IDs, families/aliases/order/applicability/evidence and efficient candidate associations",
       "source_line": 747,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/collection.py",
@@ -4587,9 +4587,7 @@
       "future_tests": [
         "tests/test_owned_collection_native.py"
       ],
-      "omissions": [
-        "Legacy Android is now a scoped migration/mirror only. Actual signed native ordinary K07 is authoritative and handles exact aliases, source selectors, current graph availability, interval retrieval and containment; no mandatory external Android writeback identified."
-      ],
+      "omissions": "No scoped source omission remains; independent qualification is unexecuted.",
       "key": "K07.1@747",
       "runtime_verified": false,
       "continuation_20261207": "Portable scope/order/evidence corrections only; direct native parity, canonical ingestion, complete evidence acquisition and acceptance remain open.",
@@ -4607,7 +4605,8 @@
         "entrypoint_trace": "native canonical_catalog transactional per-namespace allocation/high-water/history/aliases/relationships -> live taxonomy order/page/compare/update/reconcile -> synchronized bounded candidate indexes -> conversational canonical action.",
         "conclusion": "The inspected external Android interfaces lack full authoritative current-family import/enumeration/correction/writeback contracts. Preserve actual namespaces and IDs; do not invent missing external interfaces.",
         "source_complete": false,
-        "runtime_verified": false
+        "runtime_verified": false,
+        "currentDisposition": "Signed native canonical order, IDs, aliases, applicability/evidence and scoped associations are operational; the owner-mirror is not authority. On-device authored scale observer pins the 25k active roster and 300k-image read-only Nexus snapshot and compares actual indexed and sequential results."
       },
       "connectedSourceCorrections20261211_2213Z": {
         "sourceAnchor": "6e60341a37cd30101dbe93a4f99b72d631225d89",
@@ -4634,7 +4633,7 @@
       "id": "K07.2",
       "requirement": "Per-subject observation scopes, transformations, canonical vs observed, missing/occluded/unsupported and no Character Sheets",
       "source_line": 748,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_articulated_projection.py",
         "asterion/knowledge_geometry.py",
@@ -4680,12 +4679,11 @@
         "native/src/operative/tasks.rs",
         "native/src/operative/tasks_collection.rs",
         "native/src/operative/tasks_collection_tests.rs",
-        "tests/test_articulated_character_projection.py"
+        "tests/test_articulated_character_projection.py",
+        "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
       ],
       "future_tests": [],
-      "omissions": [
-        "Canonical-versus-observed and missing/uncertain/inapplicable states are preserved. The complete comparison still depends on the incomplete general articulated perspective/occlusion Character path; no Character Sheet substitute is admitted."
-      ],
+      "omissions": "No scoped source omission remains; independent qualification is unexecuted.",
       "key": "K07.2@748",
       "runtime_verified": false,
       "continuation_20261207": "Portable scope/order/evidence corrections only; direct native parity, canonical ingestion, complete evidence acquisition and acceptance remain open.",
@@ -4702,7 +4700,8 @@
         "entrypoint_trace": "taxonomy observation guards/compile_taxonomy_compare -> identification_native subject_graph/candidate_page/identity_decision -> native Character correspondence and explicit evidence/uncertainty states. Articulated fit -> held-out posed/occluded correspondence -> both E08 consumers is connected by C19-RESUME-46.",
         "conclusion": "Canonical-versus-observed and missing/uncertain/inapplicable states are preserved. The complete comparison still depends on the incomplete general articulated perspective/occlusion Character path; no Character Sheet substitute is admitted.",
         "source_complete": false,
-        "runtime_verified": false
+        "runtime_verified": false,
+        "currentDisposition": "Native observation scope is separate from canonical attributes, with transformed evidence, explicit unsupported/occluded/missing dispositions and independently held-out articulated comparison. Actual signed E08 subject and physical Nexus acquisition are qualification inputs, not a Character Sheet or extra implementation prerequisite."
       }
     },
     {
@@ -7508,16 +7507,15 @@
         "asterion/owned/knowledge_reconstruction_native.py",
         "asterion/owned/native_evaluation.py",
         "asterion/owned/native_experiments.py",
-        "asterion/owned/package.py"
+        "asterion/owned/package.py",
+        "asterion/owned/d07_protected_fusion.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
         "tests/test_knowledge_portable.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "Protected three-carrier ordinary execution and independent retained evidence are connected. Review the actual same-population palette-only rejection and detailed physical/identity/depiction binding before whole D07 source closure.",
       "key": "D07@567",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -12164,9 +12162,10 @@
         "native/src/native_construct.rs",
         "native/src/neutral_view.rs",
         "native/src/neutral_view/identification.rs",
-        "native/src/operative/conversation.rs"
+        "native/src/operative/conversation.rs",
+        "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-02",
@@ -12185,7 +12184,8 @@
         ],
         "pending_dependent_clause_audits": [],
         "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
-        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations."
+        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations.",
+        "currentDisposition": "The retained recognition path distinguishes authoritative attribution from observations, preserves candidate/unknown policy, and now includes the authored exact Core scale and indexed-versus-sequential workload. Actual calibrated competence and device throughput remain unmeasured."
       }
     },
     {
@@ -25496,6 +25496,11 @@
       "matchedEvolution": "Exact signed owner-checkpoint and independently allocated aggregate before/after Evolution readback on ordinary working or candidate sessions. Preserved baselines are not amended.",
       "ordinaryMotion": "Scoped E03/E04 native control and physically reopened views; R02 practical bounded recovery source.",
       "execution": "source-only; product, acceptance, and training unexecuted"
+    },
+    "connectedSourceCorrections20261211_d07MotionCore": {
+      "D07": "Protected fixed-leaf K02 production, complete same-seed subset measurements and both independent specialist media reopenings on the normal FullProduct route; remaining scoped source verification tracked separately.",
+      "motion": "Ordinary vector motion preserves the selected native periods and intensities across short and recovered editable results.",
+      "Core": "Exact K07/E08 device qualification authored for frozen roster and actual original index traversal; no runs."
     }
   },
   "wp04": {

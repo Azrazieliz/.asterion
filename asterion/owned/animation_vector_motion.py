@@ -20,11 +20,11 @@ def vector_motion_functions(policy):
     driver=G(field,"/nativeDriver")
     mode=G(field,"/effect")
     fields=lambda reply:G(reply,"/result/fields")
-    def invoke(clock,periods,receiver,correspondence,selection):
+    def invoke(clock,periods,receiver,correspondence,selection,intensities):
         return {"op":"native.invoke","request":scoped_request(src,operation=G(src,"/operation"),
             inputs=R(times=clock,start=C({"numerator":0,"denominator":1}),end=V("duration"),
                 receiver=C(None),correspondence=C(None),receiverState=receiver,correspondenceState=correspondence,
-                drivers=selection,periods=periods))}
+                drivers=selection,periods=periods,intensities=intensities))}
     first_last=List(At(samples,C(0)),At(samples,{"op":"integer","operator":"sub","args":[Len(samples),C(1)]}))
     target=G(field,"/target")
     layer=V("layer")
@@ -84,6 +84,8 @@ def vector_motion_functions(policy):
         period=G(driver,"/period"),periodChoice=At(V("choices"),G(field,"/id")),
         correspondenceDigest=T(mapped_field,{"op":"digest","domain":"E04-owned-vector-retarget-proof/v1",
             "value":G(field,"/transfer")},C(None))),
+        T(Q("eq",G(driver,"/intensityApplication",C(None)),C(None)),C({}),
+            R(intensityApplication=G(driver,"/intensityApplication"))),
         T(pigment,R(units=G(field,"/units"),appearanceOperator=G(driver,"/appearanceOperator"),
                     appearanceBoundary=G(driver,"/appearanceBoundary"),continuousAppearance=geometry_law),
             T(Q("eq",mode,C("displacement")),R(continuousDisplacement=geometry_law),
@@ -119,8 +121,19 @@ def vector_motion_functions(policy):
             "actual-Motion-driver-dependency-closure-before-vector-retargeting"))
     define("transfer-selection",["source","population"],selection_closure)
 
+    # Let K06 validate the complete task request before separating the native
+    # charts. Never change an owner-selected period to manufacture a loop.
+    requested_periods=G(src,"/periods",C(None))
+    requested_scales=G(src,"/intensities",C(None))
     chosen=Obj(Map(population,L([
-        ("choice",Call("motion.period-choice",driver,V("duration"),C(policy["maximumCycles"])))
+        ("explicit",T(Q("eq",requested_periods,C(None)),C(False),
+            Q("in",G(field,"/id"),{"op":"keys","value":requested_periods}))),
+        ("choice",Call("motion.period-choice",T(V("explicit"),Merge(driver,R(periodInterval=C(None))),driver),
+            V("duration"),C(policy["maximumCycles"]))),
+        ("choice",T(V("explicit"),Merge(V("choice"),R(
+            originalPeriod=G(driver,"/periodRetiming/originalPeriod",G(driver,"/period")),
+            admittedInterval=G(driver,"/periodInterval",C(None)),ownerSelected=C(True),
+            ownerSelectedSourcePeriod=At(requested_periods,G(field,"/id")))),V("choice")))
     ],List(G(field,"/id"),V("choice"))),"field"))
     period_map=Obj(Map(population,L([("choice",At(V("choices"),G(field,"/id")))],
         List(G(field,"/id"),T(G(V("choice"),"/valid"),G(V("choice"),"/period"),G(driver,"/period")))),"field"))
@@ -131,12 +144,17 @@ def vector_motion_functions(policy):
         Q("eq",G(reply,"/result/state"),C("native-sampled-fields")),
         Q("eq",G(reply,"/result/sourceAuthorityUnchanged"),C(True)),
         Q("eq",G(reply,"/result/receiverModified"),C(False)))
+    # Direct, mapped and per-chart samples are separate source invocations.
+    # Each accepts controls only for its own exact driver IDs.
+    scales=T(Q("eq",requested_scales,C(None)),C(None),
+        Obj(Filter({"op":"entries","value":requested_scales},Q("in",At(V("entry"),C(0)),selection),"entry")))
     partition=T(Q("eq",Len(selection),C(0)),C([]),L([
         ("periods",Obj(Map(selection,List(V("item"),At(V("periodMap"),V("item")))))),
         ("sampled",invoke(samples,V("periods"),G(mapping,"/receiver",C(None)),
-            G(mapping,"/correspondence",C(None)),selection)),
+            G(mapping,"/correspondence",C(None)),selection,scales)),
     ],Require(Both(exact_reply(sampled),Q("eq",G(sampled,"/result/clock/times"),samples),
-        Q("eq",ids(fields(sampled)),selection)),
+        Q("eq",ids(fields(sampled)),selection),
+        every(fields(sampled),Q("eq",G(field,"/nativeDriver/period"),At(V("periods"),G(field,"/id"))),"field")),
         fields(sampled),"actual-owned-Motion-partition-on-the-identical-exact-vector-clock")))
     define("sample-partition",["clip","duration","times","pin","selection","periodMap","mapping"],partition)
     sample_partition=lambda selected,binding:Call("vector.motion.sample-partition",src,V("duration"),samples,V("pin"),selected,V("periodMap"),binding)
@@ -163,7 +181,7 @@ def vector_motion_functions(policy):
         ("field",At(sample_partition(List(G(original,"/id")),mapping),C(0))),
         ("targetLayers",scoped_layers)],collect)
     define("clip",["clip","source","sourcePin","times","duration"],L([
-        ("initial",invoke(first_last,C(None),C(None),C(None),G(src,"/drivers",C(None)))),
+        ("initial",invoke(first_last,requested_periods,C(None),C(None),G(src,"/drivers",C(None)),requested_scales)),
         ("pin",G(initial,"/result/source")),
         ("population",Require(Both(Q("eq",G(V("pin"),"/namespace"),G(src,"/namespace")),
             Q("eq",G(V("pin"),"/revision"),G(src,"/revision")),exact_reply(initial),

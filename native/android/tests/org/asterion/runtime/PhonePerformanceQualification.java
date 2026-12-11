@@ -110,6 +110,132 @@ public final class PhonePerformanceQualification {
                 .put("acquisitionTrajectories",trajectories).put("acceptanceEstablished",false).put("trainingDurationExtrapolated",false);write(output,summary);stream.getFD().sync();return summary;
         }
     }
+    private static void scaleBind(MessageDigest hash,Object tuple)throws Exception{
+        hash.update(NexusCorpusClient.canonicalJson(tuple).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        hash.update((byte)'\n');
+    }
+    private static String scaleDigest(MessageDigest hash){
+        StringBuilder hex=new StringBuilder(64);
+        for(byte value:hash.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",value&255));
+        return hex.toString();
+    }
+    private static JSONObject throughput(long units,long nanoseconds)throws Exception{
+        NexusCorpusClient.require(units>0&&nanoseconds>0,"E_EVIDENCE: actual timed Core workload required");
+        return new JSONObject().put("units",units).put("wallNanoseconds",nanoseconds).put("unitsPerSecond",units*1e9/nanoseconds);
+    }
+    private static void scaleGrant(long calls,long maximum)throws IOException{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("E_CANCELLED: Core scale qualification");
+        NexusCorpusClient.require(calls<maximum,"E_RESOURCE_EXHAUSTED: Core scale call budget");
+    }
+    /** Checkpoint 19 §5.7. The independent host freezes a signed K07 namespace/revision,
+     * one held-out E08 {identity,observations} and a read-only Library snapshot before
+     * measuring. Bind observationSha256 to that subject object. For charactersSha256
+     * and assetsSha256 hash canonicalJson(tuple) + LF in traversal order: respectively
+     * [namespace,revision] then [CH] per active entry; [revision,queryDigest,assetCount]
+     * then [assetId,assetRevision,metadataRevision,originalSha256,mime,originalBytes]
+     * per Library row (including nonimages). Do not retain grants, subjects or bytes.
+     * Rates time actual JNI / provider calls including transport, not reviewer hashing.
+     * Exact posting equivalence and throughput are not recognition accuracy. */
+    public static JSONObject measureCoreScale(NativePackage file,JSONObject frozen,JSONObject heldOut,
+            JSONObject librarySnapshot,int pageSize,long maximumCalls,int maximumIndexRows)throws Exception{
+        JSONObject pins=NexusCorpusClient.copy(frozen),subject=NexusCorpusClient.copy(heldOut);
+        JSONObject snapshot=NexusCorpusClient.copy(librarySnapshot);
+        String namespace=NexusCorpusClient.nonempty(pins,"namespace"),revision=NexusCorpusClient.nonempty(pins,"revision");
+        for(String key:new String[]{"observationSha256","charactersSha256","assetsSha256"})NexusCorpusClient.digest(pins.getString(key));
+        NexusCorpusClient.require(!subject.isNull("identity")&&subject.getJSONObject("observations").length()>0&&
+            NexusCorpusClient.sha256(subject).equals(pins.getString("observationSha256")),"E_EVIDENCE: frozen E08 subject observations");
+        NexusCorpusClient library=file.nexusLibrary();
+        long total=snapshot.getLong("assetCount");
+        JSONArray purposes=snapshot.getJSONArray("purposes");
+        NexusCorpusClient.require(library.isEmbedded()&&purposes.length()==1&&"library_read".equals(purposes.getString(0))&&
+            snapshot.isNull("researchAuthorization"),"E_PERMISSION: read-only embedded Library fixture");
+        // Fewer than 53 candidates per page also preserves every bitmap word
+        // across the Android JSON number boundary.
+        NexusCorpusClient.require(pageSize>0&&pageSize<=48&&maximumCalls>0&&total>=300_000&&total<=maximumIndexRows&&
+            maximumIndexRows<=1_000_000,"E_RESOURCE: bounded Core scale fixture");
+        MessageDigest characters=MessageDigest.getInstance("SHA-256"),assets=MessageDigest.getInstance("SHA-256");
+        scaleBind(characters,new JSONArray().put(namespace).put(revision));
+        scaleBind(assets,new JSONArray().put(snapshot.getString("revision")).put(snapshot.getString("queryDigest")).put(total));
+        long calls=0,roster=0,previous=-1,catalogNs=0,indexedNs=0,scanNs=0,libraryNs=0;
+        Object cursor=JSONObject.NULL;
+        do{
+            JSONObject inputs=new JSONObject().put("revision",revision).put("cursor",cursor).put("limit",pageSize);
+            String request=new JSONObject().put("method","nativeInvoke").put("operation","taxonomy.page")
+                .put("revision",revision).put("inputs",inputs).toString();
+            scaleGrant(calls++,maximumCalls);
+            long start=SystemClock.elapsedRealtimeNanos();
+            String response=file.request(request);
+            catalogNs+=SystemClock.elapsedRealtimeNanos()-start;
+            JSONObject invocation=new JSONObject(response),page=invocation.getJSONObject("result");
+            JSONArray entries=page.getJSONArray("entries"),order=new JSONArray();
+            NexusCorpusClient.require(namespace.equals(invocation.getString("namespace"))&&revision.equals(invocation.getString("revision"))&&
+                revision.equals(page.getString("revision"))&&page.getBoolean("canonical_order")&&entries.length()<=pageSize&&
+                page.getBoolean("complete")==page.isNull("next_cursor"),"E_STALE: exact signed K07 page");
+            for(int i=0;i<entries.length();i++){
+                JSONObject entry=entries.getJSONObject(i);String id=entry.getString("identity");
+                NexusCorpusClient.require(id.matches("CH[0-9]{1,18}")&&"active".equals(entry.optString("lifecycle","active"))&&
+                    Long.parseLong(id.substring(2))>previous,"E_IDENTITY: strictly ordered active Character roster");
+                previous=Long.parseLong(id.substring(2));order.put(id);roster++;
+                scaleBind(characters,new JSONArray().put(id));
+            }
+            Object next=page.get("next_cursor");
+            if(next!=JSONObject.NULL)NexusCorpusClient.require(!NexusCorpusClient.canonicalJson(next).equals(NexusCorpusClient.canonicalJson(cursor)),
+                "E_INTEGRITY: stalled Character cursor");
+            cursor=next;
+            if(entries.length()==0)continue; // A page can consist exclusively of retired records.
+            JSONObject query=new JSONObject().put("method","nativeQuery").put("operation","candidatePostings")
+                .put("revision",revision).put("candidates",entries).put("subject",subject.get("identity"))
+                .put("observations",subject.getJSONObject("observations"));
+            String indexed=null;
+            for(String mode:new String[]{"indexed","sequential"}){
+                request=query.put("mode",mode).toString();scaleGrant(calls++,maximumCalls);
+                start=SystemClock.elapsedRealtimeNanos();response=file.request(request);
+                long elapsed=SystemClock.elapsedRealtimeNanos()-start;
+                JSONObject result=new JSONObject(response);
+                NexusCorpusClient.require(revision.equals(result.getString("revision"))&&"pinned-signed-K07".equals(result.getString("canonicalAuthority"))&&
+                    result.getJSONArray("families").length()>0&&NexusCorpusClient.canonicalJson(order).equals(NexusCorpusClient.canonicalJson(result.getJSONArray("candidateOrder"))),
+                    "E_INTEGRITY: real family postings over the complete page required");
+                String observed=NexusCorpusClient.canonicalJson(new JSONArray().put(result.getJSONArray("frontier")).put(result.getJSONArray("eliminated"))
+                    .put(result.getJSONArray("families")).put(result.getJSONObject("rangeSupport")));
+                if("indexed".equals(mode)){indexed=observed;indexedNs+=elapsed;}
+                else{scanNs+=elapsed;NexusCorpusClient.require(observed.equals(indexed),"E_INTEGRITY: K07 postings disagree with exhaustive scan");}
+            }
+        }while(cursor!=JSONObject.NULL);
+        NexusCorpusClient.require(roster>=25_000&&scaleDigest(characters).equals(pins.getString("charactersSha256")),
+            "E_EVIDENCE: frozen 25,000+ Character roster required");
+        // Retain one fixed-width ID hash per bounded row, never an asset payload or original.
+        java.util.Set<java.nio.ByteBuffer> seen=new java.util.HashSet<>();
+        MessageDigest identity=MessageDigest.getInstance("SHA-256");
+        long rows=0,images=0;
+        cursor=JSONObject.NULL;
+        do{
+            scaleGrant(calls++,maximumCalls);
+            long start=SystemClock.elapsedRealtimeNanos();JSONObject page=library.page(snapshot,cursor,pageSize);
+            libraryNs+=SystemClock.elapsedRealtimeNanos()-start;
+            NexusCorpusClient.require(page.getLong("first")==rows,"E_INTEGRITY: noncontiguous imagery index");
+            JSONArray entries=page.getJSONArray("assets");
+            for(int i=0;i<entries.length();i++){
+                JSONObject asset=entries.getJSONObject(i);String id=asset.getString("assetId"),mime=asset.getString("mime");
+                NexusCorpusClient.require(seen.add(java.nio.ByteBuffer.wrap(identity.digest(id.getBytes(java.nio.charset.StandardCharsets.UTF_8)))),
+                    "E_IDENTITY: repeated Library asset");
+                scaleBind(assets,new JSONArray().put(id).put(asset.getString("assetRevision")).put(asset.getString("metadataRevision"))
+                    .put(asset.getString("originalSha256")).put(mime).put(asset.getLong("originalBytes")));
+                rows++;if(mime.regionMatches(true,0,"image/",0,6))images++;
+            }
+            cursor=page.isNull("next")?JSONObject.NULL:page.get("next");
+        }while(cursor!=JSONObject.NULL);
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("E_CANCELLED: Core scale qualification");
+        NexusCorpusClient.require(rows==total&&images>=300_000&&scaleDigest(assets).equals(pins.getString("assetsSha256"))&&
+            snapshot.getLong("expiresAtEpochMs")>System.currentTimeMillis(),"E_EVIDENCE: frozen 300,000+ image index required");
+        return new JSONObject().put("schema","asterion.core-scale-observations/1").put("namespace",namespace).put("revision",revision)
+            .put("charactersSha256",pins.getString("charactersSha256")).put("observationSha256",pins.getString("observationSha256"))
+            .put("assetsSha256",pins.getString("assetsSha256")).put("libraryRevision",snapshot.getString("revision"))
+            .put("queryDigest",snapshot.getString("queryDigest")).put("calls",calls).put("pageSize",pageSize)
+            .put("canonicalEntries",throughput(roster,catalogNs)).put("indexed",throughput(roster,indexedNs))
+            .put("exhaustive",throughput(roster,scanNs)).put("indexedAndExhaustiveAgree",true)
+            .put("allLibraryRows",rows).put("imageryIndex",throughput(images,libraryNs))
+            .put("recognitionAccuracyMeasured",false).put("originalMediaRead",false).put("trainingExecuted",false).put("acceptanceEstablished",false);
+    }
     private static JSONObject advance(Case operation,Progress trajectory,JSONObject result,JSONObject quality)throws Exception{
         JSONObject observation=new JSONObject().put("targetDeclared",operation.convergence!=null).put("competenceAcceptanceEstablished",false);
         if(!"nativeAcquisition".equals(trajectory.request.optString("method")))return observation.put("actualContinuationObserved",false);

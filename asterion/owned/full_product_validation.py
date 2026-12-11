@@ -226,6 +226,8 @@ class FullProductValidation:
                     verify_d28_route(request, task["truth"], frozen, budget)
                 from .d03_protected_theme import verify as require_d03
                 require_d03(request, task["truth"], frozen, budget)
+                from .d07_protected_fusion import OUTPUT as D07_OUTPUT, observe as observe_d07, verify as verify_d07
+                d07_fusion = verify_d07(request, task["truth"], frozen, budget)
                 from .d20_graph_replay import OUTPUT as D20_OUTPUT, observe as observe_d20_graph, verify_route as d20_graph_route
                 d20_graph=d20_graph_route(request,frozen,task["truth"])
                 from .d20_dispatch_cache import OUTPUT as D20_DISPATCH_OUTPUT, observe as observe_d20_dispatch, verify_route as d20_dispatch_route
@@ -669,6 +671,13 @@ class FullProductValidation:
                                     owner = lifetime.enter_context(MemoryOwner(budget))
                                     owner.claim(witness)
                                     decoded.records[key] = witness
+                            if side == "candidate" and d07_fusion is not None:
+                                if D07_OUTPUT in decoded.records or primary != "laboratory":
+                                    fail("invalid_observation", "An alternate source or artifact cannot impersonate the D07 independent instrument")
+                                witness = observe_d07(result, decoded.records, d07_fusion, budget)
+                                owner = lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[D07_OUTPUT] = witness
                             if side == "candidate" and d17_released is not None:
                                 if D17_OUTPUT in decoded.records or primary != d17_released["role"]:
                                     fail("invalid_observation", "An artifact or alternate file cannot substitute the released D17 invocation")
