@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
+  "sourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4165,6 +4165,84 @@
           "asterion/owned/wp04_d19_qualification.py",
           "asterion/owned/wp04_d19_producer.py",
           "tests/test_wp04_d19_qualification.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1416": {
+    "sourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
+    "baseline": "db5f8fe05d9078124f1a02e0da4172b7355657e3",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Seven changed Python sources parsed as AST without imports or tests. Exact Rust source and anchoring reviewed; no compilation. Coverage rows verified against controlling text and actual connected source.",
+    "partial": {
+      "requirements": 85,
+      "architectureDecisions": 75,
+      "annexA": 77
+    },
+    "structural": {
+      "architectureDecisions": [
+        "ARC-01",
+        "ARC-09",
+        "ARC-17",
+        "NCA-01",
+        "NCA-10"
+      ],
+      "annexA": [
+        "AnnexA-L973"
+      ],
+      "scope": "literal structural source only, unexecuted"
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "For admitted BMP, GIF and WebP still originals, image.describe now streams and authenticates the exact container and returns only a checked presentation extent from shared codec parsing. It does not allocate/decode a raster before the actual selected-window producer; selected windows keep separate entropy/pixel validation.",
+        "limit": "No new format; malformed pixel encoding is not certified by extent mode. Complete compressed audio/video producer/corpus source coverage and empirical corpus qualification remain separate.",
+        "source": [
+          "native/src/owned_bmp_conditioning.rs",
+          "native/src/owned_video.rs",
+          "native/src/owned_image_resource.rs",
+          "asterion/owned/image_window_native.py",
+          "native/src/owned_gif_conditioning.rs",
+          "native/src/owned_webp_conditioning.rs",
+          "tests/test_native_study_images.py"
+        ]
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "The K06 native study viewer now reopens both signed original raster animation clocks, checks their actual overlap and signed offset, and renders simultaneous common playback and seek without resampling or per-side wrapping. D08 independently checks the actual learned PNG canvas, positive-alpha visibility and nonuniform visible RGBA alongside exact morphology binding.",
+        "limit": "The paired route is admitted 2D raster only, not GLB or sub-ms alignment. General feature-changing supports and independent full-body anatomical and artistic acceptance remain open.",
+        "source": [
+          "asterion/owned/wp04_d08_qualification.py",
+          "native/src/neutral_view/studies.rs",
+          "native/src/neutral_view.rs",
+          "tests/test_native_study_images.py"
+        ]
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "Reconciled the existing private 16-profile bootstrap: authorized Knowledge originals, exactly acquired independent Executable registry, E09 last with no foreign Executable competence, and exact signed semantic readback before another stage. Verified generic Android JNI dispatch to the bounded baseline-preserving startExperiment entry.",
+        "limit": "No initial file prepared, no standalone learning UI claimed, and complete derivative-specific autonomous production/reuse and held-out comparisons remain open.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "native/src/native_session.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/android/src/org/asterion/runtime/NativePackage.java"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "The independent fixed D19 worked numeric scope now derives interval certificates from exact rational arithmetic and bounds actual old/new batch position and velocity and separately observed differences.",
+        "limit": "Existing author-only refusal is not actual incompatible candidate admission. D19 source still must feed a real failed/reduced-role or excess-error proposed replacement into protected cutover and verify old service, not just independently issue a malformed role. D17 synthesis and other D/G routes remain open.",
+        "source": [
+          "asterion/owned/wp04_replacement_observation.py",
+          "asterion/owned/wp04_d19_qualification.py",
+          "asterion/owned/d19_numerical_certificate.py",
+          "tests/test_d19_numerical_certificate.py"
         ]
       }
     ]

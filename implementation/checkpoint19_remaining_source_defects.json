@@ -210,6 +210,21 @@
           "native/android/src/org/asterion/runtime/NexusAcquisition.java",
           "native/android/tests/org/asterion/runtime/NexusCorpusStorageBudgetTest.java"
         ]
+      },
+      "connectedSourceCorrections20261211_1416": {
+        "sourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
+        "scope": "ASRC-007",
+        "outcome": "For admitted BMP, GIF and WebP still originals, image.describe now streams and authenticates the exact container and returns only a checked presentation extent from shared codec parsing. It does not allocate/decode a raster before the actual selected-window producer; selected windows keep separate entropy/pixel validation.",
+        "limit": "No new format; malformed pixel encoding is not certified by extent mode. Complete compressed audio/video producer/corpus source coverage and empirical corpus qualification remain separate.",
+        "source": [
+          "native/src/owned_bmp_conditioning.rs",
+          "native/src/owned_video.rs",
+          "native/src/owned_image_resource.rs",
+          "asterion/owned/image_window_native.py",
+          "native/src/owned_gif_conditioning.rs",
+          "native/src/owned_webp_conditioning.rs",
+          "tests/test_native_study_images.py"
+        ]
       }
     },
     {
@@ -459,6 +474,18 @@
           "native/src/owned_mechanics_cartesian_face_slide.rs",
           "asterion/owned/wp04_d08_qualification.py",
           "asterion/owned/checkpoint19_wp04_scenarios.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1416": {
+        "sourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
+        "scope": "ASRC-008",
+        "outcome": "The K06 native study viewer now reopens both signed original raster animation clocks, checks their actual overlap and signed offset, and renders simultaneous common playback and seek without resampling or per-side wrapping. D08 independently checks the actual learned PNG canvas, positive-alpha visibility and nonuniform visible RGBA alongside exact morphology binding.",
+        "limit": "The paired route is admitted 2D raster only, not GLB or sub-ms alignment. General feature-changing supports and independent full-body anatomical and artistic acceptance remain open.",
+        "source": [
+          "asterion/owned/wp04_d08_qualification.py",
+          "native/src/neutral_view/studies.rs",
+          "native/src/neutral_view.rs",
+          "tests/test_native_study_images.py"
         ]
       }
     },
@@ -742,6 +769,18 @@
         "limit": "Requires separate owner execution grant, actual content and independently enrolled evidence; no files trained or acquired in this phase.",
         "source": [
           "native/src/native_learning_cycle.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1416": {
+        "sourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
+        "scope": "ASRC-012",
+        "outcome": "Reconciled the existing private 16-profile bootstrap: authorized Knowledge originals, exactly acquired independent Executable registry, E09 last with no foreign Executable competence, and exact signed semantic readback before another stage. Verified generic Android JNI dispatch to the bounded baseline-preserving startExperiment entry.",
+        "limit": "No initial file prepared, no standalone learning UI claimed, and complete derivative-specific autonomous production/reuse and held-out comparisons remain open.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "native/src/native_session.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/android/src/org/asterion/runtime/NativePackage.java"
         ]
       }
     },
@@ -1044,6 +1083,18 @@
           "asterion/owned/wp04_d19_qualification.py",
           "asterion/owned/wp04_d19_producer.py",
           "tests/test_wp04_d19_qualification.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1416": {
+        "sourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
+        "scope": "ASRC-013",
+        "outcome": "The independent fixed D19 worked numeric scope now derives interval certificates from exact rational arithmetic and bounds actual old/new batch position and velocity and separately observed differences.",
+        "limit": "Existing author-only refusal is not actual incompatible candidate admission. D19 source still must feed a real failed/reduced-role or excess-error proposed replacement into protected cutover and verify old service, not just independently issue a malformed role. D17 synthesis and other D/G routes remain open.",
+        "source": [
+          "asterion/owned/wp04_replacement_observation.py",
+          "asterion/owned/wp04_d19_qualification.py",
+          "asterion/owned/d19_numerical_certificate.py",
+          "tests/test_d19_numerical_certificate.py"
         ]
       }
     }
@@ -1458,7 +1509,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
+    "reviewedSourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -2284,6 +2335,29 @@
     "connectedSourceCorrections20261211_1410": {
       "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
       "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1416": {
+      "sourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
+      "sourceComplete": false,
+      "structural": {
+        "architectureDecisions": [
+          "ARC-01",
+          "ARC-09",
+          "ARC-17",
+          "NCA-01",
+          "NCA-10"
+        ],
+        "annexA": [
+          "AnnexA-L973"
+        ],
+        "scope": "literal structural source only, unexecuted"
+      },
+      "partial": {
+        "requirements": 85,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
