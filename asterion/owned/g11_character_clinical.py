@@ -192,7 +192,9 @@ def capture(steps, scope, runner, role, artifacts, namespace, revision):
     profile = _page(values["clinical-profile"], scope["profileObject"], namespace, revision)
     domain = profile["payload"].get("data", {}).get("character", {})
     reps = domain.get("identity", {}).get("representations", {})
-    if profile["type"] != "asterion:profile" or reps.get("clinical") != scope["object"] or scope["peer"] not in reps.values():
+    if (profile.get("type") != "asterion:profile" or not isinstance(reps, dict)
+            or reps.get("clinical") != scope["object"] or not _token(reps.get("canonical"))
+            or reps["canonical"] == scope["object"] or scope["peer"] not in reps.values()):
         _fail("A canonical picture, copied crop or foreign object may not replace the signed clinical role")
     native_plate = _page(values["clinical-native"], scope["object"], namespace, revision)["payload"]
     _owned_drawing(native_plate, scope, runner.budget)
