@@ -133,6 +133,104 @@ fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBoo
     Tensor::new(shape,values)
 }
 
+/// Collect only this call's successful updates. Fold them into the established
+/// sorted checkpoint arrays once at publication, not once per optimizer step.
+#[derive(Default)]
+struct LineageBatch { rows:BTreeMap<String,LineageDelta>, held:u64 }
+#[derive(Default)]
+struct LineageDelta { roots:BTreeSet<String>, objectives:BTreeSet<String>, held:u64 }
+fn lineage_work(key:&str,entries:usize,b:&mut Budget,c:&AtomicBool)->Result<()> {
+    let levels=u64::from(usize::BITS-(entries|1).leading_zeros())+1;
+    let work=(key.len()as u64).checked_add(1).and_then(|n|n.checked_mul(levels*16))
+        .ok_or("E_LIMIT: acquisition lineage comparison work")?;
+    b.charge(work,c)
+}
+fn add_lineage(set:&mut BTreeSet<String>,key:&str,b:&mut Budget,c:&AtomicBool)->Result<u64>{
+    lineage_work(key,set.len(),b,c)?;
+    if set.contains(key){return Ok(0);}
+    let growth=(key.len()as u64).checked_add(256).ok_or("E_LIMIT: acquisition lineage key")?;
+    b.reserve(growth)?;
+    set.insert(key.to_owned());Ok(growth)
+}
+impl LineageBatch{
+    fn record(&mut self,name:&str,a:&mut Value,evidence:&Value,objective:&str,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let updates=a["updates"].as_u64().ok_or("E_INTEGRITY: acquisition update count")?.checked_add(1).ok_or("E_LIMIT: acquisition updates")?;
+        lineage_work(name,self.rows.len(),b,c)?;
+        if !self.rows.contains_key(name){
+            let held=(name.len()as u64).checked_add(1024).ok_or("E_LIMIT: acquisition parameter lineage")?;
+            b.reserve(held)?;
+            self.held=self.held.checked_add(held).ok_or("E_LIMIT: acquisition lineage residency")?;
+            self.rows.insert(name.to_owned(),LineageDelta{held,..LineageDelta::default()});
+        }
+        let row=self.rows.get_mut(name).ok_or("E_INVARIANT: acquisition parameter delta")?;
+        let mut growth=0u64;
+        for value in evidence.as_array().ok_or("E_EVIDENCE: actual evidence roots")?{
+            let key=value.as_str().ok_or("E_EVIDENCE: evidence identity")?;
+            growth=growth.checked_add(add_lineage(&mut row.roots,key,b,c)?).ok_or("E_LIMIT: acquisition lineage growth")?;
+        }
+        growth=growth.checked_add(add_lineage(&mut row.objectives,objective,b,c)?).ok_or("E_LIMIT: acquisition lineage growth")?;
+        row.held=row.held.checked_add(growth).ok_or("E_LIMIT: acquisition parameter lineage residency")?;
+        self.held=self.held.checked_add(growth).ok_or("E_LIMIT: acquisition lineage residency")?;
+        a["updates"]=json!(updates);Ok(())
+    }
+    fn finish(&mut self,name:&str,a:&mut Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let Some(row)=self.rows.remove(name) else{return Ok(());};
+        let LineageDelta{roots,objectives,held}=row;
+        let old=crate::native_program::value_bytes(a,b.max_bytes,0)?;
+        // The working generation owns these arrays; move their strings instead
+        // of cloning prior hashes or touching the read-only input checkpoint.
+        let retained=b.with_live_scope(|b|{
+            for (key,mut joined) in [("evidence",roots),("objectives",objectives)]{
+                let prior=a[key].as_array().ok_or("E_INTEGRITY: prior acquisition lineage")?;
+                let count=prior.len().checked_add(joined.len()).ok_or("E_LIMIT: exact acquisition lineage extent")?;
+                let mut ordered=true;let mut previous=None;
+                for value in prior{
+                    let current=value.as_str().ok_or("E_INTEGRITY: prior lineage identity")?;
+                    b.charge((current.len()as u64).checked_add(1).ok_or("E_LIMIT: lineage validation work")?,c)?;
+                    if previous.is_some_and(|p:&str|p>=current){ordered=false;}
+                    previous=Some(current);
+                }
+                b.reserve(bytes(count,std::mem::size_of::<Value>()as u64)?.checked_add(1024)
+                    .ok_or("E_LIMIT: checkpoint lineage join workspace")?)?;
+                let Value::Array(prior)=a[key].take() else{return Err("E_INTEGRITY: prior acquisition lineage".into());};
+                let mut values=Vec::with_capacity(count);
+                if ordered{
+                    // The normal checkpoint path is a linear sorted merge.
+                    let mut advance=joined.into_iter().peekable();
+                    for existing in prior{
+                        let current=existing.as_str().ok_or("E_INTEGRITY: prior lineage identity")?;
+                        while let Some(incoming)=advance.peek(){
+                            b.charge((current.len().min(incoming.len())as u64).checked_add(1).ok_or("E_LIMIT: lineage merge work")?,c)?;
+                            match incoming.as_str().cmp(current){
+                                std::cmp::Ordering::Less=>values.push(Value::String(advance.next().ok_or("E_INVARIANT: lineage merge cursor")?)),
+                                std::cmp::Ordering::Equal=>{advance.next();break;}
+                                std::cmp::Ordering::Greater=>break,
+                            }
+                        }
+                        b.charge(1,c)?;values.push(existing);
+                    }
+                    for value in advance{b.charge(1,c)?;values.push(Value::String(value));}
+                }else{
+                    // Legacy fixtures and imported predecessors can contain
+                    // unordered or duplicate roots: preserve set semantics.
+                    b.reserve(bytes(prior.len(),256)?)?;
+                    for value in prior{
+                        let Value::String(value)=value else{return Err("E_INTEGRITY: prior lineage identity".into());};
+                        lineage_work(&value,joined.len(),b,c)?;
+                        joined.insert(value);
+                    }
+                    for value in joined{b.charge(1,c)?;values.push(Value::String(value));}
+                }
+                a[key]=Value::Array(values);
+            }
+            crate::native_program::value_bytes(a,b.max_bytes,0)
+        })?;
+        b.release(old.checked_add(held).ok_or("E_LIMIT: retired acquisition lineage")?);
+        b.reserve(retained)?;
+        self.held=self.held.checked_sub(held).ok_or("E_INVARIANT: acquisition lineage settlement")?;Ok(())
+    }
+}
+
 struct Parameter { tensor:Tensor, first:Vec<f64>, second:Vec<f64>, step:u64, acquisition:Value }
 struct Tape { values:BTreeMap<String,Tensor>, gradients:BTreeMap<String,Vec<f64>>, reached:BTreeSet<String> }
 
@@ -333,9 +431,12 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
                     let first=load(&saved["first"],b)?;let second=load(&saved["second"],b)?;
                     if second.iter().any(|value|*value<0.0){return Err("E_INTEGRITY: nonnegative actual Adam second moments".into());}
                     (first,second,saved["step"].as_u64().ok_or("E_INTEGRITY: optimizer step")?)}else{(vec![0.0;n],vec![0.0;n],0)}}else{(Vec::new(),Vec::new(),0)};
-            let acquisition=saved.map(|row|row["acquisition"].clone()).unwrap_or_else(||descriptor.get("acquisition").cloned().unwrap_or_else(||json!({"updates":0,"evidence":[],"objectives":[]})));
-            if acquisition["updates"].as_u64().is_none()||!acquisition["evidence"].is_array()||!acquisition["objectives"].is_array(){return Err("E_INTEGRITY: actual parameter acquisition lineage".into());}
-            b.reserve(crate::native_program::value_bytes(&acquisition,b.max_bytes,0)?)?;
+            let empty=json!({"updates":0,"evidence":[],"objectives":[]});
+            let a=saved.map(|row|&row["acquisition"]).or_else(||descriptor.get("acquisition")).unwrap_or(&empty);
+            if a["updates"].as_u64().is_none()||!a["evidence"].is_array()||!a["objectives"].is_array(){return Err("E_INTEGRITY: actual parameter acquisition lineage".into());}
+            let amount=crate::native_program::value_bytes(a,b.max_bytes,0)?;
+            b.reserve(amount)?;b.charge(amount,c)?;
+            let acquisition=a.clone();
             parameters.insert(name.clone(),Parameter{tensor,first,second,step,acquisition});
         }}
         if !checkpoint.is_null()&&checkpoint["parameters"].as_object().is_none_or(|rows|rows.len()!=trainable.len()){
@@ -384,17 +485,17 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         let actual=samples.iter().chain(batch.into_iter().flat_map(|bank|bank.rows.values().map(Arc::as_ref)));
         let last_memory=actual.map(|sample|crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)).collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0);
         b.reserve(last_memory.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained actual acquisition observation")?)?;
-        let mut last=Value::Null;let mut changed=BTreeSet::new();
+        let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
         for step in start..end{
             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
             let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).map(Arc::as_ref).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
                 else{&samples[rows[usize::try_from(ordinal)?]]};
             if let Some(disk)=disk.as_mut(){
-                last=disk.step(graph,stage,sample,step,ordinal,&trainable,declarations,source,parse,[rate,decay,beta1,beta2,epsilon,clipping],&mut changed,b,c)?;
+                last=disk.step(graph,stage,sample,step,ordinal,&trainable,declarations,source,parse,[rate,decay,beta1,beta2,epsilon,clipping],&mut changed,&mut lineage,b,c)?;
                 cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
             }
-            let frame=b.live_bytes;let mut retained_growth=0u64;
+            let frame=b.live_bytes;let before=lineage.held;
             let result=(||->Result<Value>{
                 let mut data=BTreeMap::new();for(input,location)in stage["inputs"].as_object().ok_or("E_MODEL: stage input bindings")?{
                     let pointer=location.as_str().ok_or("E_MODEL: actual sample input pointer")?;let value=sample["fields"].pointer(pointer).ok_or("E_EVIDENCE: required actual native sample field missing")?;
@@ -428,9 +529,6 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
                 let scale=(clipping/(norm+1e-6)).min(1.0);let objective_digest=hash_value("native-acquisition-objectives",&json!({"graph":stage["graph"],"objectives":stage["objectives"]}),b,c)?;
                 for(name,gradient)in gradients{
                     let parameter=parameters.get_mut(&name).ok_or("E_INVARIANT: selected parameter state")?;
-                    let lineage_before=crate::native_program::value_bytes(&parameter.acquisition,b.max_bytes,0)?;
-                    let growth=crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)?.checked_add(2048).ok_or("E_LIMIT: actual acquisition lineage growth")?;
-                    b.reserve(lineage_before.checked_mul(3).and_then(|n|n.checked_add(growth)).ok_or("E_LIMIT: lineage copy workspace")?)?;
                     parameter.step=parameter.step.checked_add(1).ok_or("E_LIMIT: optimizer step")?;
                     let correction1=1.0-libm::pow(beta1,parameter.step as f64);let correction2=1.0-libm::pow(beta2,parameter.step as f64);
                     let accelerated=crate::native_acceleration::adamw(&mut parameter.tensor.values,&mut parameter.first,&mut parameter.second,&gradient,
@@ -444,30 +542,30 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
                     }
                     b.acceleration.record_reference("adamw","update",update_started.elapsed().as_nanos().min(u64::MAX as u128)as u64,bytes(gradient.len(),32)?);}
                     b.charge(bytes(gradient.len(),32)?,c)?;
-                    parameter.acquisition["updates"]=json!(parameter.acquisition["updates"].as_u64().ok_or("E_INTEGRITY: acquisition update count")?.checked_add(1).ok_or("E_LIMIT: acquisition updates")?);
-                    let mut evidence=parameter.acquisition["evidence"].as_array().ok_or("E_INTEGRITY: prior actual evidence")?.clone();evidence.extend(sample["evidence"].as_array().ok_or("E_EVIDENCE: actual evidence roots")?.iter().cloned());
-                    let mut roots=BTreeSet::new();for value in evidence{roots.insert(value.as_str().ok_or("E_EVIDENCE: evidence identity")?.to_owned());}parameter.acquisition["evidence"]=json!(roots);
-                    let mut objectives=parameter.acquisition["objectives"].as_array().ok_or("E_INTEGRITY: prior objective lineage")?.iter().map(|value|value.as_str().map(str::to_owned).ok_or("E_INTEGRITY: actual objective digest")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
-                    objectives.insert(objective_digest.clone());parameter.acquisition["objectives"]=json!(objectives);
-                    retained_growth=retained_growth.checked_add(crate::native_program::value_bytes(&parameter.acquisition,b.max_bytes,0)?.saturating_sub(lineage_before)).ok_or("E_LIMIT: retained acquisition lineage")?;changed.insert(name);
+                    lineage.record(&name,&mut parameter.acquisition,&sample["evidence"],&objective_digest,b,c)?;
+                    changed.insert(name);
                 }
                 Ok(json!({"step":step+1,"stage":name,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":objective_digest}))
-            })();b.live_bytes=frame;b.reserve(retained_growth)?;last=result?;cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);
+            })();b.live_bytes=frame;last=result?;
+            b.reserve(lineage.held.checked_sub(before).ok_or("E_INVARIANT: retained lineage grew during update")?)?;
+            cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);
         }
         let complete=end==steps;
         if complete&&trainable.iter().any(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)==0}else{parameters[name].step==0}){return Err("E_INCOMPLETE: declared acquisition never updated every selected parameter".into());}
         if complete{changed=trainable.iter().filter(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)>0}else{parameters[*name].step>0}).cloned().collect();}
         let mut saved=if let Some(disk)=disk.take(){disk.into_rows()}else{serde_json::Map::new()};
-        for(name,parameter)in &parameters{
-            if !trainable.contains(name){continue;}
-            let tensor=if let Some(storage)=storage{storage.save_f32(&parameter.tensor,b,c)?}else{tensor_record(&parameter.tensor,b,c)?};
-            b.reserve(crate::native_program::value_bytes(&parameter.acquisition,b.max_bytes,0)?.checked_mul(2).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: acquisition checkpoint lineage")?)?;
-            let mut row=json!({"step":parameter.step,"acquisition":parameter.acquisition});row["tensor"]=tensor;
-            if trainable.contains(name){for(name,values)in [("first",&parameter.first),("second",&parameter.second)]{
-                row[name]=if let Some(storage)=storage{storage.save_f64(values,&parameter.tensor.shape,b,c)?}else{slot_record(values,&parameter.tensor.shape,b,c)?};
-            }}
-            saved.insert(name.clone(),row);
+        for (name,row) in &mut saved{lineage.finish(name,&mut row["acquisition"],b,c)?;}
+        for(name,mut parameter)in parameters{
+            if !trainable.contains(&name){continue;}
+            lineage.finish(&name,&mut parameter.acquisition,b,c)?;
+            let tensor=tensor_record(&parameter.tensor,b,c)?;
+            let first=slot_record(&parameter.first,&parameter.tensor.shape,b,c)?;
+            let second=slot_record(&parameter.second,&parameter.tensor.shape,b,c)?;
+            b.reserve(4096)?;
+            let mut row=json!({"step":parameter.step});row["acquisition"]=parameter.acquisition;row["tensor"]=tensor;row["first"]=first;row["second"]=second;
+            saved.insert(name,row);
         }
+        if lineage.held!=0||!lineage.rows.is_empty(){return Err("E_INVARIANT: unclaimed checkpoint lineage delta".into());}
         let mut checkpoint=json!({"schema":"asterion.native-acquisition-checkpoint/1","sourceRevision":inputs["revision"],"program":program_digest,
             "recipe":recipe_digest,"samples":sample_digest,"step":end,"cursors":cursors,
             "numericalPolicy":{"reference":"native-f32-edges-f64-adjoints-adamw-v1","acceleration":program.get("accelerationPolicy").or_else(||program["policy"].get("acceleration"))}});
@@ -484,6 +582,26 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
 #[cfg(test)]
 pub(crate) mod tests{
     use super::*;
+    #[test]
+    fn exact_lineage_batch_mixes_legacy_roots_and_isolates_updated_parameters(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let mut a=json!({"updates":7,"evidence":["z","c","z"],"objectives":["legacy"],"preserve":"authority"});
+        let mut other=json!({"updates":2,"evidence":["untouched"],"objectives":["legacy"]});
+        let mut lineage=LineageBatch::default();
+        for row in [&a,&other]{b.reserve(crate::native_program::value_bytes(row,b.max_bytes,0).unwrap()).unwrap();}
+        lineage.record("weight",&mut a,&json!(["c","a","a"]),"fresh",&mut b,&c).unwrap();
+        let held=lineage.held;
+        lineage.record("weight",&mut a,&json!(["c","a"]),"fresh",&mut b,&c).unwrap();
+        assert_eq!(held,lineage.held);
+        lineage.record("bias",&mut other,&json!(["touch","untouched"]),"fresh",&mut b,&c).unwrap();
+        assert_eq!(a["evidence"],json!(["z","c","z"]));
+        lineage.finish("weight",&mut a,&mut b,&c).unwrap();
+        lineage.finish("bias",&mut other,&mut b,&c).unwrap();
+        assert_eq!(a,json!({"updates":9,"evidence":["a","c","z"],"objectives":["fresh","legacy"],"preserve":"authority"}));
+        assert_eq!(other,json!({"updates":3,"evidence":["touch","untouched"],"objectives":["fresh","legacy"]}));
+        assert_eq!(lineage.held,0);
+        assert!(lineage.rows.is_empty());
+    }
     pub(crate) struct Parents;
     impl ParameterSource for Parents{
         fn load(&self,name:&str,descriptor:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{

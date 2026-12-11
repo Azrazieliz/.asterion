@@ -65,6 +65,10 @@ fn evidence_record(store:&dyn CheckpointStorage,raw:&Value,signature:&Value,expe
         }Ok(out)
     },b,c)
 }
+fn numerical_meta<'a>(records:impl IntoIterator<Item=&'a Value>,b:&Budget)->Result<u64>{
+    records.into_iter().try_fold(0u64,|size,record|
+        size.checked_add(crate::native_program::value_bytes(record,b.max_bytes,0)?).ok_or_else(||"E_LIMIT: streamed optimizer metadata".into()))
+}
 fn lineage(row:&Value)->Result<()>{
     let a=&row["acquisition"];
     if row["step"].as_u64().is_none()||a["updates"].as_u64().is_none()||!a["evidence"].is_array()||!a["objectives"].is_array(){return Err("E_INTEGRITY: actual streamed acquisition lineage".into());}Ok(())
@@ -90,10 +94,11 @@ impl<'a> Parameters<'a>{
                     }
                     if ["tensor","first","second"].iter().all(|key|prior[*key]["nativeSpans"].is_array()){
                         for key in ["tensor","first","second"]{store.validate_record(&prior[key],key=="second",b,c)?;}
-                        b.reserve(meta(prior,b)?)?;return Ok(prior.clone());
+                        let m=meta(prior,b)?;b.reserve(m)?;b.charge(m,c)?;return Ok(prior.clone());
                     }
                     // Read legacy inline checkpoint fields one at a time; no migration
                     // or canonical write. The returned private checkpoint uses spans.
+                    let m=meta(&prior["acquisition"],b)?;b.reserve(m)?;b.charge(m,c)?;
                     let mut row=json!({"step":prior["step"],"acquisition":prior["acquisition"]});
                     row["tensor"]=b.with_live_scope(|b|{
                         let t=if prior["tensor"]["nativeSpans"].is_array(){load32(store,&prior["tensor"],b,c)?}
@@ -118,7 +123,10 @@ impl<'a> Parameters<'a>{
                     }
                 })?;
                 let zero=b.with_live_scope(|b|store.zero_f64(&shape,b,c))?;
-                let a=d.get("acquisition").cloned().unwrap_or_else(||json!({"updates":0,"evidence":[],"objectives":[]}));
+                let empty=json!({"updates":0,"evidence":[],"objectives":[]});
+                let a=d.get("acquisition").unwrap_or(&empty);
+                let m=meta(a,b)?;b.reserve(m)?;b.charge(m,c)?;
+                let a=a.clone();
                 let row=json!({"step":0,"acquisition":a,"tensor":tensor,"first":zero,"second":zero});lineage(&row)?;Ok(row)
             })?;
             let m=meta(&row,b)?;b.reserve(m)?;held=held.checked_add(m).ok_or("E_LIMIT: streamed checkpoint metadata")?;rows.insert(name.clone(),row);
@@ -268,8 +276,8 @@ impl<'a> Parameters<'a>{
         self.store.retain_live(&live,b,c)
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn step(&mut self,graph:&Value,stage:&Value,sample:&Value,step:u64,ordinal:u64,trainable:&BTreeSet<String>,catalog:&Rows,source:&dyn ParameterSource,parse:&Parse<'_>,controls:[f64;6],changed:&mut BTreeSet<String>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-        let base=b.live_bytes;let previous=self.held;
+    pub(super) fn step(&mut self,graph:&Value,stage:&Value,sample:&Value,step:u64,ordinal:u64,trainable:&BTreeSet<String>,catalog:&Rows,source:&dyn ParameterSource,parse:&Parse<'_>,controls:[f64;6],changed:&mut BTreeSet<String>,lineage:&mut LineageBatch,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let base=b.live_bytes;let previous=self.held;let before=lineage.held;
         let result=(||->Result<Value>{
             if graph["version"]!=1||graph["origin"]!="asterion-developed"{return Err("E_MODEL: owned typed graph required for streamed acquisition".into());}
             let signatures=graph["inputs"].as_object().ok_or("E_MODEL: acquisition graph inputs")?;
@@ -439,20 +447,16 @@ impl<'a> Parameters<'a>{
             for name in merged.keys().cloned().collect::<Vec<_>>(){
                 let record=merged.get(&name).ok_or("E_INVARIANT: exact staged gradient")?;
                 let old=self.rows.get(&name).ok_or("E_INVARIANT: streamed selected parameter state")?;
-                let next=b.with_live_scope(|b|{
-                    let next_step=old["step"].as_u64().ok_or("E_INTEGRITY: optimizer step")?.checked_add(1).ok_or("E_LIMIT: optimizer step")?;
-                    let c1=1.0-libm::pow(beta1,next_step as f64);let c2=1.0-libm::pow(beta2,next_step as f64);
-                    let [tensor,first,second]=self.store.update_adamw(old,record,[rate,decay,beta1,beta2,epsilon,0.0,scale,c1,c2],b,c)?;
-                    let mut a=old["acquisition"].clone();b.reserve(meta(&a,b)?.checked_mul(4).ok_or("E_LIMIT: acquisition lineage")?)?;
-                    a["updates"]=json!(a["updates"].as_u64().ok_or("E_INTEGRITY: acquisition update count")?.checked_add(1).ok_or("E_LIMIT: acquisition updates")?);
-                    let mut evidence=BTreeSet::new();for v in a["evidence"].as_array().ok_or("E_INTEGRITY: prior evidence")?.iter().chain(sample["evidence"].as_array().ok_or("E_EVIDENCE: sample roots")?){evidence.insert(v.as_str().ok_or("E_EVIDENCE: evidence identity")?.to_owned());}
-                    a["evidence"]=json!(evidence);
-                    let mut objectives=a["objectives"].as_array().ok_or("E_INTEGRITY: prior objectives")?.iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_INTEGRITY: objective digest")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
-                    objectives.insert(digest.clone());a["objectives"]=json!(objectives);
-                    Ok(json!({"step":next_step,"acquisition":a,"tensor":tensor,"first":first,"second":second}))
-                })?;
-                let new_m=meta(&next,b)?;let old_m=meta(old,b)?;b.reserve(new_m)?;
-                self.rows.insert(name.clone(),next);b.release(old_m);self.held=self.held.checked_sub(old_m).and_then(|v|v.checked_add(new_m)).ok_or("E_LIMIT: retained checkpoint metadata")?;
+                let next_step=old["step"].as_u64().ok_or("E_INTEGRITY: optimizer step")?.checked_add(1).ok_or("E_LIMIT: optimizer step")?;
+                let old_m=numerical_meta([&old["tensor"],&old["first"],&old["second"]],b)?;
+                let c1=1.0-libm::pow(beta1,next_step as f64);let c2=1.0-libm::pow(beta2,next_step as f64);
+                let next=b.with_live_scope(|b|self.store.update_adamw(old,record,[rate,decay,beta1,beta2,epsilon,0.0,scale,c1,c2],b,c))?;
+                let new_m=numerical_meta(next.iter(),b)?;b.reserve(new_m)?;
+                let row=self.rows.get_mut(&name).ok_or("E_INVARIANT: streamed selected parameter state")?;
+                lineage.record(&name,&mut row["acquisition"],&sample["evidence"],&digest,b,c)?;
+                let [tensor,first,second]=next;
+                row["step"]=json!(next_step);row["tensor"]=tensor;row["first"]=first;row["second"]=second;
+                b.release(old_m);self.held=self.held.checked_sub(old_m).and_then(|v|v.checked_add(new_m)).ok_or("E_LIMIT: retained checkpoint metadata")?;
                 changed.insert(name.clone());remove(&mut merged,&name,b)?;
             }
             self.prune(&values,&gradients,&merged,b,c)?;
@@ -461,7 +465,9 @@ impl<'a> Parameters<'a>{
         // On error the caller aborts the invocation; no output checkpoint is
         // published. The signed input generation remains intact.
         b.live_bytes=base;
+        let result=result?;
         if self.held>=previous{b.reserve(self.held-previous)?;}else{b.release(previous-self.held);}
-        result
+        b.reserve(lineage.held.checked_sub(before).ok_or("E_INVARIANT: retained lineage grew during update")?)?;
+        Ok(result)
     }
 }
