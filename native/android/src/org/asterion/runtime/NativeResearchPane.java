@@ -9,6 +9,7 @@ import android.widget.*;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
@@ -23,6 +24,8 @@ final class NativeResearchPane implements AutoCloseable {
     private final NativePackage file;
     private final ExecutorService worker;
     private final Consumer<Exception> failure;
+    private final ResearchRunPointers pointers;
+    private final ArrayList<AlertDialog> reviewDialogs=new ArrayList<>();
     private AlertDialog dialog,launch;
     private LinearLayout body;
     private JSONObject state,scope;
@@ -37,6 +40,7 @@ final class NativeResearchPane implements AutoCloseable {
     private boolean previewPending;
     NativeResearchPane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> failure){
         this.view=view;this.file=file;this.worker=worker;this.failure=failure;
+        pointers=new ResearchRunPointers(view.getContext());
     }
     private Context context(){return view.getContext();}
     private LinearLayout column(){LinearLayout layout=new LinearLayout(context());layout.setOrientation(1);return layout;}
@@ -51,7 +55,8 @@ final class NativeResearchPane implements AutoCloseable {
         if(scope==null||!file.hasResearchWorkspace())throw new IOException("E_AUTHORITY: exact research opening capability required");
         request.put("namespace",scope.getString("namespace")).put("consumerRevision",scope.getString("revision"));
         JSONObject result=new JSONObject(file.request(request.put("method","nativeResearch").toString()));
-        if(!"asterion.native-research/1".equals(result.optString("protocol"))||!request.getString("run").equals(result.optString("run"))||result.optLong("sequence",-1)<0)
+        if(!matchesReport(result,scope)||!request.getString("run").equals(result.optString("run"))||
+            result.optLong("sequence",-1)<request.optLong("expectedSequence",-1))
             throw new IOException("E_INTEGRITY: exact native research result");
         return result;
     }
@@ -64,6 +69,17 @@ final class NativeResearchPane implements AutoCloseable {
     private boolean sameScope(JSONObject actual,JSONObject expected){
         return expected!=null&&"asterion.research-view/1".equals(expected.optString("protocol"))&&expected.optBoolean("available")
             &&actual.optString("namespace").equals(expected.optString("namespace"))&&actual.optString("revision").equals(expected.optString("revision"));
+    }
+    static boolean matchesReport(JSONObject actual,JSONObject grant){
+        return actual!=null&&grant!=null&&"asterion.native-research/1".equals(actual.optString("protocol"))&&
+            "asterion.research-view/1".equals(grant.optString("protocol"))&&grant.optBoolean("available")&&
+            ResearchRunPointers.validRun(actual.optString("run"))&&actual.optLong("sequence",-1)>=0&&
+            !grant.optString("namespace").isEmpty()&&!grant.optString("revision").isEmpty()&&
+            grant.optString("namespace").equals(actual.optString("producer"))&&
+            grant.optString("revision").equals(actual.optString("producerRevision"));
+    }
+    private String pointerScope()throws Exception{
+        return ResearchRunPointers.scope(scope.getString("namespace"),scope.getString("revision"));
     }
     private boolean reviewAllowed(){
         return scope!=null&&scope.optBoolean("ownerSubmission")&&state!=null&&"review".equals(state.optString("phase"))&&!state.optBoolean("recoveryRequiresReplan");
@@ -78,7 +94,7 @@ final class NativeResearchPane implements AutoCloseable {
         }catch(Exception e){view.post(()->{busy=false;error(e);});}});
     }
     private void launchForm(){
-        if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();
+        retireChoices();if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();
         LinearLayout form=column();EditText ref=field(form,"Series title or exact SE identifier"),locale=field(form,"Research language/locale");
         locale.setText(java.util.Locale.getDefault().toLanguageTag());EditText resume=field(form,"Existing research run ID (to reopen)");
         text(form,"Research suggestions do not establish canonical or operational Knowledge. Owner review and admission remain separately authorized.");
@@ -86,6 +102,26 @@ final class NativeResearchPane implements AutoCloseable {
         AlertDialog chooser=new AlertDialog.Builder(context()).setTitle("Series and Character research").setView(scroll)
             .setPositiveButton("Add series",null).setNeutralButton("Update Characters",null).setNegativeButton("Reopen run",null).create();
         launch=chooser;chooser.setOnDismissListener(d->{if(launch==chooser)launch=null;});
+        try {
+            List<String> recent=pointers.recent(pointerScope());
+            if(!recent.isEmpty()){
+                button(form,"Resume most recent research",()->{
+                    if(closed||busy||launch!=chooser||!chooser.isShowing())return;
+                    chooser.dismiss();start(null,null,null,recent.get(0));
+                });
+                if(recent.size()>1)button(form,"Other recent runs",()->{
+                    if(closed||busy||launch!=chooser||!chooser.isShowing())return;
+                    String[] labels=new String[recent.size()-1];
+                    for(int i=1;i<recent.size();i++){
+                        String id=recent.get(i);labels[i-1]="Run "+id.substring(Math.max(0,id.length()-12));
+                    }
+                    track(new AlertDialog.Builder(context()).setTitle("Resume a recent research run").setItems(labels,(d,i)->{
+                        if(closed||busy||launch!=chooser||!chooser.isShowing())return;
+                        chooser.dismiss();start(null,null,null,recent.get(i+1));
+                    }).setNegativeButton("Cancel",null).create());
+                });
+            }
+        } catch(Exception error){error(error);}
         chooser.setOnShowListener(d->{
             chooser.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 String reference=ref.getText().toString().trim(),language=locale.getText().toString().trim();
@@ -105,22 +141,37 @@ final class NativeResearchPane implements AutoCloseable {
         });chooser.show();
     }
     private void start(String mode,String reference,String locale,String retained){
-        if(busy||closed)return;busy=true;
+        if(busy||closed)return;
+        final String run=retained==null?"research-"+UUID.randomUUID():retained;
+        if(!ResearchRunPointers.validRun(run)){error(new IOException("E_IDENTITY: enter an exact retained research run ID"));return;}
+        busy=true;
         worker.execute(()->{try{
-            JSONObject q=new JSONObject().put("run",retained==null?"research-"+UUID.randomUUID():retained).put("operation",retained==null?"start":"inspect");
-            if(retained==null){q.put("mode",mode).put("reference",reference).put("locale",locale);if("update-characters".equals(mode))q.put("series",reference);}
-            JSONObject actual=request(q);view.post(()->{busy=false;show(actual);});
-        }catch(Exception e){view.post(()->{busy=false;error(e);});}});
+            final String key=pointerScope();
+            JSONObject q=new JSONObject().put("run",run).put("operation",retained==null?"start":"inspect");
+            if(retained==null){
+                // Save the pointer first: a process exit after native durable
+                // publication but before its response must not strand the run.
+                pointers.remember(key,run);
+                q.put("mode",mode).put("reference",reference).put("locale",locale);
+                if("update-characters".equals(mode))q.put("series",reference);
+            }
+            JSONObject actual=request(q);
+            Exception navigationWarning=null;
+            if(retained!=null)try{pointers.remember(key,run);}catch(IOException error){navigationWarning=error;}
+            final Exception warning=navigationWarning;
+            view.post(()->{busy=false;show(actual);if(warning!=null)error(warning);});
+        }catch(Exception e){view.post(()->{busy=false;error(e);if(!closed)launchForm();});}});
     }
     void show(JSONObject actual){
         if(closed)return;
         if(!"asterion.native-research/1".equals(actual.optString("protocol"))||actual.optString("run").isEmpty()||actual.optLong("sequence",-1)<0){error(new IOException("E_INTEGRITY: exact native research report required"));return;}
         if(scope==null){if(busy)return;busy=true;worker.execute(()->{try{JSONObject grant=capability();view.post(()->{busy=false;if(closed)return;scope=grant;show(actual);});}catch(Exception e){view.post(()->{busy=false;error(e);});}});return;}
-        if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();state=actual;candidateIndex=0;portraitIndex=0;
+        if(!matchesReport(actual,scope)){error(new IOException("E_STALE: research report belongs to another producer revision"));return;}
+        retireChoices();if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();state=actual;candidateIndex=0;portraitIndex=0;
         ScrollView scroll=new ScrollView(context());body=column();scroll.addView(body);
         dialog=new AlertDialog.Builder(context()).setTitle("Native research and owner selection").setView(scroll).setNegativeButton("Close",null).create();
         final AlertDialog current=dialog;
-        current.setOnDismissListener(d->{if(dialog==current){displayGeneration++;clearImage();dialog=null;body=null;}});current.show();render();
+        current.setOnDismissListener(d->{if(dialog==current){displayGeneration++;retireChoices();clearImage();dialog=null;body=null;}});current.show();render();
     }
     private void clearImage(){viewedHash=null;includeChoice=null;previewPending=false;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed=null;ForeignMemory.collect();}}
     private void send(String operation,JSONObject fields){
@@ -139,9 +190,32 @@ final class NativeResearchPane implements AutoCloseable {
         }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog==current&&current.isShowing())render();});}});
     }
     private Button action(String title,Runnable run){Button b=button(body,title,run);b.setEnabled(!busy);return b;}
-    private void confirm(String title,String message,Runnable run){final AlertDialog current=dialog;final long sequence=state==null?-1:state.optLong("sequence",-1);new AlertDialog.Builder(context()).setTitle(title).setMessage(message).setPositiveButton("Confirm",(d,w)->{if(!closed&&!busy&&dialog==current&&state!=null&&sequence==state.optLong("sequence",-2))run.run();else error(new IOException("E_CONFLICT: inspect the current native checkpoint again"));}).setNegativeButton("Cancel",null).show();}
+    private void track(AlertDialog child){
+        reviewDialogs.add(child);child.setOnDismissListener(d->reviewDialogs.remove(child));child.show();
+    }
+    private void retireChoices(){
+        for(AlertDialog child:new ArrayList<>(reviewDialogs))child.dismiss();
+        reviewDialogs.clear();
+    }
+    static boolean sameCheckpoint(JSONObject before,JSONObject after,int opened,int displayed){
+        return before!=null&&after!=null&&opened==displayed&&before.optLong("sequence",-1)>=0&&
+            before.optLong("sequence",-1)==after.optLong("sequence",-2)&&
+            before.optString("run").equals(after.optString("run"))&&
+            before.optString("proposalDigest").equals(after.optString("proposalDigest"));
+    }
+    private boolean currentChoice(AlertDialog previous,JSONObject checkpoint,int generation){
+        return !closed&&!busy&&previous!=null&&dialog==previous&&previous.isShowing()&&
+            sameCheckpoint(checkpoint,state,generation,displayGeneration);
+    }
+    private void conflict(){error(new IOException("E_CONFLICT: inspect the current native checkpoint again"));}
+    private void confirm(String title,String message,Runnable run){
+        final AlertDialog previous=dialog;final JSONObject checkpoint=state;final int generation=displayGeneration;
+        track(new AlertDialog.Builder(context()).setTitle(title).setMessage(message).setPositiveButton("Confirm",(d,w)->{
+            if(currentChoice(previous,checkpoint,generation))run.run();else conflict();
+        }).setNegativeButton("Cancel",null).create());
+    }
     private void render(){
-        displayGeneration++;clearImage();if(body==null)return;body.removeAllViews();
+        displayGeneration++;retireChoices();clearImage();if(body==null)return;body.removeAllViews();
         String phase=state.optString("phase");text(body,"Run "+state.optString("run")+" · "+phase+" · "+state.optLong("sequence"));
         text(body,obj(state,"objective").optString("reference"));
         text(body,"Research and selection do not themselves establish operational Knowledge.");
@@ -234,7 +308,10 @@ final class NativeResearchPane implements AutoCloseable {
     }
     private void choose(String title,ArrayList<String> labels,Consumer<Integer> selection){
         if(labels.isEmpty()){error(new IOException("No actual supported alternatives"));return;}
-        new AlertDialog.Builder(context()).setTitle(title).setItems(labels.toArray(new String[0]),(d,w)->selection.accept(w)).setNegativeButton("Cancel",null).show();
+        final AlertDialog previous=dialog;final JSONObject checkpoint=state;final int generation=displayGeneration;
+        track(new AlertDialog.Builder(context()).setTitle(title).setItems(labels.toArray(new String[0]),(d,w)->{
+            if(currentChoice(previous,checkpoint,generation))selection.accept(w);else conflict();
+        }).setNegativeButton("Cancel",null).create());
     }
     private void select(JSONObject candidate,String decision,JSONObject choice){
         try{JSONObject q=new JSONObject().put("decision",decision).put("keys",new JSONArray().put(candidate.getString("key")));
@@ -247,12 +324,13 @@ final class NativeResearchPane implements AutoCloseable {
         try{selected=new JSONObject().put("run",state.getString("run")).put("expectedSequence",state.getLong("sequence"))
             .put("candidate",candidate.getString("key")).put("originalSha256",portrait.getJSONObject("source").getString("sha256"));}
         catch(Exception e){error(e);return;}
+        final AlertDialog current=dialog;
         busy=true;render();
         worker.execute(()->{try{
             JSONObject cases=file.researchCalibrationCases(selected);
             JSONArray entries=cases.getJSONArray("cases");
             view.post(()->{
-                busy=false;if(closed||dialog==null||!dialog.isShowing())return;render();
+                busy=false;if(closed||dialog!=current||!current.isShowing())return;render();
                 if(entries.length()==0){new AlertDialog.Builder(context()).setTitle("No retained calibration comparison")
                     .setMessage("An actual cross-original measured comparison with retained grounded regions is required. No label or prediction has been invented.")
                     .setPositiveButton("Close",null).show();return;}
@@ -268,7 +346,7 @@ final class NativeResearchPane implements AutoCloseable {
                         ()->transferCalibration(selected,row));
                 });
             });
-        }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog!=null&&dialog.isShowing())render();});}});
+        }catch(Exception e){view.post(()->{busy=false;if(closed||dialog!=current||!current.isShowing())return;error(e);render();});}});
     }
     private void transferCalibration(JSONObject selection,JSONObject row){
         if(closed||busy||state==null||dialog==null||!dialog.isShowing())return;
@@ -278,11 +356,12 @@ final class NativeResearchPane implements AutoCloseable {
                 throw new IOException("E_CONFLICT: inspect the current original comparison again");
             selected=copy(selection).put("comparison",row.getString("comparison"));
         }catch(Exception e){error(e);return;}
+        final AlertDialog current=dialog;
         busy=true;render();
         worker.execute(()->{try{
             file.transferResearchCalibration(selected);
             JSONObject actual=request(new JSONObject().put("run",selected.getString("run")).put("operation","inspect"));
-            view.post(()->{busy=false;if(closed||dialog==null||!dialog.isShowing())return;state=actual;render();
+            view.post(()->{busy=false;if(closed||dialog!=current||!current.isShowing())return;state=actual;render();
                 new AlertDialog.Builder(context()).setTitle("Independent review required")
                     .setMessage("The measured prediction and score-free review material were transferred to their separate authorized sinks. Calibration is not accepted and no canonical identity was changed.")
                     .setPositiveButton("Close",null).show();});
@@ -290,7 +369,7 @@ final class NativeResearchPane implements AutoCloseable {
             JSONObject recovered=null;
             try{recovered=request(new JSONObject().put("run",selected.getString("run")).put("operation","inspect"));}catch(Exception ignored){}
             final JSONObject actual=recovered;
-            view.post(()->{busy=false;if(closed)return;if(actual!=null)state=actual;error(e);if(dialog!=null&&dialog.isShowing())render();});
+            view.post(()->{busy=false;if(closed||dialog!=current||!current.isShowing())return;if(actual!=null)state=actual;error(e);render();});
         }});
     }
 
@@ -352,13 +431,13 @@ final class NativeResearchPane implements AutoCloseable {
         text(pane,"Investigated relationships: "+rows(proposal,"relations"));
         ScrollView scroll=new ScrollView(context());scroll.addView(pane);
         AlertDialog review=new AlertDialog.Builder(context()).setTitle("Confirm actual series placement").setView(scroll).setPositiveButton("Record placement",null).setNegativeButton("Back",null).create();
-        final long sequence=state.optLong("sequence");final AlertDialog current=dialog;
+        final JSONObject checkpoint=state;final int generation=displayGeneration;final AlertDialog current=dialog;
         review.setOnShowListener(d->review.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
-            if(dialog!=current||state.optLong("sequence",-1)!=sequence||!reviewAllowed())throw new IOException("E_CONFLICT: current roster changed");
+            if(!currentChoice(current,checkpoint,generation)||!reviewAllowed())throw new IOException("E_CONFLICT: current roster changed");
             if(choice.optBoolean("distinctFromMatches")&&!distinct.isChecked()){distinct.setError("Explicitly confirm distinct series");return;}
             JSONArray selected=new JSONArray();for(int i=0;i<boxes.size();i++)if(boxes.get(i).isChecked())selected.put(aliases.get(i));
             choice.put("aliases",selected).put("distinctFromMatches",distinct.isChecked());review.dismiss();place(choice);
-        }catch(Exception e){error(e);}}));review.show();
+        }catch(Exception e){error(e);}}));track(review);
     }
     private void place(JSONObject choice){try{send("placement",new JSONObject().put("placement",choice));}catch(Exception e){error(e);}}
     /** Stream only the exact authorized original in small native range reads.
@@ -428,5 +507,5 @@ final class NativeResearchPane implements AutoCloseable {
                 else status.setText("Original unavailable for preview: "+reason);});
         });
     }
-    @Override public void close(){closed=true;displayGeneration++;if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();clearImage();}
+    @Override public void close(){closed=true;displayGeneration++;retireChoices();if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();clearImage();}
 }
