@@ -275,16 +275,19 @@ public final class NexusAcquisition {
     private static List<String>keys(JSONObject value){List<String>keys=new ArrayList<>();Iterator<String>iterator=value.keys();while(iterator.hasNext())keys.add(iterator.next());Collections.sort(keys);return keys;}
     private void check(long token)throws IOException{NexusCorpusClient.require(token==cancellations.get()&&!Thread.currentThread().isInterrupted(),"E_CANCELLED: native Nexus acquisition stopped at its durable source frontier");}
     void cancel(){cancellations.incrementAndGet();CancellationSignal signal=active;if(signal!=null)signal.cancel();}
-    private JSONObject invoke(NativePackage file,JSONObject request)throws Exception{return new JSONObject(file.requestDirect(request.put("method","nativeAcquisition").toString()));}
+    private JSONObject invoke(NativePackage file,JSONObject request,String expected)throws Exception{
+        if(expected!=null)request.put("expected",expected);
+        return new JSONObject(file.requestDirect(request.put("method","nativeAcquisition").toString()));
+    }
     private JSONObject renewed(String id)throws Exception{JSONObject pin=store.snapshot(id);if(needsReadLeaseRenewal(pin,System.currentTimeMillis())){pin=client.renew(pin);store.retain(pin);}return pin;}
 
     /** One bounded metadata activation; caller can also schedule this before
      * training. Native index status is authoritative after process death. */
     public synchronized JSONObject prepareIndexes(NativePackage file,int maximumPages,CancellationSignal cancelled)throws IOException{
-        try{NexusCorpusClient.require(maximumPages>0,"E_RESOURCE: finite metadata activation");long token=cancellations.get();return prepare(file,maximumPages,cancelled,token);}
+        try{NexusCorpusClient.require(maximumPages>0,"E_RESOURCE: finite metadata activation");long token=cancellations.get();return prepare(file,maximumPages,cancelled,token,null);}
         catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact metadata-index cursor remains durably resumable",error);}
     }
-    private JSONObject prepare(NativePackage file,int maximumPages,CancellationSignal signal,long token)throws Exception {
+    private JSONObject prepare(NativePackage file,int maximumPages,CancellationSignal signal,long token,String expected)throws Exception {
         int pages=0;boolean complete=true;JSONArray observations=new JSONArray();if(providerCapabilities==null)providerCapabilities=client.capabilities();JSONObject capabilities=providerCapabilities;
         for(String corpus:keys(corpusSnapshots)){
             check(token);if(signal!=null)signal.throwIfCanceled();String id=corpusSnapshots.getString(corpus);JSONObject pin=renewed(id);
@@ -292,14 +295,14 @@ public final class NexusAcquisition {
             JSONObject selected=observedSelections.optJSONObject(corpus);
             long expectedCount=selected==null?pin.getLong("assetCount"):selected.getLong("count");
             if(selected!=null)store.requireObservedAdmission(client,selected.getString("inventoryId"),id);
-            JSONObject state=invoke(file,new JSONObject().put("operation","index-start").put("corpus",corpus));
+            JSONObject state=invoke(file,new JSONObject().put("operation","index-start").put("corpus",corpus),expected);
             while(!state.getBoolean("complete")&&pages<maximumPages){check(token);if(signal!=null)signal.throwIfCanceled();long next=state.getLong("nextOrdinal"),count=state.getLong("count");
                 NexusCorpusClient.require(count==expectedCount&&state.getInt("pageSize")==pageSize,"E_STALE: immutable corpus/count or page layout changed");
-                if(next==count){state=invoke(file,new JSONObject().put("operation","index-seal").put("corpus",corpus));pages++;continue;}
+                if(next==count){state=invoke(file,new JSONObject().put("operation","index-seal").put("corpus",corpus),expected);pages++;continue;}
                 int wanted=(int)Math.min(pageSize,count-next);JSONObject retained=store.progress(id);
                 if(selected==null&&retained.getLong("assetCount")<next+wanted){store.advance(client,id,pageSize,1,false,signal);pages++;continue;}
                 JSONArray assets=selected==null?store.assets(id,next,wanted):store.selectedAssets(selected.getString("inventoryId"),id,next,wanted);NexusCorpusClient.require(assets.length()==wanted,"E_INTEGRITY: retained Nexus source metadata has a hole");
-                state=invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets));pages++;
+                state=invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets),expected);pages++;
             }
             complete&=state.getBoolean("complete");observations.put(state);
         }
@@ -313,8 +316,9 @@ public final class NexusAcquisition {
         try{
             JSONObject request=new JSONObject(encoded);NexusCorpusClient.require("nativeAcquisition".equals(request.getString("method"))&&"advance".equals(request.getString("operation")),"E_TYPE: actual native acquisition continuation");
             String job=request.getString("job");
+            String expected=request.has("expected")?request.getString("expected"):null;
             check(token);signal.throwIfCanceled();
-            JSONObject state=invoke(file,new JSONObject().put("operation","inspect").put("job",job));
+            JSONObject state=invoke(file,new JSONObject().put("operation","inspect").put("job",job),expected);
             NexusCorpusClient.require("asterion.native-corpus-acquisition/1".equals(state.getString("protocol"))&&job.equals(state.getString("job")),
                 "E_INTEGRITY: exact authenticated source acquisition job changed");
             String status=state.getString("status");
@@ -325,14 +329,16 @@ public final class NexusAcquisition {
             // total collection size is not a memory or activation-size cap.
             int maximumIndexPages=request.optInt("maximumIndexPages",4);
             NexusCorpusClient.require(maximumIndexPages>0&&maximumIndexPages<=32,"E_RESOURCE: finite automatic metadata activation");
-            JSONObject frontier=prepare(file,maximumIndexPages,signal,token);
+            expected=state.getString("sourceRevision");
+            JSONObject frontier=prepare(file,maximumIndexPages,signal,token,expected);
             if(!frontier.getBoolean("complete")){
-                return frontier.put("status","source-index-pending").put("job",request.getString("job"))
+                return frontier.put("status","source-index-pending").put("job",job)
+                    .put("sourceNamespace",state.getString("sourceNamespace")).put("sourceRevision",expected)
                     .put("nativeAcquisitionAdvanced",false).toString();
             }
-            request.remove("maximumIndexPages");encoded=request.toString();
+            request.remove("maximumIndexPages");request.put("expected",expected);
             check(token);signal.throwIfCanceled();
-            JSONObject required=invoke(file,new JSONObject().put("operation","requirements").put("job",job));
+            JSONObject required=invoke(file,new JSONObject().put("operation","requirements").put("job",job),expected);
             NexusCorpusClient.require("asterion.nexus-acquisition-window/1".equals(required.getString("protocol"))&&required.getString("job").equals(request.getString("job")),"E_INTEGRITY: actual source-window job changed");
             JSONObject sources=required.getJSONObject("sources");NexusCorpusClient.require(sources.length()<=maximumOpenOriginals,"E_RESOURCE_EXHAUSTED: reduce the owned checkpoint window to fit the granted source descriptors");
             for(String key:keys(sources)){
@@ -350,8 +356,8 @@ public final class NexusAcquisition {
                 String transport=source.optString("transportPurpose","train_owned_candidate");
                 NexusCorpusClient.require(transport.equals(client.isEmbedded()?"library_read":"train_owned_candidate"),"E_PERMISSION: source window cannot change the actual provider read purpose");
                 NexusCorpusClient.Original original=client.original(pin,asset,transport,signal);opened.add(original);original.checkLive();
-                JSONObject bound=invoke(file,new JSONObject().put("operation","bind-original").put("job",request.getString("job")).put("key",key)
-                    .put("path","/proc/self/fd/"+original.descriptor()).put("sourceReceipt",original.receipt));
+                JSONObject bound=invoke(file,new JSONObject().put("operation","bind-original").put("job",job).put("key",key)
+                    .put("path","/proc/self/fd/"+original.descriptor()).put("sourceReceipt",original.receipt),expected);
                 NexusCorpusClient.require(key.equals(bound.getString("key"))&&bound.getString("job").equals(request.getString("job")),"E_INTEGRITY: native source binding changed");original.checkLive();
             }
             check(token);for(NexusCorpusClient.Original original:opened)original.checkLive();String result=file.requestDirect(request.toString());

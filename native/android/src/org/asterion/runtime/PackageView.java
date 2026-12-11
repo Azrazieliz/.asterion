@@ -44,6 +44,7 @@ public final class PackageView extends View implements AutoCloseable {
     private final NativeCollectionPane collectionPane;
     private final NativeResearchPane researchPane;
     private final PortraitReferenceWorkspace.Pane portraitReferencePane;
+    private AcquisitionPanel acquisitionPane;
     private Bitmap bitmap;
     private volatile boolean closed;
     private final ViewReleaseBarrier lifetime=new ViewReleaseBarrier();
@@ -95,6 +96,23 @@ public final class PackageView extends View implements AutoCloseable {
     /** Existing owner research pane; no implicit grant is created by UI. */
     public void openResearch(){researchPane.open();}
     public void openPortraitReference(){if(portraitReferencePane!=null)portraitReferencePane.open();}
+    /** The embedding host supplies an existing authorized job selection, not an
+     * owner-entered locator, JSON request or signing key. Opening only inspects. */
+    public void openAcquisition(String job,String sourceNamespace,String sourceRevision){
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()){
+            main.post(()->openAcquisition(job,sourceNamespace,sourceRevision));return;
+        }
+        if(closed)return;
+        if(job==null||job.isEmpty()||sourceNamespace==null||sourceNamespace.isEmpty()||sourceRevision==null||sourceRevision.isEmpty()){
+            taskError(new IOException("No authorized acquisition was selected."));return;
+        }
+        if(acquisitionPane!=null&&!acquisitionPane.matches(job,sourceNamespace,sourceRevision)){
+            if(acquisitionPane.active()){taskError(new IOException("Pause the current acquisition before opening another."));return;}
+            acquisitionPane.dialog.dismiss();acquisitionPane=null;
+        }
+        if(acquisitionPane==null)acquisitionPane=new AcquisitionPanel(job,sourceNamespace,sourceRevision);
+        acquisitionPane.open();
+    }
     public void refresh() { render(null); }
     private void render(String event) {
         if (closed || resultPane!=null || getWidth() <= 0 || getHeight() <= 0) return;
@@ -758,6 +776,115 @@ public final class PackageView extends View implements AutoCloseable {
     private void showCreator(JSONObject value,boolean run){
         if(closed)return;try{new CreatorPanel(value).open(run);}catch(Exception error){taskError(error);}
     }
+    // A single native slice per executor turn. Closing the panel does not
+    // cancel work on a live package; closing the package ends this driver and
+    // the signed journal remains the authority on the next open.
+    private final class AcquisitionPanel{
+        final String job,namespace,revision;
+        final AlertDialog dialog;
+        final android.widget.TextView detail;
+        final android.widget.Button start,pause,cancel;
+        JSONObject current,index;
+        String command,error;
+        String inFlight;
+        boolean driving;
+        AcquisitionPanel(String job,String namespace,String revision){
+            this.job=job;this.namespace=namespace;this.revision=revision;
+            LinearLayout body=new LinearLayout(getContext());body.setOrientation(LinearLayout.VERTICAL);
+            detail=conversationText("");detail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);body.addView(detail);
+            start=control("Start",body);pause=control("Pause",body);cancel=control("Cancel acquisition",body);
+            android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(body);
+            dialog=new AlertDialog.Builder(getContext()).setTitle("Acquire competence").setView(scroll)
+                .setNegativeButton("Close panel",null).create();
+            pause.setOnClickListener(v->{driving=false;command="pause";dispatch();});
+            cancel.setOnClickListener(v->{
+                AlertDialog confirm=new AlertDialog.Builder(getContext()).setTitle("Cancel acquisition?")
+                    .setMessage("This job cannot be resumed after cancellation.")
+                    .setNegativeButton("Keep job",null).setPositiveButton("Cancel job",(d,w)->{
+                        if(closed||acquisitionPane!=this)return;driving=false;command="cancel";dispatch();
+                    }).create();
+                childDialogs.add(confirm);confirm.setOnDismissListener(d->childDialogs.remove(confirm));confirm.show();
+            });
+        }
+        android.widget.Button control(String name,LinearLayout body){
+            android.widget.Button button=new android.widget.Button(getContext());button.setAllCaps(false);button.setText(name);body.addView(button);return button;
+        }
+        boolean matches(String id,String source,String pin){return job.equals(id)&&namespace.equals(source)&&revision.equals(pin);}
+        boolean active(){return inFlight!=null||driving||command!=null;}
+        String status(){return current==null?"":current.optString("status");}
+        void open(){dialog.show();if(!active())command="inspect";dispatch();}
+        void close(){driving=false;command=null;dialog.dismiss();}
+        JSONObject request(String operation)throws Exception{
+            if(closed)throw new IOException("The acquisition package was closed.");
+            JSONObject request=new JSONObject().put("method","nativeAcquisition").put("operation",operation)
+                .put("job",job).put("expected",revision);
+            JSONObject value=new JSONObject(file.request(request.toString()));
+            if(!matches(value.getString("job"),value.getString("sourceNamespace"),value.getString("sourceRevision")))
+                throw new IOException("E_STALE: the authorized acquisition selection changed.");
+            String protocol=value.getString("protocol");
+            if("asterion.native-corpus-acquisition/1".equals(protocol)){
+                String state=value.getString("status");
+                if(!"active".equals(state)&&!"paused".equals(state)&&!"complete".equals(state)&&!"rejected".equals(state)&&!"cancelled".equals(state))
+                    throw new IOException("E_INTEGRITY: unknown acquisition state.");
+            }else if(!"advance".equals(operation)||!"asterion.nexus-acquisition-index-frontier/1".equals(protocol)||
+                !"source-index-pending".equals(value.getString("status"))||value.optInt("pagesAdvanced")<=0){
+                throw new IOException("E_PENDING: the acquisition did not advance its authorized source index.");
+            }
+            return value;
+        }
+        void dispatch(){
+            update();if(inFlight!=null||closed||acquisitionPane!=this)return;
+            final String operation=command!=null?command:driving&&"active".equals(status())?"advance":null;
+            if(operation==null)return;
+            command=null;inFlight=operation;update();
+            worker.execute(()->{
+                try{
+                    JSONObject value=request(operation);
+                    main.post(()->{
+                        if(closed||acquisitionPane!=this)return;
+                        inFlight=null;error=null;
+                        if("asterion.nexus-acquisition-index-frontier/1".equals(value.optString("protocol")))index=value;
+                        else{
+                            if("advance".equals(operation)&&"active".equals(value.optString("status"))&&current!=null&&
+                                value.optLong("sequence")<=current.optLong("sequence")){
+                                driving=false;error="The native checkpoint did not advance. Retry when the source is ready.";
+                            }
+                            current=value;index=null;
+                            if(!"active".equals(status()))driving=false;
+                        }
+                        dispatch();
+                    });
+                }catch(Exception failure){
+                    main.post(()->{
+                        if(closed||acquisitionPane!=this)return;
+                        inFlight=null;driving=false;error=String.valueOf(failure.getMessage());dispatch();
+                    });
+                }
+            });
+        }
+        void update(){
+            String state=status();boolean operable="paused".equals(state)||"active".equals(state);
+            start.setText("paused".equals(state)?"Resume":current==null&&error!=null?"Retry inspection":
+                current!=null&&current.optLong("sequence")>1?"Continue":"Start");
+            start.setEnabled((operable||current==null&&error!=null)&&!active());
+            if(current==null&&error!=null)start.setOnClickListener(v->{error=null;command="inspect";dispatch();});
+            else start.setOnClickListener(v->{error=null;driving=true;if("paused".equals(status()))command="resume";dispatch();});
+            boolean interruptionPending=command!=null||"pause".equals(inFlight)||"cancel".equals(inFlight);
+            pause.setEnabled("active".equals(state)&&!interruptionPending);
+            cancel.setEnabled(operable&&!interruptionPending);
+            String message=current==null?"Checking the retained acquisition…":
+                current.optString("derivative")+" · "+state+" · checkpoint "+current.optLong("sequence");
+            JSONObject progress=current==null?null:current.optJSONObject("progress");
+            if(progress!=null&&progress.has("step"))message+="\nNumerical step "+progress.optLong("step");
+            if(index!=null)message+="\nPreparing the selected source index.";
+            if(command!=null&&inFlight!=null)message+="\nWaiting for the current checkpoint before "+("pause".equals(command)?"pausing":"cancelling")+".";
+            if("pause".equals(inFlight))message+="\nPausing at the retained checkpoint.";
+            if("cancel".equals(inFlight))message+="\nCancelling the retained job.";
+            if("complete".equals(state))message+="\nThe candidate is ready for independent review. It has not been published.";
+            if(error!=null)message+="\n"+error;
+            detail.setText(message);
+        }
+    }
     private final class CreatorPanel{
         final String id,sourceRevision;final JSONObject promotion;final android.widget.TextView status;final AlertDialog dialog;
         final android.widget.Button proceed,pause,cancel,inspect;
@@ -1415,7 +1542,8 @@ public final class PackageView extends View implements AutoCloseable {
             try{
                 bitmap=null;frameObserver=null;
                 for(AlertDialog child:new java.util.ArrayList<>(childDialogs))child.dismiss();
-                ForeignMemory.collect();if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close();removeCallbacks(advance);
+                ForeignMemory.collect();if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close();
+                if(acquisitionPane!=null)acquisitionPane.close();removeCallbacks(advance);
             }finally{
                 try{file.cancel();}finally{
                     worker.execute(()->{try{audio.close();}finally{lifetime.release();}});
