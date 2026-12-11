@@ -139,20 +139,39 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
         return T(Q("ne",explicit,C(None)),explicit,
             T(Both(Q("ne",V("edit"),C(None)),Q("ne",V("source"),C(None))),
                 G(V("source"),"/native/"+axis),C(preferred)))
+    def early_axis(axis,preferred):
+        explicit=G(V("request"),"/"+axis,C(None))
+        return T(Q("ne",explicit,C(None)),explicit,
+            T(Q("eq",V("edit"),C(None)),C(preferred),C(None)))
+    def single_axis_admitted(value):
+        return T(Q("eq",value,C(None)),C(True),
+            Both(Q("gt",value,C(0)),Q("le",value,C(p["maximumPixels"]))))
+    def grid_width(value):
+        return ceildiv(maximum(C(1),Z("sub",value,C(overlap))),C(sx))
+    def grid_height(value):
+        return ceildiv(maximum(C(1),Z("sub",value,C(overlap))),C(sy))
+    def admitted_extent(w,h):
+        return Both(Q("gt",w,C(0)),Q("gt",h,C(0)),Q("le",Z("mul",w,h),C(p["maximumPixels"])))
     initialize=L([("request",V("request")),
         ("protectionAdmission",Require(Q("eq",G(V("request"),"/nativeProtection",C(None)),C(None)),C(True),
             "high-resolution-protection-must-use-nativeEdit-protected-rectangles")),
         ("edit",G(V("request"),"/nativeEdit",C(None))),
+        ("earlyWidth",early_axis("width",preferred_width)),("earlyHeight",early_axis("height",preferred_height)),
+        ("explicitExtentAdmission",Require(Both(
+            single_axis_admitted(V("earlyWidth")),single_axis_admitted(V("earlyHeight")),
+            T(Both(Q("ne",V("earlyWidth"),C(None)),Q("ne",V("earlyHeight"),C(None))),
+                Both(admitted_extent(V("earlyWidth"),V("earlyHeight")),
+                    Q("le",Z("mul",grid_width(V("earlyWidth")),grid_height(V("earlyHeight"))),C(p["maximumTiles"]))),C(True))),
+            C(True),"known-high-resolution-extent-must-fit-grant-before-original-decode")),
         ("sources",G(V("request"),"/nativeInputs/source",C([]))),
         ("source",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
             ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-exact-native-reference-per-high-resolution-construction"),C(0))),
             ("info",G(resource("resourceInfo"),"/info")),
             ("sourceSize",Require(Q("le",G(V("info"),"/size"),C(plan["maximum_source_bytes"])),G(V("info"),"/size"),"exact-high-resolution-original-source-grant")),
-            ("decoded",condition(codec_for(G(V("info"),"/mime")),C(None))),
-            ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
-            R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),latent=V("sourceLatent"))))),
+            ("decoded",condition(codec_for(G(V("info"),"/mime")),C(None)))],
+            R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),pixels=G(V("decoded"),"/pixels"))))),
         ("width",resolved_axis("width",preferred_width)),("height",resolved_axis("height",preferred_height)),
-        ("extent",Require(Both(Q("gt",V("width"),C(0)),Q("gt",V("height"),C(0)),Q("le",Z("mul",V("width"),V("height")),C(p["maximumPixels"]))),C(True),"actual-high-resolution-output-pixel-grant")),
+        ("extent",Require(admitted_extent(V("width"),V("height")),C(True),"actual-high-resolution-output-pixel-grant")),
         ("edit",T(Q("eq",V("edit"),C(None)),C(None),Merge(C({"regions":[],"protected":[],"maskRuns":[],"protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":None}),V("edit")))),
         ("referenceMode",G(V("request"),"/nativeReferenceMode",C("reconstruction"))),
         ("referenceAdmission",Require(Either(Q("eq",V("referenceMode"),C("reconstruction")),Q("eq",V("referenceMode"),C("creative-reference"))),C(True),"actual-native-reference-mode")),
@@ -165,9 +184,13 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
                 valid_runs(G(V("edit"),"/maskRuns")),valid_runs(G(V("edit"),"/protectedRuns")),
                 Q("ge",G(V("edit"),"/featherPixels"),C(0))),
                 C(True),"actual-native-region-correction-selection"))),
-        ("columns",ceildiv(maximum(C(1),Z("sub",V("width"),C(overlap))),C(sx))),
-        ("rows",ceildiv(maximum(C(1),Z("sub",V("height"),C(overlap))),C(sy))),
+        ("columns",grid_width(V("width"))),
+        ("rows",grid_height(V("height"))),
         ("tiles",Require(Q("le",Z("mul",V("columns"),V("rows")),C(p["maximumTiles"])),Z("mul",V("columns"),V("rows")),"actual-complete-image-tile-grant")),
+        ("editSourceAdmission",T(Q("eq",V("edit"),C(None)),C(True),
+            Require(Both(Q("eq",Len(V("sources")),C(1)),Q("eq",V("referenceMode"),C("reconstruction")),
+                Q("eq",G(V("source"),"/native/width"),V("width")),Q("eq",G(V("source"),"/native/height"),V("height"))),
+                C(True),"exact-correction-needs-supported-native-decoded-source-and-original-oriented-extent"))),
         ("knowledge",Call("visual.knowledge",V("request"))),
         ("directAdmission",Require(Both(Q("eq",G(V("knowledge"),"/drawing"),C(None)),Q("eq",G(V("knowledge"),"/physical"),C(None))),
             C(True),"direct-native-drawing-or-physical-realization-requires-its-own-operation")),
@@ -176,10 +199,9 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
             imageConstruction=R(scope=C("complete-global-overview"),extent=List(V("width"),V("height")),
                 editSelection=selection_summary(V("edit")))),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
         ("noise",{"op":"random","seed":G(V("request"),"/seed"),"stream":"owned-high-resolution-overview","shape":C(latent),"distribution":"normal"}),
-        ("editSourceAdmission",T(Q("eq",V("edit"),C(None)),C(True),
-            Require(Both(Q("eq",Len(V("sources")),C(1)),Q("eq",V("referenceMode"),C("reconstruction")),
-                Q("eq",G(V("source"),"/native/width"),V("width")),Q("eq",G(V("source"),"/native/height"),V("height"))),
-                C(True),"exact-correction-needs-supported-native-decoded-source-and-original-oriented-extent"))),
+        ("source",T(Q("eq",V("source"),C(None)),C(None),
+            R(handle=G(V("source"),"/handle"),sha256=G(V("source"),"/sha256"),native=G(V("source"),"/native"),
+                latent=G(invoke("source_codec",R(media=G(V("source"),"/pixels"))),"/outputs/latent")))),
         ("flowInputs",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
         ("overview",G(T(Q("eq",V("source"),C(None)),invoke("flow",V("flowInputs")),
             invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state")),
