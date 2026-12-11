@@ -3392,6 +3392,13 @@
           "tests/test_native_knowledge_reconstruction.py"
         ],
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "connected": "Actual character-specific bare-form landmark observations now reach the independent E01 drawing generator without preexisting artwork or raster tracing.",
+        "remaining": "Additional clinical morphology breadth, independent original/view-to-model fidelity and qualitative evaluation need separate evidence.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -7902,6 +7909,13 @@
         "source_complete": false,
         "runtime_verified": false,
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "connected": "Actual matched native output is evaluated against independently reconstructed one-relation weighted affine primal/dual optimality.",
+        "remaining": "Full empirically observed abstraction induction, publication and unfamiliar-case production are not established.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8050,6 +8064,13 @@
         "source_complete": false,
         "runtime_verified": false,
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "connected": "The independent native learning observer tests the guarded actual two-axis rank boundary and measures full-rank position error without trusting either candidate score or reported rank.",
+        "remaining": "Complete failure/recovery, protected strata and independent replay/rollback worked scenario remain separate.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8138,6 +8159,13 @@
         "source_complete": false,
         "runtime_verified": false,
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "connected": "Source now provides independent signed old/new ordinary producers and replays the prior revision from the same active physical publication under its exact historical attachment.",
+        "remaining": "Complete qualified positive/negative runtime cases and observations remain unexecuted.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8326,6 +8354,13 @@
         "source_complete": false,
         "runtime_verified": false,
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "connected": "The independent portable oracle binds exact immutable E01 entry and source roster and excludes imported input/spatial bindings on both native 2D productions.",
+        "remaining": "Full authorized isolated CPU process, all readers and empirical observations remain unexecuted.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -21676,6 +21711,22 @@
         "ASRC-012",
         "ASRC-013"
       ]
+    },
+    "connectedSourceCorrections20261211_1358": {
+      "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 85,
+        "architectureDecisions": 80,
+        "annexA": 78
+      },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
     }
   },
   "last_remote_preservation": {
@@ -22454,7 +22505,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "22a2fccdb0afb243a4c1f77b86557096b8ce4651",
+    "reviewedSourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22528,6 +22579,11 @@
     },
     "connectedSourceCorrections20261211_1350": {
       "sourceAnchor": "22a2fccdb0afb243a4c1f77b86557096b8ce4651",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1358": {
+      "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

@@ -178,6 +178,16 @@
           "native/src/owned_audio_flac.rs",
           "native/src/owned_audio_resource.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "scope": "ASRC-007",
+        "outcome": "Bounded raw FLAC now reconstructs actual 32-bit stereo including signed 33-bit side channels, retains frame proof and recomputes complete original interleaved PCM32 MD5 when present before accepting the normalized planar conditioning result.",
+        "limit": "Raw FLAC admitted profile only; no claims about new formats, empirical codec passes, other producer/corpus breadth or completion of ASRC-007.",
+        "source": [
+          "native/src/owned_audio_flac.rs",
+          "native/src/owned_audio_resource.rs"
+        ]
       }
     },
     {
@@ -384,6 +394,23 @@
         "limit": "Not proof of unrestricted feature switching, multicontact deformation or complete independent clinical illustration.",
         "source": [
           "native/src/owned_mechanics_focal_selection.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "scope": "ASRC-008",
+        "outcome": "Actual off-pivot local-rotor and independently rotating world-body focal nomination now enter existing finite solved contact/traction proof. E01 learned editable drawing receives independently enrolled K01 bare-form landmark uncertainty directly, without existing illustration, native drawing input, projected raster or a full mesh.",
+        "limit": "Arbitrary within-interval switching and full Character/independently authored clinical morphology fidelity or artist acceptance are not established.",
+        "source": [
+          "native/src/owned_mechanics_rotating_face.rs",
+          "native/src/owned_mechanics_collision.rs",
+          "native/src/owned_mechanics_focal_selection.rs",
+          "native/src/owned_mechanics_cartesian_face_slide.rs",
+          "asterion/knowledge_character_semantic_publication.py",
+          "asterion/owned/visual_knowledge_native.py",
+          "asterion/owned/illustration_native.py",
+          "asterion/owned/illustration_continuation_native.py",
+          "asterion/owned/executable_providers.py"
         ]
       }
     },
@@ -638,6 +665,17 @@
           "native/android/src/org/asterion/runtime/NexusResearch.java",
           "native/src/native_research_population.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "scope": "ASRC-012",
+        "outcome": "Discovery and original preview no longer require construction scope. An exact roster-approved reference occurrence needs its own live scoped construction grant. Image discovery, ranking, retrieval and attachment use the exact stable provisional Character key; ambiguous legacy title associations are retained in transport history only.",
+        "limit": "No original media retrieved, roster approved, canonical asset population executed, or complete autonomous cross-derivative proof.",
+        "source": [
+          "native/src/native_research_capture.rs",
+          "native/src/native_research_reasoning.rs",
+          "native/src/native_research.rs"
+        ]
       }
     },
     {
@@ -888,6 +926,24 @@
           "native/src/native_learning_cycle.rs",
           "asterion/owned/d16_created_continuation.py",
           "tests/test_d16_created_continuation.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1358": {
+        "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+        "scope": "ASRC-013",
+        "outcome": "D17 native witness independently obtains the one-relation dual and scores actual candidate state without relying on candidate-supplied solver labels. D18 matched evaluation can observe guarded two-axis rank rejection and a finite independent solution comparison. D19 replays history from the same active file and provides normal signed old/new executable production. D21 independently binds exact native E01 production source roster for clipped/unclipped CPU cases.",
+        "limit": "These are exact source connections and independently instrumented sub-observations, not complete D17–D21 scenarios, other gates or authored test execution.",
+        "source": [
+          "native/src/native_learning_observation.rs",
+          "asterion/owned/wp04_d19_qualification.py",
+          "asterion/owned/checkpoint19_wp04_scenarios.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/wp04_d19_signed_replacement.py",
+          "tests/test_wp04_d19_qualification.py",
+          "tests/test_wp04_d19_signed_producer.py",
+          "asterion/owned/wp04_d19_producer.py",
+          "asterion/owned/d21_portable_trials.py",
+          "tests/test_d21_portable_trials.py"
         ]
       }
     }
@@ -1302,7 +1358,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "22a2fccdb0afb243a4c1f77b86557096b8ce4651",
+    "reviewedSourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -2112,6 +2168,11 @@
     },
     "connectedSourceCorrections20261211_1350": {
       "sourceAnchor": "22a2fccdb0afb243a4c1f77b86557096b8ce4651",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1358": {
+      "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
