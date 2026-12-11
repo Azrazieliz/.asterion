@@ -21734,7 +21734,18 @@
         "Fresh E01/E02 standalone PNG independently reopens every decoded RGBA sample, exact actual artifact authority and ordinary native raster digest.",
         "Fresh standalone K06 Motion traces use exact clocks and actual native positions and rates against separately frozen held-out observations. No continuous mechanics claim.",
         "Fresh independently opened K07 machine authority serves actual taxonomy family traversal and authorized CH collection pages, checked against separately frozen exact scope."
-      ]
+      ],
+      "wp09CleanUseSourceRoutes": {
+        "K01": "asterion/owned/g11_clean_character.py",
+        "K02": "asterion/owned/g11_clean_methodology.py",
+        "K03": "asterion/owned/g11_clean_theme.py",
+        "K04": "asterion/owned/g11_clean_style.py",
+        "K05": "asterion/owned/g11_clean_artist.py",
+        "E08": "asterion/owned/g11_clean_identification.py",
+        "E09": "asterion/owned/g11_clean_creator.py"
+      },
+      "wp09MissingDedicatedCleanUseRoutes": [],
+      "wp09CleanUseScopeNote": "Source routes do not establish acquisition, qualification, the full original/reconstruction cohort, artistic competence or successor acceptance."
     },
     {
       "id": "G12",
@@ -22199,7 +22210,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
+    "reviewedSourceAnchor": "18469ac3fa9185174862e5a614a118a4cc49255b",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",

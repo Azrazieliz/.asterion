@@ -788,7 +788,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
+    "reviewedSourceAnchor": "18469ac3fa9185174862e5a614a118a4cc49255b",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -1499,6 +1499,21 @@
         "ASRC-012",
         "ASRC-013"
       ]
+    },
+    "g11DedicatedCleanUse": {
+      "checkpoint": "18469ac3fa9185174862e5a614a118a4cc49255b",
+      "sourceRoutes": [
+        "K01",
+        "K02",
+        "K03",
+        "K04",
+        "K05",
+        "E08",
+        "E09"
+      ],
+      "outstanding": [],
+      "complete": false,
+      "verifiedEmpirically": false
     }
   },
   "wp04LatestParallelSource": {

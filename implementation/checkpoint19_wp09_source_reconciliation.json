@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
+  "sourceAnchor": "18469ac3fa9185174862e5a614a118a4cc49255b",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -907,6 +907,18 @@
     [
       "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
       "Recompute the signed fitted cohort from independently reopened reviewer records [skip ci]"
+    ],
+    [
+      "4ce0cd3cb202444e81dd9f7c9bec44d33d8d25e0",
+      "Observe fresh K01 through K05 packages through independent G11 native behavior [skip ci]"
+    ],
+    [
+      "bb7c014ca2a7d611a5b171fed9cddc1a69f633cc",
+      "Observe fresh E08 perception using an independently admitted untouched original [skip ci]"
+    ],
+    [
+      "18469ac3fa9185174862e5a614a118a4cc49255b",
+      "Bind G11 Creator succession to its actual separately authorized D23 evidence [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -3080,6 +3092,88 @@
       "ASRC-012: generalized independently attributed multimodal discovery, noncircular competence and collection-scale canonical construction remain; the exact E08 carrier is distinct from enrolled calibration, post-graph fusion and qualification.",
       "ASRC-013: all remaining D01–D29 / G01–G17 actual invocations and independent protected observables, including all derivative clean-use paths and native interface execution.",
       "Best-valid raster selection is a bounded technical comparison; broader ranking, independent phone-host proof issuance and actual artistic acceptance remain open. No new runtime pin issued."
+    ]
+  },
+  "g11CleanUseContinuation20261211": {
+    "phase": "source-only",
+    "sourceAnchor": "18469ac3fa9185174862e5a614a118a4cc49255b",
+    "checkpointBefore": "fac2063e918f424d6fb8dfb3159986772ae18d88",
+    "qualificationPerformed": false,
+    "sevenRemainingProfilesAtStart": [
+      "K01",
+      "K02",
+      "K03",
+      "K04",
+      "K05",
+      "E08",
+      "E09"
+    ],
+    "routes": {
+      "K01": {
+        "source": "asterion/owned/g11_clean_character.py",
+        "kind": "g11CleanCharacter",
+        "scope": "held-out surface and free-space observations on actual editable native geometry"
+      },
+      "K02": {
+        "source": "asterion/owned/g11_clean_methodology.py",
+        "kind": "g11CleanMethodology",
+        "scope": "two opposed held-out operative predicate outcomes"
+      },
+      "K03": {
+        "source": "asterion/owned/g11_clean_theme.py",
+        "kind": "g11CleanTheme",
+        "scope": "actual paired version resolution, inherited authority and local variation"
+      },
+      "K04": {
+        "source": "asterion/owned/g11_clean_style.py",
+        "kind": "g11CleanStyle",
+        "scope": "held-out operative Style construction passes and protected fields"
+      },
+      "K05": {
+        "source": "asterion/owned/g11_clean_artist.py",
+        "kind": "g11CleanArtist",
+        "scope": "held-out motif transformation and native playable score correspondence"
+      },
+      "E08": {
+        "source": "asterion/owned/g11_clean_identification.py",
+        "kind": "g11CleanIdentification",
+        "scope": "held-out actual original; independent subject mask comparison, cue order and abstention without canonical clips"
+      },
+      "E09": {
+        "source": "asterion/owned/g11_clean_creator.py",
+        "kind": "g11CleanCreator",
+        "scope": "separately authorized actual D23 child, independent reopen, and held-out pure behavioral replay after original Creator closes"
+      }
+    },
+    "outstanding": [],
+    "initialFileBaseline": {
+      "state": "pending-authorized-operational-acquisition",
+      "nexusPinMayAdvance": false,
+      "requirements": [
+        "Persist exact actual file profile, namespace, immutable revision, content SHA-256 and Asterion runtime commit.",
+        "Run independently frozen ordinary cases read-only on the initial file, before training; retain results and operating context.",
+        "Compare the same cases independently on each separately preserved learned revision without replacing the initial bytes.",
+        "Record active and elapsed duration, sample and observation counts, memory, storage, thermal state, runtime, device and rights scope separately.",
+        "No empty samples, fabricated acceptance receipts or new Nexus pin. Reversible comparison and rollback need actual signed files."
+      ]
+    },
+    "stillOpen": [
+      "Other required G11 strata, including genuine broad varied and learned outputs, ambiguity, hidden interventions, performance, portable and successor judgments.",
+      "Integrated cross-derivative acquisition and all remaining D01–D29 / G01–G17 requirements; no empirical qualification."
+    ],
+    "commits": [
+      [
+        "4ce0cd3cb202444e81dd9f7c9bec44d33d8d25e0",
+        "Observe fresh K01 through K05 packages through independent G11 native behavior [skip ci]"
+      ],
+      [
+        "bb7c014ca2a7d611a5b171fed9cddc1a69f633cc",
+        "Observe fresh E08 perception using an independently admitted untouched original [skip ci]"
+      ],
+      [
+        "18469ac3fa9185174862e5a614a118a4cc49255b",
+        "Bind G11 Creator succession to its actual separately authorized D23 evidence [skip ci]"
+      ]
     ]
   }
 }
