@@ -133,6 +133,28 @@ fn index_digest(session:&NativeSession,state:&mut Value,b:&mut Budget<'_>)->Resu
         operative::digest_metered("native-nexus-corpus-index",payload,&mut |work|b.charge(work.div_ceil(16),0))
     })
 }
+/// A native original metadata page is content addressed by exactly the
+/// canonical bytes being staged. The retained cursor can advance only
+/// after the bounded, immutable, no-clobber page has reached durable storage.
+fn persist_index_page(work:&Work,page:&Value,maximum:u64,b:&mut Budget<'_>)->Result<String>{
+    let extent=operative::canonical_count_metered(page,&mut |work|b.charge(work,0))?;
+    if extent==0||extent>maximum||extent>b.limits.memory_bytes/8{
+        return Err("E_RESOURCE_EXHAUSTED: reduce Nexus metadata page size before starting this index".into());
+    }
+    b.charge(extent.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: exact Nexus page encoding work")?,0)?;
+    work.admit_growth(extent,b)?;
+    input_store::retain_output(b,extent)?;
+    let mut staged=tempfile::NamedTempFile::new_in(&work.root)?;
+    let digest={
+        let mut writer=std::io::BufWriter::with_capacity(8192,staged.as_file_mut());
+        let digest=operative::digest_write_metered("native-nexus-corpus-page",page,extent,&mut writer,&mut |work|b.charge(work,0))?;
+        std::io::Write::flush(&mut writer)?;
+        digest
+    };
+    super::super::learning_cycle::persist_work_envelope(staged,&work.root.join(format!("corpus-page-{digest}.json")),extent,b)?;
+    Ok(digest)
+}
+
 fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value,String)>{let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
     let mut state=work.load(session.source.namespace(),&session.trust,b)?.ok_or("E_PENDING: actual Nexus metadata index not enumerated")?;
     if state["schema"]!="asterion.nexus-acquisition-index-state/1"||state["baseline"]!=session.source.revision()||state["identity"]!=index_identity(declared)?{return Err("E_REBASE_REQUIRED: Nexus index source, preparation recipe or owner revision changed".into());}
@@ -529,10 +551,19 @@ impl NativeSession{
                 rows.push(row(declared,asset,first+index as u64)?);
             }
             if selected{state["observedSelectionChain"]=json!(chain);}
-            let page=json!({"schema":"asterion.nexus-acquisition-page/1","index":id,"first":first,"rows":rows});let bytes=operative::canonical(&page)?;
-            if bytes.len()as u64>configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: source metadata page storage")?||bytes.len()as u64>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: reduce Nexus metadata page size before starting this index".into());}
-            b.charge(bytes.len()as u64*4+1,0)?;work.admit_growth(bytes.len()as u64,b)?;input_store::retain_output(b,bytes.len()as u64)?;
-            let digest=operative::digest("native-nexus-corpus-page",&page)?;operative::durable::create_immutable(&work.root.join(format!("corpus-page-{digest}.json")),&bytes)?;
+            let mut page=json!({"schema":"asterion.nexus-acquisition-page/1","index":id,"first":first});
+            page["rows"]=Value::Array(rows);
+            let page_bytes=crate::native_program::value_bytes(&page,b.limits.memory_bytes,0)?;
+            let state_bytes=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+            let request_bytes=crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?;
+            let scratch=operative::canonical_scratch(&page,&mut |work|b.charge(work.div_ceil(16),0))?;
+            let held=page_bytes.checked_add(scratch).and_then(|n|n.checked_add(32768))
+                .filter(|n|n.checked_add(state_bytes).and_then(|n|n.checked_add(request_bytes)).is_some_and(|n|n<=b.limits.memory_bytes))
+                .ok_or("E_RESOURCE_EXHAUSTED: exact Nexus page and canonical staging workspace")?;
+            let _retained=self.reserve_external(held)?;
+            let maximum=configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: source metadata page storage")?;
+            let digest=persist_index_page(&work,&page,maximum,b)?;
+            drop(page);drop(_retained);
             state["pages"].as_array_mut().ok_or("E_INTEGRITY: metadata index page list")?.push(json!(digest));state["nextOrdinal"]=json!(first+assets.len()as u64);
         }else if operation=="index-seal"{
             if state["nextOrdinal"]!=state["count"]{return Err("E_INCOMPLETE: source enumeration has not covered the exact immutable snapshot or selection".into());}
@@ -784,6 +815,28 @@ mod future_source_and_recovery_cases{
         }).is_err());
         assert_eq!(state,original);
         assert_eq!(state["pages"][0].as_str().unwrap().as_ptr(),pointer);
+        Ok(())
+    }
+
+    #[test]fn streamed_index_page_keeps_exact_bytes_and_immutable_retry()->Result<()>{
+        let temporary=tempfile::tempdir()?;
+        let configuration=json!({"journal":temporary.path(),"maximumStateBytes":1<<20,"maximumJournalBytes":8<<20});
+        let work=Work::open(&configuration,"source-index-page-fixture",true)?;
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits{work:10_000_000,..Default::default()},&cancel);
+        let page=json!({"schema":"asterion.nexus-acquisition-page/1","index":"source-index-page-fixture",
+            "first":0,"rows":[{"ordinal":0,"asset":"é"}]});
+        let bytes=operative::canonical(&page)?;
+        let expected=operative::digest("native-nexus-corpus-page",&page)?;
+        let target=work.root.join(format!("corpus-page-{expected}.json"));
+        assert!(persist_index_page(&work,&page,bytes.len()as u64-1,&mut budget).is_err());
+        assert!(!target.exists());
+        assert_eq!(persist_index_page(&work,&page,bytes.len()as u64,&mut budget)?,expected);
+        assert_eq!(std::fs::read(&target)?,bytes);
+        assert_eq!(persist_index_page(&work,&page,bytes.len()as u64,&mut budget)?,expected);
+        let mut changed=bytes;changed[0]^=1;std::fs::write(&target,&changed)?;
+        assert!(persist_index_page(&work,&page,changed.len()as u64,&mut budget).is_err());
+        assert_eq!(std::fs::read(&target)?,changed);
         Ok(())
     }
 

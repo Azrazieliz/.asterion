@@ -37,7 +37,7 @@ fn finite(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_
 // The complete canonical signed checkpoint may be many MiB. A retry
 // against the same immutable name compares exact bytes in bounded blocks,
 // without loading either file into a second owned buffer.
-fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Path,bytes:u64,b:&mut Budget<'_>)->Result<()>{
+pub(super) fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Path,bytes:u64,b:&mut Budget<'_>)->Result<()>{
     pending.as_file_mut().sync_all()?;
     b.check()?;
     let parent=path.parent().ok_or("E_INVARIANT: learning journal parent")?;
@@ -462,7 +462,18 @@ impl NativeSession{
         let result=crate::native_evolution::request_attached(&request,b.cancellation())?;b.output(&result)?;Ok(result)
     }
     pub(super) fn learning_cycle(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        let configuration=self.cycle_configuration()?;let operation=operative::field(q,"operation")?;
+        let operation=operative::field(q,"operation")?;
+        if operation=="verifyWorkedD17Reuse"{
+            let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("evolution"))
+                .ok_or("E_PERMISSION: actual read-only D17 learning review configuration")?;
+            if configuration["executionAuthorized"]!=true||configuration["evolutionGrant"]!=true||
+                configuration["workedD17ReuseAuthorized"]!=true||!self.compute||self.output_only{
+                return Err("E_PERMISSION: exact host authorization for read-only released D17 invocation required".into());
+            }
+            let work=Work::open(configuration,operative::field(q,"cycle")?,false)?;
+            return worked_d17::reuse(self,&work,configuration,q,b,cancel);
+        }
+        let configuration=self.cycle_configuration()?;
         if !matches!(operation,"start"|"startExperiment"|"advance"|"inspect"|"cancel"|"rollback-acquisition"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
         let id=operative::field(q,"cycle")?;let work=Work::open(&configuration,id,operation!="inspect")?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;

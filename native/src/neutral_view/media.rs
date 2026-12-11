@@ -114,6 +114,31 @@ pub(super) fn image_bounded(s:&NativeSession,value:&Value,time_ms:u64,c:&AtomicB
     let grant=Grant::new(s,maximum_memory,maximum_work,c)?;image_in(&grant,value,time_ms,c)
 }
 pub(super) fn image_granted(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{image_in(grant,value,time_ms,c)}
+pub(super) fn authenticated_static_jpeg(grant:&Grant<'_>,value:&Value,c:&AtomicBool)->Result<Option<(Vec<u8>,String)>>{
+    // Do not rebind composed illustrations, signed temporal samples, image
+    // stacks or format-routing aliases. Their authority includes more than
+    // the single ordinary JPEG resource this proof can reopen.
+    if value["mime"]!="image/jpeg"||is_ugoira(value)||value["frames"].is_array()||
+        value["codec"]=="vp8"||value["media"]["codec"]=="vp8"||value["format"]=="mov"{
+        return Ok(None);
+    }
+    let Some(id)=value["resource"].as_str().filter(|id|id.len()<=4096)else{return Ok(None);};
+    let info=grant.info(id)?;
+    let Some(size)=info["size"].as_u64().filter(|n|(3..=4<<20).contains(n))else{return Ok(None);};
+    if info["mime"]!="image/jpeg"{return Ok(None);}
+    drop(info);
+    let raw=grant.all(id,usize::try_from(size)?,c)?;
+    if !raw.starts_with(&[0xff,0xd8,0xff]){return Ok(None);}
+    grant.charge(u64::try_from(raw.len())?.div_ceil(16)+1)?;
+    check(c)?;
+    use sha2::Digest as _;
+    let sha=format!("{:x}",sha2::Sha256::digest(&raw));
+    Ok(Some((raw,sha)))
+}
+pub(super) fn decode_authenticated_static_jpeg(grant:&Grant<'_>,raw:&Vec<u8>,c:&AtomicBool)->Result<image::RgbaImage>{
+    let _hold=grant.hold(u64::try_from(raw.capacity())?.checked_add(128).ok_or("E_LIMIT: authenticated JPEG reopen retention")?)?;
+    decode_still_granted(grant,raw,c)
+}
 fn native_illustration(grant:&Grant<'_>,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
     let work=grant.work_remaining()/2;let read_work=grant.work_remaining()-work;let io=grant.work_cap(read_work)?;
     let mut used=0;

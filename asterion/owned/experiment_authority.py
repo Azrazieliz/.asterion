@@ -63,7 +63,7 @@ OPERATIONS = {
     "nativeCommitPatch": {None},
     "nativeImport": {None},
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
-    "nativeLearningCycle": {"start", "advance", "inspect", "cancel"},
+    "nativeLearningCycle": {"start", "advance", "inspect", "cancel", "verifyWorkedD17Reuse"},
     "nativeReview": {"result"},
     "nativeCreator": {"start", "advance", "inspect", "preview", "cancel", "successorEvidence", "acquiredConstructionEvidence"},
     "nativeOriginalCharacter": {"prepare", "start", "inspect", "advance", "cancel", "preview"},
@@ -83,7 +83,7 @@ READ_ONLY = {
     # This consumes read authority and creates only session-owned input state.
     # It never grants a canonical write or external publication.
     "nativeImport": {None},
-    "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect"},
+    "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect", "verifyWorkedD17Reuse"},
     "nativeReview": {"result"},
     "nativeCreator": {"inspect", "preview", "successorEvidence", "acquiredConstructionEvidence"},
     "nativeOriginalCharacter": {"prepare", "inspect", "preview"},

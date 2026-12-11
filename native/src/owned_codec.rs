@@ -516,6 +516,29 @@ fn flat_matrix(value:&Value,convention:&Value)->Result<Vec<f32>>{
         _=>Err("E_TYPE: actual native matrix convention".into()),
     }
 }
+const INDEPENDENT_NATIVE_MAPS:[(&str,&str);4]=[
+    ("normalTexture",""),("occlusionTexture",""),("emissiveTexture",""),("metallicRoughnessTexture","/pbrMetallicRoughness"),
+];
+pub(crate) fn require_independent_native_maps(value:&Value)->Result<()>{
+    let imported=value.get("gltf").unwrap_or(value);
+    let imported_material=value.get("gltf").is_some()||value.get("pbrMetallicRoughness").is_some();
+    for (field,_) in INDEPENDENT_NATIVE_MAPS{
+        if imported_material&&(value.get(field).is_some()||imported.get(field).is_some()||
+            imported["pbrMetallicRoughness"].get(field).is_some()){
+            return Err("E_DEPENDENCY: an original indexed map cannot enter a stand-alone material without its own native closure".into());
+        }
+        if let Some(map)=value.get(field){
+            // Deliberately admit only the same owned inline HWC map that
+            // the actual native renderer supports. A raw original texture
+            // index or external resource cannot acquire the element's grant.
+            if map.get("index").is_some()||map.get("resource").is_some()||
+                map["shape"].as_array().is_none_or(|v|v.len()!=3)||!map["values"].is_array(){
+                return Err("E_DEPENDENCY: independent material map needs its exact owned HWC pixels".into());
+            }
+        }
+    }
+    Ok(())
+}
 fn flat_material(value:&Value)->Result<Value>{
     let source=value.get("gltf").unwrap_or(value);
     if !source.is_object(){return Err("E_TYPE: actual independent material".into());}
@@ -536,9 +559,11 @@ fn flat_material(value:&Value)->Result<Value>{
         &&result.pointer("/pbrMetallicRoughness/baseColorFactor/3").and_then(Value::as_f64).is_some_and(|v|v<1.){
         result["alphaMode"]=json!("BLEND");
     }
-    for key in ["normalTexture","metallicRoughnessTexture","occlusionTexture","emissiveTexture"]{
-        if value.get(key).is_some()||source.get(key).is_some()||source["pbrMetallicRoughness"].get(key).is_some(){
-            return Err("E_CAPABILITY: independent material needs a locally reconstructible conventional texture closure".into());
+    require_independent_native_maps(value)?;
+    for (field,parent) in INDEPENDENT_NATIVE_MAPS{
+        if let Some(texture)=value.get(field){
+            let target=result.pointer_mut(parent).ok_or("E_INVARIANT: independent native material map destination")?;
+            target[field]=texture.clone();
         }
     }
     if let Some(extensions)=source.get("extensions"){

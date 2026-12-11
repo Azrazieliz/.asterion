@@ -66,27 +66,62 @@ const INK:[u8;3]=[232,236,230];const MUTED:[u8;3]=[154,172,174];const ACCENT:[u8
 const ERROR:[u8;3]=[237,179,137];
 /// Disposable decoded image cache. Pins and exact native content are part of
 /// every key; eviction never changes a file-owned representation or authority.
+struct NativeMediaEntry{key:String,image:Arc<image::RgbaImage>,reusable:Option<String>}
 #[derive(Default)]
-pub struct NativeMediaCache{images:VecDeque<(String,Arc<image::RgbaImage>)>,bytes:usize}
+pub struct NativeMediaCache{images:VecDeque<NativeMediaEntry>,bytes:usize}
 impl NativeMediaCache{
     /// Count actual backing capacities, index slots and Arc/header overhead.
     /// The eviction byte counter covers pixels only and is not a memory grant.
     pub fn resident_bytes(&self)->Result<u64>{let mut bytes=(std::mem::size_of::<Self>()as u64)
-        .checked_add((self.images.capacity()as u64).checked_mul(std::mem::size_of::<(String,Arc<image::RgbaImage>)>()as u64).ok_or("E_RESOURCE_EXHAUSTED: media cache index extent")?)
+        .checked_add((self.images.capacity()as u64).checked_mul(std::mem::size_of::<NativeMediaEntry>()as u64).ok_or("E_RESOURCE_EXHAUSTED: media cache index extent")?)
         .and_then(|n|n.checked_add(64)).ok_or("E_RESOURCE_EXHAUSTED: media cache index memory")?;
-        for(key,image)in &self.images{bytes=bytes.checked_add(key.capacity()as u64).and_then(|n|n.checked_add(image.as_raw().capacity()as u64))
+        for entry in &self.images{bytes=bytes.checked_add(entry.key.capacity()as u64)
+            .and_then(|n|n.checked_add(entry.reusable.as_ref().map_or(0,|proof|proof.capacity()as u64)))
+            .and_then(|n|n.checked_add(entry.image.as_raw().capacity()as u64))
             .and_then(|n|n.checked_add(std::mem::size_of::<image::RgbaImage>()as u64+192)).ok_or("E_RESOURCE_EXHAUSTED: media cache retained memory")?;}
         Ok(bytes)
     }
     pub fn clear(&mut self){self.images.clear();self.bytes=0;}
     fn get(&mut self,key:&str)->Option<Arc<image::RgbaImage>>{
-        let at=self.images.iter().position(|(id,_)|id==key)?;let entry=self.images.remove(at)?;let value=Arc::clone(&entry.1);self.images.push_back(entry);Some(value)
+        let at=self.images.iter().position(|entry|entry.key==key)?;let entry=self.images.remove(at)?;
+        let value=Arc::clone(&entry.image);self.images.push_back(entry);Some(value)
     }
-    fn insert(&mut self,key:String,value:Arc<image::RgbaImage>)->bool{
+    fn rebind(&mut self,key:&str,current_proof:&str)->Option<Arc<image::RgbaImage>>{
+        let at=self.images.iter().position(|entry|entry.reusable.as_deref()==Some(current_proof))?;
+        let mut entry=self.images.remove(at)?;entry.key=key.to_owned();
+        let image=Arc::clone(&entry.image);self.images.push_back(entry);Some(image)
+    }
+    pub(crate) fn retain_reopenable_static_only(&mut self){
+        self.images.retain(|entry|entry.reusable.is_some());
+        // LRU insertion limits both count and total pixels.
+        self.bytes=self.images.iter().map(|entry|entry.image.as_raw().len()).sum();
+    }
+    fn insert(&mut self,key:String,value:Arc<image::RgbaImage>,reusable:Option<String>)->bool{
         let bytes=value.as_raw().len();const LIMIT:usize=128<<20;
         if bytes>LIMIT{return false;}
-        while self.bytes.saturating_add(bytes)>LIMIT||self.images.len()>=32{if let Some((_,old))=self.images.pop_front(){self.bytes=self.bytes.saturating_sub(old.as_raw().len());}else{break;}}
-        self.bytes+=bytes;self.images.push_back((key,value));true
+        while self.bytes.saturating_add(bytes)>LIMIT||self.images.len()>=32{
+            if let Some(old)=self.images.pop_front(){self.bytes=self.bytes.saturating_sub(old.image.as_raw().len());}else{break;}
+        }
+        self.bytes+=bytes;self.images.push_back(NativeMediaEntry{key,image:value,reusable});true
+    }
+}
+#[cfg(test)]
+mod native_image_cache_rebind{
+    use super::*;
+    #[test]
+    fn exact_current_source_proof_can_rebind_only_its_static_bitmap(){
+        let mut cache=NativeMediaCache::default();
+        let cold=Arc::new(image::RgbaImage::new(4,4));
+        let other=Arc::new(image::RgbaImage::new(2,2));
+        assert!(cache.insert("old:plain".into(),Arc::clone(&cold),Some("owner:descriptor:exact-original".into())));
+        assert!(cache.insert("old:timeline".into(),other,None));
+        cache.retain_reopenable_static_only();
+        assert_eq!(cache.images.len(),1);
+        assert!(cache.rebind("new:plain","owner:descriptor:other-original").is_none());
+        let next=cache.rebind("new:plain","owner:descriptor:exact-original").unwrap();
+        assert!(Arc::ptr_eq(&cold,&next));
+        assert!(cache.get("old:timeline").is_none());
+        assert!(cache.get("new:plain").is_some());
     }
 }
 fn check(c:&AtomicBool)->Result<()>{if c.load(Ordering::Acquire){Err("E_CANCELLED: native view".into())}else{Ok(())}}
@@ -335,11 +370,27 @@ fn draw_image_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r
     let(native_bytes,encoded)=crate::native_program::canonical_extent(&card["native"],grant.memory(),0)?;
     if native_bytes.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>grant.memory()){return Err("E_RESOURCE_EXHAUSTED: image source identity scratch".into());}
     grant.charge(encoded.checked_mul(4).ok_or("E_LIMIT: image source hash work")?)?;
-    let key=format!("{}:{}:{}:{}",s.source.revision(),card["id"],crate::operative::digest("native-image-view",&card["native"] )?,if animated{time_ms}else{0});
+    let descriptor=crate::operative::digest("native-image-view",&card["native"])?;
+    let key=format!("{}:{}:{}:{}",s.source.revision(),card["id"],descriptor,if animated{time_ms}else{0});
     let cached=s.media_cache.borrow_mut().get(&key);
-    let(image,cached)=if let Some(image)=cached{(image,true)}else{let image=Arc::new(media::image_granted(grant,&card["native"],time_ms,c)?);
-        if (image.as_raw().capacity()as u64).checked_add(key.capacity()as u64+4096).is_none_or(|n|n>available(s,live).unwrap_or(0)){return Err("E_RESOURCE_EXHAUSTED: decoded native image retention".into());}
-        let cached=s.media_cache.borrow_mut().insert(key,Arc::clone(&image));(image,cached)};
+    let(image,cached)=if let Some(image)=cached{(image,true)}else{
+        let portable=if animated{None}else{media::authenticated_static_jpeg(grant,&card["native"],c)?};
+        let (fresh,reusable,cache_hit)=if let Some((raw,sha))=portable{
+            let proof=format!("{}:{}:{}",s.source.namespace(),descriptor,sha);
+            // Authority is current signed source bytes, not a legacy hit or
+            // an untrusted rendered result. A changed input cannot rebind.
+            let previous=s.media_cache.borrow_mut().rebind(&key,&proof);
+            if let Some(image)=previous{(image,None,true)}else{
+                (Arc::new(media::decode_authenticated_static_jpeg(grant,&raw,c)?),Some(proof),false)
+            }
+        }else{(Arc::new(media::image_granted(grant,&card["native"],time_ms,c)?),None,false)};
+        if cache_hit{(fresh,true)}else{
+            let proof_bytes=reusable.as_ref().map_or(0,|proof|proof.capacity()as u64);
+            if (fresh.as_raw().capacity()as u64).checked_add(key.capacity()as u64+4096).and_then(|n|n.checked_add(proof_bytes))
+                .is_none_or(|n|n>available(s,live).unwrap_or(0)){return Err("E_RESOURCE_EXHAUSTED: decoded native image retention".into());}
+            let saved=s.media_cache.borrow_mut().insert(key,Arc::clone(&fresh),reusable);(fresh,saved)
+        }
+    };
     let transient=if cached{0}else{(image.as_raw().capacity()as u64).checked_add(512).ok_or("E_LIMIT: transient native image")?};
     let image_held=held.checked_add(transient).ok_or("E_LIMIT: retained native image view")?;
     let _image_cap=grant.cap(available(s,live.checked_add(transient).ok_or("E_LIMIT: native image live extent")?)?)?;

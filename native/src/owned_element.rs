@@ -658,11 +658,10 @@ fn component_materials(result:&mut Value,catalog:&[Value],b:&mut Budget,c:&Atomi
             if row.pointer(pointer).is_some_and(|v|!v.is_object()){return Err("E_TYPE: actual independent source material record".into());}
         }
         let pbr=&row["gltf"]["pbrMetallicRoughness"];
-        if !row["source"]["material"].is_null()||(pbr.get("baseColorTexture").is_some()&&row.get("texture_rgba").is_none())
-            ||pbr.get("metallicRoughnessTexture").is_some()
-            ||["normalTexture","occlusionTexture","emissiveTexture"].into_iter().any(|key|row["gltf"].get(key).is_some()){
+        if !row["source"]["material"].is_null()||(pbr.get("baseColorTexture").is_some()&&row.get("texture_rgba").is_none()){
             return Err("E_DEPENDENCY: actual selected material requires independent materialization of original scene closure".into());
         }
+        crate::owned_codec::require_independent_native_maps(row)?;
         Ok(())
     };
     let default=result.get("material").filter(|row|!row.is_null()&&!row.is_object()).map(resolve).transpose()?;
@@ -889,6 +888,29 @@ mod independent_skin_extraction_tests{
         assert_eq!(named["material"],0);
         assert_eq!(named["faceMaterials"],json!([0,0]));
         assert_eq!(named["materials"],answer["materials"]);
+
+        // The actual independent native garment and its conventional
+        // standalone GLB must use the garment's own material image, not
+        // an unrelated body's equally numbered source texture.
+        let mut mapped=original.clone();
+        mapped["materials"][1]["normalTexture"]=json!({"shape":[1,1,4],"values":[128,128,255,255],"strength":0.5});
+        mapped["materials"][1]["metallicRoughnessTexture"]=json!({"shape":[1,1,4],"values":[255,64,32,255]});
+        let mut b=Budget::new(1<<28,1<<29);
+        let scoped=isolate(&mapped,&json!("coat"),&mut b,&c).unwrap();
+        assert_eq!(scoped["materials"],json!([&mapped["materials"][1]]));
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"mesh"});
+        let encoded=crate::owned_codec::encode(&codec,&json!({"mesh":scoped}),&mut b,&c).unwrap();
+        let actual=crate::owned_codec::decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        let doc=&actual["document"];
+        let coat=&doc["materials"][0];
+        let normal=coat["normalTexture"]["index"].as_u64().unwrap()as usize;
+        let roughness=coat["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"].as_u64().unwrap()as usize;
+        assert_ne!(doc["textures"][normal]["source"],doc["textures"][roughness]["source"]);
+        assert_eq!(coat["normalTexture"]["scale"],json!(0.5));
+        assert_eq!(doc["meshes"][0]["primitives"][0]["material"],0);
+        assert!(doc["materials"][1]["normalTexture"].is_null());
+        mapped["materials"][1]["normalTexture"]=json!({"index":0});
+        assert!(isolate(&mapped,&json!("coat"),&mut b,&c).is_err());
     }
 
     #[test]

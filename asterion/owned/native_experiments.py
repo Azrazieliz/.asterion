@@ -653,7 +653,8 @@ class NativeExperimentSession:
             if method=="nativeResultCorrection":
                 _observe_refinement_selection(request,result,self.budget)
             if method in {"nativeInvoke", "nativeRefinementComparison", "nativeResultCorrection", "derivativeInvoke",
-                          "nativeTask", "derivativeTask", "derivativeAction"}:
+                          "nativeTask", "derivativeTask", "derivativeAction"} or (
+                              method == "nativeLearningCycle" and request.get("operation") == "verifyWorkedD17Reuse"):
                 # Positive proof belongs to the actual host dispatch, not to
                 # the producer result. Expected-error evidence is recorded by
                 # the separate exception path and cannot impersonate success.

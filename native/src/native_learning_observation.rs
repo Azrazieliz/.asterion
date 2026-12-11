@@ -407,6 +407,17 @@ fn validate_retained_pair(plan:&Value,state:&Value,case:&Value,result:&Value,sea
     for field in ["baselineResultDigest","candidateResultDigest"]{
         Digest::from_str(operative::field(result,field)?)?;
     }
+    if let Some(role)=worked_d17::case_role(case)?{
+        if !sealed||result["workedD17"]["caseRole"]!=role||
+            result["workedD17"]["independentlyEstablished"]!=result["exactResults"][worked_d17::WORKED_CHECK]||
+            !result["exactResults"][worked_d17::WORKED_CHECK].is_boolean()||
+            (role=="conflict"&&result["exactResults"][worked_d17::WORKED_CHECK]==true&&
+                (result["candidateDomainRejection"]!=json!({
+                "code":"E_PREDICATE","marker":worked_d17::RANK_MARKER,"observed":true})||
+                result["candidateWork"].as_u64().is_none_or(|n|n==0))){
+            return Err("E_EVIDENCE: retained D17 worked result differs from the native independent check".into());
+        }
+    }
     if let Some(marker)=domain_rejection_marker(case)?{
         if !sealed||result["candidateDomainRejection"]!=json!({"code":"E_PREDICATE","marker":marker,"observed":true})||
             result["exactResults"][NATIVE_DOMAIN_COMPATIBILITY]!=false||
@@ -446,6 +457,8 @@ const NATIVE_EXACT_SCOPES:[(&str,&str);3]=[
     (NATIVE_DOMAIN_COMPATIBILITY,"candidateDomainRejection"),
 ];
 fn assigned_exact(case:&Value,key:&str)->bool{
+    if key==worked_d17::WORKED_CHECK{return case.get("workedD17Case").is_some();}
+    if key=="native-weighted-projection-optimality"&&case["workedD17Case"]=="conflict"{return false;}
     NATIVE_EXACT_SCOPES.iter().find(|(k,_)|*k==key)
         .is_none_or(|(_,selector)|case.get(*selector).is_some())
 }
@@ -553,9 +566,15 @@ impl NativeSession{
         let common=paired_source_inputs(&case["inputs"],&case["id"],public,b)?;
         let _common=self.reserve_external(crate::native_program::value_bytes(&common,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: retained paired inputs")?)?;
         let(seed,operation)=(&case["seed"],operative::field(case,"operation")?);
-        let rejection=domain_rejection_marker(case)?;
+        let d17_role=worked_d17::case_role(case)?;
+        let d17_conflict=d17_role==Some("conflict");
+        let generic_rejection=domain_rejection_marker(case)?;
+        if d17_role.is_some()&&(!sealed||generic_rejection.is_some()){
+            return Err("E_EVIDENCE: D17 worked witnesses use only their exact protected native scope".into());
+        }
+        let rejection=if d17_conflict{Some(worked_d17::RANK_MARKER)}else{generic_rejection};
         if rejection.is_some()&&!sealed{return Err("E_EVIDENCE: negative native release case is protected only".into());}
-        let execute=|path:&Path,revision:&str,negative:Option<&str>,b:&mut Budget<'_>|->Result<Value>{
+        let execute=|path:&Path,revision:&str,negative:Option<&str>,permit_success:bool,b:&mut Budget<'_>|->Result<Value>{
             let(child,_memory)=self.cycle_child(path,revision,configuration,b)?;
             if child.source.namespace()!=operative::field(state,"owner")?{
                 return Err("E_INTEGRITY: matched learning arm is not the frozen owner package".into());
@@ -565,7 +584,7 @@ impl NativeSession{
             let result=self.learning_call(&child,&json!({"operation":operation,"revision":revision,"inputs":inputs,"seed":seed}),configuration,b,cancel.clone());
             let timing=clock.elapsed()?;
             match result{
-                Ok(result) if negative.is_none()=>Ok(json!({"invocation":result,"timing":timing,"observedWork":work(&result)?})),
+                Ok(result) if negative.is_none()||permit_success=>Ok(json!({"invocation":result,"timing":timing,"observedWork":work(&result)?})),
                 Ok(_)=>Err("E_EVIDENCE: candidate did not produce the frozen observed owned predicate rejection".into()),
                 Err(error)=>{
                     if negative.is_none()||crate::native_program::owned_predicate_marker(error.as_ref())!=negative{return Err(error);}
@@ -580,13 +599,14 @@ impl NativeSession{
         let pairing=frozen_runtime_pair(case)?;
         let candidate_path=Path::new(operative::field(candidate,"candidateFile")?);
         let retain=|outcome:&Value,b:&mut Budget<'_>|self.reserve_external(crate::native_program::value_bytes(outcome,b.limits.memory_bytes,0)?);
+        let old_guard=d17_conflict.then_some(worked_d17::RANK_MARKER);
         let (left,_left,right,_right)=if pairing.as_ref().is_some_and(|p|!p.baseline_first){
-            let right=execute(candidate_path,candidate_revision,rejection,b)?;let right_mem=retain(&right,b)?;
-            let left=execute(&self.path,baseline,None,b)?;let left_mem=retain(&left,b)?;
+            let right=execute(candidate_path,candidate_revision,rejection,d17_conflict,b)?;let right_mem=retain(&right,b)?;
+            let left=execute(&self.path,baseline,old_guard,true,b)?;let left_mem=retain(&left,b)?;
             (left,left_mem,right,right_mem)
         }else{
-            let left=execute(&self.path,baseline,None,b)?;let left_mem=retain(&left,b)?;
-            let right=execute(candidate_path,candidate_revision,rejection,b)?;let right_mem=retain(&right,b)?;
+            let left=execute(&self.path,baseline,old_guard,true,b)?;let left_mem=retain(&left,b)?;
+            let right=execute(candidate_path,candidate_revision,rejection,d17_conflict,b)?;let right_mem=retain(&right,b)?;
             (left,left_mem,right,right_mem)
         };
         let evaluator=&configuration["evaluator"];
@@ -601,7 +621,9 @@ impl NativeSession{
         let boundary=if let Some(scope)=case.get("rankBoundary"){
             json!({"baseline":rank_boundary(&common,&left,scope,b)?,"candidate":rank_boundary(&common,&right,scope,b)?})
         }else{Value::Null};
+        let worked=d17_role.map(|role|worked_d17::measured_case(role,case,&common,&right,&projection["candidate"],b)).transpose()?;
         let mut context=json!({"baseline":left,"candidate":right,"case":case,"revision":scorer.source.revision()});
+        context["workedD17"]=json!(worked);
         context["rankBoundary"]=boundary.clone();
         context["projectionOptimality"]=projection.clone();
         // The candidate has already finished and its session is closed before
@@ -632,7 +654,9 @@ impl NativeSession{
         map.remove("native-weighted-projection-optimality");
         map.remove("native-rank-boundary");
         map.remove(NATIVE_DOMAIN_COMPATIBILITY);
-        if rejection.is_some(){exact_results[NATIVE_DOMAIN_COMPATIBILITY]=Value::Bool(false);}
+        map.remove(worked_d17::WORKED_CHECK);
+        if generic_rejection.is_some(){exact_results[NATIVE_DOMAIN_COMPATIBILITY]=Value::Bool(false);}
+        if let Some(worked)=&worked{exact_results[worked_d17::WORKED_CHECK]=worked["independentlyEstablished"].clone();}
         if !boundary.is_null(){
             exact_results["native-rank-boundary"]=boundary["candidate"]["nativeRankBoundaryEstablished"].clone();
         }
@@ -643,12 +667,45 @@ impl NativeSession{
             "pairScope":pair_scope,"completed":judged["completed"]==true&&runtime_measured,"exactResults":exact_results,
             "projectionOptimality":projection,"rankBoundary":boundary,"runtimePair":case["runtimePair"],
             "runtimeMeasured":pairing.as_ref().map(|_|runtime_measured),"observations":observations,
-            "candidateDomainRejection":right["domainRejection"],
+            "candidateDomainRejection":right["domainRejection"],"workedD17":worked,
             "baselineWork":left["observedWork"],"candidateWork":right["observedWork"],"baselineTiming":left["timing"],"candidateTiming":right["timing"],
             "baselineResultDigest":operative::digest("learning-actual-invocation",&left)?,"candidateResultDigest":operative::digest("learning-actual-invocation",&right)?,
             "evidenceDigest":context["evidence"]["sourceDigest"],"equalInvocationBudget":fixed,
             "scorer":{"namespace":scorer.source.namespace(),"revision":scorer.source.revision(),"mechanism":result["mechanism"],"receipt":result["receipt"]}});
         b.output(&value)?;Ok(value)
+    }
+    pub(super) fn learning_d17_operate_released(&self,configuration:&Value,plan:&Value,state:&Value,case:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let revision=operative::field(&state["candidate"],"revision")?;
+        let owner=operative::field(state,"owner")?;
+        let operation=operative::field(case,"operation")?;
+        let public=case["publicEvidenceId"].as_str().map(|id|self.learning_evidence(configuration,plan,id,true,b)).transpose()?;
+        let _public=public.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;
+        let mut common=paired_source_inputs(&case["inputs"],&case["id"],public,b)?;
+        if common.get("revision").is_some(){common["revision"]=json!(revision);}
+        let _inputs=self.reserve_external(crate::native_program::value_bytes(&common,b.limits.memory_bytes,0)?.checked_mul(2)
+            .ok_or("E_LIMIT: actual D17 published operation inputs")?)?;
+        let(child,_child)=self.cycle_child(&self.path,revision,configuration,b)?;
+        let mut fixed=configuration.clone();fixed["perCallBudget"]=serde_json::to_value(self.cycle_limits(configuration,b)?)?;
+        if child.source.namespace()!=owner||child.source.reader.commit().manifest_digest.to_string()!=state["candidate"]["manifestChunk"]{
+            return Err("E_INTEGRITY: reopened D17 active signed manifest differs from the independently approved artifact".into());
+        }
+        let export=child.source.reader.manifest().manifest.exports.get(operation)
+            .ok_or("E_UNAVAILABLE: final D17 mechanism is not callable on the released file")?;
+        let invocation=self.learning_call(&child,&json!({"operation":operation,"revision":revision,"inputs":common,
+            "seed":case["seed"]}),&fixed,b,cancel)?;
+        if invocation["mechanism"]!=export.object.to_string(){return Err("E_INTEGRITY: actual D17 native invocation resolved to another export".into());}
+        let replay=json!({"observedWork":work(&invocation)?,"invocation":invocation});
+        let projection=projection_optimality(&common,&replay,&case["projectionOptimality"],b)?;
+        let worked=worked_d17::measured_case("unseen",case,&common,&replay,&projection,b)?;
+        if worked["independentlyEstablished"]!=true{
+            return Err("E_EVIDENCE: released D17 ordinary invocation failed the independent unseen weighted affine check".into());
+        }
+        // Only digests and non-sensitive operation identity cross this surface.
+        // Neither the protected scorer's truth nor the operands are returned.
+        Ok(json!({"namespace":owner,"revision":revision,"manifestChunk":state["candidate"]["manifestChunk"],
+            "operation":operation,"mechanism":replay["invocation"]["mechanism"],"performed":true,
+            "actualInvocationDigest":operative::digest("learning-actual-invocation",&replay)?,
+            "work":replay["observedWork"],"independentWeightedOptimality":true}))
     }
     pub(super) fn learning_development(&self,configuration:&Value,plan:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
         let results=state["developmentResults"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVALUATION: actual development observations required")?;

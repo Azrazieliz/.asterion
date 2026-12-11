@@ -307,6 +307,9 @@ class FullProductValidation:
                     fail("invalid_validation", "Actual trial must bind its candidate and optional comparison sequences")
                 if any(binding["kind"] == "empirical" for binding in frozen["instruments"].values()) and "baseline" not in experiments:
                     fail("incomplete_validation", "Paired empirical observations require the actual frozen comparison")
+                from .d17_released_work import (OUTPUT as D17_OUTPUT, frozen_route as d17_route,
+                                                admit as admit_d17, observe as observe_d17)
+                d17_released = d17_route(experiments, frozen, task["truth"], budget)
                 from .g11_created_trials import OUTPUT as G11_OUTPUT, frozen_route as g11_route, observe_created as observe_g11
                 g11_created = g11_route(request, frozen, truth=task["truth"])
                 from .g11_clean_writing import OUTPUT as G11_WRITING_OUTPUT, observe_retained as observe_clean_writing
@@ -378,6 +381,7 @@ class FullProductValidation:
                                     wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
                                     wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme,
+                                    d17_released,
                                 )))
                             if needs_admitted_host and side in process_trials:
                                 fail("incompatible_host", "Scoped trials require the actual host's distinct file admission, not an unbound process trial")
@@ -409,6 +413,8 @@ class FullProductValidation:
                                             session.close()
                                         fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
                                     actual_execution.enter_context(session)
+                                    if side == "candidate" and d17_released is not None:
+                                        admit_d17(session, d17_released)
                                     if side == "candidate" and d12_voice is not None:
                                         validate_d12_session(session, d12_voice)
                                     if side == "candidate" and d11_sound is not None:
@@ -576,6 +582,13 @@ class FullProductValidation:
                                     owner = lifetime.enter_context(MemoryOwner(budget))
                                     owner.claim(witness)
                                     decoded.records[key] = witness
+                            if side == "candidate" and d17_released is not None:
+                                if D17_OUTPUT in decoded.records or primary != d17_released["role"]:
+                                    fail("invalid_observation", "An artifact or alternate file cannot substitute the released D17 invocation")
+                                witness = observe_d17(result, d17_released, budget)
+                                owner = lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[D17_OUTPUT] = witness
                             if side=="candidate" and d20_graph is not None:
                                 if D20_OUTPUT in decoded.records:
                                     fail("invalid_observation","Candidate bytes cannot impersonate the D20 graph observer")

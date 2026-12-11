@@ -240,7 +240,7 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
         ("encoded",invoke("context",R(text=G(V("request"),"/instruction")))),
         ("condition",Call("construction.context",R(nativeConstruction=G(V("knowledge"),"/native"),
             imageConstruction=R(scope=C("complete-global-overview"),extent=List(V("width"),V("height")),
-                editSelection=selection_summary(V("edit")))),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
+                referenceMode=V("referenceMode"),editSelection=selection_summary(V("edit")))),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
         ("noise",{"op":"random","seed":G(V("request"),"/seed"),"stream":"owned-high-resolution-overview","shape":C(latent),"distribution":"normal"}),
         ("source",T(Q("eq",V("source"),C(None)),C(None),
             R(handle=G(V("source"),"/handle"),sha256=G(V("source"),"/sha256"),native=G(V("source"),"/native"),
@@ -259,6 +259,18 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
     source_tile={"op":"image.latentTile","tensor":G(state,"/overview"),
         "origin":List(V("x"),V("y")),"canvas":List(G(state,"/width"),G(state,"/height")),
         "extent":C([lw,lh]),"factor":C(factor)}
+    # Reconstruction and localized correction need their actual source band
+    # as the primary learned source latent. Keep the retained global
+    # composition numerically connected as well: use a bounded, positional
+    # sample in the existing trainable typed field encoder. A digest is kept
+    # for lineage below but cannot describe the composed visual signal.
+    center=lambda origin,span,canvas:Z("add",origin,Z("div",Z("sub",minimum(C(span),Z("sub",canvas,origin)),C(1)),C(2)))
+    overview_anchor={"op":"image.latentTile","tensor":G(state,"/overview"),
+        "origin":List(center(V("x"),width,G(state,"/width")),center(V("y"),height,G(state,"/height"))),
+        "canvas":List(G(state,"/width"),G(state,"/height")),"extent":C([1,1]),"factor":C(1)}
+    # No new parameter family or inference step: select a compact set of
+    # existing learned latent channels in their declared order and units.
+    overview_fields=Map(Range(C(0),C(min(channels,4))),At(G(V("overviewAnchor"),"/values"),V("channel")),"channel")
     # Decode one contiguous band for several neighboring detail tiles.
     # This avoids reopening the entropy stream for every overlapping tile.
     # A band is admitted and used only within one authenticated task stage;
@@ -316,9 +328,11 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
                 V("metadata"),"identical-original-color-metadata-across-source-tiles")))),
         ("active",T(Q("eq",edit,C(None)),C(True),edit_incidence)),
         ("localReference",T(V("active"),detail_condition,C(None))),
+        ("overviewAnchor",T(Q("ne",V("localReference"),C(None)),overview_anchor,C(None))),
         ("condition",T(V("active"),Call("construction.context",R(nativeConstruction=G(state,"/knowledge/native"),
             imageConstruction=R(scope=C("native-detail-of-retained-global-composition"),extent=List(G(state,"/width"),G(state,"/height")),
-                origin=List(V("x"),V("y")),tileExtent=C([width,height]),referenceMode=G(state,"/referenceMode"),editSelection=selection_summary(edit),overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")})),
+                origin=List(V("x"),V("y")),tileExtent=C([width,height]),referenceMode=G(state,"/referenceMode"),editSelection=selection_summary(edit),
+                overviewLocalLatent=T(Q("eq",V("overviewAnchor"),C(None)),C(None),overview_fields))),
             G(state,"/encoded/context"),G(state,"/encoded/mask")),C(None))),
         ("featureProbability",T(Both(V("active"),feature_mode),G(invoke("edit_localization",R(image=G(V("exact"),"/pixels"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"))),"/outputs/probability"),C(None))),
         ("sourceLatent",T(V("active"),T(Q("eq",V("localReference"),C(None)),source_tile,
@@ -336,7 +350,8 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
             taskArtifactName=V("name"),construction=V("scope"),nativeRole=T(Q("eq",edit,C(None)),C("actual-owned-generated-detail-tile"),C("exact-source-and-owned-correction-candidate-tile")))),
         ("tile",R(id=V("id"),sha256=G(V("encoded"),"/sha256"),origin=List(V("x"),V("y")),extent=C([width,height]),
             overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")},
-            correctionCandidateConstructed=V("active"),featureLocalizationRetained=Both(V("active"),feature_mode),localReferenceConditioned=Q("ne",V("localReference"),C(None))))],
+            correctionCandidateConstructed=V("active"),featureLocalizationRetained=Both(V("active"),feature_mode),localReferenceConditioned=Q("ne",V("localReference"),C(None)),
+            numericalGlobalOverviewConditioning=Q("ne",V("overviewAnchor"),C(None))))],
         R(state=Merge(state,R(index=Z("add",G(state,"/index"),C(1)),editSource=V("editSource"),tiles=Concat(G(state,"/tiles"),List(V("tile"))),
             artifacts=Concat(G(state,"/artifacts"),List(V("artifact"))))),artifact=V("artifact")))
     define("step",["state","scope","sourceBand","request"],step)

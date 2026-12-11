@@ -123,6 +123,7 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
     let mut pools=Vec::new();
     let mut companion_by_candidate=BTreeMap::<&str,(&str,&str)>::new();
     let mut observed_companions=BTreeMap::<(&str,&str),bool>::new();
+    let mut observed_primaries=BTreeMap::<&str,bool>::new();
     for rule in roles{
         b.branch()?;
         if rule.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"role"|"kind"|"modality"|"count"|"candidates"))){
@@ -147,9 +148,16 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
             let candidate=entry.as_str().ok_or("E_SCHEMA: actual automatic evidence grant key")?;
             let declared=sources.get(candidate).ok_or("E_PERMISSION: automatic candidate is outside the opening evidence grant")?;
             if declared["kind"]!=kind||modality.is_some_and(|value|declared["modality"]!=value){continue;}
-            if !creator_auto_rights(declared,now)||!observable(declared,None,b)?{continue;}
+            if !creator_auto_rights(declared,now){continue;}
             let granted=actual_source(configuration,candidate,now)?;
             if !creator_auto_groups_allowed(granted,protected,b)?{continue;}
+            // Source availability is an observation of this exact grant, not
+            // of a role label or another occurrence of the same original.
+            let visible=match observed_primaries.entry(candidate){
+                std::collections::btree_map::Entry::Occupied(prior)=>*prior.get(),
+                std::collections::btree_map::Entry::Vacant(slot)=>*slot.insert(observable(granted,None,b)?),
+            };
+            if !visible{continue;}
             let root=creator_granted_evidence_root(granted)?;
             // A primary with a declared clock is eligible only together
             // with its exact live authorized companion. Test this before
@@ -223,6 +231,11 @@ fn creator_retained_methodology_allowed(configuration:&Value,request:&Value,sour
         source["methodologyKind"]=="Character Creation"
 }
 
+fn creator_automatic_source_unavailable(error:&dyn std::error::Error)->bool{
+    let code=error.to_string();
+    ["E_PERMISSION","E_UNAVAILABLE","E_REVOKED","E_EXPIRED","E_STALE"].iter().any(|prefix|code.starts_with(prefix))
+}
+
 fn creator_auto_rights(source:&Value, now:u64)->bool{
     source["purposes"].as_array().is_some_and(|rows|rows.iter().any(|value|value=="construct_owned_file"))&&
         source["notBefore"].as_u64().is_some_and(|time|time<=now)&&source["expires"].as_u64().is_some_and(|time|time>now)&&
@@ -242,17 +255,62 @@ impl NativeSession{
         let recipe=target["automaticEvidence"].get(operation).ok_or("E_PERMISSION: exact target has no automatic evidence recipe for this constructor")?;
         let now=self.creator_evidence_time()?;
         let observable=|source:&Value,clock:Option<&str>,b:&mut Budget<'_>|->Result<bool>{
-            if let Some(pointer)=clock{
-                let handle=&source["resource"];
-                let (owner,revision)=(operative::field(handle,"namespace")?,operative::field(handle,"revision")?);
-                if self.source_at(owner,revision).is_err(){return Ok(false);}
-                let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("get");
+            if source["kind"]=="retained-methodology-candidate"{
+                return Ok(clock.is_none()&&creator_retained_methodology_allowed(configuration,request,source));
+            }
+            let handle=&source["resource"];
+            let (owner,revision)=(operative::field(handle,"namespace")?,operative::field(handle,"revision")?);
+            if self.source_at(owner,revision).is_err(){return Ok(false);}
+            let mut query=handle.clone();query["id"]=handle["object"].clone();
+            let kind=operative::field(source,"kind")?;
+            if kind=="native-record"{
+                query["operation"]=json!("get");
                 let actual=match self.query_metered(&query,b,cancel.clone()){
                     Ok(actual)=>actual,
-                    Err(error) if ["E_PERMISSION","E_UNAVAILABLE","E_REVOKED","E_EXPIRED","E_STALE"].iter()
-                        .any(|prefix|error.to_string().starts_with(prefix))=>return Ok(false),
+                    Err(error) if creator_automatic_source_unavailable(error.as_ref())=>return Ok(false),
                     Err(error)=>return Err(error),
                 };
+                let Some(row)=actual["records"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
+                    else{return Ok(false);};
+                return Ok(actual["revision"]==revision&&source["digest"]==operative::digest("native-creator-evidence-record",row)?&&
+                    clock.is_none_or(|pointer|row.pointer(pointer).is_some_and(|schedule|!schedule.is_null())));
+            }
+            if kind!="original-media"||clock.is_some(){return Ok(false);}
+            if source["bytes"].as_u64().is_none_or(|bytes|bytes==0||bytes>configuration["maximumEvidenceBytes"].as_u64().unwrap_or(0)){
+                return Ok(false);
+            }
+            let modality=source["modality"].as_str().unwrap_or("");
+            if modality=="character-calibrated-original"{
+                if derivative!="K01"||!matches!(source["mime"].as_str(),Some("application/json"|"image/png")){return Ok(false);}
+            }else{
+                let Some(enrollment)=data["observationOperations"][modality].as_array()else{return Ok(false);};
+                let selected=source["observationOperation"].as_str().filter(|name|enrollment.iter().any(|entry|entry==*name))
+                    .or_else(||if source["observationOperation"].is_null()&&enrollment.len()==1{enrollment[0].as_str()}else{None});
+                if selected.is_none_or(|name|!self.source.reader.manifest().manifest.exports.contains_key(name)){return Ok(false);}
+            }
+            // Read only the pinned native descriptor. Actual perception/fitting
+            // still occurs in Creator's independently checked construction stage.
+            query["operation"]=json!("resourceInfo");
+            let actual=if modality=="character-calibrated-original"{
+                self.query_metered_retained(&query,b,cancel.clone(),"export")
+            }else{self.query_metered(&query,b,cancel.clone())};
+            let actual=match actual{
+                Ok(actual)=>actual,
+                Err(error) if creator_automatic_source_unavailable(error.as_ref())=>return Ok(false),
+                Err(error)=>return Err(error),
+            };
+            let info=&actual["info"];
+            if info["sha256"]!=source["sha256"]||info["size"]!=source["bytes"]||info["mime"]!=source["mime"]||
+                info["size"].as_u64().is_none(){return Ok(false);}
+            if modality=="character-calibrated-original"{
+                match creator_calibrated_character_original(&profile,request,source,info,b){
+                    Ok(())=>{},
+                    Err(error) if creator_automatic_source_unavailable(error.as_ref())=>return Ok(false),
+                    Err(error)=>return Err(error),
+                }
+            }
+            Ok(true)
+        };
                 let Some(row)=actual["records"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
                     else{return Ok(false);};
                 return Ok(actual["revision"]==revision&&source["digest"]==operative::digest("native-creator-evidence-record",row)?&&
@@ -1152,6 +1210,22 @@ fn actual_roots(evidence:&Value)->Result<BTreeSet<String>>{
         assert!(creator_auto_selection(&configuration,&recipe,"E07",5,|_,_,_|Ok(true),&mut b).is_err());
         recipe["roles"][0]["candidates"]=json!(["not-granted"]);
         assert!(creator_auto_selection(&configuration,&recipe,"E07",5,|_,_,_|Ok(true),&mut b).is_err());
+    }
+    #[test]fn automatic_creator_fills_calibrated_roles_from_live_exact_primaries_once(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let owner=NamespaceId::mint().unwrap();
+        let make=|hash:&str|json!({"kind":"original-media","modality":"character-calibrated-original","sha256":hash.repeat(32),
+            "resource":{"namespace":owner.to_string(),"revision":"01".repeat(32),"object":SemanticId::mint(owner).unwrap().to_string()},
+            "groups":["allowed"],"rightsReceipt":"calibrated-grant","purposes":["construct_owned_file"],"notBefore":0,"expires":20});
+        let configuration=json!({"protectedGroups":[],"evidence":{"stale":make("01"),"front":make("02"),"side":make("03")}});
+        let recipe=json!({"derivative":"K01","roles":[
+            {"role":"front","count":1,"kind":"original-media","modality":"character-calibrated-original","candidates":["stale","front"]},
+            {"role":"side","count":1,"kind":"original-media","modality":"character-calibrated-original","candidates":["stale","side"]}]});
+        let mut reads=0;
+        let result=creator_auto_selection(&configuration,&recipe,"K01",5,|source,clock,_|{
+            assert!(clock.is_none());reads+=1;Ok(source["sha256"]!="01".repeat(32))
+        },&mut b).unwrap();
+        assert_eq!(result,["front","side"]);assert_eq!(reads,3);
     }
     #[test]fn automatic_creator_can_select_an_exact_alternate_companion_for_the_same_original(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);

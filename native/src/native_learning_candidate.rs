@@ -430,7 +430,8 @@ impl NativeSession{
             Ok(reader)=>{
                 reader.inherit_semantic_admission(&self.source.reader)?;
                 if reader.resident_bytes()?.checked_add(self.resident_bytes()?).and_then(|size|size.checked_add(self.external_memory.load(Ordering::Acquire))).is_some_and(|size|size<=self.host_limits.memory_bytes){
-                    self.source=PackageSnapshot::new(Arc::new(reader));self.scene_cache=Default::default();self.media_cache=Default::default();self.resolved.clear();self.staged.clear();
+                    self.source=PackageSnapshot::new(Arc::new(reader));self.scene_cache=Default::default();
+                    self.media_cache.get_mut().retain_reopenable_static_only();self.resolved.clear();self.staged.clear();
                     self.view_state["selected"]=Value::Null;self.continuations.lock().map_err(|_|"E_INTERNAL: learning continuation invalidation")?.clear();
                     self.leases.lock().map_err(|_|"E_INTERNAL: learning handle invalidation")?.invalidate_handles()?;
                 }else{state["publication"]["sessionState"]=json!("reopen-required");}
