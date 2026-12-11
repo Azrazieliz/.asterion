@@ -301,40 +301,75 @@ async function structuralCorrection(card,item,offer,box,expanded){
   dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});document.body.append(dialog);dialog.showModal();
 }
 async function rasterCorrection(card,item,capability,box,expanded){
-  const dialog=el("dialog"),panel=el("div",null,"card-body"),image=el("img"),stage=el("div",null,"media"),circle=el("div"),note=el("p","Choose the center of the correction on the original image.","caption");
-  stage.style.position="relative";stage.style.overflow="hidden";image.style.width="100%";image.style.display="block";image.src=mediaURL(item,card);image.alt=card.title;
+  const pin=nativePin(card),width=capability.width,height=capability.height,resource=card.native.resource;
+  if(capability.namespace!==pin.namespace||capability.revision!==pin.revision||capability.object!==card.id||
+     !Number.isSafeInteger(width)||width<=0||!Number.isSafeInteger(height)||height<=0||
+     typeof resource!=="string"||resource!==item.resource)throw Error("The displayed image does not bind the exact native correction result.");
+  const dialog=el("dialog"),panel=el("div",null,"card-body"),image=el("img"),stage=el("div",null,"media"),circle=el("div"),
+    note=el("p","Reading the retained source image…","caption");
+  note.setAttribute("role","status");stage.style.position="relative";stage.style.overflow="hidden";
+  image.style.width="100%";image.style.display="block";image.alt=card.title;
   Object.assign(circle.style,{position:"absolute",border:"2px solid currentColor",borderRadius:"50%",pointerEvents:"none",transform:"translate(-50%,-50%)",display:"none"});
   stage.append(image,circle);const radius=el("input"),amount=el("output"),producer=el("select"),instruction=el("textarea");
   radius.type="range";radius.min=1;radius.max=100;radius.value=10;radius.setAttribute("aria-label","Correction radius as percentage of shorter edge");
   producer.setAttribute("aria-label","Enrolled correction producer");
   for(const [index,choice] of capability.choices.entries()){const option=el("option",choice.title||"Image producer");option.value=String(index);producer.append(option);}
   instruction.placeholder="Precise change to the selected region";instruction.setAttribute("aria-label","Requested correction");
-  let point=null,busy=false;
-  const update=()=>{amount.textContent=radius.value+"% of shorter edge";if(!point)return;
-    const pixels=Math.max(1,Math.min(capability.width,capability.height)*Number(radius.value)/100);
-    circle.style.display="block";circle.style.left=(point[0]/capability.width*100)+"%";circle.style.top=(point[1]/capability.height*100)+"%";
-    circle.style.width=(2*pixels/capability.width*100)+"%";circle.style.height=(2*pixels/capability.height*100)+"%";};
-  image.onclick=e=>{const rect=image.getBoundingClientRect();if(!rect.width||!rect.height)return;
-    point=[Math.max(0,Math.min(capability.width-1,(e.clientX-rect.left)*capability.width/rect.width)),Math.max(0,Math.min(capability.height-1,(e.clientY-rect.top)*capability.height/rect.height))];
-    update();};radius.oninput=update;update();
+  const coordinates=el("div",null,"view-controls"),axis=(label,extent)=>{
+    const row=el("label",label),input=el("input");input.type="number";input.min=0;input.max=extent-1;input.step=1;
+    row.append(input);coordinates.append(row);return input;
+  };
+  const column=axis("Image column (px)",width),row=axis("Image row (px)",height);
+  let ready=false,busy=false;
+  const readPoint=()=>{const x=column.valueAsNumber,y=row.valueAsNumber;
+    // Typed indices and pointer picks use the very same native sample centre.
+    return ready&&Number.isSafeInteger(x)&&Number.isSafeInteger(y)&&x>=0&&x<width&&y>=0&&y<height?[x+.5,y+.5]:null;
+  };
+  const readRadius=()=>Math.max(1,Math.min(width,height)*Number(radius.value)/100);
+  const update=()=>{amount.textContent=radius.value+"% of shorter edge";const point=readPoint();
+    circle.style.display=point?"block":"none";if(!point)return;
+    const pixels=readRadius();
+    circle.style.left=(point[0]/width*100)+"%";circle.style.top=(point[1]/height*100)+"%";
+    circle.style.width=(2*pixels/width*100)+"%";circle.style.height=(2*pixels/height*100)+"%";
+  };
+  const setPoint=(x,y)=>{column.value=x;row.value=y;update();};
+  const center=button("Use image center",()=>{if(ready&&!busy)setPoint(Math.floor(width/2),Math.floor(height/2));});
+  coordinates.append(center);column.oninput=row.oninput=radius.oninput=update;
+  image.onclick=e=>{if(!ready||busy)return;const rect=image.getBoundingClientRect();if(!rect.width||!rect.height)return;
+    setPoint(Math.max(0,Math.min(width-1,Math.floor((e.clientX-rect.left)*width/rect.width))),
+      Math.max(0,Math.min(height-1,Math.floor((e.clientY-rect.top)*height/rect.height))));
+  };
   const close=()=>{dialog.close();dialog.remove();};
-  const apply=button("Correct selected region",async node=>{if(busy)return;if(!point||!instruction.value.trim()){note.textContent="Select an actual image point and specify the change.";return;}
-    busy=true;node.disabled=true;const choice=capability.choices[Number(producer.value)];
-    try{const result=await rpc("nativeResultCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
-      point,radius:Math.max(1,Math.min(capability.width,capability.height)*Number(radius.value)/100),instruction:instruction.value.trim()});
-      if(!result.correction)throw new Error("No actual native correction result was returned.");
+  const apply=button("Correct selected region",async ()=>{
+    if(busy||!ready)return;const point=readPoint(),radiusPixels=readRadius(),requested=instruction.value.trim(),choice=capability.choices[Number(producer.value)];
+    if(!point||!requested||!choice){note.textContent="Select a valid image column and row, then specify the change.";return;}
+    busy=true;refresh();
+    try{const result=await rpc("nativeResultCorrection",{...pin,operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
+      point,radius:radiusPixels,instruction:requested}),receipt=result.correction;
+      if(receipt?.source!==card.id||receipt.resource!==resource||receipt.point?.length!==2||
+         receipt.point[0]!==point[0]||receipt.point[1]!==point[1]||receipt.radius!==radiusPixels||receipt.canonicalPublication!==false)
+        throw Error("The returned native correction does not bind the selected source and region.");
       close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected candidate"));
       box.append(comparison);
       if(result.protocol==="asterion.action-task/1"&&result.task?.id)await durableTask(result,comparison,card,expanded,true);
       else if(choice.execution==="task")throw new Error("No actual durable correction task was admitted.");
       else await operationOutputs(result,comparison,card,expanded);
-    }catch(problem){busy=false;node.disabled=false;error(problem);}
+    }catch(problem){busy=false;refresh();error(problem);}
   },"primary");
+  const refresh=()=>{
+    for(const node of [apply,column,row,center,radius,producer,instruction])node.disabled=!ready||busy;
+    update();
+  };
+  image.onload=()=>{ready=image.naturalWidth===width&&image.naturalHeight===height;
+    note.textContent=ready?"Click the source or enter a zero-based column and row.":"The displayed source extent does not match the retained image.";
+    refresh();
+  };
+  image.onerror=()=>{ready=false;note.textContent="The retained source image could not be read.";refresh();};
   const controls=el("div",null,"actions");controls.append(apply,button("Close",()=>{if(!busy)close();}));
   dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});
-  panel.append(el("h2","Localized raster correction"),stage,note,producer,radius,amount,instruction,
+  panel.append(el("h2","Localized raster correction"),stage,note,coordinates,producer,radius,amount,instruction,
     el("p","The original result remains unchanged. Native protection applies to decoded samples outside the selected region, not an asserted structural identity guarantee.","caption"),controls);
-  dialog.append(panel);document.body.append(dialog);dialog.showModal();
+  dialog.append(panel);document.body.append(dialog);refresh();image.src=mediaURL(item,card);dialog.showModal();
 }
 async function retainedSurfaceCorrection(card, offer, box, expanded) {
   const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p","Select actual native components or named face regions.","caption"),
