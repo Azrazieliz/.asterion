@@ -193,13 +193,9 @@ pub(super) fn fit(rows:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
     Ok(json!({"state":"fitted","revision":revision,"calibration":model,"canonicalWrite":false,"promoted":false}))
 }
 
-pub(super) fn predict(observed:&Value,fitted:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn validate_fit(fitted:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let model=&fitted["calibration"];
     let revision=sha(&fitted["revision"])?;
-    let policy=&model["policy"];
-    let unavailable=|reason:&str| Ok(json!({"state":"unavailable","reason":reason,"fitRevision":revision,
-        "logLikelihoodRatio":Value::Null,"logRatioLowerBound":Value::Null,"logRatioUpperBound":Value::Null,
-        "canonicalWrite":false,"exclusionAuthority":false,"posteriorAsserted":false,"identityAsserted":false}));
     let (_,bytes)=crate::native_program::canonical_extent(model,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     let digest_work=bytes.checked_mul(2).ok_or("E_LIMIT: grouped likelihood pin work")?;
     let digest_memory=digest_work.checked_add(8192).ok_or("E_LIMIT: grouped likelihood pin memory")?;
@@ -213,6 +209,21 @@ pub(super) fn predict(observed:&Value,fitted:&Value,b:&mut Budget,c:&AtomicBool)
         return Err("E_INTEGRITY: exact approved independently evaluated grouped likelihood required".into());
     }
     b.release(digest_memory);
+    Ok(())
+}
+
+pub(super) fn predict(observed:&Value,fitted:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    validate_fit(fitted,b,c)?;
+    predict_scoped(observed,fitted,b,c)
+}
+
+fn predict_scoped(observed:&Value,fitted:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let model=&fitted["calibration"];
+    let policy=&model["policy"];
+    let revision=sha(&fitted["revision"])?;
+    let unavailable=|reason:&str| Ok(json!({"state":"unavailable","reason":reason,"fitRevision":revision,
+        "logLikelihoodRatio":Value::Null,"logRatioLowerBound":Value::Null,"logRatioUpperBound":Value::Null,
+        "canonicalWrite":false,"exclusionAuthority":false,"posteriorAsserted":false,"identityAsserted":false}));
     if observed["producer"]!=policy["producer"]||observed["taxonomy"]!=policy["taxonomy"]{
         return unavailable("observation-outside-exact-e08-k07-scope");
     }
@@ -248,6 +259,96 @@ pub(super) fn predict(observed:&Value,fitted:&Value,b:&mut Budget,c:&AtomicBool)
     Ok(json!({"state":"scored-within-exact-group-scope","reason":Value::Null,"fitRevision":revision,
         "logLikelihoodRatio":estimate,"logRatioLowerBound":lower,"logRatioUpperBound":upper,
         "canonicalWrite":false,"exclusionAuthority":false,"posteriorAsserted":false,"identityAsserted":false}))
+}
+
+/// Score exactly one receiver-bounded page. The signed carrier fit is
+/// verified once; no graph scores or canonical attributes are changed.
+pub(super) fn predict_page(page:&Value,fitted:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if page["schema"]!="asterion.pregraph-group-live-page/1"{
+        return Err("E_TYPE: actual pregraph candidate page".into());
+    }
+    let candidates=page["comparison"]["candidates"].as_array().ok_or("E_TYPE: compared canonical candidates")?;
+    let limit=n(&page["pageLimit"])?;
+    if limit==0||candidates.len()>limit{return Err("E_RANGE: E08 bounded grouped candidate page".into());}
+    let bytes=u64::try_from(candidates.len())?.checked_mul(4096).ok_or("E_LIMIT: grouped candidate-page output")?;
+    b.reserve(bytes)?;
+    validate_fit(fitted,b,c)?;
+    let policy=&fitted["calibration"]["policy"];
+    let families=policy["orderedFamilies"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: fitted ordered cue group")?;
+    if families.len()>n(&policy["maximumFamilies"])?{
+        return Err("E_LIMIT: grouped fit family roster exceeds the signed operating bound".into());
+    }
+    for family in families{b.charge(1,c)?;text(&family["family"])?;sha(&family["calibration"])?;}
+    let family_bytes=u64::try_from(families.len())?.checked_mul(2048).ok_or("E_LIMIT: grouped candidate workspace")?;
+    b.reserve(family_bytes)?;
+    let subject=&page["subject"];
+    let who=sha(&subject["identity"])?;
+    let scoped=page["producer"]==policy["producer"]&&page["taxonomy"]==policy["taxonomy"];
+    let producer=pin(&page["producer"],true)?;
+    let carrier=pin(&page["carrier"],false)?;
+    let taxonomy=pin(&page["taxonomy"],false)?;
+    if carrier==producer||carrier==taxonomy||page["comparison"]["subject"]!=who{
+        return Err("E_AUTHORITY: independent grouped fit carrier and subject scope required".into());
+    }
+    let mut scores=Vec::new();scores.try_reserve_exact(candidates.len())?;
+    for candidate in candidates{
+        b.charge(1,c)?;
+        let identity=text(&candidate["identity"])?;
+        let mut pattern=Vec::new();pattern.try_reserve_exact(families.len())?;
+        if scoped{
+            let mut aperture:Option<&Value>=None;
+            let cues=candidate["evidence"].as_array().ok_or("E_TYPE: canonical candidate comparison evidence")?;
+            for fitted_family in families{
+                let family=text(&fitted_family["family"])?;
+                let calibration=sha(&fitted_family["calibration"])?;
+                let rows=u64::try_from(cues.len())?;
+                b.charge(rows.checked_mul(32).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: grouped candidate family work")?,c)?;
+                let mut same=cues.iter().filter(|cue|cue["family"]==family);
+                let Some(cue)=same.next()else{break;};
+                if same.next().is_some(){break;}
+                let observed=&cue["observed"];
+                let canonical=&cue["canonical"];
+                let source_observed=&subject["observations"][family];
+                let support=&observed["support"];
+                let Some(terms)=observed["values"].as_array().filter(|v|!v.is_empty())else{break;};
+                let Some(canonical_terms)=canonical["values"].as_array().filter(|v|!v.is_empty())else{break;};
+                if observed["status"]!="accepted"||observed["visibility"]!="visible"||observed["applicability"]!="applicable"
+                    ||canonical["status"]!="known"||canonical["applicability"]!="applicable"
+                    ||canonical["evidence"].as_array().is_none_or(|v|v.is_empty())||observed["subject"]!=who
+                    ||observed["source"]!=subject["source"]||observed["calibration"]!=calibration
+                    ||support["epistemic"]!="inferred-observation"||support["mask"].as_array().is_none_or(|v|v.is_empty())
+                    ||support["probability"].as_f64().is_none_or(|p|!(0.0..=1.0).contains(&p))
+                    ||sha(&observed["evidenceGroup"]).is_err(){break;}
+                // Value equality includes the complete same-source mask and
+                // all original provenance; meter this actual tree walk.
+                let cells=crate::native_program::canonical_extent(observed,b.max_bytes.saturating_sub(b.live_bytes),0)?.0;
+                let other_cells=crate::native_program::canonical_extent(source_observed,b.max_bytes.saturating_sub(b.live_bytes),0)?.0;
+                let overlap_work=u64::try_from(terms.len())?.checked_mul(u64::try_from(canonical_terms.len())?)
+                    .and_then(|n|n.checked_mul(256)).ok_or("E_LIMIT: grouped cue term comparison")?;
+                b.charge(cells.checked_add(other_cells).and_then(|n|n.checked_add(overlap_work))
+                    .ok_or("E_LIMIT: grouped source evidence comparison")?,c)?;
+                if observed!=source_observed{break;}
+                if let Some(first)=aperture{
+                    if &support["mask"]!=first{break;}
+                }else{aperture=Some(&support["mask"]);}
+                let state=if terms.iter().any(|term|canonical_terms.contains(term)){
+                    "supported-alternative"
+                }else{"unresolved-disagreement"};
+                if cue["state"]!=state{break;}
+                pattern.push(json!({"family":family,"comparison":state,"calibration":calibration}));
+            }
+        }
+        let observation=json!({"producer":page["producer"],"taxonomy":page["taxonomy"],"orderedJointPattern":pattern});
+        let temporary=u64::try_from(families.len())?.checked_mul(32).ok_or("E_LIMIT: grouped row bound")?;
+        let prior=b.live_bytes;
+        let mut score=predict_scoped(&observation,fitted,b,c)?;
+        let used=b.live_bytes.checked_sub(prior).ok_or("E_INTERNAL: grouped numerical accounting")?;
+        if used>temporary{return Err("E_INTERNAL: grouped numerical working set".into());}
+        b.release(used);
+        score["candidate"]=json!(identity);
+        scores.push(score);
+    }
+    Ok(Value::Array(scores))
 }
 
 #[cfg(test)]
@@ -300,6 +401,29 @@ mod authored_regression {
         assert!(scored["logRatioLowerBound"].as_f64().unwrap()>0.);
         probe["orderedJointPattern"]=json!([]);
         assert_eq!(predict(&probe,&fitted,&mut budget,&cancel).unwrap()["logLikelihoodRatio"],Value::Null);
+        let who="e".repeat(64);
+        let source=json!({"object":"original","sha256":"f".repeat(64)});
+        let observed=|family:&str|json!({"family":family,"status":"accepted","applicability":"applicable","visibility":"visible",
+            "values":["test-term"],"subject":who,"source":source,"calibration":calibration,"evidenceGroup":"a".repeat(64),
+            "support":{"epistemic":"inferred-observation","probability":0.9,"mask":[true,true]}}); 
+        let evidence=|family:&str|json!({"family":family,"observed":observed(family),"state":"supported-alternative",
+            "canonical":{"status":"known","applicability":"applicable","values":["test-term"],"evidence":["canonical"]}});
+        let mut unknown=evidence("EC");
+        unknown["observed"]["visibility"]=json!("not-visible");
+        let mut page=json!({"schema":"asterion.pregraph-group-live-page/1","pageLimit":2,"producer":producer,
+            "taxonomy":taxonomy,"carrier":{"namespace":"approved-carrier","revision":"1".repeat(64)},
+            "subject":{"identity":who,"source":source,"observations":{"HC":observed("HC"),"EC":observed("EC")}},
+            "comparison":{"subject":who,"candidates":[{"identity":"CH000001","evidence":[evidence("HC"),evidence("EC")]},
+                {"identity":"CH000002","evidence":[evidence("HC"),unknown]}]}});
+        let scores=predict_page(&page,&fitted,&mut budget,&cancel).unwrap();
+        assert_eq!(scores[0]["candidate"],"CH000001");
+        assert_eq!(scores[0]["state"],"scored-within-exact-group-scope");
+        assert_eq!(scores[1]["candidate"],"CH000002");
+        assert!(scores[1]["logLikelihoodRatio"].is_null());
+        page["producer"]["revision"]=json!("2".repeat(64));
+        assert!(predict_page(&page,&fitted,&mut budget,&cancel).unwrap()[0]["logLikelihoodRatio"].is_null());
+        page["carrier"]["namespace"]=json!("e08");
+        assert!(predict_page(&page,&fitted,&mut budget,&cancel).is_err());
         let previous=rows[0]["case"]["work"].clone();
         rows[1]["case"]["work"]=previous;
         let mut retry=Budget::new(1<<27,20_000_000);

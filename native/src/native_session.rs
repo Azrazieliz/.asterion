@@ -847,7 +847,7 @@ impl NativeSession {
                 let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
-                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:taxonomy/revision"|"asterion:taxonomy/observations"|"asterion:taxonomy/candidates"|"asterion:character/observed"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"|"asterion:artwork/planar-drawing-source"|"asterion:spatial/retained-scene"|"asterion:character/spatialSceneSource"|"asterion:character/portableDiffuseView"))
+                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:taxonomy/revision"|"asterion:taxonomy/observations"|"asterion:taxonomy/candidates"|"asterion:character/observed"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"|"asterion:artwork/planar-drawing-source"|"asterion:spatial/retained-scene"|"asterion:character/spatialSceneSource"|"asterion:character/portableDiffuseView"|"asterion:recognition/approved-grouped-fit-scope"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
                 let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
@@ -2066,6 +2066,89 @@ impl NativeRouter {
         }
         Err("E_PERMISSION: dependency clip pin unavailable".into())
     }
+    /// Independently authorize an exact ordinary E08 likelihood application.
+    /// The carrier code and its own signature cannot confer this authority:
+    /// the evaluator was already separately pinned in the receiver's signed
+    /// cooperation policy and must sign this exact fit and evidence cohort.
+    fn verify_pregraph_fit_approval(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        const OFFER:&str="identification.approved-pregraph-group-fit";
+        let carrier=&q["carrier"];
+        let carrier_ns=operative::field(carrier,"namespace")?;
+        let carrier_rev=operative::field(carrier,"revision")?;
+        let tax_ns=operative::field(&q["taxonomy"],"namespace")?;
+        let tax_rev=operative::field(&q["taxonomy"],"revision")?;
+        let source=self.source(&self.root,&self.root_revision)?;
+        let producer_operation=operative::field(&q["producer"],"mechanism")?;
+        let export=source.manifest().manifest.exports.get(producer_operation)
+            .ok_or("E_INTEGRITY: exact approved E08 producer export")?;
+        if carrier["operation"]!=OFFER||carrier_ns==self.root||carrier_ns==tax_ns||
+            self.root==tax_ns||q["producer"]["namespace"]!=self.root||q["producer"]["revision"]!=self.root_revision||
+            source.manifest().manifest.profile!=Some(Profile::Executable(8))||
+            self.mechanism.as_deref()!=Some(export.object.to_string().as_str())||
+            self.source(tax_ns,tax_rev)?.manifest().manifest.profile!=Some(Profile::Knowledge(7)){
+            return Err("E_AUTHORITY: exact approved E08 consumer and independent carrier and K07 required".into());
+        }
+
+        let approval=&q["approval"];
+        let body=&approval["body"];
+        let proof=&approval["proof"];
+        let receipt=operative::field(body,"reportDigest")?;
+        for pin in [receipt,operative::field(&q,"fitRevision")?,operative::field(&q,"fitEvidenceDigest")?]{
+            Digest::from_str(pin)?;
+        }
+        let reviewer=operative::field(&q["caseReviewer"],"namespace")?;
+        NamespaceId::from_str(reviewer)?;
+        Digest::from_str(operative::field(&q["caseReviewer"],"revision")?)?;
+        let evaluator_ns=operative::field(&body["evaluator"],"namespace")?;
+        let evaluator_rev=operative::field(&body["evaluator"],"revision")?;
+        if body!=&json!({"schema":"asterion.independent-pregraph-fit-approval/1","state":"approved-after-independent-evaluation",
+            "carrierNamespace":carrier_ns,"producer":q["producer"],"taxonomy":q["taxonomy"],"caseReviewer":q["caseReviewer"],
+            "evaluator":{"namespace":evaluator_ns,"revision":evaluator_rev},"fitRevision":q["fitRevision"],
+            "fitEvidenceDigest":q["fitEvidenceDigest"],"reportDigest":receipt})||
+            [carrier_ns,tax_ns,self.root.as_str()].contains(&evaluator_ns)||
+            [carrier_ns,tax_ns,self.root.as_str()].contains(&reviewer){
+            return Err("E_AUTHORITY: independent approval does not attest the exact fit, scope and case reviewer".into());
+        }
+
+        let extent=self.foreign_policy_extent(carrier_ns,carrier_rev,b.limits.memory_bytes)?;
+        if extent.checked_mul(12).and_then(|n|n.checked_add(65536)).is_none_or(|n|n>b.limits.memory_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: grouped fit approval authority workspace".into());
+        }
+        b.charge(extent.checked_mul(128).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: grouped fit approval authority work")?,0)?;
+        let policy=self.foreign_policy(carrier_ns,carrier_rev)?;
+        let declaration=&policy["bindings"][OFFER];
+        // Enroll this evaluator in the actual clip conformance policy, not
+        // inside caller-provided fit data. Its immutable source was admitted
+        // and its witness signature is re-verified below.
+        if declaration["evaluatorNamespace"]!=evaluator_ns||
+            declaration["witness"]["evaluator_revision"]!=evaluator_rev{
+            return Err("E_AUTHORITY: grouped fit approval signer is not the receiver's enrolled independent evaluator".into());
+        }
+        let authority_key=decode_hex::<32>(operative::field(proof,"publicKey")?)?;
+        for namespace in [carrier_ns,tax_ns,self.root.as_str()]{
+            let owner=NamespaceId::from_str(namespace)?;
+            if self.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&authority_key)){
+                return Err("E_AUTHORITY: grouped fit approval key is not independent of production and canonical authority".into());
+            }
+        }
+        drop(policy);
+        let lease=self.foreign_lease(carrier_ns,carrier_rev,"invoke","",0)?;
+        let generation=self.leases.lock().map_err(|_|"E_INTERNAL: grouped fit approval lease")?.generation();
+        let binding=self.bind_foreign(carrier_ns,carrier_rev,OFFER,&lease,b)?;
+        // The fit report precedes the signed carrier. Do not equate its
+        // hash with the later carrier-conformance observation envelope (which
+        // necessarily already contains this approval).
+        if carrier["lease"]!=lease.id||carrier["lease_epoch"]!=lease.epoch||carrier["generation"]!=generation||
+            carrier["binding"]!=binding{
+            return Err("E_AUTHORITY: grouped fit approval does not match the live independently evaluated carrier clip".into());
+        }
+        let statement=verify_statement(&self.trust,evaluator_ns,"independent-pregraph-fit-approval",body,proof)?;
+        let book=self.leases.lock().map_err(|_|"E_INTERNAL: grouped fit approval lease")?;
+        book.authorize(&lease.id,&self.root,"invoke",self.observed_authority_time()?)?;
+        if book.generation()!=generation{return Err("E_REVOKED: grouped fit approval lease generation changed".into());}
+        b.check()?;
+        Ok(json!({"approved":true,"statementDigest":statement,"reportDigest":receipt}))
+    }
     fn bind_foreign(&self,namespace:&str,revision:&str,operation:&str,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<Value>{
         self.bind_foreign_for(&self.root,&self.root_revision,namespace,revision,operation,lease,b)
     }
@@ -2175,6 +2258,18 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     if foreign.is_some(){return Err("E_PERMISSION: task-local artifact access is a separately bound input capability".into());}
                     let binding=self.task_read.as_ref().ok_or("E_PERMISSION: no task-local capability")?;
                     if q["operation"]=="taskContext"{binding.context(&mut b)?}else{binding.request(&q,&mut b)?}
+                }else if q["operation"]=="recognitionApprovedPregraphFit"{
+                    if foreign.is_some(){return Err("E_PERMISSION: grouped fit approval belongs to the actual local E08 receiver".into());}
+                    self.verify_pregraph_fit_approval(&q,&mut b)?
+                }else if q["operation"]=="recognitionProducerScope"{
+                    if foreign.is_some()||snapshot.reader.manifest().manifest.profile.map(|profile|profile.to_string()).as_deref()!=Some("E08"){
+                        return Err("E_PERMISSION: active owned E08 producer scope required".into());
+                    }
+                    let operation=operative::field(&q,"producerOperation")?;
+                    if !operation.starts_with("produce/")||!snapshot.reader.manifest().manifest.exports.contains_key(operation){
+                        return Err("E_PERMISSION: actual signed direct E08 production export required".into());
+                    }
+                    json!({"namespace":snapshot.namespace(),"revision":snapshot.revision(),"mechanism":operation})
                 }else if q["operation"]=="mechanismContinuation"{
                     if foreign.is_some(){return Err("E_PERMISSION: mechanism continuation belongs only to the actual invoking owner".into());}
                     self.mechanism_continuation(&q,&mut b)?

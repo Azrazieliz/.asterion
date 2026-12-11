@@ -139,6 +139,16 @@ class ExecutableNativeConstructor:
                 ordinary_contract("identification", "default-characterization", ["subject", "observations", "sceneryOnly"],
                     ["rows", "canonicalFactsAssertedVisible", "subject", "state"], nullable=["subject"]), dependencies=[default_object])
             assembly.data["ownedDefaultTaxonomy"] = {"object": default_object, "revision": default_taxonomy["revision"], "operation": assembly.operation(default_operation)}
+            carrier_root=assets.get("approved_pregraph_carrier_evidence")
+            if carrier_root is not None:
+                from .pregraph_identity_fit_native import CARRIER_OPERATION, pregraph_carrier_contract, pregraph_carrier_program
+                if not isinstance(carrier_root,str) or carrier_root not in actual:
+                    raise OwnedFault("unavailable_evidence","Grouped fit carrier needs its exact authorized approval evidence")
+                native=actual[carrier_root].get("native")
+                approved=native.get("approvedPregraphGroupFit") if isinstance(native,dict) else None
+                if not isinstance(approved,dict):
+                    raise OwnedFault("unavailable_evidence","Approval evidence does not contain a native grouped fit")
+                assembly.program(CARRIER_OPERATION,pregraph_carrier_program(assembly.namespace,approved),pregraph_carrier_contract())
         entries, codecs, plans, studies = [], [], [], []
         audio_study_operations={};audio_observation_operations={};audio_alignment_operations={}
         calibration_revision_candidates = []
@@ -294,7 +304,7 @@ class ExecutableNativeConstructor:
                                 narrativePerspective=None,narrativePerspectives={},writingLocale=None,writingPlanChoice=None,factualSources=None,
                                 documentSource=None,documentSourcePointer="/payload",documentRevisionUnits=[],documentAction="create",outputFormat="txt")
             elif item.derivative=="E08":
-                defaults.update(taxonomy=None,characters=[])
+                defaults.update(taxonomy=None,characters=[],pregraphFit=None)
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
                 "export_policy":policy,"input_defaults":defaults,"context_shape":context_shape,"context_width":spec.context_width,
                 "contract":contract(operation,["instruction","seed","revision",*defaults],["artifacts","objects","outputs","construction","state"],nullable=defaults)}
@@ -2650,7 +2660,9 @@ class ExecutableNativeConstructor:
                     cooperation_slots=[{"id":"voiceIdentity","label":"Acquired Character voice","semanticRole":"asterion:voice/performance",
                         "requiredProfile":"K01","requiredOperation":"character.voice","requiredContract":character_voice_contract(),"multiple":False,"required":False}]
                 elif item.derivative=="E08":
+                    from .pregraph_identity_fit_native import pregraph_carrier_slot
                     cooperation_slots=[
+                        pregraph_carrier_slot(),
                         {"id":"taxonomy","label":"Authorized identification taxonomy","semanticRole":"asterion:taxonomy/revision",
                          "requiredProfile":"K07","requiredOperation":"taxonomy.page","profileObject":True,"requiresQuery":True,"multiple":False,"required":False,
                          "requiredContract":ordinary_contract("taxonomy","page",["revision","limit","cursor"],

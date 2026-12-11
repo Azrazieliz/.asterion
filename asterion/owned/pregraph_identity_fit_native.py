@@ -76,6 +76,75 @@ def pregraph_fit_program(policy):
         canonicalWrite=C(False),promoted=C(False))))
 
 
+# Offered only by a separate signed E08 file holding the approved fit. Its
+# outcome can prioritize comparison work, never decide identity or remove rows.
+CARRIER_OPERATION="identification.approved-pregraph-group-fit"
+CARRIER_SEMANTIC="asterion:recognition/approved-grouped-fit-scope"
+
+
+def pregraph_carrier_contract():
+    from ..knowledge_providers import ordinary_contract
+    result=ordinary_contract("recognition","read-approved-pregraph-group-fit",["scope"],
+        ["schema","fit","approval","state","canonicalWrite","exclusionAuthority"],nullable=("fit","approval"))
+    result["inputs"]["scope"].update(semantic_id=CARRIER_SEMANTIC,native_type="asterion:recognition-exact-producer-taxonomy-scope")
+    result["outputs"]["fit"].update(semantic_id="asterion:recognition/approved-grouped-pregraph-fit",
+        native_type="asterion:grouped-pregraph-fit")
+    return result
+
+
+def pregraph_carrier_slot():
+    return {"id":"pregraphFit","label":"Approved character cue calibration","semanticRole":CARRIER_SEMANTIC,
+        "requiredProfile":"E08","requiredOperation":CARRIER_OPERATION,"requiredContract":pregraph_carrier_contract(),
+        "multiple":False,"required":False}
+
+
+def pregraph_carrier_program(carrier_namespace,approved):
+    """Compile the native, read-only carrier from exact admitted approval evidence."""
+    from .resolver_native import const,var,record,bind,branch,compare
+    if (not isinstance(approved,dict) or set(approved)!={"schema","fit","approval"}
+            or approved["schema"]!="asterion.approved-pregraph-group-fit/1"):
+        fail("unavailable_fit","An actual owner-approved grouped fit source is required")
+    fit=approved["fit"]
+    if (not isinstance(fit,dict) or fit.get("state")!="fitted" or fit.get("promoted") is not False
+            or fit.get("canonicalWrite") is not False or not isinstance(fit.get("revision"),str)
+            or not SHA.fullmatch(fit["revision"])):
+        fail("invalid_calibration_policy","Approved carrier requires the actual native grouped fit result")
+    model=fit.get("calibration")
+    if (not isinstance(model,dict) or model.get("schema")!="asterion.pregraph-group-likelihood-fit/1"
+            or model.get("operatingSupport")!="exact-complete-group-and-reviewed-cohort-only"
+            or model.get("canonicalWrite") is not False or model.get("posteriorAsserted") is not False):
+        fail("invalid_calibration_policy","Approved carrier requires the exact independently evaluated grouped fit data")
+    policy=pregraph_fit_policy(model.get("policy"))
+    approval=approved["approval"]
+    if (not isinstance(approval,dict) or set(approval)!={"body","proof"}
+            or not isinstance(approval["proof"],dict) or set(approval["proof"])!={"publicKey","signature"}):
+        fail("unavailable_fit","An actual independent fit approval signature is required")
+    statement=approval["body"]
+    required={"schema","state","carrierNamespace","producer","taxonomy","caseReviewer","evaluator",
+              "fitRevision","fitEvidenceDigest","reportDigest"}
+    if (not isinstance(statement,dict) or set(statement)!=required
+            or statement["schema"]!="asterion.independent-pregraph-fit-approval/1"
+            or statement["state"]!="approved-after-independent-evaluation"
+            or statement["carrierNamespace"]!=carrier_namespace
+            or statement["producer"]!=policy["producer"] or statement["taxonomy"]!=policy["taxonomy"]
+            or statement["caseReviewer"]!=policy["reviewer"] or statement["fitRevision"]!=fit["revision"]
+            or statement["fitEvidenceDigest"]!=model.get("evidenceDigest")
+            or any(not isinstance(statement[key],str) or not SHA.fullmatch(statement[key])
+                   for key in ("fitEvidenceDigest","reportDigest"))):
+        fail("invalid_calibration_policy","Independent approval differs from the exact fitted model and evaluated original cohort")
+    if carrier_namespace in {policy["producer"]["namespace"],policy["taxonomy"]["namespace"]}:
+        fail("invalid_calibration_policy","The carrier must be distinct from both the fitted E08 producer and K07")
+    request=I("/scope")
+    scope=record(producer=const(policy["producer"]),taxonomy=const(policy["taxonomy"]))
+    # Exact signed output is also verified against its native fit digest by
+    # the receiver. A mismatched revision or mechanism never gets a score.
+    return Program(bind([("inScope",compare("eq",request,scope))],
+        record(schema=const("asterion.approved-pregraph-group-fit-carrier/1"),
+            state=branch(var("inScope"),const("approved-fit"),const("outside-approved-scope")),
+            fit=branch(var("inScope"),const(fit),const(None)),
+            approval=branch(var("inScope"),const(approval),const(None)),canonicalWrite=const(False),exclusionAuthority=const(False))))
+
+
 def pregraph_score_program(namespace,decoder,maximum_page_bytes,pin):
     from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,merge,require,map_
     from .construction_native import and_
