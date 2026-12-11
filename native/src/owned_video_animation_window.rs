@@ -16,41 +16,58 @@ fn read_vec(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Bud
 fn crc_update(crc:&mut u32,bytes:&[u8]){
     for &byte in bytes{*crc^=u32::from(byte);for _ in 0..8{*crc=(*crc>>1)^(0xedb8_8320u32.wrapping_mul(*crc&1));}}
 }
-fn original_crc(source:&mut impl ImageByteSource,kind:&[u8;4],start:usize,len:usize,scratch:&mut [u8],b:&mut Budget,c:&AtomicBool)->Result<u32>{
+fn original_crc(source:&mut impl ImageByteSource,kind:&[u8;4],start:usize,len:usize,scratch:&mut [u8],b:&mut Budget,c:&AtomicBool)->Result<(u32,Option<u32>)>{
     let end=start.checked_add(len).filter(|end|*end<=source.len()).ok_or("E_TRUNCATED: original animation chunk")?;
-    let mut crc=0xffff_ffff;crc_update(&mut crc,kind);let mut at=start;
+    let mut crc=0xffff_ffff;crc_update(&mut crc,kind);
+    // fdAT contributes the same compressed bytes as an IDAT except for its
+    // four-byte sequence prefix. Hash both forms during the authenticated
+    // source read, not from a second traversal of those compressed ranges.
+    let mut projected=if kind==b"fdAT"{
+        if len<4{return Err("E_TYPE: actual APNG data sequence prefix".into());}
+        let mut crc=0xffff_ffff;crc_update(&mut crc,b"IDAT");Some(crc)
+    }else{None};
+    let mut at=start;
     if scratch.is_empty(){return Err("E_INVARIANT: original PNG checksum scratch".into());}
-    while at<end{let n=scratch.len().min(end-at);
+    while at<end{
+        let n=scratch.len().min(end-at);
+        let prefix=4usize.saturating_sub(at-start).min(n);
         b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: original PNG checksum work")?,c)?;
-        source.read_at(at,&mut scratch[..n])?;crc_update(&mut crc,&scratch[..n]);at+=n;}
-    Ok(!crc)
+        if projected.is_some(){b.charge(((n-prefix)as u64).checked_mul(8).ok_or("E_LIMIT: projected PNG checksum work")?,c)?;}
+        source.read_at(at,&mut scratch[..n])?;
+        crc_update(&mut crc,&scratch[..n]);
+        if let Some(projected)=projected.as_mut(){crc_update(projected,&scratch[prefix..n]);}
+        at+=n;
+    }
+    Ok((!crc,projected.map(|value|!value)))
 }
 // APNG chunks have already passed the original container's CRC and
 // sequence checks. Expose a temporary regular PNG view over the exact
 // original payload ranges, without materializing its compressed bytes.
+struct ProjectedChunk{kind:[u8;4],source:usize,len:usize,crc:[u8;4]}
 struct FrameChunk{at:usize,source:usize,len:usize,head:[u8;8],crc:[u8;4]}
 struct FramePng<'a,S>{source:&'a mut S,prefix:[u8;33],ranges:Vec<FrameChunk>,terminal:usize,length:usize}
 impl<'a,S:ImageByteSource> FramePng<'a,S>{
-    fn new(source:&'a mut S,ihdr:&[u8;13],global:&[([u8;4],usize,usize)],data:&[(usize,usize)],
-        metadata_limit:usize,encoded_limit:usize,scratch:&mut [u8],b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    fn new(source:&'a mut S,ihdr:&[u8;13],global:&[ProjectedChunk],data:&[ProjectedChunk],
+        metadata_limit:usize,encoded_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let count=global.len().checked_add(data.len()).ok_or("E_LIMIT: virtual APNG range count")?;
         if amount(count,std::mem::size_of::<FrameChunk>())?>metadata_limit{
             return Err("E_BUDGET: virtual APNG frame index".into());
         }
         let mut length=45usize;
-        for len in global.iter().map(|&(_,_,n)|n).chain(data.iter().map(|&(_,n)|n)){
-            length=length.checked_add(len).and_then(|n|n.checked_add(12)).ok_or("E_LIMIT: virtual APNG frame extent")?;
+        for row in global.iter().chain(data){
+            b.charge(1,c)?;
+            length=length.checked_add(row.len).and_then(|n|n.checked_add(12)).ok_or("E_LIMIT: virtual APNG frame extent")?;
         }
         if length>encoded_limit{return Err("E_BUDGET: complete reconstructed APNG encoded frame".into());}
         let mut prefix=[0u8;33];prefix[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
         prefix[8..12].copy_from_slice(&13u32.to_be_bytes());prefix[12..16].copy_from_slice(b"IHDR");
         prefix[16..29].copy_from_slice(ihdr);prefix[29..].copy_from_slice(&checksum(b"IHDR",ihdr,b,c)?.to_be_bytes());
         let mut at=prefix.len();let mut ranges=vector(count,b)?;
-        for (kind,source_at,len) in global.iter().copied().chain(data.iter().map(|&(at,n)|(*b"IDAT",at,n))){
-            let mut head=[0u8;8];head[..4].copy_from_slice(&u32::try_from(len)?.to_be_bytes());head[4..].copy_from_slice(&kind);
-            let crc=original_crc(source,&kind,source_at,len,scratch,b,c)?.to_be_bytes();
-            ranges.push(FrameChunk{at,source:source_at,len,head,crc});
-            at=at.checked_add(len).and_then(|n|n.checked_add(12)).ok_or("E_LIMIT: virtual APNG range")?;
+        for row in global.iter().chain(data){
+            b.charge(1,c)?;
+            let mut head=[0u8;8];head[..4].copy_from_slice(&u32::try_from(row.len)?.to_be_bytes());head[4..].copy_from_slice(&row.kind);
+            ranges.push(FrameChunk{at,source:row.source,len:row.len,head,crc:row.crc});
+            at=at.checked_add(row.len).and_then(|n|n.checked_add(12)).ok_or("E_LIMIT: virtual APNG range")?;
         }
         if at.checked_add(12)!=Some(length){return Err("E_INTEGRITY: virtual APNG range coverage".into());}
         Ok(Self{source,prefix,ranges,terminal:at,length})
@@ -279,11 +296,11 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
     let length=source.len();let mut at=8usize;
     let mut header=None::<[u8;13]>;
     let mut canvas=None::<RgbaImage>;
-    let mut global=Vec::<([u8;4],usize,usize)>::new();
+    let mut global=Vec::<ProjectedChunk>::new();
     
     let mut controls=Vec::<Control>::new();
     let mut current=None::<Control>;
-    let mut data=Vec::<(usize,usize)>::new();
+    let mut data=Vec::<ProjectedChunk>::new();
     let(mut expected_sequence,mut declared,mut plays,mut ended)=(0u32,None::<usize>,0u32,false);
     let(mut idat,mut idat_closed,mut default_excluded)=(false,false,false);
     let mut source_orientation=None;
@@ -291,8 +308,8 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
     if metadata_used>metadata_limit{return Err("E_BUDGET: actual APNG metadata grant".into());}
     b.reserve(metadata_used as u64)?;
     let mut display_extent=None;
-    let mut finish=|source:&mut _,control:Control,data:&mut Vec<(usize,usize)>,canvas:&mut RgbaImage,header:&[u8;13],
-        global:&Vec<([u8;4],usize,usize)>,controls:&mut Vec<Control>,orientation:u16,scratch:&mut [u8],b:&mut Budget|->Result<()>{
+    let mut finish=|source:&mut _,control:Control,data:&mut Vec<ProjectedChunk>,canvas:&mut RgbaImage,header:&[u8;13],
+        global:&[ProjectedChunk],controls:&mut Vec<Control>,orientation:u16,b:&mut Budget|->Result<()>{
         if data.is_empty()||controls.len()>=maximum{return Err("E_TYPE: actual APNG frame data/count".into());}
         let pixels=usize::try_from(u64::from(canvas.width())*u64::from(canvas.height()))?;
         if controls.len().checked_add(1).and_then(|n|n.checked_mul(pixels)).is_none_or(|value|value>maximum_pixels){
@@ -314,7 +331,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
             Some(saved)
         }else{None};
         b.with_live_scope(|b|{
-            let mut frame=FramePng::new(source,&ihdr,global,data,metadata_limit,encoded_limit,scratch,b,c)?;
+            let mut frame=FramePng::new(source,&ihdr,global,data,metadata_limit,encoded_limit,b,c)?;
             super::png_conditioning::visit_apng_frame_codes(&mut frame,maximum_frame,[control.width,control.height],b,c,|x,y,source,b,c|{
                 b.charge(16,c)?;
                 let target=canvas.get_pixel_mut(control.x+u32::try_from(x)?,control.y+u32::try_from(y)?);
@@ -363,7 +380,8 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
         let body_start=at.checked_add(8).ok_or("E_LIMIT: APNG chunk body")?;
         let end=body_start.checked_add(body_len).ok_or("E_LIMIT: APNG chunk payload")?;
         let expected=u32::from_be_bytes(exact::<4>(source,end,b,c)?);
-        if original_crc(source,&kind,body_start,body_len,&mut scratch,b,c)?!=expected{return Err("E_INTEGRITY: actual PNG/APNG chunk checksum".into());}
+        let(actual,projected)=original_crc(source,&kind,body_start,body_len,&mut scratch,b,c)?;
+        if actual!=expected{return Err("E_INTEGRITY: actual PNG/APNG chunk checksum".into());}
         at=end.checked_add(4).ok_or("E_LIMIT: PNG source offset")?;
         if header.is_none()&&kind!=*b"IHDR"{return Err("E_TYPE: actual APNG begins with its image header".into());}
         if idat&&kind!=*b"IDAT"{idat_closed=true;}
@@ -394,7 +412,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                 expected_sequence=expected_sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;
                 if let Some(control)=current{
                     finish(source,control,&mut data,canvas.as_mut().ok_or("E_TYPE: APNG canvas")?,header.as_ref().ok_or("E_TYPE: APNG header")?,
-                        &global,&mut controls,source_orientation.unwrap_or(1),&mut scratch,b)?;
+                        &global,&mut controls,source_orientation.unwrap_or(1),b)?;
                 }else{default_excluded=idat;}
                 if controls.len()>=declared.ok_or("E_TYPE: APNG declared schedule")?{return Err("E_TYPE: excess actual APNG frame controls".into());}
                 let numerator=u16::from_be_bytes(body[20..22].try_into()?);let denominator=u16::from_be_bytes(body[22..24].try_into()?);
@@ -408,8 +426,8 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                     if !controls.is_empty()||control.x!=0||control.y!=0||(control.width,control.height)!=canvas.dimensions(){
                         return Err("E_TYPE: actual APNG default frame covers its PNG canvas".into());
                     }
-                    if data.len()==data.capacity(){metadata_used=metadata_used.checked_add(std::mem::size_of::<(usize,usize)>()).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: APNG data fragments")?;}
-                    reserve_items(&mut data,1,b)?;data.push((body_start,body_len));
+                    if data.len()==data.capacity(){metadata_used=metadata_used.checked_add(std::mem::size_of::<ProjectedChunk>()).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: APNG data fragments")?;}
+                    reserve_items(&mut data,1,b)?;data.push(ProjectedChunk{kind,source:body_start,len:body_len,crc:expected.to_be_bytes()});
                 }
             },
             b"fdAT"=>{
@@ -417,14 +435,16 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                     return Err("E_TYPE: actual APNG data sequence".into());
                 }
                 expected_sequence=expected_sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;
-                if data.len()==data.capacity(){metadata_used=metadata_used.checked_add(std::mem::size_of::<(usize,usize)>()).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: APNG data fragments")?;}
-                reserve_items(&mut data,1,b)?;data.push((body_start+4,body_len-4));
+                if data.len()==data.capacity(){metadata_used=metadata_used.checked_add(std::mem::size_of::<ProjectedChunk>()).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: APNG data fragments")?;}
+                reserve_items(&mut data,1,b)?;
+                data.push(ProjectedChunk{kind:*b"IDAT",source:body_start+4,len:body_len-4,
+                    crc:projected.ok_or("E_INVARIANT: verified projected APNG data checksum")?.to_be_bytes()});
             },
             b"IEND"=>{
                 if body_len!=0{return Err("E_TYPE: PNG terminal chunk".into());}
                 if let Some(control)=current{
                     finish(source,control,&mut data,canvas.as_mut().ok_or("E_TYPE: APNG canvas")?,header.as_ref().ok_or("E_TYPE: APNG header")?,
-                        &global,&mut controls,source_orientation.unwrap_or(1),&mut scratch,b)?;
+                        &global,&mut controls,source_orientation.unwrap_or(1),b)?;
                 }
                 ended=true;break;
             },
@@ -440,8 +460,8 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                     // frame. The complete original resource retains all other
                     // source annotations without making them model inputs.
                     if matches!(&kind,b"PLTE"|b"tRNS"|b"cHRM"|b"gAMA"|b"iCCP"|b"sRGB"|b"sBIT"){
-                        metadata_used=metadata_used.checked_add(std::mem::size_of::<([u8;4],usize,usize)>()).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: APNG global metadata")?;
-                        reserve_items(&mut global,1,b)?;global.push((kind,body_start,body_len));
+                        metadata_used=metadata_used.checked_add(std::mem::size_of::<ProjectedChunk>()).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: APNG global metadata")?;
+                        reserve_items(&mut global,1,b)?;global.push(ProjectedChunk{kind,source:body_start,len:body_len,crc:expected.to_be_bytes()});
                     }
                 }else if kind[0]&32==0{return Err("E_CAPABILITY: unknown or misplaced critical PNG chunk".into());}
             }
@@ -620,6 +640,43 @@ pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Val
         "pixelSpace":"source-codec-raster-with-explicit-orientation","sourceOrientationsApplied":true,
         "colorProfiles":"retained-in-original-resource; no colorimetric calibration asserted",
         "zeroDelayMeaning":"source-declared-as-fast-as-possible"}),total,dimensions.ok_or("E_MEDIA: no actual archive display frames")?))
+}
+
+#[cfg(test)]
+mod projected_png_tests{
+    use super::*;
+    use std::cell::Cell;
+
+    struct Counted<'a>{bytes:&'a[u8],observed:&'a Cell<usize>}
+    impl ImageByteSource for Counted<'_>{
+        fn len(&self)->usize{self.bytes.len()}
+        fn read_at(&mut self,at:usize,out:&mut[u8])->Result<()>{
+            out.copy_from_slice(span(self.bytes,at,out.len())?);
+            self.observed.set(self.observed.get()+out.len());Ok(())
+        }
+    }
+
+    #[test]
+    fn original_fdat_checksum_and_virtual_idat_are_bound_by_one_original_scan()->Result<()>{
+        let bytes=b"\x00\x00\x00\x05compressed";
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let observed=Cell::new(0);
+        let mut source=Counted{bytes,observed:&observed};
+        // Three-byte reads split the source prefix across two blocks.
+        let (original,projected)=original_crc(&mut source,b"fdAT",0,bytes.len(),&mut[0;3],&mut b,&c)?;
+        assert_eq!(observed.get(),bytes.len());
+        assert_eq!(original,checksum(b"fdAT",bytes,&mut b,&c)?);
+        let expected=checksum(b"IDAT",&bytes[4..],&mut b,&c)?.to_be_bytes();
+        let data=[ProjectedChunk{kind:*b"IDAT",source:4,len:bytes.len()-4,crc:projected.unwrap().to_be_bytes()}];
+        let mut frame=FramePng::new(&mut source,&[0;13],&[],&data,65536,65536,&mut b,&c)?;
+        assert_eq!(observed.get(),bytes.len());
+        let mut virtual_bytes=vec![0u8;frame.len()];frame.read_at(0,&mut virtual_bytes)?;
+        assert_eq!(&virtual_bytes[37..41],b"IDAT");
+        assert_eq!(&virtual_bytes[41..41+data[0].len],&bytes[4..]);
+        assert_eq!(&virtual_bytes[41+data[0].len..45+data[0].len],&expected);
+        assert_eq!(observed.get(),bytes.len()+data[0].len);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
