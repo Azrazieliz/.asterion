@@ -1091,7 +1091,9 @@ def character_scene_supplement_function(limits):
         integer("add",offset,value),"native-character-supplement-material-slot")
     components=map_(get(supplement,"/components"),"component",bind([
         ("faces",get(component,"/faceMaterials",None)),
-        ("part",merge(component,record(material=valid_slot(get(component,"/material"))))),
+        ("defaultMaterial",get(component,"/material",None)),
+        ("part",merge(component,record(material=branch(compare("eq",var("defaultMaterial"),const(None)),
+            const(None),valid_slot(var("defaultMaterial")))))),
     ],branch(compare("eq",var("faces"),const(None)),var("part"),
         require(compare("eq",length(var("faces")),length(get(component,"/triangles"))),
             merge(var("part"),record(faceMaterials=map_(var("faces"),"slot",valid_slot(slot)))),

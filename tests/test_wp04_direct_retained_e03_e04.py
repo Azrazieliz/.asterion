@@ -212,6 +212,40 @@ def test_character_environment_composition_retains_two_simultaneous_source_autho
     assert any(row.get("path")=="/nativeRetainedScene" for row in terms)
 
 
+def test_saved_environment_material_roles_are_resolved_locally_before_character_offset():
+    # Static wiring fixture: the real function consumed by the E04 producer
+    # must resolve names and inline rows under the original E03 scene pin.
+    from asterion.owned.spatial_retained_scene_native import environment_function
+    from asterion.owned.motion_native import character_scene_supplement_function
+
+    body=environment_function()["body"]
+    binds={item["name"]:item["value"] for item in body["bindings"]}
+    originals=list(walk(binds["originalMaterials"]))
+    assert any(node.get("path")=="/materials" for node in originals)
+    names=list(walk(binds["namedMaterials"]))
+    inline=list(walk(binds["inlineMaterials"]))
+    assert any(node.get("path")=="/gltf/name" for node in names)
+    assert any(node.get("path")=="/id" for node in names)
+    assert any(node.get("name")=="originalMaterials" for node in names)
+    assert any(node.get("name")=="originalMaterials" for node in inline)
+    assert any(node.get("$type")=="object" for node in inline)
+    component_terms=list(walk(binds["supplement"]["fields"]["components"]))
+    material_terms=list(walk(binds["supplement"]["fields"]["materials"]))
+    assert {"saved-environment-material-slot-must-belong-to-the-original-catalog",
+            "saved-environment-material-name-not-in-original-catalog",
+            "actual-saved-environment-inline-material-owner"} <= {node.get("code") for node in component_terms}
+    assert any(node.get("path")=="/faceMaterials" for node in component_terms)
+    assert any(node.get("name")=="inlineMaterials" for node in material_terms)
+    assert any(node.get("path")=="/object" for node in material_terms)
+    assert binds["scene"]["name"]=="motion.compose-character-supplement"
+
+    composition=character_scene_supplement_function({"components":8,"materials":8,"vertices":32,"faces":16})
+    terms=list(walk(composition["body"]))
+    assert any(node.get("path")=="/material" and node.get("default")=={"op":"const","value":None} for node in terms)
+    assert any(node.get("code")=="every-native-supplement-face-material-incidence" for node in terms)
+    assert any(node.get("code")=="native-character-supplement-material-slot" for node in terms)
+
+
 def test_future_ordinary_e03_save_survives_fresh_signed_reopen():
     """Acquire no data here: a later owner phase supplies its actual local E03."""
     from hashlib import sha256

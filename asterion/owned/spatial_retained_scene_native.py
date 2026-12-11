@@ -306,17 +306,40 @@ def source_functions(*, allow_native_optical=False):
 def environment_function():
     """Composition has two authorities; it copies only compatible static E03 physical parts."""
     from ..knowledge_providers import Either
+    from .construction_native import kind_is
     character,source,part=map(V,("character","source","part"))
     pin=G(source,"/nativeRetainedScene")
     parts=G(source,"/components")
+    original,inline,selector,candidate=map(V,("originalMaterials","inlineMaterials","originalMaterial","candidate"))
     local=V("material")
     without_empty_skin=lambda value:{"op":"object","entries":Filter({"op":"entries","value":value},
         {"op":"not","value":Q("in",At(V("entry"),C(0)),C(["joint_indices","weights","joints"]))},"entry")}
-    placed=Map(parts,Merge(without_empty_skin(part),R(retainedE03Part=R(object=G(pin,"/object"),component=G(part,"/id")))),"part")
-    materials=Map(G(source,"/materials"),Merge(local,R(
+    # Preserve the exporter/renderer convention: names search only the
+    # original catalog in order, and inline material objects append in
+    # component order. A pre-existing numeric face/default selector must
+    # not accidentally acquire one of the appended slots.
+    native_name=lambda row:T(Q("eq",G(row,"/gltf",C(None)),C(None)),G(row,"/id",C(None)),G(row,"/gltf/name",C(None)))
+    named_rows=Map(original,R(name=native_name(local),slot=V("index")),"material")
+    inline_rows=Map(Filter(parts,kind_is(G(part,"/material",C(None)),"object"),"part"),
+        R(component=G(part,"/id"),slot=Z("add",Len(original),V("index")),material=G(part,"/material")),"part")
+    original_slot=lambda value:Require(Both(kind_is(value,"integer"),Q("ge",value,C(0)),Q("lt",value,Len(original))),
+        value,"saved-environment-material-slot-must-belong-to-the-original-catalog")
+    named_slot=L([("matches",Filter(V("namedMaterials"),Q("eq",G(candidate,"/name"),selector),"candidate"))],
+        Require(Q("gt",Len(V("matches")),C(0)),G(At(V("matches"),C(0)),"/slot"),
+            "saved-environment-material-name-not-in-original-catalog"))
+    inline_slot=L([("matches",Filter(inline,Q("eq",G(candidate,"/component"),G(part,"/id")),"candidate"))],
+        Require(Q("eq",Len(V("matches")),C(1)),G(At(V("matches"),C(0)),"/slot"),
+            "actual-saved-environment-inline-material-owner"))
+    assigned=T(Q("eq",selector,C(None)),C(None),T(kind_is(selector,"string"),named_slot,
+        T(kind_is(selector,"object"),inline_slot,original_slot(selector))))
+    faces=G(part,"/faceMaterials",C(None))
+    placed=Map(parts,L([("originalMaterial",G(part,"/material",C(None)))],
+        Merge(without_empty_skin(part),R(material=assigned,retainedE03Part=R(object=G(pin,"/object"),component=G(part,"/id"))),
+            T(Q("eq",faces,C(None)),C({}),R(faceMaterials=Map(faces,original_slot(V("faceMaterial")),"faceMaterial"))))),"part")
+    materials=Map(Concat(original,Map(inline,G(candidate,"/material"),"candidate")),Merge(local,R(
         id=Concat(G(pin,"/namespace"),C(":retainedSceneMaterial:"),{"op":"digest","domain":"owned-E04-scoped-environment-material/v1",
-            "value":R(object=G(pin,"/object"),original=G(local,"/id"),ordinal=V("index"))}),
-        originalSceneMaterialId=G(local,"/id"))),"material")
+            "value":R(object=G(pin,"/object"),original=G(local,"/id",C(None)),ordinal=V("index"))}),
+        originalSceneMaterialId=G(local,"/id",C(None)))),"material")
     depth=V("part")
     invalid=Filter(parts,Either(
         *[Q("eq",Q("in",G(depth,"/"+key,C(None)),C([None,[]])),C(False))
@@ -329,6 +352,8 @@ def environment_function():
         Q("eq",G(source,"/timeline",C(None)),C(None)),Q("eq",G(source,"/sourceGltf",C(None)),C(None)),Q("eq",Len(invalid),C(0)))
     return {"parameters":["character","source"],"body":L([
         ("compatible",Require(compatible,C(True),"direct saved environment must share the Character's named metric bind frame and contain no foreign rig or curves")),
+        ("originalMaterials",G(source,"/materials",C([]))),
+        ("namedMaterials",named_rows),("inlineMaterials",inline_rows),
         ("supplement",R(schema=C("asterion.e04-native-character-scene-supplement/1"),
             bindingGeometryDigest=G(character,"/nativeCharacterSource/bindingGeometryDigest"),
             frame=G(character,"/frame"),units=C("m"),space=C("rig-bind-world"),components=placed,materials=materials,
