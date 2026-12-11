@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 
 from asterion.owned.contracts import Budget, OwnedFault
-from asterion.owned.d13_writing_trials import freeze_route, independent_clock
+from asterion.owned.d13_writing_trials import bridge_rejection, freeze_route, independent_clock
 
 
 def _budget():
@@ -13,6 +13,11 @@ def _budget():
 
 def _events():
     return {"closure": "signal", "clue": "radio", "approach": "walk", "ferry": "cross", "retrieval": "archive"}
+
+
+def _bridge():
+    return {"entity":"bridge","property":"open","closureAssertion":"sealed-closure",
+            "openValue":True,"closedValue":False,"maximumAssertions":16}
 
 
 def _clock():
@@ -58,9 +63,24 @@ def test_d13_frozen_route_does_not_accept_capture_from_the_request():
     request = {"d13WritingRoute":route,"experiments":{"candidate":
                {"schema":"asterion.native-experiment/1","steps":[step]}}}
     truth = {"D13IndependentWriting":{"evidence":"blind","namespace":"57fc8243-d979-4a56-8629-a3ab6467322b",
-             "revision":revision,"events":_events(),"maximumEvents":10,"maximumEdges":20}}
+             "revision":revision,"events":_events(),"maximumEvents":10,"maximumEdges":20,"bridge":_bridge()}}
     frozen = {"fixtures":["D13"],"evidence":"blind","profile":"E07"}
     assert freeze_route(request,frozen,truth,_budget())["truth"]["revision"] == revision
     step["artifacts"][0]["pointer"] = "/request/artifacts/0"
     with pytest.raises(OwnedFault,match="actual conventional"):
         freeze_route(request,frozen,truth,_budget())
+
+
+def test_bridge_guard_checks_original_closure_and_rejects_conflicting_open_evidence():
+    truth = {"events":_events(),"bridge":_bridge()}
+    fact = {"entity":"bridge","property":"open","value":False,"status":"observed","start":960,"source":"signal"}
+    body = {"sourceMemory":{"assertions":{"sealed-closure":fact}}}
+    assert bridge_rejection(body,truth,_budget())["independentlyClosedAtDeparture"] is True
+    wrong = deepcopy(body)
+    wrong["sourceMemory"]["assertions"]["sealed-closure"]["end"] = 970
+    with pytest.raises(OwnedFault,match="no independently identified closure"):
+        bridge_rejection(wrong,truth,_budget())
+    wrong = deepcopy(body)
+    wrong["sourceMemory"]["assertions"]["unrelated-open"] = {**fact,"value":True,"start":965}
+    with pytest.raises(OwnedFault,match="conflicting or actually supports departure"):
+        bridge_rejection(wrong,truth,_budget())

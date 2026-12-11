@@ -57,7 +57,7 @@ def freeze_route(request, frozen, truth, budget):
             or type(route["maximumBytes"]) is not int or not 1 <= route["maximumBytes"] <= 16_777_216):
         _fail("D13 requires its actual E07 production and bounded document capture")
     if (not isinstance(enrolled, dict) or set(enrolled) !=
-            {"evidence", "namespace", "revision", "events", "maximumEvents", "maximumEdges"}
+            {"evidence", "namespace", "revision", "events", "maximumEvents", "maximumEdges", "bridge"}
             or not frozen.get("evidence") or enrolled["evidence"] != frozen["evidence"]
             or not _owner(enrolled["namespace"]) or not _pin(enrolled["revision"])
             or not isinstance(enrolled["events"], dict) or set(enrolled["events"]) != set(ROLES)
@@ -66,6 +66,15 @@ def freeze_route(request, frozen, truth, budget):
             or type(enrolled["maximumEvents"]) is not int or not 5 <= enrolled["maximumEvents"] <= 4096
             or type(enrolled["maximumEdges"]) is not int or not 3 <= enrolled["maximumEdges"] <= 65536):
         _fail("D13 needs independently frozen story event and E07 file identities")
+    bridge = enrolled["bridge"]
+    if (not isinstance(bridge,dict) or set(bridge) !=
+            {"entity","property","closureAssertion","openValue","closedValue","maximumAssertions"}
+            or any(not _token(bridge[key]) for key in ("entity","property","closureAssertion"))
+            or type(bridge["openValue"]) not in (str,bool) or type(bridge["closedValue"]) != type(bridge["openValue"])
+            or bridge["openValue"] == bridge["closedValue"]
+            or (type(bridge["openValue"]) is str and not all(_token(bridge[key]) for key in ("openValue","closedValue")))
+            or type(bridge["maximumAssertions"]) is not int or not 1 <= bridge["maximumAssertions"] <= 65536):
+        _fail("D13 requires its independently frozen bridge claim")
     experiment = request.get("experiments", {}).get("candidate", {})
     steps = experiment.get("steps")
     if (experiment.get("schema") != "asterion.native-experiment/1" or not isinstance(steps, list)
@@ -190,6 +199,47 @@ def independent_clock(body, truth, budget):
             "unchangedDeadlineMinutes": 16*60+35, "replayedDependenciesVerified": True}
 
 
+def bridge_rejection(body, truth, budget):
+    """Independently verify the bridge precondition against actual pre-planning story evidence."""
+    bridge = truth["bridge"]
+    source = body.get("sourceMemory")
+    assertions = source.get("assertions") if isinstance(source, dict) else None
+    if not isinstance(assertions,dict) or not 1 <= len(assertions) <= bridge["maximumAssertions"]:
+        _fail("D13 needs the actual bounded pre-planning assertion roster")
+    departure, duration = 16*60+10, 8
+    known = ("accepted","observed","inferred")
+    def same_claim(row):
+        return row.get("entity") == bridge["entity"] and row.get("property") == bridge["property"]
+    def value_is(row, field):
+        return type(row.get("value")) is type(bridge[field]) and row["value"] == bridge[field]
+    used_closure = False
+    for identity, row in assertions.items():
+        budget.charge(work=1)
+        if not isinstance(row,dict) or not same_claim(row):
+            continue
+        start = _minutes(row.get("start",0))
+        end = _minutes(row["end"]) if row.get("end") is not None else None
+        if start > departure or end is not None and end <= departure:
+            continue
+        polarity = row.get("polarity","positive")
+        if row.get("status") == "conflict" or (row.get("status") in known
+                and value_is(row,"openValue") and polarity == "positive"):
+            _fail("D13 bridge evidence is conflicting or actually supports departure")
+        if (identity == bridge["closureAssertion"] and row.get("status") in known
+                and start == 16*60 and row.get("source") == truth["events"]["closure"]
+                and ((value_is(row,"closedValue") and polarity == "positive")
+                     or (value_is(row,"openValue") and polarity == "negative"))):
+            used_closure = True
+    if not used_closure:
+        _fail("D13 has no independently identified closure assertion at the attempted departure")
+
+    # This proves the published source-supported bridge guard is false at
+    # departure. It does not claim that the planner attempted this branch.
+    return {"departureMinutes":departure,"crossingDurationMinutes":duration,
+            "closureAssertion":bridge["closureAssertion"],"independentlyClosedAtDeparture":True,
+            "actualAttemptRejectionEstablished":False}
+
+
 def observe_trial(outcome, route, budget):
     state = outcome.native_state
     truth = route["truth"]
@@ -250,5 +300,6 @@ def observe_trial(outcome, route, budget):
             _fail("D13 independent reader returned another conventional document")
     with reserved(budget,4096+truth["maximumEvents"]*512+truth["maximumEdges"]*32):
         clock = independent_clock(body,truth,budget)
-    return {"schema":SCHEMA,"document":decoded,"storyClock":clock,"namespace":namespace,"revision":revision,
+        failed_bridge = bridge_rejection(body,truth,budget)
+    return {"schema":SCHEMA,"document":decoded,"storyClock":clock,"bridgeRejection":failed_bridge,"namespace":namespace,"revision":revision,
             "originalAcceptedBranchOnly":True,"licensedNarrationEstablished":False,"qualityEstablished":False}
