@@ -7811,7 +7811,7 @@
       "id": "D15",
       "requirement": "Reconstruct operational Knowledge from evidence",
       "source_line": 605,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_articulated_projection.py",
         "asterion/knowledge_character_studies.py",
@@ -7915,7 +7915,12 @@
         "tests/test_articulated_character_projection.py",
         "tests/test_native_creator_conversation.py",
         "tests/test_native_inverse_production.py",
-        "tests/test_native_knowledge_reconstruction.py"
+        "tests/test_native_knowledge_reconstruction.py",
+        "asterion/owned/wp04_d15_complete_qualification.py",
+        "asterion/owned/wp04_spatial_qualification.py",
+        "asterion/owned/checkpoint19_wp04_scenarios.py",
+        "tests/test_wp04_d15_actual_candidate.py",
+        "tests/test_wp04_spatial_qualification.py"
       ],
       "future_tests": [
         "tests/test_artwork_motion_native.py",
@@ -7925,9 +7930,7 @@
         "tests/test_native_vocal_fit.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": [],
       "key": "D15@605",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7948,7 +7951,7 @@
         "C19-RESUME-46",
         "C19-FINAL-04"
       ],
-      "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
+      "source_review_scope": "Literal controlling worked source and protected independent wiring only. Empirical execution is separate.",
       "source_audit": {
         "method": "static actual measurement/compiler/reducer trace",
         "entrypoints": [
@@ -7961,6 +7964,21 @@
         "source_complete": false,
         "runtime_verified": false,
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+      },
+      "connectedSourceCorrections20261211_2051Z": {
+        "sourceAnchor": "4afcd6e25670b8516b760e27c9979cd98e50ed8c",
+        "outcome": "Normal complete-product D15 rejects generic/partial enrollment. Actual native original fit/replay must become a new independently reopened K06, with disjoint stereo fit/selection/hold-out, exact portable receiver and distinct genuinely proven amplitude and continuous-angle rejections; observer binds retained APNG and true owned E_PREDICATE outcomes.",
+        "remaining": "Literal source complete, not executed. Exact independent original capture, private signed motion/receiver, phase grants and actual native and independent runs are later prerequisites.",
+        "source": [
+          "asterion/owned/wp04_d15_complete_qualification.py",
+          "asterion/owned/wp04_spatial_qualification.py",
+          "asterion/owned/checkpoint19_wp04_scenarios.py",
+          "tests/test_wp04_d15_actual_candidate.py",
+          "tests/test_wp04_spatial_qualification.py"
+        ],
+        "verification": "Checked actual sandbox propagation of native predicate failure, independently signed typed verdict, and mandatory normal enrollment. Author-only regressions.",
+        "sourceComplete": true,
+        "runtimeVerified": false
       }
     },
     {
@@ -8079,6 +8097,22 @@
           "asterion/owned/g11_clean_writing.py",
           "asterion/owned/full_product_validation.py"
         ],
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_2051Z": {
+        "sourceAnchor": "4afcd6e25670b8516b760e27c9979cd98e50ed8c",
+        "outcome": "D16/D27 now consume the actual signed nested renderer outer identity separately from its Wasm receipt and bind each exact decoded PNG to the actual Theme version and renderer. D28 requires different full decoded pixels within each four-study set; different encoding or metadata cannot earn a differentiation pass.",
+        "remaining": "Does not establish all D16/D27 case variation or all D28 scheduler/ambiguity recoveries empirically, nor overall device or artistic acceptance.",
+        "source": [
+          "asterion/owned/d16_theme_trials.py",
+          "asterion/owned/wp03_visual_trials.py",
+          "asterion/owned/visual_study_native.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "tests/test_wp03_visual_trials.py",
+          "tests/test_shared_trial_evaluator_enrollment.py"
+        ],
+        "verification": "Compared actual native response envelope with old impossible receipt condition; checked actual byte authority and independently decoded pixel assertions. Regressions authored, not run.",
+        "sourceComplete": false,
         "runtimeVerified": false
       }
     },
@@ -8253,7 +8287,7 @@
       "id": "D18",
       "requirement": "Evolve selectively with independent regression gates",
       "source_line": 625,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/checkpoint19_worked_fixtures.py",
@@ -8351,7 +8385,11 @@
         "native/tests/checkpoint19_surface_preparation.rs",
         "tests/test_experiment_authority.py",
         "tests/test_native_surface_production.py",
-        "tests/test_owner_quality_review.py"
+        "tests/test_owner_quality_review.py",
+        "asterion/owned/d18_cache_enrollment.py",
+        "asterion/owned/d18_cutover_join.py",
+        "native/src/native_projection_cache.rs",
+        "implementation/checkpoint19_wp09_protected_source_contracts.md"
       ],
       "future_tests": [
         "native/tests/checkpoint19_tasks.rs",
@@ -8362,9 +8400,7 @@
         "tests/test_owned_conformance.py",
         "tests/test_portable_acquisition.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": [],
       "key": "D18@625",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8382,7 +8418,7 @@
         "C19-RESUME-47",
         "C19-RESUME-48"
       ],
-      "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
+      "source_review_scope": "Literal controlling worked source and protected independent wiring only. Empirical execution is separate.",
       "source_audit": {
         "method": "static actual measurement/compiler/reducer trace",
         "entrypoints": [
@@ -8559,6 +8595,21 @@
         ],
         "verification": "Reviewed native physical lock order, exact signed body/live scope, same journal transaction, recovery after committed head and independent no-miss reducer. Authored Rust/Python regressions were not run.",
         "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_2051Z": {
+        "sourceAnchor": "4afcd6e25670b8516b760e27c9979cd98e50ed8c",
+        "outcome": "Real protected E04 work warms both exact active E09 heads in the same Task Journal as the existing governed cutover. G12 reopens actual specifications and settled stage receipts and requires each physical transition to delete the actual warmed key while preserving immutable history and a physically unrelated row. Existing paired impact and independently governed improvement/rollback routes remain.",
+        "remaining": "Literal worked-source complete, unexecuted. Requires separately authorized protected work, approved candidate and exact original/comparison/unaffected witnesses, actual cutovers, paired timing and independent trial. No speed or loss claim.",
+        "source": [
+          "asterion/owned/d18_cache_enrollment.py",
+          "asterion/owned/d18_cutover_join.py",
+          "native/src/native_projection_cache.rs",
+          "native/src/native_task_stage.rs",
+          "implementation/checkpoint19_wp09_protected_source_contracts.md"
+        ],
+        "verification": "Checked real journal binding from opening authority, actual leased source and physical key proof, terminal source order, and adverse/paired coverage wiring in source only.",
+        "sourceComplete": true,
         "runtimeVerified": false
       }
     },
@@ -9111,7 +9162,7 @@
       "id": "D23",
       "requirement": "Bootstrap without a completed File Creator",
       "source_line": 647,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_native_fit.py",
         "asterion/knowledge_motion_samples.py",
@@ -9183,7 +9234,12 @@
         "native/src/owned_training.rs",
         "tests/test_experiment_authority.py",
         "tests/test_native_creator_conversation.py",
-        "tests/test_native_knowledge_reconstruction.py"
+        "tests/test_native_knowledge_reconstruction.py",
+        "asterion/owned/d23_ordered_bootstrap.py",
+        "asterion/owned/d23_bootstrap_join.py",
+        "asterion/owned/g11_clean_creator.py",
+        "tests/test_d23_bootstrap_join.py",
+        "implementation/checkpoint19_wp09_protected_source_contracts.md"
       ],
       "future_tests": [
         "tests/test_artwork_motion_native.py",
@@ -9194,9 +9250,7 @@
         "tests/test_owned_graph_acquisition.py",
         "tests/test_portable_acquisition.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": [],
       "key": "D23@647",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -9212,7 +9266,7 @@
         "C19-RESUME-39",
         "C19-RESUME-40"
       ],
-      "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
+      "source_review_scope": "Literal controlling worked source and protected independent wiring only. Empirical execution is separate.",
       "source_audit": {
         "method": "static actual measurement/compiler/reducer trace",
         "entrypoints": [
@@ -9251,6 +9305,24 @@
         ],
         "verification": "Actual output trace is routed through signed Creator work and reopened by ordinary G11 readback; focused foreign or wrong-constructor refusal regression authored only.",
         "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_2051Z": {
+        "sourceAnchor": "4afcd6e25670b8516b760e27c9979cd98e50ed8c",
+        "outcome": "The protected first-roster route performs the real individually signed K06 check before first E09; exact first revisions and pre-E09 result are independently reopened. G11 joins the same first E09's full D15 K06, clean fresh D16 original-and-study and actual independent successor production. The producer owns a literal stable D17 law initially, and readback verifies the physically reopened successor's exact guarded law, real changed invocation, optional trace and no predecessor/seed Library among actual sources.",
+        "remaining": "Literal worked-source complete, unexecuted. Actual 16 signed seed files, owner-supplied acquired registry parameters, signed truth, held-out originals, host grants and the protected experiments are not present/executed in this source-only run.",
+        "source": [
+          "asterion/owned/d23_ordered_bootstrap.py",
+          "asterion/owned/d23_bootstrap_join.py",
+          "asterion/owned/g11_clean_creator.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/native_creator_successor.rs",
+          "tests/test_d23_bootstrap_join.py",
+          "implementation/checkpoint19_wp09_protected_source_contracts.md"
+        ],
+        "verification": "Cross-checked exact sealed input identities, actual operator/replay and read-only handoff; added source regressions for chronology and disjointness. No underlying executor or test ran.",
+        "sourceComplete": true,
         "runtimeVerified": false
       }
     },
@@ -9605,6 +9677,22 @@
         "source_complete": false,
         "runtime_verified": false,
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+      },
+      "connectedSourceCorrections20261211_2051Z": {
+        "sourceAnchor": "4afcd6e25670b8516b760e27c9979cd98e50ed8c",
+        "outcome": "D16/D27 now consume the actual signed nested renderer outer identity separately from its Wasm receipt and bind each exact decoded PNG to the actual Theme version and renderer. D28 requires different full decoded pixels within each four-study set; different encoding or metadata cannot earn a differentiation pass.",
+        "remaining": "Does not establish all D16/D27 case variation or all D28 scheduler/ambiguity recoveries empirically, nor overall device or artistic acceptance.",
+        "source": [
+          "asterion/owned/d16_theme_trials.py",
+          "asterion/owned/wp03_visual_trials.py",
+          "asterion/owned/visual_study_native.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "tests/test_wp03_visual_trials.py",
+          "tests/test_shared_trial_evaluator_enrollment.py"
+        ],
+        "verification": "Compared actual native response envelope with old impossible receipt condition; checked actual byte authority and independently decoded pixel assertions. Regressions authored, not run.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -9694,6 +9782,22 @@
         "source_complete": false,
         "runtime_verified": false,
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+      },
+      "connectedSourceCorrections20261211_2051Z": {
+        "sourceAnchor": "4afcd6e25670b8516b760e27c9979cd98e50ed8c",
+        "outcome": "D16/D27 now consume the actual signed nested renderer outer identity separately from its Wasm receipt and bind each exact decoded PNG to the actual Theme version and renderer. D28 requires different full decoded pixels within each four-study set; different encoding or metadata cannot earn a differentiation pass.",
+        "remaining": "Does not establish all D16/D27 case variation or all D28 scheduler/ambiguity recoveries empirically, nor overall device or artistic acceptance.",
+        "source": [
+          "asterion/owned/d16_theme_trials.py",
+          "asterion/owned/wp03_visual_trials.py",
+          "asterion/owned/visual_study_native.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "tests/test_wp03_visual_trials.py",
+          "tests/test_shared_trial_evaluator_enrollment.py"
+        ],
+        "verification": "Compared actual native response envelope with old impossible receipt condition; checked actual byte authority and independently decoded pixel assertions. Regressions authored, not run.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -23920,6 +24024,145 @@
         "annexA": 76
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_2051Z": {
+      "sourceAnchor": "4afcd6e25670b8516b760e27c9979cd98e50ed8c",
+      "baseline": "7bdbe17ff3dc94a3e57dbb7a6d77121c1ccba5de",
+      "finalSourceComplete": false,
+      "productExecuted": false,
+      "testsExecuted": false,
+      "acquisitionExecuted": false,
+      "trainingExecuted": false,
+      "ciDispatched": false,
+      "staticVerification": "Exact branch/base blob anchoring, unique anchor application, cross-lane source-semantic review and lexical delimiter checks on staged Rust/Python source. No compiler, tests, CI or native runtime executed.",
+      "partial": {
+        "requirements": 78,
+        "architectureDecisions": 72,
+        "annexA": 76
+      },
+      "entries": [
+        {
+          "scope": "ASRC-007",
+          "outcome": "Ordinary Nexus traversal, status and repeated index start authenticate the original complete transcript without retaining one allocated JSON Value tree per page. Exact immutable roster blocks are rechecked on requested page lookup. Ordinary publication preadmits live index/page copies before allocating, including exact positive paired metadata. Positive multi-span original reads admit a bounded authenticated span table once and still verify the selected physical digest at each read.",
+          "remaining": "Compact first authentication and exact writer transcript hashing still scale linearly in signed page count; no approximate roster identity or additional format is introduced. End-to-end resource margins at actual owner corpus scale have not been measured.",
+          "source": [
+            "native/src/native_nexus_index_history.rs",
+            "native/src/native_nexus_corpus.rs",
+            "native/src/native_session.rs",
+            "native/src/neutral_view/media.rs"
+          ],
+          "verification": "Exact authorization/read/producer anchors, read-only canonical digest splice and packed span lookup checked in source. Signed layout/corruption/adverse regressions authored, not run."
+        },
+        {
+          "scope": "ASRC-008",
+          "outcome": "Private K01 learned clinical construction now consumes the actual measured, fitted and explicitly unaccepted morphology through a separate signed effect-free port, with existing independent verifier/clip and exact original/mesh provenance. E04 visibility uses the exact rational cut, and ordinary retained dense, planar and spatial E04 paths now expose actual exact-frame inspection; spatial readback joins the native retained PNG with its solved mechanical interval.",
+          "remaining": "No canonical approval, complete multi-view clinical study quality, all-populated-device parity, or synchronized paired spatial playback has been established. Ordinary direct/no-journal spatial modes do not invent a retained frame.",
+          "source": [
+            "asterion/knowledge_character_semantic_publication.py",
+            "asterion/owned/closure_native.py",
+            "asterion/owned/visual_knowledge_native.py",
+            "native/src/native_creator.rs",
+            "native/src/scene_material_timeline.rs",
+            "native/src/native_animation_interface.rs",
+            "native/src/native_planar_animation_interface.rs",
+            "native/src/native_spatial_animation_interface.rs",
+            "asterion/web/studio.js"
+          ],
+          "verification": "Checked real source, separate review and dispatch, exact frame authority and cutoff witnesses. Regressions authored, not executed."
+        },
+        {
+          "scope": "ASRC-012",
+          "outcome": "Actual Series/Character research can continue provisional original-source comparison for the explicitly distinct new homonym, while an abstaining pair no longer blocks unrelated source-valid calibration cases. Native fitting selects feasible disjoint thresholds jointly without weakening independent risk limits. The Character population consumer reacquires the exact signed research grant after revocation or generation change, never falling back to an omitted root; automatic Creator now proves the actual retained K02 candidate/realization before choosing it.",
+          "remaining": "Not a completed Series/K01 database, deployed Character population, externally acquired case set, or calibrated competence result. Fresh sources and owner-specific identification acceptance are still later empirical prerequisites.",
+          "source": [
+            "native/src/native_research.rs",
+            "native/src/native_research_calibration.rs",
+            "native/src/native_recognition_calibration.rs",
+            "native/src/native_collection_source.rs",
+            "native/src/native_creator_source.rs"
+          ],
+          "verification": "Inspected the ordinary signed selection, held-out split, exact consumer grant and real K02 source path. Regressions authored, not executed."
+        },
+        {
+          "scope": "Artistic generation",
+          "outcome": "Newly signed E01/E02 actual learned conditioning and original evidence readers can preserve 16-bit native PNG source precision (also for enrolled physical material/illumination proposals). Previously signed routes keep their numeric and metadata contract. Fixed-canvas correction honors original alpha/hidden-RGB retention in the literal produced bytes and does not change legacy unflagged output. Matched real production puts exactly the same owner-clipped Character, Theme and Art Style inputs on both arms.",
+          "remaining": "This neither qualifies RealSR/SuperImage/Texturifier equivalence nor establishes artistic quality or learned competence; exact trained fixtures and matched owner review remain separate.",
+          "source": [
+            "native/src/owned_png_conditioning.rs",
+            "native/src/owned_image_resource.rs",
+            "native/src/owned_codec.rs",
+            "asterion/owned/visual_tiling_native.py",
+            "asterion/owned/visual_study_native.py",
+            "asterion/owned/executable_providers.py",
+            "native/src/native_action_forms.rs"
+          ],
+          "verification": "Checked typed resource routes, opt-in and legacy flags, same-input authority and no held-out fit leakage. No image generation or benchmark ran."
+        },
+        {
+          "scope": "ASRC-013",
+          "fixture": "D15",
+          "sourceComplete": true,
+          "outcome": "Normal complete-product D15 rejects generic/partial enrollment. Actual native original fit/replay must become a new independently reopened K06, with disjoint stereo fit/selection/hold-out, exact portable receiver and distinct genuinely proven amplitude and continuous-angle rejections; observer binds retained APNG and true owned E_PREDICATE outcomes.",
+          "remaining": "Literal source complete, not executed. Exact independent original capture, private signed motion/receiver, phase grants and actual native and independent runs are later prerequisites.",
+          "source": [
+            "asterion/owned/wp04_d15_complete_qualification.py",
+            "asterion/owned/wp04_spatial_qualification.py",
+            "asterion/owned/checkpoint19_wp04_scenarios.py",
+            "tests/test_wp04_d15_actual_candidate.py",
+            "tests/test_wp04_spatial_qualification.py"
+          ],
+          "verification": "Checked actual sandbox propagation of native predicate failure, independently signed typed verdict, and mandatory normal enrollment. Author-only regressions."
+        },
+        {
+          "scope": "ASRC-013",
+          "fixture": "D18",
+          "sourceComplete": true,
+          "outcome": "Real protected E04 work warms both exact active E09 heads in the same Task Journal as the existing governed cutover. G12 reopens actual specifications and settled stage receipts and requires each physical transition to delete the actual warmed key while preserving immutable history and a physically unrelated row. Existing paired impact and independently governed improvement/rollback routes remain.",
+          "remaining": "Literal worked-source complete, unexecuted. Requires separately authorized protected work, approved candidate and exact original/comparison/unaffected witnesses, actual cutovers, paired timing and independent trial. No speed or loss claim.",
+          "source": [
+            "asterion/owned/d18_cache_enrollment.py",
+            "asterion/owned/d18_cutover_join.py",
+            "native/src/native_projection_cache.rs",
+            "native/src/native_task_stage.rs",
+            "implementation/checkpoint19_wp09_protected_source_contracts.md"
+          ],
+          "verification": "Checked real journal binding from opening authority, actual leased source and physical key proof, terminal source order, and adverse/paired coverage wiring in source only."
+        },
+        {
+          "scope": "ASRC-013",
+          "fixture": "D23",
+          "sourceComplete": true,
+          "outcome": "The protected first-roster route performs the real individually signed K06 check before first E09; exact first revisions and pre-E09 result are independently reopened. G11 joins the same first E09's full D15 K06, clean fresh D16 original-and-study and actual independent successor production. The producer owns a literal stable D17 law initially, and readback verifies the physically reopened successor's exact guarded law, real changed invocation, optional trace and no predecessor/seed Library among actual sources.",
+          "remaining": "Literal worked-source complete, unexecuted. Actual 16 signed seed files, owner-supplied acquired registry parameters, signed truth, held-out originals, host grants and the protected experiments are not present/executed in this source-only run.",
+          "source": [
+            "asterion/owned/d23_ordered_bootstrap.py",
+            "asterion/owned/d23_bootstrap_join.py",
+            "asterion/owned/g11_clean_creator.py",
+            "asterion/owned/full_product_validation.py",
+            "asterion/owned/executable_providers.py",
+            "native/src/native_creator_successor.rs",
+            "tests/test_d23_bootstrap_join.py",
+            "implementation/checkpoint19_wp09_protected_source_contracts.md"
+          ],
+          "verification": "Cross-checked exact sealed input identities, actual operator/replay and read-only handoff; added source regressions for chronology and disjointness. No underlying executor or test ran."
+        },
+        {
+          "scope": "ASRC-013",
+          "fixture": "D16/D27/D28",
+          "sourceComplete": false,
+          "outcome": "D16/D27 now consume the actual signed nested renderer outer identity separately from its Wasm receipt and bind each exact decoded PNG to the actual Theme version and renderer. D28 requires different full decoded pixels within each four-study set; different encoding or metadata cannot earn a differentiation pass.",
+          "remaining": "Does not establish all D16/D27 case variation or all D28 scheduler/ambiguity recoveries empirically, nor overall device or artistic acceptance.",
+          "source": [
+            "asterion/owned/d16_theme_trials.py",
+            "asterion/owned/wp03_visual_trials.py",
+            "asterion/owned/visual_study_native.py",
+            "asterion/owned/wp09_shared_trials.py",
+            "tests/test_wp03_visual_trials.py",
+            "tests/test_shared_trial_evaluator_enrollment.py"
+          ],
+          "verification": "Compared actual native response envelope with old impossible receipt condition; checked actual byte authority and independently decoded pixel assertions. Regressions authored, not run."
+        }
+      ]
     }
   },
   "wp04": {
