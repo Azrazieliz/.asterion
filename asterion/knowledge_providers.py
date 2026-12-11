@@ -1548,13 +1548,18 @@ def compile_methodology_population(methodology):
         fail("invalid_differentiation", "At least one actual native measurement must contribute")
     values = {name: T(Q("eq", G(V("candidate"), "/native", C(None)), C(None)), C(None), value) for name, value in values.items()}
     measured = Map(I("/candidates"), R(index=V("index"), values=R(**values),
+        nativeStateDigest={"op": "digest", "domain": "Methodology-archive-native-state/1",
+            "value": G(V("candidate"), "/native", C(None))},
         invariantValidation=G(V("candidate"), "/validation", C(None)), integrationEvidence=G(V("candidate"), "/integrationEvidence", C(None))), "candidate")
     pairs = Fold(Range(C(0), Len(V("measured"))), C([]), Concat(V("acc"), Map(Range(Z("add", V("i"), C(1)), Len(V("measured"))),
         L([("left", At(V("measured"), V("i"))), ("right", At(V("measured"), V("j"))), ("distances", R(**distances)),
             ("observed", Q("eq", Len(Filter(Entries(V("distances")), Q("ne", At(V("item"), C(1)), C(None)))), C(len(descriptors)))),
             ("distance", T(V("observed"), A("div", A("add", *[A("mul", C(weight), At(V("distances"), C(identity))) for identity, weight in weights.items()]), C(total_weight)), C(None)))],
             R(pair=List(V("i"), V("j")), values=V("distances"), distance=V("distance"), minimum=C(minimum),
-              state=T(V("observed"), T(Q("ge", V("distance"), C(minimum)), C("distinct-under-native-metric"), C("native-population-collision")), C("unobserved-native-diversity")))), "j")), "i")
+              state=T(V("observed"), T(Both(
+                  Q("ne", G(V("left"), "/nativeStateDigest"), G(V("right"), "/nativeStateDigest")),
+                  Q("gt", V("distance"), C(0.0)), Q("ge", V("distance"), C(minimum))),
+                  C("distinct-under-native-metric"), C("native-population-collision")), C("unobserved-native-diversity")))), "j")), "i")
     dimensions = List(*[L([("values", Map(V("measured"), At(G(V("item"), "/values"), C(identity))))],
         R(descriptor=C(identity), count=Len({"op": "unique", "value": Filter(V("values"), Q("ne", V("item"), C(None)))}),
           required=C(descriptor.get("minimumDistinct", 1)), observations=Len(Filter(V("values"), Q("ne", V("item"), C(None)))),

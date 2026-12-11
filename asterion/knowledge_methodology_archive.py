@@ -180,7 +180,8 @@ def archive_functions(methodology, namespace, invoke, *, profile_id=None):
             R(cohort=cohort(V("candidate")), measurements=V("measurements"), quality=V("quality"),
                 qualityCost=T(C(policy["quality"]["direction"] == "maximize"), A("neg", V("quality")), V("quality")),
                 key=digest("cell", R(cohort=cohort(V("candidate")), bins=Obj(Map(Entries(V("measurements")), List(At(V("item"), C(0)), G(At(V("item"), C(1)), "/bin")))))),
-                nativeDigest=candidate_digest(V("candidate"))), "actual-observed-archive-descriptors-and-quality"))
+                nativeDigest=candidate_digest(V("candidate")), nativeStateDigest=digest("native-state", V("native"))),
+            "actual-observed-archive-descriptors-and-quality"))
     define("measure", ["candidate", "context"], {"op": "attempt", "value": measure})
     define("initial", [], R(schema=C("asterion.methodology-archive/1"), cells=C([]), attempts=C(0), observations=C(0),
         accepted=C(0), unavailable=C([]), capacityReached=C(False)))
@@ -420,7 +421,7 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
     selected = Call("draw", Filter(V("cells"), Q("eq", G(V("item"), "/allocated"), V("least"))),
         R(seed=V("seed"), purpose=C("underexplored-feasible-bin")), C(0))
     allocated = L([("least", least), ("target", selected),
-        ("donors", Filter(V("cells"), Q("ne", G(V("item"), "/nativeDigest"), G(V("target"), "/nativeDigest")))),
+        ("donors", Filter(V("cells"), Q("ne", G(V("item"), "/nativeStateDigest"), G(V("target"), "/nativeStateDigest")))),
         ("donor", T(Q("gt", Len(V("donors")), C(0)), G(Call("draw", V("donors"),
             R(seed=V("seed"), purpose=C("compatible-cohort-donor")), C(0)), "/elite"), C(None)))],
         R(archive=Merge(V("archive"), R(cells=Map(G(V("archive"), "/cells"),
@@ -482,7 +483,11 @@ def _selection_functions(functions, call, define, policy, invoke):
             state=T(Q("gt", Len(V("missing")), C(0)), C("no-admissible-native-design-for-frozen-slot"), C("joint-population-search")))))
 
     selected = Map(V("node"), Merge(G(At(G(V("search"), "/pool"), V("choice")), "/candidate"), R(index=V("index"))), "choice")
+    # Cohort-bound candidate digests retain the origin of each alternative.
+    # Within one output population, distinct cohorts cannot make an identical
+    # actual construction count twice. Use a second, native-only identity.
     selected_digests = Map(V("node"), G(At(G(V("search"), "/pool"), V("item")), "/nativeDigest"))
+    selected_native = Map(V("node"), G(At(G(V("search"), "/pool"), V("item")), "/nativeStateDigest"))
     costs = Map(V("node"), G(At(G(V("search"), "/pool"), V("item")), "/qualityCost"))
     comparison = L([("population", selected),
         ("validation", invoke("methodology.population", R(candidates=V("population"), requested=G(V("search"), "/requested")))),
@@ -497,7 +502,7 @@ def _selection_functions(functions, call, define, policy, invoke):
                 qualityCompared=V("admissible"), qualityCosts=T(V("admissible"), V("costs"), C(None)),
                 receipt=G(V("validation"), "/receipt"), failures=G(V("validation"), "/result/failures")))))))
     alternatives = Filter(At(G(V("search"), "/choices"), Len(V("node"))),
-        {"op": "not", "value": Q("in", G(At(G(V("search"), "/pool"), V("item")), "/nativeDigest"), selected_digests)})
+        {"op": "not", "value": Q("in", G(At(G(V("search"), "/pool"), V("item")), "/nativeStateDigest"), selected_native)})
     children = Map(V("alternatives"), Concat(V("node"), List(V("item"))))
     expand = L([("alternatives", alternatives)],
         T(Q("le", Z("add", Len(V("alternatives")), Len(V("remaining"))), C(bounds["maximumSelectionFrontier"])),
