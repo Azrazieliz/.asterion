@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from asterion.owned.contracts import Budget, OwnedFault, digest
-from asterion.owned.visual_observation import observe_visual_edits
+from asterion.owned.visual_observation import observe_visual_edits, refinement_policy_statement
 
 
 class ExactReferenceRestoration(TestCase):
@@ -75,6 +75,24 @@ class ExactReferenceRestoration(TestCase):
     def test_same_pixels_under_another_resource_cannot_reuse_comparison(self):
         with self.assertRaises(OwnedFault):
             self.observe([50, 100, 65535], stale_pair=True)
+
+    def test_refinement_authority_preparation_freezes_exact_pixels_before_candidate(self):
+        frozen = self.truth["reference"]
+        raw = {"object": "immutable-result", "sha256": "a" * 64, "resource": "actual-png",
+               "namespace": "producer", "revision": "immutable", "replacement": "not-authorized"}
+        prepared = {"rawBaseline": raw, "width": 3, "height": 1}
+        def statement(objective):
+            return refinement_policy_statement(prepared, profile="E01", frozen=objective,
+                reviewer_namespace="independent", reviewer_key="f"*64, reviewer_epoch=3, valid_from=1, expires_at=5)
+        first = statement(frozen)
+        self.assertEqual(first["body"]["rawBaseline"], raw)
+        self.assertNotIn("candidate", first["body"])
+        modified = deepcopy(frozen)
+        modified["restoration"]["referenceSamples"][0][2] = 51
+        self.assertNotEqual(first["signingDigest"], statement(modified)["signingDigest"])
+        modified["extent"] = [4, 1]
+        with self.assertRaises(OwnedFault):
+            statement(modified)
 
     def test_incomplete_or_unbound_reference_never_promotes(self):
         truth = deepcopy(self.truth)

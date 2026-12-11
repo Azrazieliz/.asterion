@@ -26,6 +26,40 @@ fn refinement_uses_raw_baseline(raw:&Value,candidate:&Value,construction:&Value)
         construction["source"]["handle"]==*handle&&construction["source"]["sha256"]==raw["sha256"]
 }
 
+const REFINEMENT_POLICY_DOMAIN: &str = "retained-raster-refinement-policy";
+const REFINEMENT_REVIEW_DOMAIN: &str = "retained-raster-refinement-review";
+const REFINEMENT_PAIR_DOMAIN: &str = "retained-raster-refinement-pair";
+
+fn refinement_candidate_wins(
+    measurement: &Value, area: u64, minimum: u64, exact_tie: bool,
+) -> Result<bool> {
+    let count = |key| measurement[key].as_u64().ok_or("E_EVIDENCE: exact restoration count");
+    // No score, missing sample authority, and nonidentical protected codes are
+    // all reasons to keep the raw output, not reasons to guess at improvement.
+    if exact_tie || measurement["exactColorAuthority"] != true
+        || measurement["preservesProtected"] != true || measurement["preservesAlpha"] != true {
+        return Ok(false);
+    }
+    let editable = count("editablePixels")?;
+    let samples = count("referenceSamples")?;
+    let changed = count("changedEditablePixels")?;
+    let protected = count("protectedPixels")?;
+    if editable == 0 || protected == 0 || editable.checked_add(protected) != Some(area)
+        || samples > editable || changed > editable {
+        return Err("E_EVIDENCE: invalid restoration pixel accounting".into());
+    }
+    if samples != editable || changed == 0 || measurement["referenceAlphaMatches"] != true {
+        return Ok(false);
+    }
+    let envelope = samples.checked_mul(3 * 65535).ok_or("E_LIMIT: exact restoration error envelope")?;
+    let raw = count("rawError")?;
+    let candidate = count("candidateError")?;
+    if raw > envelope || candidate > envelope || minimum == 0 || minimum > envelope {
+        return Err("E_EVIDENCE: restoration error or improvement floor outside its exact sample domain".into());
+    }
+    Ok(raw.checked_sub(candidate).is_some_and(|improvement| improvement >= minimum))
+}
+
 fn visual_benchmark_baseline(offer:&Value,namespace:&str,current:&str,producer:&Value)->bool{
     offer["namespace"]==namespace&&offer["operation"]==*producer&&
         offer["revision"].as_str().is_some_and(|revision|revision!=current)
@@ -1004,6 +1038,93 @@ impl NativeSession{
         Ok(())
     }
 
+    // Select a technical restoration without changing either retained raster or
+    // publishing a file revision. The opened producer authorizes this exact raw
+    // baseline and objective; a distinct trusted reviewer measures the actual
+    // pair. Neither the edit producer nor an unsigned caller chooses the result.
+    fn select_independent_refinement(&mut self, q: &Value, pair: &Value, b: &mut Budget<'_>) -> Result<Value> {
+        let policy_envelope = &q["refinementPolicy"];
+        let review_envelope = &q["refinementReview"];
+        let policy = &policy_envelope["body"];
+        let review = &review_envelope["body"];
+        let offered = [policy_envelope, review_envelope].iter().try_fold(0u64, |total, envelope| -> Result<u64> {
+            let bytes = crate::native_program::value_bytes(envelope, 16384, 0)?;
+            total.checked_add(bytes).filter(|n| *n <= 16384).ok_or_else(|| {
+                "E_LIMIT: compact independent refinement authority".into()
+            })
+        })?;
+        let _scratch = self.reserve_external(offered.checked_mul(4).and_then(|n| n.checked_add(8192))
+            .ok_or("E_LIMIT: refinement verification scratch")?)?;
+        let manifest = self.source.reader.manifest();
+        let owner = self.source.namespace();
+        let owner_ns = NamespaceId::from_str(owner)?;
+        let owner_key = decode_hex::<32>(operative::field(&policy_envelope["proof"], "publicKey")?)?;
+        if policy["schema"] != "asterion.retained-raster-refinement-policy/1" || policy["profile"] != pair["profile"]
+            || policy["rawBaseline"] != pair["rawBaseline"] || policy["extent"] != pair["extent"]
+            || !manifest.signatures.iter().any(|signature| {
+                signature.key == owner_key && signature.scope.namespace == owner_ns
+                    && signature.scope.purpose == "revision.publish"
+                    && signature.scope.epoch >= self.trust.minimum_epoch.get(&owner_ns).copied().unwrap_or(0)
+            }) {
+            return Err("E_AUTHORITY: refinement policy must bind the actual signed producer and immutable raw raster".into());
+        }
+        let reviewer = operative::field(policy, "reviewerNamespace")?;
+        let reviewer_ns = NamespaceId::from_str(reviewer)?;
+        let review_key = decode_hex::<32>(operative::field(&review_envelope["proof"], "publicKey")?)?;
+        let review_epoch = policy["reviewerEpoch"].as_u64().ok_or("E_AUTHORITY: authorized review epoch")?;
+        if reviewer_ns == owner_ns || manifest.signatures.iter().any(|signature| signature.key == review_key)
+            || self.trust.keys.get(&owner_ns).is_some_and(|keys| keys.contains(&review_key))
+            || decode_hex::<32>(operative::field(policy, "reviewerKey")?)? != review_key
+            || review_epoch < self.trust.minimum_epoch.get(&reviewer_ns).copied().unwrap_or(0) {
+            return Err("E_AUTHORITY: a distinct current independent restoration reviewer is required".into());
+        }
+        let from = policy["validFrom"].as_u64().ok_or("E_AUTHORITY: refinement authority start")?;
+        let until = policy["expiresAt"].as_u64().ok_or("E_AUTHORITY: refinement authority expiry")?;
+        if from > self.now || self.now >= until {
+            return Err("E_AUTHORITY: refinement review authority is not currently valid".into());
+        }
+        let reviewed = review["measuredAt"].as_u64().ok_or("E_EVIDENCE: time of independent measurement")?;
+        let reference = operative::field(policy, "referenceSha256")?;
+        decode_hex::<32>(reference)?;
+        let truth = operative::field(policy, "truthDigest")?;
+        decode_hex::<32>(truth)?;
+        let minimum = policy["minimumCodeImprovement"].as_u64().filter(|n| *n > 0)
+            .ok_or("E_EVIDENCE: independently authorized positive improvement floor")?;
+        b.charge(offered.checked_mul(12).and_then(|n| n.checked_add(12_800_000))
+            .ok_or("E_LIMIT: independent refinement verification work")?, 0)?;
+        let policy_digest = verify_statement(&self.trust, owner, REFINEMENT_POLICY_DOMAIN, policy, &policy_envelope["proof"])?;
+        let pair_digest = operative::digest(REFINEMENT_PAIR_DOMAIN, pair)?;
+        let measurement = &review["measurement"];
+        if review["schema"] != "asterion.retained-raster-refinement-review/1"
+            || review["policyDigest"] != policy_digest || review["pairDigest"] != pair_digest
+            || review["truthDigest"] != truth || review["referenceSha256"] != reference
+            || review["reviewerEpoch"].as_u64() != Some(review_epoch)
+            || reviewed < from || reviewed > self.now || reviewed >= until || !measurement.is_object() {
+            return Err("E_BINDING: independent restoration review does not bind this exact pair, policy and reference".into());
+        }
+        let assessment_digest = verify_statement(&self.trust, reviewer, REFINEMENT_REVIEW_DOMAIN, review, &review_envelope["proof"])?;
+        let area = pair["extent"][0].as_u64().zip(pair["extent"][1].as_u64())
+            .and_then(|(w,h)| w.checked_mul(h)).ok_or("E_LIMIT: retained restoration canvas area")?;
+        let wins = refinement_candidate_wins(measurement, area, minimum, pair["comparisonState"] == "exact-encoded-tie")?;
+        let member = if wins {&pair["candidate"]} else {&pair["rawBaseline"]};
+        let selection = json!({"namespace":member["namespace"],"revision":member["revision"],"object":member["object"]});
+        let answer = json!({"schema":"asterion.retained-raster-refinement-selection/1",
+            "selection":selection,"selected":member,"rawBaseline":pair["rawBaseline"],"candidate":pair["candidate"],
+            "scope":"frozen-same-canvas-technical-restoration","candidateSelected":wins,
+            "reason":if wins {"strict-measured-fidelity-improvement"} else {"immutable-raw-fallback"},
+            "pairDigest":pair_digest,"policyDigest":policy_digest,"reviewDigest":assessment_digest,
+            "canonicalPublication":false,"ownerAcceptance":"not-observed"});
+        b.output(&answer)?;
+        b.check()?;
+        if self.view_state["selected"] != selection {
+            for axis in ["detailScroll","imagePanX","imagePanY","palettePage","legendPage"] {
+                self.view_state[axis] = json!(0);
+            }
+        }
+        self.view_state["selected"] = selection;
+        Ok(answer)
+    }
+
     // The host chooses only an existing retained raster and a spatial scope.
     // The file's enrolled visual localization and production operations still
     // decide the actual edit; the explicit mask can only reduce their scope.
@@ -1047,7 +1168,8 @@ impl NativeSession{
         let height=native["height"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result height")?;
         // The qualification alias cannot enter the edit invocation branch,
         // even if the request supplies an unrelated operation.
-        if q["method"]=="nativeRefinementComparison"||q["operation"]=="prepareIndependentComparison"{
+        let select = q["method"] == "nativeResultCorrection" && q["operation"] == "selectIndependentRefinement";
+        if q["method"]=="nativeRefinementComparison"||q["operation"]=="prepareIndependentComparison"||select{
             let candidate_id=operative::field(q,"candidateObject")?;
             if candidate_id==id{return Err("E_SCOPE: comparison needs a distinct retained correction candidate".into());}
             let candidate=self.generated.get(candidate_id).ok_or("E_REFERENT: actual retained correction candidate")?;
@@ -1089,6 +1211,9 @@ impl NativeSession{
                 "requiredEvidence":{"actualDecodedSamples":true,"independentlyFrozenEditableRegion":true,
                     "exactProtectedAlphaAndColorPreservation":true,"strictReferenceImprovement":true},
                 "candidatePromoted":false,"canonicalPublication":false});
+            if select {
+                return self.select_independent_refinement(q, &response, b);
+            }
             b.output(&response)?;return Ok(response);
         }
         let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual producer profile")?;
@@ -1713,6 +1838,27 @@ mod retained_raster_tests{
         construction["source"]["sha256"]=json!("original");
         construction["source"]["handle"]["revision"]=json!("another-revision");
         assert!(!refinement_uses_raw_baseline(&raw,&candidate,&construction));
+    }
+
+    #[test]
+    fn independent_refinement_selects_only_strict_fully_measured_restoration() {
+        let mut measured = json!({"exactColorAuthority":true,"preservesProtected":true,"preservesAlpha":true,
+            "editablePixels":2,"protectedPixels":1,"changedEditablePixels":2,"referenceSamples":2,
+            "referenceAlphaMatches":true,"rawError":450,"candidateError":0});
+        assert!(refinement_candidate_wins(&measured,3,300,false).unwrap());
+        assert!(!refinement_candidate_wins(&measured,3,300,true).unwrap());
+        assert!(!refinement_candidate_wins(&measured,3,451,false).unwrap());
+        measured["candidateError"] = json!(451);
+        assert!(!refinement_candidate_wins(&measured,3,1,false).unwrap());
+        measured["candidateError"] = json!(0);
+        measured["referenceSamples"] = json!(1);
+        assert!(!refinement_candidate_wins(&measured,3,1,false).unwrap());
+        measured["referenceSamples"] = json!(2);
+        measured["preservesAlpha"] = json!(false);
+        assert!(!refinement_candidate_wins(&measured,3,1,false).unwrap());
+        measured["preservesAlpha"] = json!(true);
+        measured["candidateError"] = json!(2 * 3 * 65535 + 1);
+        assert!(refinement_candidate_wins(&measured,3,1,false).is_err());
     }
 
     #[test]

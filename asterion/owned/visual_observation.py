@@ -279,6 +279,98 @@ def observe_visual_edits(outcome, policies, truth, budget):
     return records
 
 
+def _refinement_statement_digest(domain, body):
+    """Match the native statement protocol for its integer/string-only fields."""
+    from hashlib import sha256
+    import json
+    from unicodedata import normalize
+
+    def canonical(value):
+        if type(value) is str:
+            return normalize("NFC", value)
+        if value is None or type(value) in (bool, int):
+            return value
+        if type(value) is list:
+            return [canonical(item) for item in value]
+        if type(value) is dict:
+            normalized = {normalize("NFC", key): canonical(item) for key, item in value.items()}
+            if len(normalized) == len(value):
+                return normalized
+        fail("invalid_observation", "Noncanonical field in independent refinement authority")
+
+    label = domain.encode("ascii")
+    payload = json.dumps(canonical(body), ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return sha256(b"ASTERION/request/v1\0" + len(label).to_bytes(8, "little") + label
+                  + len(payload).to_bytes(8, "little") + payload).hexdigest()
+
+
+def refinement_policy_statement(prepared, *, profile, frozen, reviewer_namespace, reviewer_key,
+                                reviewer_epoch, valid_from, expires_at):
+    """Prepare the exact producer-owner policy and its signing digest.
+
+    The caller provides authorized signer capabilities separately. The actual
+    immutable raw source comes from the existing native correction preparation,
+    and the independent objective can be frozen before constructing a candidate.
+    """
+    raw = prepared["rawBaseline"]
+    body = {"schema": "asterion.retained-raster-refinement-policy/1", "profile": profile,
+            "rawBaseline": raw, "extent": frozen["extent"], "truthDigest": digest(frozen),
+            "referenceSha256": frozen["restoration"]["referenceSha256"],
+            "minimumCodeImprovement": frozen["restoration"]["minimumCodeImprovement"],
+            "reviewerNamespace": reviewer_namespace, "reviewerKey": reviewer_key,
+            "reviewerEpoch": reviewer_epoch, "validFrom": valid_from, "expiresAt": expires_at}
+    if (profile not in ("E01", "E02") or body["extent"] != [prepared["width"], prepared["height"]]
+            or raw.get("replacement") != "not-authorized"):
+        fail("invalid_observation", "Restoration policy must bind the native prepared immutable raw canvas")
+    return {"body": body, "signingDigest": _refinement_statement_digest(
+        "retained-raster-refinement-policy", body)}
+
+
+def refinement_selection_request(outcome, policies, truth, identity, authorization, *, measured_at,
+                                 sign_review, budget):
+    """Independently measure the actual pair and prepare its native selection.
+
+    The authorized review signer receives only its exact domain-bound
+    measurement digest, never the producer's authority or a publication grant.
+    Native selection rechecks both signatures and live artifact rights.
+    """
+    policy = authorization["body"]
+    measured = observe_visual_edits(outcome, {identity: policies[identity]}, truth, budget)[identity]
+    restoration = measured.get("restoration")
+    if (not isinstance(restoration, dict) or policy["profile"] != outcome.profile
+            or policy["truthDigest"] != measured["truthDigest"]
+            or policy["rawBaseline"]["sha256"] != measured["originalSha256"]
+            or policy["extent"] != measured["originalExtent"]
+            or policy["referenceSha256"] != restoration["referenceSha256"]
+            or policy["minimumCodeImprovement"] != restoration["minimumCodeImprovement"]):
+        fail("stale_receipt", "Independent restoration observation differs from the authorized frozen baseline/objective")
+    step = outcome.native_state["steps"][restoration["nativePairStep"]]["result"]
+    if step["rawBaseline"] != policy["rawBaseline"]:
+        fail("stale_receipt", "The reviewer did not reopen the exact authorized retained raw raster")
+    review = {"schema": "asterion.retained-raster-refinement-review/1",
+              "policyDigest": _refinement_statement_digest("retained-raster-refinement-policy", policy),
+              "pairDigest": _refinement_statement_digest("retained-raster-refinement-pair", step),
+              "truthDigest": measured["truthDigest"], "referenceSha256": restoration["referenceSha256"],
+              "reviewerEpoch": policy["reviewerEpoch"], "measuredAt": measured_at,
+              "measurement": {
+                  "exactColorAuthority": measured.get("colorAuthority") is not None,
+                  "preservesProtected": measured["verdict"] == "true" and measured.get("changedProtectedPixels") == 0,
+                  "preservesAlpha": measured.get("alphaEqual") is True,
+                  "referenceAlphaMatches": restoration["rawError"] is not None and restoration["candidateError"] is not None,
+                  "editablePixels": measured["editablePixels"], "protectedPixels": measured["protectedPixels"],
+                  "changedEditablePixels": measured["changedEditablePixels"],
+                  "referenceSamples": restoration["samples"], "rawError": restoration["rawError"],
+                  "candidateError": restoration["candidateError"]}}
+    proof = sign_review(_refinement_statement_digest("retained-raster-refinement-review", review))
+    if not isinstance(proof, dict) or proof.get("publicKey") != policy["reviewerKey"]:
+        fail("unavailable_authority", "Actual refinement reviewer does not own the policy's exact key")
+    return {"method": "nativeResultCorrection", "operation": "selectIndependentRefinement",
+            "namespace": step["rawBaseline"]["namespace"], "revision": step["rawBaseline"]["revision"],
+            "object": step["rawBaseline"]["object"], "candidateObject": step["candidate"]["object"],
+            "refinementPolicy": authorization, "refinementReview": {"body": review, "proof": proof}}
+
+
 def observe_regions(frame, regions, budget):
     """Independently count exact/near palette incidence in registered regions.
 
