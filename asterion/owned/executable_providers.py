@@ -2843,27 +2843,44 @@ class ExecutableNativeConstructor:
                             "changedInputRoles":{"input":"changedInputRoles","choices":sorted(set(source_plan["request_contract"]["inputs"])-{"seed","revision","namespace"})}}
                         },role="executable.production")
                     portfolio_operation="produce/composition-portfolio/"+production_operation.rsplit("/",1)[-1]
+                    # The normal production form sends signed typed roles, not
+                    # a programmatic nested request map. Freeze those roles in
+                    # the portfolio request and forward their actual values.
+                    portfolio_roles=("width","height","nativeInputs","nativeConstruction",*visual_knowledge_defaults())
+                    portfolio_defaults={role:source_plan["request_defaults"][role] for role in portfolio_roles}
+                    portfolio_defaults.update(productionInputs=None,candidateCount=3,maximumAttempts=6)
                     portfolio_request=contract(portfolio_operation+"/request",["instruction","seed","revision",
-                        "productionInputs","candidateCount","maximumAttempts","minimumCompositionDistance"],
-                        ["artifacts","objects","outputs","construction","state"])
+                        *portfolio_defaults,"minimumCompositionDistance"],["artifacts","objects","outputs","construction","state"],
+                        nullable=("productionInputs",*portfolio_roles))
                     plans.append({**source_plan,"operation":portfolio_operation,"kind":"native-visual-portfolio-task",
-                        "production_operation":production_operation,
+                        "production_operation":production_operation,"production_authoring_roles":portfolio_roles,
                         "production_request_defaults":source_plan["request_defaults"],
                         "production_request_contract":source_plan["request_contract"],
-                        "request_contract":portfolio_request,"request_defaults":{},"input_defaults":{},
+                        "request_contract":portfolio_request,"request_defaults":portfolio_defaults,"input_defaults":{},
                         "contract":contract(portfolio_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                             ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                    portfolio_controls=visual_knowledge_controls()
+                    for role in ("themeSelection","styleSelection"):
+                        portfolio_controls[role]["directRealizationChoices"]=["conditioning"]
                     assembly.object("production/"+portfolio_operation,"owned:production-interface",{
                         "title":"Native composition alternatives",
                         "description":"Construct multiple independent full-resolution images under the same actual Knowledge and brief. Screen duplicate and insufficiently different decoded global compositions; retain every attempted result for independent artistic and identity review.",
                         "actions":{"produce":{"operation":portfolio_operation,"taskOperation":portfolio_operation,
                             "continuationProtocol":"asterion.continuation/1","mode":"creative"}},
-                        "actionLabels":{"produce":"Construct composition alternatives"},"inputSlots":[],
-                        "parameterControls":[{"id":"candidateCount","label":"Requested alternatives","type":"integer","minimum":2,"maximum":8,"default":3},
+                        "actionLabels":{"produce":"Construct composition alternatives"},
+                        "inputSlots":[{"id":"source","label":"Original image reference (optional)",
+                            "acceptedMimeTypes":["image/png","image/jpeg","image/webp","image/gif","image/bmp","image/x-ms-bmp"],
+                            "extensions":[],"required":False,"multiple":False,"maxBytes":source_plan["maximum_source_bytes"],"nativeRoles":["source"]}],
+                        "cooperationSlots":visual_knowledge_slots(),
+                        "inputDefaults":portfolio_defaults,
+                        "parameterControls":[{"id":axis,"label":"Image "+axis+" (optional)","type":"integer","minimum":1,
+                            "maximum":source_plan["high_resolution"]["maximumPixels"],"nullable":True} for axis in ("width","height")]+[
+                            {"id":"candidateCount","label":"Requested alternatives","type":"integer","minimum":2,"maximum":8,"default":3},
                             {"id":"maximumAttempts","label":"Bounded composition attempts","type":"integer","minimum":2,"maximum":8,"default":6},
                             {"id":"minimumCompositionDistance","label":"Minimum coarse composition distance","type":"number","minimum":0.001,"maximum":1}],
-                        "nativeStateRetained":True,"contextualOperations":{"productionInputs":{"input":"productionInputs",
-                            "contract":source_plan["request_contract"],"defaults":source_plan["request_defaults"]},
+                        "nativeStateRetained":True,"contextualOperations":{**portfolio_controls,
+                            "productionInputs":{"input":"productionInputs","scope":"explicit complete producer request for compatible callers",
+                                "contract":source_plan["request_contract"],"defaults":source_plan["request_defaults"]},
                             "minimumCompositionDistance":{"input":"minimumCompositionDistance","scope":"actual global overview screening only",
                                 "independentArtisticAcceptanceRequired":True}}},
                         role="executable.production")

@@ -282,8 +282,8 @@ pub(super) fn propose_d18(session:&NativeSession,plan:&Value,b:&mut Budget<'_>)-
     b.output(&result)?;Ok(Some(result))
 }
 
-pub(super) fn d18_candidate(session:&NativeSession,configuration:&Value,plan:&Value,state:&Value,b:&mut Budget<'_>)->Result<()>{
-    if !requires_d18(plan){return Ok(());}
+pub(super) fn d18_candidate(session:&NativeSession,configuration:&Value,plan:&Value,state:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if !requires_d18(plan){return Ok(None);}
     let scope=frozen(plan,"d18InducedProjector",4)?.ok_or("E_EVIDENCE: actual D17 predecessor required before D18 can evaluate")?;
     let (operation,archive)=binding(scope)?;
     let owner=session.source.namespace();
@@ -358,7 +358,7 @@ pub(super) fn d18_candidate(session:&NativeSession,configuration:&Value,plan:&Va
             return Err("E_INTEGRITY: D18 changed more than the exact operative predecessor program references".into());
         }
     }
-    Ok(())
+    Ok(Some(task_cache::projection_target_delta(oldm,newm,b)?))
 }
 
 pub(super) fn verify_case(session:&NativeSession,plan:&Value,operation:&str,inputs:&Value,actual:&Result<Value>,b:&mut Budget<'_>)->Result<()>{

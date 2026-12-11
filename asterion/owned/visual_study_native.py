@@ -250,7 +250,8 @@ def visual_portfolio_program(profile,namespace,plan,operations):
     """
     from .visual_tiling_native import tiled_program
     producer_plan={**plan,"operation":plan["production_operation"],
-        "request_defaults":plan["production_request_defaults"],"retain_composition_signature":True}
+        "request_defaults":plan["production_request_defaults"],"retain_composition_signature":True,
+        "freeze_portfolio_knowledge_seed":True}
     functions,side_stage=tiled_program(profile,namespace,producer_plan,operations,embedded=True)
     functions["study.tiledImage"]=tiled_image_descriptor()
     context=V("taskContext")
@@ -321,8 +322,15 @@ def visual_portfolio_program(profile,namespace,plan,operations):
                 C("screened-composition-portfolio-unaccepted"),C("incomplete-composition-portfolio"))))
     next_state=Merge(state,R(index=Z("add",index,C(1)),attempts=all_attempts,sideContinuation=C(None)))
     retained=Map(G(context,"/artifacts/artifacts"),G(V("item"),"/artifact"))
+    # The ordinary form freezes the shared authored direction, exact extent
+    # and selected source/Knowledge roles at the top level. Every attempt
+    # receives the same real controls; only its retained seed changes. Keep
+    # the explicit nested request used by already enrolled technical callers.
+    ordinary=R(instruction=G(request,"/instruction"),nativeReferenceMode=C("creative-reference"),
+        **{role:G(request,"/"+role,C(None)) for role in plan.get("production_authoring_roles",())})
+    explicit=G(request,"/productionInputs",C(None))
     stage=L([
-        ("productionInputs",Call("hires.request",Merge(G(request,"/productionInputs"),
+        ("productionInputs",Call("hires.request",Merge(T(Q("eq",explicit,C(None)),ordinary,explicit),
             R(revision=G(request,"/revision"),seed=G(request,"/seed"))))),
         ("admission",Require(valid,C(True),"actual-bounded-independent-composition-portfolio-controls")),
         ("portfolioScope",scope),

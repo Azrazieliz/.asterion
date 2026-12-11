@@ -52,8 +52,46 @@ public final class ExactAnimationComparisonTest {
     private static JSONObject output(String object,String namespace,String revision)throws Exception{
         return new JSONObject().put("object",object).put("namespace",namespace).put("revision",revision);
     }
+    private static JSONObject selection(JSONObject member)throws Exception{
+        return output(member.getString("object"),member.getString("namespace"),member.getString("revision"));
+    }
+    private static JSONObject retainedRaster(String id)throws Exception{
+        return output(id,"pinned-owner","pinned-revision").put("construction",id+"-construction").put("resource",id+"-png").put("sha256",RASTER_SHA);
+    }
+    private static JSONObject cohortReceipt(JSONObject raw,JSONObject a,JSONObject b,JSONObject selected,boolean winner)throws Exception{
+        return new JSONObject().put("schema","asterion.retained-raster-refinement-set-selection/1")
+            .put("canonicalPublication",false).put("rawBaseline",raw).put("candidateSelected",winner)
+            .put("reason",winner?"unique-best-measured-fidelity":"tied-best-immutable-raw-fallback")
+            .put("alternatives",new JSONArray().put(new JSONObject().put("candidate",a).put("individuallyAdmissible",true))
+                .put(new JSONObject().put("candidate",b).put("individuallyAdmissible",true)))
+            .put("selected",selected).put("selection",selection(selected));
+    }
+    private static void rejectsSelection(JSONObject reply,JSONObject raw,java.util.Map<String,JSONObject> candidates)throws Exception{
+        try{NativeResultPane.verifiedRefinementMember(reply,raw,candidates,true);}
+        catch(java.io.IOException rejected){return;}
+        throw new AssertionError("A mismatched or unadmitted retained cohort selection was accepted");
+    }
+    // Wire-admission fixture only; it proves no perceptual quality or signed
+    // ranking outcome. The actual rank and cryptographic verification are native.
+    private static void verifyRestorationCohortSelection()throws Exception{
+        JSONObject raw=rasterCorrection(true).getJSONObject("rawBaseline");
+        JSONObject a=retainedRaster("first-restoration"),b=retainedRaster("second-restoration");
+        java.util.Map<String,JSONObject> known=new java.util.LinkedHashMap<>();
+        known.put(a.getString("object"),selection(a));known.put(b.getString("object"),selection(b));
+        if(!"second-restoration".equals(NativeResultPane.verifiedRefinementMember(cohortReceipt(raw,a,b,b,true),raw,known,true).getString("object")))
+            throw new AssertionError("The exact independently selected alternative must be selectable");
+        if(!"raw-image".equals(NativeResultPane.verifiedRefinementMember(cohortReceipt(raw,a,b,raw,false),raw,known,true).getString("object")))
+            throw new AssertionError("An independently co-ranked fallback must remain the immutable raw");
+        rejectsSelection(cohortReceipt(raw,a,a,a,true),raw,known);
+        rejectsSelection(cohortReceipt(raw,a,retainedRaster("unexpected"),a,true),raw,known);
+        rejectsSelection(cohortReceipt(raw,a,b,retainedRaster("second-restoration").put("resource","switched-png"),true),raw,known);
+        JSONObject unadmitted=cohortReceipt(raw,a,b,b,true);
+        unadmitted.getJSONArray("alternatives").getJSONObject(1).put("individuallyAdmissible",false);
+        rejectsSelection(unadmitted,raw,known);
+    }
     public static void verify()throws Exception{
         verifyRasterCorrectionReceipts();
+        verifyRestorationCohortSelection();
         JSONObject unrelated=output("unrelated","owner","exact");
         JSONObject original=output("before","owner","exact");
         JSONObject candidate=output("after","owner","exact");

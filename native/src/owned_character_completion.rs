@@ -280,7 +280,7 @@ fn shape_prior<'a>(request:&'a Value,policy:&Value,vertices:&[Value],faces:&[Val
 // supplies the topology and ID of an occluded vertex, not an original
 // observation. Nor can surplus fields on a metric witness or the depth-only
 // foreground camera masquerade as additional verified media.
-fn retained_completion_sources(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+fn retained_completion_sources(request:&Value,genesis:bool,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let metric=rows(request,"vertices")?.iter()
         .filter(|v|matches!(v["visibility"].as_str(),Some("boundary"|"revealed"|"check")))
         .map(|v|(v,"evidence",true,&[][..]));
@@ -300,6 +300,13 @@ fn retained_completion_sources(request:&Value,b:&mut Budget,c:&AtomicBool)->Resu
             let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(bytes.checked_add(96).ok_or("E_LIMIT: retained completion capture authority")?)?;
             row.insert(key.into(),value.clone());
+        }
+        if genesis{
+            if let Some(group)=original.get("sourceGroup").filter(|v|!v.is_null()){
+                let bytes=crate::native_program::value_bytes(group,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(bytes.checked_add(96).ok_or("E_LIMIT: retained hidden completion source group")?)?;
+                row.insert("sourceGroup".into(),group.clone());
+            }
         }
         for &channel in channels{
             let media=&original[channel];
@@ -836,7 +843,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     // this immutable result and bind its chart without treating inferred
     // vertices as measured anatomy or using its withheld evidence as new fit.
     if let Some(strict)=occlusion_scope{
-        let sources=retained_completion_sources(request,b,c)?;
+        let sources=retained_completion_sources(request,attachment.is_some_and(|grant|grant["creatorGenesis"]==true),b,c)?;
         b.reserve(2048)?;
         out["retainedCompletionScope"]=json!({"schema":"asterion.character-retained-hidden-completion-scope/1",
             "characterForm":strict["characterForm"],"component":strict["component"],
@@ -1011,7 +1018,7 @@ mod tests{
             "id":"topology-only","visibility":"occluded","chart":[0.,0.],
             "evidence":"not_an_original","sourceWork":"not_a_work","captureLineage":["not_a_capture"],
             "nativeMask":{"sourceRoot":"not_a_mask","sha256":"7".repeat(64)}}));
-        assert_eq!(&retained_completion_sources(&caller_unknown,&mut b,&cancel).unwrap(),originals);
+        assert_eq!(&retained_completion_sources(&caller_unknown,false,&mut b,&cancel).unwrap(),originals);
         assert_eq!(legitimate["representation"]["vertices"][4],json!([1.0,1.0,4.02]));
         assert_eq!(legitimate["representation"]["observedBoundary"][4],false);
         assert_eq!(legitimate["representation"]["directlyMeasuredOrAnchored"][4],true);

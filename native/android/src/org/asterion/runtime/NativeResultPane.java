@@ -42,7 +42,9 @@ final class NativeResultPane {
     private final java.util.function.Consumer<JSONObject> openCorrection;
     private final java.util.function.Consumer<JSONObject> openAudioForm,openPromotion,observeRetainedAudio;
     private JSONObject currentOutput;
+    private static final int MAX_RESTORATION_ALTERNATIVES=6;
     private JSONObject restorationRaw,restorationCandidate;
+    private final Map<String,JSONObject> restorationMembers=new LinkedHashMap<>();
     private int restorationRawIndex=-1,restorationCandidateIndex=-1,restorationAutomaticIndex=-1,restorationPeerAutomaticIndex=-1;
     private TextView restorationStatus;
     private boolean restorationManuallySelected,restorationVerified,restorationReviewPending;
@@ -172,6 +174,20 @@ final class NativeResultPane {
         }
         return true;
     }
+    private static boolean localRestorationMember(JSONObject raw,JSONObject candidate){
+        return candidate!=null&&!candidate.optBoolean("hostView")&&!candidate.optBoolean("outputView")&&
+            !candidate.optString("object").isEmpty()&&!sameRetainedResult(raw,candidate)&&
+            raw.optString("namespace").equals(candidate.optString("namespace"))&&
+            raw.optString("revision").equals(candidate.optString("revision"));
+    }
+    private static boolean exactRestorationArtifact(JSONObject before,JSONObject after){
+        if(!sameRetainedResult(before,after))return false;
+        for(String field:new String[]{"resource","construction","sha256"}){
+            String expected=before.optString(field);
+            if(expected.isEmpty()||!expected.equals(after.optString(field)))return false;
+        }
+        return true;
+    }
     private void prepareRestorationPair(JSONObject wrapper,JSONObject previous,JSONObject current)throws Exception{
         if(previous==null)return;
         JSONObject correction=wrapper.optJSONObject("retainedRasterCorrection");
@@ -183,56 +199,103 @@ final class NativeResultPane {
         boolean present=false;
         for(int i=0;i<before.length();i++)if(sameRetainedResult(raw,before.optJSONObject(i))){present=true;break;}
         JSONObject candidate=after.optJSONObject(0);
-        if(!present||candidate==null||sameRetainedResult(raw,candidate)||
-            !raw.getString("namespace").equals(candidate.optString("namespace"))||
-            !raw.getString("revision").equals(candidate.optString("revision")))return;
+        if(!present||!localRestorationMember(raw,candidate))return;
         int originalIndex=indexOfExactOutput(raw),candidateIndex=indexOfExactOutput(candidate);
         if(originalIndex<0||candidateIndex<0)return;
+
+        // Only previously produced candidates carried by this pane's own
+        // repeated correction action may join. A signed delivery cannot add
+        // handles, and each member is independently reopened by native code.
+        JSONObject prior=previous.optJSONObject("retainedRasterCohort");
+        if(prior!=null){
+            JSONArray rows=prior.optJSONArray("candidates");
+            if(!exactRestorationArtifact(raw,prior.optJSONObject("rawBaseline"))||
+                rows==null||rows.length()<1||rows.length()>=MAX_RESTORATION_ALTERNATIVES)
+                throw new IOException("The retained restoration alternatives do not share this exact original.");
+            Map<String,JSONObject> cohort=new LinkedHashMap<>();
+            for(int i=0;i<rows.length();i++){
+                JSONObject member=rows.optJSONObject(i);
+                if(!localRestorationMember(raw,member)||cohort.put(member.getString("object"),member)!=null)
+                    throw new IOException("A restoration alternative is not a distinct local retained result.");
+            }
+            // A deterministic operation may return exactly the same retained
+            // object; it is one alternative, not a second vote for itself.
+            cohort.put(candidate.getString("object"),candidate);
+            collect(new JSONObject().put("outputs",new JSONArray(cohort.values())));
+            restorationMembers.putAll(cohort);
+        }else restorationMembers.put(candidate.getString("object"),candidate);
         restorationRaw=raw;restorationCandidate=candidate;
         restorationRawIndex=originalIndex;restorationCandidateIndex=candidateIndex;restorationAutomaticIndex=originalIndex;
+    }
+    private JSONObject restorationComparisonBase(JSONObject handle,JSONObject base)throws JSONException{
+        if(!sameRetainedResult(restorationRaw,handle)||restorationMembers.isEmpty())return base;
+        JSONObject original=new JSONObject();
+        for(String field:new String[]{"outputs","objects","artifacts","taskCheckpoint"})
+            if(base.has(field))original.put(field,base.get(field));
+        return original.put("retainedRasterCohort",new JSONObject().put("rawBaseline",restorationRaw)
+            .put("candidates",new JSONArray(restorationMembers.values())));
+    }
+    /** The opening host can read only the presently visible comparison
+     * identities. This neither grants access nor serves as review evidence. */
+    JSONObject retainedRefinementReviewCohort()throws JSONException{
+        if(!open||restorationRaw==null||restorationMembers.isEmpty())return null;
+        return new JSONObject().put("rawBaseline",new JSONObject(restorationRaw.toString()))
+            .put("candidates",new JSONArray(new JSONArray(restorationMembers.values()).toString()));
     }
     /** Consume already signed proof for this visible comparison only. An
      * independent reviewer, never the producer or this pane, issues it. */
     boolean applyAuthorizedRefinement(JSONObject offered)throws Exception{
-        if(!open||restorationRaw==null||slots.isEmpty())return false;
+        if(!open||restorationRaw==null||slots.isEmpty()||restorationReviewPending)return false;
+        final boolean cohort=restorationMembers.size()>1;
+        final String operation=cohort?"selectIndependentRefinementSet":"selectIndependentRefinement";
         if(!"nativeResultCorrection".equals(offered.optString("method"))||
-            !"selectIndependentRefinement".equals(offered.optString("operation"))||
-            !sameRetainedResult(restorationRaw,offered)||
-            !restorationCandidate.getString("object").equals(offered.optString("candidateObject")))return false;
-        JSONObject request=pin(restorationRaw,"nativeResultCorrection").put("operation","selectIndependentRefinement")
-            .put("object",restorationRaw.getString("object")).put("candidateObject",restorationCandidate.getString("object"))
-            .put("refinementPolicy",offered.getJSONObject("refinementPolicy")).put("refinementReview",offered.getJSONObject("refinementReview"))
+            !operation.equals(offered.optString("operation"))||!sameRetainedResult(restorationRaw,offered))return false;
+        JSONObject request=pin(restorationRaw,"nativeResultCorrection").put("operation",operation)
+            .put("object",restorationRaw.getString("object")).put("refinementPolicy",offered.getJSONObject("refinementPolicy"))
             .put("updateViewSelection",false);
+        if(cohort){
+            JSONArray rows=offered.optJSONArray("refinementCandidates");
+            if(rows==null||rows.length()!=restorationMembers.size())return false;
+            JSONArray exact=new JSONArray();Set<String> seen=new HashSet<>();
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(row==null||row.length()!=2)return false;
+                String object=row.optString("candidateObject");
+                JSONObject proof=row.optJSONObject("refinementReview");
+                if(proof==null||!restorationMembers.containsKey(object)||!seen.add(object))return false;
+                exact.put(new JSONObject().put("candidateObject",object).put("refinementReview",proof));
+            }
+            request.put("refinementCandidates",exact);
+        }else{
+            if(!restorationCandidate.getString("object").equals(offered.optString("candidateObject")))return false;
+            request.put("candidateObject",restorationCandidate.getString("object")).put("refinementReview",offered.getJSONObject("refinementReview"));
+        }
         final String wire=request.toString();
         final Slot first=slots.get(0);
-        if(restorationReviewPending)return false;
         restorationReviewPending=true;
         worker.execute(()->{try{
             JSONObject response=new JSONObject(file.request(wire));
-            if(!"asterion.retained-raster-refinement-selection/1".equals(response.optString("schema"))||
-                response.optBoolean("canonicalPublication",true)||!sameRetainedResult(restorationRaw,response.optJSONObject("rawBaseline"))||
-                !sameRetainedResult(restorationCandidate,response.optJSONObject("candidate"))||
-                !restorationRaw.getString("sha256").equals(response.getJSONObject("rawBaseline").getString("sha256"))||
-                !restorationRaw.getString("resource").equals(response.getJSONObject("rawBaseline").getString("resource")))
-                throw new IOException("The independent review returned a different retained comparison.");
-            boolean choseCandidate=response.getBoolean("candidateSelected");
-            JSONObject expected=choseCandidate?restorationCandidate:restorationRaw;
-            if(!sameRetainedResult(expected,response.optJSONObject("selected"))||
-                !sameRetainedResult(expected,response.optJSONObject("selection")))
-                throw new IOException("The native review did not select either exact comparison member.");
+            JSONObject selected=verifiedRefinementMember(response,restorationRaw,restorationMembers,cohort);
+            final boolean choseCandidate=!sameRetainedResult(restorationRaw,selected);
+            final int selectedIndex=indexOfExactOutput(selected);
+            if(selectedIndex<0)throw new IOException("The verified restoration is not in this active comparison.");
+            final boolean tied="tied-best-immutable-raw-fallback".equals(response.optString("reason"));
             ui.post(()->{restorationReviewPending=false;if(open){
                 restorationVerified=true;
-                // The technical score is still useful during a manual
-                // comparison, but cannot take over either manually chosen view.
+                // A delivered review never steers a manually selected view.
                 if(!restorationManuallySelected&&first.selection.getSelectedItemPosition()==restorationAutomaticIndex){
-                    restorationAutomaticIndex=choseCandidate?restorationCandidateIndex:restorationRawIndex;
+                    restorationAutomaticIndex=selectedIndex;
                     final Slot peer=slots.size()>1?slots.get(1):null;
                     final boolean peerStillAutomatic=peer!=null&&peer.selection.getSelectedItemPosition()==restorationPeerAutomaticIndex;
                     if(peerStillAutomatic)restorationPeerAutomaticIndex=choseCandidate?restorationRawIndex:restorationCandidateIndex;
                     first.selection.setSelection(restorationAutomaticIndex);
                     if(peerStillAutomatic)peer.selection.setSelection(restorationPeerAutomaticIndex);
                 }
-                restorationStatus.setText(choseCandidate?"Independent comparison verified restoration improvement. Original retained.":"The restoration did not meet the independent comparison criteria. Original retained.");
+                restorationStatus.setText(choseCandidate?(cohort?
+                    "Independent comparison selected the uniquely best measured restoration. Original retained.":
+                    "Independent comparison verified restoration improvement. Original retained."):tied?
+                    "Best measured alternatives tied. Original remains the default.":
+                    "No restoration met the independent comparison criteria. Original retained.");
             }});
         }catch(Exception unverified){ui.post(()->{
             // A rejected delivery is not evidence that a previously verified
@@ -242,6 +305,46 @@ final class NativeResultPane {
                 restorationStatus.setText("Independent restoration review could not be verified. Original remains the default.");
         });}});
         return true;
+    }
+    static JSONObject verifiedRefinementMember(JSONObject response,JSONObject raw,Map<String,JSONObject> expected,boolean cohort)throws Exception{
+        final String schema=cohort?"asterion.retained-raster-refinement-set-selection/1":"asterion.retained-raster-refinement-selection/1";
+        if(!schema.equals(response.optString("schema"))||response.optBoolean("canonicalPublication",true)||
+            !exactRestorationArtifact(raw,response.optJSONObject("rawBaseline"))||
+            !"not-authorized".equals(response.getJSONObject("rawBaseline").optString("replacement")))
+            throw new IOException("The independent review returned a different retained original.");
+        Map<String,JSONObject> nativeMembers=new HashMap<>();
+        Set<String> admissible=new HashSet<>();
+        if(cohort){
+            JSONArray rows=response.optJSONArray("alternatives");
+            if(rows==null||rows.length()!=expected.size())
+                throw new IOException("The independently ranked alternatives are incomplete.");
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.getJSONObject(i),candidate=row.getJSONObject("candidate");
+                String object=candidate.getString("object");
+                if(!sameRetainedResult(expected.get(object),candidate)||nativeMembers.put(object,candidate)!=null)
+                    throw new IOException("The independent ranking substituted a retained alternative.");
+                if(row.getBoolean("individuallyAdmissible"))admissible.add(object);
+            }
+        }else{
+            JSONObject candidate=response.getJSONObject("candidate");
+            String object=candidate.getString("object");
+            if(!sameRetainedResult(expected.get(object),candidate))
+                throw new IOException("The independent review returned a different retained candidate.");
+            nativeMembers.put(object,candidate);
+            if(response.getBoolean("candidateSelected"))admissible.add(object);
+        }
+        JSONObject selected=response.getJSONObject("selected");
+        String object=selected.getString("object");
+        boolean winner=response.getBoolean("candidateSelected");
+        final String reason=response.optString("reason");
+        final boolean recognized=winner?(cohort?"unique-best-measured-fidelity":"strict-measured-fidelity-improvement").equals(reason):
+            ("immutable-raw-fallback".equals(reason)&&admissible.isEmpty())||
+            (cohort&&"tied-best-immutable-raw-fallback".equals(reason)&&admissible.size()>=2);
+        JSONObject pinned=winner?nativeMembers.get(object):raw;
+        if(!recognized||!exactRestorationArtifact(pinned,selected)||!sameRetainedResult(pinned,response.optJSONObject("selection"))||
+            (winner&&!admissible.contains(object)))
+            throw new IOException("Native review did not select the original or an exact independently admitted alternative.");
+        return selected;
     }
 
     void open(JSONObject output)throws Exception{open(output,null);}
@@ -260,7 +363,9 @@ final class NativeResultPane {
         if(correctedPair==null)prepareRestorationPair(output,previous,current);
         if(restorationRaw!=null){
             restorationStatus=new TextView(context);
-            restorationStatus.setText("Original is the default. No verified independent restoration comparison yet.");
+            restorationStatus.setText(restorationMembers.size()>1?
+                "Original is the default. "+restorationMembers.size()+" retained alternatives await independent comparison.":
+                "Original is the default. No verified independent restoration comparison yet.");
             restorationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             form.addView(restorationStatus);
         }
@@ -277,7 +382,7 @@ final class NativeResultPane {
                     compareVisible=checked;
                     if(checked){if(secondary.getChildCount()==0){
                         int initial=correctedPair!=null?correctedPair[1]:restorationCandidateIndex>=0?
-                            (first.selection.getSelectedItemPosition()==restorationCandidateIndex?restorationRawIndex:restorationCandidateIndex):1;
+                            (first.selection.getSelectedItemPosition()!=restorationRawIndex?restorationRawIndex:restorationCandidateIndex):1;
                         if(restorationRawIndex>=0)restorationPeerAutomaticIndex=initial;
                         Slot second=new Slot(correctedPair==null?"Result B":"Corrected animation",initial);
                         if(correctedPair!=null)second.selection.setEnabled(false);
@@ -542,7 +647,14 @@ final class NativeResultPane {
             root.setOrientation(1);media.setOrientation(1);
             TextView label=new TextView(context);label.setText(title);root.addView(label);
             ArrayList<String> names=new ArrayList<>();
-            for(int i=0;i<objects.size();i++)names.add(objects.get(i).optString("title","Output "+(i+1)));
+            for(int i=0;i<objects.size();i++){
+                JSONObject object=objects.get(i);
+                String identity=object.optString("object");
+                if(i==restorationRawIndex)names.add("Exact original · unchanged");
+                else if(sameRetainedResult(restorationMembers.get(identity),object))
+                    names.add(object.optString("title","Retained restoration · "+identity.substring(Math.max(0,identity.length()-12))));
+                else names.add(object.optString("title","Output "+(i+1)));
+            }
             selection.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,names));
             selection.setSelection(index);root.addView(selection);
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
@@ -1602,7 +1714,13 @@ final class NativeResultPane {
             if(!open||correction==null||!correction.optBoolean("available")||nativeTarget==null||nativeTarget.optJSONArray("point")==null)return;
             pause();
             final JSONObject descriptor=correction,handle=currentHandle;
-            final JSONObject retainedBase=exactResult(handle),comparisonBase=retainedBase==null?currentOutput:retainedBase;
+            if(sameRetainedResult(restorationRaw,handle)&&restorationMembers.size()>=MAX_RESTORATION_ALTERNATIVES){
+                failure.report(new IOException("This comparison already contains six retained alternatives. Compare these before opening a fresh comparison from the original."));
+                return;
+            }
+            final JSONObject retainedBase=exactResult(handle),comparisonBase;
+            try{comparisonBase=restorationComparisonBase(handle,retainedBase==null?currentOutput:retainedBase);}
+            catch(JSONException invalid){failure.report(invalid);return;}
             final JSONArray point=nativeTarget.optJSONArray("point");
             JSONArray choices=descriptor.optJSONArray("choices");if(choices==null||choices.length()==0)return;
             LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);

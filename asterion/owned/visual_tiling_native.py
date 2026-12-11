@@ -234,7 +234,10 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
             Require(Both(Q("eq",Len(V("sources")),C(1)),Q("eq",V("referenceMode"),C("reconstruction")),
                 Q("eq",G(V("source"),"/native/width"),V("width")),Q("eq",G(V("source"),"/native/height"),V("height"))),
                 C(True),"exact-correction-needs-supported-native-decoded-source-and-original-oriented-extent"))),
-        ("knowledge",Call("visual.knowledge",V("request"))),
+        # The portfolio varies learned composition noise, not the actual
+        # Theme/Style solution selected under its shared authored brief.
+        ("knowledge",Call("visual.knowledge",
+            Merge(V("request"),R(seed=G(context,"/request/seed"))) if plan.get("freeze_portfolio_knowledge_seed") is True else V("request"))),
         ("directAdmission",Require(Both(Q("eq",G(V("knowledge"),"/drawing"),C(None)),Q("eq",G(V("knowledge"),"/physical"),C(None))),
             C(True),"direct-native-drawing-or-physical-realization-requires-its-own-operation")),
         ("encoded",invoke("context",R(text=G(V("request"),"/instruction")))),

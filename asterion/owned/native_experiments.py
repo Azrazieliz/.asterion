@@ -1700,9 +1700,9 @@ class NativeExperimentSession:
                         result={"admitted":True}
                         observation={"operation":"independent_d20_dispatch_admission"}
                     elif kind=="d20EmbeddingFiles":
-                        from .d20_graph_replay import EMBEDDING_STEPS, physical_embedding_inventory
+                        from .d20_graph_replay import BITMAP_EMPTY, EMBEDDING_STEPS, physical_embedding_inventory
                         if (set(step)!={"id","kind","file"} or role!="recognition" or identity not in
-                                {EMBEDDING_STEPS[0],EMBEDDING_STEPS[2],EMBEDDING_STEPS[3]} or "d20-admit" not in results):
+                                {BITMAP_EMPTY,EMBEDDING_STEPS[0],EMBEDDING_STEPS[2],EMBEDDING_STEPS[3]} or "d20-admit" not in results):
                             fail("invalid_experiment","D20 embedding inventory needs the actual admitted E08 trial")
                         result=physical_embedding_inventory(self,self.budget,deadline)
                         observation={"operation":"independent_d20_embedding_files"}

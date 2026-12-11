@@ -455,8 +455,8 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
         eq(result_path("cold-scan","/unknownKnowledgeDoesNotEliminate"),True),
         eq(result_path("cold-scan","/graphComparisonRequired"),True),
         eq(result_path("scan-only","/bitmapFiles"),0),
-        {"actual":result_path("materialized","/bitmapFiles"),"literal":1,"relation":"greater-or-equal"},
-        {"actual":result_path("before-delete","/bitmapFiles"),"literal":1,"relation":"greater-or-equal"},
+        {"actual":result_path("materialized","/bitmapFiles"),"literal":2,"relation":"greater-or-equal"},
+        {"actual":result_path("before-delete","/bitmapFiles"),"literal":2,"relation":"greater-or-equal"},
         {"actual":result_path("before-delete","/bitmapBytes"),"literal":1,"relation":"greater-or-equal"},
         compare(result_path("before-delete","/bitmapFiles"),result_path("delete","/deletedBitmapFiles")),
         compare(result_path("before-delete","/bitmapBytes"),result_path("delete","/deletedBitmapBytes")),
@@ -465,7 +465,7 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
         eq(result_path("deleted","/bitmapBytes"),0),
         eq(result_path("still-deleted","/bitmapFiles"),0),
         eq(result_path("still-deleted","/bitmapBytes"),0),
-        {"actual":result_path("rebuilt-files","/bitmapFiles"),"literal":1,"relation":"greater-or-equal"},
+        {"actual":result_path("rebuilt-files","/bitmapFiles"),"literal":2,"relation":"greater-or-equal"},
         *[compare(result_path("cold-scan"),result_path(identity))
           for identity in ("warm","deleted-scan","rebuilt-postings")],
         *[compare(result_path("first","/result"),result_path(identity,"/result"))
@@ -522,6 +522,12 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
         extras[RENDERER_KEY]=True
         truth[RENDERER_KEY]=renderer_workspace
         checks+=renderer_checks()
+    if (graph_replay is not None and search_embedding_binding is not None and dispatch_cache is not None
+            and renderer_workspace is not None and owned_parameter is not None):
+        # The exact signed instrument below includes the distinct physical
+        # posting, embedding, dispatch and native renderer witnesses, plus the
+        # independently selected lost-owned-weight comparison.
+        worked["actual_deleted_disposable_state"]="indexed_exhaustive_equivalence"
     instruments = {
         "indexed_exhaustive_equivalence":exact_measure("indexed_exhaustive_equivalence","",checks+closure,
             export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)}

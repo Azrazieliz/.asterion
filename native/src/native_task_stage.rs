@@ -386,6 +386,9 @@ impl NativeSession{
         post.charge(returned.div_ceil(16)+1,0)?;
         let mut result=invocation.as_object_mut().ok_or("E_INTERNAL: actual native invocation envelope")?.remove("result").ok_or("E_INCOMPLETE: actual native task result")?;
         invocation["resultDigest"]=json!(stage_digest("native-produced-state",&result,&mut post)?);
+        if let Some(dependencies)=task_cache::observed_projection_dependencies(&calls,&invocation["dependencies"],&mut post)?{
+            invocation["projectionDependencies"]=dependencies;
+        }
         let origin=OutputOrigin{namespace:call.spec.entry.namespace.clone(),revision:call.spec.entry.revision.clone(),mechanism:call.spec.entry.mechanism.clone(),
             receipt:stage_digest("native-production-receipt",&invocation["receipt"],&mut post)?};
         let outputs={

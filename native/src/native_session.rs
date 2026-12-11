@@ -1177,10 +1177,21 @@ impl NativeSession {
                 if !matches!(operation,"state"|"evict"){return Err("E_TYPE: renderer workspace operation".into());}
                 b.charge(32,0)?;let mut cache=self.scene_cache.borrow_mut();
                 let before=cache.preparation_state();let after=if operation=="state"{before.clone()}else{json!({"compiledScene":false,"rasterFrame":false})};
+                let workspace_before=cache.preparation_evidence(&mut b)?;
+                let workspace_after=if operation=="state"{workspace_before.clone()}
+                    else{crate::scene_asset::NativeAssetCache::empty_preparation_evidence()};
                 let mut out=json!({"operation":operation,"backend":"native-cpu-scene","namespace":self.source.namespace(),
-                    "revision":self.source.revision(),"before":before,"after":after,"canonicalWrite":false});
+                    "revision":self.source.revision(),"before":before,"after":after,
+                    "workspaceBefore":workspace_before,"workspaceAfter":workspace_after,"canonicalWrite":false});
+                // Admit the exact receipt before unlinking the in-memory cache
+                // entries. Independently re-read the actually empty workspace.
                 b.output(&out)?;b.check()?;
-                if operation=="evict"{cache.clear();}
+                if operation=="evict"{
+                    cache.clear();
+                    if out["workspaceAfter"]!=cache.preparation_evidence(&mut b)?{
+                        return Err("E_INTEGRITY: native renderer cache eviction did not leave an empty workspace".into());
+                    }
+                }
                 out["budget"]=b.receipt();Ok(out)
             },
             "searchEmbeddingCache"=>{

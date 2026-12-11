@@ -36,7 +36,7 @@ def _measured_body_digest(value):
 
 
 def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None,
-        membership_rig=None, membership_appearance=None, namespace=None, population=False, metric_appearance_operation=None, metric_preview_ops=None, editable_semantic_operation=None):
+        membership_rig=None, membership_appearance=None, namespace=None, population=False, metric_appearance_operation=None, metric_preview_ops=None, editable_semantic_operation=None, creator_semantic=None):
     request = I("/request")
     item = V("source")
     functions={**resource_functions()}
@@ -140,7 +140,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         ("views",Map(Range(C(0),Len(V("signedViews"))),Call("hull.read-depth",
             Call("hull.read-mask",At(V("maskPins"),V("item"))),At(V("depthPins"),V("item"))))),
     ]
-    if editable_semantic_operation is not None:
+    if editable_semantic_operation is not None or creator_semantic is not None:
         capture=policy["editableSemanticSurface"]
         view_pairs=capture.get("independentStudyViews")
         expected_scope=G(V("candidate"),"/reconstructionIdentity")
@@ -148,14 +148,41 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             functions.update(study_binding_functions(namespace,view_pairs["binding"],editable_pairs=True))
         result=V("observed") if view_pairs is None else Merge(V("observed"),R(studyViewCorrespondences=
             Call("hull.study.resolve-editable-pairs",V("observed"),C(view_pairs["pairs"]))))
+        extra={}
+        checks=[]
+        candidate=G(native_invocation(namespace,editable_semantic_operation,R(request=R())),"/result") if creator_semantic is None else creator_semantic["candidate"]
+        if creator_semantic is not None:
+            extra={"creatorOriginalAncestors":creator_semantic["ancestors"]}
+            pin=V("rgbPin")
+            rgb=V("rgbView")
+            functions["hull.genesis-rgb"]={"parameters":["rgbView"],"body":L([
+                ("rgbPin",At(C(creator_semantic["rgb"]),G(rgb,"/evidenceRoot"))),
+                ("rgbInfo",G({"op":"native.query","request":scoped_request(pin,operation=const("resourceInfo"),
+                    id=get(pin,"/object"))},"/info")),
+                ("admission",Require(Both(Q("eq",G(V("rgbInfo"),"/size"),G(pin,"/encodedBytes")),
+                    Q("eq",G(V("rgbInfo"),"/sha256"),G(pin,"/sha256")),
+                    Q("in",G(V("rgbInfo"),"/mime"),C(["image/png","image/jpeg","image/webp"])),
+                    Q("eq",G(rgb,"/surfaceAppearance/sourceMediaSha256"),G(pin,"/sha256"))),
+                    C(True),"signed-semantic-RGB-original-source-pin-before-byte-read")),
+                ("rgbRead",Call("read_resource",pin)),
+            ],Require(Both(Q("eq",G(V("rgbRead"),"/metadata/size"),G(pin,"/encodedBytes")),
+                Q("eq",{"op":"bytes.sha256","bytes":G(V("rgbRead"),"/bytes")},G(pin,"/sha256"))),
+                R(evidenceRoot=G(rgb,"/evidenceRoot"),originalRgbRoot=G(pin,"/originalRoot"),sha256=G(pin,"/sha256")),
+                "actual-signed-semantic-original-RGB-bytes"))}
+            checks=[("originalDepthRoster",Require(Q("eq",Len({"op":"unique","value":Map(V("signedViews"),
+                G(V("item"),"/nativeDepth/sourceRoot"))}),Len(V("signedViews"))),C(True),
+                "one exact distinct raw original depth per registered semantic camera")),
+                ("originalRgbReceipts",Map(V("signedViews"),Call("hull.genesis-rgb",V("item"))))]
+            result=Merge(result,R(originalRgbReceipts=V("originalRgbReceipts")))
         return Program(L([
-            ("candidate",G(native_invocation(namespace,editable_semantic_operation,R(request=R())),"/result")),
+            ("candidate",candidate),
             ("request",R(frame=G(expected_scope,"/frame"),component=C(capture["captureComponent"]),
                 witnesses=C(capture["witnesses"]))),
-            *signed_inputs,*read_inputs,
+            *signed_inputs,*checks,*read_inputs,
             ("observed",{"op":"geometry.measure-character-metric-appearance","candidate":V("candidate"),
                 "request":R(schema=C("asterion.character-reconstructed-semantic-correspondence/1"),views=V("views"),
-                    semanticLayer=G(request,"/layer")),"policy":C(policy)}),
+                    semanticLayer=G(request,"/layer") if creator_semantic is None else C(creator_semantic["layer"]),
+                    **extra),"policy":C(policy)}),
         ],result),functions)
     if metric_appearance_operation is not None:
         export_texture=G(V("request"),"/includePreviewGlb")
@@ -604,10 +631,7 @@ def install_retained_matched_body(assembly, grant, membership, authorized):
         character_scene_contract())
 
 
-def install_silhouette_hull(assembly, character, authorized):
-    source=character.get("nativeSilhouetteHull")
-    if source is None:
-        return
+def _prepare_silhouette_hull(source, character, authorized):
     if not isinstance(source,dict) or source.get("schema")!="asterion.character-silhouette-hull-policy/1":
         fail("invalid_character_hull","A visual hull needs its actual owned silhouette policy")
     handles=source.get("witnesses")
@@ -905,6 +929,100 @@ def install_silhouette_hull(assembly, character, authorized):
         if type(combined) is not int or combined<=0 or combined>policy["maximumCells"]*maximum:
             fail("invalid_character_hull","Simultaneous Character reconstruction needs an aggregate cell bound")
         policy["maximumCombinedCells"]=combined
+    return policy,witnesses,originals,depth_originals
+
+
+def creator_genesis_semantic_observation(raw, scope, hidden_enrollment, authorized, occupied, register):
+    if raw is None:
+        return C(None),{}
+    code="unscoped_creator_genesis_semantics"
+    if (not isinstance(raw,dict) or set(raw)!={"hullPolicy","featureVocabulary","layer","witnesses","originalRgb"}
+            or not isinstance(hidden_enrollment,dict) or not isinstance(raw["hullPolicy"],dict)):
+        fail(code,"Enroll calibrated semantic originals separately from the hidden editable Character attachment")
+    source=raw["hullPolicy"]
+    fields={"schema","witnesses","maximumViews","maximumEvidencePixels","maximumRunsPerView","maximumCells","maximumVertices","maximumFaces",
+        "minimumDepth","projectionMarginPixels","minimumRaySeparationSine","minimumHeldoutCoverage","maximumHeldoutOverfill",
+        "minimumFreeSpaceSeparationMetres","originalDepth","appearance"}
+    if (not fields<=set(source) or set(source)-fields-{"originalMasks"} or not isinstance(source["appearance"],dict)
+            or set(source["appearance"])&{"texture","reflectance"}):
+        fail(code,"Only calibrated source semantic and mask/depth observations may enter this route; no rendering, new fit or material authority")
+    features=raw["featureVocabulary"]
+    if (not isinstance(features,dict) or not features or any(not isinstance(key,str) or not 1<=len(key)<=256
+            or not isinstance(row,dict) or set(row)!={"canonicalLabel"} or not isinstance(row["canonicalLabel"],str)
+            or not 1<=len(row["canonicalLabel"])<=256 for key,row in features.items())):
+        fail(code,"Enroll a bounded feature vocabulary, not caller-assigned canonical Character records")
+    policy,witnesses,masks,depth=_prepare_silhouette_hull(source,
+        {"identity":{"canonicalForm":scope["canonicalForm"]},"features":features},authorized)
+    layer,rows=raw["layer"],raw["witnesses"]
+    semantic=policy.get("appearance",{}).get("semanticRegions",{})
+    if (not isinstance(layer,str) or layer not in semantic.get("layers",{}) or semantic.get("corroborateLocalizedFeatureAnchors") is not True
+            or not isinstance(rows,list) or not 3<=len(rows)<=policy["maximumViews"] or len(depth)!=len(rows)
+            or any(not isinstance(row,dict) or set(row)!={"evidence","partition"} or not isinstance(row["evidence"],str)
+                or row["evidence"] not in witnesses or row["partition"] not in ("fit","heldout") for row in rows)
+            or len({row["evidence"] for row in rows})!=len(rows) or {row["evidence"] for row in rows}!=set(witnesses)
+            or sum(row["partition"]=="fit" for row in rows)<semantic["minimumFitViews"]
+            or sum(row["partition"]=="heldout" for row in rows)<semantic["minimumHeldoutViews"]):
+        fail(code,"The actual independently held fit/check semantic roster must cover a single enrolled native layer with localized anchors")
+    rgb=raw["originalRgb"]
+    if (not isinstance(rgb,dict) or set(rgb)!={"maximumAggregateEncodedBytes","assets"}
+            or type(rgb["maximumAggregateEncodedBytes"]) is not int or not 1<=rgb["maximumAggregateEncodedBytes"]<=128<<20
+            or not isinstance(rgb["assets"],dict) or set(rgb["assets"])!=set(witnesses)):
+        fail(code,"Exactly one independently pinned bounded raw RGB original per signed registered semantic view is required")
+    rgb_pins={};total=0
+    for root,entry in rgb["assets"].items():
+        required=("namespace","revision","object","sha256")
+        optional=("lease","lease_epoch","generation","selector","binding")
+        if (not isinstance(entry,dict) or any(not isinstance(entry.get(k),str) or not entry[k] for k in required)
+                or entry["revision"]=="self" or not entry["object"].startswith(entry["namespace"]+":")
+                or not isinstance(entry.get("originalRoot"),str) or entry["originalRoot"] not in authorized
+                or len(entry["sha256"])!=64 or any(ch not in "0123456789abcdef" for ch in entry["sha256"])
+                or type(entry.get("encodedBytes")) is not int or not 1<=entry["encodedBytes"]<=rgb["maximumAggregateEncodedBytes"]):
+            fail(code,"Each registered source requires an exact separate raw RGB authority and byte extent")
+        total+=entry["encodedBytes"]
+        rgb_pins[root]={k:entry[k] for k in required+optional+("originalRoot","encodedBytes") if entry.get(k) is not None}
+    if total>rgb["maximumAggregateEncodedBytes"]:
+        fail(code,"Admit all actual semantic RGB source bytes before original reads")
+    enrollment=[(handle,root,None) for root,handle in witnesses.items()]
+    enrollment.extend((handle,root,handle["sha256"]) for bank in (masks,depth) for root,handle in bank.items())
+    enrollment.extend((handle,handle["originalRoot"],handle["sha256"]) for handle in rgb_pins.values())
+    for handle,root,sha in enrollment:
+        key=tuple(handle[k] for k in ("namespace","revision","object"))
+        if key in occupied or root in occupied or (sha is not None and sha in occupied):
+            fail(code,"Semantic witness, original RGB, depth and mask must be distinct from all existing native acquisition evidence")
+        occupied.update((key,root))
+        if sha is not None:
+            occupied.add(sha)
+        register(handle,sha)
+    policy["editableSemanticSurface"]={"captureComponent":scope["component"],"witnesses":rows,"creatorGenesis":True}
+    hidden=V("hiddenBodyAttachment")
+    measured=V("measuredBody")
+    editable=G(hidden,"/completion/diagnostics/independentBodyCompletionCandidate/editableBody")
+    native=Merge(editable,R(inferenceAndEvidence=G(editable,"/faceEvidence"),
+        source=R(editableBodyDigest=G(editable,"/editableDigest"),measuredCompositionDigest=G(measured,"/bodyCompositionDigest"),
+            originalGeometrySourcePatches=G(editable,"/originalGeometrySourcePatches"))))
+    ancestors=R(measuredCapturePins=G(measured,"/body/originalCapturePins"),
+        hiddenCaptures=G(hidden,"/completion/diagnostics/retainedCompletionScope/sourceCaptureAuthority"))
+    program=hull_program(policy,witnesses,originals=masks,depth_originals=depth,
+        creator_semantic={"candidate":native,"layer":layer,"rgb":rgb_pins,"ancestors":ancestors})
+    report=V("genesisSemanticReport")
+    return T(Q("eq",G(hidden,"/state"),C("editable-hidden-body-attachment-unaccepted")),L([
+        ("genesisSemanticReport",program["body"]),
+    ],R(schema=C("asterion.creator-character-editable-semantic-observation/1"),
+        state=T(Q("eq",G(report,"/state"),C("registered-reconstructed-character-feature-correspondence")),
+            C("original-bound-editable-semantics-unaccepted"),C("unresolved-editable-semantic-observation")),
+        editableBodyDigest=G(editable,"/editableDigest"),report=report,canonicalMutation=C(False),
+        retainedCanonicalSemantics=C(False),empiricalAcceptance=C(False))),
+        R(schema=C("asterion.creator-character-editable-semantic-observation/1"),state=C("unresolved-no-editable-body"),
+            editableBodyDigest=C(None),report=C(None),canonicalMutation=C(False),
+            retainedCanonicalSemantics=C(False),empiricalAcceptance=C(False))),program["functions"]
+
+
+def install_silhouette_hull(assembly, character, authorized):
+    source=character.get("nativeSilhouetteHull")
+    if source is None:
+        return
+    policy,witnesses,originals,depth_originals=_prepare_silhouette_hull(source,character,authorized)
+    if policy["maximumComponents"]>1:
         assembly.program("character.surface.infer-silhouette-components",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals,population=True),
             ordinary_contract("character","surface-infer-silhouette-components",["request"],["state","components","comparison","canonicalMutation"]))
     study_binding=prepare_study_binding(source.get("studyBinding"),character,witnesses,authorized)

@@ -90,9 +90,26 @@ def observe(result,scope,budget):
     if (any(a.get(k)!=v for k,v in pins.items()) or a.get("object")!=scope["object"]
             or not isinstance(a.get("selection"),dict) or {k:v for k,v in a.items() if k!="budget"}!={k:v for k,v in b.items() if k!="budget"}):
         fail("No actual matched pixel-selection result was reproduced across renderer preparation deletion")
-    return {"actualCpuPreparationEvictedAndRebuilt":True,"matchedOrdinaryPixelSelection":True,"acceleratorPipelineCacheObserved":False}
+    workspace=resident["result"].get("workspaceAfter")
+    empty_workspace={"compiledSource":None,"raster":None}
+    raster=workspace.get("raster") if isinstance(workspace,dict) else None
+    hashes=("rgbaSha256","depthF32LeSha256","faceU32LeSha256","frontOpacitySha256")
+    if (not isinstance(raster,dict) or set(raster)!={"extent",*hashes}
+            or raster["extent"]!=scope["viewport"] or a.get("viewport")!=scope["viewport"]
+            or workspace.get("compiledSource")!=a.get("source")
+            or not isinstance(a.get("source"),str) or not re.fullmatch(r"[0-9a-f]{64}",a["source"])
+            or any(not isinstance(raster[key],str) or not re.fullmatch(r"[0-9a-f]{64}",raster[key]) for key in hashes)
+            or resident["result"].get("workspaceBefore")!=workspace
+            or evict["result"].get("workspaceBefore")!=workspace
+            or evict["result"].get("workspaceAfter")!=empty_workspace
+            or any(empty["result"].get(key)!=empty_workspace for key in ("workspaceBefore","workspaceAfter"))
+            or any(rebuilt["result"].get(key)!=workspace for key in ("workspaceBefore","workspaceAfter"))):
+        fail("The actual ordinary native RGBA, depth, face and opacity planes must rebuild unchanged from the same signed scene")
+    return {"actualCpuPreparationEvictedAndRebuilt":True,"matchedOrdinaryPixelSelection":True,
+            "matchedOrdinaryRasterPlanes":True,"acceleratorPipelineCacheObserved":False}
 
 
 def checks():
-    root="/"+OUTPUT
-    return [eq(root+"/actualCpuPreparationEvictedAndRebuilt",True),eq(root+"/matchedOrdinaryPixelSelection",True)]
+    root="/conventional/"+OUTPUT
+    return [eq(root+"/actualCpuPreparationEvictedAndRebuilt",True),eq(root+"/matchedOrdinaryPixelSelection",True),
+            eq(root+"/matchedOrdinaryRasterPlanes",True)]

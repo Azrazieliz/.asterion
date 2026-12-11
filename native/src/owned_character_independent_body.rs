@@ -1488,6 +1488,48 @@ pub(super) fn edit_hidden_completion(request:&Value,policy:&Value,b:&mut Budget,
 /// Compose only the actual completed, independently checked native patch
 /// and a previously retained measured-body candidate. Reuse the exact
 /// common-refinement assembler, but never its measured output authority.
+// In the first E09 acquisition there is no prior BODY file. The signed
+// owner scope names one actual composition root, and the original source
+// identities emitted by both native producers must remain disjoint.
+fn verify_genesis_attachment_originals(candidate:&Value,completed:&Value,request:&Value,grant:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let measured=candidate["originalCapturePins"].as_array().filter(|v|!v.is_empty())
+        .ok_or("E_EVIDENCE: first-generation body has no native original capture roster")?;
+    let capture=completed["retainedCompletionScope"]["sourceCaptureAuthority"].as_array().filter(|v|!v.is_empty())
+        .ok_or("E_EVIDENCE: first-generation hidden completion has no native original capture roster")?;
+    b.with_live_scope(|b|{
+        let mut old=BTreeSet::new();
+        for row in measured{
+            b.charge(32,c)?;b.reserve(96)?;
+            let id=row.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact measured source identity")?;
+            if !old.insert(id){return Err("E_INTEGRITY: duplicate measured source roster identity".into());}
+        }
+        let root=grant["evidenceRoot"].as_str().ok_or("E_EVIDENCE: exact measured body fit-pair root")?;
+        if !old.contains(root){return Err("E_EVIDENCE: selected measured body root did not take part in this exact body composition".into());}
+        for row in capture{
+            let lineage=row["captureLineage"].as_array().filter(|v|!v.is_empty())
+                .ok_or("E_EVIDENCE: exact hidden boundary, check and occluder capture work lineage")?;
+            for identity in ["evidence","evidenceRoot","sourceWork","sourceMediaSha256","sourceGroup"]
+                .into_iter().filter_map(|k|row.get(k)).chain(lineage.iter())
+                .chain(["nativeDepth","nativeColor"].into_iter().flat_map(|key|
+                    ["sourceRoot","sha256"].into_iter().filter_map(move |pin|row[key].get(pin)))){
+                let id=identity.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact hidden geometry capture identity")?;
+                b.charge(u64::try_from(id.len())?.checked_add(32).ok_or("E_LIMIT: original ancestry comparison")?,c)?;
+                if old.contains(id){
+                    return Err("E_EVIDENCE: separately enrolled hidden observations or target occluder reuse the measured body originals".into());
+                }
+            }
+        }
+        for row in request["vertices"].as_array().into_iter().flatten().chain(std::iter::once(&request["occlusionCapture"])){
+            if let Some(group)=row.get("sourceGroup").filter(|v|!v.is_null()){
+                let id=group.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact original hidden observation group")?;
+                b.charge(u64::try_from(id.len())?.checked_add(32).ok_or("E_LIMIT: original ancestry comparison")?,c)?;
+                if old.contains(id){return Err("E_EVIDENCE: hidden observation group reuses measured body acquisition".into());}
+            }
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let result=b.with_live_scope(|b|->Result<Value>{
@@ -1510,6 +1552,9 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             mesh["bareConfigurationSha256"]!=grant["bareConfigurationSha256"]||
             super::body_rig::digest("K01-retained-measured-body-composition/v1",candidate,b,c)?!=grant["candidateDigest"].as_str().ok_or("E_SCOPE: signed retained body composition digest")?{
             return Err("E_BINDING: original independently retained measured body identity, pose, frame and exact content".into());
+        }
+        if grant["creatorGenesis"]==true{
+            verify_genesis_attachment_originals(candidate,completed,request,grant,b,c)?;
         }
         if stitched&&(candidate["sourceObservationsRetained"]!=true||candidate["sourceGeometryMoved"]!=false||
             candidate["newBoundaryCaps"]!=false||candidate["unobservedAnatomyInferred"]!=false)||

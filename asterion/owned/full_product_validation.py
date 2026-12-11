@@ -215,11 +215,15 @@ class FullProductValidation:
                 from .d20_dispatch_cache import OUTPUT as D20_DISPATCH_OUTPUT, observe as observe_d20_dispatch, verify_route as d20_dispatch_route
                 d20_dispatch=d20_dispatch_route(request,frozen,task["truth"])
                 from .d20_weight_observation import verify_route as verify_d20_owned_parameter
-                verify_d20_owned_parameter(request,frozen,task["truth"])
+                d20_owned_parameter=verify_d20_owned_parameter(request,frozen,task["truth"])
                 from .d20_renderer_workspace import OUTPUT as D20_CPU_RENDERER_OUTPUT, observe as observe_d20_renderer, verify_route as d20_renderer_route
                 d20_renderer=d20_renderer_route(request,frozen,task["truth"])
-                if "actual_deleted_disposable_state" in frozen.get("workedObservations",{}).get("D20",{}):
-                    fail("incomplete_worked_fixture","D20 cannot equate physical posting and dispatch-index deletion with all disposable state: search embeddings and renderer compilation need their own witness")
+                d20_worked=frozen.get("workedObservations",{}).get("D20",{})
+                if "actual_deleted_disposable_state" in d20_worked:
+                    if (d20_worked["actual_deleted_disposable_state"]!="indexed_exhaustive_equivalence"
+                            or not d20_graph or not d20_graph.get("searchEmbeddingBinding")
+                            or d20_dispatch is None or d20_renderer is None or d20_owned_parameter is None):
+                        fail("incomplete_worked_fixture","D20 requires separate actual bitmap, search embedding, dispatch and native renderer disposal plus an independently located owned weight")
                 from .d21_portable_trials import D21_REQUEST_KEY, verify_d21_frozen_route
                 if "D21" in frozen.get("fixtures",()):
                     verify_d21_frozen_route(request,task["truth"],frozen,budget)

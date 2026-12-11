@@ -24,8 +24,8 @@ METRIC_OPERATION="character.surface.read-reconstruction"
 def metric_reconstruction_contract():
     return ordinary_contract("character","surface-read-reconstruction",["request"],
         ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
-         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentElements","independentMeasuredBody","reusablePose"],
-        nullable=["independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentMeasuredBody","reusablePose"])
+         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentElements","independentMeasuredBody","hiddenEditableBodyAttachment","editableSemanticObservation","reusablePose"],
+        nullable=["independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentMeasuredBody","hiddenEditableBodyAttachment","editableSemanticObservation","reusablePose"])
 
 
 METRIC_SCENE_OPERATION="character.surface.read-measured-metric-scene"
@@ -298,6 +298,46 @@ def metric_fit_program():
                 Q("eq",G(measured,"/bodyCompositionDigest"),
                     {"op":"digest","domain":"K01-retained-measured-body-composition/v1","value":measured_body})),
                 Q("eq",G(measured,"/bodyCompositionDigest"),C(None)))))
+    hidden=G(candidate,"/hiddenEditableBodyAttachment",None)
+    hidden_state=G(hidden,"/state")
+    editable=G(hidden,"/completion/diagnostics/independentBodyCompletionCandidate/editableBody",None)
+    hidden_scope=T(Q("eq",hidden,C(None)),C(True),
+        Both(Q("eq",G(hidden,"/schema"),C("asterion.creator-character-hidden-body-attachment/1")),
+            Q("eq",G(hidden,"/canonicalMutation"),C(False)),Q("eq",G(hidden,"/empiricalAcceptance"),C(False)),
+            T(Q("eq",hidden_state,C("unresolved-no-available-measured-body")),
+                Both(Q("ne",measured,C(None)),Q("eq",measured_ready,C(False)),
+                    Q("eq",G(hidden,"/completion"),C(None)),Q("eq",G(hidden,"/measuredCompositionDigest"),C(None))),
+                Both(measured_ready,Q("eq",G(hidden,"/measuredCompositionDigest"),G(measured,"/bodyCompositionDigest")),
+                    Q("eq",G(hidden,"/completion/canonicalMutation"),C(False)),
+                    T(Q("eq",hidden_state,C("editable-hidden-body-attachment-unaccepted")),
+                        Both(Q("eq",G(editable,"/state"),C("editable-original-bound-inferred-native-body")),
+                            Q("eq",G(editable,"/reconstructionIdentity/characterForm"),G(candidate,"/scope/canonicalForm")),
+                            Q("eq",G(editable,"/reconstructionIdentity/frame"),G(candidate,"/scope/frame")),
+                            Q("eq",G(editable,"/reconstructionIdentity/registeredPoseSha256"),G(candidate,"/scope/registeredPose")),
+                            Q("eq",G(editable,"/reconstructionIdentity/bareConfigurationSha256"),G(candidate,"/scope/registeredConfigurationSha256"))),
+                        Both(Q("eq",hidden_state,C("unresolved-hidden-body-attachment")),Q("eq",editable,C(None))))))))
+    semantic=G(candidate,"/editableSemanticObservation",None)
+    report=G(semantic,"/report")
+    semantic_state=G(semantic,"/state")
+    semantic_ready=Q("eq",semantic_state,C("original-bound-editable-semantics-unaccepted"))
+    semantic_scope=T(Q("eq",semantic,C(None)),C(True),
+        Both(Q("eq",G(semantic,"/schema"),C("asterion.creator-character-editable-semantic-observation/1")),
+            Q("eq",G(semantic,"/canonicalMutation"),C(False)),Q("eq",G(semantic,"/retainedCanonicalSemantics"),C(False)),
+            Q("eq",G(semantic,"/empiricalAcceptance"),C(False)),
+            T(Q("eq",semantic_state,C("unresolved-no-editable-body")),
+                Both(Q("ne",hidden,C(None)),Q("ne",hidden_state,C("editable-hidden-body-attachment-unaccepted")),
+                    Q("eq",report,C(None)),Q("eq",G(semantic,"/editableBodyDigest"),C(None))),
+                Both(Q("eq",hidden_state,C("editable-hidden-body-attachment-unaccepted")),
+                    Q("eq",G(semantic,"/editableBodyDigest"),G(editable,"/editableDigest")),
+                    Q("eq",G(report,"/source/editableBodyDigest"),G(editable,"/editableDigest")),
+                    Q("eq",G(report,"/source/measuredCompositionDigest"),G(measured,"/bodyCompositionDigest")),
+                    Q("eq",G(report,"/scope/identity"),G(editable,"/reconstructionIdentity")),
+                    Q("eq",G(report,"/scope/bindingGeometryDigest"),G(editable,"/bindingGeometryDigest")),
+                    Q("eq",G(report,"/scope/attachmentCorrespondenceDigest"),G(editable,"/attachmentCorrespondenceDigest")),
+                    Q("eq",G(report,"/canonicalMutation"),C(False)),
+                    T(semantic_ready,Q("eq",G(report,"/state"),C("registered-reconstructed-character-feature-correspondence")),
+                        Both(Q("eq",semantic_state,C("unresolved-editable-semantic-observation")),
+                            Q("eq",G(report,"/state"),C("unresolved-no-independently-observed-character-feature"))))))))
     selection=G(I("/request"),"/observedPose",None)
     pose=V("pose")
     library=G(rig,"/measuredPoseLibrary",[])
@@ -313,7 +353,7 @@ def metric_fit_program():
         ("retainedMaterial",G(candidate,"/independentMaterial",None)),
         ("retainedField",G(material,"/material/retainedFieldCandidate/payload",None)),
         ("retainedRig",G(candidate,"/independentRig",None)),("retainedRigBody",G(rig,"/nativeRiggedBody",None))],
-        Require(Both(material_scope,rig_scope,scene_scope,measured_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
+        Require(Both(material_scope,rig_scope,scene_scope,measured_scope,hidden_scope,semantic_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
             metric_candidate_available(candidate),
             Q("eq",G(candidate,"/canonicalMutation"),C(False)),
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),
@@ -321,7 +361,9 @@ def metric_fit_program():
             Q("eq",G(I("/request"),"/candidateDigest",G(candidate,"/candidateDigest")),G(candidate,"/candidateDigest"))),
             Merge(candidate,R(reusablePose=selected,frozenDiffuseScene=G(candidate,"/frozenDiffuseScene",None),
                 frozenDiffuseViewPolicy=G(candidate,"/frozenDiffuseViewPolicy",None),
-                independentMeasuredBody=G(candidate,"/independentMeasuredBody",None))),
+                independentMeasuredBody=G(candidate,"/independentMeasuredBody",None),
+                hiddenEditableBodyAttachment=G(candidate,"/hiddenEditableBodyAttachment",None),
+                editableSemanticObservation=G(candidate,"/editableSemanticObservation",None))),
             "exact-owned-K01-metric-candidate-and-actual-retained-geometry")))
 
 

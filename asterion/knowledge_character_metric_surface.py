@@ -1064,7 +1064,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                     and isinstance(e.get("equippedMetricScope"),str))
         for scope_index,(key,entry) in enumerate(prepared.items()):
             if key in auxiliary:
-                if any(row["scopes"][key].get(field) is not None for field in ("rig","appearance","measuredIndependentElements","measuredIndependentBody","independentElements","independentElementRigging")):
+                if any(row["scopes"][key].get(field) is not None for field in ("rig","appearance","measuredIndependentElements","measuredIndependentBody","hiddenEditableBodyAttachment","editableSemanticObservation","independentElements","independentElementRigging")):
                     fail("unscoped_creator_elements","A worn extraction scope cannot also be a bare Character or another equipment acquisition")
                 continue
             # Registered source scopes are compiler data, not caller-supplied arrays.
@@ -1177,6 +1177,22 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 authorized,occupied,register,(assembly.operation(decode),assembly.namespace,p),(),measured_body=True)
             program["functions"].update(body_functions)
             bindings.append(("measuredBody",body_results[0] if body_results else C(None)))
+            from .knowledge_character_surface_completion import creator_hidden_attachment
+            hidden_body,hidden_functions=creator_hidden_attachment(enrolled.get("hiddenEditableBodyAttachment"),scope,
+                enrolled.get("measuredIndependentBody"),authorized,occupied,register)
+            for function,value in hidden_functions.items():
+                if function in program["functions"] and program["functions"][function]!=value:
+                    fail("unscoped_creator_hidden_body_attachment","Hidden chart acquisition cannot replace an enrolled original reader")
+                program["functions"][function]=value
+            bindings.append(("hiddenBodyAttachment",hidden_body))
+            from .knowledge_character_hull import creator_genesis_semantic_observation
+            editable_semantics,semantic_functions=creator_genesis_semantic_observation(enrolled.get("editableSemanticObservation"),scope,
+                enrolled.get("hiddenEditableBodyAttachment"),authorized,occupied,register)
+            for function,value in semantic_functions.items():
+                if function in program["functions"] and program["functions"][function]!=value:
+                    fail("unscoped_creator_genesis_semantics","Semantic originals cannot replace an enrolled native geometry reader")
+                program["functions"][function]=value
+            bindings.append(("editableSemanticObservation",editable_semantics))
             retained_elements=Map(C(elements),Call("creator.metric.element",V("item"),V("scope"))) if elements else C([])
             measured=Concat(retained_elements,List(*actual_elements))
             existing={element["owner"]:element["role"] for element in elements}
@@ -1187,7 +1203,8 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 measured=Map(measured,Call("creator.metric.articulated-element",V("item"),V("rig")))
             result=Merge(V("metric"),R(independentMaterial=V("material"),independentRig=V("rig"),riggedAppearanceScene=V("riggedScene"),
                 frozenDiffuseScene=frozen_paint,frozenDiffuseViewPolicy=C(view),independentElements=measured,
-                independentMeasuredBody=V("measuredBody")))
+                independentMeasuredBody=V("measuredBody"),hiddenEditableBodyAttachment=V("hiddenBodyAttachment"),
+                editableSemanticObservation=V("editableSemanticObservation")))
             name=prefix+f"K01-measured-scope-{index}-{scope_index}"
             # Every candidate path is bound to the exact admitted construction
             # identity and to real source records supplied to this Creator run.
@@ -1196,15 +1213,15 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             evidence_check=All(actual,Q("eq",Len(V("item")),C(1)))
             unresolved=Merge(V("metric"),R(independentMaterial=C(None),independentRig=C(None),
                 riggedAppearanceScene=C(None),frozenDiffuseScene=C(None),frozenDiffuseViewPolicy=C(None),independentElements=C([]),
-                independentMeasuredBody=C(None)))
+                independentMeasuredBody=C(None),hiddenEditableBodyAttachment=C(None),editableSemanticObservation=C(None)))
             body=Require(Both(Q("eq",I("/identity"),C(identity)),Q("eq",I("/request/scope"),C(key)),evidence_check),
                 L([("metric",program["body"])],T(metric_candidate_available(V("metric")),
                     L(bindings,result),unresolved)),"exact-Creator-K01-target-and-original-capture-roster")
             assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
                 ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",
                     "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial","independentRig",
-                    "riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentElements","independentMeasuredBody"],
-                nullable=["independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentMeasuredBody"]),
+                    "riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentElements","independentMeasuredBody","hiddenEditableBodyAttachment","editableSemanticObservation"],
+                nullable=["independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentMeasuredBody","hiddenEditableBodyAttachment","editableSemanticObservation"]),
                 dependencies=[{"table":"mechanisms","id":assembly.operation(decode)}])
             catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"roster":roster}
     return catalog

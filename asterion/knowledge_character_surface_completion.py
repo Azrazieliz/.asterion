@@ -9,7 +9,7 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None, prior_completions=None, attached_material=None, editable_rest=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None, prior_completions=None, attached_material=None, editable_rest=None, *, creator_body=None, creator_request=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -55,7 +55,8 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         observationCharacterForm=G(source,"/characterForm",C(None)),observationComponent=G(source,"/component",C(None)),
         observationRegisteredState=G(source,"/registeredStateSha256",C(None)),observationFrame=G(source,"/frame"),
         observationRevision=G(source,"/acquisitionRevision"),observationState=G(source,"/epistemic"),
-        appearance=T(Q("eq",G(request,"/inferAppearance",C(False)),C(True)),G(row,"/calibratedAppearance",C(None)),C(None))))))
+        appearance=T(Q("eq",G(request,"/inferAppearance",C(False)),C(True)),G(row,"/calibratedAppearance",C(None)),C(None)),
+        **({"sourceGroup":G(source,"/sourceGroup",C(None))} if creator_body is not None else {})))))
     define("bind",["vertex","request"],T(Q("eq",G(vertex,"/visibility"),C("occluded")),vertex,
         Call("completion.validate",vertex,Call("completion.load",G(vertex,"/evidence")),request)))
     sample, mesh = V("sample"), V("mesh")
@@ -274,9 +275,19 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 "enrolled-original-collar-fit-and-heldout-not-caller-generated-gap-surface"),C(None)),
             rigPoseReadback=T(combined_rig_requested,Require(C(combined_rig is not None),rig_observations,
                 "enrolled-retained-combined-rig-and-independent-actual-metric-poses"),C(None))))
+    grant=C(policy)
+    if creator_body is not None:
+        # The only alternative to an immutable previous body is the actual
+        # just-measured owned E09 fit in the enclosing operation's local scope.
+        measured_body=V("creatorMeasuredBody")
+        body=R(component=C(policy["bodyAttachment"]["component"]),evidenceRoot=C(policy["bodyAttachment"]["evidenceRoot"]),
+            candidate=G(measured_body,"/body"))
+        grant=Merge(grant,R(bodyAttachment=Merge(C(policy["bodyAttachment"]),
+            R(candidateDigest=G(measured_body,"/bodyCompositionDigest")))))
     measured = V("measured")
     return Program(L([
-        ("request",I("/request")),
+        *([("creatorMeasuredBody",creator_body)] if creator_body is not None else []),
+        ("request",I("/request") if creator_request is None else creator_request),
         ("limit",Require(Q("le",Len(G(request,"/vertices")),C(policy["maximumVertices"])),C(True),
             "bounded-actual-K01-witness-request")),
         ("textureGrant",Require(Both(T(texture_request,C(texture_captures is not None),C(True)),
@@ -292,11 +303,11 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         ("textureCaptures",visual_captures),
         ("shapeReference",T(use_shape,Require(C(shape_prior is not None),reference,
             "native-reference-differential-needs-enrolled-source-not-caller-coordinates"),C(None))),
-        ("retainedBodyAttachment",T(attach,Require(C(body_attachment is not None),body,
-            "native-inferred-body-composition-needs-exact-prior-measured-geometry"),C(None))),
+        ("retainedBodyAttachment",T(attach,Require(C(body_attachment is not None or creator_body is not None),body,
+            "native-inferred-body-composition-needs-exact-original-measured-geometry"),C(None))),
         ("bound",Merge(V("chartedRequest"),R(occlusionCapture=V("observedOccluder"),
             textureCaptures=V("textureCaptures"),shapeReference=V("shapeReference"),retainedBodyAttachment=V("retainedBodyAttachment")))),
-        ("measured",{"op":"geometry.complete-character-surface","request":V("bound"),"policy":C(policy)}),
+        ("measured",{"op":"geometry.complete-character-surface","request":V("bound"),"policy":grant}),
         ("samples",G(request,"/appearanceSamples",C([]))),
         ("appearance",T(Q("eq",G(measured,"/representation"),C(None)),C([]),
             Require(Q("le",Len(V("samples")),C(policy["maximumFaces"])),
@@ -548,13 +559,7 @@ def install_editable_reconstructed_body(assembly, character, authorized):
         install_portable_export(assembly,grant,spec,read,handle)
 
 
-def install_surface_completion(assembly, character, authorized):
-    install_retained_composed_body(assembly, character, authorized)
-    install_retained_reconstructed_rig(assembly, character, authorized)
-    install_editable_reconstructed_body(assembly, character, authorized)
-    source = character.get("nativeSurfaceCompletion")
-    if source is None:
-        return
+def _prepare_surface_completion(source, character, authorized):
     if not isinstance(source, dict) or source.get("schema")!="asterion.character-hidden-surface-policy/1":
         fail("invalid_character_surface_completion", "An occluded patch needs an actual native acquisition policy")
     evidence = source.get("evidence")
@@ -606,6 +611,135 @@ def install_surface_completion(assembly, character, authorized):
         if occlusion["minimumRevealedVertices"]>policy["maximumVertices"] or occlusion["minimumOccludedInteriorFaces"]>policy["maximumFaces"]:
             fail("invalid_character_patch_occlusion","Strict independently observed hidden-context obligations exceed the admitted patch domain")
         policy["occludedViewVerification"]=occlusion
+    return policy,witnesses,occlusion,capture,evidence
+
+
+def _attachment_geometry(geometry):
+    limits={"maximumSourceParts":16384,"maximumSourceVertices":524288,"maximumSourceFaces":1048576,
+        "maximumOutputParts":16384,"maximumSeamEdges":262144,"maximumVerificationPairs":16777216,
+        "maximumBoundaryRefinementPairs":16777216}
+    if (not isinstance(geometry,dict) or not set(limits)<=set(geometry)
+            or any(type(geometry.get(k)) is not int or not 1<=geometry[k]<=hi for k,hi in limits.items())):
+        fail("invalid_character_hidden_body_attachment","Bound actual measured/inferred surface and exact seam refinement work")
+    bounded={k:geometry[k] for k in limits}
+    if "maximumRationalProjectionErrorMetres" in geometry:
+        error=finite(geometry["maximumRationalProjectionErrorMetres"])
+        if not 0<error<=1e-6:
+            fail("invalid_character_hidden_body_attachment","Retained exact rational geometry needs bounded metric presentation")
+        bounded["maximumRationalProjectionErrorMetres"]=error
+    return bounded
+
+
+def _editable_geometry_policy(editable, bounded):
+    if not isinstance(editable,dict) or set(editable)-{"restAppearance"}!={"schema","maximumChartProjectionChannelError","targetEdgeLengthMetres","maximumEditDisplacementMetres"} or (
+            editable["schema"]!="asterion.character-editable-inferred-body-policy/1"):
+        fail("invalid_character_editable_reconstruction","Bound the original-bound editable anatomy and native color transfer")
+    tolerance=finite(editable["maximumChartProjectionChannelError"])
+    edge=finite(editable["targetEdgeLengthMetres"])
+    maximum=finite(editable["maximumEditDisplacementMetres"])
+    if not 0<tolerance<=1 or min(edge,maximum)<=0:
+        fail("invalid_character_editable_reconstruction","Editable color projection, target edge length and displacement need positive calibrated bounds")
+    return {"schema":editable["schema"],"maximumChartProjectionChannelError":tolerance,
+        "targetEdgeLengthMetres":edge,"maximumEditDisplacementMetres":maximum,
+        "maximumEditPairChecks":bounded["maximumVerificationPairs"]}
+
+
+def creator_hidden_attachment(raw, scope, measured_enrollment, authorized, occupied, register):
+    """Compile the same bounded original-hidden-surface producer for E09 genesis."""
+    if raw is None:
+        return C(None),{}
+    code="unscoped_creator_hidden_body_attachment"
+    basic={"schema","evidence","witnesses","occludedViewVerification","maximumVertices","maximumFaces","maximumIterations",
+        "minimumBoundaryAnchors","maximumValidationPairs","maximumEquationErrorMetres","maximumHeldoutErrorMetres","minimumChartEdge"}
+    optional={"geometryLinearSolver","geometryChartOperator"}
+    if (not isinstance(raw,dict) or set(raw)!={"surfaceCompletion","chart","attachment"} or not isinstance(measured_enrollment,dict)
+            or not isinstance(raw["surfaceCompletion"],dict) or not basic<=set(raw["surfaceCompletion"])
+            or set(raw["surfaceCompletion"])-basic-optional):
+        fail(code,"Enroll measured BODY acquisition and one separately evidenced hidden chart and target occluder")
+    attachment=raw["attachment"]
+    if not isinstance(attachment,dict) or set(attachment)!={"measuredFitPairRoot","geometry","editableBody"}:
+        fail(code,"Select exact measured fit-pair authority and bounded geometry for an independently evidenced editable attachment")
+    measured_root=attachment["measuredFitPairRoot"]
+    pairs=measured_enrollment.get("controlledMembership",{}).get("pairs",[])
+    if not any(row["evidenceRoot"]==measured_root and row["partition"]=="fit" for row in pairs) or measured_root not in occupied:
+        fail(code,"The measured body source root must address one actual enrolled bare/equipped fitting pair used in this same fit")
+    if not isinstance(attachment["editableBody"],dict) or "restAppearance" in attachment["editableBody"]:
+        fail(code,"This geometry-only hidden attachment cannot grant native material acquisition")
+    character={"identity":{"canonicalForm":scope["canonicalForm"]}}
+    policy,witnesses,occlusion,capture,evidence=_prepare_surface_completion(raw["surfaceCompletion"],character,authorized)
+    if (occlusion is None or occlusion["component"]!=scope["component"]
+            or not all(isinstance(scope.get(k),str) and len(scope[k])==64 and all(d in "0123456789abcdef" for d in scope[k])
+                for k in ("registeredPose","registeredConfigurationSha256"))):
+        fail(code,"Hidden chart and target occluder require the same enrolled Character component and exact registered pose and bare configuration")
+    chart=raw["chart"]
+    if not isinstance(chart,dict) or set(chart)!={"vertices","faces"}:
+        fail(code,"Only chart coordinates, indexed incidence and authorized metric witness locators may be authored")
+    vertices,faces=chart["vertices"],chart["faces"]
+    if (not isinstance(vertices,list) or not 1<=len(vertices)<=policy["maximumVertices"]
+            or not isinstance(faces,list) or not 1<=len(faces)<=policy["maximumFaces"]
+            or any(not isinstance(face,list) or len(face)!=3 or any(type(i) is not int or not 0<=i<len(vertices) for i in face)
+                   or len(set(face))!=3 for face in faces)):
+        fail(code,"The actual independently disclosed chart request must be within its vertex and face grants")
+    roles=set();roots=set();identities=set()
+    for row in vertices:
+        if (not isinstance(row,dict) or set(row)-{"evidence"}!={"id","chart","visibility"}
+                or not isinstance(row["id"],str) or not 1<=len(row["id"])<=256 or row["id"] in identities
+                or row["visibility"] not in ("boundary","revealed","check","occluded")
+                or not isinstance(row["chart"],list) or len(row["chart"])!=2):
+            fail(code,"Require exact scoped chart addresses without caller authored world positions")
+        for coordinate in row["chart"]:
+            finite(coordinate)
+        identities.add(row["id"]);roles.add(row["visibility"])
+        if row["visibility"]=="occluded":
+            if "evidence" in row:
+                fail(code,"Do not label an occluded chart vertex as a measured original")
+        elif not isinstance(row.get("evidence"),str) or row["evidence"] not in witnesses:
+            fail(code,"Each measured chart vertex needs an enrolled original witness")
+        else:
+            roots.add(row["evidence"])
+    if roles!={"boundary","revealed","check","occluded"} or roots!=set(evidence):
+        fail(code,"Enroll exactly the chart's observed boundary, revealed and held-out original evidence and leave interior occlusion unknown")
+    handles=[(handle,(root,),None) for root,handle in witnesses.items()]
+    handles.extend(((capture["witness"],(occlusion["evidenceRoot"],),None),
+                    (capture["depth"],(occlusion["originalDepthRoot"],capture["sha256"]),capture["sha256"])))
+    for handle,source_pins,sha in handles:
+        key=tuple(handle[k] for k in ("namespace","revision","object"))
+        if key in occupied or any(pin in occupied for pin in source_pins):
+            fail(code,"Hidden chart and target occluder cannot reuse originals from measured geometry, rig, appearance or paired membership")
+        occupied.add(key);occupied.update(source_pins)
+        register(handle,sha)
+    geometry=_attachment_geometry(attachment["geometry"])
+    policy["bodyAttachment"]={"schema":"asterion.character-hidden-body-attachment-policy/1",
+        "creatorGenesis":True,"evidenceRoot":measured_root,"characterForm":scope["canonicalForm"],"component":scope["component"],
+        "registeredTargetStateSha256":occlusion["registeredStateSha256"],"registeredPoseSha256":scope["registeredPose"],
+        "bareConfigurationSha256":scope["registeredConfigurationSha256"],"bodySurface":"unstitched-independently-observed",
+        "geometry":geometry,"editableBody":_editable_geometry_policy(attachment["editableBody"],geometry)}
+    measured=V("measuredBody")
+    request=C({"schema":"asterion.character-hidden-surface/1","frame":scope["frame"],"component":scope["component"],"units":"m",
+        "vertices":vertices,"faces":faces,"attachToIndependentBody":True,"prepareEditableAttachedBody":True})
+    program=completion_program(policy,witnesses,capture,creator_body=measured,creator_request=request)
+    output=V("creatorHiddenCompletion")
+    attached=G(output,"/diagnostics/independentBodyCompletionCandidate",C(None))
+    editable=G(attached,"/editableBody",C(None))
+    return T(Q("eq",G(measured,"/state"),C("independently-observed-partial-body")),L([
+        ("creatorHiddenCompletion",program["body"]),
+    ],R(schema=C("asterion.creator-character-hidden-body-attachment/1"),
+        state=T(Q("eq",G(editable,"/state",C(None)),C("editable-original-bound-inferred-native-body")),
+            C("editable-hidden-body-attachment-unaccepted"),C("unresolved-hidden-body-attachment")),
+        measuredCompositionDigest=G(measured,"/bodyCompositionDigest"),completion=output,
+        canonicalMutation=C(False),empiricalAcceptance=C(False))),
+        R(schema=C("asterion.creator-character-hidden-body-attachment/1"),state=C("unresolved-no-available-measured-body"),
+            measuredCompositionDigest=C(None),completion=C(None),canonicalMutation=C(False),empiricalAcceptance=C(False))),program["functions"]
+
+
+def install_surface_completion(assembly, character, authorized):
+    install_retained_composed_body(assembly, character, authorized)
+    install_retained_reconstructed_rig(assembly, character, authorized)
+    install_editable_reconstructed_body(assembly, character, authorized)
+    source=character.get("nativeSurfaceCompletion")
+    if source is None:
+        return
+    policy,witnesses,occlusion,capture,evidence=_prepare_surface_completion(source,character,authorized)
     texture,texture_captures=prepare_hidden_texture(source.get("hiddenTexture"),set(authorized),set(evidence),occlusion)
     if texture is not None:
         policy["hiddenTexture"]=texture
@@ -714,19 +848,7 @@ def install_surface_completion(assembly, character, authorized):
                 or not isinstance(handle,dict) or any(not isinstance(handle.get(k),str) or not handle[k] for k in required)
                 or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
             fail("unscoped_character_hidden_body_attachment","Enroll exact prior measured body and same-form, same-target hidden-patch authority")
-        geometry=attachment.get("geometry")
-        limits={"maximumSourceParts":16384,"maximumSourceVertices":524288,"maximumSourceFaces":1048576,
-            "maximumOutputParts":16384,"maximumSeamEdges":262144,"maximumVerificationPairs":16777216,
-            "maximumBoundaryRefinementPairs":16777216}
-        if (not isinstance(geometry,dict) or not set(limits)<=set(geometry)
-                or any(type(geometry.get(k)) is not int or not 1<=geometry[k]<=hi for k,hi in limits.items())):
-            fail("invalid_character_hidden_body_attachment","Bound actual measured/inferred surface and exact seam refinement work")
-        bounded={k:geometry[k] for k in limits}
-        if "maximumRationalProjectionErrorMetres" in geometry:
-            error=finite(geometry["maximumRationalProjectionErrorMetres"])
-            if not 0<error<=1e-6:
-                fail("invalid_character_hidden_body_attachment","Retained exact rational geometry needs bounded metric presentation")
-            bounded["maximumRationalProjectionErrorMetres"]=error
+        bounded=_attachment_geometry(attachment.get("geometry"))
         body_handle={k:handle[k] for k in required+optional if handle.get(k) is not None}
         policy["bodyAttachment"]={k:attachment[k] for k in ("schema","evidenceRoot","characterForm","component","bodySurface",*pins)}
         policy["bodyAttachment"]["geometry"]=bounded
@@ -741,17 +863,7 @@ def install_surface_completion(assembly, character, authorized):
             policy["bodyAttachment"]["disjointDisputeIsolation"]=dict(dispute)
         editable=attachment.get("editableBody")
         if editable is not None:
-            if not isinstance(editable,dict) or set(editable)-{"restAppearance"}!={"schema","maximumChartProjectionChannelError","targetEdgeLengthMetres","maximumEditDisplacementMetres"} or (
-                    editable["schema"]!="asterion.character-editable-inferred-body-policy/1"):
-                fail("invalid_character_editable_reconstruction","Bound the original-bound editable anatomy and native color transfer")
-            tolerance=finite(editable["maximumChartProjectionChannelError"])
-            edge=finite(editable["targetEdgeLengthMetres"])
-            maximum=finite(editable["maximumEditDisplacementMetres"])
-            if not 0<tolerance<=1 or min(edge,maximum)<=0:
-                fail("invalid_character_editable_reconstruction","Editable color projection, target edge length and displacement need positive calibrated bounds")
-            policy["bodyAttachment"]["editableBody"]={"schema":editable["schema"],"maximumChartProjectionChannelError":tolerance,
-                "targetEdgeLengthMetres":edge,"maximumEditDisplacementMetres":maximum,
-                "maximumEditPairChecks":bounded["maximumVerificationPairs"]}
+            policy["bodyAttachment"]["editableBody"]=_editable_geometry_policy(editable,bounded)
         retained_completions=attachment.get("priorHiddenCompletions")
         completion_roots=set()
         completion_objects=set()

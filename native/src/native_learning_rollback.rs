@@ -53,6 +53,17 @@ pub(super) fn restore(session:&mut NativeSession,work:&Work,configuration:&Value
         former.manifest().manifest.profile!=old.manifest().manifest.profile{
         return Err("E_SCOPE: the guarded learning revision does not directly retain this owner's historical operative parent".into());
     }
+    let projection_targets=if learned_projector::requires_d18(&state["plan"]){
+        let prior=&old.manifest().manifest;let replaced=&former.manifest().manifest;
+        if state["publication"]["projectionCacheTargetDelta"]!=task_cache::projection_target_delta(prior,replaced,b)?{
+            return Err("E_INTEGRITY: D18 rollback publication projection targets differ from its reopened signed predecessor and release".into());
+        }
+        let targets=task_cache::projection_target_delta(replaced,prior,b)?;
+        if recorded&&state["rollback"]["projectionCacheTargetDelta"]!=targets{
+            return Err("E_INTEGRITY: D18 recorded rollback projection targets differ from its reopened signed sources".into());
+        }
+        Some(targets)
+    }else{None};
     let required=old.manifest().manifest.required_roots(true);
     let caps=neutral::closure::Limits{
         bytes:b.limits.read_bytes.saturating_sub(b.read_bytes),
@@ -133,6 +144,7 @@ pub(super) fn restore(session:&mut NativeSession,work:&Work,configuration:&Value
         "replacedRevision":previous,"revision":revision_text,"expectedStateDigest":expected,
         "historicalReplayPinsRetained":true,"restoredExactOperativeRoots":true,
         "recoveredAfterPublication":recovered,"sessionState":session_state});
+    if let Some(targets)=projection_targets{state["rollback"]["projectionCacheTargetDelta"]=targets;}
     state["pending"]=Value::Null;
     Ok(())
 }

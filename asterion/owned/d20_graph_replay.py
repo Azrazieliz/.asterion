@@ -23,6 +23,7 @@ STAGES=("d20-warm-graph","d20-after-eviction-graph")
 EMBEDDING_STEPS=("d20-search-embeddings-warm","d20-search-embeddings-evict",
                  "d20-search-embeddings-empty","d20-search-embeddings-rebuilt")
 EMBEDDING_PRIME="d20-prime-search-embeddings"
+BITMAP_EMPTY="d20-bitmap-files-empty-after-reopen"
 
 
 def fail(message):
@@ -95,7 +96,7 @@ def verify_route(request,frozen,truth):
     experiment=experiments["candidate"]
     if experiment.get("immutableReceivers")!=["taxonomy","recognition",*scope["roles"]]:
         fail("D20 graph calls must preserve all independently admitted originals")
-    removed={"d20-admit",ORIGINAL,*STAGES,*EMBEDDING_STEPS,EMBEDDING_PRIME}
+    removed={"d20-admit",ORIGINAL,*STAGES,*EMBEDDING_STEPS,EMBEDDING_PRIME,BITMAP_EMPTY}
     steps=experiment.get("steps",[])
     ids=[row["id"] for row in steps]
     points=("warm-compare","before-delete","delete","deleted","reopen-taxonomy","still-deleted","rebuilt-files")
@@ -135,6 +136,8 @@ def extend(steps,scope):
     expanded=[]
     for row in steps:
         expanded.append(row)
+        if scope.get("searchEmbeddingBinding") and row["id"]=="reopen-taxonomy":
+            expanded.append({"id":BITMAP_EMPTY,"kind":"d20EmbeddingFiles","file":"recognition"})
         if row["id"] in {"warm-compare","still-deleted"}:
             identity=STAGES[0 if row["id"]=="warm-compare" else 1]
             if scope.get("searchEmbeddingBinding") and identity==STAGES[0]:
@@ -196,7 +199,7 @@ def physical_embedding_inventory(runner,budget,deadline):
     if root.resolve(strict=True)!=root or not root.is_relative_to(permitted):
         fail("Embedding files must be inside the independently granted disposable root")
     slots={"embeddings":{},"postings":{}}
-    remaining=min(options["maximumBytes"],runner.grant.read_bytes//3)
+    remaining=min(options["maximumBytes"],runner.grant.read_bytes//4)
     with reserved(budget,(2<<16)+4096*512), os.scandir(root) as entries:
         for index,entry in enumerate(entries):
             budget.charge(work=1)
@@ -344,6 +347,21 @@ def observe(result,records,scope,budget):
         warm,eviction,empty,rebuilt=(steps[key] for key in EMBEDDING_STEPS)
         before,after,cold=(row["result"] for row in (warm,empty,rebuilt))
         deletion=eviction["result"]
+        physically_empty=steps[BITMAP_EMPTY]
+        if (physically_empty["observation"].get("operation")!="independent_d20_embedding_files"
+                or physically_empty["result"]!={"embeddings":{},"postings":{}}):
+            fail("D20 must independently reopen an empty physical projection directory before the graph replay")
+        # These are the exact two actual bitmap artifacts derived by the
+        # direct signed K07 projection. An unrelated posting cannot substitute.
+        bitmap=steps["warm"]["result"]["families"][0].get("bitmapKeys",{})
+        if not isinstance(bitmap,dict):
+            fail("D20 actual projection did not return its paired physical keys")
+        files={f"postings-{key}.json" for key in bitmap.values()
+               if isinstance(key,str) and re.fullmatch(r"[0-9a-f]{64}",key)}
+        if (set(bitmap)!={"known","uncertain"} or len(files)!=2 or not files<=set(before["postings"])
+                or not files<=set(cold["postings"])
+                or any(cold["postings"][name]!=before["postings"][name] for name in files)):
+            fail("D20 requires both actual canonical positive and uncertainty bitmap files with exact rebuilt bytes")
         if (any(row["observation"].get("operation")!="independent_d20_embedding_files" for row in (warm,empty,rebuilt))
                 or eviction["observation"].get("operation")!="searchEmbeddingCache"
                 or not any(row["nonzeroRows"] for row in before["embeddings"].values())

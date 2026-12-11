@@ -18,7 +18,7 @@ from uuid import UUID
 from .conformance import reserved
 from .contracts import Architecture, OwnedFault, digest
 from .creator import WorkItem
-from .independent_package import IndependentPackageReader, Limits
+from .independent_package import IndependentPackageReader, Limits, chunk_ref, expect, uint
 from .native_experiments import ExperimentFile
 from .package import OwnedNeutralMaterializer
 
@@ -63,7 +63,132 @@ def _validate_scope(item, materializer, maximum_signed_bytes, open_options, phas
         fail("Exact new ordinary file, private neutral writer and independently read-only authority required")
 
 
-def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget):
+def _initial_primary_operations(native):
+    entries = native.get("native_entries")
+    if type(entries) is not list or not entries or any(type(row) is not dict for row in entries):
+        fail("The initial executable must name its actual lowered primary operations")
+    names = [entry.get("operation") for entry in entries]
+    if (any(type(name) is not str or not 0 < len(name) <= 4096 for name in names)
+            or len(set(names)) != len(names)):
+        fail("The initial executable has absent or repeated primary operations")
+    return sorted(names)
+
+
+def _same_initial_parameter(left, right, budget):
+    extent = uint(left.field("bytes"))
+    sha = expect(left.field("sha256"), "text")
+    dtype = expect(left.field("dtype"), "text")
+    shape = expect(left.field("shape"), "array")
+    expected_shape = expect(right.field("shape"), "array")
+    spans = expect(left.field("chunks"), "array")
+    expected_spans = expect(right.field("chunks"), "array")
+    budget.charge(work=len(shape) + len(spans) + 1)
+    if (not extent or extent != uint(right.field("bytes")) or not pin(sha)
+            or sha != expect(right.field("sha256"), "text") or dtype != "<f4"
+            or dtype != expect(right.field("dtype"), "text") or len(shape) != len(expected_shape)
+            or not spans or len(spans) != len(expected_spans)):
+        return False
+    elements = 1
+    for axis, expected in zip(shape, expected_shape):
+        width = uint(axis)
+        if not width or width != uint(expected) or elements > extent // (4 * width):
+            return False
+        elements *= width
+    if extent != elements * 4:
+        return False
+    covered = 0
+    for actual, expected in zip(spans, expected_spans):
+        reference = chunk_ref(actual)
+        _, kind, length = reference
+        if reference != chunk_ref(expected) or kind != 6 or not length:
+            return False
+        covered += length
+    return covered == extent
+
+
+def _initial_program_parameters(program, parameters, budget):
+    # The existing lowerers put parameter tables at the program root or
+    # inside the concrete decoder/encoder/flow entry, never in user metadata.
+    fields = expect(program, "map")
+    budget.charge(work=len(fields))
+    children = tuple(value for key, value in fields if expect(key, "text") in (
+        "forward", "encoder", "field"))
+    actual = set()
+    for part in (program, *children):
+        for top_key, table in expect(part, "map"):
+            if expect(top_key, "text") != "parameters":
+                continue
+            for _, row in expect(table, "map"):
+                name = expect(row.field("owned_name"), "text")
+                if name not in parameters or not _same_initial_parameter(row, parameters[name], budget):
+                    fail("Initial executable program substitutes an acquired parameter or its byte spans")
+                actual.add(name)
+    return actual
+
+
+def _verify_initial_executable(reader, profile, profile_object, budget, expected_model):
+    with reader.semantic_record("objects", profile_object) as root:
+        if root is None or expect(root.field("type"), "text") != "asterion:profile":
+            fail("Initial executable's signed profile export is not its actual profile object")
+        payload = root.field("payload")
+        bound = payload.field("data").field("initialOwnedAcquisition")
+        revision = expect(bound.field("modelRevision"), "text")
+        if (expect(bound.field("profile"), "text") != profile or not pin(revision)
+                or expected_model is not None and revision != expected_model
+                or not pin(expect(bound.field("selectorDigest"), "text"))
+                or expect(bound.field("qualityAccepted"), "bool") is not False):
+            fail("Initial executable differs from its admitted acquired model or claims unobserved quality")
+        enrolled = expect(bound.field("primaryOperations"), "array")
+        operations = expect(payload.field("operations"), "map")
+        with reserved(budget, (len(enrolled) + len(operations) + 1) * 256):
+            names = [expect(name, "text") for name in enrolled]
+            routes = {expect(name, "text"): expect(identity, "text") for name, identity in operations}
+            budget.charge(work=len(names) + len(routes))
+            if not names or names != sorted(set(names)) or any(name not in routes for name in names):
+                fail("Initial executable primary operations are absent from its actual signed profile")
+            if len({routes[name] for name in names}) != len(names):
+                fail("Initial executable primary operations cannot share a substituted mechanism")
+            weighted = 0
+            for name in names:
+                budget.charge(work=1)
+                with reader.semantic_record("mechanisms", routes[name]) as mechanism:
+                    if mechanism is None or expect(mechanism.field("type"), "text") != "owned:learned-closure":
+                        fail("Initial executable operation is not an actual learned mechanism")
+                    body = mechanism.field("payload")
+                    if (expect(body.field("nativeModelRevision"), "text") != revision
+                            or expect(body.field("acquisitionState"), "text") not in {"trained_candidate", "accepted"}
+                            or expect(body.field("origin"), "text") != "asterion-developed"
+                            or not expect(body.field("evidence"), "array")):
+                        fail("Initial executable mechanism lacks its exact acquired source and evidence")
+                    history = expect(body.field("parameterAcquisition"), "map")
+                    descriptors = expect(body.field("parameters"), "map")
+                    with reserved(budget, (len(history) + len(descriptors) + 1) * 512):
+                        parameters = {expect(key, "text"): value for key, value in descriptors}
+                        acquired = set()
+                        for key, value in history:
+                            budget.charge(work=1)
+                            parameter = expect(key, "text")
+                            if (parameter not in parameters or not uint(value.field("updates"))
+                                    or not expect(value.field("evidence"), "array")
+                                    or not expect(value.field("objectives"), "array")):
+                                fail("Initial executable inference parameter has no real acquisition evidence")
+                            acquired.add(parameter)
+                        program_id = expect(body.field("program"), "text")
+                        with reader.semantic_record("objects", program_id) as program:
+                            if program is None or expect(program.field("type"), "text") not in {
+                                    "owned:sequence-program", "owned:tensor-program"}:
+                                fail("Initial executable operation lacks its actual owned inference program")
+                            actual = _initial_program_parameters(program.field("payload"), parameters, budget)
+                        if actual != acquired:
+                            fail("Initial executable acquired parameter evidence differs from its actual inference program")
+                        weighted += bool(actual)
+            if not weighted:
+                fail("Initial executable has no operative owned inference parameters")
+            return {"modelRevision": revision, "checkedPrimaryOperations": len(names),
+                    "weightedPrimaryOperations": weighted, "qualityAccepted": False}
+
+
+def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget, *, expected_model=None):
     with open_regular(path) as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= maximum_signed_bytes:
@@ -103,6 +228,9 @@ def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options
             profile_object = f"{UUID(bytes=raw_identity[:16])}:{UUID(bytes=raw_identity[16:])}"
             if signed.get("object") is not None and signed["object"] != profile_object:
                 fail("Initial profile export does not match the exact retained candidate object")
+            if item.derivative.startswith("E"):
+                closure["initialOwnedExecutable"] = _verify_initial_executable(
+                    reader, item.derivative, profile_object, budget, expected_model)
         if (header["profile"] != item.derivative or header["authority"] != "authorized-for-observation"
                 or header["namespace"] != item.authority or header["signedManifestChunk"] != signed["manifestChunk"]
                 or header["ignoredTailBytes"] != 0 or closure.get("complete") is not True):
@@ -124,6 +252,13 @@ def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed
     native = candidate.get("native") if isinstance(candidate, dict) else None
     if not isinstance(native, dict) or not isinstance(native.get("profile_id"), str):
         fail("The direct author must provide actual native profile content and operations")
+    model = None
+    if item.derivative.startswith("E"):
+        model = candidate.get("owned_model_revision")
+        acquisition = native.get("data", {}).get("initialOwnedAcquisition")
+        if (not pin(model) or not isinstance(acquisition, dict) or acquisition.get("modelRevision") != model
+                or acquisition.get("primaryOperations") != _initial_primary_operations(native)):
+            fail("Private executable staging requires the admitted primary model and its exact lowered operations")
     prepared = materializer.prepare(item, candidate, budget)
     signed = prepared["candidate"]
     path = Path(signed["candidateFile"])
@@ -132,7 +267,7 @@ def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed
             or signed.get("published") is not False
             or not all(pin(signed.get(k)) for k in ("revision", "manifestChunk", "candidateSha256"))):
         fail("The private initial seed write did not retain the exact new owned candidate")
-    closure = _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget)
+    closure = _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget, expected_model=model)
     return PreparedInitialSeed(ExperimentFile(path, item.authority, signed["revision"], item.derivative, deepcopy(open_options),
                                                preserved_baseline_sha256=signed["candidateSha256"]),
                                signed, prepared["candidateDigest"], closure)
@@ -227,6 +362,7 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
             "profile": item.derivative, "modelRevision": acquired["revision"],
             "selectorDigest": digest({"model": acquired["registryIdentity"], "revision": acquired["revision"]}),
             "tokenizerRevision": tokenizer_revision, "qualityAccepted": False,
+            "primaryOperations": _initial_primary_operations(native),
         }
         candidate = {"derivative": item.derivative, "native": native,
                      "owned_model": acquired["owned_model"], "owned_model_revision": acquired["revision"],
@@ -393,7 +529,7 @@ def _bounded_initial_checkpoint_record(record):
             and all(pin(record[key]) for key in ("candidateDigest", *_INITIAL_BASELINE_PINS)))
 
 
-def _reopen_retained_initial_seed(item, retained, target, maximum_signed_bytes, open_options, budget):
+def _reopen_retained_initial_seed(item, retained, target, maximum_signed_bytes, open_options, budget, *, expected_model=None):
     if type(retained) is InitialSeedCheckpoint:
         record = retained.record
         if (not _bounded_initial_checkpoint_record(record) or not pin(retained.expected_digest)
@@ -403,7 +539,8 @@ def _reopen_retained_initial_seed(item, retained, target, maximum_signed_bytes, 
         signed = {"namespace": record["namespace"], "revision": record["revision"], "manifestChunk": record["manifestChunk"],
                   "object": record["object"], "candidateSha256": record["candidateSha256"],
                   "candidateFile": str(target), "published": False}
-        closure = _inspect_initial_seed(target, item, signed, maximum_signed_bytes, open_options, budget)
+        closure = _inspect_initial_seed(target, item, signed, maximum_signed_bytes, open_options, budget,
+                                        expected_model=expected_model)
         if closure.get("closureDigest") != record["closureDigest"]:
             fail("The retained checkpoint does not reopen the originally observed complete seed")
         return PreparedInitialSeed(ExperimentFile(target, item.authority, signed["revision"], item.derivative,
@@ -421,7 +558,8 @@ def _reopen_retained_initial_seed(item, retained, target, maximum_signed_bytes, 
             or not isinstance(signed.get("candidateFile"), str)
             or Path(signed["candidateFile"]).resolve(strict=True) != target):
         fail("Retained initial seed has no exact initial private candidate binding")
-    closure = _inspect_initial_seed(target, item, signed, maximum_signed_bytes, open_options, budget)
+    closure = _inspect_initial_seed(target, item, signed, maximum_signed_bytes, open_options, budget,
+                                    expected_model=expected_model)
     if closure.get("closureDigest") != retained.closure.get("closureDigest"):
         fail("Retained initial seed closure differs from the earlier immutable revision")
     return PreparedInitialSeed(ExperimentFile(target, item.authority, signed["revision"], item.derivative,
@@ -482,7 +620,8 @@ def iter_prepared_initial_owned_roster(plans, *, budget, phase_grants, retained=
             item, target, _ = checked[profile]
             plan = plans[profile]
             verified[profile] = _reopen_retained_initial_seed(item, retained[profile], target,
-                    plan["maximum_signed_bytes"], plan["open_options"], budget)
+                    plan["maximum_signed_bytes"], plan["open_options"], budget,
+                    expected_model=plan["acquired_model"]["revision"] if profile.startswith("E") else None)
     for profile in order:
         budget.charge(work=1)
         if profile in verified:

@@ -120,5 +120,5 @@ def observe(result,scope,budget):
 
 
 def checks():
-    root="/"+OUTPUT
+    root="/conventional/"+OUTPUT
     return [eq(root+"/actualPhysicalDispatchIndexEvicted",True),eq(root+"/retainedNativeExecutionUnchanged",True)]

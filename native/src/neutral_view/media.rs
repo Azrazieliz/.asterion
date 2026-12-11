@@ -107,6 +107,65 @@ impl Seek for Resource<'_>{
     }
 }
 
+/// A decoder's non-strict short-read recovery does not confer authority to
+/// expose pixels. Record the first verifier failure even if the numerical
+/// backend discards it, and track exact contiguous coverage across seeks.
+struct CompleteVerifiedInput<R>{
+    source:R,length:u64,position:u64,covered:u64,fault:Option<(io::ErrorKind,String)>,
+}
+impl<R:Read+Seek> CompleteVerifiedInput<R>{
+    fn new(source:R,length:u64)->Self{Self{source,length,position:0,covered:0,fault:None}}
+    fn prior_fault(&self)->io::Result<()>{
+        match &self.fault{Some((kind,message))=>Err(io::Error::new(*kind,message.clone())),None=>Ok(())}
+    }
+    fn remember(&mut self,error:io::Error)->io::Error{
+        // Transient interruption is the standard retryable Read/Seek result.
+        // Any actual verifier rejection remains sticky for this invocation.
+        if error.kind()!=io::ErrorKind::Interrupted&&self.fault.is_none(){
+            self.fault=Some((error.kind(),error.to_string()));
+        }
+        error
+    }
+    fn finish(self)->Result<()>{self.finish_with(&mut[0u8;8192])}
+    fn finish_with(mut self,scratch:&mut[u8])->Result<()>{
+        self.prior_fault()?;
+        if scratch.is_empty(){return Err("E_RESOURCE_EXHAUSTED: exact verified media completion workspace".into());}
+        if self.covered<self.length{
+            // A seek can have skipped an authenticated block. Revisit from
+            // the earliest unproved byte, not the decoder's current cursor.
+            // Sanity-check the seek before trusting returned exact ranges.
+            let first=self.covered;
+            if self.seek(SeekFrom::Start(first))?!=first{return Err("E_INTEGRITY: exact verified media seek".into());}
+            while self.covered<self.length{self.read(scratch)?;}
+        }
+        self.prior_fault()?;Ok(())
+    }
+}
+impl<R:Read+Seek> Read for CompleteVerifiedInput<R>{
+    fn read(&mut self,out:&mut[u8])->io::Result<usize>{
+        self.prior_fault()?;
+        let amount=self.length.saturating_sub(self.position).min(out.len()as u64)as usize;
+        if amount==0{return Ok(0);}
+        let n=match self.source.read(&mut out[..amount]){
+            Ok(n)if n>0&&n<=amount=>n,
+            Ok(_)=>return Err(self.remember(io::Error::other("E_INTEGRITY: exact verified media range was short"))),
+            Err(error)=>return Err(self.remember(error)),
+        };
+        let end=self.position+n as u64;
+        if self.position<=self.covered{self.covered=self.covered.max(end);}
+        self.position=end;Ok(n)
+    }
+}
+impl<R:Read+Seek> Seek for CompleteVerifiedInput<R>{
+    fn seek(&mut self,to:SeekFrom)->io::Result<u64>{
+        self.prior_fault()?;
+        match self.source.seek(to){
+            Ok(pos)=>{self.position=pos;Ok(pos)}
+            Err(error)=>Err(self.remember(error)),
+        }
+    }
+}
+
 /// The neutral GIF view reads the same verified package resource as other
 /// media operations. Batch small GIF records into one bounded read cache
 /// instead of staging one Vec containing the entire original.
@@ -249,6 +308,9 @@ fn still_resource(grant:&Grant<'_>,id:&str,length:u64,c:&AtomicBool)->Result<ima
         image::ImageFormat::Png=>png_still_extent(&prefix)?,
         image::ImageFormat::Jpeg=>{
             drop(prefix);
+            if let Some(image)=decode_jpeg_granted_range(grant,id,length,c)?{return Ok(image);}
+            // Preserve the existing tolerant reader for inputs whose
+            // marker geometry/scan framing cannot prove the live route.
             let raw=grant.all(id,usize::try_from(MAX_SOURCE)?,c)?;
             let _held=grant.hold(u64::try_from(raw.capacity())?.checked_add(64).ok_or("E_LIMIT: native JPEG input buffer")?)?;
             return decode_owned_still_jpeg(raw,c,grant.memory(),&|work|grant.charge(work));
@@ -275,7 +337,10 @@ fn still_resource(grant:&Grant<'_>,id:&str,length:u64,c:&AtomicBool)->Result<ima
     let source=Resource::with_grant(grant,id)?;
     if source.size!=length{return Err("E_INTEGRITY: still source extent changed".into());}
     let _hold=grant.hold(buffered+converted+decode)?;
-    decode_png_still_read(BufReader::with_capacity(usize::try_from(block)?,source),extent,decode,c)
+    let mut reader=BufReader::with_capacity(usize::try_from(block)?,CompleteVerifiedInput::new(source,length));
+    let image=decode_png_still_read(&mut reader,extent,decode,c)?;
+    reader.into_inner().finish()?;
+    check(c)?;Ok(image)
 }
 fn png_still_extent(header:&[u8])->Result<(u32,u32)>{
     if header.len()!=33||&header[..8]!=b"\x89PNG\r\n\x1a\n"||&header[8..16]!=b"\0\0\0\x0dIHDR"{
@@ -325,68 +390,401 @@ impl Seek for OwnedJpegIntake{
 /// payload, never a declared Extended XMP size without those actual bytes.
 /// Noncanonical marker synchronization stays the codec's decision but gets
 /// conservative admission, not an incorrectly trusted partial header proof.
-fn jpeg_owned_header_memory(raw:&[u8],c:&AtomicBool)->Result<u64>{
+#[derive(Clone,Copy)]
+struct JpegRasterPlan{extent:(u32,u32),samples:[u8;4],components:usize,progressive:bool,first_scan:usize,framed_scans:bool}
+impl JpegRasterPlan{
+    fn row_scratch(self)->Result<u64>{
+        let mut max_h=1u64;let mut max_v=1u64;
+        for &sample in &self.samples[..self.components]{max_h=max_h.max(u64::from(sample>>4));max_v=max_v.max(u64::from(sample&15));}
+        let width=u64::from(self.extent.0);
+        let mut running_h=1u64;let mut largest=0u64;let mut terms=0u64;
+        for &sample in &self.samples[..self.components]{
+            let h=u64::from(sample>>4);let v=u64::from(sample&15);
+            running_h=running_h.max(h);
+            let mut stride=width.div_ceil(running_h*8)*h*8;
+            if self.components==1{stride=stride.max(width.div_ceil(8)*8);}
+            largest=largest.max(stride);
+            let ratio=(max_h/h)*(max_v/v);
+            // Raw MCU row, two neighboring rows, first upsampled row,
+            // destination including pinned doubled-row correction, and the
+            // H-only destination growth (old and new allocation together).
+            let units=stride*(8*v+2*v+v*ratio+16*ratio)+
+                if max_h/h==2&&max_v/v==1{stride*8*v*4}else{0};
+            terms=terms.checked_add(units).ok_or("E_LIMIT: JPEG raster MCU rows")?;
+        }
+        // Baseline can have both its initial and finishing row scratch live.
+        terms.checked_add(largest*16).and_then(|n|n.checked_mul(2))
+            .ok_or_else(||"E_LIMIT: JPEG raster row workspace".into())
+    }
+    fn coefficient_bytes(plan:Option<Self>,extent:(u32,u32))->Result<u64>{
+        let(w,h)=(u64::from(extent.0),u64::from(extent.1));
+        if let Some(plan)=plan{
+            if plan.extent!=extent{return Err("E_INTEGRITY: JPEG framed geometry differs from decoder".into());}
+            if !plan.progressive&&plan.first_scan==plan.components{return Ok(0);}
+            let mut max_h=1;let mut max_v=1;let mut blocks=0u64;
+            for sample in &plan.samples[..plan.components]{
+                let horizontal=u64::from(sample>>4);let vertical=u64::from(sample&15);
+                max_h=max_h.max(horizontal);max_v=max_v.max(vertical);blocks+=horizontal*vertical;
+            }
+            // Both the progressive path and split baseline scans retain i16
+            // coefficient planes by padded MCU axes. The grayscale path can
+            // reset to an independently padded 8x8 grid, so include that case.
+            let sampled=w.div_ceil(8*max_h)*h.div_ceil(8*max_v)*blocks;
+            let grid=if plan.components==1{sampled.max(w.div_ceil(8)*h.div_ceil(8))}else{sampled};
+            return grid.checked_mul(64*2).ok_or_else(||"E_LIMIT: JPEG coefficient planes".into());
+        }
+        // Keep permissive/noncanonical input with the pinned codec. Only the
+        // memory proof becomes conservative. Components are at most four;
+        // every sampling factor is limited to 4, including a 24-wide axis.
+        let pad=|axis:u64|[8u64,16,24,32].into_iter().map(|n|axis.div_ceil(n)*n).max().unwrap_or(axis);
+        pad(w).checked_mul(pad(h)).and_then(|n|n.checked_mul(4*2))
+            .ok_or_else(||"E_LIMIT: JPEG conservative coefficient planes".into())
+    }
+}
+/// All marker admission is over a position-bounded original, not over a
+/// requirement to retain that original. The caller grants the only cache.
+/// Marker header/body probes use fixed arrays; unrelated body bytes may be
+/// skipped and are still subject to the codec's full-original authority.
+struct JpegOriginalProbe<'a,S>{source:&'a mut S,cache:&'a mut[u8],first:usize,valid:usize}
+impl<S:crate::owned_video::ImageByteSource> JpegOriginalProbe<'_,S>{
+    fn length(&self)->usize{self.source.len()}
+    fn cache_at(&mut self,at:usize)->Result<()>{
+        if self.valid!=0&&at>=self.first&&at-self.first<self.valid{return Ok(());}
+        if at>=self.length(){return Err("E_RANGE: JPEG original marker offset".into());}
+        let width=self.cache.len();
+        if width==0{return Err("E_RESOURCE_EXHAUSTED: JPEG original marker cache".into());}
+        let first=at/width*width;
+        let size=(self.length()-first).min(width);
+        self.source.read_at(first,&mut self.cache[..size])?;
+        self.first=first;self.valid=size;Ok(())
+    }
+    fn byte(&mut self,at:usize)->Result<Option<u8>>{
+        if at>=self.length(){return Ok(None);}
+        self.cache_at(at)?;Ok(Some(self.cache[at-self.first]))
+    }
+    fn exact(&mut self,mut at:usize,mut out:&mut[u8])->Result<()>{
+        if at.checked_add(out.len()).is_none_or(|end|end>self.length()){
+            return Err("E_RANGE: bounded JPEG original marker payload".into());
+        }
+        while !out.is_empty(){
+            self.cache_at(at)?;
+            let offset=at-self.first;let n=(self.valid-offset).min(out.len());
+            out[..n].copy_from_slice(&self.cache[offset..offset+n]);at+=n;out=&mut out[n..];
+        }
+        Ok(())
+    }
+    fn next_ff(&mut self,mut at:usize,c:&AtomicBool)->Result<Option<usize>>{
+        while at<self.length(){
+            check(c)?;self.cache_at(at)?;
+            let offset=at-self.first;let finish=self.valid.min(offset.saturating_add(8192));
+            if let Some(ff)=self.cache[offset..finish].iter().position(|byte|*byte==0xff){return Ok(Some(at+ff));}
+            at+=finish-offset;
+        }
+        Ok(None)
+    }
+}
+#[derive(Clone,Copy,Default)]
+struct JpegMetadataAdmission{retained:u64,largest:u64,records:u64}
+impl JpegMetadataAdmission{
+    fn observe(&mut self,kind:u8,body_length:usize,prefix_bytes:&[u8])->Result<()>{
+        const NAMESPACE:&[u8]=b"http://ns.adobe.com/xap/1.0/\0";
+        const EXTENDED:&[u8]=b"http://ns.adobe.com/xmp/extension/\0";
+        const HDR:&[u8]=b"urn:iso:std:iso:ts:21496:-1\0";
+        let has=|prefix:&[u8]|body_length>prefix.len()&&prefix_bytes.starts_with(prefix);
+        let counts=match kind{
+            0xe1=>has(b"Exif\0\0")||has(NAMESPACE)||has(EXTENDED),
+            0xe2=>(body_length>14&&prefix_bytes.starts_with(b"ICC_PROFILE\0"))||has(HDR)||has(b"MPF\0"),
+            0xed=>has(b"Photoshop 3.0\0"),
+            _=>false,
+        };
+        if counts{
+            let bytes=u64::try_from(body_length)?;
+            self.retained=self.retained.checked_add(bytes).ok_or("E_LIMIT: JPEG retained metadata")?;
+            self.largest=self.largest.max(bytes);
+            self.records=self.records.checked_add(1).ok_or("E_LIMIT: JPEG retained metadata records")?;
+        }
+        Ok(())
+    }
+    fn memory(self,components:u64)->Result<u64>{
+        // Cover retained tags and assembled XMP, geometric peek scratch,
+        // and record Vec reallocation and sort workspace.
+        self.retained.checked_mul(2).and_then(|n|n.checked_add(self.largest.checked_mul(3)?))
+            .and_then(|n|n.checked_add(self.records.checked_mul(256)?))
+            .and_then(|n|n.checked_add(components.saturating_sub(4).checked_mul(1024)?))
+            .and_then(|n|n.checked_add(65_536)).ok_or_else(||"E_LIMIT: JPEG metadata memory".into())
+    }
+    fn observe_marker(&mut self,source:&mut JpegOriginalProbe<'_,impl crate::owned_video::ImageByteSource>,
+        kind:u8,body:usize,body_length:usize)->Result<()>{
+        if !matches!(kind,0xe1|0xe2|0xed){return Ok(());}
+        let mut prefix=[0u8;48];let used=body_length.min(prefix.len());
+        source.exact(body,&mut prefix[..used])?;
+        self.observe(kind,body_length,&prefix[..used])
+    }
+    fn through_scans(mut self,source:&mut JpegOriginalProbe<'_,impl crate::owned_video::ImageByteSource>,
+        mut at:usize,c:&AtomicBool)->Result<Option<Self>>{
+        let mut in_entropy=true;
+        while let Some(ff)=source.next_ff(at,c)?{
+            check(c)?;
+            // The pinned refill and get_marker paths share FF00 stuffing,
+            // FF fill, and standalone in-entropy restart syntax.
+            at=ff+1;
+            while source.byte(at)?==Some(0xff){at+=1;if at%8192==0{check(c)?;}}
+            let Some(kind)=source.byte(at)? else{return Ok(None)};
+            at+=1;
+            if kind==0{continue;}
+            if matches!(kind,0xd0..=0xd7){
+                // Between setup markers the permissive sequential decoder
+                // can read an unexpected restart as a length-bearing item,
+                // unlike the standalone in-entropy restart.
+                if !in_entropy{return Ok(None);}
+                continue;
+            }
+            if kind==0xd9{return Ok(Some(self));}
+            if matches!(kind,1|0xd8){return Ok(None);}
+            if at.checked_add(2).is_none_or(|end|end>source.length()){return Ok(None);}
+            let mut two=[0u8;2];source.exact(at,&mut two)?;
+            let length=usize::from(u16::from_be_bytes(two));
+            let Some(end)=at.checked_add(length).filter(|end|length>=2&&*end<=source.length())else{return Ok(None)};
+            // This exact malformed APP0 length causes the pinned parser to
+            // resume a byte beyond the nominal body; use conservative
+            // coverage for the entire source, not a partial roster.
+            if kind==0xe0&&length==6{return Ok(None);}
+            if kind==0xda{
+                if length<3{return Ok(None);}
+                let Some(count)=source.byte(at+2)? else{return Ok(None)};
+                if !(1..=4).contains(&count)||length!=6+2*usize::from(count){return Ok(None);}
+            }
+            self.observe_marker(source,kind,at+2,length-2)?;
+            in_entropy=kind==0xda;
+            at=end;
+        }
+        // Pinned non-strict decode can expose a partial raster on truncation.
+        // Leave that decision to the codec, but conservatively admit memory.
+        Ok(None)
+    }
+}
+#[cfg(test)]
+fn jpeg_owned_header_memory(raw:&[u8],c:&AtomicBool)->Result<u64>{Ok(jpeg_owned_header_admission(raw,c)?.0)}
+fn jpeg_owned_header_admission(raw:&[u8],c:&AtomicBool)->Result<(u64,u64,Option<JpegRasterPlan>)>{
+    let mut source=crate::owned_video::SliceSource(raw);let mut scratch=[0u8;8192];
+    jpeg_original_admission(&mut source,&mut scratch,true,c)
+}
+fn jpeg_original_admission(source:&mut impl crate::owned_video::ImageByteSource,cache:&mut[u8],
+    scan_late:bool,c:&AtomicBool)->Result<(u64,u64,Option<JpegRasterPlan>)>{
     const FIXED:u64=65_536;
-    const NAMESPACE:&[u8]=b"http://ns.adobe.com/xap/1.0/\0";
-    const EXTENDED:&[u8]=b"http://ns.adobe.com/xmp/extension/\0";
-    const HDR:&[u8]=b"urn:iso:std:iso:ts:21496:-1\0";
-    let len=u64::try_from(raw.len())?;
-    let conservative=||->Result<u64>{
+    let len=u64::try_from(source.len())?;
+    let mut source=JpegOriginalProbe{source,cache,first:0,valid:0};
+    let worst=||->Result<u64>{
         // Every appended ICC/XMP/HDR record needs at least 19 original
         // bytes. Also cover a failed 16-bit peek and up to 255 SOF slots.
         let records=len/19+1;
         len.checked_mul(2).and_then(|n|n.checked_add(records.checked_mul(256)?))
             .and_then(|n|n.checked_add(FIXED+3*65_535+255*1024))
-            .ok_or_else(||"E_LIMIT: conservative JPEG header memory".into())
+            .ok_or_else(||"E_LIMIT: conservative JPEG metadata memory".into())
     };
-    if !raw.starts_with(&[0xff,0xd8]){return conservative();}
+    let conservative=||->Result<(u64,u64,Option<JpegRasterPlan>)>{let bytes=worst()?;Ok((bytes,bytes,None))};
+    if source.byte(0)?!=Some(0xff)||source.byte(1)?!=Some(0xd8){return conservative();}
     let mut at=2usize;
-    let(mut retained,mut largest,mut records,mut components)=(0u64,0u64,0u64,0u64);
-    while at<raw.len(){
+    let mut metadata=JpegMetadataAdmission::default();
+    let mut components=0u64;
+    let mut raster=None;
+    let mut seen_sof=false;
+    let mut multiple_sof=false;
+    while at<source.length(){
         check(c)?;
-        if raw[at]!=0xff{return conservative();}
-        while raw.get(at)==Some(&0xff){at+=1;if at%8192==0{check(c)?;}}
-        let Some(&kind)=raw.get(at)else{return conservative()};
+        if source.byte(at)?!=Some(0xff){return conservative();}
+        while source.byte(at)?==Some(0xff){at+=1;if at%8192==0{check(c)?;}}
+        let Some(kind)=source.byte(at)? else{return conservative()};
         at+=1;
         if matches!(kind,0|1|0xd0..=0xd9){return conservative();}
-        let Some(two)=raw.get(at..at.saturating_add(2))else{return conservative()};
-        let length=usize::from(u16::from_be_bytes(two.try_into()?));
-        let Some(end)=at.checked_add(length).filter(|end|length>=2&&*end<=raw.len())else{return conservative()};
+        if at.checked_add(2).is_none_or(|end|end>source.length()){return conservative();}
+        let mut two=[0u8;2];source.exact(at,&mut two)?;
+        let length=usize::from(u16::from_be_bytes(two));
+        let Some(end)=at.checked_add(length).filter(|end|length>=2&&*end<=source.length())else{return conservative()};
         // The pinned APP0 implementation's five-byte peek/skip can advance
         // differently on this undersized header, so don't assume alignment.
         if kind==0xe0&&length==6{return conservative();}
-        let body=&raw[at+2..end];
-        let has=|prefix:&[u8]|body.len()>prefix.len()&&body.starts_with(prefix);
-        let counts=match kind{
-            0xe1=>has(b"Exif\0\0")||has(NAMESPACE)||has(EXTENDED),
-            0xe2=>(body.len()>14&&body.starts_with(b"ICC_PROFILE\0"))||has(HDR)||has(b"MPF\0"),
-            0xed=>has(b"Photoshop 3.0\0"),
-            _=>false,
-        };
-        if counts{
-            let bytes=u64::try_from(body.len())?;
-            retained=retained.checked_add(bytes).ok_or("E_LIMIT: JPEG retained header metadata")?;
-            largest=largest.max(bytes);
-            records=records.checked_add(1).ok_or("E_LIMIT: JPEG retained header records")?;
-        }
+        let body_length=length-2;
+        metadata.observe_marker(&mut source,kind,at+2,body_length)?;
         if matches!(kind,0xc0..=0xc2){
-            let Some(&count)=body.get(5)else{return conservative()};
-            if body.len()!=6+3*usize::from(count){return conservative();}
+            if body_length<6{return conservative();}
+            let count=source.byte(at+7)?.ok_or("E_INTEGRITY: JPEG framed SOF count")?;
+            if body_length!=6+3*usize::from(count){return conservative();}
             components=components.max(u64::from(count));
+            multiple_sof|=seen_sof;
+            seen_sof=true;
+            if (1..=4).contains(&count){
+                let mut body=[0u8;18];source.exact(at+2,&mut body[..body_length])?;
+                let mut samples=[0u8;4];
+                for(index,component)in body[6..body_length].chunks_exact(3).enumerate(){samples[index]=component[1];}
+                if body[0]==8&&samples[..usize::from(count)].iter().all(|sample|{
+                    matches!(sample>>4,1|2|4)&&(1..=4).contains(&(sample&15))
+                }){
+                    let extent=(u32::from(u16::from_be_bytes([body[3],body[4]])),u32::from(u16::from_be_bytes([body[1],body[2]])));
+                    raster=Some(JpegRasterPlan{extent,samples,components:usize::from(count),progressive:kind==0xc2,first_scan:0,framed_scans:false});
+                }else{raster=None;}
+            }else{raster=None;}
         }
         if kind==0xda{
-            // Double actual APP payload covers retained metadata and the
-            // optional Extended XMP concatenation. Three maximum marker
-            // bodies cover temporary peek-buffer growth; record slot cost
-            // includes simultaneous old/new Vec storage and sort scratch.
-            return retained.checked_mul(2).and_then(|n|n.checked_add(largest.checked_mul(3)?))
-                .and_then(|n|n.checked_add(records.checked_mul(256)?))
-                .and_then(|n|n.checked_add(components.saturating_sub(4).checked_mul(1024)?))
-                .and_then(|n|n.checked_add(FIXED)).ok_or_else(||"E_LIMIT: JPEG initial header memory".into());
+            let first_scan=if body_length>0{source.byte(at+2)?.map(usize::from)}else{None};
+            let raster=if multiple_sof{None}else{
+                raster.and_then(|mut plan|{
+                    let count=first_scan?;
+                    if (1..=4).contains(&count)&&body_length==4+2*count{
+                        plan.first_scan=count;Some(plan)
+                    }else{None}
+                })
+            };
+            let initial=metadata.memory(components)?;
+            if !scan_late{return Ok((initial,initial,raster));}
+            let(retained,framed_scans)=match metadata.through_scans(&mut source,end,c)?{
+                Some(complete)=>(complete.memory(components)?,true),
+                None=>(worst()?,false),
+            };
+            return Ok((initial,retained,raster.map(|mut plan|{plan.framed_scans=framed_scans;plan})));
         }
         at=end;
     }
     conservative()
+}
+/// One block serves marker seeks and the pinned numerical decoder. Seeks
+/// within a block do not trigger decompression/authentication of it again.
+struct RangedJpegRead<'a,R>{source:&'a mut CompleteVerifiedInput<R>,cache:&'a mut[u8],first:u64,valid:usize,position:u64}
+impl<R:Read+Seek> RangedJpegRead<'_,R>{
+    fn fill(&mut self)->io::Result<()>{
+        self.source.prior_fault()?;
+        if self.position>=self.source.length{return Ok(());}
+        if self.valid!=0&&self.position>=self.first&&self.position-self.first<self.valid as u64{return Ok(());}
+        let width=self.cache.len()as u64;
+        if width==0{return Err(self.source.remember(io::Error::other("E_RESOURCE_EXHAUSTED: JPEG prepared range cache")));}
+        let first=self.position/width*width;
+        let size=self.source.length.saturating_sub(first).min(width)as usize;
+        if self.source.seek(SeekFrom::Start(first))?!=first{
+            return Err(self.source.remember(io::Error::other("E_INTEGRITY: JPEG bounded original seek")));
+        }
+        self.source.read_exact(&mut self.cache[..size])?;
+        self.first=first;self.valid=size;Ok(())
+    }
+}
+impl<R:Read+Seek> io::BufRead for RangedJpegRead<'_,R>{
+    fn fill_buf(&mut self)->io::Result<&[u8]>{
+        self.fill()?;
+        if self.position>=self.source.length{return Ok(&[]);}
+        Ok(&self.cache[(self.position-self.first)as usize..self.valid])
+    }
+    fn consume(&mut self,n:usize){
+        let cached=self.first.saturating_add(self.valid as u64).saturating_sub(self.position);
+        self.position=self.position.saturating_add((n as u64).min(cached));
+    }
+}
+impl<R:Read+Seek> Read for RangedJpegRead<'_,R>{
+    fn read(&mut self,out:&mut[u8])->io::Result<usize>{
+        self.source.prior_fault()?;
+        if out.is_empty(){return Ok(0);}
+        let available=io::BufRead::fill_buf(self)?;let n=out.len().min(available.len());
+        out[..n].copy_from_slice(&available[..n]);io::BufRead::consume(self,n);Ok(n)
+    }
+}
+impl<R:Read+Seek> Seek for RangedJpegRead<'_,R>{
+    fn seek(&mut self,to:SeekFrom)->io::Result<u64>{
+        self.source.prior_fault()?;
+        let pos=match to{SeekFrom::Start(n)=>i128::from(n),SeekFrom::Current(n)=>i128::from(self.position)+i128::from(n),
+            SeekFrom::End(n)=>i128::from(self.source.length)+i128::from(n)};
+        let Ok(next)=u64::try_from(pos)else{return Err(self.source.remember(io::Error::other("E_RANGE: JPEG reader seek")))};
+        self.position=next;Ok(self.position)
+    }
+}
+impl<R:Read+Seek> crate::owned_video::ImageByteSource for RangedJpegRead<'_,R>{
+    fn len(&self)->usize{self.source.length as usize}
+    fn read_at(&mut self,at:usize,out:&mut[u8])->Result<()>{
+        if at.checked_add(out.len()).is_none_or(|end|end>self.len()){return Err("E_RANGE: JPEG original marker range".into());}
+        self.seek(SeekFrom::Start(u64::try_from(at)?))?;self.read_exact(out)?;Ok(())
+    }
+}
+fn zune_jpeg_base()->zune_core::options::DecoderOptions{
+    zune_core::options::DecoderOptions::default().set_strict_mode(false).set_max_width(usize::MAX).set_max_height(usize::MAX)
+}
+fn zune_jpeg_target(source:zune_core::colorspace::ColorSpace)->zune_core::colorspace::ColorSpace{
+    use zune_core::colorspace::ColorSpace::*;
+    match source{RGB|RGBA|Luma|LumaA=>source,_=>RGB}
+}
+fn zune_jpeg_header(source:impl io::BufRead+Seek)->Result<((u32,u32),zune_core::colorspace::ColorSpace)>{
+    let mut decoder=zune_jpeg::JpegDecoder::new_with_options(source,zune_jpeg_base());
+    decoder.decode_headers().map_err(|error|format!("E_ENCODING: pinned JPEG header: {error:?}"))?;
+    let(w,h)=decoder.dimensions().ok_or("E_INTEGRITY: pinned JPEG header dimensions")?;
+    let color=decoder.input_colorspace().ok_or("E_INTEGRITY: pinned JPEG header color space")?;
+    Ok(((u32::try_from(w)?,u32::try_from(h)?),zune_jpeg_target(color)))
+}
+struct ZuneJpegRaster<R>{source:R,extent:(u32,u32),target:zune_core::colorspace::ColorSpace}
+impl<R:io::BufRead+Seek> image::ImageDecoder for ZuneJpegRaster<R>{
+    fn dimensions(&self)->(u32,u32){self.extent}
+    fn color_type(&self)->image::ColorType{
+        use zune_core::colorspace::ColorSpace::*;
+        match self.target{RGBA=>image::ColorType::Rgba8,Luma=>image::ColorType::L8,LumaA=>image::ColorType::La8,_=>image::ColorType::Rgb8}
+    }
+    fn read_image(self,out:&mut[u8])->image::ImageResult<()>{
+        let error=|message:&str|image::ImageError::IoError(io::Error::other(message.to_string()));
+        if out.len()as u64!=self.total_bytes(){return Err(error("E_INTEGRITY: pinned JPEG native output size"));}
+        let options=zune_jpeg_base().jpeg_set_out_colorspace(self.target);
+        let mut decoder=zune_jpeg::JpegDecoder::new_with_options(self.source,options);
+        decoder.decode_headers().map_err(|value|error(&format!("E_ENCODING: pinned JPEG raster header: {value:?}")))?;
+        if decoder.dimensions()!=Some((self.extent.0 as usize,self.extent.1 as usize))||
+            decoder.input_colorspace().map(zune_jpeg_target)!=Some(self.target){
+            return Err(error("E_INTEGRITY: pinned JPEG raster header differs from admitted scan"));
+        }
+        decoder.decode_into(out).map_err(|value|error(&format!("E_ENCODING: pinned JPEG raster: {value:?}")))
+    }
+    fn read_image_boxed(self:Box<Self>,out:&mut[u8])->image::ImageResult<()>{(*self).read_image(out)}
+}
+fn decode_jpeg_granted_range(grant:&Grant<'_>,id:&str,length:u64,c:&AtomicBool)->Result<Option<image::RgbaImage>>{
+    use image::ImageDecoder as _;
+    check(c)?;
+    let source=Resource::with_grant(grant,id)?;
+    if source.size!=length{return Err("E_INTEGRITY: exact JPEG range source extent changed".into());}
+    let block=(grant.memory()/16).min(4<<20).min(length);
+    if block==0{return Err("E_RESOURCE_EXHAUSTED: JPEG range cache".into());}
+    let _window=grant.hold(block.checked_add(8192).ok_or("E_LIMIT: JPEG range cache workspace")?)?;
+    let mut cache=Vec::new();cache.try_reserve_exact(usize::try_from(block)?)?;cache.resize(usize::try_from(block)?,0);
+    let mut verified=CompleteVerifiedInput::new(source,length);
+    let mut input=RangedJpegRead{source:&mut verified,cache:&mut cache,first:0,valid:0,position:0};
+    grant.charge(length.checked_mul(8).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: JPEG bounded marker probe work")?)?;
+    let plan={
+        let mut scratch=[0u8;8192];
+        jpeg_original_admission(&mut input,&mut scratch,true,c)?
+    };
+    let(initial,all_metadata,Some(plan))=plan else{return Ok(None)};
+    if !plan.framed_scans{return Ok(None);}
+    let extent=plan.extent;
+    let count=u64::from(extent.0).checked_mul(u64::from(extent.1)).filter(|n|*n>0&&*n<=67_108_864)
+        .ok_or("E_LIMIT: native image dimensions")?;
+    let(out_extent,target)={
+        let _header=grant.hold(initial)?;
+        input.seek(SeekFrom::Start(0))?;
+        let result=zune_jpeg_header(&mut input);
+        input.source.prior_fault()?;result?
+    };
+    if extent!=out_extent{return Err("E_INTEGRITY: exact JPEG marker and native header extent".into());}
+    let numeric=count.checked_mul(12).and_then(|n|n.checked_add(all_metadata))
+        .and_then(|n|n.checked_add(plan.row_scratch().ok()?))
+        .and_then(|n|n.checked_add(JpegRasterPlan::coefficient_bytes(Some(plan),extent).ok()?))
+        .ok_or("E_LIMIT: JPEG range raster simultaneous working set")?;
+    let work=count.checked_mul(256).and_then(|n|n.checked_add(length.checked_mul(4)?))
+        .ok_or("E_LIMIT: bounded JPEG raster work")?;
+    grant.charge(work)?;
+    let rgba={
+        let _numeric=grant.hold(numeric)?;
+        input.seek(SeekFrom::Start(0))?;
+        let decoder=ZuneJpegRaster{source:&mut input,extent,target};
+        let mut limits=image::Limits::default();limits.max_alloc=Some(numeric);
+        limits.reserve(decoder.total_bytes())?;
+        let result=image::DynamicImage::from_decoder(decoder);
+        input.source.prior_fault()?;result?.into_rgba8()
+    };
+    if rgba.dimensions()!=extent{return Err("E_INTEGRITY: JPEG range raster extent".into());}
+    drop(input);
+    let _output=grant.hold(count.checked_mul(4).ok_or("E_LIMIT: JPEG range retained output")?)?;
+    verified.finish_with(&mut cache)?;
+    check(c)?;Ok(Some(rgba))
 }
 fn decode_owned_still_jpeg(raw:Vec<u8>,c:&AtomicBool,maximum_memory:u64,
     admit:&dyn Fn(u64)->Result<()>)->Result<image::RgbaImage>{
@@ -394,15 +792,17 @@ fn decode_owned_still_jpeg(raw:Vec<u8>,c:&AtomicBool,maximum_memory:u64,
     check(c)?;
     let length=u64::try_from(raw.len())?;
     admit(length.checked_mul(8).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: still image header work")?)?;
-    let header=jpeg_owned_header_memory(&raw,c)?;
+    let(header,all_metadata,raster)=jpeg_owned_header_admission(&raw,c)?;
     if header>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: JPEG initial header metadata".into());}
     let mut decoder=image::codecs::jpeg::JpegDecoder::new(OwnedJpegIntake(Some(raw)))?;
     let extent=decoder.dimensions();
     let count=u64::from(extent.0).checked_mul(u64::from(extent.1)).filter(|n|*n>0&&*n<=67_108_864)
         .ok_or("E_LIMIT: native image dimensions")?;
     let converted=count.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: image conversion memory")?;
-    let minimum=count.checked_mul(8).and_then(|n|n.checked_add(header.saturating_sub(65_536)))
-        .ok_or("E_LIMIT: bounded JPEG raster and initial metadata")?;
+    let coefficients=JpegRasterPlan::coefficient_bytes(raster,extent)?;
+    let minimum=count.checked_mul(8).and_then(|n|n.checked_add(coefficients))
+        .and_then(|n|n.checked_add(all_metadata.saturating_sub(65_536)))
+        .ok_or("E_LIMIT: bounded JPEG raster, coefficient planes and scan metadata")?;
     let decode=maximum_memory.checked_sub(converted).filter(|n|*n>=minimum)
         .ok_or("E_RESOURCE_EXHAUSTED: image decoder and straight RGBA memory")?;
     let work=count.checked_mul(256).and_then(|n|n.checked_add(length.checked_mul(4)?))
@@ -437,17 +837,19 @@ fn decode_still_observed(raw:&[u8],c:&AtomicBool,maximum_memory:u64,maximum_work
     // and sequence members) cannot transfer the caller's original. The
     // adapter's unconditionally owned copy is outside image::Limits and
     // must fit before either decoder constructor runs.
-    let (maximum_memory,metadata_extra)=if format==image::ImageFormat::Jpeg{
+    let (maximum_memory,metadata_extra,raster)=if format==image::ImageFormat::Jpeg{
         let owned=u64::try_from(raw.len())?.checked_add(64).ok_or("E_LIMIT: JPEG adapter input copy")?;
         let available=maximum_memory.checked_sub(owned).ok_or("E_RESOURCE_EXHAUSTED: JPEG adapter input copy")?;
-        let header=jpeg_owned_header_memory(raw,c)?;
+        let(header,all_metadata,raster)=jpeg_owned_header_admission(raw,c)?;
         if header>available{return Err("E_RESOURCE_EXHAUSTED: JPEG initial header metadata".into());}
-        (available,header.saturating_sub(65_536))
-    }else{(maximum_memory,0)};
+        (available,all_metadata.saturating_sub(65_536),raster)
+    }else{(maximum_memory,0,None)};
     let (width,height)=image::ImageReader::with_format(Cursor::new(raw),format).into_dimensions()?;
     let count=u64::from(width).checked_mul(u64::from(height)).filter(|n|*n>0&&*n<=67_108_864).ok_or("E_LIMIT: native image dimensions")?;
     let reserved=count.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: image conversion memory")?;
-    let minimum=count.checked_mul(8).and_then(|n|n.checked_add(metadata_extra)).ok_or("E_LIMIT: bounded image raster and initial metadata")?;
+    let coefficients=if format==image::ImageFormat::Jpeg{JpegRasterPlan::coefficient_bytes(raster,(width,height))?}else{0};
+    let minimum=count.checked_mul(8).and_then(|n|n.checked_add(coefficients)).and_then(|n|n.checked_add(metadata_extra))
+        .ok_or("E_LIMIT: bounded image raster, coefficient planes and scan metadata")?;
     let decode=maximum_memory.checked_sub(reserved).filter(|n|*n>=minimum).ok_or("E_RESOURCE_EXHAUSTED: image decoder and straight RGBA memory")?;
     let work=count.checked_mul(256).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(4)?)).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: bounded image decode work")?;
     let mut decoder=image::ImageReader::with_format(Cursor::new(raw),format);
@@ -1460,6 +1862,136 @@ mod deferred_media_contracts{
         assert!(decode_owned_still_jpeg(exif.clone(),&cancel,96<<10,&|_|Ok(()))
             .unwrap_err().to_string().contains("JPEG initial header metadata"));
         assert_eq!(decode_owned_still_jpeg(exif,&cancel,1<<20,&|_|Ok(()))?,expected);
+        Ok(())
+    }
+    #[test]
+    fn native_still_jpeg_admits_progressive_and_split_baseline_coefficients_on_both_axes()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        // Initial framed probe only: 17x19, Y 2x2 and chroma 1x1.
+        let framed=|sof:u8,scan:u8|{
+            let mut source=vec![0xff,0xd8,0xff,sof,0,17,8,0,19,0,17,3,
+                1,0x22,0,2,0x11,1,3,0x11,1,0xff,0xda,0,6+2*scan,scan];
+            for index in 1..=scan{source.extend_from_slice(&[index,0]);}
+            source.extend_from_slice(&[0,63,0]);source
+        };
+        for(sof,scan,expected)in[(0xc0,3,0),(0xc0,1,3072),(0xc2,3,3072),(0xc2,1,3072)]{
+            let(_,_,plan)=jpeg_owned_header_admission(&framed(sof,scan),&cancel)?;
+            assert!(plan.is_some());
+            assert_eq!(JpegRasterPlan::coefficient_bytes(plan,(17,19))?,expected);
+            assert!(JpegRasterPlan::coefficient_bytes(plan,(18,19)).is_err());
+        }
+        let mut shifted=framed(0xc0,3);drop(shifted.splice(2..2,[0xff,0xe0,0,6,0,0,0,0]));
+        let(_,_,plan)=jpeg_owned_header_admission(&shifted,&cancel)?;
+        assert!(plan.is_none());
+        assert_eq!(JpegRasterPlan::coefficient_bytes(plan,(17,19))?,8192);
+        Ok(())
+    }
+    #[test]
+    fn native_still_jpeg_admits_retained_metadata_between_scans_without_counting_entropy()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let scan=[0xff,0xda,0,8,1,1,0,0,0,0];
+        let first=[0xff,0xd8,0xff,0xc2,0,11,8,0,19,0,17,1,1,0x11,0];
+        let mut raw=first.to_vec();
+        raw.extend_from_slice(&scan);
+        // Stuffed FF E2 is entropy; neither it nor the restart is an APP.
+        raw.extend_from_slice(&[0x11,0xff,0,0xe2,0xff,0xd0,0x33]);
+        raw.extend_from_slice(&[0xff,0xe1,0,12,b'E',b'x',b'i',b'f',0,0,1,2,3,4]);
+        raw.extend_from_slice(&scan);
+        let final_marker=raw.len();
+        raw.extend_from_slice(&[0x55,0xff,0xff,0xd9,0xff,0xe2,0,4,0,0]);
+        let(initial,complete,plan)=jpeg_owned_header_admission(&raw,&cancel)?;
+        assert!(plan.is_some());
+        assert_eq!(initial,65_536);
+        assert_eq!(complete,initial+306);
+        // Late malformed APP0 re-synchronization must use conservative
+        // coverage, while keeping the authenticated first SOF/SOS plan.
+        drop(raw.splice(final_marker..final_marker,[0xff,0xe0,0,6,0,0,0,0]));
+        let(initial,fallback,plan)=jpeg_owned_header_admission(&raw,&cancel)?;
+        assert!(plan.is_some()&&fallback>initial+306);
+        Ok(())
+    }
+    #[test]
+    fn complete_verified_media_rejects_swallowed_failure_and_rechecks_seek_gaps()->Result<()>{
+        struct StrictOriginal<'a>{position:u64,denied:u64,observed:&'a std::cell::Cell<u8>}
+        impl Read for StrictOriginal<'_>{
+            fn read(&mut self,out:&mut[u8])->io::Result<usize>{
+                if self.position==self.denied{return Err(io::Error::other("E_PERMISSION: original range rejected"));}
+                if out.is_empty()||self.position>=4{return Ok(0);}
+                self.observed.set(self.observed.get()|(1<<self.position));
+                out[0]=self.position as u8;self.position+=1;Ok(1)
+            }
+        }
+        impl Seek for StrictOriginal<'_>{
+            fn seek(&mut self,to:SeekFrom)->io::Result<u64>{
+                let SeekFrom::Start(position)=to else{return Err(io::Error::other("unexpected test seek"))};
+                self.position=position;Ok(position)
+            }
+        }
+        let observed=std::cell::Cell::new(0);
+        let mut input=CompleteVerifiedInput::new(StrictOriginal{position:0,denied:1,observed:&observed},4);
+        input.seek(SeekFrom::Start(1))?;
+        let _ignored=input.read(&mut[0u8;1]);
+        assert!(input.finish().unwrap_err().to_string().contains("original range rejected"));
+        let mut skipped=CompleteVerifiedInput::new(StrictOriginal{position:0,denied:1,observed:&observed},4);
+        skipped.seek(SeekFrom::Start(3))?;skipped.read_exact(&mut[0u8;1])?;
+        assert!(skipped.finish().unwrap_err().to_string().contains("original range rejected"));
+        let mut valid=CompleteVerifiedInput::new(StrictOriginal{position:0,denied:99,observed:&observed},4);
+        valid.seek(SeekFrom::Start(3))?;valid.read_exact(&mut[0u8;1])?;valid.finish()?;
+        assert_eq!(observed.get(),15);
+        Ok(())
+    }
+    #[test]
+    fn native_still_jpeg_projects_framing_from_small_seekable_ranges()->Result<()>{
+        use crate::owned_video::ImageByteSource;
+        struct Observed<'a>{raw:&'a[u8],bytes:usize}
+        impl ImageByteSource for Observed<'_>{
+            fn len(&self)->usize{self.raw.len()}
+            fn read_at(&mut self,at:usize,out:&mut[u8])->Result<()>{
+                assert!(out.len()<=31);self.bytes+=out.len();
+                out.copy_from_slice(self.raw.get(at..at+out.len()).ok_or("invalid observed range")?);Ok(())
+            }
+        }
+        let cancel=AtomicBool::new(false);
+        let mut original=Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut original).encode(
+            &[45,218,141,25,11,225],2,1,image::ExtendedColorType::Rgb8)?;
+        let mut inert=vec![0xff,0xe7,0xf0,0x02];inert.resize(4+0xf000,0x99);
+        drop(original.splice(2..2,inert));
+        let mut source=Observed{raw:&original,bytes:0};
+        let(mut scratch,mut scratch2)=([0u8;31],[0u8;31]);
+        let(initial,_,plan)=jpeg_original_admission(&mut source,&mut scratch,false,&cancel)?;
+        assert_eq!(initial,65_536);assert!(plan.is_some());
+        assert!(source.bytes<4096,"the unrelated APP body was never requested");
+        source.bytes=0;
+        let(a,b,_)=jpeg_original_admission(&mut source,&mut scratch2,true,&cancel)?;
+        let(c,d,_)=jpeg_owned_header_admission(&original,&cancel)?;
+        assert_eq!((a,b),(c,d));
+        assert!(source.bytes<8192,"full marker admission also skips unrelated APP bodies");
+        Ok(())
+    }
+    #[test]
+    fn native_still_jpeg_direct_pinned_range_matches_cursor_rgb_luma_and_raw_orientation()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        for(code,pixels)in[(image::ExtendedColorType::Rgb8,&[45,218,141,25,11,225][..]),
+                              (image::ExtendedColorType::L8,&[45,218][..])]{
+            let mut raw=Vec::new();image::codecs::jpeg::JpegEncoder::new(&mut raw).encode(pixels,2,1,code)?;
+            // Exif orientation 6 still has original pixel axes; old dynamic
+            // conversion does not apply the orientation as a transform.
+            let exif=[0xff,0xe1,0,34,b'E',b'x',b'i',b'f',0,0,b'I',b'I',42,0,8,0,0,0,
+                1,0,0x12,1,3,0,1,0,0,0,6,0,0,0,0,0,0,0];
+            drop(raw.splice(2..2,exif));
+            let reference=decode_still(&raw,&cancel)?;
+            let length=u64::try_from(raw.len())?;
+            let mut verified=CompleteVerifiedInput::new(Cursor::new(raw),length);
+            let mut cache=[0u8;17];
+            let mut input=RangedJpegRead{source:&mut verified,cache:&mut cache,first:0,valid:0,position:0};
+            let(extent,target)=zune_jpeg_header(&mut input)?;
+            assert_eq!(extent,(2,1));
+            input.seek(SeekFrom::Start(0))?;
+            let actual=image::DynamicImage::from_decoder(ZuneJpegRaster{source:&mut input,extent,target})?.into_rgba8();
+            assert_eq!(actual,reference);
+            drop(input);verified.finish()?;
+        }
         Ok(())
     }
     fn vectors(value:&Value)->Result<image::RgbaImage>{

@@ -62,6 +62,65 @@ fn request_free(bytes:&[u8],b:&mut Budget<'_>)->Result<bool>{
         at=end;
     }Ok(true)
 }
+// This address is a reverse-dependency key, not a result key or a grant.
+// Exact invocation authority, inputs, active revision and lease are separate.
+pub(super) fn projection_export_key(namespace:&str,operation:&str,export:&neutral::identity::Export,b:&mut Budget<'_>)->Result<String>{
+    b.charge((namespace.len()as u64).checked_add(operation.len()as u64).and_then(|n|n.checked_add(512))
+        .ok_or("E_LIMIT: native projection dependency key")?,0)?;
+    operative::digest("native-live-projection-export/v1",&json!({"namespace":namespace,"operation":operation,
+        "object":export.object.to_string(),"contract":export.contract.to_string(),"closure":export.closure.to_string()}))
+}
+
+// Reconstruct the changed signed addresses, never from a caller's affected
+// list. These are targets for a future cache transition, not eviction evidence.
+pub(super) fn projection_target_delta(old:&neutral::identity::RevisionManifest,new:&neutral::identity::RevisionManifest,b:&mut Budget<'_>)->Result<Value>{
+    if old.namespace!=new.namespace||old.exports.len()!=new.exports.len(){
+        return Err("E_INTEGRITY: exact native projection target roster".into());
+    }
+    let namespace=old.namespace.to_string();
+    let mut rows=Vec::new();let mut held=0u64;
+    for (operation,prior) in &old.exports{
+        b.branch()?;
+        let next=new.exports.get(operation).ok_or("E_INTEGRITY: missing existing native projection target")?;
+        if prior.object==next.object&&prior.contract==next.contract&&prior.closure==next.closure{continue;}
+        held=held.checked_add(operation.len()as u64+1536).filter(|n|*n<=b.limits.memory_bytes/8)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact changed projection targets")?;
+        rows.push(json!({"operation":operation,"oldKey":projection_export_key(&namespace,operation,prior,b)?,
+            "newKey":projection_export_key(&namespace,operation,next,b)?}));
+    }
+    Ok(json!({"protocol":"asterion.native-live-projection-target-delta/1","namespace":namespace,
+        "targets":rows,"evictionObserved":false}))
+}
+
+pub(super) fn observed_projection_dependencies(calls:&NativeRouter,dependencies:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let Some(actual)=dependencies.as_array() else{return Ok(None);};
+    let mut rows=BTreeMap::new();let mut held=0u64;let mut not_reopened=0usize;
+    for receipt in actual{
+        b.branch()?;
+        // Report only the ordinary successful foreign invocation receipts of
+        // this exact task, not inherited resource provenance or query edges.
+        if receipt["leaseOperation"]!="invoke"||receipt["caller"]!=calls.root||receipt["consumerRevision"]!=calls.root_revision{continue;}
+        let namespace=operative::field(receipt,"namespace")?;
+        let revision=operative::field(receipt,"revision")?;
+        let operation=operative::field(receipt,"operation")?;
+        let source_key=(namespace.to_owned(),revision.to_owned());
+        let Some(source)=calls.sources.get(&source_key)else{not_reopened+=1;continue};
+        let export=source.manifest().manifest.exports.get(operation).ok_or("E_INTEGRITY: observed leased invocation must name its signed export")?;
+        let key=projection_export_key(namespace,operation,export,b)?;
+        let tuple=(source_key,operation.to_owned());
+        if rows.contains_key(&tuple){continue;}
+        held=held.checked_add(namespace.len()as u64+revision.len()as u64+(operation.len()as u64).saturating_mul(2)+2048)
+            .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: observed signed projection dependency roster")?;
+        rows.insert(tuple,json!({"key":key,"namespace":namespace,"revision":revision,"operation":operation,
+            "manifestChunk":source.commit().manifest_digest.to_string(),"mechanism":export.object.to_string(),
+            "contract":export.contract.to_string(),"closure":export.closure.to_string()}));
+    }
+    if rows.is_empty()&&not_reopened==0{return Ok(None);}
+    Ok(Some(json!({"protocol":"asterion.native-observed-foreign-projection-targets/1",
+        "scope":"observed foreign invocations only; lease and resource authority retained separately",
+        "notReopened":not_reopened,"edges":rows.into_values().collect::<Vec<_>>(),"cacheAdmission":false})))
+}
+
 struct Proof{scope:PureCallScope,contract:operative::contracts::Contract,body:String,entry:String}
 fn semantic_receipt(receipt:&Value)->Result<Value>{
     if receipt["abi"]!=operative::sandbox::ABI||receipt["kind"]=="retained-pure-result"||receipt["outputPromotionAuthorized"]!=false||
@@ -167,6 +226,35 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn signed_projection_delta_reverses_only_the_changed_exact_export()->Result<()>{
+        use neutral::identity::{Export,RevisionManifest};
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000_000,..Default::default()},&cancel);
+        let namespace=NamespaceId([0x42,0x70,0x56,0x99,0x11,0x12,0x43,0x00,0x8a,0x22,0x33,0x44,0x55,0x66,0x77,0x88]);
+        let hash=|bytes:&[u8]|Digest::chunk(ChunkKind::NATIVE,bytes);
+        let mut old=RevisionManifest::new(namespace,hash(b"same owning file"),None)?;
+        let export=Export{object:SemanticId::mint(namespace)?,contract:hash(b"same contract"),
+            closure:hash(b"old closure"),policy:cbor::Value::Null};
+        old.exports.insert("affected".into(),export.clone());
+        old.exports.insert("unaffected".into(),export.clone());
+        let mut new=old.clone();
+        let unaffected=projection_export_key(&namespace.to_string(),"unaffected",&export,&mut b)?;
+        let affected=projection_export_key(&namespace.to_string(),"affected",&export,&mut b)?;
+        assert_ne!(unaffected,affected);
+        new.exports.get_mut("affected").ok_or("fixture")?.closure=hash(b"new closure");
+        let forward=projection_target_delta(&old,&new,&mut b)?;
+        let backward=projection_target_delta(&new,&old,&mut b)?;
+        assert_eq!(forward["targets"].as_array().ok_or("fixture")?.len(),1);
+        assert_eq!(forward["targets"][0]["operation"],"affected");
+        assert_eq!(forward["targets"][0]["oldKey"],affected);
+        assert_ne!(forward["targets"][0]["oldKey"],forward["targets"][0]["newKey"]);
+        assert_eq!(backward["targets"][0]["newKey"],forward["targets"][0]["oldKey"]);
+        assert_eq!(backward["targets"][0]["oldKey"],forward["targets"][0]["newKey"]);
+        assert_eq!(forward["evictionObserved"],false);
+        Ok(())
+    }
+
     #[test]
     fn cache_import_inspection_excludes_request_and_non_native_imports()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);

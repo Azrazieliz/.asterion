@@ -44,7 +44,17 @@ pub(super) fn inspect(session:&NativeSession,work:&Work,configuration:&Value,q:&
         return Err("E_STALE: D18 actual independent policy differs from the original release".into());
     }
     let _plan=session.reserve_external(crate::native_program::value_bytes(&plan,b.limits.memory_bytes,0)?)?;
-    learned_projector::d18_candidate(session,configuration,&plan,&state,b)?;
+    let promotion_targets=learned_projector::d18_candidate(session,configuration,&plan,&state,b)?
+        .ok_or("E_EVIDENCE: exact learned D18 signed projection targets are required")?;
+    let mut rollback_targets=promotion_targets.clone();
+    for row in rollback_targets["targets"].as_array_mut().ok_or("E_INTEGRITY: exact native D18 target delta roster")?{
+        b.branch()?;
+        let old=row["oldKey"].take();let new=row["newKey"].take();row["oldKey"]=new;row["newKey"]=old;
+    }
+    if state["publication"]["projectionCacheTargetDelta"]!=promotion_targets||
+        rollback["projectionCacheTargetDelta"]!=rollback_targets{
+        return Err("E_INTEGRITY: independently reopened native projection target deltas differ from signed promotion and rollback state".into());
+    }
     let batch=observation::batch(&plan,&state,b)?;
     if batch["exact_results"][CHECK]!=true{return Err("E_EVIDENCE: D18 release lacks actual protected fixed and adaptive branch observations".into());}
     let batch:operative::evolution::EvaluationBatch=serde_json::from_value(batch)?;
@@ -88,6 +98,7 @@ pub(super) fn inspect(session:&NativeSession,work:&Work,configuration:&Value,q:&
         "namespace":owner,"revision":revision,"baseline":old,"candidate":candidate,"reviewDigest":review["reviewDigest"],
         "activeManifestChunk":session.source.reader.commit().manifest_digest.to_string(),"replays":replays,
         "adverseAllocation":adverse_id,"adverseRevision":adverse_revision,"adverseReviewDigest":adverse_digest,
+        "projectionCacheTargetDeltas":{"promotion":promotion_targets,"rollback":rollback_targets},
         "protectedReleaseReopened":true,"historicalAndCurrentServiceObserved":true,"sealedDetailsExposed":false,"canonicalWrite":false});
     b.output(&observed)?;observed["budget"]=b.receipt();
     Ok(observed)

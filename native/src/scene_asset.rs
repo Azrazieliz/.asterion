@@ -2863,6 +2863,47 @@ impl NativeAssetCache{
         check(c)?;self.frame=Some((cache_key,Arc::clone(&frame)));Ok(frame)
     }
     pub(crate) fn preparation_state(&self)->Value{json!({"compiledScene":self.asset.is_some(),"rasterFrame":self.frame.is_some()})}
+    pub(crate) fn empty_preparation_evidence()->Value{
+        json!({"compiledSource":null,"raster":null})
+    }
+    /// Observe actual retained native scene/raster cache entries, not a second
+    /// producer pass or a caller assertion. This is CPU renderer workspace
+    /// evidence; it does not describe Vulkan tensor compilation or driver memory.
+    pub(crate) fn preparation_evidence(&self,b:&mut crate::operative::Budget<'_>)->Result<Value>{
+        use sha2::{Digest,Sha256};
+        let scene=self.asset.as_ref().map(|(_,asset)|asset.source.as_str());
+        let Some((_,frame))=&self.frame else{return Ok(json!({"compiledSource":scene,"raster":null}));};
+        if Some(frame.source.as_str())!=scene{
+            return Err("E_INTEGRITY: cached native raster does not bind its compiled scene".into());
+        }
+        let raster=&frame.rendered;
+        let pixels=usize::try_from(u64::from(raster.width)*u64::from(raster.height))?;
+        let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: cached native raster extent")?;
+        if pixels==0||raster.rgba.len()!=rgba_bytes||raster.depth.len()!=pixels||
+            raster.ids.len()!=pixels||raster.front_opacity.len()!=pixels{
+            return Err("E_INTEGRITY: exact native cached raster plane extents".into());
+        }
+        let work=(pixels as u64).checked_mul(16).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: cached native raster witness work")?;
+        b.charge(work,0)?;
+        let mut rgba=Sha256::new();let mut depth=Sha256::new();
+        let mut face=Sha256::new();let mut front=Sha256::new();
+        for row in raster.rgba.chunks(16384){b.check()?;rgba.update(row);}
+        for row in raster.front_opacity.chunks(4096){b.check()?;front.update(row);}
+        let mut encoded=[0u8;4096];
+        for row in raster.depth.chunks(1024){
+            b.check()?;
+            for (dst,src) in encoded.chunks_exact_mut(4).zip(row){dst.copy_from_slice(&src.to_bits().to_le_bytes());}
+            depth.update(&encoded[..row.len()*4]);
+        }
+        for row in raster.ids.chunks(1024){
+            b.check()?;
+            for (dst,src) in encoded.chunks_exact_mut(4).zip(row){dst.copy_from_slice(&src.to_le_bytes());}
+            face.update(&encoded[..row.len()*4]);
+        }
+        Ok(json!({"compiledSource":scene,"raster":{"extent":[raster.width,raster.height],
+            "rgbaSha256":format!("{:x}",rgba.finalize()),"depthF32LeSha256":format!("{:x}",depth.finalize()),
+            "faceU32LeSha256":format!("{:x}",face.finalize()),"frontOpacitySha256":format!("{:x}",front.finalize())}}))
+    }
     pub fn clear(&mut self){self.asset=None;self.frame=None;}
 }
 
@@ -3139,6 +3180,35 @@ mod tests{
                     {"component":"acted","material":0,"property":"base-color-linear-rgb","interpolation":"smooth-c1","values":[[1.,0.,0.],[0.,0.,1.],[1.,0.,0.]]},
                     {"component":"acted","material":0,"property":"blend-opacity","interpolation":"linear","values":[[1.],[0.5],[1.]]},
                     {"component":"acted","material":0,"property":"emissive-linear-rgb","interpolation":"smooth-c1","values":[[0.,0.,0.],[0.,0.,0.25],[0.,0.,0.]]}]}}})
+    }
+    #[test]
+    fn actual_cpu_scene_cache_eviction_rebuilds_every_raster_plane()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=crate::operative::Budget::new(crate::operative::Limits::default(),&cancel);
+        let budget=RenderBudget::default();
+        let data=json!({"materials":[{"baseColor":[0.5,0.2,0.1,1.],"doubleSided":true}],
+            "components":[{"id":"test","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],
+                "triangles":[[0,1,2]],"material":0}]});
+        let view=NativeView::from_value(&json!({"camera":{"projection":"perspective","position":[0.,0.,3.],
+            "target":[0.,0.,0.],"up":[0.,1.,0.],"near":0.01,"far":10.,"verticalFovDegrees":55.}}))?;
+        let mut cache=NativeAssetCache::default();
+        let asset=cache.load_mesh("exact-native-fixture",&data,json!({}),&budget,&cancel)?;
+        // Before the ordinary viewport runs, only the prepared scene exists.
+        assert!(cache.preparation_evidence(&mut b)?["raster"].is_null());
+        let frame=cache.frame("exact-native-fixture",&asset,24,16,&view,&budget,&cancel)?;
+        let first=cache.preparation_evidence(&mut b)?;
+        let pick=asset.pick(&frame,12,8,&cancel)?;
+        assert!(pick["selection"].is_object());
+        assert_eq!(first["raster"]["extent"],json!([24,16]));
+        assert_eq!(first["raster"]["rgbaSha256"],hash(frame.rgba()));
+        assert_eq!(first["compiledSource"],pick["source"]);
+        drop(frame);drop(asset);cache.clear();
+        assert_eq!(cache.preparation_evidence(&mut b)?,NativeAssetCache::empty_preparation_evidence());
+        let asset=cache.load_mesh("exact-native-fixture",&data,json!({}),&budget,&cancel)?;
+        let frame=cache.frame("exact-native-fixture",&asset,24,16,&view,&budget,&cancel)?;
+        assert_eq!(cache.preparation_evidence(&mut b)?,first);
+        assert_eq!(asset.pick(&frame,12,8,&cancel)?,pick);
+        Ok(())
     }
     #[test]
     fn actual_material_mode_displays_mapped_base_and_pick_reads_live_optics() -> Result<()>{

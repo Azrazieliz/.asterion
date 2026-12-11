@@ -360,7 +360,7 @@ impl NativeSession{
 
     pub(super) fn learning_promote(&mut self,_work:&Work,configuration:&Value,plan:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
         if configuration["automaticPublication"]!=true{state["pending"]=json!("Independent review completed; the exact candidate awaits its owner publication grant.");return Ok(());}
-        learned_projector::d18_candidate(self,configuration,plan,state,b)?;
+        let projection_targets=learned_projector::d18_candidate(self,configuration,plan,state,b)?;
         let candidate=state["candidate"].clone();let owner=self.source.namespace().to_owned();let baseline=operative::field(state,"baseline")?.to_owned();
         let revision=operative::field(&candidate,"revision")?.to_owned();let key=self.signing.as_ref().ok_or("E_AUTHORITY: actual owner publication signer")?.clone();
         let body=json!({"namespace":owner,"baseline":baseline,"candidate":revision,"policyDigest":operative::digest("release-policy",&plan["releasePolicy"])?,
@@ -429,6 +429,7 @@ impl NativeSession{
             crate::native_construct::publish_candidate_metered(&request,cancel,b)?
         }};
         state["phase"]=json!("published");state["canonicalPublication"]=json!(true);state["publication"]=published;
+        if let Some(targets)=projection_targets{state["publication"]["projectionCacheTargetDelta"]=targets;}
         self.pinned_sources.insert((owner.clone(),baseline),self.source.reader.clone());
         match memory::open_reader(&self.path,Some(&revision),false,&self.trust,0,b){
             Ok(reader)=>{

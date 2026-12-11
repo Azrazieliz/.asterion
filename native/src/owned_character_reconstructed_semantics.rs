@@ -64,6 +64,43 @@ fn anchored_view_pairs(anchor:&Value,views:&[View<'_>],spec:&Value,b:&mut Budget
     Ok(json!(result))
 }
 
+fn genesis_independent_originals(ancestry:&Value,raw:&[Value],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let measured=ancestry["measuredCapturePins"].as_array().filter(|v|!v.is_empty())
+        .ok_or("E_EVIDENCE: exact measured source ancestry for genesis semantics")?;
+    let hidden=ancestry["hiddenCaptures"].as_array().filter(|v|!v.is_empty())
+        .ok_or("E_EVIDENCE: exact independent hidden completion source ancestry for genesis semantics")?;
+    fn string(value:&Value)->Result<&str>{
+        value.as_str().filter(|v|!v.is_empty()).ok_or_else(||"E_EVIDENCE: exact retained original ancestry identity".into())
+    }
+    fn capture_keys(row:&Value)->Result<impl Iterator<Item=&Value>>{
+        let lineage=row["captureLineage"].as_array().filter(|v|!v.is_empty())
+            .ok_or("E_EVIDENCE: complete original semantic capture lineage")?;
+        Ok(["evidence","evidenceRoot","sourceWork","sourceGroup","sourceMediaSha256"].into_iter()
+            .filter_map(|k|row.get(k)).filter(|v|!v.is_null()).chain(lineage.iter())
+            .chain(["nativeDepth","nativeMask","nativeColor"].into_iter().flat_map(|key|
+                ["sourceRoot","sha256"].into_iter().filter_map(move |pin|row[key].get(pin)))))
+    }
+    let mut previous=BTreeSet::new();
+    for row in measured{
+        b.charge(32,c)?;b.reserve(96)?;previous.insert(string(row)?);
+    }
+    for row in hidden{
+        for key in capture_keys(row)?{
+            b.charge(32,c)?;b.reserve(96)?;previous.insert(string(key)?);
+        }
+    }
+    for row in raw{
+        for key in capture_keys(row)?.chain(std::iter::once(&row["surfaceAppearance"]["sourceMediaSha256"])){
+            let value=string(key)?;
+            b.charge(u64::try_from(value.len())?.checked_add(32).ok_or("E_LIMIT: actual semantic source ancestry comparison")?,c)?;
+            if previous.contains(value){
+                return Err("E_EVIDENCE: proper independent reconstructed semantic originals cannot reuse measured or hidden fit ancestry".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let scope=&candidate["reconstructionIdentity"];
     let frame=scope["frame"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual reconstructed native frame")?;
@@ -96,6 +133,9 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
                 ||original["surfaceAppearance"]["characterForm"]!=scope["characterForm"]{
                 return Err("E_EVIDENCE: each semantic original must independently observe the exact registered Character form, pose and bare configuration".into());
             }
+        }
+        if policy["editableSemanticSurface"]["creatorGenesis"]==true{
+            genesis_independent_originals(&request["creatorOriginalAncestors"],raw,b,c)?;
         }
         let (views,_)=registered_views(raw,policy,frame,source_component,None,None,b,c)?;
         // Observe all connected pieces in one depth order so a measured but

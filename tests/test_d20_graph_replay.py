@@ -5,7 +5,7 @@ from uuid import UUID
 import pytest
 
 from asterion.owned.contracts import OwnedFault
-from asterion.owned.d20_graph_replay import (EMBEDDING_PRIME, EMBEDDING_STEPS, KEY,
+from asterion.owned.d20_graph_replay import (BITMAP_EMPTY, EMBEDDING_PRIME, EMBEDDING_STEPS, KEY,
                                               METRIC, ORIGINAL, STAGES, verify_route)
 from asterion.owned.wp09_shared_trials import d20_candidate_trial
 
@@ -57,6 +57,17 @@ def test_d20_freezes_actual_e08_on_both_sides_of_physical_k07_eviction():
     from asterion.owned.d20_renderer_workspace import verify_route as verify_renderer
     assert verify_dispatch(request,row,trial["truth"])==dispatch
     assert verify_renderer(request,row,trial["truth"])==renderer
+    renderer_checks=trial["instruments"][METRIC]["specification"]["checks"]
+    assert {"actual":"/conventional/d20-independent-renderer-workspace/matchedOrdinaryRasterPlanes",
+            "literal":True,"relation":"equal"} in renderer_checks
+    complete=d20_candidate_trial(**args,graph_replay=graph,dispatch_cache=dispatch,renderer_workspace=renderer,
+                                 owned_parameter=weight,search_embedding_binding="independent-vector-eviction")
+    assert complete["workedObservations"]["actual_deleted_disposable_state"]==METRIC
+    measured=complete["instruments"][METRIC]["specification"]["checks"]
+    for path in ("/conventional/d20-independent-dispatch-cache/actualPhysicalDispatchIndexEvicted",
+                 "/conventional/d20-independent-renderer-workspace/matchedOrdinaryRasterPlanes",
+                 "/conventional/d20-independent-graph-replay/searchEmbeddingEvictedAndRebuilt"):
+        assert {"actual":path,"literal":True,"relation":"equal"} in measured
     from asterion.owned.d20_weight_observation import verify_route as verify_owned_weight
     assert verify_owned_weight(request,row,trial["truth"])==weight
     assert "actual_deleted_disposable_state" not in trial["workedObservations"]
@@ -88,7 +99,7 @@ def test_d20_freezes_actual_e08_on_both_sides_of_physical_k07_eviction():
     assert vector_trial["truth"]["D20Graph"]["searchEmbeddingBinding"]==vector_binding
     vector_steps=vector_request["experiments"]["candidate"]["steps"]
     vector_ids=[step["id"] for step in vector_steps]
-    expected=(EMBEDDING_PRIME,STAGES[0],*EMBEDDING_STEPS[:3],"delete",STAGES[1],EMBEDDING_STEPS[3])
+    expected=(EMBEDDING_PRIME,STAGES[0],*EMBEDDING_STEPS[:3],"delete","reopen-taxonomy",BITMAP_EMPTY,STAGES[1],EMBEDDING_STEPS[3])
     assert [vector_ids.index(identity) for identity in expected]==sorted(vector_ids.index(identity) for identity in expected)
     eviction=vector_steps[vector_ids.index(EMBEDDING_STEPS[1])]["request"]
     assert eviction=={"method":"searchEmbeddingCache","operation":"evict","hostBinding":vector_binding}

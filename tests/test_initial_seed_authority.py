@@ -26,6 +26,48 @@ class InitialSeedAuthorityTests(unittest.TestCase):
         self.assertIsNone(_initial_executable_tokenizer(
             {"native_entries": [{"entry": "tensor"}]}, None, 266, budget))
 
+    def test_primary_operations_are_distinct_lowered_routes(self):
+        from asterion.owned.initial_seed import _initial_primary_operations
+        entries = [{"operation": "model.second"}, {"operation": "model.first"}]
+        self.assertEqual(_initial_primary_operations({"native_entries": entries}),
+                         ["model.first", "model.second"])
+        with self.assertRaisesRegex(OwnedFault, "absent or repeated primary operations"):
+            _initial_primary_operations({"native_entries": [entries[0], entries[0]]})
+
+    def test_reopened_program_cannot_replace_the_acquired_typed_parameter_span(self):
+        from asterion.owned.contracts import Budget
+        from asterion.owned.independent_package import CborDocument, Limits, _head, _text
+        from asterion.owned.initial_seed import _initial_program_parameters
+
+        def integer(value):
+            return _head(0, value)
+
+        def array(*items):
+            return _head(4, len(items)) + b"".join(items)
+
+        def record(**fields):
+            pairs = sorted((_text(key), value) for key, value in fields.items())
+            return _head(5, len(pairs)) + b"".join(key + value for key, value in pairs)
+
+        def descriptor(byte):
+            reference = _head(6, 60003) + array(
+                _head(6, 60001) + _head(2, 32) + bytes([byte]) * 32, integer(6), integer(4))
+            return record(sha256=_text("a" * 64), bytes=integer(4), dtype=_text("<f4"),
+                          shape=array(integer(1)), chunks=array(reference), owned_name=_text("weights"))
+
+        def program(byte):
+            return record(encoder=record(parameters=record(weights=descriptor(byte))))
+
+        budget = Budget(1 << 20, 1 << 20, 1 << 20)
+        with CborDocument(descriptor(1), budget, Limits()) as admitted:
+            with CborDocument(program(1), budget, Limits()) as actual:
+                self.assertEqual(_initial_program_parameters(actual.root, {"weights": admitted.root}, budget),
+                                 {"weights"})
+            with CborDocument(program(2), budget, Limits()) as replaced:
+                with self.assertRaisesRegex(OwnedFault, "substitutes an acquired parameter"):
+                    _initial_program_parameters(replaced.root, {"weights": admitted.root}, budget)
+        self.assertEqual(budget.reservations, 0)
+
     def test_denies_ordinary_private_staging_without_all_separate_grants(self):
         class MustNotWrite:
             def prepare(self, *args):

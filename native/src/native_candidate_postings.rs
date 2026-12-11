@@ -12,6 +12,14 @@ struct Posting{
     not_exact:Vec<u64>,
     intervals:Vec<Value>,
 }
+// Canonical positive/interval postings and uncertainty postings are two
+// physical accelerators of the same signed roster. Neither is sufficient
+// alone to exclude a candidate; a missing half takes the exact cold path.
+#[derive(Serialize,Deserialize)]
+struct KnownPosting{values:BTreeMap<String,Vec<u64>>,intervals:Vec<Value>}
+#[derive(Serialize,Deserialize)]
+struct UncertainPosting{unknown:Vec<u64>,not_exact:Vec<u64>}
+
 fn set(words:&mut [u64],i:usize){words[i/64]|=1u64<<(i%64);}
 fn has(words:&[u64],i:usize)->bool{words[i/64]&(1u64<<(i%64))!=0}
 fn union(left:&mut [u64],right:&[u64],b:&mut Budget<'_>)->Result<()>{
@@ -434,6 +442,8 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         if key_size>working/2{return Err("E_RESOURCE_EXHAUSTED: canonical posting key projection".into());}
         b.charge(key_size.div_ceil(16)+1,0)?;
         let key=operative::digest("disposable-k07-postings/v1",&key_value)?;drop(key_value);
+        let known_key=operative::digest("disposable-k07-known-bitmap/v1",&json!(key))?;
+        let uncertain_key=operative::digest("disposable-k07-uncertainty-bitmap/v1",&json!(key))?;
         let (supported,unknown,incomplete,possible,intervals)=if sequential{
             let audit_bytes=(words as u64).checked_mul(32).ok_or("E_LIMIT: exhaustive audit words")?;
             if audit_bytes>working/4{return Err("E_RESOURCE_EXHAUSTED: exhaustive audit words".into());}
@@ -441,12 +451,22 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
             let intervals=sequential_intervals(&rows,working/4,b)?;
             (supported,unknown,incomplete,possible,intervals)
         }else{
-            let cached=match cache{Some(cache)=>cache.lookup::<Posting>(POSTINGS,&key,working/2,b)?,None=>None};
-            let posting=if let Some(posting)=cached{posting}else{
-                let posting=derive(&rows,family,terms,working/2,b)?;
-                if let Some(cache)=cache{cache.retain(POSTINGS,&key,&posting,working/2,b)?;}
-                posting
+            let cached=if let Some(cache)=cache{
+                if let Some(known)=cache.lookup::<KnownPosting>(POSTINGS,&known_key,working/4,b)?{
+                    cache.lookup::<UncertainPosting>(POSTINGS,&uncertain_key,working/4,b)?.map(|uncertain|(known,uncertain))
+                }else{None}
+            }else{None};
+            let (known,uncertain)=if let Some(pair)=cached{pair}else{
+                let Posting{values,unknown,not_exact,intervals}=derive(&rows,family,terms,working/2,b)?;
+                let known=KnownPosting{values,intervals};
+                let uncertain=UncertainPosting{unknown,not_exact};
+                if let Some(cache)=cache{
+                    cache.retain(POSTINGS,&known_key,&known,working/4,b)?;
+                    cache.retain(POSTINGS,&uncertain_key,&uncertain,working/4,b)?;
+                }
+                (known,uncertain)
             };
+            let posting=Posting{values:known.values,intervals:known.intervals,unknown:uncertain.unknown,not_exact:uncertain.not_exact};
             if posting.unknown.len()!=words||posting.not_exact.len()!=words{return Err("E_INTEGRITY: attested posting word extent".into());}
             let mut supported=vec![0u64;words];for term in &ids{if let Some(values)=posting.values.get(term){union(&mut supported,values,b)?;}}
             let mut possible=supported.clone();union(&mut possible,&posting.unknown,b)?;union(&mut possible,&posting.not_exact,b)?;
@@ -465,7 +485,8 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
                 }
             }
         }
-        let row=json!({"family":family,"key":key,"alternatives":alternatives,"supportedWords":supported,
+        let row=json!({"family":family,"key":key,
+            "bitmapKeys":{"known":known_key,"uncertain":uncertain_key},"alternatives":alternatives,"supportedWords":supported,
             "unknownWords":unknown,"incompleteOrUncertifiedWords":incomplete,"viableWords":possible,
             "intervalPostings":intervals,"wordOrder":"first-candidate-is-bit-zero",
             "hardExclusionAuthorized":proof.is_some(),

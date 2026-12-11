@@ -76,15 +76,24 @@ public final class PackageView extends View implements AutoCloseable {
             if(!closed)picker.choose(mime,name,uri->{if(!closed)selection.selected(uri);});
         };
     }
-    /** Deliver a previously authorized independent same-canvas restoration
-     * review supplied by the opening host. This does not create review
-     * evidence, contact a reviewer, or grant access to either artifact. A
-     * return of true means verification was queued, not that it passed. */
+    /** Read the exact visible raw/candidate handles for an independent host
+     * review. This is observation only, not a read or scoring grant. */
+    public String retainedRefinementReviewCohort()throws org.json.JSONException{
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())
+            throw new IllegalStateException("Retained comparison observation belongs to the view thread");
+        JSONObject cohort=closed||resultPane==null?null:resultPane.retainedRefinementReviewCohort();
+        return cohort==null?null:cohort.toString();
+    }
+    /** Deliver previously authorized independent same-canvas restoration
+     * proof for one exact pair or all alternatives in the active cohort.
+     * This creates no evidence or grant. True means queued, not passed. */
     public boolean applyAuthorizedRefinementReview(String signedSelectionRequest)throws Exception {
         if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())
             throw new IllegalStateException("Retained comparison delivery belongs to the view thread");
-        if(closed||resultPane==null||signedSelectionRequest==null||signedSelectionRequest.length()>24_576)return false;
-        return resultPane.applyAuthorizedRefinement(new JSONObject(signedSelectionRequest));
+        if(closed||resultPane==null||signedSelectionRequest==null||signedSelectionRequest.length()>98_304)return false;
+        JSONObject request=new JSONObject(signedSelectionRequest);
+        if(!"selectIndependentRefinementSet".equals(request.optString("operation"))&&signedSelectionRequest.length()>24_576)return false;
+        return resultPane.applyAuthorizedRefinement(request);
     }
     public void setFrameObserver(FrameObserver observer){
         if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())throw new IllegalStateException("Frame observation belongs to the view thread");
