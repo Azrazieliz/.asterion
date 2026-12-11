@@ -120,6 +120,14 @@ pub(crate) fn canonical_count_metered(value:&Value,charge:&mut impl FnMut(u64)->
     let mut count=Count::default();
     canonical_write_metered(value,&mut count,charge)?;Ok(count.0)
 }
+fn request_digest_prefix(domain:&str,extent:u64)->Sha256{
+    let mut hash=Sha256::new();
+    hash.update(b"ASTERION/request/v1\0");
+    hash.update((domain.len() as u64).to_le_bytes());
+    hash.update(domain.as_bytes());
+    hash.update(extent.to_le_bytes());
+    hash
+}
 /// Hash and transfer the same exact canonical bytes in one pass. Callers
 /// writing persistent output must stage it privately until this returns.
 pub(crate) fn digest_write_metered<W:std::io::Write>(domain:&str,value:&Value,extent:u64,output:W,
@@ -132,10 +140,7 @@ pub(crate) fn digest_write_metered<W:std::io::Write>(domain:&str,value:&Value,ex
         }
         fn flush(&mut self)->std::io::Result<()>{self.output.flush()}
     }
-    let mut hash=Sha256::new();
-    hash.update(b"ASTERION/request/v1\0");
-    hash.update((domain.len() as u64).to_le_bytes());hash.update(domain.as_bytes());hash.update(extent.to_le_bytes());
-    let mut writer=HashWrite{hash,output,left:extent};
+    let mut writer=HashWrite{hash:request_digest_prefix(domain,extent),output,left:extent};
     canonical_write_metered(value,&mut writer,charge)?;
     if writer.left!=0{return Err("E_INTEGRITY: canonical output did not match its admitted extent".into());}
     Ok(format!("{:x}", writer.hash.finalize()))

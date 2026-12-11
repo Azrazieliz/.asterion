@@ -14,6 +14,18 @@ fn proof(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_
     let digest=operative::digest_metered(domain,body,&mut |work|b.charge(work,0))?;
     Ok(json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}))
 }
+fn verify_work_body(trust:&TrustedKeys,owner:&str,envelope:&Value,other_resident:u64,b:&mut Budget<'_>)->Result<()>{
+    let extent=crate::native_program::value_bytes(envelope,b.limits.memory_bytes,0)?;
+    let scratch=operative::canonical_scratch(&envelope["body"],&mut |work|b.charge(work,0))?;
+    if extent.checked_add(other_resident).and_then(|n|n.checked_add(scratch)).and_then(|n|n.checked_add(8192))
+        .is_none_or(|n|n>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: signed checkpoint verification workspace".into());
+    }
+    b.charge(6_400_000,0)?;
+    verify_statement_with(trust,owner,&envelope["proof"],
+        ||operative::digest_metered("learning-cycle-state",&envelope["body"],&mut |work|b.charge(work,0)))?;
+    Ok(())
+}
 fn identifier(text:&str)->Result<()> {
     if text.is_empty()||text.len()>128||!text.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){
         return Err("E_IDENTITY: bounded learning cycle identity".into());
@@ -93,7 +105,9 @@ impl Work{
             return Err("E_PERMISSION: guarded numerical rollback requires an explicit host grant and exact current sequence".into());
         }
         let pin=operative::field(q,"stateDigest")?;
-        let historical=self.load_pin(pin,owner,trust,b)?;
+        let current_extent=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
+        let remaining=b.limits.memory_bytes.checked_sub(current_extent).ok_or("E_RESOURCE_EXHAUSTED: rollback CURRENT and historical state")?;
+        let historical=b.with_memory_cap(remaining,|b|self.load_pin(pin,owner,trust,b))?;
         let previous=historical["sequence"].as_u64().ok_or("E_INTEGRITY: rollback state sequence")?;
         let current=state["sequence"].as_u64().ok_or("E_INTEGRITY: current state sequence")?;
         if previous>=current||historical["phase"]!="owned-acquisition"||!historical["acquisitionCheckpoint"].is_object()||
@@ -114,13 +128,9 @@ impl Work{
     }
     fn load_pin(&self,pin:&str,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
         if Digest::from_str(pin)?.to_string()!=pin{return Err("E_ENCODING: exact learning state digest".into());}
-        let mut envelope=operative::transactions::read_json_bounded(&self.root.join(format!("state-{pin}.json")),self.maximum,b)?;
-        let extent=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
-        b.charge(extent.checked_mul(4).and_then(|n|n.checked_add(6_400_000)).ok_or("E_LIMIT: signed checkpoint admission work")?,0)?;
-        if operative::digest("learning-cycle-envelope",&envelope)?!=pin||envelope["body"]["owner"]!=owner{
-            return Err("E_INTEGRITY: learning checkpoint authority or content changed".into());
-        }
-        verify_statement(trust,owner,"learning-cycle-state",&envelope["body"],&envelope["proof"])?;
+        let mut envelope=operative::transactions::read_pinned_json_bounded(&self.root.join(format!("state-{pin}.json")),self.maximum,"learning-cycle-envelope",pin,b)?;
+        if envelope["body"]["owner"]!=owner{return Err("E_INTEGRITY: learning checkpoint owner changed".into());}
+        verify_work_body(trust,owner,&envelope,0,b)?;
         Ok(envelope["body"].take())
     }
     /// An explicitly granted host retention policy may retire old numerical
@@ -139,6 +149,10 @@ impl Work{
         let mut protected=BTreeSet::<String>::new();
         let mut history=BTreeMap::<u64,BTreeSet<String>>::new();let mut scanned=0u64;let mut index_bytes=0u64;
         let index_limit=b.limits.memory_bytes/8;
+        let current_extent=crate::native_program::value_bytes(current,b.limits.memory_bytes,0)?;
+        let resident=current_extent.checked_add(index_limit).ok_or("E_LIMIT: historical state and reference index")?;
+        let historical_workspace=b.limits.memory_bytes.checked_sub(resident)
+            .ok_or("E_RESOURCE_EXHAUSTED: CURRENT and protected history index leave no verification workspace")?;
         fn collect(root:&Path,value:&Value,out:&mut BTreeSet<String>,index:&mut u64,limit:u64,b:&mut Budget<'_>,depth:usize)->Result<()>{
             b.branch()?;if depth>128{return Err("E_LIMIT: historical acquisition reference depth".into());}
             if let Some(fields)=value.as_object(){
@@ -162,16 +176,15 @@ impl Work{
             let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work entry".into());}
             let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning history file name")?;
             let Some(pin)=name.strip_prefix("state-").and_then(|n|n.strip_suffix(".json"))else{continue};
-            Digest::from_str(pin)?;let envelope=operative::transactions::read_json_bounded(&entry.path(),self.maximum,b)?;
-            let extent=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
-            if extent>b.limits.memory_bytes.saturating_sub(index_bytes)/4{return Err("E_RESOURCE_EXHAUSTED: historical state verification workspace".into());}
-            b.charge(extent.checked_mul(4).and_then(|n|n.checked_add(6_400_000)).ok_or("E_LIMIT: authenticated history work")?,0)?;
+            Digest::from_str(pin)?;
+            let envelope=b.with_memory_cap(historical_workspace,|b|
+                operative::transactions::read_pinned_json_bounded(&entry.path(),self.maximum,"learning-cycle-envelope",pin,b))?;
             let body=&envelope["body"];
-            if operative::digest("learning-cycle-envelope",&envelope)?!=pin||body["owner"]!=owner||body["id"]!=current["id"]||
+            if body["owner"]!=owner||body["id"]!=current["id"]||
                 body["requestDigest"]!=current["requestDigest"]||body["planDigest"]!=current["planDigest"]{
                 return Err("E_INTEGRITY: history changed; no numerical spans may be retired".into());
             }
-            verify_statement(trust,owner,"learning-cycle-state",body,&envelope["proof"])?;
+            verify_work_body(trust,owner,&envelope,resident,b)?;
             let old_sequence=body["sequence"].as_u64().ok_or("E_INTEGRITY: historical sequence")?;
             // Any other candidate, materialization, evidence or authority
             // reference is preserved even in an older signed envelope.
@@ -588,6 +601,12 @@ mod numerical_rollback_fixture{
         assert!(persist_work_envelope(write_staging(&different),&path,actual.len()as u64,&mut b).is_err());
         assert_eq!(std::fs::read(&path).unwrap(),actual);
         assert_eq!(work.current_pin(&mut b).unwrap().unwrap(),pin);
+        // Even a well-formed file cannot take the immutable filename of a
+        // different signed generation. The original source reopens intact.
+        let alternate="0".repeat(64);
+        std::fs::write(work.root.join(format!("state-{alternate}.json")),&actual).unwrap();
+        assert!(work.load_pin(&alternate,&owner,&trust,&mut b).is_err());
+        assert!(work.load_pin(&pin,&owner,&trust,&mut b).is_ok());
     }
     #[test]
     fn signed_current_rollback_restores_actual_optimizer_and_sampler_then_resumes(){

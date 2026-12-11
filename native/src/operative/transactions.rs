@@ -110,11 +110,27 @@ impl<'de> serde::de::Visitor<'de> for SizeVisitor<'_,'_,'_>{
     }
 }
 pub(crate) fn read_json_bounded(path:&Path,cap:u64,b:&mut Budget<'_>)->Result<Value>{
+    let (bytes,_)=read_journal_bytes(path,cap,None,b)?;
+    decode_json_bounded(&bytes,b)
+}
+
+/// Verify the immutable filename against the very bytes read under the
+/// caller's journal allowance. The ordinary canonical comparison still
+/// validates those bytes before making the decoded envelope available.
+pub(crate) fn read_pinned_json_bounded(path:&Path,cap:u64,domain:&str,pin:&str,b:&mut Budget<'_>)->Result<Value>{
+    let (bytes,observed)=read_journal_bytes(path,cap,Some(domain),b)?;
+    if observed.as_deref()!=Some(pin){return Err("E_INTEGRITY: immutable journal content changed".into());}
+    decode_json_bounded(&bytes,b)
+}
+
+fn read_journal_bytes(path:&Path,cap:u64,domain:Option<&str>,b:&mut Budget<'_>)->Result<(Vec<u8>,Option<String>)>{
+    use sha2::Digest;
     b.check()?;let mut file=File::open(path)?;let metadata=file.metadata()?;let size=metadata.len();
     if !metadata.is_file()||size>cap||size>b.limits.read_bytes.saturating_sub(b.read_bytes)||size.checked_mul(2).and_then(|n|n.checked_add(8192)).is_none_or(|n|n>b.limits.memory_bytes){
         return Err("E_RESOURCE_EXHAUSTED: journal read/memory grant".into());
     }
     let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size)?)?;
+    let mut fingerprint=domain.map(|name|super::request_digest_prefix(name,size));
     let mut block=[0u8;8192];
     while (bytes.len() as u64)<size{
         let remaining=usize::try_from(size-bytes.len() as u64)?;let part=remaining.min(block.len());
@@ -122,10 +138,14 @@ pub(crate) fn read_json_bounded(path:&Path,cap:u64,b:&mut Budget<'_>)->Result<Va
         // or a short record does not turn attempted input into free work.
         b.charge((part as u64).div_ceil(64)+1,part as u64)?;
         file.read_exact(&mut block[..part])?;
+        if let Some(hash)=&mut fingerprint{
+            b.charge((part as u64).div_ceil(32)+1,0)?;
+            hash.update(&block[..part]);
+        }
         bytes.extend_from_slice(&block[..part]);
     }
     if file.metadata()?.len()!=size{return Err("E_CONFLICT: immutable journal extent changed during read".into());}
-    decode_json_bounded(&bytes,b)
+    Ok((bytes,fingerprint.map(|hash|format!("{:x}",hash.finalize()))))
 }
 /// A nonmaterializing JSON shape admission. The result conservatively covers
 /// owned scalar/string/container slots; the parse scratch is admitted against

@@ -288,12 +288,15 @@ fn merge_native(before:&cbor::Value,after:&Value)->Result<cbor::Value>{
     }
 }
 pub(crate) fn verify_statement(trust:&TrustedKeys,issuer:&str,domain:&str,body:&Value,proof:&Value)->Result<String>{
+    verify_statement_with(trust,issuer,proof,||operative::digest(domain,body))
+}
+fn verify_statement_with(trust:&TrustedKeys,issuer:&str,proof:&Value,fingerprint:impl FnOnce()->Result<String>)->Result<String>{
     let namespace=NamespaceId::from_str(issuer)?;
     let key=decode_hex::<32>(operative::field(proof,"publicKey")?)?;
     if trust.revoked.contains(&key)||!trust.keys.get(&namespace).is_some_and(|keys|keys.contains(&key)){
         return Err("E_AUTHORITY: signed statement issuer is not trusted".into());
     }
-    let fingerprint=operative::digest(domain,body)?;
+    let fingerprint=fingerprint()?;
     let signature=ed25519_dalek::Signature::from_bytes(&decode_hex::<64>(operative::field(proof,"signature")?)?);
     ed25519_dalek::VerifyingKey::from_bytes(&key)?.verify_strict(fingerprint.as_bytes(),&signature)?;
     Ok(fingerprint)
