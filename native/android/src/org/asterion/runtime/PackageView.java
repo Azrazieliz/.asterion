@@ -74,6 +74,16 @@ public final class PackageView extends View implements AutoCloseable {
             if(!closed)picker.choose(mime,name,uri->{if(!closed)selection.selected(uri);});
         };
     }
+    /** Deliver a previously authorized independent same-canvas restoration
+     * review supplied by the opening host. This does not create review
+     * evidence, contact a reviewer, or grant access to either artifact. A
+     * return of true means verification was queued, not that it passed. */
+    public boolean applyAuthorizedRefinementReview(String signedSelectionRequest)throws Exception {
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())
+            throw new IllegalStateException("Retained comparison delivery belongs to the view thread");
+        if(closed||resultPane==null||signedSelectionRequest==null||signedSelectionRequest.length()>24_576)return false;
+        return resultPane.applyAuthorizedRefinement(new JSONObject(signedSelectionRequest));
+    }
     public void setFrameObserver(FrameObserver observer){
         if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())throw new IllegalStateException("Frame observation belongs to the view thread");
         frameObserver=observer;reportedFrame=0;invalidate();
@@ -1031,9 +1041,12 @@ public final class PackageView extends View implements AutoCloseable {
     private final class TaskPanel{
         final String id;final android.widget.TextView text;final AlertDialog dialog;final android.widget.Button proceed,pause,cancel;
         volatile boolean continuing=false,active=true,running=false;String rendered="";
-        final JSONObject comparisonBase;
+        final JSONObject comparisonBase,restorationCorrection;
         TaskPanel(JSONObject initial,JSONObject comparisonBase)throws Exception{
             this.comparisonBase=comparisonBase;
+            JSONObject correction=initial.optJSONObject("correction");
+            restorationCorrection=comparisonBase!=null&&correction!=null&&
+                "native-sparse-image-region-correction".equals(correction.optString("scope"))?correction:null;
             id=initial.getJSONObject("task").getString("id");android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
             text=conversationText("");layout.addView(text);proceed=taskButton("Continue",layout);pause=taskButton("Pause",layout);cancel=taskButton("Cancel task",layout);
             dialog=new AlertDialog.Builder(getContext()).setTitle("Retained production task").setView(layout).setNegativeButton("Close",null).create();
@@ -1048,6 +1061,7 @@ public final class PackageView extends View implements AutoCloseable {
             proceed.setEnabled(!running&&!terminal);pause.setEnabled(!terminal);cancel.setEnabled(!terminal);
             if(state.equals("completed")&&!rendered.equals(task.optString("checkpoint"))){rendered=task.optString("checkpoint");worker.execute(()->{try{JSONObject output=taskRequest(id,"result");
                 JSONObject displayed=comparisonBase==null?output:new JSONObject().put("previousResult",comparisonBase).put("currentResult",output);
+                if(restorationCorrection!=null)displayed.put("retainedRasterCorrection",restorationCorrection);
                 post(()->showTaskOutputs(displayed));}catch(Exception e){post(()->taskError(e));}});}
         }
         void advance(boolean resume){if(running||closed||!active)return;continuing=true;running=true;proceed.setEnabled(false);

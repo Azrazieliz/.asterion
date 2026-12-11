@@ -42,6 +42,9 @@ final class NativeResultPane {
     private final java.util.function.Consumer<JSONObject> openCorrection;
     private final java.util.function.Consumer<JSONObject> openAudioForm,openPromotion,observeRetainedAudio;
     private JSONObject currentOutput;
+    private JSONObject restorationRaw,restorationCandidate;
+    private int restorationRawIndex=-1,restorationCandidateIndex=-1,restorationAutomaticIndex=-1,restorationReviewGeneration;
+    private TextView restorationStatus;
     private JSONObject exactResult(JSONObject handle){
         try{return retainedResults.get(key(handle,"object"));}catch(Exception e){return null;}
     }
@@ -138,6 +141,90 @@ final class NativeResultPane {
         }
         return a>=0&&b>=0?new int[]{a,b}:null;
     }
+    private static boolean rasterRestoration(JSONObject correction){
+        return correction!=null&&!correction.optBoolean("canonicalPublication",true)&&
+            "native-sparse-image-region-correction".equals(correction.optString("scope"))&&correction.optJSONObject("rawBaseline")!=null;
+    }
+    private int indexOfExactOutput(JSONObject handle)throws Exception{
+        if(handle==null||handle.optBoolean("hostView")||handle.optBoolean("outputView"))return -1;
+        String exact=key(handle,"object");
+        for(int i=0;i<objects.size();i++)if(exact.equals(key(objects.get(i),"object")))return i;
+        return -1;
+    }
+    private static boolean sameRetainedResult(JSONObject expected,JSONObject actual){
+        if(expected==null||actual==null)return false;
+        for(String field:new String[]{"namespace","revision","object"}){
+            String value=expected.optString(field);
+            if(value.isEmpty()||!value.equals(actual.optString(field)))return false;
+        }
+        return true;
+    }
+    private void prepareRestorationPair(JSONObject wrapper,JSONObject previous,JSONObject current)throws Exception{
+        if(previous==null)return;
+        JSONObject correction=wrapper.optJSONObject("retainedRasterCorrection");
+        if(correction==null)correction=current.optJSONObject("correction");
+        if(!rasterRestoration(correction))return;
+        JSONObject raw=correction.getJSONObject("rawBaseline");
+        JSONArray before=previous.optJSONArray("outputs"),after=current.optJSONArray("outputs");
+        if(before==null||after==null||after.length()!=1)return;
+        boolean present=false;
+        for(int i=0;i<before.length();i++)if(sameRetainedResult(raw,before.optJSONObject(i))){present=true;break;}
+        JSONObject candidate=after.optJSONObject(0);
+        if(!present||candidate==null||sameRetainedResult(raw,candidate)||
+            !raw.getString("namespace").equals(candidate.optString("namespace"))||
+            !raw.getString("revision").equals(candidate.optString("revision")))return;
+        int originalIndex=indexOfExactOutput(raw),candidateIndex=indexOfExactOutput(candidate);
+        if(originalIndex<0||candidateIndex<0)return;
+        restorationRaw=raw;restorationCandidate=candidate;
+        restorationRawIndex=originalIndex;restorationCandidateIndex=candidateIndex;restorationAutomaticIndex=originalIndex;
+    }
+    /** Consume already signed proof for this visible comparison only. An
+     * independent reviewer, never the producer or this pane, issues it. */
+    boolean applyAuthorizedRefinement(JSONObject offered)throws Exception{
+        if(!open||restorationRaw==null||slots.isEmpty())return false;
+        if(!"nativeResultCorrection".equals(offered.optString("method"))||
+            !"selectIndependentRefinement".equals(offered.optString("operation"))||
+            !sameRetainedResult(restorationRaw,offered)||
+            !restorationCandidate.getString("object").equals(offered.optString("candidateObject")))return false;
+        JSONObject request=pin(restorationRaw,"nativeResultCorrection").put("operation","selectIndependentRefinement")
+            .put("object",restorationRaw.getString("object")).put("candidateObject",restorationCandidate.getString("object"))
+            .put("refinementPolicy",offered.getJSONObject("refinementPolicy")).put("refinementReview",offered.getJSONObject("refinementReview"))
+            .put("updateViewSelection",false);
+        final String wire=request.toString();
+        final Slot first=slots.get(0);
+        if(first.selection.getSelectedItemPosition()!=restorationAutomaticIndex)return false;
+        final int generation=++restorationReviewGeneration;
+        worker.execute(()->{try{
+            JSONObject response=new JSONObject(file.request(wire));
+            if(!"asterion.retained-raster-refinement-selection/1".equals(response.optString("schema"))||
+                response.optBoolean("canonicalPublication",true)||!sameRetainedResult(restorationRaw,response.optJSONObject("rawBaseline"))||
+                !sameRetainedResult(restorationCandidate,response.optJSONObject("candidate"))||
+                !restorationRaw.getString("sha256").equals(response.getJSONObject("rawBaseline").getString("sha256"))||
+                !restorationRaw.getString("resource").equals(response.getJSONObject("rawBaseline").getString("resource")))
+                throw new IOException("The independent review returned a different retained comparison.");
+            boolean choseCandidate=response.getBoolean("candidateSelected");
+            JSONObject expected=choseCandidate?restorationCandidate:restorationRaw;
+            if(!sameRetainedResult(expected,response.optJSONObject("selected"))||
+                !sameRetainedResult(expected,response.optJSONObject("selection")))
+                throw new IOException("The native review did not select either exact comparison member.");
+            ui.post(()->{if(open&&generation==restorationReviewGeneration&&
+                first.selection.getSelectedItemPosition()==restorationAutomaticIndex){
+                restorationAutomaticIndex=choseCandidate?restorationCandidateIndex:restorationRawIndex;
+                first.selection.setSelection(restorationAutomaticIndex);
+                if(compareVisible&&slots.size()>1&&slots.get(1).selection.getSelectedItemPosition()==restorationAutomaticIndex)
+                    slots.get(1).selection.setSelection(choseCandidate?restorationRawIndex:restorationCandidateIndex);
+                restorationStatus.setText(choseCandidate?"Independent comparison verified restoration improvement. Original retained.":"Original kept: the restoration did not meet the comparison criteria.");
+            }});
+        }catch(Exception unverified){ui.post(()->{
+            if(open&&generation==restorationReviewGeneration&&first.selection.getSelectedItemPosition()==restorationAutomaticIndex){
+                restorationAutomaticIndex=restorationRawIndex;
+                first.selection.setSelection(restorationRawIndex);
+                restorationStatus.setText("Original kept: independent restoration review could not be verified.");
+            }
+        });}});
+        return true;
+    }
+
     void open(JSONObject output)throws Exception{open(output,null);}
     void open(JSONObject output,java.util.function.Consumer<JSONObject> openSceneSave)throws Exception{
         JSONObject previous=output.optJSONObject("previousResult"),latest=output.optJSONObject("currentResult");
@@ -151,8 +238,16 @@ final class NativeResultPane {
         ScrollView scroll=new ScrollView(context);scroll.addView(form);
         for(JSONObject request:sceneSaves.values())form.addView(action("Save editable scene",()->openSceneSave.accept(request)));
         final int[] correctedPair=animationCorrectionPair(previous,current,objects);
+        if(correctedPair==null)prepareRestorationPair(output,previous,current);
+        if(restorationRaw!=null){
+            restorationStatus=new TextView(context);
+            restorationStatus.setText("Original is the default. No verified independent restoration comparison yet.");
+            restorationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            form.addView(restorationStatus);
+        }
         if(!objects.isEmpty()){
-            Slot first=new Slot(correctedPair==null?"Result A":"Original animation",correctedPair==null?0:correctedPair[0]);
+            Slot first=new Slot(correctedPair!=null?"Original animation":restorationRaw!=null?"Selected restoration result":"Result A",
+                correctedPair!=null?correctedPair[0]:restorationRawIndex>=0?restorationRawIndex:0);
             if(correctedPair!=null)first.selection.setEnabled(false);
             slots.add(first);form.addView(first.root);
             if(objects.size()>1){
@@ -162,7 +257,9 @@ final class NativeResultPane {
                 compare.setOnCheckedChangeListener((b,checked)->{
                     compareVisible=checked;
                     if(checked){if(secondary.getChildCount()==0){
-                        Slot second=new Slot(correctedPair==null?"Result B":"Corrected animation",correctedPair==null?1:correctedPair[1]);
+                        Slot second=new Slot(correctedPair==null?"Result B":"Corrected animation",
+                            correctedPair!=null?correctedPair[1]:restorationCandidateIndex>=0?
+                                (first.selection.getSelectedItemPosition()==restorationCandidateIndex?restorationRawIndex:restorationCandidateIndex):1);
                         if(correctedPair!=null)second.selection.setEnabled(false);
                         slots.add(second);secondary.addView(second.root);}
                         secondary.setVisibility(View.VISIBLE);linked.setVisibility(View.VISIBLE);if(correctedPair!=null)linked.setChecked(true);}
@@ -1479,6 +1576,7 @@ final class NativeResultPane {
             if(!open||correction==null||!correction.optBoolean("available")||nativeTarget==null||nativeTarget.optJSONArray("point")==null)return;
             pause();
             final JSONObject descriptor=correction,handle=currentHandle;
+            final JSONObject retainedBase=exactResult(handle),comparisonBase=retainedBase==null?currentOutput:retainedBase;
             final JSONArray point=nativeTarget.optJSONArray("point");
             JSONArray choices=descriptor.optJSONArray("choices");if(choices==null||choices.length()==0)return;
             LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
@@ -1507,10 +1605,10 @@ final class NativeResultPane {
                         .put("point",point).put("radius",pixels).put("instruction",requested);
                     JSONObject result=new JSONObject(file.request(request.toString()));
                     if(result.optJSONObject("correction")==null)throw new IOException("The native operation did not return a correction result.");
-                    JSONObject comparison=new JSONObject().put("previousResult",currentOutput).put("currentResult",result);
+                    JSONObject comparison=new JSONObject().put("previousResult",comparisonBase).put("currentResult",result);
                     boolean durable="asterion.action-task/1".equals(result.optString("protocol"))&&result.optJSONObject("task")!=null;
                     if("task".equals(choice.optString("execution"))&&!durable)throw new IOException("No actual durable correction task was admitted.");
-                    ui.post(()->{edit.dismiss();if(open){close();if(durable)startVariation.accept(result,currentOutput);else openCorrection.accept(comparison);}});
+                    ui.post(()->{edit.dismiss();if(open){close();if(durable)startVariation.accept(result,comparisonBase);else openCorrection.accept(comparison);}});
                 }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);failure.report(e);}});}});
             }));edit.show();
         }

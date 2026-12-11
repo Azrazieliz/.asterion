@@ -1116,12 +1116,16 @@ impl NativeSession{
             "canonicalPublication":false,"ownerAcceptance":"not-observed"});
         b.output(&answer)?;
         b.check()?;
-        if self.view_state["selected"] != selection {
-            for axis in ["detailScroll","imagePanX","imagePanY","palettePage","legendPage"] {
-                self.view_state[axis] = json!(0);
+        // A visible host may need to await this independent verification
+        // without changing a different view if the owner navigates meanwhile.
+        if q["updateViewSelection"] != false {
+            if self.view_state["selected"] != selection {
+                for axis in ["detailScroll","imagePanX","imagePanY","palettePage","legendPage"] {
+                    self.view_state[axis] = json!(0);
+                }
             }
+            self.view_state["selected"] = selection;
         }
-        self.view_state["selected"] = selection;
         Ok(answer)
     }
 
