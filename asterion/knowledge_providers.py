@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any, Mapping
 import json
 import math
+import os
 import re
+import stat
 import uuid
 
 from .owned.contracts import OwnedFault, canonical, digest
@@ -165,6 +167,48 @@ def native_study(study, records, *, mechanisms=()):
     return result
 
 
+def _local_source_stamp(status):
+    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
+
+
+def _pinned_local_evidence(path, size, expected, budget, *, retained):
+    """Authenticate ordinary binary evidence without retaining original bytes.
+
+    Original media paths are still carried for independently authenticated
+    native reads. Text and native descriptors keep their existing projections.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb", buffering=0) as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size != size:
+            fail("invalid_evidence", "Construction source extent differs from its manifest")
+        fingerprint, raw = sha256(), None
+        if retained:
+            budget.charge(work=size)
+            raw = stream.read(size)
+            if len(raw) != size:
+                fail("corrupt_evidence", "Construction source ended before its pinned extent")
+            fingerprint.update(raw)
+        else:
+            remaining = size
+            while remaining:
+                amount = min(remaining, 64 << 10)
+                budget.charge(work=amount)
+                block = stream.read(amount)
+                if len(block) != amount:
+                    fail("corrupt_evidence", "Construction original ended before its pinned extent")
+                fingerprint.update(block)
+                remaining -= amount
+                del block
+        budget.charge(work=1)
+        if stream.read(1):
+            fail("corrupt_evidence", "Construction source grew while reading")
+        after = os.fstat(stream.fileno())
+        if _local_source_stamp(before) != _local_source_stamp(after) or fingerprint.hexdigest() != expected:
+            fail("corrupt_evidence", "Construction source changed or differs from its hash pin")
+    return raw
+
+
 class FileEvidenceResolver:
     """Resolve only explicit, already acquired evidence manifests.
 
@@ -218,15 +262,15 @@ class FileEvidenceResolver:
             record = deepcopy(self.manifests[root])
             self.authorize(grant, record, "knowledge-construction")
             source_pin(record)
-            path = Path(record["path"])
-            size = path.stat().st_size
-            if size != record["bytes"] or size > self.maximum_bytes:
+            path = Path(record["path"]).resolve(strict=True)
+            size = record["bytes"]
+            if type(size) is not int or not 0 <= size <= self.maximum_bytes:
                 fail("invalid_evidence", "Construction source extent differs from its manifest", root=root)
-            budget.charge(work=size, reserve=size)
+            retained = record["mime"] in ("application/asterion-native+json", "text/markdown", "text/plain", "application/json")
+            working = size if retained else min(size, 64 << 10)
+            budget.charge(reserve=working + 1)
             try:
-                raw = path.read_bytes()
-                if sha256(raw).hexdigest() != record["sha256"]:
-                    fail("corrupt_evidence", "Construction source hash differs from its pin", root=root)
+                raw = _pinned_local_evidence(path, size, record["sha256"], budget, retained=retained)
                 record["root"] = root
                 if record["mime"] == "application/asterion-native+json":
                     record["native"] = json.loads(raw)
@@ -235,7 +279,7 @@ class FileEvidenceResolver:
                     record["text"] = raw.decode("utf-8")
                 output.append(record)
             finally:
-                budget.release(size)
+                budget.release(working + 1)
         return output
 
 
@@ -294,40 +338,49 @@ class AcquiredModelResolver:
         self.authorize(item.grant, admitted, "knowledge-owned-intelligence")
         root = Path(admitted["owned_model"]).resolve()
         path = root / "manifest.json"
-        size = path.stat().st_size
-        if size <= 0 or size > self.maximum_manifest_bytes:
-            fail("resource_exhausted", "Owned model manifest exceeds its declared inspection extent")
-        budget.charge(work=size, reserve=size)
-        try:
-            manifest = json.loads(path.read_bytes())
-            revision = digest(manifest)
-            if revision != admitted["revision"] or specification.get("revision", revision) != revision:
-                fail("stale_receipt", "Owned Knowledge model differs from its exact admitted manifest revision")
-            profile = admitted["profile"]
-            if manifest.get("origin") != "asterion-developed" or manifest.get("architecture", {}).get("profile") != profile:
-                fail("incompatible_closure", "Knowledge model lineage/profile differs from its actual owned source")
-            if manifest.get("state") not in ("trained_candidate", "accepted") or manifest.get("steps", 0) <= 0:
-                fail("unacquired", "Initialized or absent parameters cannot become Knowledge intelligence")
-            if not manifest.get("parameters") or not manifest.get("lineage") or not manifest.get("evidence_roots"):
-                fail("incomplete_closure", "Knowledge intelligence lacks actual acquired parameters and source lineage")
-            entries = deepcopy(specification.get("entries", ()))
-            if not entries:
-                fail("incomplete_closure", "Owned Knowledge model declares no actual inference entry")
-            for entry in entries:
-                if entry.get("entry") in ("sequence.decode", "sequence.encode"):
-                    if not admitted.get("tokenizer") or entry.get("tokenizer", admitted["tokenizer"]) != admitted["tokenizer"]:
-                        fail("incompatible_tokenizer", "Knowledge decoder tokenizer must match actual acquired model lineage")
-                    entry["tokenizer"] = deepcopy(admitted["tokenizer"])
-                    if entry["entry"] == "sequence.decode" and profile == "E09" and entry.get("root", "program") != "program":
-                        fail("incompatible_closure", "E09 Knowledge decoding must bind its actual native program sequence")
-                    if entry["entry"] == "sequence.decode" and profile == "E09":
-                        entry["root"] = "program"
-                if entry.get("public") and entry.get("export_policy") != item.objective["export_policy"]:
-                    fail("permission_denied", "Knowledge inference export differs from its actual owner policy")
-            return {"owned_model": str(root), "revision": revision, "profile": profile, "entries": entries,
-                    "registryIdentity": model, "lineage": deepcopy(manifest["lineage"])}
-        finally:
-            budget.release(size)
+        # This is the actual admitted authored/acquired topology. Bind the
+        # extent, contents and canonical revision on one regular descriptor.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb", buffering=0) as stream:
+            before = os.fstat(stream.fileno())
+            size = before.st_size
+            if not stat.S_ISREG(before.st_mode) or not 0 < size <= self.maximum_manifest_bytes:
+                fail("resource_exhausted", "Owned model manifest exceeds its declared regular-file inspection extent")
+            budget.charge(work=size, reserve=size + 1)
+            try:
+                raw = stream.read(size + 1)
+                if len(raw) != size or _local_source_stamp(before) != _local_source_stamp(os.fstat(stream.fileno())):
+                    fail("stale_receipt", "Owned model manifest changed during inspection")
+                manifest = json.loads(raw)
+                del raw
+            finally:
+                budget.release(size + 1)
+        revision = digest(manifest)
+        if revision != admitted["revision"] or specification.get("revision", revision) != revision:
+            fail("stale_receipt", "Owned Knowledge model differs from its exact admitted manifest revision")
+        profile = admitted["profile"]
+        if manifest.get("origin") != "asterion-developed" or manifest.get("architecture", {}).get("profile") != profile:
+            fail("incompatible_closure", "Knowledge model lineage/profile differs from its actual owned source")
+        if manifest.get("state") not in ("trained_candidate", "accepted") or manifest.get("steps", 0) <= 0:
+            fail("unacquired", "Initialized or absent parameters cannot become Knowledge intelligence")
+        if not manifest.get("parameters") or not manifest.get("lineage") or not manifest.get("evidence_roots"):
+            fail("incomplete_closure", "Knowledge intelligence lacks actual acquired parameters and source lineage")
+        entries = deepcopy(specification.get("entries", ()))
+        if not entries:
+            fail("incomplete_closure", "Owned Knowledge model declares no actual inference entry")
+        for entry in entries:
+            if entry.get("entry") in ("sequence.decode", "sequence.encode"):
+                if not admitted.get("tokenizer") or entry.get("tokenizer", admitted["tokenizer"]) != admitted["tokenizer"]:
+                    fail("incompatible_tokenizer", "Knowledge decoder tokenizer must match actual acquired model lineage")
+                entry["tokenizer"] = deepcopy(admitted["tokenizer"])
+                if entry["entry"] == "sequence.decode" and profile == "E09" and entry.get("root", "program") != "program":
+                    fail("incompatible_closure", "E09 Knowledge decoding must bind its actual native program sequence")
+                if entry["entry"] == "sequence.decode" and profile == "E09":
+                    entry["root"] = "program"
+            if entry.get("public") and entry.get("export_policy") != item.objective["export_policy"]:
+                fail("permission_denied", "Knowledge inference export differs from its actual owner policy")
+        return {"owned_model": str(root), "revision": revision, "profile": profile, "entries": entries,
+                "registryIdentity": model, "lineage": deepcopy(manifest["lineage"])}
 
 
 def parse_concept_source(text, pin):

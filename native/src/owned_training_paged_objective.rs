@@ -20,6 +20,8 @@ fn cached<const N:usize>(cache:&mut BTreeMap<usize,[f64;N]>,key:usize,make:impl 
 pub(super) fn run(store:&dyn CheckpointStorage,prediction:&Value,target:&Value,validity:Option<&Value>,prior:Option<&Value>,objective:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,Value)>{
     let kind=field(objective,"kind")?;let weight=number(objective,"weight",1.0)?;if weight<=0.0{return Err("E_MODEL: positive objective weight".into());}
     let shape=integers(&prediction["shape"])?;let size=extent(&shape)?;
+    validate_image_protection_evidence(&shape,target,validity,objective)?;
+    let protection=image_protection(&shape,objective)?;
     let mut records=vec![prediction,target];let mask=validity.map(|v|{let i=records.len();records.push(v);i});let previous=prior.map(|v|{let i=records.len();records.push(v);i});
     if prediction["dtype"]!="f32le"||target["dtype"]!="f32le"||validity.is_some_and(|v|v["dtype"]!="f32le"){return Err("E_TYPE: actual paged objective input representation".into());}
     if let Some(prior)=prior{if integers(&prior["shape"])?!=shape||prior["dtype"]!="f64le"{return Err("E_INTEGRITY: previous objective adjoint topology".into());}}
@@ -56,8 +58,10 @@ pub(super) fn run(store:&dyn CheckpointStorage,prediction:&Value,target:&Value,v
         let mut reduced=shape.clone();if let Some(i)=axis{reduced.remove(i);}
         let count=extent(&reduced)?;
         let divisor=if let Some(j)=mask{
-            if integers(&validity.ok_or("E_INVARIANT: objective mask")?["shape"])?!=reduced{return Err("E_EVIDENCE: actual validity topology".into());}
-            let mut sum=0.0;for i in 0..count{if i%8192==0{b.charge(1,c)?;}let v=p.get(j,i,b,c)?;if !(0.0..=1.0).contains(&v){return Err("E_EVIDENCE: actual validity weights".into());}sum+=v;}sum
+            let expected=protection.as_ref().map(|layout|&layout.mask_shape[..]).unwrap_or(&reduced);
+            if integers(&validity.ok_or("E_INVARIANT: objective mask")?["shape"])?.as_slice()!=expected{return Err("E_EVIDENCE: actual validity topology".into());}
+            let mut sum=0.0;for i in 0..extent(expected)?{if i%8192==0{b.charge(1,c)?;}let v=p.get(j,i,b,c)?;if !(0.0..=1.0).contains(&v){return Err("E_EVIDENCE: actual validity weights".into());}sum+=v;}
+            sum*protection.map_or(1.0,|layout|layout.channels as f64)
         }else{count as f64};
         if divisor<=0.0||!divisor.is_finite(){return Err("E_EVIDENCE: objective validity has no observed elements".into());}
         if let Some(axis)=axis{
@@ -91,7 +95,8 @@ pub(super) fn run(store:&dyn CheckpointStorage,prediction:&Value,target:&Value,v
                             (a.max(0.0)-a*z+libm::log1p(libm::exp(-a.abs())),1.0/(1.0+libm::exp(-a))-z)},
                         _=>return Err("E_CAPABILITY: unsupported actual acquisition objective".into()),
                     };
-                    let factor=(if let Some(j)=mask{p.get(j,i,b,c)?}else{1.0})*weight/divisor;
+                    let index=protection.map_or(i,|layout|layout.index(i));
+                    let factor=(if let Some(j)=mask{p.get(j,index,b,c)?}else{1.0})*weight/divisor;
                     loss+=value*factor;let grad=derivative*factor;out.push(if let Some(j)=previous{p.get(j,i,b,c)?+grad}else{grad});
                 }Ok(out)
             },b,c)?

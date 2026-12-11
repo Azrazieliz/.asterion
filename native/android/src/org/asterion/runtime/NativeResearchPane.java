@@ -373,10 +373,29 @@ final class NativeResearchPane implements AutoCloseable {
         }});
     }
 
+    static boolean portraitMatchInScope(JSONObject objective,JSONObject entry){
+        if(entry==null||!"active".equals(entry.optString("lifecycle")))return false;
+        if(!"update-characters".equals(objective.optString("mode")))return true;
+        String series=objective.optString("seriesScope");
+        if(series.isEmpty())return false;
+        if(series.equals(entry.optString("series_code")))return true;
+        JSONArray links=rows(entry,"relationships");
+        for(int i=0;i<links.length();i++){
+            JSONObject target=obj(links.optJSONObject(i),"target");
+            if("SE".equals(target.optString("canonicalNamespace"))&&series.equals(target.optString("canonicalId")))return true;
+        }
+        return false;
+    }
     private boolean exactBootstrap(JSONObject candidate,JSONObject witness,JSONObject identity){
         JSONObject objective=obj(state,"objective"),anchor=obj(witness,"canonicalBootstrap");
         JSONArray alternatives=rows(obj(candidate,"canonicalMatches"),"entries");
-        JSONObject entry=alternatives.length()==1?alternatives.optJSONObject(0):null;
+        JSONObject entry=null;
+        for(int i=0;i<alternatives.length();i++){
+            JSONObject scoped=alternatives.optJSONObject(i);
+            if(!portraitMatchInScope(objective,scoped))continue;
+            if(entry!=null)return false;
+            entry=scoped;
+        }
         return entry!=null&&"update-characters".equals(objective.optString("mode"))&&
             "active".equals(entry.optString("lifecycle"))&&"unassociated".equals(entry.optString("associationStatus"))&&entry.isNull("character")&&
             anchor.optString("series").equals(objective.optString("seriesScope"))&&
@@ -388,10 +407,11 @@ final class NativeResearchPane implements AutoCloseable {
     private void chooseIdentity(JSONObject candidate,JSONObject portrait){
         JSONArray matches=rows(obj(candidate,"canonicalMatches"),"entries");ArrayList<String> labels=new ArrayList<>();ArrayList<JSONObject> choices=new ArrayList<>();
         try{
-            for(int i=0;i<matches.length();i++){JSONObject match=matches.getJSONObject(i);if("retired".equals(match.optString("lifecycle")))continue;
+            JSONObject objective=obj(state,"objective");
+            for(int i=0;i<matches.length();i++){JSONObject match=matches.getJSONObject(i);if(!portraitMatchInScope(objective,match))continue;
                 labels.add("Existing "+match.getString("canonicalId")+" · "+match.optString("canonicalName"));
                 choices.add(new JSONObject().put("mode","existing").put("canonicalId",match.getString("canonicalId")));}
-            labels.add(matches.length()>0?"New distinct Character — not any listed identity":"New Character");
+            labels.add(matches.length()>0?"New Character, distinct from existing name matches":"New Character");
             choices.add(new JSONObject().put("mode","new").put("distinctFromMatches",matches.length()>0));
             choose("Select exact identity",labels,index->{try{
                 JSONObject choice=choices.get(index);JSONObject witness=obj(portrait,"nativeIdentityWitness");JSONObject source=obj(portrait,"source");

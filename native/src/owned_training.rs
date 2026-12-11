@@ -279,10 +279,47 @@ fn add_gradient(tape:&mut Tape,edge:&str,gradient:Vec<f64>,b:&mut Budget)->Resul
     else{b.reserve(bytes(gradient.len(),8)?.checked_add(256).ok_or("E_LIMIT: objective adjoint")?)?;tape.gradients.insert(edge.to_owned(),gradient);}Ok(())
 }
 
+// An explicit owned-recipe L1 objective over actual native image codes.
+// Only the validity mask may be shared: the original evidence target must
+// retain every NCHW code. This topology never broadcasts other objectives.
+#[derive(Clone,Copy)]
+struct ImageProtection {
+    mask_shape:[usize;4],
+    pixels:usize,
+    image_codes:usize,
+    channels:usize,
+}
+impl ImageProtection {
+    fn index(self,code:usize)->usize{(code/self.image_codes)*self.pixels+code%self.pixels}
+}
+fn image_protection(shape:&[usize],objective:&Value)->Result<Option<ImageProtection>>{
+    let Some(topology)=objective.get("validityTopology")else{return Ok(None);};
+    let pointer=objective["validity"].as_str().filter(|s|s.starts_with('/')&&s.len()>1);
+    let target=objective["target"].as_str().filter(|s|s.starts_with('/')&&s.len()>1);
+    if topology!="image-protection-nchw"||objective["kind"]!="l1"||pointer.is_none()||target.is_none()||pointer==target{
+        return Err("E_MODEL: image protection needs explicit L1 original and distinct validity evidence pointers".into());
+    }
+    let [batch,channels,height,width]=shape else{return Err("E_MODEL: image protection requires exact NCHW output".into());};
+    if *batch==0||*height==0||*width==0||!matches!(*channels,3|4){
+        return Err("E_MODEL: image protection requires nonempty RGB or RGBA NCHW output".into());
+    }
+    let pixels=extent(&shape[2..])?;let image_codes=extent(&shape[1..])?;extent(shape)?;
+    Ok(Some(ImageProtection{mask_shape:[*batch,1,*height,*width],pixels,image_codes,channels:*channels}))
+}
+fn validate_image_protection_evidence(shape:&[usize],target:&Value,mask:Option<&Value>,objective:&Value)->Result<()>{
+    let Some(layout)=image_protection(shape,objective)?else{return Ok(());};
+    let exact=|value:&Value,expected:&[usize]|value["shape"].as_array().is_some_and(|axes|
+        axes.len()==expected.len()&&axes.iter().zip(expected).all(|(axis,size)|axis.as_u64()==u64::try_from(*size).ok()));
+    if !exact(target,shape)||!mask.is_some_and(|value|exact(value,&layout.mask_shape)){
+        return Err("E_EVIDENCE: exact original NCHW and one-channel spatial protection must match before numerical allocation".into());
+    }Ok(())
+}
+
 /// Objectives reduce only over actual valid elements; absent labels and empty
 /// masks cannot manufacture a successful loss or count as acquired evidence.
 fn objective(prediction:&Tensor,target:&Tensor,validity:Option<&Tensor>,objective:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,Vec<f64>)>{
     let kind=field(objective,"kind")?;let weight=number(objective,"weight",1.0)?;if weight<=0.0{return Err("E_MODEL: positive objective weight".into());}
+    let protection=image_protection(&prediction.shape,objective)?;
     let size=prediction.values.len();b.reserve(bytes(size,8)?)?;b.charge(bytes(size,32)?,c)?;
     let mut gradient=vec![0.0;size];
     if kind=="cross_entropy"{
@@ -310,10 +347,13 @@ fn objective(prediction:&Tensor,target:&Tensor,validity:Option<&Tensor>,objectiv
     if target.shape!=prediction.shape{return Err("E_MODEL: objective targets cannot silently broadcast".into());}
     let axis=if kind=="cosine"{let axis=integer(objective,"axis")?;if axis>=prediction.shape.len(){return Err("E_MODEL: cosine feature axis".into());}Some(axis)}else{None};
     let mut reduced=prediction.shape.clone();if let Some(axis)=axis{reduced.remove(axis);}
-    if validity.is_some_and(|mask|mask.shape!=reduced||mask.values.iter().any(|x|*x<0.0||*x>1.0)){
+    let expected_mask=protection.as_ref().map(|layout|&layout.mask_shape[..]).unwrap_or(&reduced);
+    if protection.is_some()&&validity.is_none()||validity.is_some_and(|mask|
+        mask.shape.as_slice()!=expected_mask||mask.values.iter().any(|x|!x.is_finite()||*x<0.0||*x>1.0)){
         return Err("E_EVIDENCE: actual validity weights must cover the exact objective topology".into());
     }
-    let divisor=validity.map(|mask|mask.values.iter().map(|x|*x as f64).sum::<f64>()).unwrap_or(extent(&reduced)?as f64);
+    let divisor=validity.map(|mask|mask.values.iter().map(|x|*x as f64).sum::<f64>()).unwrap_or(extent(&reduced)?as f64)
+        *protection.map_or(1.0,|layout|layout.channels as f64);
     if divisor<=0.0||!divisor.is_finite(){return Err("E_EVIDENCE: objective validity has no observed elements".into());}
     let mut loss=0.0;
     if let Some(axis)=axis{
@@ -339,7 +379,8 @@ fn objective(prediction:&Tensor,target:&Tensor,validity:Option<&Tensor>,objectiv
                     (a.max(0.0)-a*z+libm::log1p(libm::exp(-a.abs())),1.0/(1.0+libm::exp(-a))-z)},
                 _=>return Err("E_CAPABILITY: unsupported actual acquisition objective".into()),
             };
-            let factor=validity.map(|v|v.values[i]as f64).unwrap_or(1.0)*weight/divisor;loss+=value*factor;gradient[i]=derivative*factor;
+            let index=protection.map_or(i,|layout|layout.index(i));
+            let factor=validity.map(|v|v.values[index]as f64).unwrap_or(1.0)*weight/divisor;loss+=value*factor;gradient[i]=derivative*factor;
         }
     }
     if !loss.is_finite()||gradient.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: nonfinite actual acquisition objective".into());}Ok((loss,gradient))
@@ -507,10 +548,12 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
                     let edge=graph["outputs"][field(objective_spec,"output")?].as_str().ok_or("E_MODEL: objective output edge")?;
                     let prediction=tape.values.get(edge).ok_or("E_MODEL: actual predicted output")?;
                     let target=sample["fields"].pointer(field(objective_spec,"target")?).ok_or("E_EVIDENCE: actual objective target absent")?;
+                    let raw_validity=objective_spec["validity"].as_str().map(|pointer|sample["fields"].pointer(pointer).ok_or("E_EVIDENCE: validity evidence absent")).transpose()?;
+                    validate_image_protection_evidence(&prediction.shape,target,raw_validity,objective_spec)?;
                     b.reserve(bytes(prediction.values.len(),8)?.checked_add(4096).ok_or("E_LIMIT: targets and validity residency")?)?;
                     let conversion=if objective_spec["kind"]=="cross_entropy"&&!matches!(target["dtype"].as_str(),None|Some("float32"|"f32"|"<f4"|"f32le")){json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],"rounding":"exact","purpose":"lossless-integer-index"}})}else{Value::Null};
                     let target=parse(target,&conversion)?;
-                    let validity=objective_spec["validity"].as_str().map(|pointer|sample["fields"].pointer(pointer).ok_or("E_EVIDENCE: validity evidence absent").and_then(|value|parse(value,&Value::Null).map_err(|_|"E_TYPE: actual validity tensor"))).transpose()?;
+                    let validity=raw_validity.map(|value|parse(value,&Value::Null)).transpose()?;
                     let(value,gradient)=objective(prediction,&target,validity.as_ref(),objective_spec,b,c)?;loss+=value;add_gradient(&mut tape,edge,gradient,b)?;
                 }
                 if !loss.is_finite(){return Err("E_NUMERIC: actual combined acquisition loss".into());}
@@ -645,6 +688,27 @@ pub(crate) mod tests{
         assert_eq!(loss,2.0);assert_eq!(gradient,vec![4.0,0.0]);
     }
     #[test]
+    fn owned_image_protection_uses_exact_batch_local_regions_without_channel_copy()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let prediction=Tensor::new(vec![2,3,1,2],vec![1.0;12])?;
+        let original=Tensor::new(vec![2,3,1,2],vec![0.0;12])?;
+        let mask=Tensor::new(vec![2,1,1,2],vec![1.0,0.0,0.0,1.0])?;
+        let declared=json!({"kind":"l1","validityTopology":"image-protection-nchw","target":"/original","validity":"/protected","weight":1.0});
+        let (loss,adjoint)=objective(&prediction,&original,Some(&mask),&declared,&mut b,&cancel)?;
+        assert!((loss-1.0).abs()<1e-12);
+        for (i,value) in adjoint.iter().enumerate(){
+            let expected=if i<6&&i%2==0||i>=6&&i%2==1{1.0/6.0}else{0.0};
+            assert!((*value-expected).abs()<1e-12);
+        }
+        let ordinary=json!({"kind":"l1","weight":1.0});
+        assert!(objective(&prediction,&original,Some(&mask),&ordinary,&mut b,&cancel).is_err());
+        assert!(objective(&prediction,&original,None,&declared,&mut b,&cancel).is_err());
+        assert!(validate_image_protection_evidence(&prediction.shape,&json!({"shape":[2,1,1,2]}),
+            Some(&json!({"shape":[2,1,1,2]})),&declared).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn native_acquisition_continuation_preserves_actual_parameters_moments_and_sampling(){
         let c=AtomicBool::new(false);let(program,graphs,mut input)=acquisition_fixture(2);let original=input.clone();
         let mut b=Budget::new(1<<26,1<<28);let first=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,None).unwrap();
@@ -771,12 +835,14 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         for i in 0..6{expected[i]+=g[i]*t.values[i]as f64;expected[i]+=g[i]*t.values[i]as f64;}
         assert_eq!(actual,expected);Ok(())
     })?;
-    for (kind,attrs,target,validity) in [
-        ("mse",json!({"kind":"mse","weight":2.0}),tensor(vec![2,3])?,Some(Tensor::new(vec![2,3],vec![1.0,0.0,0.5,1.0,0.0,1.0])?)),
-        ("cross_entropy",json!({"kind":"cross_entropy","class_axis":1,"ignore_index":-100,"weight":1.0}),Tensor::new(vec![2],vec![2.0,-100.0])?,None),
-        ("cosine",json!({"kind":"cosine","axis":1,"epsilon":1e-8,"weight":1.0}),tensor(vec![2,3])?,Some(Tensor::new(vec![2],vec![1.0,0.5])?)),
+    for (kind,attrs,p,target,validity) in [
+        ("image-protection-l1",json!({"kind":"l1","validityTopology":"image-protection-nchw","target":"/original","validity":"/protected","weight":2.0}),tensor(vec![2,3,1,2])?,
+            Tensor::new(vec![2,3,1,2],vec![0.5;12])?,Some(Tensor::new(vec![2,1,1,2],vec![1.0,0.0,0.25,1.0])?)),
+        ("mse",json!({"kind":"mse","weight":2.0}),tensor(vec![2,3])?,tensor(vec![2,3])?,Some(Tensor::new(vec![2,3],vec![1.0,0.0,0.5,1.0,0.0,1.0])?)),
+        ("cross_entropy",json!({"kind":"cross_entropy","class_axis":1,"ignore_index":-100,"weight":1.0}),tensor(vec![2,3])?,Tensor::new(vec![2],vec![2.0,-100.0])?,None),
+        ("cosine",json!({"kind":"cosine","axis":1,"epsilon":1e-8,"weight":1.0}),tensor(vec![2,3])?,tensor(vec![2,3])?,Some(Tensor::new(vec![2],vec![1.0,0.5])?)),
     ]{b.with_live_scope(|b|{
-        let p=tensor(vec![2,3])?;let (loss,grad)=objective(&p,&target,validity.as_ref(),&attrs,b,c)?;
+        let (loss,grad)=objective(&p,&target,validity.as_ref(),&attrs,b,c)?;
         let pr=b.with_live_scope(|b|store.save_f32(&p,b,c))?;let tr=b.with_live_scope(|b|store.save_f32(&target,b,c))?;
         let vr=validity.as_ref().map(|v|b.with_live_scope(|b|store.save_f32(v,b,c))).transpose()?;
         let (actual,r)=b.with_live_scope(|b|paged_objective::run(store,&pr,&tr,vr.as_ref(),None,&attrs,b,c))?;

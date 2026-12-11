@@ -261,19 +261,105 @@ public final class NexusResearch {
         return group;
     }
     private static long now(){return System.currentTimeMillis()/1000;}
+    // The host's signed native handoff keeps the whole mixed token. Neither
+    // side shares or derives the other's cursor or receives the other's grant.
+    static final class MixedDiscovery {
+        final String digest,active;
+        final JSONObject nexus,web;
+        private MixedDiscovery(String digest,String active,JSONObject nexus,JSONObject web){
+            this.digest=digest;this.active=active;this.nexus=nexus;this.web=web;
+        }
+        static MixedDiscovery open(String digest,JSONObject cursor)throws Exception{
+            if(cursor!=null&&"mixed".equals(cursor.optString("transport"))){
+                NexusCorpusClient.require(cursor.length()==5&&cursor.has("nexus")&&cursor.has("web")&&
+                    digest.equals(cursor.getString("queryDigest")),"E_SCOPE: exact mixed discovery cursor");
+                JSONObject n=side(cursor,"nexus",digest),w=side(cursor,"web",digest);
+                String active=cursor.getString("next");
+                NexusCorpusClient.require(("nexus".equals(active)&&n!=null)||("web".equals(active)&&w!=null),
+                    "E_SCOPE: exhausted mixed discovery side cannot restart");
+                return new MixedDiscovery(digest,active,n,w);
+            }
+            JSONObject n=cursor==null?new JSONObject().put("queryDigest",digest).put("snapshotIndex",0).put("ordinal",0):cursor;
+            checkSide(n,"nexus",digest);
+            JSONObject w=new JSONObject().put("queryDigest",digest).put("transport","web").put("webProviderIndex",0);
+            // Give independently authorized web evidence a bounded chance
+            // even before a huge unclassified local roster is enumerated.
+            return new MixedDiscovery(digest,"web",n,w);
+        }
+        private static JSONObject side(JSONObject cursor,String side,String digest)throws Exception{
+            if(cursor.isNull(side))return null;
+            JSONObject c=cursor.getJSONObject(side);checkSide(c,side,digest);return c;
+        }
+        private static void checkSide(JSONObject c,String side,String digest)throws Exception{
+            boolean isWeb="web".equals(side);
+            NexusCorpusClient.require(digest.equals(c.getString("queryDigest"))&&
+                (isWeb?("web".equals(c.optString("transport"))&&c.getInt("webProviderIndex")>=0&&
+                    (c.length()==3||(c.length()==4&&c.has("webContinue")))):
+                    (!c.has("transport")&&c.length()==3&&c.getInt("snapshotIndex")>=0&&c.getLong("ordinal")>=0)),
+                "E_SCOPE: source-specific discovery cursor changed transport or query");
+        }
+        MixedDiscovery peer(){
+            if("web".equals(active))return nexus==null?null:new MixedDiscovery(digest,"nexus",nexus,web);
+            return web==null?null:new MixedDiscovery(digest,"web",nexus,web);
+        }
+        Object advance(JSONObject successor)throws Exception{
+            boolean usedWeb="web".equals(active);
+            JSONObject old=usedWeb?web:nexus;
+            if(successor!=null){
+                checkSide(successor,active,digest);
+                NexusCorpusClient.require(!NexusCorpusClient.canonicalJson(old).equals(NexusCorpusClient.canonicalJson(successor)),
+                    "E_EVIDENCE: selected discovery side repeated its cursor");
+            }
+            JSONObject n=usedWeb?nexus:successor,w=usedWeb?successor:web;
+            if(n==null&&w==null)return JSONObject.NULL;
+            String next=usedWeb?(n==null?"web":"nexus"):(w==null?"nexus":"web");
+            String encoded=new JSONObject().put("queryDigest",digest).put("transport","mixed").put("next",next)
+                .put("nexus",n==null?JSONObject.NULL:n).put("web",w==null?JSONObject.NULL:w).toString();
+            NexusCorpusClient.require(encoded.getBytes(StandardCharsets.UTF_8).length<=4096,"E_LIMIT: exact mixed discovery continuation");
+            return encoded;
+        }
+    }
     private JSONObject discover(JSONObject action,CancellationSignal signal,long token)throws Exception{
         // The signed native cursor binds the query, modality and goal. Search
         // is enumeration of real approved sources, not fabricated web hits.
         JSONObject query=new JSONObject().put("goal",action.getString("goal")).put("query",action.getString("query"))
             .put("media",action.getString("media")).put("locale",action.getString("locale")).put("networkScope",networkScope);
         String queryDigest=NexusCorpusClient.sha256(query);
-        int index=0;long ordinal=0;
         JSONObject cursor=action.isNull("continuation")?null:new JSONObject(action.getString("continuation"));
         if(cursor!=null)NexusCorpusClient.require(queryDigest.equals(cursor.getString("queryDigest")),"E_SCOPE: discovery continuation changed query");
+        // Legacy web cursors are retained only after exhausting Nexus, so
+        // replays may proceed without restarting the completed local side.
         if((cursor!=null&&"web".equals(cursor.optString("transport")))||snapshots.length()==0){
-            NexusCorpusClient.require(web!=null,"E_PERMISSION: actual authorized web transport required");
+            NexusCorpusClient.require(web!=null&&(cursor==null||"web".equals(cursor.optString("transport"))),
+                "E_PERMISSION: actual authorized web transport required");
             return web.discover(action,queryDigest,cursor,signal);
         }
+        if(web==null){
+            NexusCorpusClient.require(cursor==null||!cursor.has("transport"),"E_PERMISSION: retained web discovery grant unavailable");
+            return discoverNexus(action,queryDigest,cursor,signal,token);
+        }
+        MixedDiscovery mixed=MixedDiscovery.open(queryDigest,cursor);
+        try{return discoverMixedPage(action,queryDigest,mixed,signal,token);}
+        catch(Exception unavailable){
+            check(token,signal);
+            MixedDiscovery peer=mixed.peer();
+            if(peer==null)throw unavailable;
+            // Keep the failed side's exact cursor for a later activation.
+            // One successful real peer page may be attested. Never turn a
+            // provider failure into an empty successful page or source EOF.
+            try{return discoverMixedPage(action,queryDigest,peer,signal,token).put("deferredDiscoveryTransport",mixed.active);}
+            catch(Exception alsoUnavailable){alsoUnavailable.addSuppressed(unavailable);throw alsoUnavailable;}
+        }
+    }
+    private JSONObject discoverMixedPage(JSONObject action,String queryDigest,MixedDiscovery mixed,CancellationSignal signal,long token)throws Exception{
+        check(token,signal);
+        JSONObject actual="web".equals(mixed.active)?web.discover(action,queryDigest,mixed.web,signal):
+            discoverNexus(action,queryDigest,mixed.nexus,signal,token);
+        JSONObject successor=actual.isNull("continuation")?null:new JSONObject(actual.getString("continuation"));
+        return actual.put("continuation",mixed.advance(successor));
+    }
+    private JSONObject discoverNexus(JSONObject action,String queryDigest,JSONObject cursor,CancellationSignal signal,long token)throws Exception{
+        int index=0;long ordinal=0;
         if(cursor!=null){index=cursor.getInt("snapshotIndex");ordinal=cursor.getLong("ordinal");}
         NexusCorpusClient.require(index>=0&&index<snapshots.length()&&ordinal>=0,"E_STALE: bounded discovery cursor");
         check(token,signal);JSONObject snapshot=live(snapshots.getJSONObject(index));String id=snapshot.getString("id");long count=snapshot.getLong("assetCount");
@@ -304,7 +390,7 @@ public final class NexusResearch {
             }
         }
         if(ordinal==count){index++;ordinal=0;}
-        Object next=index>=snapshots.length()?(web==null?JSONObject.NULL:new JSONObject().put("queryDigest",queryDigest).put("transport","web").put("webProviderIndex",0).toString()):
+        Object next=index>=snapshots.length()?JSONObject.NULL:
             new JSONObject().put("queryDigest",queryDigest).put("snapshotIndex",index).put("ordinal",ordinal).toString();
         long expires=Math.min(now()+60,snapshot.getLong("expiresAtEpochMs")/1000);
         NexusCorpusClient.require(expires>now(),"E_REVOKED: discovery grant expired");

@@ -1,0 +1,51 @@
+package org.asterion.runtime;
+
+import android.test.AndroidTestCase;
+import org.json.JSONObject;
+
+/** Retained source-specific cursor rules; no provider/network invocation. */
+public final class MixedResearchDiscoveryTest extends AndroidTestCase {
+    private static final String QUERY="one-pinned-query";
+    private static JSONObject nexus(int index,long ordinal)throws Exception{
+        return new JSONObject().put("queryDigest",QUERY).put("snapshotIndex",index).put("ordinal",ordinal);
+    }
+    private static JSONObject web(int index,long offset)throws Exception{
+        return new JSONObject().put("queryDigest",QUERY).put("transport","web").put("webProviderIndex",index)
+            .put("webContinue",new JSONObject().put("gsroffset",offset));
+    }
+    public void testLargeLocalFrontierDoesNotDelayWebAndEachSideResumesExactly()throws Exception{
+        NexusResearch.MixedDiscovery a=NexusResearch.MixedDiscovery.open(QUERY,nexus(8,900));
+        assertEquals("web",a.active);assertEquals(900,a.nexus.getLong("ordinal"));
+        NexusResearch.MixedDiscovery b=NexusResearch.MixedDiscovery.open(QUERY,new JSONObject((String)a.advance(web(1,43))));
+        assertEquals("nexus",b.active);assertEquals(900,b.nexus.getLong("ordinal"));assertEquals(43,b.web.getJSONObject("webContinue").getLong("gsroffset"));
+        NexusResearch.MixedDiscovery c=NexusResearch.MixedDiscovery.open(QUERY,new JSONObject((String)b.advance(nexus(8,964))));
+        assertEquals("web",c.active);assertEquals(964,c.nexus.getLong("ordinal"));
+        NexusResearch.MixedDiscovery d=NexusResearch.MixedDiscovery.open(QUERY,new JSONObject((String)c.advance(null)));
+        assertEquals("nexus",d.active);assertNull(d.web);
+        NexusResearch.MixedDiscovery e=NexusResearch.MixedDiscovery.open(QUERY,new JSONObject((String)d.advance(nexus(8,1028))));
+        assertEquals("nexus",e.active);assertNull(e.web);
+        assertSame(JSONObject.NULL,e.advance(null));
+    }
+    public void testUnavailableSelectedSideDoesNotLoseItsUnadvancedFrontier()throws Exception{
+        NexusResearch.MixedDiscovery start=NexusResearch.MixedDiscovery.open(QUERY,nexus(8,900));
+        NexusResearch.MixedDiscovery fallback=start.peer();assertEquals("nexus",fallback.active);
+        NexusResearch.MixedDiscovery retry=NexusResearch.MixedDiscovery.open(QUERY,new JSONObject((String)fallback.advance(nexus(8,964))));
+        assertEquals("web",retry.active);assertFalse(retry.web.has("webContinue"));
+        assertEquals(0,retry.web.getInt("webProviderIndex"));assertEquals(964,retry.nexus.getLong("ordinal"));
+        NexusResearch.MixedDiscovery afterWeb=NexusResearch.MixedDiscovery.open(QUERY,new JSONObject((String)retry.advance(null)));
+        assertNull(afterWeb.peer());
+    }
+    public void testCursorCannotRetargetOrRepeatOneSource()throws Exception{
+        NexusResearch.MixedDiscovery start=NexusResearch.MixedDiscovery.open(QUERY,null);
+        try{start.advance(nexus(0,1));fail("Web slice accepted a local continuation");}
+        catch(java.io.IOException expected){}
+        try{start.advance(start.web);fail("Selected side repeated its cursor");}
+        catch(java.io.IOException expected){}
+        JSONObject wrong=web(1,1).put("queryDigest","other-query");
+        try{start.advance(wrong);fail("Other query was accepted");}
+        catch(java.io.IOException expected){}
+        JSONObject done=new JSONObject((String)start.advance(null)).put("next","web");
+        try{NexusResearch.MixedDiscovery.open(QUERY,done);fail("Exhausted side restarted");}
+        catch(java.io.IOException expected){}
+    }
+}

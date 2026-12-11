@@ -103,6 +103,72 @@ pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Va
     Ok(native.clone())
 }
 
+/// Exact visible contribution of a registered independent editable path.
+fn composed_registration_image(plate:&Value,b:&mut Budget,c:&AtomicBool)->Result<(image::RgbaImage,u64)>{
+    let deny=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_PERMISSION: a registered exact drawing may not open new resources".into())};
+    let allowance=b.max_work.saturating_sub(b.work);
+    b.charge(allowance,c)?;
+    let mut work=0;
+    let observed=crate::neutral_view::rasterize_illustration_observed(plate,None,&deny,c,
+        b.max_bytes.saturating_sub(b.live_bytes),allowance,&mut work);
+    b.settle_admitted_work(allowance,work.min(allowance))?;
+    let (image,peak)=observed?;
+    // The full-image allocation, not the renderer's released scratch, is
+    // retained across links. The admitted rasterizer checks its own peak.
+    let bytes=u64::try_from(image.as_raw().capacity())?;
+    if bytes>peak{return Err("E_LIMIT: actual composed registration raster accounting".into());}
+    b.reserve(bytes)?;
+    Ok((image,bytes))
+}
+fn verify_composed_registration(plate:&Value,baseline:&image::RgbaImage,pointer:&str,point:[f64;2],
+    scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(512,c)?;
+    let source=scope["sourceSha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|n|
+        n.is_ascii_digit()||matches!(n,b'a'..=b'f'))).ok_or("E_EVIDENCE: exact original registered appearance digest")?;
+    let raw=rows(&scope["pixel"])?;
+    if raw.len()!=2{return Err("E_TYPE: exact registered appearance pixel coordinate arity".into());}
+    let x=u32::try_from(raw[0].as_u64().ok_or("E_TYPE: original registered pixel x")?)?;
+    let y=u32::try_from(raw[1].as_u64().ok_or("E_TYPE: original registered pixel y")?)?;
+    let radius=u32::try_from(scope["radius"].as_u64().ok_or("E_TYPE: signed original registration radius")?)?;
+    let maximum=scope["maximumAnchorDistancePixels"].as_f64().filter(|v|v.is_finite()&&*v>=0.)
+        .ok_or("E_TYPE: signed distance from registered path point to appearance witness")?;
+    let distance=(point[0]-(f64::from(x)+0.5)).hypot(point[1]-(f64::from(y)+0.5));
+    let (Some(left),Some(top),Some(right),Some(bottom))=(x.checked_sub(radius),y.checked_sub(radius),
+        x.checked_add(radius).filter(|v|*v<baseline.width()),y.checked_add(radius).filter(|v|*v<baseline.height()))else{
+        return Err("E_EVIDENCE: actual enrolled appearance footprint escapes the composed plate".into());
+    };
+    if distance>maximum{return Err("E_EVIDENCE: enrolled appearance footprint does not correspond to the registered path point".into());}
+    let rgba=rows(&scope["rgba"])?;
+    if rgba.len()!=4{return Err("E_TYPE: exact original registered RGBA".into());}
+    let mut color=[0u8;4];for (i,value) in rgba.iter().enumerate(){
+        color[i]=u8::try_from(value.as_u64().ok_or("E_TYPE: actual original registered byte color")?)?;
+    }
+    if color[3]!=255{return Err("E_EVIDENCE: independent registered appearance witness must be opaque".into());}
+    b.with_live_scope(|b|{
+        let bytes=crate::native_program::value_bytes(plate,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(bytes,c)?;b.reserve(bytes.checked_add(1024).ok_or("E_LIMIT: exact registered path ablation")?)?;
+        let mut removed=plate.clone();
+        let suppressed=removed.pointer_mut(pointer).and_then(Value::as_object_mut)
+            .ok_or("E_BINDING: actual editable path to suppress in the original composed registration")?;
+        suppressed.insert("visible".into(),Value::Bool(false));
+        let (counterfactual,_)=composed_registration_image(&removed,b,c)?;
+        if counterfactual.dimensions()!=baseline.dimensions(){return Err("E_INTEGRITY: registered path ablation changed base canvas".into());}
+        let mut pixels=0u64;
+        for row in top..=bottom{
+            b.charge(u64::from(right-left+1).checked_mul(64).ok_or("E_LIMIT: actual appearance footprint work")?,c)?;
+            for col in left..=right{
+                if baseline.get_pixel(col,row).0!=color||counterfactual.get_pixel(col,row).0==color{
+                    return Err("E_EVIDENCE: selected editable path has no independently distinguishable composed appearance at its enrolled landmark".into());
+                }
+                pixels+=1;
+            }
+        }
+        Ok(json!({"state":"observed-exact-composed-registered-path-contribution","sourceSha256":source,"pixel":[x,y],
+            "radius":radius,"rgba":color,"checkedOpaquePixels":pixels,"pathSuppressionChangedEveryEnrolledPixel":true,
+            "originalDrawingModified":false}))
+    })
+}
+
 /// Check signed equipment feature claims against actual plate path incidence
 /// and exact selected rest-mesh coordinates. No semantics are inferred from
 /// palette colour or geometry alone.
@@ -202,6 +268,8 @@ pub(crate) fn observe_plate_links(mesh:&Value,plate:&Value,request:&Value,b:&mut
     b.reserve(bytes)?;
     let mut identities=BTreeSet::new();let mut triangles=BTreeSet::new();let mut swatch_ids=BTreeSet::new();
     let mut observed=Vec::new();observed.try_reserve_exact(links.len())?;
+    let require_appearance=request["requireComposedFootprints"]==true;
+    let mut baseline=None;
     for link in links{
         b.charge(96,c)?;
         let name=link["name"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=256).ok_or("E_TYPE: independent measured feature name")?;
@@ -255,11 +323,20 @@ pub(crate) fn observe_plate_links(mesh:&Value,plate:&Value,request:&Value,b:&mut
         if !z.is_finite()||z<=0.||!error.is_finite()||error>epsilon{
             return Err("E_EVIDENCE: actual rest-mesh anchor does not project to the measured editable plate point".into());
         }
-        observed.push(json!({"name":name,"triangle":triangle,"barycentric":weights,"worldPosition":[world[0],world[1],world[2]],
+        let mut result=json!({"name":name,"triangle":triangle,"barycentric":weights,"worldPosition":[world[0],world[1],world[2]],
             "path":pointer,"pathId":path_id,"pointIndex":point_index,"point":p,"swatch":swatch,
             "curveParameter":link.get("curveParameter"),
-            "projectedPixel":q,"errorPixels":error,"maximumErrorPixels":epsilon}));
+            "projectedPixel":q,"errorPixels":error,"maximumErrorPixels":epsilon});
+        if let Some(scope)=link.get("composedFootprint"){
+            if baseline.is_none(){baseline=Some(composed_registration_image(plate,b,c)?);}
+            let (full,_)=baseline.as_ref().ok_or("E_INTEGRITY: full independent drawing reproduction")?;
+            result["composedFootprint"]=verify_composed_registration(plate,full,&pointer,p,scope,b,c)?;
+        }else if require_appearance{
+            return Err("E_EVIDENCE: enrolled exact composed footprint required for every measured path link".into());
+        }
+        observed.push(result);
     }
+    if let Some((image,bytes))=baseline{drop(image);b.release(bytes);}
     Ok(Value::Array(observed))
 }
 
@@ -941,6 +1018,36 @@ mod independent_illustration_tests {
 #[cfg(test)]
 mod independent_equipment_registration_tests {
     use super::*;
+    #[test]
+    fn apparently_matching_opaque_pixels_do_not_qualify_an_occluded_registered_native_path()->Result<()>{
+        let c=AtomicBool::new(false);
+        let mesh=json!({"units":"m","space":"world","isolation":{"bodyGeometryIncluded":false},
+            "vertices":[[0,0,1],[1,0,1],[0,1,1]],"faces":[[0,1,2]]});
+        let plate=json!({"width":24,"height":24,"paths":[{"id":"trim-path","width":6,"strokeColor":"#ff0000",
+            "commands":[{"op":"move","point":[4,6]},{"op":"line","point":[18,6]}]}],
+            "palette":[{"id":"trim-cloth","rgb":[255,0,0]}]});
+        let request=json!({"camera":[[24,0,0,5],[0,24,0,0],[0,0,1,0]],"maximumPixelError":0.1,
+            "requireComposedFootprints":true,
+            "links":[{"name":"trim","triangle":0,"barycentric":[0.5,0.25,0.25],"pathIndex":0,"pointIndex":1,
+                "curveParameter":0.5,"paletteIndex":0,
+                "composedFootprint":{"sourceSha256":"a".repeat(64),"pixel":[11,6],"radius":1,"rgba":[255,0,0,255],
+                    "maximumAnchorDistancePixels":1.}}]});
+        let run=|native:&Value,grant:&Value|observe_plate_links(&mesh,native,grant,&mut Budget::new(1<<24,1<<25),&c);
+        let accepted=run(&plate,&request)?;
+        assert_eq!(accepted[0]["composedFootprint"]["checkedOpaquePixels"],9);
+        let mut covered=plate.clone();
+        // Same opaque color means the full export's measured patch remains
+        // visually identical although the registered path is behind a layer.
+        covered["layers"]=json!([{"id":"front-paint","regions":[{"points":[[2,2],[22,2],[22,11],[2,11]],
+            "closed":true,"fill":"#ff0000"}]}]);
+        assert!(run(&covered,&request).err().ok_or("hidden path passed actual composed witness")?
+            .to_string().contains("no independently distinguishable composed appearance"));
+        let mut unsigned=request.clone();
+        unsigned["links"][0].as_object_mut().ok_or("actual link")?.remove("composedFootprint");
+        assert!(run(&plate,&unsigned).is_err());
+        Ok(())
+    }
+
     #[test]
     fn actual_rest_face_reprojects_to_a_distinct_editable_path_and_palette_swatch()->Result<()>{
         let c=AtomicBool::new(false);

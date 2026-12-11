@@ -24,12 +24,20 @@ fn series_member(row:&Value,series:&str)->bool{
     row["series_code"]==series||row["relationships"].as_array().is_some_and(|links|links.iter().any(|link|
         link["target"]["canonicalNamespace"]=="SE"&&link["target"]["canonicalId"]==series))
 }
+// Global alias results stay in the proposal, including same-name entries
+// from other Series. Only exact active members of the selected Series may
+// determine the portrait route or anchor an existing CH in an update.
+pub(super) fn portrait_match_in_scope(objective:&Value,row:&Value)->bool{
+    row["lifecycle"]=="active"&&(objective["mode"]!="update-characters"||
+        objective["seriesScope"].as_str().filter(|v|!v.is_empty()).is_some_and(|series|series_member(row,series)))
+}
 // A bootstrap witness compares original works, not existing Character files.
 pub(super) fn bootstrap_anchor(objective:&Value,matches:&[Value])->Option<Value>{
+    if objective["mode"]!="update-characters"{return None;}
     let series=objective["seriesScope"].as_str()?;
-    let [row]=matches else{return None;};
-    if objective["mode"]!="update-characters"||row["lifecycle"]!="active"||
-        row["associationStatus"]!="unassociated"||!row["character"].is_null()||!series_member(row,series){
+    let mut scoped=matches.iter().filter(|row|portrait_match_in_scope(objective,row));
+    let row=scoped.next()?;
+    if scoped.next().is_some()||row["associationStatus"]!="unassociated"||!row["character"].is_null(){
         return None;
     }
     let id=row["canonicalId"].as_str()?.strip_prefix("CH")?;
@@ -50,12 +58,13 @@ fn evidence(rows:&Value)->Result<Vec<String>>{
     if pins.is_empty()||pins.len()>256{return Err("E_EVIDENCE: bounded non-contested original source pins required".into());}
     Ok(pins.into_iter().collect())
 }
-fn approved_entry(row:&Value,choice:&Value)->Result<Value>{
+fn approved_entry(row:&Value,choice:&Value,objective:&Value)->Result<Value>{
     let mode=label(choice,"mode",32)?;
     if mode=="existing"{
         let id=label(choice,"canonicalId",128)?;
         let matches=row["canonicalMatches"]["entries"].as_array().ok_or("E_EVIDENCE: actual K07 lookup alternatives")?;
-        let matched=matches.iter().find(|r|r["canonicalId"]==id&&r["lifecycle"]!="retired").ok_or("E_SCOPE: chosen CH not in actual reviewed canonical alternatives")?;
+        let matched=matches.iter().find(|r|r["canonicalId"]==id&&portrait_match_in_scope(objective,r))
+            .ok_or("E_SCOPE: chosen CH is not an active reviewed alternative in the selected Series scope")?;
         Ok(json!({"mode":"existing","canonicalId":id,"entryDigest":matched["entryDigest"],"object":matched["object"]}))
     }else if mode=="new"{
         let matches=row["canonicalMatches"]["entries"].as_array().ok_or("E_EVIDENCE: actual K07 lookup alternatives")?;
@@ -393,7 +402,7 @@ impl NativeSession{
             let mut identity=if decision=="include"{
                 let default=json!({"mode":"new"});
                 let choice=s["identityChoices"].get(&key).unwrap_or(&default);
-                let mut actual=approved_entry(row,choice)?;
+                let mut actual=approved_entry(row,choice,&s["objective"])?;
                 if actual["mode"]=="existing"{
                     if !chosen.insert(entry_id(&actual)?){return Err("E_IDENTITY: duplicate approved canonical CH".into());}
                     let matches=array(&row["canonicalMatches"],"entries",4096)?;
@@ -690,11 +699,23 @@ mod tests{
             "lifecycle":"active","associationStatus":"unassociated","character":null,"series_code":"SE0042"});
         let matched=bootstrap_anchor(&objective,&[row.clone()]).unwrap();
         assert_eq!(matched["canonicalId"],"CH000042");
-        let mut other=row.clone();other["series_code"]=json!("SE0043");
-        assert!(bootstrap_anchor(&objective,&[other]).is_none());
+        let mut other=row.clone();other["series_code"]=json!("SE0043");other["canonicalId"]=json!("CH000043");
+        let mut retired=row.clone();retired["lifecycle"]=json!("retired");retired["canonicalId"]=json!("CH000044");
+        assert!(!portrait_match_in_scope(&objective,&other));
+        assert!(!portrait_match_in_scope(&objective,&retired));
+        assert!(bootstrap_anchor(&objective,&[other.clone(),retired.clone()]).is_none());
+        assert_eq!(bootstrap_anchor(&objective,&[other.clone(),row.clone(),retired]).unwrap(),matched);
         let mut associated=row.clone();associated["character"]=json!({"object":"existing-graph"});
         assert!(bootstrap_anchor(&objective,&[associated]).is_none());
-        assert!(bootstrap_anchor(&objective,&[row.clone(),row]).is_none());
+        let global=json!({"canonicalMatches":{"entries":[row.clone(),other]}});
+        assert!(approved_entry(&global,&json!({"mode":"existing","canonicalId":"CH000043"}),&objective).is_err());
+        assert_eq!(approved_entry(&global,&json!({"mode":"existing","canonicalId":"CH000042"}),&objective).unwrap()["canonicalId"],"CH000042");
+        assert!(approved_entry(&global,&json!({"mode":"new"}),&objective).is_err());
+        assert_eq!(approved_entry(&global,&json!({"mode":"new","distinctFromMatches":true}),&objective).unwrap()["mode"],"new");
+        let mut linked=row.clone();linked["canonicalId"]=json!("CH000045");linked["series_code"]=json!("SE0044");
+        linked["relationships"]=json!([{"target":{"canonicalNamespace":"SE","canonicalId":"SE0042"}}]);
+        assert!(portrait_match_in_scope(&objective,&linked));
+        assert!(bootstrap_anchor(&objective,&[row,linked]).is_none());
     }
     #[test]
     fn exact_owner_reviewed_portrait_rebinds_only_its_original_occurrence_after_grant_refresh(){

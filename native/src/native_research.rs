@@ -146,7 +146,7 @@ impl NativeSession{
             // references, never a Character file reconstructed from the
             // same image. All evidence remains noncanonical.
             let anchor=admission::bootstrap_anchor(&s["objective"],matches);
-            if matches.is_empty()||anchor.is_some(){
+            if anchor.is_some()||!matches.iter().any(|entry|admission::portrait_match_in_scope(&s["objective"],entry)){
                 if self.research_provisional_portrait(c,s,plan,candidate,anchor.as_ref(),b,cancel)?{return Ok(true);}
                 continue;
             }
@@ -191,7 +191,7 @@ impl NativeSession{
                         member["complete"]==true&&member["pageScanComplete"]==true&&member["status"]=="identified-inferred"&&member["identity"]==decision["identity"]&&
                         member["calibration"].as_str().is_some_and(|v|!v.is_empty()))){
                     identity=decision["identity"].clone();
-                    verified=matches.iter().any(|entry|entry["canonicalId"]==identity&&entry["lifecycle"]=="active"&&entry["associationStatus"]=="associated"&&
+                    verified=matches.iter().any(|entry|entry["canonicalId"]==identity&&admission::portrait_match_in_scope(&s["objective"],entry)&&entry["associationStatus"]=="associated"&&
                         characters.iter().any(|h|h["namespace"]==entry["character"]["namespace"]&&h["revision"]==entry["character"]["revision"]&&h["object"]==entry["character"]["object"]));
                 }
             }

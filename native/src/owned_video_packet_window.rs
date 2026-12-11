@@ -239,7 +239,7 @@ fn observe_motion_original(q:&Value,source:&mut impl ImageByteSource,sha:&str,b:
     }else if signature==[0x89,b'P',b'N',b'G']{
         super::animation_window::apng(source,q,b,c,&mut visit)?
     }else if signature==[b'P',b'K',3,4]{
-        super::animation_window::ugoira(source,q,q,b,c,&mut visit)?
+        super::animation_window::ugoira(source,q,q,None,b,c,&mut visit)?
     }else{
         let (packets,mut metadata)=index(source,q,q,b,c)?;
         let (clocks,total,extent)=visit_packet_frames(q,source,packets,&mut metadata,Some(&selection),Some(&frames),b,c,&mut visit)?;
@@ -374,15 +374,15 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
             let bytes=amount(amount(w,h)?,4)?;drop(image);b.release(bytes as u64);Ok(())
         };
     let signature=exact::<4>(source,0,b,c)?;
-    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||signature==[b'P',b'K',3,4];
+    let archive=signature==[b'P',b'K',3,4];
+    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||archive;
     if selection.is_some()&&animation{return Err("E_TYPE: signed capture requires actual packet-timed source".into());}
     if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
         return Err("E_NOT_FOUND: original animation has one actual display track".into());
     }
-    // Composite GIF/APNG and scheduled archives retain their existing full
-    // visitor here. Packet media have actual independently addressable
-    // packets plus the selected VP8 dependency interval where applicable.
-    let packet_window=if let Some((count,_))=pinned_clock.filter(|_|!animation){
+    // Composite GIF/APNG needs its full visitor. Packet video and the
+    // explicit archive schedule have independently addressable rasters.
+    let packet_window=if let Some((count,_))=pinned_clock.filter(|_|!animation||archive){
         let (origin,extent)=window.as_ref().ok_or("E_INVARIANT: pinned ordinary original window shape")?;
         if origin[1]>=count{return Err("E_SCOPE: video window outside observed original clock".into());}
         Some(origin[1]..origin[1]+extent[1].min(count-origin[1]))
@@ -391,8 +391,8 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         super::animation_window::gif(source,program,b,c,&mut observe)?
     }else if signature==[0x89,b'P',b'N',b'G']{
         super::animation_window::apng(source,program,b,c,&mut observe)?
-    }else if signature==[b'P',b'K',3,4]{
-        super::animation_window::ugoira(source,program,program,b,c,&mut observe)?
+    }else if archive{
+        super::animation_window::ugoira(source,program,program,packet_window.as_ref(),b,c,&mut observe)?
     }else{
         let(packets,mut metadata)=index(source,program,program,b,c)?;
         if let Some((count,_))=pinned_clock.filter(|_|packet_window.is_some()){
@@ -468,6 +468,7 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     if let Some(span)=packet_window{
         native["packetRasterObservation"]=json!({"firstFrame":span.start,"frameCount":span.len(),
             "completeClockVerified":true,"decodedWholeSource":span.len()==frame_count,"decodeDependencies":packet_dependencies});
+        if archive{native["packetRasterObservation"]["completeArchiveMemberHeadersVerified"]=Value::Bool(true);}
     }
     let frames=if let Some((origin,extent))=window{
         if (0..4).any(|i|origin[i]>=shape[i]){return Err("E_SCOPE: video window outside actual source".into());}
@@ -598,6 +599,55 @@ mod tests{
         assert!(decode(&wrong,&mut SliceSource(&bytes)).is_err());
         let mut wrong=program;wrong["maximumPixels"]=json!(1);
         assert!(decode(&wrong,&mut SliceSource(&bytes)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_observed_archive_window_rasterizes_only_requested_member_but_checks_every_canvas()->Result<()>{
+        use crate::owned_codec::png;
+        use std::io::Write;
+        fn archive(last_width:u32)->Result<Vec<u8>>{
+            let mut writer=zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            let mut schedule=Vec::new();
+            for(i,width)in [8u32,8,last_width].into_iter().enumerate(){
+                let name=format!("{i}.png");
+                let pixels=[(i*75)as u8,0,0,255].repeat(usize::try_from(width*4)?);
+                writer.start_file(&name,options)?;
+                writer.write_all(&png(&pixels,width as usize,4)?)?;
+                schedule.push(json!({"file":name,"delay":50+i}));
+            }
+            writer.start_file("animation.json",options)?;
+            writer.write_all(&serde_json::to_vec(&json!({"frames":schedule}))?)?;
+            Ok(writer.finish()?.into_inner())
+        }
+        let c=AtomicBool::new(false);let raw=archive(8)?;
+        let sha=format!("{:x}",Sha256::digest(&raw));
+        let base=json!({"mode":"describe","track":0,"maximumFrames":3,"maximumPixels":96,
+            "maximumFramePixels":64,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
+        let mut b=Budget::new(1<<24,1<<24);
+        let description=decode_packet_window(&base,&mut SliceSource(&raw),&sha,&mut b,&c)?;
+        let mut window=base;
+        window["mode"]=json!("window");window["origin"]=json!([0,1,1,1]);
+        window["conditioningExtent"]=json!([4,1,2,2]);window["clockWindowOnly"]=json!(true);
+        let mut full_budget=Budget::new(1<<24,1<<24);
+        let full=decode_packet_window(&window,&mut SliceSource(&raw),&sha,&mut full_budget,&c)?;
+        window["observedWindowSource"]=json!({"sourceSha256":sha,"frameCount":3,
+            "frameClockDigest":description["native"]["frameClockDigest"]});
+        let mut cut_budget=Budget::new(1<<24,1<<24);
+        let cut=decode_packet_window(&window,&mut SliceSource(&raw),&sha,&mut cut_budget,&c)?;
+        for key in ["frames","positions","durations","sourceSha256"]{assert_eq!(cut[key],full[key]);}
+        for key in ["source","sourceShape","frameClockDigest","conditioning","clockWindow"]{
+            assert_eq!(cut["native"][key],full["native"][key]);
+        }
+        assert!(cut_budget.work<full_budget.work);
+        assert_eq!(cut["native"]["packetRasterObservation"]["decodedWholeSource"],false);
+        assert_eq!(cut["native"]["packetRasterObservation"]["completeArchiveMemberHeadersVerified"],true);
+        let wrong=archive(7)?;let wrong_sha=format!("{:x}",Sha256::digest(&wrong));
+        window["observedWindowSource"]["sourceSha256"]=json!(wrong_sha);
+        let mut budget=Budget::new(1<<24,1<<24);
+        assert!(decode_packet_window(&window,&mut SliceSource(&wrong),&wrong_sha,&mut budget,&c)
+            .unwrap_err().to_string().contains("changing Ugoira display extent"));
         Ok(())
     }
 

@@ -570,7 +570,7 @@ fn zip_index(source:&mut impl ImageByteSource,maximum:usize,metadata_limit:usize
     b.reserve(storage)?;b.charge((size as u64).checked_mul(64).ok_or("E_LIMIT: ZIP directory parsing work")?,c)?;Ok(storage)
 }
 
-pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool,mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
+pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Value,retained:Option<&std::ops::Range<usize>>,b:&mut Budget,c:&AtomicBool,mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
     let maximum=required(program,"maximumFrames")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
     let maximum_pixels=required(program,"maximumPixels")?;
@@ -601,9 +601,12 @@ pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Val
     if archive.len()!=rows.len().checked_add(usize::from(embedded)).ok_or("E_LIMIT: exact Ugoira entry coverage")?{
         return Err("E_TYPE: complete Ugoira schedule must identify every actual frame member".into());
     }
+    if retained.is_some_and(|span|span.is_empty()||span.end>rows.len()){
+        return Err("E_CLOCK: selected original archive range beyond the acquired schedule".into());
+    }
     let mut dimensions=None;
     let mut clocks=vector(rows.len(),b)?;
-    let mut total=0usize;let mut time=Time::new(0,1)?;
+    let mut source_pixels=0usize;let mut decoded_pixels=0usize;let mut time=Time::new(0,1)?;
     let mut seen=std::collections::BTreeSet::new();
     let seen_memory=amount(rows.len(),128)?;
     b.reserve(seen_memory as u64)?;
@@ -625,13 +628,30 @@ pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Val
         if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){
             return Err("E_CAPABILITY: actual Ugoira image codec".into());
         }
-        let image=decode_image(&raw,format,maximum_frame,maximum_pixels.saturating_sub(total),None,b,c)?;
-        if dimensions.is_some_and(|first|first!=image.dimensions()){
+        // Every member remains bound to its authenticated ZIP entry, exact
+        // bytes, declared schedule and oriented coded canvas. For an
+        // already observed retained window only its actual rasters need
+        // to be reconstructed; unrelated members are checked without
+        // constructing their decoded canvases.
+        let (actual,image)=if retained.is_none_or(|span|span.contains(&clocks.len())){
+            let image=decode_image(&raw,format,maximum_frame,maximum_pixels.saturating_sub(source_pixels),None,b,c)?;
+            (image.dimensions(),Some(image))
+        }else{
+            let(width,height,orientation)=image_header(&raw,format,b,c)?;
+            (if orientation>=5{(height,width)}else{(width,height)},None)
+        };
+        if dimensions.is_some_and(|first|first!=actual){
             return Err("E_CAPABILITY: changing Ugoira display extent needs independent native segments".into());
         }
-        let pixels=usize::try_from(u64::from(image.width())*u64::from(image.height()))?;
-        total=total.checked_add(pixels).filter(|n|*n<=maximum_pixels).ok_or("E_BUDGET: complete actual Ugoira pixels")?;
-        dimensions=Some(image.dimensions());observe(image,clocks.len(),b,c)?;clocks.push((time,Some(duration)));time=time.add(duration)?;
+        let pixels=usize::try_from(u64::from(actual.0)*u64::from(actual.1))?;
+        if pixels>maximum_frame{return Err("E_BUDGET: actual original Ugoira frame canvas".into());}
+        source_pixels=source_pixels.checked_add(pixels).filter(|n|*n<=maximum_pixels).ok_or("E_BUDGET: complete actual Ugoira pixels")?;
+        dimensions=Some(actual);
+        if let Some(image)=image{
+            decoded_pixels=decoded_pixels.checked_add(pixels).ok_or("E_LIMIT: decoded original Ugoira frame pixels")?;
+            observe(image,clocks.len(),b,c)?;
+        }
+        clocks.push((time,Some(duration)));time=time.add(duration)?;
         let allocation=raw.capacity();drop(raw);b.release(allocation as u64);
     }
     drop(archive);drop(seen);b.release(index+seen_memory as u64);
@@ -639,7 +659,7 @@ pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Val
     Ok((clocks,json!({"container":"ugoira","codec":"independent-images","schedule":schedule,
         "pixelSpace":"source-codec-raster-with-explicit-orientation","sourceOrientationsApplied":true,
         "colorProfiles":"retained-in-original-resource; no colorimetric calibration asserted",
-        "zeroDelayMeaning":"source-declared-as-fast-as-possible"}),total,dimensions.ok_or("E_MEDIA: no actual archive display frames")?))
+        "zeroDelayMeaning":"source-declared-as-fast-as-possible"}),decoded_pixels,dimensions.ok_or("E_MEDIA: no actual archive display frames")?))
 }
 
 #[cfg(test)]
