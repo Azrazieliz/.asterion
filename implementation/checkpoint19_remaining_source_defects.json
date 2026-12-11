@@ -1631,6 +1631,12 @@
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "finalSourceComplete": false,
       "scope": "Exact mixed-MIME plans on one snapshot; constant-size committed Android inventory progress counts; bounded native GLB editable decode and renderer verification; independent E03 surface attributes and actual D13 original and changed-clue rejections; scoped Android Creator checkpoint controls."
+    },
+    "retainedOriginalWindowContinuation20261211_1121": {
+      "sourceAnchor": "6fe7f1990c0b894876309423e1b863dddbc362e3",
+      "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "finalSourceComplete": false,
+      "scope": "Exact incoming-payload accounting and authority-preserving reuse of originally captured input."
     }
   },
   "wp04LatestParallelSource": {
