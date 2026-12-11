@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "1ff62578a26ba51765c8e15d4c5f0d4209e9e805",
+  "sourceAnchor": "fff9ba00facb53e7ed7b413dc153290cbb483a3f",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3232,7 +3232,7 @@
     ]
   },
   "sixLaneSourcePass20261211_0914": {
-    "sourceAnchor": "1ff62578a26ba51765c8e15d4c5f0d4209e9e805",
+    "sourceAnchor": "fff9ba00facb53e7ed7b413dc153290cbb483a3f",
     "checkpointBefore": "e33dff24ab4089458f5620ef5a943f5667cde425",
     "phase": "strictly-code-only",
     "qualificationPerformed": false,
@@ -3246,13 +3246,14 @@
       "92c026b16d3652617edf52f5cb3a84b9e0ecd56d": "Retain exact selected native video frames and unpadded clock positions/durations, with source commitments instead of repeated source-wide clock and metadata.",
       "d3d46e20025b4c951bad0b3b542afe55ceb59db2": "Independently bind D13 to actual pinned E07 execution and conventional output; derive original rescue clock and compare the reopened physical document.",
       "0d0b6d1c8cc3b93e8757bdd4b23f5649c9d2c510": "Connect authenticated original MIME to the real E09 document decoder and bind actual source SHA before selection/tokenization.",
-      "1ff62578a26ba51765c8e15d4c5f0d4209e9e805": "Bind the original document preparation contract to the exact enrolled decoder, verify resourcePin SHA and preserve legacy bytes-only plans."
+      "1ff62578a26ba51765c8e15d4c5f0d4209e9e805": "Bind the original document preparation contract to the exact enrolled decoder, verify resourcePin SHA and preserve legacy bytes-only plans.",
+      "fff9ba00facb53e7ed7b413dc153290cbb483a3f": "Check the independently frozen original bridge closure assertion against actual pre-planning story evidence at the exact 16:10 departure; reject unsupported or contradictory closure and do not claim that the planner attempted the branch."
     },
     "remaining": [
       "Journal directory enumeration and exact retained per-parameter checkpoint history still grow; no corpus-scale phone measurement.",
       "E03 rest placement does not establish rig, material, dynamic, contact or artistic parity.",
       "Video still validates and hashes the authenticated source timeline; compressed audio demuxer-internal allocation bounds and product-wide decoder obligations remain.",
-      "D13 changed-clue repair, rejected bridge path, focalization, flashback discourse and licensed narration need independent source work; D13 and the other D/G gates are not empirically accepted.",
+      "D13 changed-clue repair, actual planner negative-branch dispatch, focalization, flashback discourse and licensed narration need independent source work; no D/G empirical verdict.",
       "Cross-derivative acquisition and whole-product source closure remain open. No qualified runtime pin, Nexus change, or operational execution."
     ]
   }

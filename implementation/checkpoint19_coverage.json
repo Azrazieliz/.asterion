@@ -22210,7 +22210,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "1ff62578a26ba51765c8e15d4c5f0d4209e9e805",
+    "reviewedSourceAnchor": "fff9ba00facb53e7ed7b413dc153290cbb483a3f",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22277,7 +22277,7 @@
       "scope": "Exact acquired E08 membership-to-publication source path; independent Writing exports; native clip selection and bounded decoder/digest improvements."
     },
     "sixLaneSourcePass20261211_0914": {
-      "sourceAnchor": "1ff62578a26ba51765c8e15d4c5f0d4209e9e805",
+      "sourceAnchor": "fff9ba00facb53e7ed7b413dc153290cbb483a3f",
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "finalSourceComplete": false,
       "scope": "Signed journal streaming, authenticated audio/video, E03 static placement, D13 original rescue clock, and Android run/input lifecycle."
