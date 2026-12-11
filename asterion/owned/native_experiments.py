@@ -71,6 +71,7 @@ def _observe_refinement_selection(request, result, budget):
             or result.get("canonicalPublication") is not False or result.get("ownerAcceptance")!="not-observed"
             or not isinstance(raw,dict) or not isinstance(body,dict)
             or raw!=body.get("rawBaseline") or pin(raw)!=pin(request)
+            or result.get("comparisonGrid")!=body.get("comparisonGrid")
             or raw.get("replacement")!="not-authorized" or not isinstance(offered,list)
             or not isinstance(alternatives,list) or not 2<=len(offered)==len(alternatives)<=6):
         fail("invalid_observation","Native selection did not bind the exact signed set and immutable raw fallback")

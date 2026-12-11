@@ -2493,14 +2493,19 @@
         },
         {
           "scope": "D14 / E08 / G10",
-          "state": "open",
+          "state": "bounded-fit-carrier-source-addressed-unexecuted",
           "entrypoints": [
             "asterion/owned/identification_open_set.py",
             "asterion/owned/d14_abstention.py",
             "native/src/native_joint_identity_calibration.rs",
-            "asterion/owned/recognition_calibration_native.py"
+            "asterion/owned/recognition_calibration_native.py",
+            "asterion/owned/d14_grouped_fit_observation.py::approve_grouped_fit_carrier",
+            "asterion/owned/executable_providers.py",
+            "native/src/native_session.rs::contextual_clips_metered",
+            "native/src/native_action_forms.rs",
+            "native/src/native_session.rs::verify_pregraph_fit_approval"
           ],
-          "why": "Ordinary Core narrowing and graph comparison are unchanged. Retained exact scoped joint assessment and signed reviewed grouped-pregraph fitting/scoring are now authored, but current ordinary native and bounded offer projections have no independent approved fit-carrier grant. Do not widen K07/K01 scopes or normalize binary scores into a posterior. Actual evidence enrollment and empirical qualification remain separate."
+          "why": "The previous missing independently approved fit-carrier claim is stale. An exact external evaluator reruns the frozen grouped fit, signs scope and report; the independent E08 package publishes it. The bounded native contextual offer requires active exact lease and conformance binding, and ordinary direct/staged E08 invoke and reverify the selected scope. Its measured evidence can only prioritize comparison work: original K07 candidate order returns, and scores, exclusion and posterior authority do not change. Actual signed real enrollment and empirical D14/G10 remain separate."
         }
       ],
       "external": {
@@ -5649,5 +5654,12 @@
         "verification": "Exact signed descriptor, native mount/capability and post-unavailability current assertions traced. No fixtures or runtime ran."
       }
     ]
+  },
+  "latestScopedSourceUpdates": {
+    "base": "bb8502bdf86f34abed25a76849fd09a07a973102",
+    "productExecuted": false,
+    "testsExecuted": false,
+    "d14Carrier": "bounded-fit-carrier-source-addressed-unexecuted",
+    "proportionalVisualComparison": "exact independently protected proportional grid complete in source and unexecuted; no general resizing or artistic equivalence claim"
   }
 }

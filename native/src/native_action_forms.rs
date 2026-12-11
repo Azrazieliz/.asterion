@@ -61,6 +61,34 @@ pub(super) fn refinement_uses_raw_baseline(raw:&Value,candidate:&Value,construct
         construction["source"]["handle"]==*handle&&construction["source"]["sha256"]==raw["sha256"]
 }
 
+fn proportional_enlargement_grid(source:[u64;2],target:[u64;2])->Result<Value>{
+    let [sw,sh]=source;let [tw,th]=target;
+    if sw==0||sh==0||tw<=sw||th<=sh||tw>u64::from(u32::MAX)||th>u64::from(u32::MAX)||
+        sw.checked_mul(th).zip(sh.checked_mul(tw)).is_none_or(|(a,z)|a!=z){
+        return Err("E_SCOPE: independent enlargement requires one exact proportional oriented source and target canvas".into());
+    }
+    Ok(json!({"schema":"asterion.retained-raster-evaluation-grid/1","sourceExtent":source,"targetExtent":target,
+        "rawProjection":"source-centre-nearest","candidateProjection":"identity-oriented-rgba16"}))
+}
+
+fn retained_enlargement_uses_raw(raw:&Value,candidate:&Value,construction:&Value,grid:&Value)->bool{
+    let source=&construction["source"];
+    let handle=&source["handle"];
+    let canvas=&construction["reconstructionCanvas"];
+    let export=&construction["exportVerification"];
+    // A different-sized creative reference or resaved arbitrary PNG is not
+    // an enlargement of this exact independently retained source raster.
+    construction["schema"]=="asterion.retained-tiled-visual-construction/1"&&
+        construction["revision"]==raw["revision"]&&raw["replacement"]=="not-authorized"&&
+        candidate["rawBaseline"].is_null()&&construction["editSelection"].is_null()&&
+        construction["referenceMode"]=="reconstruction"&&source["sha256"]==raw["sha256"]&&
+        handle["object"]==raw["resource"]&&handle["namespace"]==raw["namespace"]&&handle["revision"]==raw["revision"]&&
+        source["native"]["presentationOrientationApplied"]==true&&source["native"]["width"]==grid["sourceExtent"][0]&&
+        source["native"]["height"]==grid["sourceExtent"][1]&&canvas["originalOrientedExtent"]==grid["sourceExtent"]&&
+        canvas["outputExtent"]==grid["targetExtent"]&&canvas["generatedDetailAuthority"]=="learned-reconstruction-not-observed-source-detail"&&
+        export["completePixelCoverage"]==true&&export["extent"]==grid["targetExtent"]&&export["exactCorrection"].is_null()
+}
+
 fn retained_raster_preserve_alpha(request:&Value,supported:bool)->Result<bool>{
     let retain=match request.get("preserveSourceAlpha"){
         None=>supported,Some(value)=>value.as_bool().ok_or("E_TYPE: preserveSourceAlpha must be boolean")?,
@@ -1181,6 +1209,7 @@ impl NativeSession{
         let owner_key = decode_hex::<32>(operative::field(&policy_envelope["proof"], "publicKey")?)?;
         if policy["schema"] != "asterion.retained-raster-refinement-policy/1" || policy["profile"] != pair["profile"]
             || policy["rawBaseline"] != pair["rawBaseline"] || policy["extent"] != pair["extent"]
+            || policy.get("comparisonGrid") != pair.get("comparisonGrid")
             || !manifest.signatures.iter().any(|signature| {
                 signature.key == owner_key && signature.scope.namespace == owner_ns
                     && signature.scope.purpose == "revision.publish"
@@ -1217,6 +1246,7 @@ impl NativeSession{
         let measurement = &review["measurement"];
         if review["schema"] != "asterion.retained-raster-refinement-review/1"
             || review["policyDigest"] != policy_digest || review["pairDigest"] != pair_digest
+            || review.get("comparisonGrid") != pair.get("comparisonGrid")
             || review["truthDigest"] != truth || review["referenceSha256"] != reference
             || review["reviewerEpoch"].as_u64() != Some(review_epoch)
             || reviewed < from || reviewed > self.now || reviewed >= until || !measurement.is_object() {
@@ -1242,12 +1272,14 @@ impl NativeSession{
             && refinement_candidate_wins(measurement, area, minimum, pair["comparisonState"] == "exact-encoded-tie")?;
         let member = if wins {&pair["candidate"]} else {&pair["rawBaseline"]};
         let selection = json!({"namespace":member["namespace"],"revision":member["revision"],"object":member["object"]});
-        let answer = json!({"schema":"asterion.retained-raster-refinement-selection/1",
+        let scope=if pair.get("comparisonGrid").is_some(){"frozen-proportional-enlargement-technical-restoration"}else{"frozen-same-canvas-technical-restoration"};
+        let mut answer = json!({"schema":"asterion.retained-raster-refinement-selection/1",
             "selection":selection,"selected":member,"rawBaseline":pair["rawBaseline"],"candidate":pair["candidate"],
-            "scope":"frozen-same-canvas-technical-restoration","candidateSelected":wins,
+            "scope":scope,"candidateSelected":wins,
             "reason":if wins {"strict-measured-fidelity-improvement"} else {"immutable-raw-fallback"},
             "pairDigest":pair_digest,"policyDigest":policy_digest,"reviewDigest":assessment_digest,
             "canonicalPublication":false,"ownerAcceptance":"not-observed"});
+        if let Some(grid)=pair.get("comparisonGrid"){answer["comparisonGrid"]=grid.clone();}
         b.output(&answer)?;
         b.check()?;
         // A visible host may need to await this independent verification
@@ -1320,12 +1352,15 @@ impl NativeSession{
         let winner = ranking.winner();
         let selected = match winner { Some(index) => &alternatives[index]["candidate"], None => &raw };
         let selection = json!({"namespace":selected["namespace"],"revision":selected["revision"],"object":selected["object"]});
-        let answer = json!({"schema":"asterion.retained-raster-refinement-set-selection/1",
+        let grid=policy["body"].get("comparisonGrid");
+        let scope=if grid.is_some(){"frozen-proportional-enlargement-technical-restoration"}else{"frozen-same-canvas-technical-restoration"};
+        let mut answer = json!({"schema":"asterion.retained-raster-refinement-set-selection/1",
             "selection":selection,"selected":selected,"rawBaseline":raw,"alternatives":alternatives,
-            "scope":"frozen-same-canvas-technical-restoration","candidateSelected":winner.is_some(),
+            "scope":scope,"candidateSelected":winner.is_some(),
             "policyDigest":policy_digest,"reason":if winner.is_some() {"unique-best-measured-fidelity"}
                 else if ranking.tied {"tied-best-immutable-raw-fallback"} else {"immutable-raw-fallback"},
             "canonicalPublication":false,"ownerAcceptance":"not-observed"});
+        if let Some(grid)=grid{answer["comparisonGrid"]=grid.clone();}
         b.output(&answer)?;
         b.check()?;
         if q["updateViewSelection"] != false && self.view_state["selected"] != selection {
@@ -1388,11 +1423,12 @@ impl NativeSession{
             if candidate_id==id{return Err("E_SCOPE: comparison needs a distinct retained correction candidate".into());}
             let candidate=self.generated.get(candidate_id).ok_or("E_REFERENT: actual retained correction candidate")?;
             let candidate_payload=&candidate["payload"];
-            if candidate["type"]!="media:image"||candidate_payload["role"]!="executable.results"||
-                candidate_payload["mime"]!="image/png"||candidate_payload["width"].as_u64()!=Some(width)||
-                candidate_payload["height"].as_u64()!=Some(height){
-                return Err("E_SCOPE: refinement comparison needs exact same-canvas retained raster results".into());
+            if candidate["type"]!="media:image"||candidate_payload["role"]!="executable.results"||candidate_payload["mime"]!="image/png"{
+                return Err("E_SCOPE: refinement comparison needs exact retained raster results".into());
             }
+            let target=[candidate_payload["width"].as_u64().ok_or("E_TYPE: actual candidate width")?,
+                candidate_payload["height"].as_u64().ok_or("E_TYPE: actual candidate height")?];
+            let grid=if target==[width,height]{None}else{Some(proportional_enlargement_grid([width,height],target)?)};
             let candidate_resource=operative::field(candidate_payload,"resource")?;
             let candidate_construction=operative::field(candidate_payload,"construction")?;
             if candidate_resource==resource||candidate_construction==construction{
@@ -1400,9 +1436,12 @@ impl NativeSession{
             }
             let child=self.generated.get(candidate_construction).ok_or("E_INCOMPLETE: retained correction candidate construction")?;
             let child_payload=&child["payload"];
-            if !retained_raster_construction(child,profile,self.source.revision())||
-                !refinement_uses_raw_baseline(&raw_baseline,candidate_payload,child_payload){
-                return Err("E_BINDING: retained candidate correction does not originate from this exact raw raster".into());
+            let lineage=match &grid{
+                Some(grid)=>retained_enlargement_uses_raw(&raw_baseline,candidate_payload,child_payload,grid),
+                None=>refinement_uses_raw_baseline(&raw_baseline,candidate_payload,child_payload),
+            };
+            if !retained_raster_construction(child,profile,self.source.revision())||!lineage{
+                return Err("E_BINDING: retained correction or enlargement does not originate from this exact raw raster".into());
             }
             let candidate_info=self.resource_info_bounded(candidate_resource,b)?;
             if !self.artifacts.contains_key(candidate_resource)||candidate_info["mime"]!="image/png"||
@@ -1416,8 +1455,8 @@ impl NativeSession{
             let candidate_digest=operative::field(&candidate_info,"sha256")?;
             decode_hex::<32>(candidate_digest)?;
             let exact_tie=candidate_digest==raw_digest;
-            let response=json!({"schema":"asterion.retained-raster-refinement-comparison/1","profile":profile,
-                "extent":[width,height],"rawBaseline":raw_baseline,
+            let mut response=json!({"schema":"asterion.retained-raster-refinement-comparison/1","profile":profile,
+                "extent":target,"rawBaseline":raw_baseline,
                 "candidate":{"object":candidate_id,"construction":candidate_construction,"resource":candidate_resource,
                     "namespace":self.source.namespace(),"revision":self.source.revision(),"sha256":candidate_digest},
                 "selected":{"object":id,"sha256":raw_digest},
@@ -1425,6 +1464,7 @@ impl NativeSession{
                 "requiredEvidence":{"actualDecodedSamples":true,"independentlyFrozenEditableRegion":true,
                     "exactProtectedAlphaAndColorPreservation":true,"strictReferenceImprovement":true},
                 "candidatePromoted":false,"canonicalPublication":false});
+            if let Some(grid)=grid{response["comparisonGrid"]=grid;}
             if select {
                 return self.select_independent_refinement(q, &response, b);
             }
@@ -2093,6 +2133,29 @@ mod retained_raster_tests{
         construction["source"]["sha256"]=json!("original");
         construction["source"]["handle"]["revision"]=json!("another-revision");
         assert!(!refinement_uses_raw_baseline(&raw,&candidate,&construction));
+    }
+
+    #[test]
+    fn proportional_enlargement_admits_only_actual_raw_provenance()->Result<()>{
+        let grid=proportional_enlargement_grid([2,1],[4,2])?;
+        assert!(proportional_enlargement_grid([2,1],[4,3]).is_err());
+        assert!(proportional_enlargement_grid([2,1],[2,1]).is_err());
+        let hash="a".repeat(64);
+        let raw=json!({"sha256":hash,"resource":"raw-png","namespace":"owner","revision":"exact","replacement":"not-authorized"});
+        let candidate=json!({"width":4,"height":2});
+        let mut construction=json!({"schema":"asterion.retained-tiled-visual-construction/1","revision":"exact",
+            "referenceMode":"reconstruction","source":{"sha256":hash,"handle":{"object":"raw-png","namespace":"owner","revision":"exact"},
+                "native":{"width":2,"height":1,"presentationOrientationApplied":true}},
+            "reconstructionCanvas":{"originalOrientedExtent":[2,1],"outputExtent":[4,2],
+                "generatedDetailAuthority":"learned-reconstruction-not-observed-source-detail"},
+            "exportVerification":{"extent":[4,2],"completePixelCoverage":true,"exactCorrection":null}});
+        assert!(retained_enlargement_uses_raw(&raw,&candidate,&construction,&grid));
+        construction["source"]["handle"]["object"]=json!("another-png");
+        assert!(!retained_enlargement_uses_raw(&raw,&candidate,&construction,&grid));
+        construction["source"]["handle"]["object"]=json!("raw-png");
+        construction["referenceMode"]=json!("creative-reference");
+        assert!(!retained_enlargement_uses_raw(&raw,&candidate,&construction,&grid));
+        Ok(())
     }
 
     #[test]

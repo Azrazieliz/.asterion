@@ -42,8 +42,26 @@ def selection_rows(width, height, runs):
     return count
 
 
+def proportional_enlargement_grid(source, target):
+    """Freeze a review grid, not a resampled source artifact or learned metric."""
+    if any(not isinstance(axis, (list, tuple)) or len(axis)!=2 or
+           any(type(n) is not int or not 1<=n<=2**32-1 for n in axis) for axis in (source,target)):
+        fail("invalid_observation","Exact oriented source and target extent are required")
+    sw,sh=source
+    tw,th=target
+    if tw<=sw or th<=sh or sw*th!=sh*tw:
+        fail("invalid_observation","The evaluation grid must be one exact proportional enlargement")
+    return {"schema":"asterion.retained-raster-evaluation-grid/1","sourceExtent":list(source),"targetExtent":list(target),
+            "rawProjection":"source-centre-nearest","candidateProjection":"identity-oriented-rgba16"}
+
+
+def _raw_centre(index,source,target):
+    # Integer source sample containing the corresponding target sample centre.
+    return ((2*index+1)*source)//(2*target)
+
+
 def compare_stills(before, after, policy, budget):
-    """Compare every RGBA code in its exact oriented common 16-bit domain."""
+    """Compare real RGBA codes on the exact frozen oriented evaluation grid."""
     import numpy as np
     width, height = policy["extent"]
     extent = [width, height]
@@ -53,7 +71,14 @@ def compare_stills(before, after, policy, budget):
               "verdict": "unknown", "changedProtectedPixels": None,
               "changedEditablePixels": None, "protectedPixels": None,
               "editablePixels": None, "points": {}, "alphaEqual": None}
-    if result["extent"] != extent or result["originalExtent"] != extent:
+    grid=policy.get("comparisonGrid")
+    if grid is not None:
+        if grid!=proportional_enlargement_grid(result["originalExtent"],extent):
+            fail("stale_receipt","The actual retained raw/target extents do not bind the frozen enlargement grid")
+        result["comparisonGrid"]=grid
+    elif result["originalExtent"] != extent:
+        return {**result, "verdict": "false", "reason": "actual_canvas_extent_changed"}
+    if result["extent"]!=extent:
         return {**result, "verdict": "false", "reason": "actual_canvas_extent_changed"}
     if any(row.get("sampleFormat") != "rgba16-expanded" or row.get("bitDepth") != 16
            or row.get("colorAuthority") is None for row in (before, after)):
@@ -61,8 +86,10 @@ def compare_stills(before, after, policy, budget):
     if before["colorAuthority"] != after["colorAuthority"]:
         return {**result, "verdict": "false", "reason": "actual_color_authority_changed"}
     arrays = [row["rgba"] for row in (before, after)]
+    sw,sh=result["originalExtent"]
     if any(getattr(a, "dtype", None) is None or a.dtype.str != "<u2"
-           or a.shape != (height, width, 4) or not a.flags.c_contiguous for a in arrays):
+           or a.shape != shape or not a.flags.c_contiguous
+           for a,shape in zip(arrays,((sh,sw,4),(height,width,4)),strict=True)):
         fail("invalid_observation", "Exact visual comparison requires actual contiguous unsigned RGBA16 samples")
     left, right = arrays
     runs = policy["editableRuns"]
@@ -71,32 +98,40 @@ def compare_stills(before, after, policy, budget):
     protected_changed = editable_changed = alpha_changed = transparent_editable = transparent_edited = 0
     cursor = 0
     # Row-bounded scratch; no complete expanded mask or difference tensor.
-    with reserved(budget, width * 16 + 4096):
+    with reserved(budget, width * (40 if grid is not None else 16) + 4096):
         mask = np.zeros(width, dtype=np.bool_)
+        xmap=None
+        if grid is not None:
+            budget.charge(work=width*16+1)
+            xmap=np.fromiter((_raw_centre(x,sw,width) for x in range(width)),dtype=np.intp,count=width)
         for y in range(height):
-            budget.charge(work=width * 16 + 1)
+            budget.charge(work=width * (24 if grid is not None else 16) + 1)
+            raw_row=left[y] if xmap is None else left[_raw_centre(y,sh,height),xmap]
             mask.fill(False)
             while cursor < len(runs) and runs[cursor][0] == y:
                 _, x, length = runs[cursor]
                 mask[x:x + length] = True
                 cursor += 1
-            changed = np.any(left[y] != right[y], axis=1)
+            changed = np.any(raw_row != right[y], axis=1)
             editable_changed += int(np.count_nonzero(changed & mask))
             protected_changed += int(np.count_nonzero(changed & ~mask))
-            hidden = mask & (left[y, :, 3] == 0)
+            hidden = mask & (raw_row[:, 3] == 0)
             transparent_editable += int(np.count_nonzero(hidden))
             transparent_edited += int(np.count_nonzero(changed & hidden))
-            alpha_changed += int(np.count_nonzero(left[y, :, 3] != right[y, :, 3]))
+            alpha_changed += int(np.count_nonzero(raw_row[:, 3] != right[y, :, 3]))
         for identity, point in policy["protectedPoints"].items():
             budget.charge(work=len(runs) + 1)
             x, y = point
             # A protected test point cannot fall inside the independent mask.
             if any(row == y and start <= x < start + length for row, start, length in runs):
                 fail("invalid_observation", "Protected sample lies inside the independently editable domain", point=identity)
-            a, b = [int(v) for v in left[y, x]], [int(v) for v in right[y, x]]
+            sy,sx=(y,x) if xmap is None else (_raw_centre(y,sh,height),int(xmap[x]))
+            a, b = [int(v) for v in left[sy, sx]], [int(v) for v in right[y, x]]
             result["points"][identity] = {"coordinate": point, "originalRGBA16": a,
                 "editedRGBA16": b, "originalRGBA8": [v // 257 for v in a] if all(v % 257 == 0 for v in a) else None,
                 "editedRGBA8": [v // 257 for v in b] if all(v % 257 == 0 for v in b) else None}
+            if grid is not None:
+                result["points"][identity]["rawCoordinate"]=[sx,sy]
     return {**result, "verdict": "true" if not protected_changed else "false",
         "protectedPixels": width * height - editable, "editablePixels": editable,
         "changedProtectedPixels": protected_changed, "changedEditablePixels": editable_changed,
@@ -147,6 +182,9 @@ def compare_reference_restoration(before, after, comparison, frozen, budget):
         fail("invalid_observation", "Invalid transparent and visible restoration coverage")
     runs = comparison["runs"]
     left, right = before["rgba"], after["rgba"]
+    grid=comparison.get("comparisonGrid")
+    if grid is not None and grid!=proportional_enlargement_grid([left.shape[1],left.shape[0]],[right.shape[1],right.shape[0]]):
+        fail("stale_receipt","The measured restoration grid does not match the actual reopened artifacts")
     before_error = after_error = cursor = 0
     previous = (-1, -1)
     reference_alpha_mismatch = False
@@ -156,7 +194,7 @@ def compare_reference_restoration(before, after, comparison, frozen, budget):
                 or any(type(v) is not int for v in sample)):
             fail("invalid_observation", "Each withheld reference sample must be [row, column, red, green, blue, alpha]")
         y, x, r, g, b, a = sample
-        if (not 0 <= y < left.shape[0] or not 0 <= x < left.shape[1]
+        if (not 0 <= y < right.shape[0] or not 0 <= x < right.shape[1]
                 or not all(0 <= code <= 65535 for code in (r, g, b, a))
                 or a == 0 or (y, x) <= previous):
             fail("invalid_observation", "Withheld reference samples must be sorted, unique, visible and in the common source extent")
@@ -169,9 +207,11 @@ def compare_reference_restoration(before, after, comparison, frozen, budget):
             cursor += 1
         if cursor == len(runs) or not (row == y and start <= x < start + length):
             fail("invalid_observation", "Withheld reference sample must belong to the independently editable union")
-        reference_alpha_mismatch |= int(left[y, x, 3]) != a
+        sy,sx=(y,x) if grid is None else (
+            _raw_centre(y,left.shape[0],right.shape[0]),_raw_centre(x,left.shape[1],right.shape[1]))
+        reference_alpha_mismatch |= int(left[sy, sx, 3]) != a
         for channel, target in enumerate((r, g, b)):
-            before_error += abs(int(left[y, x, channel]) - target)
+            before_error += abs(int(left[sy, sx, channel]) - target)
             after_error += abs(int(right[y, x, channel]) - target)
     if reference_alpha_mismatch:
         return {**answer, "reason": "withheld_reference_alpha_differs"}
@@ -224,7 +264,7 @@ def _require_restoration_pair(outcome, policy, budget):
             or selected.get("object") != raw["object"] or selected.get("sha256") != raw["sha256"]
             or pair.get("comparisonState") != ("exact-encoded-tie" if tie else "requires-independent-measurement")):
         fail("stale_receipt", "Native comparison has an invalid immutable raw fallback")
-    return {"step": step_id, "digest": dispatch["resultDigest"], "extent": pair.get("extent")}
+    return {"step": step_id, "digest": dispatch["resultDigest"], "extent": pair.get("extent"),"grid":pair.get("comparisonGrid")}
 
 
 def _reopen_withheld_reference(outcome,identity,reader,objective,extent,raw,budget):
@@ -280,7 +320,7 @@ def observe_visual_edits(outcome, policies, truth, budget):
             fail("invalid_observation", "Visual comparison requires two distinct actual registered artifacts")
         frozen = truth.get(policy["truthKey"])
         required = {"extent", "editableRuns", "protectedPoints"}
-        if not isinstance(frozen, dict) or not required <= set(frozen) <= required | {"regions", "restoration"}:
+        if not isinstance(frozen, dict) or not required <= set(frozen) <= required | {"regions", "restoration", "comparisonGrid"}:
             fail("invalid_observation", "Missing independently frozen exact editable domain")
         extent, points = frozen["extent"], frozen["protectedPoints"]
         if (not isinstance(extent, list) or len(extent) != 2 or any(type(n) is not int or n <= 0 for n in extent)
@@ -288,10 +328,15 @@ def observe_visual_edits(outcome, policies, truth, budget):
             fail("invalid_observation", "Exact image extent and protected point observations are mandatory")
         width, height = extent
         pair = None
+        grid=frozen.get("comparisonGrid")
+        if "comparisonGrid" in frozen and (not isinstance(grid,dict) or
+                grid!=proportional_enlargement_grid(grid.get("sourceExtent"),extent) or
+                "reference" not in policy or "restoration" not in frozen or "regions" in frozen):
+            fail("invalid_observation","Enlargement requires a frozen target grid and separate original reference readback")
         if "restoration" in frozen:
             pair = _require_restoration_pair(outcome, policy, budget)
-            if pair["extent"] != extent:
-                fail("stale_receipt", "Native comparison extent differs from the independently frozen restoration objective")
+            if pair["extent"] != extent or pair["grid"] != grid:
+                fail("stale_receipt", "Native comparison grid differs from the independently frozen restoration objective")
         elif "pairStep" in policy:
             fail("invalid_observation", "A retained restoration pair requires an independently frozen restoration objective")
         for name, point in points.items():
@@ -379,8 +424,15 @@ def refinement_policy_statement(prepared, *, profile, frozen, reviewer_namespace
             "minimumCodeImprovement": frozen["restoration"]["minimumCodeImprovement"],
             "reviewerNamespace": reviewer_namespace, "reviewerKey": reviewer_key,
             "reviewerEpoch": reviewer_epoch, "validFrom": valid_from, "expiresAt": expires_at}
-    if (profile not in ("E01", "E02") or body["extent"] != [prepared["width"], prepared["height"]]
-            or raw.get("replacement") != "not-authorized"):
+    raw_extent=[prepared.get("width"),prepared.get("height")]
+    if "comparisonGrid" in frozen:
+        grid=frozen["comparisonGrid"]
+        if not isinstance(grid,dict) or grid!=proportional_enlargement_grid(raw_extent,body["extent"]):
+            fail("invalid_observation","Enlargement policy must bind both independently frozen oriented grids")
+        body["comparisonGrid"]=grid
+    elif body["extent"]!=raw_extent:
+        fail("invalid_observation","Same-canvas restoration requires the immutable raw canvas")
+    if profile not in ("E01","E02") or raw.get("replacement")!="not-authorized":
         fail("invalid_observation", "Restoration policy must bind the native prepared immutable raw canvas")
     return {"body": body, "signingDigest": _refinement_statement_digest(
         "retained-raster-refinement-policy", body)}
@@ -400,7 +452,8 @@ def refinement_selection_request(outcome, policies, truth, identity, authorizati
     if (not isinstance(restoration, dict) or policy["profile"] != outcome.profile
             or policy["truthDigest"] != measured["truthDigest"]
             or policy["rawBaseline"]["sha256"] != measured["originalSha256"]
-            or policy["extent"] != measured["originalExtent"]
+            or policy["extent"] != measured["extent"]
+            or policy.get("comparisonGrid") != measured.get("comparisonGrid")
             or policy["referenceSha256"] != restoration["referenceSha256"]
             or not isinstance(restoration.get("referenceReadback"),dict)
             or policy["minimumCodeImprovement"] != restoration["minimumCodeImprovement"]):
@@ -425,6 +478,8 @@ def refinement_selection_request(outcome, policies, truth, identity, authorizati
                   "preservesTransparentSourceCodes": restoration["preservesTransparentSourceCodes"],
                   "referenceSamples": restoration["samples"], "rawError": restoration["rawError"],
                   "candidateError": restoration["candidateError"]}}
+    if "comparisonGrid" in measured:
+        review["comparisonGrid"]=measured["comparisonGrid"]
     proof = sign_review(_refinement_statement_digest("retained-raster-refinement-review", review))
     if not isinstance(proof, dict) or proof.get("publicKey") != policy["reviewerKey"]:
         fail("unavailable_authority", "Actual refinement reviewer does not own the policy's exact key")

@@ -6139,7 +6139,7 @@
           "scope_id": "R01-E01-E02-connected-whole-image-and-retained-refinement",
           "source_complete": true,
           "runtime_verified": false,
-          "scope": "Only the existing file-owned global image synthesis, its native original-image conditioning and learned reconstruction, exact same-canvas refinement and raw fallback, and E02 spectral field realization. Neither R01 row as a whole is closed.",
+          "scope": "Only the existing file-owned global image synthesis, its native original-image conditioning and learned reconstruction, exact same-canvas refinement, the protected proportional-enlargement comparison, and immutable raw fallback, and E02 spectral field realization. Neither R01 row as a whole is closed.",
           "owner_operations": {
             "whole_image_generation": "E01/E02 synthesize and train a whole-image latent field from seeded noise and typed authored Knowledge. The complete generated overview numerically conditions absolute-position learned detail tiles before actual retained PNG export. This is not a procedural picture whose learned component merely performs a finishing pass.",
             "native_refinement": "New signed bodies preserve E01/E02 PNG conditioning precision; original-media reconstruction uses a bounded aligned source grid. Enrolled dense and sparse corrections preserve protected native codes and optional exact source alpha; signed pair/cohort acceptance checks independent held-out evidence and otherwise chooses the immutable raw. Technical rank is not artistic judgment.",
@@ -6214,9 +6214,19 @@
           "not_closed": [
             "No exact corpus run, trained release, independent device output, held-out perceptual evaluation or owner artistic/material acceptance was performed.",
             "The shown native paths are not proof of the owner-exact full Image Toolbox feature contract or RealSR, SuperImage Pro or Texturifier equivalence. Named external release/weights provenance and matched held-out comparison are separate; no essential external model is introduced here.",
-            "The signed best-valid comparison explicitly requires one exact common canvas (native/src/native_action_forms.rs#L1381-L1386); it does not adjudicate cross-resolution candidates against a separate native lower-resolution raw."
+            "The protected proportional-enlargement path covers exact locally retained raw, an authenticated target grid and independently frozen higher-resolution truth. It does not cover unretained/external raw, anisotropic reconstruction, or general perceptual comparison across different canvases."
           ]
         }
+      },
+      "protectedProportionalRefinementSource": {
+        "state": "owned-scoped-source-complete-unexecuted",
+        "scope": "An actual locally retained immutable PNG may be independently compared with actual learned proportional enlargement only after proving the identical original realization, source/target grid, PNG/alpha/protection scope and separate frozen higher-resolution reference. The independent measurement maps only original sample locations to the evaluation grid; raw artifact bytes remain unchanged and return on tie or failure. No external/unretained, arbitrary anisotropic or empirically qualified vendor equivalence.",
+        "source": [
+          "native/src/native_action_forms.rs",
+          "asterion/owned/visual_observation.py",
+          "asterion/owned/native_experiments.py",
+          "tests/test_reference_visual_restoration.py"
+        ]
       }
     },
     {
@@ -6498,7 +6508,7 @@
           "scope_id": "R01-E01-E02-connected-whole-image-and-retained-refinement",
           "source_complete": true,
           "runtime_verified": false,
-          "scope": "Only the existing file-owned global image synthesis, its native original-image conditioning and learned reconstruction, exact same-canvas refinement and raw fallback, and E02 spectral field realization. Neither R01 row as a whole is closed.",
+          "scope": "Only the existing file-owned global image synthesis, its native original-image conditioning and learned reconstruction, exact same-canvas refinement, the protected proportional-enlargement comparison, and immutable raw fallback, and E02 spectral field realization. Neither R01 row as a whole is closed.",
           "owner_operations": {
             "whole_image_generation": "E01/E02 synthesize and train a whole-image latent field from seeded noise and typed authored Knowledge. The complete generated overview numerically conditions absolute-position learned detail tiles before actual retained PNG export. This is not a procedural picture whose learned component merely performs a finishing pass.",
             "native_refinement": "New signed bodies preserve E01/E02 PNG conditioning precision; original-media reconstruction uses a bounded aligned source grid. Enrolled dense and sparse corrections preserve protected native codes and optional exact source alpha; signed pair/cohort acceptance checks independent held-out evidence and otherwise chooses the immutable raw. Technical rank is not artistic judgment.",
@@ -6573,9 +6583,19 @@
           "not_closed": [
             "No exact corpus run, trained release, independent device output, held-out perceptual evaluation or owner artistic/material acceptance was performed.",
             "The shown native paths are not proof of the owner-exact full Image Toolbox feature contract or RealSR, SuperImage Pro or Texturifier equivalence. Named external release/weights provenance and matched held-out comparison are separate; no essential external model is introduced here.",
-            "The signed best-valid comparison explicitly requires one exact common canvas (native/src/native_action_forms.rs#L1381-L1386); it does not adjudicate cross-resolution candidates against a separate native lower-resolution raw."
+            "The protected proportional-enlargement path covers exact locally retained raw, an authenticated target grid and independently frozen higher-resolution truth. It does not cover unretained/external raw, anisotropic reconstruction, or general perceptual comparison across different canvases."
           ]
         }
+      },
+      "protectedProportionalRefinementSource": {
+        "state": "owned-scoped-source-complete-unexecuted",
+        "scope": "An actual locally retained immutable PNG may be independently compared with actual learned proportional enlargement only after proving the identical original realization, source/target grid, PNG/alpha/protection scope and separate frozen higher-resolution reference. The independent measurement maps only original sample locations to the evaluation grid; raw artifact bytes remain unchanged and return on tie or failure. No external/unretained, arbitrary anisotropic or empirically qualified vendor equivalence.",
+        "source": [
+          "native/src/native_action_forms.rs",
+          "asterion/owned/visual_observation.py",
+          "asterion/owned/native_experiments.py",
+          "tests/test_reference_visual_restoration.py"
+        ]
       }
     },
     {
@@ -7969,6 +7989,22 @@
         "source_complete": false,
         "runtime_verified": false,
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+      },
+      "latestGroupedFitCarrierSourceReadback": {
+        "baseline": "bb8502bdf86f34abed25a76849fd09a07a973102",
+        "state": "bounded-fit-carrier-source-addressed-unexecuted",
+        "outcome": "The previous missing independently approved fit-carrier claim is stale. An exact external evaluator reruns the frozen grouped fit, signs scope and report; the independent E08 package publishes it. The bounded native contextual offer requires active exact lease and conformance binding, and ordinary direct/staged E08 invoke and reverify the selected scope. Its measured evidence can only prioritize comparison work: original K07 candidate order returns, and scores, exclusion and posterior authority do not change. Actual signed real enrollment and empirical D14/G10 remain separate.",
+        "source": [
+          "asterion/owned/identification_open_set.py",
+          "asterion/owned/d14_abstention.py",
+          "native/src/native_joint_identity_calibration.rs",
+          "asterion/owned/recognition_calibration_native.py",
+          "asterion/owned/d14_grouped_fit_observation.py::approve_grouped_fit_carrier",
+          "asterion/owned/executable_providers.py",
+          "native/src/native_session.rs::contextual_clips_metered",
+          "native/src/native_action_forms.rs",
+          "native/src/native_session.rs::verify_pregraph_fit_approval"
+        ]
       }
     },
     {

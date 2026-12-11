@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from asterion.owned.contracts import Budget, OwnedFault, digest
-from asterion.owned.visual_observation import observe_visual_edits, refinement_policy_statement
+from asterion.owned.visual_observation import observe_visual_edits, proportional_enlargement_grid, refinement_policy_statement
 
 
 class ExactReferenceRestoration(TestCase):
@@ -21,14 +21,14 @@ class ExactReferenceRestoration(TestCase):
                 "referenceSha256": "c" * 64, "minimumCodeImprovement": 300,
                 "referenceSamples": [[0, 0, 50, 50, 50, 65535], [0, 1, 100, 100, 100, 65535]]}}}
 
-    def observe(self, candidate, truth=None, *, stale_pair=False, original=None):
+    def observe(self, candidate, truth=None, *, stale_pair=False, original=None, reference=None):
         def rgba(codes):
             return np.array([[[code, code, code, 65535] for code in codes]], dtype="<u2")
 
         def output(which, hash_character, pixels):
             return {"identity": which, "sha256": hash_character * 64, "mediaType": "image/png",
                 "decoded": {"decoder": "fixture",
-                    "frames": [{"width": 3, "height": 1, "sampleFormat": "rgba16-expanded", "bitDepth": 16,
+                    "frames": [{"width": pixels.shape[1], "height": pixels.shape[0], "sampleFormat": "rgba16-expanded", "bitDepth": 16,
                                 "colorAuthority": "fixed", "rgbaSha256": hash_character * 64, "rgba": pixels}]}}
 
         records = {"raw": output("raw", "a", rgba([0, 0, 65535]) if original is None else original),
@@ -42,15 +42,29 @@ class ExactReferenceRestoration(TestCase):
             "candidatePromoted": False, "canonicalPublication": False, "comparisonState": "requires-independent-measurement"}
         if stale_pair:
             pair["candidate"]["resource"] = "another-png"
+        policies=deepcopy(self.policy)
+        if reference is not None:
+            frame=records["detail"]["decoded"]["frames"][0]
+            raw_frame=records["raw"]["decoded"]["frames"][0]
+            pair["extent"]=[frame["width"],frame["height"]]
+            pair["comparisonGrid"]=proportional_enlargement_grid([raw_frame["width"],raw_frame["height"]],pair["extent"])
+            policies["restoration"]["reader"]["maximumPixels"]=frame["width"]*frame["height"]
+            policies["restoration"]["reference"]="withheld"
         observed = {"operation": "nativeRefinementComparison", "nativeRequestMethod": "nativeRefinementComparison",
             "nativeOperation": "prepareIndependentComparison", "actualNativeDispatch": True, "sourceNamespace": "producer",
             "sourceRevision": "immutable", "resultDigest": digest(pair)}
         outputs = {key: SimpleNamespace(media_type="image/png", **member(key)) for key in records}
+        if reference is not None:
+            records["withheld"]={**output("withheld","c",reference),"namespace":"reviewer","revision":"held-out"}
+            outputs["withheld"]=SimpleNamespace(resource="withheld-png",media_type="image/png",
+                sha256="c"*64,namespace="reviewer",revision="held-out")
         outcome = SimpleNamespace(profile="E01", outputs=outputs,
             native_state={"steps": {"actual-pair": {"result": pair, "observation": observed}}})
         from contextlib import nullcontext
-        with patch("asterion.owned.visual_observation.observe_outputs", return_value=nullcontext(SimpleNamespace(records=records))) as reader:
-            measured = observe_visual_edits(outcome, self.policy,
+        def exact_reads(unused,roles,budget):
+            return nullcontext(SimpleNamespace(records={key:records[key] for key in roles}))
+        with patch("asterion.owned.visual_observation.observe_outputs", side_effect=exact_reads) as reader:
+            measured = observe_visual_edits(outcome, policies,
                                             truth if truth is not None else self.truth, self.budget)
         self.assertEqual(set(reader.call_args.args[1]), {"raw", "detail"})
         return measured["restoration"]["restoration"]
@@ -108,6 +122,32 @@ class ExactReferenceRestoration(TestCase):
         actual=self.observe(candidate,truth,original=original)
         self.assertEqual(actual["selectedArtifact"],"raw")
         self.assertEqual(actual["reason"],"transparent_source_codes_changed")
+
+    def test_proportional_enlargement_reuses_actual_raw_codes_and_separately_reopened_reference(self):
+        raw=np.array([[[0,0,0,65535],[400,400,400,65535]]],dtype="<u2")
+        candidate=np.repeat(np.repeat(raw,2,axis=1),2,axis=0)
+        candidate[0,0,:3]=70
+        candidate[0,1,:3]=100
+        reference=candidate.copy()
+        grid=proportional_enlargement_grid([2,1],[4,2])
+        frozen={"reference":{"extent":[4,2],"comparisonGrid":grid,"editableRuns":[[0,0,2]],
+            "protectedPoints":{"mirrors_actual_raw_right":[3,1]},"restoration":{
+                "referenceSha256":"c"*64,"minimumCodeImprovement":300,
+                "referenceSamples":[[0,0,70,70,70,65535],[0,1,100,100,100,65535]]}}}
+        measured=self.observe(candidate,frozen,original=raw,reference=reference)
+        self.assertEqual((measured["rawError"],measured["candidateError"],measured["selectedArtifact"]),(510,0,"detail"))
+        self.assertEqual(measured["referenceReadback"]["extent"],[4,2])
+        prepared={"rawBaseline":{"replacement":"not-authorized"},"width":2,"height":1}
+        owner=refinement_policy_statement(prepared,profile="E01",frozen=frozen["reference"],
+            reviewer_namespace="independent",reviewer_key="f"*64,reviewer_epoch=3,valid_from=1,expires_at=5)
+        self.assertEqual(owner["body"]["comparisonGrid"],grid)
+        damaged=candidate.copy()
+        damaged[1,3,0]=401
+        self.assertEqual(self.observe(damaged,frozen,original=raw,reference=reference)["selectedArtifact"],"raw")
+        with self.assertRaises(OwnedFault):
+            self.observe(candidate,frozen,original=raw,reference=None)
+        with self.assertRaises(OwnedFault):
+            proportional_enlargement_grid([2,1],[5,2])
 
     def test_incomplete_or_unbound_reference_never_promotes(self):
         truth = deepcopy(self.truth)
