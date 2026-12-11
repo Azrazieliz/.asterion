@@ -58,6 +58,12 @@
       ],
       "wp09CorpusScaleContinuation": [
         "ASRC-007: ordinary PCM/float32 WAV directly writes a single budgeted planar output; source-byte conversion now unwinds on failure."
+      ],
+      "wp09AcquiredE08AndIndependentExports": [
+        {
+          "sha": "a840c5b107c2ed00418ca69849ef2bebb4ef38a5",
+          "scope": "Bound additional active Symphonia sample and packet clock allocations; demuxer metadata/internal buffer limits remain distinct."
+        }
       ]
     },
     {
@@ -282,6 +288,16 @@
       "wp09CorpusScaleContinuation": [
         "ASRC-012: resident and streamed optimizer paths accumulate exact lineage deltas and fold them into compatible checkpoint provenance once per invocation.",
         "ASRC-012/013: record only E08 corpus occurrences covered by committed optimizer cursors and bind immutable page chain and latest numerical checkpoint in the same signed job state."
+      ],
+      "wp09AcquiredE08AndIndependentExports": [
+        {
+          "sha": "88913dc7359246cfa496b84eef115b8ee9a1823c",
+          "scope": "Stream and meter compatible canonical numerical checkpoint hashes without four complete result equivalents of transient storage."
+        },
+        {
+          "sha": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
+          "scope": "Use the same bounded digest for consumed E08 pages and connect private acquired-lineage proof to the exact independently read final package SHA, revision, sealed acquisition request, scheduler and sample-bank pins. Separately exclude actual proposal/fitting-only inputs and optimizer occurrences without exposing the private corpus."
+        }
       ]
     },
     {
@@ -386,6 +402,16 @@
       "wp09CorpusScaleContinuation": [
         "ASRC-013: independently recompute exact groups of correlated native E08 regions and verify every member's cue authority before comparing held-out masks.",
         "ASRC-013: independently reopen signed G11 E06 WAV and FLAC and compare every PCM24 sample with the actual retained native realization."
+      ],
+      "wp09AcquiredE08AndIndependentExports": [
+        {
+          "sha": "dd789cb441c8d285e7b86c9720233a7ea08984d",
+          "scope": "Independently reopen the exact G11 Writing export and compare decoded TXT/Markdown or DOCX body text and revision to the native result."
+        },
+        {
+          "sha": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
+          "scope": "Use the same bounded digest for consumed E08 pages and connect private acquired-lineage proof to the exact independently read final package SHA, revision, sealed acquisition request, scheduler and sample-bank pins. Separately exclude actual proposal/fitting-only inputs and optimizer occurrences without exposing the private corpus."
+        }
       ]
     }
   ],
@@ -799,7 +825,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
+    "reviewedSourceAnchor": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -1531,6 +1557,12 @@
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "scope": "Exact E08 consumed-window journal, optimizer evidence delta batching, ordinary WAV, G11 recognition and voice parity, Android document navigation.",
       "finalSourceComplete": false
+    },
+    "acquiredE08AndIndependentExports20261211": {
+      "sourceAnchor": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
+      "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "finalSourceComplete": false,
+      "scope": "Exact acquired E08 membership-to-publication source path; independent Writing exports; native clip selection and bounded decoder/digest improvements."
     }
   },
   "wp04LatestParallelSource": {

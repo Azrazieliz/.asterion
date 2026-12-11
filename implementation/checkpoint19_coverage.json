@@ -22210,7 +22210,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
+    "reviewedSourceAnchor": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22269,6 +22269,12 @@
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "scope": "Exact E08 consumed-window journal, optimizer evidence delta batching, ordinary WAV, G11 recognition and voice parity, Android document navigation.",
       "finalSourceComplete": false
+    },
+    "acquiredE08AndIndependentExports20261211": {
+      "sourceAnchor": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
+      "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "finalSourceComplete": false,
+      "scope": "Exact acquired E08 membership-to-publication source path; independent Writing exports; native clip selection and bounded decoder/digest improvements."
     }
   },
   "wp04": {

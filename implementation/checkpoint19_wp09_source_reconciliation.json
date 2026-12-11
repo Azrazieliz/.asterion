@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
+  "sourceAnchor": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3151,7 +3151,7 @@
           "receipt": "asterion.e08-direct-construction-lineage/1",
           "hostGrant": "constructionEvidenceReceiptGrant",
           "enforced": "Before reading the held-out original, match job and published revision to the actual retained direct construction. Require its exact held-out byte root plus independently allocated source and work groups among protected groups, and reject any actual consumed overlap. Reconcile all actual direct source roots to the independently frozen roster on observation.",
-          "learnedBoundary": "Native corpus windows additionally exclude exact original byte roots. A complete independently attributable acquired-corpus membership receipt is still required for the acquired E08 clean route; it cannot substitute the proposal input roster for actual acquired membership.",
+          "learnedBoundary": "New E08 corpus work records a signed exact optimizer-consumed prefix from zero. The native proof now verifies it and proposal and fitting inputs before G11 reopens the specific independently observed published file. Missing or partial private history, protected partition enrollment, or immutable acquisition contract is unavailable empirical input and not a passed case.",
           "empiricallyVerified": false
         }
       },
@@ -3210,6 +3210,25 @@
       "The E08 journal is a private source path. Bind the exact signed acquired job and independently verified disjointness to the final Creator revision, separate proposal/fitting-only inputs from optimizer occurrences, and connect it to acquired G11. Legacy suffix-only histories do not prove full membership. No second pass over originals is required for this future membership scan.",
       "WAV correction is limited to the ordinary non-float64 route; compressed decoder allocations and remaining original-media producer/consumer obligations remain open.",
       "Native grouped E08 and PCM parity are technical observations, not recognition or vocal/artistic quality. Remaining D/G coverage and all empirical device qualification stay open."
+    ]
+  },
+  "acquiredE08AndIndependentExports20261211": {
+    "sourceAnchor": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
+    "checkpointBefore": "73c0fd46dffbd163164eb0c8fecff3560cc2fec9",
+    "phase": "strictly-code-only",
+    "qualificationPerformed": false,
+    "commits": {
+      "a840c5b107c2ed00418ca69849ef2bebb4ef38a5": "Bound additional active Symphonia sample and packet clock allocations; demuxer metadata/internal buffer limits remain distinct.",
+      "bcb7ed7ffcf592814e11f3ee97ad3009504cb6580": "Bind playback to the active native clip and restart the media clock only across actual source or clip changes.",
+      "dd789cb441c8d285e7b86c9720233a7ea08984d": "Independently reopen the exact G11 Writing export and compare decoded TXT/Markdown or DOCX body text and revision to the native result.",
+      "88913dc7359246cfa496b84eef115b8ee9a1823c": "Stream and meter compatible canonical numerical checkpoint hashes without four complete result equivalents of transient storage.",
+      "7aa26dc133d5d81bd0b0f091fbffee28e5fad205": "Use the same bounded digest for consumed E08 pages and connect private acquired-lineage proof to the exact independently read final package SHA, revision, sealed acquisition request, scheduler and sample-bank pins. Separately exclude actual proposal/fitting-only inputs and optimizer occurrences without exposing the private corpus."
+    },
+    "remaining": [
+      "Resident and streamed checkpoints still serialize exact legacy per-parameter root arrays; full shared compact references, signed history retention and indexed journal accounting remain open.",
+      "New E08 membership requires an actual full zero-based consumed corpus and independently enrolled protected byte/work groups. Legacy suffix-only jobs, unenrolled files and synthetic observations cannot establish acceptance.",
+      "G11 connected source work does not close D01–D29/G01–G17, establish broader portable creative or learned behavior, or measure runtime, resource use or quality.",
+      "Shared original-media decoding/producer interoperability, integrated Character/Motion/material/independent geometry and broader multimodal acquisition/calibration remain source-open; no final Nexus pin or build authorized."
     ]
   }
 }
