@@ -188,6 +188,17 @@
           "native/src/owned_audio_flac.rs",
           "native/src/owned_audio_resource.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1405": {
+        "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+        "scope": "ASRC-007",
+        "outcome": "The approved selection page checks aggregate SQLite projection bytes before loading payloads, holds one memory reservation through JNI index staging and opens each selected original via its exact ordinal and immutable frozen pins.",
+        "limit": "Does not establish the full corpus and producer matrix at target scale; original acquisition did not run.",
+        "source": [
+          "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+          "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+          "native/android/tests/org/asterion/runtime/NexusCorpusStorageBudgetTest.java"
+        ]
       }
     },
     {
@@ -411,6 +422,20 @@
           "asterion/owned/illustration_native.py",
           "asterion/owned/illustration_continuation_native.py",
           "asterion/owned/executable_providers.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1405": {
+        "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+        "scope": "ASRC-008",
+        "outcome": "Existing whole-path finite focal proof now connects automatic original supports with actual configuration-dependent inertia. Actual learned E01 clinical drawing has typed dimensionless barycentric bounds, metric coordinates and exact retained decoder input and operation binding, which an independent D08 observer can match against reopened K01 morphometry.",
+        "limit": "General within-child feature switching and joined D08 original clinical production, conventional readback and independent anatomy/appearance evaluation remain open.",
+        "source": [
+          "native/src/owned_mechanics_focal_selection.rs",
+          "native/src/owned_mechanics_cartesian_face_slide.rs",
+          "asterion/owned/visual_knowledge_native.py",
+          "asterion/owned/illustration_native.py",
+          "asterion/owned/illustration_continuation_native.py",
+          "asterion/owned/wp04_d08_qualification.py"
         ]
       }
     },
@@ -675,6 +700,16 @@
           "native/src/native_research_capture.rs",
           "native/src/native_research_reasoning.rs",
           "native/src/native_research.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1405": {
+        "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+        "scope": "ASRC-012",
+        "outcome": "Automatic File Creator selects a primary source only after its mandatory companion grant, actual record digest and schedule resolve on the existing native receiver, before equivalent aliases collapse; only the selected companion transfers and no extra primary role is counted.",
+        "limit": "Complete independent bootstrap and cross-derivative production/evolution evidence remains separate; no new asset exists.",
+        "source": [
+          "native/src/native_creator_source.rs",
+          "native/src/native_creator.rs"
         ]
       }
     },
@@ -944,6 +979,24 @@
           "asterion/owned/wp04_d19_producer.py",
           "asterion/owned/d21_portable_trials.py",
           "tests/test_d21_portable_trials.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1405": {
+        "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+        "scope": "ASRC-013",
+        "outcome": "Protected native release exact checks are scoped to frozen related cases but cannot pass without enrollment; independently signed pure evidence deficits defer without promotion or reused allocation. D19 native portability has a bounded actual point batch and independent positions, derivatives and historical equality. D20 compares ordinary E08 processing of the same original through actual physical posting eviction and reopen, rechecking native K01 calls and exact authority.",
+        "limit": "No complete D17 synthesis/factorization, D18 full qualification, D19 certified error/limit scenario, or D20 full disposable closure matrix is claimed. No acceptance or tests executed.",
+        "source": [
+          "native/src/native_learning_observation.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/operative/evolution.rs",
+          "asterion/owned/wp04_d19_qualification.py",
+          "asterion/owned/wp04_d19_producer.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/d20_graph_replay.py",
+          "tests/test_d20_graph_replay.py"
         ]
       }
     }
@@ -1358,7 +1411,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+    "reviewedSourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -2173,6 +2226,11 @@
     },
     "connectedSourceCorrections20261211_1358": {
       "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1405": {
+      "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

@@ -269,5 +269,10 @@
     "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
     "mayAdvancePin": false,
     "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1405": {
+    "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+    "mayAdvancePin": false,
+    "finalPin": null
   }
 }
