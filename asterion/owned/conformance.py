@@ -801,13 +801,16 @@ def protected_pixels(before, after, editable_mask, budget):
             "bitDepth": depth, "source": "actual independently decoded RGBA"}
 
 
-def decode_audio(raw, budget, *, maximum_frames, maximum_channels):
+def decode_audio(raw, budget, *, maximum_frames, maximum_channels, containers=None, subtype=None):
     try:
         import soundfile
         import numpy as np
     except ImportError as error:
         raise OwnedFault("unavailable_independent_reader", "The independent libsndfile/NumPy audio reader is unavailable") from error
     with soundfile.SoundFile(io.BytesIO(raw)) as source:
+        if ((containers is not None and source.format not in containers)
+                or (subtype is not None and source.subtype != subtype)):
+            fail("corrupt_audio", "Independent audio container or sample profile differs from its grant")
         if not 0 < source.frames <= maximum_frames or not 0 < source.channels <= maximum_channels or source.samplerate <= 0:
             fail("resource_exhausted", "Independent audio extent exceeds its actual frozen grant")
         frames, rate, channels = source.frames, source.samplerate, source.channels

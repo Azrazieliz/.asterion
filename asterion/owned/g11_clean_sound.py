@@ -2,17 +2,15 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from hashlib import sha256
-from struct import pack_into
 
 from .contracts import OwnedFault, digest
 from .conformance import decode_audio, reserved
 from .g11_clean_voice import MIME, retain_wav
+from .g11_pcm import pcm24_digest
 
 
 KIND = "g11CleanSound"
 OUTPUT = "g11-independent-clean-sound"
-SCALE = 1 << 23
 
 
 def _fail(message):
@@ -104,30 +102,8 @@ def score_clock(score, rate, frames, mode, budget):
 
 
 def pcm_digest(frames, channels, get_sample, budget, *, native):
-    # Compare the entire waveform in the same conventional speaker/frame
-    # order, using independently derived signed PCM24 integers.
-    fingerprint=sha256(b"ASTERION/G11/clean-E05-pcm24/v1\0")
-    budget.charge(work=frames*channels*4)
-    with reserved(budget,65536*4):
-        block=bytearray(65536*4)
-        width=0
-        for frame in range(frames):
-            for channel in range(channels):
-                value=get_sample(frame,channel)
-                if type(value) not in (int,float) or not -1<=value<=1:
-                    _fail("Actual E05 sample lies outside the admitted signed-unit waveform")
-                scaled=value*SCALE
-                sample=min(SCALE-1,max(-SCALE,round(scaled)))
-                if not native and scaled!=sample:
-                    _fail("Decoded E05 waveform does not represent exact signed PCM24")
-                pack_into("<i",block,width,sample)
-                width+=4
-                if width==len(block):
-                    fingerprint.update(block)
-                    width=0
-        if width:
-            fingerprint.update(memoryview(block)[:width])
-    return fingerprint.hexdigest()
+    return pcm24_digest(frames, channels, get_sample, budget, native=native,
+                        domain=b"ASTERION/G11/clean-E05-pcm24/v1\0", fail=_fail)
 
 
 def capture_sound(native, sound, runner, role, artifacts, source_pin):
