@@ -3248,6 +3248,19 @@
         "verification": "Authored exact roster and substituted native typed-span refusal cases; source-only.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "Removed an orphaned duplicate branch that broke the ordinary Creator automatic-evidence source, retaining one current rights-checked source callback. Research still-mounted originals with stale native generations now enter the normal exact signed-original recovery. Fresh candidate-specific group-image onboarding can reuse only exact independently attributed locators or digest-pinned originals while preserving byte/work independence and owner review.",
+        "remaining": "Does not count a shared original as an independent corroborator or assume present Character/Series databases. Remaining autonomous authority cases and empirical inputs are separate.",
+        "source": [
+          "native/src/native_creator_source.rs",
+          "native/src/native_research_capture.rs",
+          "native/src/native_research_reasoning.rs"
+        ],
+        "verification": "Exact staged delimiter scan found and removed source-breaking orphan; additional nearby baseline sources checked. Authored recovery/independence regressions were not run.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -3503,6 +3516,19 @@
           "native/src/owned_character_reconstructed_semantics.rs"
         ],
         "verification": "Static actual E09 fit→hidden original reader→native exact attachment→native OBSERVE→K01 consumer traced; no device run or enrolled original evidence executed.",
+        "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "Ordinary Creator can reopen the exact fitted mesh from the private signed K01, rebind it to the retained fit, and select it through existing native viewport controls as a separate read-only diagnostic representation. Web ordinary/recovered sparse correction retains the exact raw first and can submit a complete same-raw two-to-six-candidate visible cohort to the existing signed independent best-valid evaluator; ties and invalid proofs cannot displace the raw default or manual selection.",
+        "remaining": "No canonical Character role, full clinical artwork quality, prior task cross-view cohort persistence or owner acceptance is granted. The exact native preview and Web paths have not been run.",
+        "source": [
+          "asterion/owned/closure_native.py",
+          "native/src/native_creator.rs",
+          "asterion/web/studio.js"
+        ],
+        "verification": "Reviewed exact private signed file selection, immutable raw and paired/cohort native review anchors. No qualification experience observed.",
         "sourceComplete": false,
         "runtimeVerified": false
       }
@@ -4841,6 +4867,19 @@
           "asterion/owned/visual_tiling_native.py"
         ],
         "verification": "Traced signed same-original proof and owned learned flow/decoder/whole-canvas overview into the normal controls; authored Android comparison fixture not run.",
+        "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "Ordinary Creator can reopen the exact fitted mesh from the private signed K01, rebind it to the retained fit, and select it through existing native viewport controls as a separate read-only diagnostic representation. Web ordinary/recovered sparse correction retains the exact raw first and can submit a complete same-raw two-to-six-candidate visible cohort to the existing signed independent best-valid evaluator; ties and invalid proofs cannot displace the raw default or manual selection.",
+        "remaining": "No canonical Character role, full clinical artwork quality, prior task cross-view cohort persistence or owner acceptance is granted. The exact native preview and Web paths have not been run.",
+        "source": [
+          "asterion/owned/closure_native.py",
+          "native/src/native_creator.rs",
+          "asterion/web/studio.js"
+        ],
+        "verification": "Reviewed exact private signed file selection, immutable raw and paired/cohort native review anchors. No qualification experience observed.",
         "sourceComplete": false,
         "runtimeVerified": false
       }
@@ -8496,6 +8535,31 @@
         "verification": "Authored unchanged sibling/changed export exact reverse-key regression; no publication, rollback or tests executed.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "Added the actual opt-in live affine cache under ordinary leased E04 work: current signed E09 head fenced, exact pure native affine body and operands checked, warm paths retain all lease/Wasm/contract checks, and only successfully settled native numerical results become reusable. D18 standalone promotion/rollback under the existing owner fence requests selective matching physical-row removal in the same Task Journal; immutable former observations remain. Independent cutover readback checks exact old/new signed targets, nonzero removed entries, and a physically retained unrelated record in both directions.",
+        "remaining": "D18 remains open. Exact protected workload enrollment must warm the real cache for both transitions and supply an unrelated retained witness; no live cache hit, deletion, publication, rollback or paired performance result has been observed. Old-key misses never count as eviction. Separate owner and consumer options must be bound to the same actual journal.",
+        "source": [
+          "native/src/native_projection_head.rs",
+          "native/src/native_projection_cache.rs",
+          "native/src/native_session.rs",
+          "native/src/native_invocation.rs",
+          "native/src/native_task_stage.rs",
+          "native/src/operative/tasks.rs",
+          "native/src/operative/tasks_live_projection.rs",
+          "native/src/operative/tasks_projection_transition.rs",
+          "native/src/native_open.rs",
+          "native/src/native_construct.rs",
+          "native/src/native_learning_candidate.rs",
+          "native/src/native_learning_rollback.rs",
+          "native/src/native_learning_d18_read.rs",
+          "asterion/owned/d18_cutover_join.py",
+          "tests/test_d18_selective_projection_readback.py"
+        ],
+        "verification": "Reviewed native physical lock order, exact signed body/live scope, same journal transaction, recovery after committed head and independent no-miss reducer. Authored Rust/Python regressions were not run.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -9171,6 +9235,22 @@
           "asterion/owned/wp04_d23_direct_seed.py",
           "tests/test_initial_seed_authority.py"
         ],
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "The ordinary clean held-out D23 Creator constructor retains compact actual mediated call targets and signed dispatch scope. The independent clean-successor observer requires the exact distinct held-out constructor and rejects untyped optional invocation or foreign executable work rather than treating registered-file absence alone as a trace.",
+        "remaining": "Broader D23 first-roster and first-E09 recovery sequence and all empirical execution remain separate. Historical outputs without this trace do not retroactively receive the new qualification claim.",
+        "source": [
+          "native/src/native_creator_source.rs",
+          "native/src/native_creator.rs",
+          "native/src/native_creator_successor.rs",
+          "asterion/owned/d23_successor_qualification.py",
+          "asterion/owned/g11_clean_creator.py",
+          "tests/test_d23_successor_qualification.py"
+        ],
+        "verification": "Actual output trace is routed through signed Creator work and reopened by ordinary G11 readback; focused foreign or wrong-constructor refusal regression authored only.",
+        "sourceComplete": false,
         "runtimeVerified": false
       }
     },
@@ -22733,6 +22813,15 @@
         "architectureDecisions": 72,
         "annexA": 76
       }
+    },
+    "connectedSourceCorrections20261211_2017Z": {
+      "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 81,
+        "architectureDecisions": 72,
+        "annexA": 76
+      }
     }
   },
   "last_remote_preservation": {
@@ -23511,7 +23600,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+    "reviewedSourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -23814,6 +23903,16 @@
     },
     "connectedSourceCorrections20261211_1946Z": {
       "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 81,
+        "architectureDecisions": 72,
+        "annexA": 76
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_2017Z": {
+      "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
       "sourceComplete": false,
       "partial": {
         "requirements": 81,

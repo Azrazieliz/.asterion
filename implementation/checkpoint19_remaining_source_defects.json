@@ -375,6 +375,14 @@
           "native/Cargo.toml",
           "native/Cargo.lock"
         ]
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "The ordinary Nexus corpus index page reader now authenticates exact published canonical page bytes during the bounded read, removing a second complete canonical serialization from the live index/page working set. Exact page identity, extent and ordinal checks remain.",
+        "remaining": "Full signed corpus history still has current corpus cost. No new JPEG defect was shown by the static reader review; the framed range path and tolerant staged fallback remain distinct.",
+        "paths": [
+          "native/src/native_nexus_corpus.rs"
+        ]
       }
     },
     {
@@ -811,6 +819,16 @@
           "asterion/owned/executable_providers.py",
           "asterion/owned/visual_study_native.py",
           "asterion/owned/visual_tiling_native.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "Ordinary Creator can reopen the exact fitted mesh from the private signed K01, rebind it to the retained fit, and select it through existing native viewport controls as a separate read-only diagnostic representation. Web ordinary/recovered sparse correction retains the exact raw first and can submit a complete same-raw two-to-six-candidate visible cohort to the existing signed independent best-valid evaluator; ties and invalid proofs cannot displace the raw default or manual selection.",
+        "remaining": "No canonical Character role, full clinical artwork quality, prior task cross-view cohort persistence or owner acceptance is granted. The exact native preview and Web paths have not been run.",
+        "paths": [
+          "asterion/owned/closure_native.py",
+          "native/src/native_creator.rs",
+          "asterion/web/studio.js"
         ]
       }
     },
@@ -1257,6 +1275,16 @@
         "paths": [
           "asterion/owned/initial_seed.py",
           "tests/test_initial_seed_authority.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "Removed an orphaned duplicate branch that broke the ordinary Creator automatic-evidence source, retaining one current rights-checked source callback. Research still-mounted originals with stale native generations now enter the normal exact signed-original recovery. Fresh candidate-specific group-image onboarding can reuse only exact independently attributed locators or digest-pinned originals while preserving byte/work independence and owner review.",
+        "remaining": "Does not count a shared original as an independent corroborator or assume present Character/Series databases. Remaining autonomous authority cases and empirical inputs are separate.",
+        "paths": [
+          "native/src/native_creator_source.rs",
+          "native/src/native_research_capture.rs",
+          "native/src/native_research_reasoning.rs"
         ]
       }
     },
@@ -1805,6 +1833,34 @@
           "native/src/native_learning_rollback.rs",
           "native/src/native_learning_d18_read.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_2017Z": {
+        "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+        "outcome": "The ordinary clean held-out D23 Creator constructor retains compact actual mediated call targets and signed dispatch scope. The independent clean-successor observer requires the exact distinct held-out constructor and rejects untyped optional invocation or foreign executable work rather than treating registered-file absence alone as a trace. Added the actual opt-in live affine cache under ordinary leased E04 work: current signed E09 head fenced, exact pure native affine body and operands checked, warm paths retain all lease/Wasm/contract checks, and only successfully settled native numerical results become reusable. D18 standalone promotion/rollback under the existing owner fence requests selective matching physical-row removal in the same Task Journal; immutable former observations remain. Independent cutover readback checks exact old/new signed targets, nonzero removed entries, and a physically retained unrelated record in both directions.",
+        "remaining": "Broader D23 first-roster and first-E09 recovery sequence and all empirical execution remain separate. Historical outputs without this trace do not retroactively receive the new qualification claim. D18 remains open. Exact protected workload enrollment must warm the real cache for both transitions and supply an unrelated retained witness; no live cache hit, deletion, publication, rollback or paired performance result has been observed. Old-key misses never count as eviction. Separate owner and consumer options must be bound to the same actual journal.",
+        "paths": [
+          "native/src/native_creator_source.rs",
+          "native/src/native_creator.rs",
+          "native/src/native_creator_successor.rs",
+          "asterion/owned/d23_successor_qualification.py",
+          "asterion/owned/g11_clean_creator.py",
+          "tests/test_d23_successor_qualification.py",
+          "native/src/native_projection_head.rs",
+          "native/src/native_projection_cache.rs",
+          "native/src/native_session.rs",
+          "native/src/native_invocation.rs",
+          "native/src/native_task_stage.rs",
+          "native/src/operative/tasks.rs",
+          "native/src/operative/tasks_live_projection.rs",
+          "native/src/operative/tasks_projection_transition.rs",
+          "native/src/native_open.rs",
+          "native/src/native_construct.rs",
+          "native/src/native_learning_candidate.rs",
+          "native/src/native_learning_rollback.rs",
+          "native/src/native_learning_d18_read.rs",
+          "asterion/owned/d18_cutover_join.py",
+          "tests/test_d18_selective_projection_readback.py"
+        ]
       }
     }
   ],
@@ -2218,7 +2274,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+    "reviewedSourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -3460,6 +3516,92 @@
             "native/src/native_learning_d18_read.rs"
           ],
           "verification": "Authored unchanged sibling/changed export exact reverse-key regression; no publication, rollback or tests executed."
+        }
+      ]
+    },
+    "connectedSourceCorrections20261211_2017Z": {
+      "sourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
+      "baseline": "b8678508ff4a9336f6b74db0373189e76a97a28a",
+      "finalSourceComplete": false,
+      "productExecuted": false,
+      "testsExecuted": false,
+      "acquisitionExecuted": false,
+      "trainingExecuted": false,
+      "ciDispatched": false,
+      "staticVerification": "Compared exact original source anchors and observed duplicate-branch syntax failure; checked staged Rust/Python delimiters and nearby relevant prior source. No source test or product execution.",
+      "partial": {
+        "requirements": 81,
+        "architectureDecisions": 72,
+        "annexA": 76
+      },
+      "entries": [
+        {
+          "scope": "ASRC-007",
+          "outcome": "The ordinary Nexus corpus index page reader now authenticates exact published canonical page bytes during the bounded read, removing a second complete canonical serialization from the live index/page working set. Exact page identity, extent and ordinal checks remain.",
+          "limit": "Full signed corpus history still has current corpus cost. No new JPEG defect was shown by the static reader review; the framed range path and tolerant staged fallback remain distinct.",
+          "source": [
+            "native/src/native_nexus_corpus.rs"
+          ],
+          "verification": "Authored exact-read debit, corruption, stale/structural and file-kind regressions. None ran."
+        },
+        {
+          "scope": "ASRC-008",
+          "outcome": "Ordinary Creator can reopen the exact fitted mesh from the private signed K01, rebind it to the retained fit, and select it through existing native viewport controls as a separate read-only diagnostic representation. Web ordinary/recovered sparse correction retains the exact raw first and can submit a complete same-raw two-to-six-candidate visible cohort to the existing signed independent best-valid evaluator; ties and invalid proofs cannot displace the raw default or manual selection.",
+          "limit": "No canonical Character role, full clinical artwork quality, prior task cross-view cohort persistence or owner acceptance is granted. The exact native preview and Web paths have not been run.",
+          "source": [
+            "asterion/owned/closure_native.py",
+            "native/src/native_creator.rs",
+            "asterion/web/studio.js"
+          ],
+          "verification": "Reviewed exact private signed file selection, immutable raw and paired/cohort native review anchors. No qualification experience observed."
+        },
+        {
+          "scope": "ASRC-012",
+          "outcome": "Removed an orphaned duplicate branch that broke the ordinary Creator automatic-evidence source, retaining one current rights-checked source callback. Research still-mounted originals with stale native generations now enter the normal exact signed-original recovery. Fresh candidate-specific group-image onboarding can reuse only exact independently attributed locators or digest-pinned originals while preserving byte/work independence and owner review.",
+          "limit": "Does not count a shared original as an independent corroborator or assume present Character/Series databases. Remaining autonomous authority cases and empirical inputs are separate.",
+          "source": [
+            "native/src/native_creator_source.rs",
+            "native/src/native_research_capture.rs",
+            "native/src/native_research_reasoning.rs"
+          ],
+          "verification": "Exact staged delimiter scan found and removed source-breaking orphan; additional nearby baseline sources checked. Authored recovery/independence regressions were not run."
+        },
+        {
+          "scope": "ASRC-013",
+          "outcome": "The ordinary clean held-out D23 Creator constructor retains compact actual mediated call targets and signed dispatch scope. The independent clean-successor observer requires the exact distinct held-out constructor and rejects untyped optional invocation or foreign executable work rather than treating registered-file absence alone as a trace.",
+          "limit": "Broader D23 first-roster and first-E09 recovery sequence and all empirical execution remain separate. Historical outputs without this trace do not retroactively receive the new qualification claim.",
+          "source": [
+            "native/src/native_creator_source.rs",
+            "native/src/native_creator.rs",
+            "native/src/native_creator_successor.rs",
+            "asterion/owned/d23_successor_qualification.py",
+            "asterion/owned/g11_clean_creator.py",
+            "tests/test_d23_successor_qualification.py"
+          ],
+          "verification": "Actual output trace is routed through signed Creator work and reopened by ordinary G11 readback; focused foreign or wrong-constructor refusal regression authored only."
+        },
+        {
+          "scope": "ASRC-013",
+          "outcome": "Added the actual opt-in live affine cache under ordinary leased E04 work: current signed E09 head fenced, exact pure native affine body and operands checked, warm paths retain all lease/Wasm/contract checks, and only successfully settled native numerical results become reusable. D18 standalone promotion/rollback under the existing owner fence requests selective matching physical-row removal in the same Task Journal; immutable former observations remain. Independent cutover readback checks exact old/new signed targets, nonzero removed entries, and a physically retained unrelated record in both directions.",
+          "limit": "D18 remains open. Exact protected workload enrollment must warm the real cache for both transitions and supply an unrelated retained witness; no live cache hit, deletion, publication, rollback or paired performance result has been observed. Old-key misses never count as eviction. Separate owner and consumer options must be bound to the same actual journal.",
+          "source": [
+            "native/src/native_projection_head.rs",
+            "native/src/native_projection_cache.rs",
+            "native/src/native_session.rs",
+            "native/src/native_invocation.rs",
+            "native/src/native_task_stage.rs",
+            "native/src/operative/tasks.rs",
+            "native/src/operative/tasks_live_projection.rs",
+            "native/src/operative/tasks_projection_transition.rs",
+            "native/src/native_open.rs",
+            "native/src/native_construct.rs",
+            "native/src/native_learning_candidate.rs",
+            "native/src/native_learning_rollback.rs",
+            "native/src/native_learning_d18_read.rs",
+            "asterion/owned/d18_cutover_join.py",
+            "tests/test_d18_selective_projection_readback.py"
+          ],
+          "verification": "Reviewed native physical lock order, exact signed body/live scope, same journal transaction, recovery after committed head and independent no-miss reducer. Authored Rust/Python regressions were not run."
         }
       ]
     }
