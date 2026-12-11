@@ -241,6 +241,14 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
         "fixtureAcceptance": "requires-complete-native-scenario-and-independent-observations"}
 
 
+def d25_blind_population_observed(row):
+    # This detail comes from the independently pinned owner-review instrument
+    # only after the actual allocation, artifact binding and approved display.
+    detail = row.get("measurementDetail" if row.get("kind") == "exact" else "candidateDetail")
+    return (isinstance(detail, dict) and detail.get("blinded") is True
+            and detail.get("d25DistinctExactPngRoles") == 3 and bool(detail.get("judgmentDigest")))
+
+
 def require_complete_worked_observations(identity, observations):
     """Admit actual separately governed observations, never a coverage label.
 
@@ -255,6 +263,8 @@ def require_complete_worked_observations(identity, observations):
         row = observations.get(name)
         if not isinstance(row, dict) or not row.get("receipt") or not row.get("inputDigest") or not row.get("instrumentOwner") or not row.get("instrumentRevision"):
             missing.append(name)
+        elif identity == "D25" and name == "blinded_integration" and not d25_blind_population_observed(row):
+            rejected.append({"observation": name, "verdict": "missing-exact-three-blinded-png-observations"})
         elif row.get("kind") == "exact":
             if row.get("verdict") != "true":
                 rejected.append({"observation": name, "verdict": row.get("verdict", "unknown")})

@@ -30,6 +30,33 @@ pub(super) fn measure(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)-
     b.limits.memory_bytes=memory.checked_sub(workspace).ok_or("E_RESOURCE_EXHAUSTED: protected reviewer trust and retained measurement memory")?;
     let result=measure_inner(actual,truth,spec,review,b);b.limits.memory_bytes=memory;result
 }
+fn verify_d25_png_roster(spec:&Value,policy:&Value,artifacts:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<Option<usize>>{
+    let Some(roster)=spec.get("d25BlindPngRoles").or_else(||policy.get("d25BlindPngRoles"))else{return Ok(None)};
+    if spec.get("d25BlindPngRoles")!=Some(roster)||policy.get("d25BlindPngRoles")!=Some(roster)||
+        spec["requireBlinded"]!=true||policy["blinded"]!=true{
+        return Err("E_EVIDENCE: D25 blinded output scope differs from the frozen instrument".into());
+    }
+    let roles=roster.as_array().filter(|roles|roles.len()==3).ok_or("E_EVIDENCE: exact three D25 realized PNG roles")?;
+    let required=policy["requiredArtifactIds"].as_array().ok_or("E_EVIDENCE: frozen output roles")?;
+    let mut previous=[[0u8;32];3];
+    for(index,role)in roles.iter().enumerate(){
+        let id=role.as_str().filter(|id|!id.is_empty()&&id.len()<=1024).ok_or("E_TYPE: D25 frozen PNG output role")?;
+        b.charge(u64::try_from(required.len())?.saturating_add(1),0)?;
+        if roles[..index].contains(role)||!required.contains(role){
+            return Err("E_EVIDENCE: D25 roles must be distinct and independently required".into());
+        }
+        let artifact=artifacts.get(id).ok_or("E_EVIDENCE: missing D25 realized PNG")?;
+        if artifact["mediaType"]!="image/png"||artifact["bytes"].as_u64().unwrap_or(0)==0{
+            return Err("E_EVIDENCE: D25 requires actual conventional PNG realizations".into());
+        }
+        let actual=decode_hex::<32>(operative::field(artifact,"sha256")?)?;
+        if previous[..index].contains(&actual){
+            return Err("E_EVIDENCE: identical actual PNG bytes cannot count as different D25 candidates".into());
+        }
+        previous[index]=actual;
+    }
+    Ok(Some(roles.len()))
+}
 fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let namespace=NamespaceId::from_str(operative::field(spec,"reviewerNamespace")?)?;
     let keys=spec["reviewerKeys"].as_array().filter(|v|!v.is_empty()&&v.len()<=16).ok_or("E_AUTHORITY: frozen independent review trust")?;
@@ -67,6 +94,9 @@ fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Bud
             return Err("E_EVIDENCE: owner judgment is for different actual bytes, revision, owner or output role".into());
         }
     }
+    // Independent artifact collection and signature binding precede this
+    // negative control. Different file bytes alone never establish artistry.
+    let d25_count=verify_d25_png_roster(spec,&trial["policy"],artifacts,b)?;
     let presented=signed(&judgment["presentation"],"quality-review-presentation",spec,&trust,b)?;
     if presented["trial"]!=judgment["trial"]||presented["slot"]!=slot{return Err("E_EVIDENCE: judgment lacks its actual preceding presentation".into());}
     for presentation in [&presented["presentation"],&judgment["finalPresentation"]]{
@@ -131,7 +161,7 @@ fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Bud
         match criterion["direction"].as_str(){Some("higher")=>(max-score)/(max-min),Some("lower")=>(score-min)/(max-min),_=>return Err("E_TYPE: frozen rating direction".into())}
     };
     measured(loss,1,json!({"reviewer":spec["reviewerNamespace"],"role":spec["reviewerRole"],"policyDigest":digest,
-        "judgmentDigest":review["judgment"]["digest"],"criterion":id,"blinded":judgment["blinded"],
+        "judgmentDigest":review["judgment"]["digest"],"criterion":id,"blinded":judgment["blinded"],"d25DistinctExactPngRoles":d25_count,
         "observation":"authenticated human judgment of exact independently observed outputs","objectiveQualityProof":false}))
 }
 
@@ -212,6 +242,56 @@ mod tests{
         judgment["finalPresentation"]["observedArtifacts"]["output"]["sha256"]=json!("77".repeat(32));
         actual["protectedOwnerReview"]["judgment"]=envelope(&key,"quality-review-judgment",&judgment)?;
         assert!(observed(&actual,&truth,&spec).is_err());Ok(())
+    }
+    fn blinded_d25_trial(duplicate:bool)->Result<(Value,Value,Value)>{
+        let(mut actual,mut truth,mut spec)=fixture()?;
+        let key=SigningKey::from_bytes(&[31;32]);
+        let roster=json!(["realization-a","realization-b","realization-c"]);
+        spec["d25BlindPngRoles"]=roster.clone();
+        spec["requireBlinded"]=json!(true);
+        spec["requireNativeInspection"]=json!(false);
+        let mut trial=actual["protectedOwnerReview"]["trial"]["body"].clone();
+        let mut artifacts=serde_json::Map::new();
+        for(index,role)in roster.as_array().ok_or("D25 fixture roles")?.iter().enumerate(){
+            let mut item=actual["reviewArtifacts"]["output"].clone();
+            let seed=if duplicate&&index==2{11}else{11+index};
+            item["sha256"]=json!(format!("{seed:02x}").repeat(32));
+            artifacts.insert(role.as_str().ok_or("D25 fixture role")?.to_owned(),item);
+        }
+        let artifacts=Value::Object(artifacts);
+        trial["policy"]["blinded"]=json!(true);
+        trial["policy"]["requireNativeInspection"]=json!(false);
+        trial["policy"]["d25BlindPngRoles"]=roster.clone();
+        trial["policy"]["requiredArtifactIds"]=roster;
+        trial["policyDigest"]=json!(operative::digest("quality-review-policy",&trial["policy"])?);
+        trial["slots"]["opaque-1"]=artifacts.clone();
+        let id=operative::digest("quality-review-trial",&trial)?;
+        let mut judgment=actual["protectedOwnerReview"]["judgment"]["body"].clone();
+        judgment["policyDigest"]=trial["policyDigest"].clone();
+        judgment["trial"]=json!(id);
+        judgment["blinded"]=json!(true);
+        judgment["artifacts"]=artifacts.clone();
+        let mut view=judgment["finalPresentation"].clone();
+        view["mode"]=json!("conventional");
+        view["producerIdentityShown"]=json!(false);
+        view["observedArtifacts"]=artifacts.clone();
+        view["mediaObserved"]=json!({"realization-a":{"decoded":true},"realization-b":{"decoded":true},"realization-c":{"decoded":true}});
+        judgment["finalPresentation"]=view.clone();
+        judgment["presentation"]=envelope(&key,"quality-review-presentation",&json!({"trial":id,"slot":"opaque-1","presentation":view}))?;
+        truth["policyDigest"]=trial["policyDigest"].clone();
+        actual["reviewArtifacts"]=artifacts;
+        actual["protectedOwnerReview"]["trial"]=envelope(&key,"quality-review-trial",&trial)?;
+        actual["protectedOwnerReview"]["judgment"]=envelope(&key,"quality-review-judgment",&judgment)?;
+        Ok((actual,truth,spec))
+    }
+    #[test]fn d25_rejects_duplicate_exact_outputs_even_with_a_signed_blind_approval()->Result<()>{
+        let(actual,truth,spec)=blinded_d25_trial(true)?;
+        assert!(observed(&actual,&truth,&spec).err().ok_or("D25 duplicate admitted")?.to_string().contains("identical actual PNG bytes"));
+        let(actual,truth,mut spec)=blinded_d25_trial(false)?;
+        assert_eq!(observed(&actual,&truth,&spec)?.ok_or("D25 fixture review missing")?.loss,0.);
+        spec["d25BlindPngRoles"]=json!(["realization-a","realization-b","different-role"]);
+        assert!(observed(&actual,&truth,&spec).is_err());
+        Ok(())
     }
     #[test]fn cryptographic_work_is_admitted_before_review_verification()->Result<()>{
         let(actual,truth,spec)=fixture()?;let cancel=AtomicBool::new(false);

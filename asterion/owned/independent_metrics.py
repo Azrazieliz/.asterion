@@ -79,6 +79,13 @@ def validate(specification):
             fail("Protected pixels require a frozen exact integer RGBA sample domain")
         if "requireColorAuthority" in spec and type(spec["requireColorAuthority"]) is not bool:
             fail("Protected source color authority must be an explicit Boolean policy")
+    if "d25BlindPngRoles" in spec:
+        roles = spec["d25BlindPngRoles"]
+        if (measure != "owner-review" or spec.get("requireBlinded") is not True
+                or not isinstance(roles, list) or len(roles) != 3 or maximum < 3 or checks < 3
+                or any(not isinstance(role, str) or not 0 < len(role) <= 1024 for role in roles)
+                or len(set(roles)) != 3):
+            fail("D25 requires three independently frozen, distinct blinded PNG output roles")
     if measure == "owner-review":
         from uuid import UUID
         try:

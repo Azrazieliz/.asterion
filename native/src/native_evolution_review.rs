@@ -57,6 +57,16 @@ fn policy(value:&Value,b:&mut Budget<'_>)->Result<String>{
     }
     let outputs=value["requiredArtifactIds"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=1024).ok_or("E_TYPE: actual artifacts required for review")?;
     let mut unique=BTreeSet::new();for output in outputs{if !unique.insert(output.as_str().filter(|v|!v.is_empty()&&v.len()<=1024).ok_or("E_TYPE: review artifact role")?){return Err("E_CONFLICT: repeated review artifact".into());}}
+    if let Some(roster)=value.get("d25BlindPngRoles"){
+        let roles=roster.as_array().filter(|roles|roles.len()==3&&value["blinded"]==true)
+            .ok_or("E_EVIDENCE: D25 requires three frozen blinded PNG output roles")?;
+        for (index,role) in roles.iter().enumerate(){
+            b.charge(1,0)?;
+            if role.as_str().is_none_or(|id|!unique.contains(id))||roles[..index].contains(role){
+                return Err("E_EVIDENCE: D25 blinded PNG roles must be distinct actual required outputs".into());
+            }
+        }
+    }
     if positive(&value["maximumSlots"])? >256{return Err("E_RESOURCE_EXHAUSTED: bounded review allocation".into());}
     scratch(value,2,b)?;
     operative::digest("quality-review-policy",value)

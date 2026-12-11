@@ -86,6 +86,21 @@ def test_exact_false_and_unknown_do_not_become_empirical_success():
     assert {row["verdict"] for row in review["rejected"]}=={"false","unknown"}
 
 
+def test_d25_requires_actual_blind_review_of_the_three_exact_png_roles():
+    # Reducer wiring only. Signed review and actual artifact checks belong
+    # to the independently pinned native instrument, not these fixture rows.
+    rows = {name: {"kind":"exact","verdict":"true","receipt":{"scope":"unit-counterexample"},
+        "inputDigest":"unit-input","instrumentOwner":"independent-owner","instrumentRevision":"independent-revision"}
+        for name in REQUIRED_OBSERVATIONS["D25"]}
+    outcome = require_complete_worked_observations("D25", rows)
+    assert not outcome["exactComplete"]
+    assert outcome["rejected"] == [{"observation":"blinded_integration",
+        "verdict":"missing-exact-three-blinded-png-observations"}]
+    rows["blinded_integration"]["measurementDetail"] = {
+        "blinded":True,"d25DistinctExactPngRoles":3,"judgmentDigest":"unit-signed-envelope"}
+    assert require_complete_worked_observations("D25", rows)["exactComplete"]
+
+
 def _d10_paint_observation_fixture():
     names = ("apng", "ugoira", "video")
     highlight, cover = [172, 190, 210], [34, 52, 72]
