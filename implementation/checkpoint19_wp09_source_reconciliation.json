@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "a1b300d9e7758ad557685a7458e8686b3fdcab8c",
+  "sourceAnchor": "9d5b2ca887c044b8394b22dc32add324d745d767",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -5796,6 +5796,135 @@
           "native/android/src/org/asterion/runtime/NativeResultPane.java",
           "asterion/web/studio.js"
         ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_2148Z": {
+    "sourceAnchor": "9d5b2ca887c044b8394b22dc32add324d745d767",
+    "baseline": "59e7b53b7e282a7dca9f533bf89c5eceaa4965e7",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Exact GPT-6.3 Astra persistent six-lane anchors, lexical Rust checks and independently parsed Python/Bash/JS staged source. All authored native tests, CI, product and device remain unexecuted.",
+    "partial": {
+      "requirements": 71,
+      "architectureDecisions": 67,
+      "annexA": 72
+    },
+    "entries": [
+      {
+        "scope": "ASRC-013",
+        "fixture": "D03",
+        "outcome": "The ordinary complete-product trial regenerates all four actual Theme branches and complete distinct versions, validates exact signed independent image and renderer authorities, signed physical same-partition relocation with the blocked/repaired visibility branch, and independently recomputes actual perspective, contact corrections and key/fill operands.",
+        "source": [
+          "asterion/owned/d03_protected_theme.py",
+          "asterion/owned/wp03_visual_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "implementation/checkpoint19_wp09_d03_theme_contract.md"
+        ],
+        "remaining": "Exact protected originals, frozen independent observer packages and actual native and visual operations have not executed."
+      },
+      {
+        "scope": "ASRC-013",
+        "fixture": "D16",
+        "outcome": "G04 and same-original G11 now invoke both independently changed native Theme contexts and actually observe each role, ease, support, framing, rays and both lamps in one selected scene. Legitimate infeasibility uses bounded enumerable source and separate detailed witness, not a producer claim.",
+        "source": [
+          "asterion/owned/d16_theme_trials.py",
+          "asterion/owned/d16_created_continuation.py",
+          "asterion/knowledge_scene.py",
+          "tests/test_d16_theme_trials.py"
+        ],
+        "remaining": "Literal native source route only; original authority, device render, artistic and independent execution remain separate."
+      },
+      {
+        "scope": "ASRC-013",
+        "fixture": "D27",
+        "outcome": "Ordinary same-file publication requires all-version protected validation and feeds legal local/shared ratio updates into exact linked scene preferences. Independently reopens actual selected system displays, all eight native scenes and physical paired renders in the exact initial/local/shared/historical same-file revisions while observing the failed competing narrow edit unchanged. Scoped owner-review evidence remains a separate signed observer.",
+        "source": [
+          "asterion/knowledge_scene.py",
+          "native/src/native_edit.rs",
+          "native/src/native_transactions.rs",
+          "native/src/native_snapshot.rs",
+          "native/src/derivatives_bounded.rs",
+          "asterion/owned/wp03_visual_trials.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "remaining": "Literal source addressed only; signed final source protected owner aesthetic approval, device and complete gate execution remain unperformed."
+      },
+      {
+        "scope": "ASRC-008",
+        "addressed": "Fresh private clinical atlas and real owner preview",
+        "outcome": "Removes the circular already-complete clinical slot dependency only for the exact fenced private fit; does not mark the incomplete K01 structurally admissible or permit canonical promotion. Ordinary native atlas/Android Creator can select each actual signed editable view, show role-bound per-view palette and legend, and independently capture the actual panel frame after paired authorized registration. Unaccepted record types cannot fill default canonical slots.",
+        "source": [
+          "native/src/native_creator.rs",
+          "native/src/native_creator_store.rs",
+          "native/src/native_creator_clinical_panel.rs",
+          "native/src/derivatives_bounded.rs",
+          "native/src/neutral_view.rs",
+          "native/android/src/org/asterion/runtime/PackageView.java",
+          "asterion/owned/creator_clinical_panel_observation.py"
+        ],
+        "remaining": "Clinical scope source connection, not approved anatomical or artistic output; full K01.2 and other geometry coverage remain separate."
+      },
+      {
+        "scope": "ASRC-008",
+        "addressed": "Ordinary synchronized E04 and owned planar/vector/spatial loads",
+        "outcome": "Android and Web use the actual native source-frame cuts, with independent cold durable original-task observation and exact simultaneous paired rendering. Applicable vector sampling now independently reopens durable native original/continuation retained frames. Seven narrow stale ownership/verification rows now refer to ordinary physical routes, not a required hidden spatial source.",
+        "source": [
+          "native/android/src/org/asterion/runtime/NativeAnimationTimeline.java",
+          "native/android/src/org/asterion/runtime/NativeResultPane.java",
+          "native/src/native_animation_interface.rs",
+          "native/src/native_planar_animation_interface.rs",
+          "native/src/native_spatial_animation_interface.rs",
+          "asterion/owned/animation_vector_native.py"
+        ],
+        "remaining": "No tests, playback or actual device ran. Does not close broader E04.1 or generalized Motion quality."
+      },
+      {
+        "scope": "ASRC-012",
+        "addressed": "Current signed Series approval and association lifecycle",
+        "outcome": "An independently granted current K07 may continue an old exact local queue only after all relevant CH/SE/name/authority frontiers re-open unchanged, and an intervening newly disputed/withdrawn identity cannot pass graph or population as an association. Explicit distinct-name group choices are required before stage, with no silent newest-parent substitution.",
+        "source": [
+          "native/src/canonical_catalog.rs",
+          "native/src/native_research_reasoning.rs",
+          "native/src/native_research_admission.rs",
+          "native/src/native_collection.rs",
+          "native/src/native_collection_source.rs",
+          "asterion/owned/identification_native.py"
+        ],
+        "remaining": "No physical canonical publication, identity evidence enrollment or standalone completion; shared semantic obligation ledger not yet exhausted."
+      },
+      {
+        "scope": "Artistic generation",
+        "addressed": "Original Astra scoped K02 specialist gates",
+        "outcome": "File-owned actual scoped selector handles truth-authorized leaves, local multiplicity, deterministic balance, full authenticated related history, F01/F02 material and morphology, and hard within-sheet/cross-sheet macro/fusion/mirror and severe-reuse gates. Generic Methodologies retain their independent contracts. No fixed toy proposal replaces actual learned production.",
+        "source": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_methodology.py",
+          "asterion/knowledge_methodology_phase_one.py",
+          "asterion/knowledge_methodology_concepts.py",
+          "asterion/knowledge_laboratory.py",
+          "native/src/knowledge_native.rs"
+        ],
+        "remaining": "Remaining direction/refinement and independent whole-art acceptance are not implied by these gates."
+      },
+      {
+        "scope": "Initial roster / runtime",
+        "addressed": "Exact selector and single protected initial cycle, vendor physical identity",
+        "outcome": "E01–E09 use actual exact primary model/revision rather than dummy Knowledge entries; resumed files retain the expected selector digest. Initial-only approval is exactly one owner-selected learning cycle with immutable separate baseline, not unlimited ordinary starts or rollback. The future Nexus build resolves its exact parent gitlink, strict D29 validates genuine normal nonfixture installed native/runtime dependencies, including accelerator, QNN and required same-APK manifest and DSP assets.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "asterion/knowledge_providers.py",
+          "native/src/native_learning_cycle.rs",
+          "native/android/build.sh",
+          "native/qa/physical_device.py",
+          "native/src/native_d29_preflight.rs"
+        ],
+        "remaining": "No APK was built, installed, loaded or qualified; no final Nexus pin; owner still separately authorizes initial file construction, acquired inputs, learning and protected operation."
       }
     ]
   }
