@@ -183,6 +183,21 @@ pub(super) fn stage_window_release(state:&mut Value,previous:&str)->Result<()> {
     Ok(())
 }
 
+/// A durable cleanup row may retire only its own recorded private capture,
+/// never a canonical or unrelated dependency with a reused transport handle.
+fn retiring_capture<'a>(key:&str,row:&'a Value)->Result<(&'a str,&'a str,NamespaceId)>{
+    let handle=&row["handle"];let identity=&row["nativeIdentity"];
+    let namespace=operative::field(handle,"namespace")?;let parsed=NamespaceId::from_str(namespace)?;
+    let revision=operative::field(handle,"revision")?;Digest::from_str(revision)?;
+    let object=SemanticId::from_str(operative::field(handle,"object")?)?;
+    let metadata=SemanticId::from_str(operative::field(row,"metadataObject")?)?;
+    if row["key"]!=key||identity["namespace"]!=namespace||identity["object"]!=handle["object"]||
+        identity["metadata"]!=row["metadataObject"]||object.namespace!=parsed||metadata.namespace!=parsed||object==metadata{
+        return Err("E_INTEGRITY: durable retirement differs from its exact captured original namespace and objects".into());
+    }
+    Ok((namespace,revision,parsed))
+}
+
 impl NativeSession{
     pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
         let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
@@ -294,13 +309,26 @@ impl NativeSession{
         let preserve=if matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){BTreeSet::new()}else{state["proposalOriginals"].as_object().map(|rows|rows.keys().cloned().collect()).unwrap_or_default()};
         let captured=state["capturedOriginals"].as_object_mut().ok_or("E_INTEGRITY: signed retiring capture roster")?;
         let mut remove=Vec::new();
-        for(key,value)in captured.iter(){b.charge(1,0)?;let namespace=operative::field(&value["handle"],"namespace")?;let revision=operative::field(&value["handle"],"revision")?;
-            let path=work.root.join(format!("source-{}.asterion",NamespaceId::from_str(namespace)?));
+        for(key,value)in captured.iter(){
+            b.charge(1,0)?;
+            let(namespace,revision,owner)=retiring_capture(key,value)?;
+            if namespace==self.source.namespace()||self.registered_views.contains_key(namespace){
+                return Err("E_PERMISSION: durable acquisition retirement is limited to private original captures".into());
+            }
+            let path=work.root.join(format!("source-{owner}.asterion"));
             if self.dependency_paths.get(namespace).is_some_and(|actual|actual!=&path){return Err("E_INTEGRITY: actual acquisition input path changed".into());}
+            if let Some(reader)=self.dependencies.get(namespace){
+                if self.dependency_paths.get(namespace)!=Some(&path)||reader.revision().to_string()!=revision||reader.manifest().manifest.profile.is_some(){
+                    return Err("E_STALE: durable retirement cannot unregister another active acquisition dependency".into());
+                }
+                if Arc::strong_count(reader)>2{
+                    return Err("E_PENDING: original capture still has an active reader".into());
+                }
+            }
             self.leases.lock().map_err(|_|"E_INTERNAL: original source lease registry")?.retire_private_source(namespace,revision)?;
             self.clips.lock().map_err(|_|"E_INTERNAL: original source clip registry")?.retain(|(_,_,owner,pin),_|owner!=namespace||pin!=revision);
             self.pinned_sources.remove(&(namespace.to_owned(),revision.to_owned()));self.dependencies.remove(namespace);self.dependency_paths.remove(namespace);
-            Arc::make_mut(&mut self.trust).keys.remove(&NamespaceId::from_str(namespace)?);
+            Arc::make_mut(&mut self.trust).keys.remove(&owner);
             if !preserve.contains(key){
                 match std::fs::symlink_metadata(&path){
                     Ok(metadata) if metadata.file_type().is_file()=>std::fs::remove_file(&path)?,
@@ -324,6 +352,18 @@ impl NativeSession{
 #[cfg(test)]
 mod future_source_and_recovery_cases{
     use super::*;
+    #[test]fn retirement_cannot_use_another_capture_key_or_object_namespace(){
+        let owner=NamespaceId::mint().unwrap();
+        let other=NamespaceId::mint().unwrap();
+        let object=SemanticId::mint(owner).unwrap().to_string();
+        let metadata=SemanticId::mint(owner).unwrap().to_string();
+        let mut row=json!({"key":"capture","handle":{"namespace":owner.to_string(),"revision":"ab".repeat(32),"object":object},
+            "nativeIdentity":{"namespace":owner.to_string(),"object":object,"metadata":metadata},"metadataObject":metadata});
+        assert!(retiring_capture("capture",&row).is_ok());
+        assert!(retiring_capture("other",&row).is_err());
+        row["handle"]["namespace"]=json!(other.to_string());
+        assert!(retiring_capture("capture",&row).is_err());
+    }
     #[test]fn capture_retirement_intent_does_not_remove_inputs_from_the_signed_checkpoint(){
         let mut state=json!({"phase":"acquisition","capturedOriginals":{"proposal":{"handle":{}},"other":{"handle":{}}},
             "requiredOriginals":{"proposal":{"pin":{"originalSha256":"ab".repeat(32)}}}});
