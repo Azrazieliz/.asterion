@@ -1059,10 +1059,13 @@ public final class PackageView extends View implements AutoCloseable {
             String state=task.optString("status");text.setText(state+" · retained stage "+task.optLong("stage")+(checkpoint==null?"":"\n"+checkpoint.optString("phase")));
             boolean terminal=state.equals("completed")||state.equals("cancelled")||state.equals("invalidated")||state.equals("failed");
             proceed.setEnabled(!running&&!terminal);pause.setEnabled(!terminal);cancel.setEnabled(!terminal);
-            if(state.equals("completed")&&!rendered.equals(task.optString("checkpoint"))){rendered=task.optString("checkpoint");worker.execute(()->{try{JSONObject output=taskRequest(id,"result");
+            final String exactCheckpoint=task.optString("checkpoint");
+            if(state.equals("completed")&&!rendered.equals(exactCheckpoint)){rendered=exactCheckpoint;worker.execute(()->{try{
+                JSONObject output=taskRequest(id,"result");
                 JSONObject displayed=comparisonBase==null?output:new JSONObject().put("previousResult",comparisonBase).put("currentResult",output);
                 if(restorationCorrection!=null)displayed.put("retainedRasterCorrection",restorationCorrection);
-                post(()->showTaskOutputs(displayed));}catch(Exception e){post(()->taskError(e));}});}
+                post(()->{if(!closed&&active&&rendered.equals(exactCheckpoint))showTaskOutputs(displayed);});
+            }catch(Exception e){post(()->{if(!closed&&active&&rendered.equals(exactCheckpoint))taskError(e);});}});}
         }
         void advance(boolean resume){if(running||closed||!active)return;continuing=true;running=true;proceed.setEnabled(false);
             worker.execute(()->{try{

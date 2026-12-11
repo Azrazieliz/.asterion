@@ -43,8 +43,9 @@ final class NativeResultPane {
     private final java.util.function.Consumer<JSONObject> openAudioForm,openPromotion,observeRetainedAudio;
     private JSONObject currentOutput;
     private JSONObject restorationRaw,restorationCandidate;
-    private int restorationRawIndex=-1,restorationCandidateIndex=-1,restorationAutomaticIndex=-1,restorationReviewGeneration;
+    private int restorationRawIndex=-1,restorationCandidateIndex=-1,restorationAutomaticIndex=-1,restorationPeerAutomaticIndex=-1;
     private TextView restorationStatus;
+    private boolean restorationManuallySelected,restorationVerified,restorationReviewPending;
     private JSONObject exactResult(JSONObject handle){
         try{return retainedResults.get(key(handle,"object"));}catch(Exception e){return null;}
     }
@@ -192,8 +193,8 @@ final class NativeResultPane {
             .put("updateViewSelection",false);
         final String wire=request.toString();
         final Slot first=slots.get(0);
-        if(first.selection.getSelectedItemPosition()!=restorationAutomaticIndex)return false;
-        final int generation=++restorationReviewGeneration;
+        if(restorationReviewPending)return false;
+        restorationReviewPending=true;
         worker.execute(()->{try{
             JSONObject response=new JSONObject(file.request(wire));
             if(!"asterion.retained-raster-refinement-selection/1".equals(response.optString("schema"))||
@@ -207,20 +208,26 @@ final class NativeResultPane {
             if(!sameRetainedResult(expected,response.optJSONObject("selected"))||
                 !sameRetainedResult(expected,response.optJSONObject("selection")))
                 throw new IOException("The native review did not select either exact comparison member.");
-            ui.post(()->{if(open&&generation==restorationReviewGeneration&&
-                first.selection.getSelectedItemPosition()==restorationAutomaticIndex){
-                restorationAutomaticIndex=choseCandidate?restorationCandidateIndex:restorationRawIndex;
-                first.selection.setSelection(restorationAutomaticIndex);
-                if(compareVisible&&slots.size()>1&&slots.get(1).selection.getSelectedItemPosition()==restorationAutomaticIndex)
-                    slots.get(1).selection.setSelection(choseCandidate?restorationRawIndex:restorationCandidateIndex);
-                restorationStatus.setText(choseCandidate?"Independent comparison verified restoration improvement. Original retained.":"Original kept: the restoration did not meet the comparison criteria.");
+            ui.post(()->{restorationReviewPending=false;if(open){
+                restorationVerified=true;
+                // The technical score is still useful during a manual
+                // comparison, but cannot take over either manually chosen view.
+                if(!restorationManuallySelected&&first.selection.getSelectedItemPosition()==restorationAutomaticIndex){
+                    restorationAutomaticIndex=choseCandidate?restorationCandidateIndex:restorationRawIndex;
+                    first.selection.setSelection(restorationAutomaticIndex);
+                    if(compareVisible&&slots.size()>1&&slots.get(1).selection.getSelectedItemPosition()==restorationAutomaticIndex){
+                        restorationPeerAutomaticIndex=choseCandidate?restorationRawIndex:restorationCandidateIndex;
+                        slots.get(1).selection.setSelection(restorationPeerAutomaticIndex);
+                    }
+                }
+                restorationStatus.setText(choseCandidate?"Independent comparison verified restoration improvement. Original retained.":"The restoration did not meet the independent comparison criteria. Original retained.");
             }});
         }catch(Exception unverified){ui.post(()->{
-            if(open&&generation==restorationReviewGeneration&&first.selection.getSelectedItemPosition()==restorationAutomaticIndex){
-                restorationAutomaticIndex=restorationRawIndex;
-                first.selection.setSelection(restorationRawIndex);
-                restorationStatus.setText("Original kept: independent restoration review could not be verified.");
-            }
+            // A rejected delivery is not evidence that a previously verified
+            // result should be replaced. With no valid proof the default is raw.
+            restorationReviewPending=false;
+            if(open&&!restorationVerified)
+                restorationStatus.setText("Independent restoration review could not be verified. Original remains the default.");
         });}});
         return true;
     }
@@ -257,9 +264,10 @@ final class NativeResultPane {
                 compare.setOnCheckedChangeListener((b,checked)->{
                     compareVisible=checked;
                     if(checked){if(secondary.getChildCount()==0){
-                        Slot second=new Slot(correctedPair==null?"Result B":"Corrected animation",
-                            correctedPair!=null?correctedPair[1]:restorationCandidateIndex>=0?
-                                (first.selection.getSelectedItemPosition()==restorationCandidateIndex?restorationRawIndex:restorationCandidateIndex):1);
+                        int initial=correctedPair!=null?correctedPair[1]:restorationCandidateIndex>=0?
+                            (first.selection.getSelectedItemPosition()==restorationCandidateIndex?restorationRawIndex:restorationCandidateIndex):1;
+                        if(restorationRawIndex>=0)restorationPeerAutomaticIndex=initial;
+                        Slot second=new Slot(correctedPair==null?"Result B":"Corrected animation",initial);
                         if(correctedPair!=null)second.selection.setEnabled(false);
                         slots.add(second);secondary.addView(second.root);}
                         secondary.setVisibility(View.VISIBLE);linked.setVisibility(View.VISIBLE);if(correctedPair!=null)linked.setChecked(true);}
@@ -600,7 +608,13 @@ final class NativeResultPane {
             });
             resetWave();root.addView(audioTools);audioTools.setVisibility(View.GONE);
             selection.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-                public void onItemSelected(AdapterView<?> parent,View item,int position,long id){load(position);}
+                public void onItemSelected(AdapterView<?> parent,View item,int position,long id){
+                    if(restorationRawIndex>=0&&(
+                        !slots.isEmpty()&&slots.get(0)==Slot.this&&position!=restorationAutomaticIndex||
+                        slots.size()>1&&slots.get(1)==Slot.this&&position!=restorationPeerAutomaticIndex))
+                        restorationManuallySelected=true;
+                    load(position);
+                }
                 public void onNothingSelected(AdapterView<?> parent){}
             });
             seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
