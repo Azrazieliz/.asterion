@@ -271,6 +271,13 @@ public final class PackageView extends View implements AutoCloseable {
             final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs);
             if(methodology!=null)form.addView(methodology.view());
             JSONObject originals=inputs.optJSONObject("nativeInputs")==null?new JSONObject():new JSONObject(inputs.getJSONObject("nativeInputs").toString());JSONArray slots=descriptor.optJSONArray("inputSlots");
+            final AlertDialog[] productionDialog={null};
+            final java.util.Set<String> importingOriginals=new java.util.HashSet<>();
+            final java.util.concurrent.atomic.AtomicBoolean retiredOriginalForm=new java.util.concurrent.atomic.AtomicBoolean();
+            final Runnable refreshOriginalGate=()->{
+                AlertDialog current=productionDialog[0];
+                if(current!=null&&current.isShowing())current.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(importingOriginals.isEmpty());
+            };
             if(slots!=null)for(int i=0;i<slots.length();i++){
                 final JSONObject slot=slots.getJSONObject(i);final String id=slot.getString("id");final android.widget.TextView selection=new android.widget.TextView(getContext());
                 final boolean fixedNativeInputs=fixedInputs!=null&&fixedInputs.has("nativeInputs");
@@ -282,22 +289,48 @@ public final class PackageView extends View implements AutoCloseable {
                     JSONArray allowed=slot.optJSONArray("acceptedMimeTypes");if(allowed==null)allowed=slot.optJSONArray("mimeTypes");
                     String[] types=new String[allowed==null?0:allowed.length()];for(int j=0;j<types.length;j++)types[j]=allowed.optString(j);
                     inputPicker.choose(types,slot.optBoolean("multiple"),uris->{
-                        pick.setEnabled(false);selection.setText("Capturing the selected original…");
-                        worker.execute(()->{try{
-                            JSONArray handles=new JSONArray();long maximum=slot.getLong("maxBytes");
-                            if(!slot.optBoolean("multiple")&&uris.size()!=1)throw new IOException("Choose one original for "+slot.optString("label",id));
-                            if(slot.has("maximumItems")&&uris.size()>slot.getInt("maximumItems"))throw new IOException("Too many originals for "+slot.optString("label",id));
-                            for(android.net.Uri uri:uris){if(closed)return;String mime=getContext().getContentResolver().getType(uri);boolean admitted=types.length==0;
-                                for(String type:types)if(type.equals(mime)||(type.endsWith("/*")&&mime!=null&&mime.startsWith(type.substring(0,type.length()-1))))admitted=true;
-                                if(!admitted)throw new IOException("E_TYPE: the selected original does not match this native input slot");
-                                handles.put(new JSONObject(file.importGrantedUri(getContext(),uri,maximum)));
-                            }
-                            post(()->{if(!closed)try{originals.put(id,handles);selection.setText(handles.length()+" original input(s) selected");pick.setEnabled(true);}catch(Exception e){taskError(e);}});
-                        }catch(Exception e){post(()->{if(!closed){pick.setEnabled(true);selection.setText("Original selection was not completed");taskError(e);}});}});
+                        if(uris==null||uris.isEmpty())return;
+                        final java.util.List<android.net.Uri> requested=new java.util.ArrayList<>(uris);
+                        Runnable capture=()->{
+                            if(closed||retiredOriginalForm.get()||!importingOriginals.add(id))return;
+                            pick.setEnabled(false);selection.setText("Capturing the selected original…");refreshOriginalGate.run();
+                            worker.execute(()->{
+                                JSONArray handles=new JSONArray();Exception error=null;
+                                try{
+                                    long maximum=slot.getLong("maxBytes");
+                                    if(!slot.optBoolean("multiple")&&requested.size()!=1)throw new IOException("Choose one original for "+slot.optString("label",id));
+                                    if(slot.has("maximumItems")&&requested.size()>slot.getInt("maximumItems"))throw new IOException("Too many originals for "+slot.optString("label",id));
+                                    for(android.net.Uri uri:requested){
+                                        if(closed||retiredOriginalForm.get())return;
+                                        String mime=getContext().getContentResolver().getType(uri);boolean admitted=types.length==0;
+                                        for(String type:types)if(type.equals(mime)||(type.endsWith("/*")&&mime!=null&&mime.startsWith(type.substring(0,type.length()-1))))admitted=true;
+                                        if(!admitted)throw new IOException("E_TYPE: the selected original does not match this native input slot");
+                                        handles.put(new JSONObject(file.importGrantedUri(getContext(),uri,maximum)));
+                                    }
+                                }catch(Exception failure){error=failure;}
+                                final Exception failure=error;
+                                post(()->{
+                                    if(closed||retiredOriginalForm.get())return;
+                                    try{
+                                        if(failure!=null)throw failure;
+                                        originals.put(id,handles);selection.setText(handles.length()+" original input(s) selected");
+                                    }catch(Exception invalid){
+                                        JSONArray retained=originals.optJSONArray(id);
+                                        selection.setText(retained!=null&&retained.length()>0?
+                                            "Selection not changed. "+retained.length()+" previous original input(s) retained.":
+                                            "No original was selected.");
+                                        taskError(invalid);
+                                    }finally{
+                                        importingOriginals.remove(id);pick.setEnabled(true);refreshOriginalGate.run();
+                                    }
+                                });
+                            });
+                        };
+                        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())capture.run();else post(capture);
                     });
                 });form.addView(pick);form.addView(selection);
                 if(!fixedNativeInputs){android.widget.Button clear=new android.widget.Button(getContext());clear.setAllCaps(false);clear.setText("Clear "+slot.optString("label",id));
-                    clear.setOnClickListener(v->{if(pick.isEnabled()){originals.remove(id);selection.setText("No original selected");}});form.addView(clear);}
+                    clear.setOnClickListener(v->{if(!importingOriginals.contains(id)){originals.remove(id);selection.setText("No original selected");}});form.addView(clear);}
             }
             JSONArray parameters=descriptor.optJSONArray("parameterControls");java.util.LinkedHashMap<String,View> controls=new java.util.LinkedHashMap<>();
             final boolean historicalBenchmark=descriptor.optBoolean("historicalBenchmark");
@@ -561,11 +594,15 @@ public final class PackageView extends View implements AutoCloseable {
                 .setNegativeButton("Close",null).setPositiveButton(protectedCorrection?"Correct":"Start",null);
             if(!single)builder.setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null));
             AlertDialog dialog=builder.create();
+            productionDialog[0]=dialog;
+            dialog.setOnDismissListener(ignored->retiredOriginalForm.set(true));
             if(!protectedCorrection&&(cooperation!=null&&cooperation.length()>0||descriptor.has("producerRole")&&!descriptor.isNull("producerRole"))){
                 android.widget.Button knowledge=new android.widget.Button(getContext());knowledge.setAllCaps(false);knowledge.setText("Choose contextual Knowledge");
                 knowledge.setOnClickListener(v->showContextClips(descriptor,single,dialog,null));form.addView(knowledge,0);
             }
-            dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
+            dialog.setOnShowListener(d->{
+                refreshOriginalGate.run();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
+                if(!importingOriginals.isEmpty())throw new IOException("Wait for the selected originals to finish loading.");
                 if(slots!=null)for(int i=0;i<slots.length();i++){JSONObject slot=slots.getJSONObject(i);if(slot.optBoolean("required")&&(originals.optJSONArray(slot.getString("id"))==null||originals.getJSONArray(slot.getString("id")).length()==0))throw new IOException("Choose "+slot.optString("label",slot.getString("id")));}
                 final boolean sharedControls=sharedStudy.getAsBoolean();
                 if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);if(control==null||sharedControls&&id.startsWith("study.Baseline."))continue;Object value;
@@ -699,7 +736,7 @@ public final class PackageView extends View implements AutoCloseable {
                     .put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision")).put("object",descriptor.getString("object")).put("action",descriptor.getString("action"))
                     .put("selection",descriptor.opt("selection")).put("inputs",inputs);
                 dialog.dismiss();if(single)runAction(request);else render(request.toString());
-            }catch(Exception e){taskError(e);}}));dialog.show();
+            }catch(Exception e){taskError(e);}});});dialog.show();
         }catch(Exception e){taskError(e);}
     }
     private void showContextClips(JSONObject descriptor,boolean single,AlertDialog production,JSONArray after){
