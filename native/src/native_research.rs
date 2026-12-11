@@ -669,7 +669,23 @@ impl NativeSession{
                 s["submission"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research owner signature")?,"native-research-owner-submission",&body,b)?;
                 s["phase"]=json!("submitted");
             },
-            "admit"=>self.research_admit(&c,&work,&mut s,b,&cancel)?,
+            "admit"=>{
+                let expected=q.get("proposalDigest").filter(|value|!value.is_null());
+                if expected.is_some_and(|digest|digest!=&s["proposalDigest"]||digest!=&s["submission"]["body"]["proposalDigest"]){
+                    return Err("E_CONFLICT: exact reviewed proposal changed before canonical admission".into());
+                }
+                if s["phase"]=="submitted"{
+                    if expected.is_none()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true||
+                        s["recoveryRequiresReplan"]==true{
+                        return Err("E_PERMISSION: an exact signed submission and separate K07 admission grant are required".into());
+                    }
+                    // Verify the exact submitted owner statement through the
+                    // existing signed preference continuation. Preserve a
+                    // recoverable approved checkpoint before any K07 write.
+                    self.research_learn(&c,&s,b,&cancel)?;
+                    s["phase"]=json!("approved");
+                }else{self.research_admit(&c,&work,&mut s,b,&cancel)?;}
+            },
             "renewConstructionQueue"=>self.research_renew_construction_queue(&c,&mut s,b)?,
             "cancel"=>{if matches!(s["phase"].as_str(),Some("submitted"|"approved"|"admitting"|"admitted")){return Err("E_PERMISSION: submitted owner approval cannot be silently cancelled".into());}s["phase"]=json!("cancelled");},
             _=>return Err("E_OPERATION: native research lifecycle".into())

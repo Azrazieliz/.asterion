@@ -1168,12 +1168,27 @@ fn phase_pixel_window(program:&Value,inputs:&Value)->Result<Option<std::ops::Ran
 // VP8 interframes depend on the preceding keyframe and intervening
 // reference packets, including invisible ones (RFC 6386 §§4–5, 9). The independently bound
 // packet table still supplies exact timing outside that decode window.
+/// The pinned decoder allocates four I420 frame slots and its macroblock
+/// state on the independently padded coding dimensions, not the visible
+/// plane rectangle returned to the producer. Keep the existing conservative
+/// per-pixel factors, but charge them to the actual decode grid. The separate
+/// signed presented-pixel limits still apply to the unpadded dimensions.
+fn vp8_decode_budget(width:u32,height:u32)->Result<(u64,u64)>{
+    if width==0||height==0||width>0x3fff||height>0x3fff{return Err("E_TYPE: actual VP8 coded extent".into());}
+    let columns=u64::from(width).div_ceil(16);
+    let rows=u64::from(height).div_ceil(16);
+    let coded=columns.checked_mul(rows).and_then(|n|n.checked_mul(256)).ok_or("E_LIMIT: actual VP8 macroblock extent")?;
+    let storage=coded.checked_mul(32).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: VP8 reference buffers")?;
+    let work=coded.checked_mul(512).ok_or("E_LIMIT: VP8 padded frame work")?;
+    Ok((storage,work))
+}
 fn vp8_tag(raw:&[u8],extent:(u32,u32))->Result<(bool,bool)>{
     vp8_tag_with_size(raw,raw.len(),extent)
 }
 fn vp8_tag_with_size(raw:&[u8],packet_size:usize,extent:(u32,u32))->Result<(bool,bool)>{
     if raw.len()<3{return Err("E_TRUNCATED: actual VP8 frame tag".into());}
     let tag=u32::from_le_bytes([raw[0],raw[1],raw[2],0]);
+    if (tag>>1)&7>3{return Err("E_CAPABILITY: actual VP8 bitstream version".into());}
     let key=tag&1==0;
     let shown=tag&0x10!=0;
     let header=if key{
@@ -1264,6 +1279,7 @@ fn visit_packet_frames(
     let declared_pixels=usize::try_from(u64::from(declared_width)*u64::from(declared_height))?;
     if declared_pixels>maximum_frame{return Err("E_BUDGET: actual declared container pixels".into());}
     let vp8=metadata["codec"]=="vp8";
+    let decode_budget=if vp8{Some(vp8_decode_budget(declared_width,declared_height)?)}else{None};
     let dependencies=if vp8{selection.map(|span|
         packet_window::range_vp8_dependencies(source,&packets,span,(declared_width,declared_height),encoded_limit,b,c)
     ).transpose()?}else{None};
@@ -1309,7 +1325,7 @@ fn visit_packet_frames(
             let mut replacing_storage=None;
             if key{
                 decoder_pixels=declared_pixels;
-                let required=(decoder_pixels as u64).checked_mul(32).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: VP8 reference buffers")?;
+                let required=decode_budget.ok_or("E_INVARIANT: actual VP8 decode budget")?.0;
                 if required>decoder_storage{b.reserve(required)?;replacing_storage=Some(decoder_storage);decoder_storage=required;}
             }
             if decoder_pixels==0{return Err("E_MEDIA: VP8 source has no actual initial keyframe".into());}
@@ -1317,7 +1333,9 @@ fn visit_packet_frames(
                 decoded_pixels=decoded_pixels.checked_add(decoder_pixels).filter(|n|*n<=maximum_pixels)
                     .ok_or("E_BUDGET: complete actual displayed VP8 pixels")?;
             }
-            b.charge((decoder_pixels as u64).checked_mul(512).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(16)?)).ok_or("E_LIMIT: VP8 work")?,c)?;
+            let work=decode_budget.ok_or("E_INVARIANT: actual VP8 decode budget")?.1;
+            b.charge(work.checked_add((raw.len()as u64).checked_mul(16).ok_or("E_LIMIT: VP8 encoded frame work")?)
+                .ok_or("E_LIMIT: VP8 work")?,c)?;
             let picture=decoder.decode(&raw).map_err(|error|format!("E_MEDIA: actual VP8 decoding {error:?}"))?;
             b.charge(0,c)?;
             if let Some(old)=replacing_storage{b.release(old);}
@@ -1426,6 +1444,7 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     let declared_pixels=usize::try_from(u64::from(declared_width)*u64::from(declared_height))?;
     if declared_pixels>maximum_frame{return Err("E_BUDGET: actual declared container pixels".into());}
     let vp8=metadata["codec"]=="vp8";
+    let decode_budget=if vp8{Some(vp8_decode_budget(declared_width,declared_height)?)}else{None};
     let dependencies=if vp8{
         selection.as_ref().map(|span|vp8_phase_dependencies(&packets,bytes,span,(declared_width,declared_height),encoded_limit,b,c)).transpose()?
     }else{None};
@@ -1466,7 +1485,7 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
             let mut replacing_storage=None;
             if key{
                 decoder_pixels=declared_pixels;
-                let required=(decoder_pixels as u64).checked_mul(32).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: VP8 reference buffers")?;
+                let required=decode_budget.ok_or("E_INVARIANT: actual VP8 decode budget")?.0;
                 if required>decoder_storage{b.reserve(required)?;replacing_storage=Some(decoder_storage);decoder_storage=required;}
             }
             if decoder_pixels==0{return Err("E_MEDIA: VP8 source has no actual initial keyframe".into());}
@@ -1474,7 +1493,9 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
                 decoded_work_pixels=decoded_work_pixels.checked_add(decoder_pixels).filter(|n|*n<=maximum_pixels)
                     .ok_or("E_BUDGET: complete actual displayed VP8 decode work pixels")?;
             }
-            b.charge((decoder_pixels as u64).checked_mul(512).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(16)?)).ok_or("E_LIMIT: VP8 work")?,c)?;
+            let work=decode_budget.ok_or("E_INVARIANT: actual VP8 decode budget")?.1;
+            b.charge(work.checked_add((raw.len()as u64).checked_mul(16).ok_or("E_LIMIT: VP8 encoded frame work")?)
+                .ok_or("E_LIMIT: VP8 work")?,c)?;
             let picture=decoder.decode(raw).map_err(|error|format!("E_MEDIA: actual VP8 decoding {error:?}"))?;
             b.charge(0,c)?;
             if let Some(old)=replacing_storage{b.release(old);}
@@ -1690,6 +1711,24 @@ mod tests{
         let encoded=length|(1u64<<(7*width));
         let mut bytes=id.to_vec();bytes.extend_from_slice(&encoded.to_be_bytes()[8-width..]);bytes.extend_from_slice(body);bytes
     }
+    #[test]
+    fn vp8_workspace_charges_each_macroblock_axis_before_decode()->Result<()>{
+        let aligned=vp8_decode_budget(32,32)?;
+        assert_eq!(aligned,(32*32*32+65536,32*32*512));
+        let narrow=vp8_decode_budget(1,1024)?;
+        assert_eq!(narrow,(16*1024*32+65536,16*1024*512));
+        assert_eq!(narrow,vp8_decode_budget(1024,1)?);
+        assert!(narrow.0>aligned.0&&narrow.1>aligned.1); // Identical displayed area.
+        assert_eq!(vp8_decode_budget(17,17)?,aligned);
+        assert!(vp8_decode_budget(0,16).is_err());
+        assert!(vp8_decode_budget(16384,16).is_err());
+        assert!(vp8_tag(&[0x19,0,0],(1,1)).is_err()); // Pinned decoder does not admit version 4.
+        assert_eq!(vp8_tag(&[0x17,0,0],(1,1))?,(false,true));
+        let mut budget=Budget::new(aligned.0,aligned.1);
+        assert!(budget.reserve(narrow.0).is_err());
+        Ok(())
+    }
+
     #[test]
     fn vp8_phase_dependency_index_preserves_hidden_references_and_begins_at_actual_keyframes(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);

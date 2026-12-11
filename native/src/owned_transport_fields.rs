@@ -71,25 +71,59 @@ fn domain(key:&str,value:f64)->Result<()>{
     if !value.is_finite()||value<0.||matches!(key,"albedo"|"roughness")&&value>1.||key=="refractiveIndex"&&value==0.{return Err("E_TYPE: material field leaves its physical numerical domain".into());}Ok(())
 }
 impl Binding{
-    fn transform_uv(self,uv:[f64;2])->Result<[f64;2]>{let[a,b,c,d,e,f]=self.transform;let result=[a*uv[0]+b*uv[1]+c,d*uv[0]+e*uv[1]+f];if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual texture transform overflow".into());}Ok(result)}
+    fn transform_derivative(self,uv:[f64;2])->Result<[f64;2]>{
+        let[a,b,_,d,e,_]=self.transform;let result=[a*uv[0]+b*uv[1],d*uv[0]+e*uv[1]];
+        if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual texture linear transform overflow".into());}
+        Ok(result)
+    }
+    fn transform_uv(self,uv:[f64;2],texture:&Texture)->Result<[f64;2]>{
+        let linear=self.transform_derivative(uv)?;
+        let offset=[self.transform[2],self.transform[5]];
+        let result=std::array::from_fn(|axis|match texture.wrap[axis]{
+            Wrap::Clamp=>linear[axis]+offset[axis],
+            // Periodic texture offsets are coordinate changes, not amounts
+            // of world geometry: never let an integral tile displacement
+            // erase the small fractional coordinate before addressing.
+            Wrap::Repeat=>linear[axis].rem_euclid(1.)+offset[axis].rem_euclid(1.),
+            // Preserve the full TWO-tile period: an odd mirror offset also
+            // reverses the signed tangential normal component.
+            Wrap::Mirror=>linear[axis].rem_euclid(2.)+offset[axis].rem_euclid(2.),
+        });
+        if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual texture transform overflow".into());}
+        Ok(result)
+    }
     pub fn sample(self,textures:&[Texture],sets:&[Uv],barycentric:[f64;3],wavelength:usize,base:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         b.charge(sets.len()as u64+32,c)?;let uv=sets.iter().find(|uv|uv.set==self.uv_set).ok_or("E_TYPE: missing native texture correspondence")?;
-        let point=std::array::from_fn(|axis|uv.values.iter().zip(barycentric).map(|(uv,w)|uv[axis]*w).sum());let point=self.transform_uv(point)?;
-        let texture=&textures[self.texture];let value=texture.sample(point,if texture.channels==1{0}else{wavelength})?;let value=if self.multiply{value*base}else{value};
+        let texture=&textures[self.texture];
+        let point=std::array::from_fn(|axis|uv.values.iter().zip(barycentric).map(|(uv,w)|uv[axis]*w).sum());let point=self.transform_uv(point,texture)?;
+        let value=texture.sample(point,if texture.channels==1{0}else{wavelength})?;let value=if self.multiply{value*base}else{value};
         if !value.is_finite(){return Err("E_NUMERIC: sampled native physical field overflow".into());}Ok(value)
     }
     pub fn normal(self,textures:&[Texture],sets:&[Uv],points:[V;3],barycentric:[f64;3],geometric:V,b:&mut Budget,c:&AtomicBool)->Result<V>{
         b.charge(sets.len()as u64+128,c)?;
         let uv=sets.iter().find(|uv|uv.set==self.uv_set).ok_or("E_TYPE: missing normal field UV correspondence")?;
-        let mapped=[self.transform_uv(uv.values[0])?,self.transform_uv(uv.values[1])?,self.transform_uv(uv.values[2])?];
-        let a=[mapped[1][0]-mapped[0][0],mapped[1][1]-mapped[0][1]];let z=[mapped[2][0]-mapped[0][0],mapped[2][1]-mapped[0][1]];let determinant=a[0]*z[1]-a[1]*z[0];
+        // Translation has zero derivative. Computing transformed absolute
+        // endpoints first can erase an otherwise valid UV tangent (large
+        // periodic offsets) even when the real triangle is nonsingular.
+        let mut a=self.transform_derivative(std::array::from_fn(|axis|uv.values[1][axis]-uv.values[0][axis]))?;
+        let mut z=self.transform_derivative(std::array::from_fn(|axis|uv.values[2][axis]-uv.values[0][axis]))?;
+        for axis in 0..2{
+            let scale=a[axis].abs().max(z[axis].abs());
+            if scale==0.{return Err("E_GEOMETRY: normal field has a singular actual UV tangent frame".into());}
+            a[axis]/=scale;z[axis]/=scale;
+        }
+        let determinant=a[0]*z[1]-a[1]*z[0];
         if !determinant.is_finite()||determinant==0.{return Err("E_GEOMETRY: normal field has a singular actual UV tangent frame".into());}
-        let e1=points[1].sub(points[0]);let e2=points[2].sub(points[0]);let du=e1.scale(z[1]).sub(e2.scale(a[1])).scale(1./determinant);
-        let dv=e2.scale(a[0]).sub(e1.scale(z[0])).scale(1./determinant);let tangent=du.sub(geometric.scale(du.dot(geometric))).unit()?;
+        let orientation=determinant.signum();
+        // Only the directions and handedness are used. Positive row
+        // normalization above and positive determinant magnitude divide out
+        // of the frame; never amplify them into an overflowing direction.
+        let e1=points[1].sub(points[0]);let e2=points[2].sub(points[0]);let du=e1.scale(z[1]).sub(e2.scale(a[1])).scale(orientation);
+        let dv=e2.scale(a[0]).sub(e1.scale(z[0])).scale(orientation);let tangent=du.sub(geometric.scale(du.dot(geometric))).unit()?;
         let mut bitangent=geometric.cross(tangent);if bitangent.dot(dv)<0.{bitangent=bitangent.scale(-1.);}
         let point=std::array::from_fn(|axis|uv.values.iter().zip(barycentric).map(|(uv,w)|uv[axis]*w).sum());
-        let point=self.transform_uv(point)?;
         let texture=&textures[self.texture];
+        let point=self.transform_uv(point,texture)?;
         let local=V([texture.sample_component(point,0,Some(0))?,
             texture.sample_component(point,1,Some(1))?,texture.sample(point,2)?]).unit()?;
         let normal=tangent.scale(local.0[0]).add(bitangent.scale(local.0[1])).add(geometric.scale(local.0[2])).unit()?;
@@ -147,6 +181,14 @@ mod tests {
         for(axis,sign)in[1.,-1.,1.].into_iter().enumerate(){assert!((primary.0[axis]*sign-mirrored_v.0[axis]).abs()<1e-12);}
         assert!(fold_u.0[0].abs()<1e-12&&fold_u.0[1]>0.&&fold_u.0[2]>0.);
         assert!((binding.sample(&textures,&uv,[0.25,0.625,0.125],0,0.,&mut b,&cancel)?-0.6).abs()<1e-12);
+        // A whole two-tile offset must preserve the interior phase and
+        // normal, even if adding that offset would round the fraction away.
+        let even=Binding{transform:[1.,0.,9_007_199_254_740_992.,0.,1.,0.],..binding};
+        let same=even.normal(&textures,&uv,points,[0.75,0.125,0.125],up,&mut b,&cancel)?;
+        for axis in 0..3{assert!((primary.0[axis]-same.0[axis]).abs()<1e-12);}
+        let odd=Binding{transform:[1.,0.,4_503_599_627_370_497.,0.,1.,0.],..binding};
+        let flipped=odd.normal(&textures,&uv,points,[0.75,0.125,0.125],up,&mut b,&cancel)?;
+        for axis in 0..3{assert!((mirrored_u.0[axis]-flipped.0[axis]).abs()<1e-12);}
         Ok(())
     }
 }

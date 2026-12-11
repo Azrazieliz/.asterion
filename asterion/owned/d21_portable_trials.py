@@ -64,7 +64,7 @@ def d21_package_trial(*, pins, essential_omissions):
              "includeReplay": True, "includeOptional": False},
         ])
         if role in essential_omissions:
-            steps.append({"id": "missing-" + role, "kind": "closureVariant", "file": role,
+            steps.append({"id": "missing-" + role, "kind": "d21MalformedPortable", "file": role,
                           "variant": "d21-essential-" + role, "omittedDigest": essential_omissions[role]})
     return {"fixture": "D21",
             "request": {"experiments": {"candidate": {"schema": "asterion.native-experiment/1",
@@ -98,10 +98,79 @@ def d21_package_instruments(*, roles, export_policy, max_input_bytes, maximum_el
             omissions.extend([truth_check(missing + "/omittedDigest", "/D21Essential/" + role),
                               eq(missing + "/actualLocatorAbsent", True),
                               eq(missing + "/requiredClosureRejected", True),
-                              nonzero(missing + "/omittedRawBytes")])
+                              nonzero(missing + "/omittedRawBytes"),
+                              eq(missing + "/nativeValidation/method", "verifyClosure"),
+                              eq(missing + "/nativeValidation/code", "E_UNAVAILABLE"),
+                              truth_check(missing + "/nativeValidation/missingDigest", "/D21Essential/" + role),
+                              eq(missing + "/nativeValidation/previewAdmitted", False)])
     return [exact_measure("D21/materialized_closure", "", closure + omissions, **args),
             exact_measure("D21/three_readers", "", readers, **args),
             exact_measure("D21/essential_missing_rejection", "", omissions, **args)]
+
+
+def _native_request(grant):
+    return {"method":"verifyClosure","history":True,"includeOptional":False,
+            "maximumClosureDepth":1024,"maximumClosureBytes":grant.read_bytes}
+
+
+def native_admit_complete(runner,scope,deadline,owner):
+    """The actual pre-production native gate used by normal portable CPU trials."""
+    pins=scope["portablePins"]
+    for role,expected in pins.items():
+        native,receipt=runner._invoke(role,_native_request(runner.grant),deadline,owner)
+        report=native.get("report",{})
+        closure=native.get("closure",{})
+        if (receipt.get("operation")!="verifyClosure" or report.get("profile")!=PACKAGES[role]
+                or report.get("authority")!="authorized-for-observation" or closure.get("complete") is not True
+                or closure.get("includeReplay") is not True or closure.get("includeOptional") is not False
+                or any(report.get(key)!=expected[key] for key in PIN_FIELDS-{"closureDigest"})
+                or closure.get("closureDigest")!=expected["closureDigest"]):
+            fail("Actual native closure validation cannot admit D21 preview on substituted or incomplete package bytes",role=role)
+
+
+def native_reject_malformed(runner,role,variant,omitted,deadline):
+    """Replay the same native admission, on a proven physical omission and without preview/effect rights."""
+    from ..store import Fault
+    from .conformance import reserved
+    from .package_observation import native_deadline
+    import time
+
+    file=runner.files[role]
+    named=file.closure_variants.get(variant)
+    if (role not in PACKAGES or file.profile!=PACKAGES[role] or variant!="d21-essential-"+role or named is None):
+        fail("D21 native malformed probe must use the exact same host-allocated omitted transport")
+    path=named.resolve(strict=True)
+    identity=lambda stat:(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+    before=identity(path.stat())
+    missing=runner.closure_variant_observation(role,variant,omitted)
+    if (missing.get("actualLocatorAbsent") is not True or missing.get("requiredClosureRejected") is not True
+            or missing.get("omittedDigest")!=omitted or identity(path.stat())!=before):
+        fail("D21 cannot attribute a native failure to an independently unproven essential omission")
+    grant=runner.grant
+    reply_limit=min(grant.output_bytes,65536)
+    limits={**grant.native(),"output_bytes":reply_limit}
+    options={"revision":runner.revisions[role],"trustedKeys":file.options["trustedKeys"],
+             "revokedKeys":file.options.get("revokedKeys",()),"minimumEpochs":file.options.get("minimumEpochs",{}),
+             "compute":False,"edit":False,"presentation":False,"budget":limits}
+    if time.monotonic()>=deadline:
+        raise OwnedFault("resource_exhausted","D21 native negative admission cannot start after its wall grant")
+    # The negative boundary does not return a meter receipt. Debit the full
+    # finite native open + verification allowance, not a guessed cheap fault.
+    runner.budget.charge(work=grant.work*2,output=reply_limit)
+    with reserved(runner.budget,grant.memory_bytes+reply_limit*96+65536):
+        entered=False
+        try:
+            with runner.library.open(path,**options) as session, native_deadline(session,deadline,runner.budget.cancelled):
+                entered=True
+                session.request({**_native_request(grant),"budget":limits,"maximumReplyBytes":reply_limit})
+        except Fault as error:
+            if (not entered or error.code!="E_UNAVAILABLE" or str(error)!="E_UNAVAILABLE: native chunk "+omitted
+                    or runner.budget.cancelled() or time.monotonic()>=deadline or identity(path.stat())!=before):
+                raise
+        else:
+            fail("Native pre-preview validation unexpectedly admitted the verified malformed D21 package")
+    return {**missing,"nativeValidation":{"method":"verifyClosure","code":"E_UNAVAILABLE",
+        "missingDigest":omitted,"previewAdmitted":False}}
 
 
 def _cpu(policy):

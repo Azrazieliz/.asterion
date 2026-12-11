@@ -46,7 +46,7 @@ def test_d21_reads_actual_packages_separately_from_isolated_product():
     assert "processTrials" not in packaged["request"]
     psteps = packaged["request"]["experiments"]["candidate"]["steps"]
     assert {row["file"] for row in psteps if row["kind"] == "threeReaders"} == set(PACKAGES)
-    assert [row["variant"] for row in psteps if row["kind"] == "closureVariant"] == ["d21-essential-visual"]
+    assert [row["variant"] for row in psteps if row["kind"] == "d21MalformedPortable"] == ["d21-essential-visual"]
     offline = clipped(pins=selected)
     request = offline["request"]
     actual = request["experiments"]["candidate"]
@@ -150,6 +150,22 @@ def test_d21_process_witness_checks_exact_retained_producer_and_source_roster():
             bad=deepcopy(trial["truth"])
             bad["D21CapturedSources"]=[]
             verify_d21_frozen_route(request,bad,row,budget)
+
+
+def test_d21_package_instrument_requires_actual_native_prepreview_denial_not_only_locator_absence():
+    from asterion.owned.d21_portable_trials import d21_acceptance_definitions, verify_d21_frozen_route
+    trial=d21_package_trial(pins=pins(PACKAGES),essential_omissions={"visual":"d"*64})
+    definitions=d21_acceptance_definitions(trial,instrument_policy=_instrument_policy())
+    checks=next(row["specification"]["checks"] for row in definitions
+                if row["specification"]["metric"]=="D21/materialized_closure")
+    by_suffix={row["actual"].split("/nativeValidation/")[1]:row for row in checks if "/nativeValidation/" in row["actual"]}
+    assert by_suffix["method"]["literal"]=="verifyClosure" and by_suffix["code"]["literal"]=="E_UNAVAILABLE"
+    assert by_suffix["missingDigest"]["truth"]=="/D21Essential/visual" and by_suffix["previewAdmitted"]["literal"] is False
+    request,row,budget=_frozen_case(trial)
+    missing=next(step for step in request["experiments"]["candidate"]["steps"] if step["id"]=="missing-visual")
+    missing["kind"]="closureVariant"
+    with pytest.raises(OwnedFault,match="exact frozen portable packages"):
+        verify_d21_frozen_route(request,trial["truth"],row,budget)
 
 
 def test_d21_rebuild_rejects_replaced_native_step_or_same_label_predicate():

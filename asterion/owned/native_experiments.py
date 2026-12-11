@@ -32,7 +32,7 @@ def fail(code, message, **details):
     raise OwnedFault(code, message, **details)
 
 
-INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "query", "nativeResourceRead", "resourceInfo", "nativeVerify", "characterGraphMatch",
+INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "query", "nativeResourceRead", "resourceInfo", "nativeVerify", "verifyClosure", "characterGraphMatch",
     "derivativeDescribe", "derivativeSelect", "derivativeValidate", "derivativeProfiles", "verifyClosure", "viewState",
     "derivativeView", "sceneDescribe", "scenePick", "imagePick", "viewSection", "viewSelect", "viewOrbit", "viewMode",
     "viewIsolate", "viewImage", "viewPalette", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
@@ -1324,7 +1324,7 @@ class NativeExperimentSession:
             scope = experiment.get("executionScope")
             execution_scope = None
             if scope is not None:
-                from .d21_portable_trials import OFFLINE_SCOPE as D21_SCOPE, admit_d21_host, d21_closure_matches
+                from .d21_portable_trials import OFFLINE_SCOPE as D21_SCOPE, admit_d21_host, d21_closure_matches, native_admit_complete
                 from .wp04_planar_dependency_scope import D24_SCOPE, admit_planar_host
                 from .wp04_d23_seed_observation import D23_SCOPE,admit_precreator_host
                 from .wp04_d15_candidate import D15_CLEAN_SCOPE,admit_d15_acquisition
@@ -1332,6 +1332,9 @@ class NativeExperimentSession:
                 from .wp04_g02_retained_character import EXECUTION_SCOPE as G02_RETAINED_SCOPE,admit_retained_character_reuse
                 if scope == D21_SCOPE:
                     execution_scope = admit_d21_host(self, experiment, fixed)
+                    if call_bound+len(fixed)>self.grant.maximum_steps:
+                        fail("resource_exhausted","D21 native closure admission exceeds the complete frozen operation grant")
+                    native_admit_complete(self,execution_scope,deadline,owner)
                 elif scope==D24_SCOPE and self.primary=="animation" and self.files[self.primary].profile=="E04":
                     execution_scope={"schema":scope,"hostGrants":admit_planar_host(
                         self.files,self.options,self.paths,self.revisions,fixed,self.budget,retained=owner)}
@@ -1556,6 +1559,12 @@ class NativeExperimentSession:
                             fail("invalid_observation", "Actual objective arithmetic is nonfinite")
                         result = {"values": [state, velocity], "operands": operands, "trainingExecuted": False}
                         observation = {"operation": "actual_shared_flow_training_coordinate", "trainingExecuted": False}
+                    elif kind=="d21MalformedPortable":
+                        if set(step)!={"id","kind","file","variant","omittedDigest"} or identity!="missing-"+role or role not in fixed:
+                            fail("invalid_experiment","D21 malformed native admission must match the immutable frozen source")
+                        from .d21_portable_trials import native_reject_malformed
+                        result=native_reject_malformed(self,role,step["variant"],step["omittedDigest"],deadline)
+                        observation={"operation":"actual_native_d21_prepreview_admission_rejection"}
                     elif kind == "closureVariant":
                         fields = {"id", "kind", "file", "variant", "omittedDigest"}
                         if set(step) not in (fields, fields | {"executionFileRole"}):

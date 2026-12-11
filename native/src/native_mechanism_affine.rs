@@ -15,6 +15,7 @@ const RHS:&str="asterion:affine-projection/right-hand";
 const PROJECTED:&str="asterion:affine-projection/projected-coordinate";
 const MULTIPLIER:&str="asterion:affine-projection/multiplier";
 pub(super) const GUARD:&str="owned-affine-projection-positive-weight-and-shape";
+pub(super) const RANK_GUARD:&str="owned-affine-projection-conflict-or-unresolved-rank";
 
 fn variable(name:&str)->Value{json!({"op":"var","name":name})}
 fn index(value:Value,i:usize)->Value{json!({"op":"get","value":value,"path":format!("/{i}")})}
@@ -32,7 +33,10 @@ fn at(name:&str,i:usize)->Value{index(variable(name),i)}
 fn row(name:&str,i:usize,n:usize)->Vec<Value>{
     (0..n).map(|j|index(at(name,i),j)).collect()
 }
-fn expression(paths:[&str;4],n:usize,m:usize,coordinate:usize,dual:bool,weighted:bool)->Value{
+#[derive(Copy,Clone)]
+enum Form{Residual,Schur,RankAware}
+fn expression(paths:[&str;4],n:usize,m:usize,coordinate:usize,dual:bool,form:Form)->Value{
+    let weighted=!matches!(form,Form::Residual);
     let bindings=vec![binding("affineX",input(paths[0])),binding("affineW",input(paths[1])),
         binding("affineA",input(paths[2])),binding("affineB",input(paths[3]))];
     let mut guards=vec![length("affineX",n),length("affineW",n),length("affineA",m),length("affineB",m)];
@@ -41,7 +45,12 @@ fn expression(paths:[&str;4],n:usize,m:usize,coordinate:usize,dual:bool,weighted
     let residual=array((0..m).map(|i|binary("sub",
         dot(row("affineA",i,n),(0..n).map(|j|at("affineX",j)).collect()),at("affineB",i))).collect());
     let mut construction=vec![binding("affineResidual",residual)];
-    if weighted{
+    if matches!(form,Form::RankAware){
+        let whitened=array((0..m).map(|i|array((0..n).map(|j|
+            binary("div",index(at("affineA",i),j),ar("sqrt",vec![at("affineW",j)]))).collect())).collect());
+        construction.push(binding("affineRank",json!({"op":"linear.rowProjection","rows":whitened,
+            "right":variable("affineResidual"),"rankTolerance":1e-10,"residualTolerance":1e-12})));
+    }else if weighted{
         let schur=array((0..m).map(|i|array((0..m).map(|k|{
             let inverse_weighted=(0..n).map(|j|binary("div",index(at("affineA",k),j),at("affineW",j))).collect();
             dot(row("affineA",i,n),inverse_weighted)
@@ -50,7 +59,14 @@ fn expression(paths:[&str;4],n:usize,m:usize,coordinate:usize,dual:bool,weighted
             "right":variable("affineResidual"),"pivotTolerance":1e-10})));
     }
     let solved=if weighted{"affineDual"}else{"affineResidual"};
-    let answer=if dual{at(solved,coordinate)}else{
+    let answer=if matches!(form,Form::RankAware){
+        let select=|path:&str|json!({"op":"get","value":variable("affineRank"),"path":path});
+        let z=if dual{index(select("/multipliers"),coordinate)}else{
+            binary("sub",at("affineX",coordinate),binary("div",index(select("/solution"),coordinate),
+                ar("sqrt",vec![at("affineW",coordinate)])))
+        };
+        json!({"op":"assert","condition":compare("eq",select("/state"),constant(json!("solved"))),"code":RANK_GUARD,"value":z})
+    }else if dual{at(solved,coordinate)}else{
         let shift=dot((0..m).map(|i|index(at("affineA",i),coordinate)).collect(),
             (0..m).map(|i|at(solved,i)).collect());
         binary("sub",at("affineX",coordinate),if weighted{binary("div",shift,at("affineW",coordinate))}else{shift})
@@ -75,6 +91,15 @@ fn predict(program:&Value,sample:&Sample<'_>,budget:&mut Budget<'_>)->Result<f64
     let value=super::super::execute(program,sample.input,budget,&mut |_,_,_,_|Err("E_EFFECT: pure affine discovery cannot invoke a host".into()))?;
     numeric(&value)
 }
+fn guarded_prediction(program:&Value,sample:&Sample<'_>,budget:&mut Budget<'_>)->Result<Option<f64>>{
+    match predict(program,sample,budget){
+        Ok(value)=>Ok(Some(value)),
+        Err(error) if super::super::owned_predicate_marker(error.as_ref())==Some(RANK_GUARD)||
+            error.to_string().starts_with("E_NUMERIC: linear.solve singular")||
+            error.to_string().starts_with("E_NUMERIC: linear.solve ill-conditioned")=>Ok(None),
+        Err(error)=>Err(error)
+    }
+}
 pub(super) fn hypothesis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<Option<(Value,Value,bool)>>{
     if !matches!(out.semantic,PROJECTED|MULTIPLIER){return Ok(None);}
     if out.kind!="number"||samples.is_empty(){return Err("E_EVIDENCE: bounded numerical affine output scope".into());}
@@ -89,15 +114,20 @@ pub(super) fn hypothesis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],b
     let first=&samples[0];
     let n=width(typed(first.input,roles[0])?,12)?;
     let m=width(typed(first.input,roles[2])?,8)?;
-    if m>n||coordinate>=(if dual{m}else{n}){return Err("E_EVIDENCE: affine relation or observed coordinate outside its measured axes".into());}
+    if coordinate>=(if dual{m}else{n}){return Err("E_EVIDENCE: observed affine quantity outside its measured axes".into());}
     let paths=roles.map(|f|f.path);
     let extent=m.checked_mul(m).and_then(|r|r.checked_mul(n)).ok_or("E_LIMIT: bounded affine expression size")?;
     let construction=(extent as u64).checked_mul(8192).and_then(|v|v.checked_add(256<<10)).ok_or("E_LIMIT: affine search workspace")?;
-    if construction>budget.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: two admitted coupled affine hypotheses".into());}
+    if construction>budget.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: three admitted coupled affine hypotheses".into());}
     budget.charge((extent as u64).checked_mul(128).ok_or("E_LIMIT: affine term construction")?,0)?;
-    let weighted=expression(paths,n,m,coordinate,dual,true);
+    let weighted=expression(paths,n,m,coordinate,dual,Form::Schur);
+    let rank_aware=expression(paths,n,m,coordinate,dual,Form::RankAware);
     let weighted_program=program(&weighted);
-    let simple=program(&expression(paths,n,m,coordinate,dual,false));
+    let rank_program=program(&rank_aware);
+    let simple=program(&expression(paths,n,m,coordinate,dual,Form::Residual));
+    let mut schur_survives=true;
+    let mut rank_survives=true;
+    let mut withheld_rank_needed=false;
     let mut measured=Vec::new();
     let mut fitted=None;
     let mut varied=false;
@@ -115,27 +145,33 @@ pub(super) fn hypothesis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],b
             return Err("E_EVIDENCE: affine dimensions changed between actual measured works".into());
         }
         let target=numeric(typed(sample.output,out)?)?;
-        let applied=predict(&weighted_program,sample,budget)?;
+        let schur=guarded_prediction(&weighted_program,sample,budget)?.map(|x|(x-target).abs());
+        let rank=guarded_prediction(&rank_program,sample,budget)?.map(|x|(x-target).abs());
         let penalty=predict(&simple,sample,budget)?;
-        if (applied-target).abs()>out.tolerance{return Err("E_FALSIFIED: inverse-cost coupled affine law conflicts with an actual recorded output".into());}
+        schur_survives&=schur.is_some_and(|error|error<=out.tolerance);
+        rank_survives&=rank.is_some_and(|error|error<=out.tolerance);
         if sample.selection{
             falsified_simple|=(penalty-target).abs()>out.tolerance;
+            withheld_rank_needed|=schur.is_none_or(|error|error>out.tolerance)&&rank.is_some_and(|error|error<=out.tolerance);
         }else{
             if let Some(prior)=fitted{varied|=prior!=target;}else{fitted=Some(target);}
             if let Some(prior)=first_weights{changed_weights|=prior!=weights;}else{first_weights=Some(weights);}
         }
         measured.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},
-            "actual":target,"coupledError":(applied-target).abs(),"uncoupledError":(penalty-target).abs()}));
+            "actual":target,"coupledError":schur,"rankAwareError":rank,"uncoupledError":(penalty-target).abs()}));
     }
     if !varied||!changed_weights||!falsified_simple{
         return Err("E_UNIDENTIFIED: observed affine works did not distinguish weighted coupling from the simpler penalty law".into());
     }
+    let (selected,body)=if schur_survives{("inverse-cost-coupled-schur",weighted)}
+        else if rank_survives&&withheld_rank_needed{("inverse-cost-rank-aware-row-basis",rank_aware)}
+        else{return Err("E_FALSIFIED: no guarded coupled affine law survives separated actual observations".into());};
     let witness=json!({"field":out.path,"role":out.semantic,"grammar":"weighted-affine-kkt",
-        "hypotheses":["unweighted-residual-step","inverse-cost-coupled-schur"],"selected":"inverse-cost-coupled-schur",
-        "simpleHypothesisFalsifiedOnSelection":true,"independentOperativeAcceptanceRequired":true,
-        "positionAxes":n,"relationAxes":m,"results":measured});
+        "hypotheses":["unweighted-residual-step","inverse-cost-coupled-schur","inverse-cost-rank-aware-row-basis"],"selected":selected,
+        "simpleHypothesisFalsifiedOnSelection":true,"rankAlternativeDistinguishedOnSelection":withheld_rank_needed,
+        "independentOperativeAcceptanceRequired":true,"positionAxes":n,"relationAxes":m,"results":measured});
     super::super::value_bytes(&witness,budget.limits.memory_bytes/4,0)?;
-    Ok(Some((weighted,witness,true)))
+    Ok(Some((body,witness,true)))
 }
 
 pub(super) fn share<'a>(outputs:&[Field<'a>],laws:&BTreeMap<String,Value>,budget:&mut Budget<'_>)->Result<Option<(BTreeMap<String,Value>,Value)>>{
@@ -171,7 +207,7 @@ mod tests{
     fn affine_hypothesis_is_pure_weighted_coupled_algebra_with_a_real_guard(){
         let cancel=AtomicBool::new(false);
         let mut budget=Budget::new(crate::operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
-        let weighted=program(&expression(["/x","/w","/axis","/right"],3,2,0,false,true));
+        let weighted=program(&expression(["/x","/w","/axis","/right"],3,2,0,false,Form::Schur));
         let input=json!({"x":[0.,0.,0.],"w":[4.,1.,2.],"axis":[[1.,1.,0.],[0.,1.,1.]],"right":[2.,2.]});
         let run=|value:&Value,budget:&mut Budget<'_>|super::super::super::execute(&weighted,value,budget,
             &mut |_,_,_,_|Err("E_EFFECT: an affinely synthesized pure operation called a host".into()));

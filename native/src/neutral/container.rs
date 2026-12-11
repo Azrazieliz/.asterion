@@ -774,7 +774,7 @@ impl Reader {
         self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: semantic admission cache")?.insert(table.into(),verification.clone());Ok(verification)
     }
     pub fn reference(&self, digest: Digest) -> Result<ChunkRef> {
-        let entry = self.directory.get(&digest).ok_or("E_UNAVAILABLE: native chunk")?;
+        let entry = self.directory.get(&digest).ok_or_else(|| format!("E_UNAVAILABLE: native chunk {digest}"))?;
         Ok(ChunkRef { digest, kind: entry.kind, raw_bytes: entry.raw_bytes })
     }
     pub fn slice(&self, reference: ChunkRef, start: u64, end: u64) -> Result<Vec<u8>> {

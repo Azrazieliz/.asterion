@@ -12,6 +12,27 @@ fn index(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E
 fn rows<'a>(value:&'a Value,key:&str)->Result<&'a[Value]>{
     Ok(value[key].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: complete prior and proposed mechanical paths")?)
 }
+fn same_control_results(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let (Some(a),Some(z))=(original.as_array(),revised.as_array())else{return Ok(false);};
+    if a.len()!=z.len(){return Ok(false);}
+    for (before,after) in a.iter().zip(z){
+        b.charge(32,c)?;
+        // Native host work/read meters and invocation lineage bookkeeping
+        // may change when a retained step is reopened. The executed signed
+        // operation and its actual continuous result may not: the result
+        // also owns event/flux observables outside forces and constraints.
+        for key in ["namespace","revision","mechanism"]{
+            if before[key].as_str().is_none()||!same(&before[key],&after[key],b,c)?{return Ok(false);}
+        }
+        if before["validatedPure"]!=true||after["validatedPure"]!=true||
+            before["acquisitionGranted"]!=false||after["acquisitionGranted"]!=false||
+            before["result"]["state"]!="native-continuous-fields"||
+            !same(&before["result"],&after["result"],b,c)?{
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 pub fn verify(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let previous=&request["previous"];let proposal=&request["proposal"];
@@ -52,12 +73,14 @@ pub fn verify(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
         let a=old[i].as_object().ok_or("E_TYPE: actual prior step definition")?;
         let z=new[i].as_object().ok_or("E_TYPE: actual revised step definition")?;
-        // Owner-approved Motion identity has already been checked. The
-        // controls' resolved forces/constraints are ordinary definition
-        // fields; ephemeral invocation receipts need not be byte-identical.
         if a.len()!=z.len(){return Err("E_SCOPE: unaffected mechanical step definition changed".into());}
         for (key,value) in a{
-            if key=="controlReceipts"&&z.contains_key(key){continue;}
+            if key=="controlReceipts"{
+                if !z.get(key).map(|other|same_control_results(value,other,b,c)).transpose()?.unwrap_or(false){
+                    return Err("E_SCOPE: unaffected original Motion control or observation law changed".into());
+                }
+                continue;
+            }
             if !z.get(key).map(|other|same(value,other,b,c)).transpose()?.unwrap_or(false){
                 return Err("E_SCOPE: unaffected mechanical equation changed".into());
             }
@@ -70,7 +93,9 @@ pub fn verify(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }
     b.reserve(4096)?;
     Ok(json!({"complete":true,"firstStep":first,"lastStepExclusive":end,"preservedUneditedIntervals":extent-(end-first),
-        "cutPositionVelocityAndConstraintState":"exact","clock":"exact","solverAndAppearanceQualification":"deferred"}))
+        "cutPositionVelocityAndConstraintState":"exact","clock":"exact",
+        "unaffectedMotionControlAndObservationLaw":"exact-source-and-native-result",
+        "solverAndAppearanceQualification":"deferred"}))
 }
 
 #[cfg(test)]
@@ -81,7 +106,11 @@ mod tests{
         let cancel=AtomicBool::new(false);
         let mut budget=Budget::new(1<<20,1<<22);
         let pose=|position|json!({"coordinates":[position],"velocity":[0],"multipliers":[]});
-        let definition=|i|json!({"clock":{"start":i,"end":i+1},"forceExpressions":[0],"controlReceipts":[]});
+        let definition=|i|json!({"clock":{"start":i,"end":i+1},"forceExpressions":[0],"controlReceipts":[
+            {"namespace":"motion-source","revision":"exact-motion-source","mechanism":"signed-mechanical-fields",
+                "validatedPure":true,"acquisitionGranted":false,"receipt":{"hostWork":5},
+                "result":{"state":"native-continuous-fields","fields":[{"id":"flow",
+                    "observationPlan":{"ledgers":[{"id":"independent-conservation","stored":0}]}}]}}]});
         let frames=(1..=4).map(|p|json!({"state":pose(p),"integration":{"dt":1,"start":p-1}})).collect::<Vec<_>>();
         let solution=json!({"initial":pose(0),"converged":true,"frames":frames,
             "definitions":(0..4).map(definition).collect::<Vec<_>>(),"collisionGeometry":{"triangles":[]}});
@@ -91,7 +120,15 @@ mod tests{
             "firstStep":1,"lastStepExclusive":3});
         request["proposal"]["frames"][1]["state"]=pose(7);
         request["proposal"]["definitions"][1]["forceExpressions"]=json!([8]);
-        assert_eq!(verify(&request,&mut budget,&cancel).unwrap()["preservedUneditedIntervals"],2);
+        request["proposal"]["definitions"][0]["controlReceipts"][0]["receipt"]["hostWork"]=json!(7);
+        let correct=verify(&request,&mut budget,&cancel).unwrap();
+        assert_eq!(correct["preservedUneditedIntervals"],2);
+        assert_eq!(correct["unaffectedMotionControlAndObservationLaw"],"exact-source-and-native-result");
+        let mut observation_only=request.clone();
+        observation_only["proposal"]["definitions"][0]["controlReceipts"][0]["result"]["fields"][0]
+            ["observationPlan"]["ledgers"][0]["stored"]=json!(1);
+        assert!(verify(&observation_only,&mut budget,&cancel).unwrap_err().to_string()
+            .contains("unaffected original Motion control or observation law changed"));
         let mut bad=request.clone();
         bad["proposal"]["frames"][2]["state"]["velocity"]=json!([3]);
         assert!(verify(&bad,&mut budget,&cancel).is_err());

@@ -201,6 +201,47 @@ final class NativeResearchPane implements AutoCloseable {
             view.post(()->{busy=false;if(closed||dialog!=current||!current.isShowing())return;state=actual;render();});
         }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog==current&&current.isShowing())render();});}});
     }
+    private static boolean canContinueAdmission(JSONObject result){
+        String phase=result.optString("phase");
+        return "submitted".equals(phase)||"approved".equals(phase)||"admitting".equals(phase);
+    }
+    private static boolean blockedAdmission(JSONObject result){
+        JSONObject admission=obj(result,"admission");
+        if(!admission.isNull("blocked"))return true;
+        JSONObject pending=obj(admission,"pending");
+        if(pending.optJSONObject("externalRequest")==null)return false;
+        // The native/host adapter already used its one authorized attempt.
+        // Leave unavailable or externally pending work durably resumable.
+        JSONObject body=obj(obj(pending,"externalReceipt"),"body");
+        JSONObject receipt=body.optJSONObject("receipt");
+        return receipt==null||"pending".equals(receipt.optString("state"));
+    }
+    private void continueApprovedAdmission(){
+        if(closed||busy||dialog==null||state==null||scope==null||!scope.optBoolean("canonicalAdmission")||
+            !canContinueAdmission(state)||!matchesReport(state,scope))return;
+        final JSONObject checkpoint=state;final AlertDialog active=dialog;final int generation=displayGeneration;
+        final String run=checkpoint.optString("run"),proposal=checkpoint.optString("proposalDigest");
+        if(!proposal.matches("[0-9a-f]{64}")){error(new IOException("E_INTEGRITY: exact reviewed proposal pin required"));return;}
+        busy=true;render();
+        worker.execute(()->{
+            JSONObject latest=checkpoint;Exception failure=null;
+            long deadline=android.os.SystemClock.elapsedRealtime()+8000;
+            try{
+                for(int step=0;step<8&&android.os.SystemClock.elapsedRealtime()<deadline&&!closed&&generation==displayGeneration;step++){
+                    long sequence=latest.getLong("sequence");
+                    JSONObject accepted=request(new JSONObject().put("operation","admit").put("run",run)
+                        .put("expectedSequence",sequence).put("proposalDigest",proposal));
+                    if(!proposal.equals(accepted.optString("proposalDigest"))||accepted.getLong("sequence")<=sequence)
+                        throw new IOException("E_CONFLICT: the exact signed admission checkpoint changed");
+                    latest=accepted;
+                    if(!canContinueAdmission(latest)||blockedAdmission(latest))break;
+                }
+            }catch(Exception e){failure=e;}
+            final JSONObject observed=latest;final Exception stopped=failure;
+            view.post(()->{busy=false;if(closed||dialog!=active||!active.isShowing()||generation!=displayGeneration)return;
+                state=observed;render();if(stopped!=null)error(stopped);});
+        });
+    }
     private Button action(String title,Runnable run){Button b=button(body,title,run);b.setEnabled(!busy);return b;}
     private void track(AlertDialog child){
         reviewDialogs.add(child);child.setOnDismissListener(d->reviewDialogs.remove(child));child.show();
@@ -308,9 +349,11 @@ final class NativeResearchPane implements AutoCloseable {
                     "Use the current grants to construct, independently review, and publish only the Characters in this already approved submission. Work starts in the foreground.",
                     ()->prepareApprovedCollection(true)));
             }
-        }else if("approved".equals(phase)||"admitting".equals(phase)){
+        }else if(canContinueAdmission(state)){
             text(body,"Signed owner selection retained. Canonical admission is a separate authorized operation.");
-            if(scope!=null&&scope.optBoolean("canonicalAdmission"))action("Continue canonical admission",()->send("admit",null));
+            if(scope!=null&&scope.optBoolean("canonicalAdmission"))action("Continue canonical admission",()->confirm("Continue canonical admission",
+                "Apply only this already signed roster using the separate current K07 grants. The workflow stops if an original or host receipt is missing.",
+                this::continueApprovedAdmission));
             action("Restore research evidence",()->send("advance",null));
         }else if(!"cancelled".equals(phase)){
             action("Advance research",()->send("advance",null));

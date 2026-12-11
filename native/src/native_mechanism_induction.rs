@@ -1454,13 +1454,16 @@ fn check_discovered_term(value:&Value,budget:&mut Budget<'_>,depth:u32)->Result<
         Value::Object(fields)=>{
             if let Some(op)=fields.get("op").and_then(Value::as_str){
                 if op=="const"{return Ok(());}
-                if op=="assert"&&(fields.len()!=4||value["code"]!=affine::GUARD){
+                if op=="assert"&&(fields.len()!=4||value["code"]!=affine::GUARD&&value["code"]!=affine::RANK_GUARD){
                     return Err("E_PERMISSION: retained induction can use only its admitted affine applicability guard".into());
                 }
                 if op=="linear.solve"&&(fields.len()!=4||value["pivotTolerance"]!=1e-10){
                     return Err("E_PERMISSION: retained affine induction must use the exact guarded pure solve".into());
                 }
-                if !matches!(op,"linear.solve"|"assert"|"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
+                if op=="linear.rowProjection"&&(fields.len()!=5||value["rankTolerance"]!=1e-10||value["residualTolerance"]!=1e-12){
+                    return Err("E_PERMISSION: retained rank-aware affine term changed its guarded solver scope".into());
+                }
+                if !matches!(op,"linear.solve"|"linear.rowProjection"|"assert"|"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
                     "arithmetic"|"map"|"filter"|"fold"|"concat"|"let"|"length"|"sort"|"unique"|"group"|"at"){
                     return Err("E_PERMISSION: retained induction expression is outside the native discovery grammar".into());
                 }
@@ -1815,7 +1818,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
                 else{interventions.push(json!({"inputPath":f.path,"state":"unresolved-output-constraint","anchor":anchor.id,"donor":donor.id}));}
             },
             Err(error)if error.to_string().starts_with("E_NUMERIC")||error.to_string().starts_with("E_RANGE")||
-                joint&&super::owned_predicate_marker(error.as_ref())==Some(affine::GUARD)=>
+                joint&&super::owned_predicate_marker(error.as_ref()).is_some_and(|marker|matches!(marker,affine::GUARD|affine::RANK_GUARD))=>
                 interventions.push(json!({"inputPath":f.path,"state":"unresolved-numeric-domain","anchor":anchor.id,"donor":donor.id})),
             Err(error)=>return Err(error),
         }

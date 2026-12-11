@@ -49,7 +49,11 @@ impl NativeSession{
         budget.charge(roots_bound as u64+1,0)?;
         let mut roots=manifest.required_roots(replay);
         if optional{roots.extend(manifest.dependencies.iter().map(|pin|pin.manifest_chunk));}
-        let max_chunks=usize::try_from(q["maximumChunks"].as_u64().unwrap_or(reader.inventory().len()as u64))?.min(reader.inventory().len());
+        // Permit the bounded attempt to resolve one missing required edge
+        // after every materialized locator member has been visited. Otherwise
+        // a real one-chunk omission can masquerade as a resource-limit fault.
+        let closure_inventory=reader.inventory().len().saturating_add(1);
+        let max_chunks=usize::try_from(q["maximumChunks"].as_u64().unwrap_or(closure_inventory as u64))?.min(closure_inventory);
         let policy=closure::Limits{chunks:max_chunks,bytes:q["maximumClosureBytes"].as_u64().unwrap_or(budget.limits.read_bytes),
             depth:usize::try_from(q["maximumClosureDepth"].as_u64().unwrap_or(1024))?.min(1024),
             include_replay:replay,include_optional:optional,memory_bytes:maximum};
