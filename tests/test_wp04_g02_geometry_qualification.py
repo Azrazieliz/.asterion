@@ -14,7 +14,7 @@ from asterion.owned.conventional_observation import observe_outputs
 from asterion.owned.full_product_validation import ObservedProduct
 from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile, ExperimentGrant, NativeExperimentSession
-from asterion.owned.wp04_g02_geometry_observation import _aabb,_first,_tree,g02_frame_projection,observe_g02_geometry_cohort
+from asterion.owned.wp04_g02_geometry_observation import _aabb,_first,_rays,_tree,g02_frame_projection,observe_g02_geometry_cohort
 from asterion.owned.wp04_g02_geometry_qualification import (
     OUTPUT, compile_g02_geometry_qualification,g02_geometry_measurement_input,seal_g02_geometry_task,validate_g02_geometry_request,
 )
@@ -80,6 +80,22 @@ def test_g02_exact_independent_first_pose_ray_distinguishes_nearest_opaque_anato
     tree=_tree([(i,*_aabb(row)) for i,row in enumerate(triangles)],budget)
     assert _first(tree,(f(0),f(0),f(0)),(f(0),f(0),f(1)),triangles,budget)==(f(1),{1})
     assert _first(tree,(f(0),f(0),f(0)),(f(1),f(2),f(0)),triangles,budget)==(None,set())
+
+
+def test_g02_hidden_candidate_anchor_cannot_replace_the_independently_measured_sightline():
+    # The candidate is only 3 mm from the measured marker, within the
+    # position tolerance, but its ray alone goes through the thin cover.
+    rendered={"native":{"vertices":[[-1,-1,2],[1,-1,2],[0,1,2],
+                                   [-.001,-.001,1],[.001,-.001,1],[0,.001,1]],
+                        "faces":[[0,1,2],[3,4,5]]}}
+    cameras=[{"projection":[[1,0,0,0],[0,1,0,0],[0,0,1,0]],
+              "observations":{"marker":(None,False)}}]
+    targets={"marker":((Fraction(0),Fraction(0),Fraction(2)),0)}
+    policy={"minimumOccludingClearanceMetres":.01}
+    budget=Budget(1<<20,100_000,0)
+    assert _rays(rendered,targets,{"marker":targets["marker"][0]},cameras,policy,budget)==(0,1)
+    with pytest.raises(OwnedFault,match="independently measured hidden sightline"):
+        _rays(rendered,targets,{"marker":(Fraction(3,1000),Fraction(0),Fraction(2))},cameras,policy,budget)
 
 
 def test_actual_g02_signed_native_character_bodies_against_held_out_original_views():

@@ -240,7 +240,7 @@ def _signed_scope(native,sources):
     return report
 
 
-def _rays(rendered,targets,cameras,policy,budget):
+def _rays(rendered,targets,measured,cameras,policy,budget):
     vertices=[vec(row,3) for row in rendered["native"]["vertices"]]
     triangles=[]
     bounds=[]
@@ -272,9 +272,19 @@ def _rays(rendered,targets,cameras,policy,budget):
                     fail("visible held-out original marker is not a first hit of its actual native source triangle")
                 visible+=1
             else:
-                separation=float(1-hit)*math.hypot(*_translation(direction))
-                if separation<policy["minimumOccludingClearanceMetres"] or face in owners:
+                clearance=Fraction(policy["minimumOccludingClearanceMetres"])
+                if hit>=1 or face in owners or (1-hit)**2*dot(direction,direction)<clearance**2:
                     fail("independently hidden held-out anchor is not actually behind the ordinary posed geometry")
+                # The feature location was measured from the other calibrated
+                # views of this physical pose. Trace that independently
+                # triangulated ray as well: an allowed point error must not
+                # let the candidate move its own anchor behind a thin cover
+                # and pass on a different physical line of sight.
+                measured_direction=sub(measured[role],origin)
+                measured_hit,measured_owners=_first(tree,origin,measured_direction,triangles,budget)
+                if (measured_hit is None or measured_hit>=1 or face in measured_owners or
+                        (1-measured_hit)**2*dot(measured_direction,measured_direction)<clearance**2):
+                    fail("actual ordinary posed geometry leaves the independently measured hidden sightline unoccluded")
                 occluded+=1
     return visible,occluded
 
@@ -401,7 +411,7 @@ def observe_g02_geometry_cohort(native,records,truth,budget):
         current=wanted["character"]["native"]
         with reserved(budget,32768+3072*len(current["vertices"])+6144*len(current["faces"])):
             visible,occluded=_rays(wanted["character"],{k:(p,face_ids["character"][k]) for k,p in matches.items()},
-                                    cameras,policy,budget)
+                                    measured,cameras,policy,budget)
         candidates[label]=(matches,measured)
         result.append({"pose":label,"actualCanonicalRoleCount":len(semantic),"actualDistinctViewCount":len(cameras),
                        "actualMaximumAnchorErrorMetres":max_error,"actualRivalDistanceMarginMetres":separation,
