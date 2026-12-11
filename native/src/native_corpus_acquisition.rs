@@ -9,9 +9,22 @@ use super::learning_cycle::Work;
 #[path="native_nexus_corpus.rs"]mod nexus;
 #[path="native_corpus_prepared_cache.rs"]mod prepared_cache;
 
+// A pause is a private journal decision, not a phase or an altered curriculum.
+fn acquisition_status(state:&Value)->Result<&'static str>{
+    match (operative::field(state,"phase")?,state.get("paused")){
+        ("complete",None|Some(Value::Bool(false)))=>Ok("complete"),
+        ("cancelled",None|Some(Value::Bool(false)))=>Ok("cancelled"),
+        ("rejected",None|Some(Value::Bool(false)))=>Ok("rejected"),
+        ("proposal"|"acquisition"|"fitting"|"assembly",None|Some(Value::Bool(false)))=>Ok("active"),
+        ("proposal"|"acquisition"|"fitting"|"assembly",Some(Value::Bool(true)))=>Ok("paused"),
+        _=>Err("E_INTEGRITY: unknown native corpus-acquisition lifecycle".into()),
+    }
+}
+
 fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut result=json!({"protocol":"asterion.native-corpus-acquisition/1","job":state["id"],"sourceNamespace":state["owner"],
-        "sourceRevision":state["baseline"],"phase":state["phase"],"sequence":state["sequence"],"derivative":state["request"]["derivative"],
+        "sourceRevision":state["baseline"],"phase":state["phase"],"status":acquisition_status(state)?,
+        "sequence":state["sequence"],"derivative":state["request"]["derivative"],
         "targetNamespace":state["request"]["namespace"],"progress":state["progress"],"pending":state["pending"],"candidateReady":state["phase"]=="complete",
         "canonicalWrite":false,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
@@ -959,11 +972,12 @@ impl NativeSession{
     pub(super) fn corpus_acquisition(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.corpus_configuration()?;let operation=operative::field(q,"operation")?;
         if matches!(operation,"index-start"|"index-page"|"index-seal"|"index-status"){return self.nexus_index(&configuration,q,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"cancel"|"requirements"|"bind-original"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
+        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"pause"|"resume"|"cancel"|"requirements"|"bind-original"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
         let job=operative::field(q,"job")?;let work=Work::open(&configuration,job,!matches!(operation,"inspect"|"candidate"))?;
         let scope=authority_scope(&configuration)?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
-        if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-corpus-acquisition/1"||state["scope"]!=scope||state["baseline"]!=self.source.revision()){
+        if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-corpus-acquisition/1"||
+            state["id"]!=job||state["scope"]!=scope||state["baseline"]!=self.source.revision()){
             return Err("E_REBASE_REQUIRED: actual acquisition work, source revision or authority differs".into());
         }
         if operation=="inspect"{return summary(&current.ok_or("E_UNAVAILABLE: actual acquisition job")?,b);}
@@ -1011,15 +1025,33 @@ impl NativeSession{
             let digest=operative::digest("native-corpus-acquisition-request",request)?;
             if let Some(current)=current{if current["requestDigest"]!=digest{return Err("E_CONFLICT: acquisition job identity already binds another actual objective".into());}return summary(&current,b);}
             json!({"schema":"asterion.native-corpus-acquisition/1","id":job,"owner":self.source.namespace(),"baseline":self.source.revision(),
-                "scope":scope,"request":request,"requestDigest":digest,"phase":"proposal","sequence":0,
+                "scope":scope,"request":request,"requestDigest":digest,"phase":"proposal","paused":false,"sequence":0,
                 "inputNamespace":NamespaceId::mint()?.to_string(),"acquisitionCheckpoint":null,"canonicalWrite":false})
         }else{current.ok_or("E_UNAVAILABLE: actual acquisition work")?};
         let held=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: signed native acquisition state retention")?;
         let _state=self.reserve_external(held)?;b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: acquisition state and actual working set")?;
+        let status=acquisition_status(&state)?;
+        if matches!(operation,"pause"|"resume"){
+            if !matches!(status,"active"|"paused"){return Err("E_CONFLICT: finished acquisition cannot be paused or resumed".into());}
+            let pause=operation=="pause";
+            if pause!=(status=="paused"){
+                state["paused"]=json!(pause);
+                work.save(&mut state,&key,&configuration,b)?;
+            }
+            return summary(&state,b);
+        }
+        if matches!(operation,"requirements"|"bind-original")&&status!="active"{
+            return Err("E_CONFLICT: only an active acquisition may select or bind an original window".into());
+        }
         if operation=="requirements"{let mut result=self.nexus_requirements(&configuration,&mut state,b,&cancel)?;work.save(&mut state,&key,&configuration,b)?;result["sequence"]=state["sequence"].clone();return Ok(result);}
         if operation=="bind-original"{let mut result=self.nexus_bind_original(&work,&configuration,&mut state,q,b,&cancel)?;work.save(&mut state,&key,&configuration,b)?;result["sequence"]=state["sequence"].clone();b.output(&result)?;return Ok(result);}
-        if operation=="cancel"{state["phase"]=json!("cancelled");self.nexus_release_window(&work,&mut state,"cancel",b)?;}
-        else if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){
+        if operation=="cancel"{
+            if !matches!(status,"active"|"paused"){return summary(&state,b);}
+            state["phase"]=json!("cancelled");state["paused"]=json!(false);
+            self.nexus_release_window(&work,&mut state,"cancel",b)?;
+        }
+        else if operation=="advance"{
+            if status!="active"{return summary(&state,b);}
             let was=operative::field(&state,"phase")?.to_owned();
             if configuration["corpora"].as_object().is_some_and(|values|values.values().any(|value|value["kind"]=="nexus-snapshot")){
                 let active=self.nexus_runtime_configuration(&configuration,&state,b,&cancel)?;self.advance_corpus(&work,&active,&mut state,b,cancel)?;self.nexus_release_window(&work,&mut state,&was,b)?;
@@ -1257,6 +1289,23 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn acquisition_lifecycle_preserves_old_checkpoints_and_distinguishes_pause_from_completion(){
+        let mut state=json!({"phase":"acquisition","acquisitionCheckpoint":{"step":19},"sequence":6});
+        assert_eq!(acquisition_status(&state).unwrap(),"active");
+        state["paused"]=json!(true);
+        assert_eq!(acquisition_status(&state).unwrap(),"paused");
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let visible=summary(&state,&mut b).unwrap();
+        assert_eq!(visible["status"],"paused");
+        assert_eq!(visible["phase"],"acquisition");
+        assert_eq!(visible["sequence"],6);
+        assert_eq!(visible["candidateReady"],false);
+        assert_eq!(state["acquisitionCheckpoint"]["step"],19);
+        state["phase"]=json!("complete");
+        assert!(acquisition_status(&state).is_err());
+        state["paused"]=json!(false);
+        assert_eq!(acquisition_status(&state).unwrap(),"complete");
+    }
     #[test]fn only_a_signed_complete_portable_candidate_may_survive_retiring_exact_nexus_inputs(){
         let mut state=json!({"phase":"complete","request":{"namespace":"candidate-owner","derivative":"K02"},
             "initialEvidenceBindings":["actual-occurrence"],"proposalOriginals":{"original":{"nativeIdentity":{

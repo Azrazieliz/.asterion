@@ -515,7 +515,8 @@
         "index-page",
         "index-seal"
       ],
-      "advance": "nativeAcquisition/advance; bounded source-index-pending frontier before intelligence execution",
+      "advance": "nativeAcquisition/advance; authenticated active job required before the bounded source-index-pending frontier or original capture",
+      "jobLifecycle": "nativeAcquisition/inspect exposes exact job, phase, sequence and active/paused/complete/cancelled/rejected status. Pause journals the existing phase and numerical checkpoint; use nativeAcquisition/resume before advancing or preparing originals again. If a call is in flight, interrupt it and retry pause when its journal lock is available. Neither pause nor resume runs acquisition. Cancel may retire an active or paused job but cannot erase a complete candidate.",
       "selectionChain": {
         "seed": "hex(SHA256(UTF8('ASTERION/observed-selection/1')))",
         "step": "hex(SHA256(UTF8('ASTERION/observed-selection/1:'+previous+':'+assetRevision+':'+metadataRevision+':'+originalSha256+':'+assetId)))",

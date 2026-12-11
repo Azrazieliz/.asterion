@@ -312,6 +312,15 @@ public final class NexusAcquisition {
         long token=cancellations.get();CancellationSignal signal=new CancellationSignal();active=signal;List<NexusCorpusClient.Original>opened=new ArrayList<>();
         try{
             JSONObject request=new JSONObject(encoded);NexusCorpusClient.require("nativeAcquisition".equals(request.getString("method"))&&"advance".equals(request.getString("operation")),"E_TYPE: actual native acquisition continuation");
+            String job=request.getString("job");
+            check(token);signal.throwIfCanceled();
+            JSONObject state=invoke(file,new JSONObject().put("operation","inspect").put("job",job));
+            NexusCorpusClient.require("asterion.native-corpus-acquisition/1".equals(state.getString("protocol"))&&job.equals(state.getString("job")),
+                "E_INTEGRITY: exact authenticated source acquisition job changed");
+            String status=state.getString("status");
+            if("paused".equals(status)||"complete".equals(status)||"cancelled".equals(status)||"rejected".equals(status))
+                return state.put("nativeAcquisitionAdvanced",false).toString();
+            NexusCorpusClient.require("active".equals(status),"E_INTEGRITY: unknown native source acquisition lifecycle");
             // Metadata only, streamed in independently committed pages. The
             // total collection size is not a memory or activation-size cap.
             int maximumIndexPages=request.optInt("maximumIndexPages",4);
@@ -322,7 +331,8 @@ public final class NexusAcquisition {
                     .put("nativeAcquisitionAdvanced",false).toString();
             }
             request.remove("maximumIndexPages");encoded=request.toString();
-            JSONObject required=invoke(file,new JSONObject().put("operation","requirements").put("job",request.getString("job")));
+            check(token);signal.throwIfCanceled();
+            JSONObject required=invoke(file,new JSONObject().put("operation","requirements").put("job",job));
             NexusCorpusClient.require("asterion.nexus-acquisition-window/1".equals(required.getString("protocol"))&&required.getString("job").equals(request.getString("job")),"E_INTEGRITY: actual source-window job changed");
             JSONObject sources=required.getJSONObject("sources");NexusCorpusClient.require(sources.length()<=maximumOpenOriginals,"E_RESOURCE_EXHAUSTED: reduce the owned checkpoint window to fit the granted source descriptors");
             for(String key:keys(sources)){
