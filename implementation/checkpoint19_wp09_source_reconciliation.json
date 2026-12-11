@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "d462c50361666795c6f16d017a1c1c595e134258",
+  "sourceAnchor": "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -779,6 +779,134 @@
     [
       "d462c50361666795c6f16d017a1c1c595e134258",
       "Bind verified retained waveform selection to exact native playback frame and observed output [skip ci]"
+    ],
+    [
+      "c79a60d2e65a475827a2f822debb941cf6d578b8",
+      "Connect keyboard and assistive viewport picking to the pinned native mesh [skip ci]"
+    ],
+    [
+      "08f8d0c5f78b2767bed5fb986fea6926a760e845",
+      "Measure ordered WebP and TIFF originals without repeated tile decoding [skip ci]"
+    ],
+    [
+      "97e28f88a11e09a9d37de04c86e9c905f72d0914",
+      "Revalidate acquired-evidence grants immediately before Creator publication [skip ci]"
+    ],
+    [
+      "f6ee80ae9f777921cacf9415b22989b3281d562a",
+      "Bound each PNG or Adam7 inflate call and settle actual codec work [skip ci]"
+    ],
+    [
+      "63977a84263fbe90f621f067b82f5668956f1bec",
+      "Expose exact Unicode passage ranges through accessible retained Writing controls [skip ci]"
+    ],
+    [
+      "7279ad7d2be6c081d06a4b2cb57891378966ae92",
+      "Author independent fresh E04 execution and lossless APNG verification for G11 [skip ci]"
+    ],
+    [
+      "f6053c4e7f93be7d75d7ef93d23ac2ed2091398c",
+      "Reopen the exact authorized acquired evidence journal before Creator publication [skip ci]"
+    ],
+    [
+      "f4f4e40e793812380887c02c6f1f577bcb0bb2dc",
+      "Stream bounded temporal GIF LZW and retain only the restore rectangle [skip ci]"
+    ],
+    [
+      "aac20a50e5103798d49f696594dd49854b702a22",
+      "Select the retained native refinement only under independently signed technical improvement [skip ci]"
+    ],
+    [
+      "38ae27b3a10a413b83980e1f361c0ff5d4a5706b",
+      "Expose accessible exact native mesh and image pixel inspection on Android [skip ci]"
+    ],
+    [
+      "ccdb395894aae7cc48b5496cb01eb7ed39b243c0",
+      "Bind resolved conversational queries to the actual grounded address and revision [skip ci]"
+    ],
+    [
+      "63797a6f8fc83a46a7474ccfe946c4e93ca9d0a4",
+      "Connect authorized Character Creation checkpoints to original K01 evidence selection [skip ci]"
+    ],
+    [
+      "fa9db2cb064c9c9f6551a67a244a0f5283c919f5",
+      "Decode APNG directly from authenticated original frame ranges [skip ci]"
+    ],
+    [
+      "71ef0fab7fb7afa4ff27281d4146409383c887d8",
+      "Author native authority regressions for independent refinement selection [skip ci]"
+    ],
+    [
+      "26386a446a8c789a708771ef3bb980098b34f095",
+      "Require D28 answers to match the independently allocated native equipment record [skip ci]"
+    ],
+    [
+      "6e3b27a4f9860ca1b5833cb0680406b1386ea66b",
+      "Verify fresh standalone E03 geometry against independently decoded GLB [skip ci]"
+    ],
+    [
+      "44579f6d8bbc745519c0e939c6a46388db26670a",
+      "Meter retained animation frame copies and correct APNG index errors [skip ci]"
+    ],
+    [
+      "b398aae0c1d95f9a7365bf16c8a172a127e7a1aa",
+      "Verify each APNG presentation delay against the frozen ordinary E04 clock [skip ci]"
+    ],
+    [
+      "1409dee8db24a078ede8ea2a334dc5c3ce7fe903",
+      "Keep accessible Android pixel inspection pinned through view lifecycle changes [skip ci]"
+    ],
+    [
+      "2bc1cd53925242d83c3050667377b673b8a7fde3",
+      "Reuse the bounded native JPEG strip decoder for progressive original measurement [skip ci]"
+    ],
+    [
+      "17436ae79707ef741e84055d587f83123692d0a9",
+      "Commit native corpus progress before releasing exact captured source windows [skip ci]"
+    ],
+    [
+      "560e13b8fe92e309d055437b0ea3953b0f51a355",
+      "Independently verify fresh standalone E01 and E02 PNG against native raster samples [skip ci]"
+    ],
+    [
+      "fff45e2e05c6d87d50e2ee829564a9a4ab9c88b4",
+      "Connect ordinary E08 to a noncircular independently approved grouped fit [skip ci]"
+    ],
+    [
+      "87e42cae680d5720588dcae07fde629eeae773df",
+      "Deliver signed independent best-valid selection to the exact active Android comparison [skip ci]"
+    ],
+    [
+      "0d10d9eff21bcb18aacc2678ab8f66a24e22ff91",
+      "Preserve live native readers and exact ownership during captured-window retirement [skip ci]"
+    ],
+    [
+      "5018cf8cf3739989ac20feedcce2fdcfb6d72ded",
+      "Author independent E08 fit approval from actual held-out native evaluation [skip ci]"
+    ],
+    [
+      "f1ce18814b39bdb509310e8c4cf8bfeccf0ff9fb",
+      "Independently reopen new K07 machine authority and observe actual taxonomy and roster [skip ci]"
+    ],
+    [
+      "ca2dcb01461d4b2255fdd4a521c3a86619809ff7",
+      "Retire stale web mesh corrections before asynchronous surface selection [skip ci]"
+    ],
+    [
+      "09788c340e3851fd59f5bee6d3957a176e3ceddb",
+      "Reuse one authenticated metadata page during native corpus traversal [skip ci]"
+    ],
+    [
+      "5930a75b1817c74cf6229b379ff6df3d5e38d8b1",
+      "Independently reopen new K06 and verify exact native Motion on held-out times [skip ci]"
+    ],
+    [
+      "1596006b1ae46976eca6cca88963c85e5c6e9e80",
+      "Keep independently verified restoration decisions stable across Android navigation [skip ci]"
+    ],
+    [
+      "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
+      "Recompute the signed fitted cohort from independently reopened reviewer records [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -2616,6 +2744,342 @@
       "E01/E02 raw/candidate lineage, sampled restoration proof and exact same-canvas reference adjudication are distinct from a fully connected independently authorized best-valid refinement chain or artistic approval. The existing blind human-review receipt is not a production objective-promotion authority.",
       "Complete source conformity of all D01–D29 / G01–G17, generalized externally authorized discovery, integrated execution and Samsung qualification remain open.",
       "Nexus host job selection/background controls and Astra consolidation are separate; no final WP09 pin or host release was asserted."
+    ]
+  },
+  "parallelContinuation20261211": {
+    "startingCheckpoint": "700c95cfa4c8839888d12322415a140548944d5a",
+    "verifiedSourceCheckpoint": "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
+    "scope": "Integrated repeat pass, source only, no Nexus writes",
+    "exactIncrement": [
+      [
+        "c79a60d2e65a475827a2f822debb941cf6d578b8",
+        "Connect keyboard and assistive viewport picking to the pinned native mesh [skip ci]"
+      ],
+      [
+        "08f8d0c5f78b2767bed5fb986fea6926a760e845",
+        "Measure ordered WebP and TIFF originals without repeated tile decoding [skip ci]"
+      ],
+      [
+        "97e28f88a11e09a9d37de04c86e9c905f72d0914",
+        "Revalidate acquired-evidence grants immediately before Creator publication [skip ci]"
+      ],
+      [
+        "f6ee80ae9f777921cacf9415b22989b3281d562a",
+        "Bound each PNG or Adam7 inflate call and settle actual codec work [skip ci]"
+      ],
+      [
+        "63977a84263fbe90f621f067b82f5668956f1bec",
+        "Expose exact Unicode passage ranges through accessible retained Writing controls [skip ci]"
+      ],
+      [
+        "7279ad7d2be6c081d06a4b2cb57891378966ae92",
+        "Author independent fresh E04 execution and lossless APNG verification for G11 [skip ci]"
+      ],
+      [
+        "f6053c4e7f93be7d75d7ef93d23ac2ed2091398c",
+        "Reopen the exact authorized acquired evidence journal before Creator publication [skip ci]"
+      ],
+      [
+        "f4f4e40e793812380887c02c6f1f577bcb0bb2dc",
+        "Stream bounded temporal GIF LZW and retain only the restore rectangle [skip ci]"
+      ],
+      [
+        "aac20a50e5103798d49f696594dd49854b702a22",
+        "Select the retained native refinement only under independently signed technical improvement [skip ci]"
+      ],
+      [
+        "38ae27b3a10a413b83980e1f361c0ff5d4a5706b",
+        "Expose accessible exact native mesh and image pixel inspection on Android [skip ci]"
+      ],
+      [
+        "ccdb395894aae7cc48b5496cb01eb7ed39b243c0",
+        "Bind resolved conversational queries to the actual grounded address and revision [skip ci]"
+      ],
+      [
+        "63797a6f8fc83a46a7474ccfe946c4e93ca9d0a4",
+        "Connect authorized Character Creation checkpoints to original K01 evidence selection [skip ci]"
+      ],
+      [
+        "fa9db2cb064c9c9f6551a67a244a0f5283c919f5",
+        "Decode APNG directly from authenticated original frame ranges [skip ci]"
+      ],
+      [
+        "71ef0fab7fb7afa4ff27281d4146409383c887d8",
+        "Author native authority regressions for independent refinement selection [skip ci]"
+      ],
+      [
+        "26386a446a8c789a708771ef3bb980098b34f095",
+        "Require D28 answers to match the independently allocated native equipment record [skip ci]"
+      ],
+      [
+        "6e3b27a4f9860ca1b5833cb0680406b1386ea66b",
+        "Verify fresh standalone E03 geometry against independently decoded GLB [skip ci]"
+      ],
+      [
+        "44579f6d8bbc745519c0e939c6a46388db26670a",
+        "Meter retained animation frame copies and correct APNG index errors [skip ci]"
+      ],
+      [
+        "b398aae0c1d95f9a7365bf16c8a172a127e7a1aa",
+        "Verify each APNG presentation delay against the frozen ordinary E04 clock [skip ci]"
+      ],
+      [
+        "1409dee8db24a078ede8ea2a334dc5c3ce7fe903",
+        "Keep accessible Android pixel inspection pinned through view lifecycle changes [skip ci]"
+      ],
+      [
+        "2bc1cd53925242d83c3050667377b673b8a7fde3",
+        "Reuse the bounded native JPEG strip decoder for progressive original measurement [skip ci]"
+      ],
+      [
+        "17436ae79707ef741e84055d587f83123692d0a9",
+        "Commit native corpus progress before releasing exact captured source windows [skip ci]"
+      ],
+      [
+        "560e13b8fe92e309d055437b0ea3953b0f51a355",
+        "Independently verify fresh standalone E01 and E02 PNG against native raster samples [skip ci]"
+      ],
+      [
+        "fff45e2e05c6d87d50e2ee829564a9a4ab9c88b4",
+        "Connect ordinary E08 to a noncircular independently approved grouped fit [skip ci]"
+      ],
+      [
+        "87e42cae680d5720588dcae07fde629eeae773df",
+        "Deliver signed independent best-valid selection to the exact active Android comparison [skip ci]"
+      ],
+      [
+        "0d10d9eff21bcb18aacc2678ab8f66a24e22ff91",
+        "Preserve live native readers and exact ownership during captured-window retirement [skip ci]"
+      ],
+      [
+        "5018cf8cf3739989ac20feedcce2fdcfb6d72ded",
+        "Author independent E08 fit approval from actual held-out native evaluation [skip ci]"
+      ],
+      [
+        "f1ce18814b39bdb509310e8c4cf8bfeccf0ff9fb",
+        "Independently reopen new K07 machine authority and observe actual taxonomy and roster [skip ci]"
+      ],
+      [
+        "ca2dcb01461d4b2255fdd4a521c3a86619809ff7",
+        "Retire stale web mesh corrections before asynchronous surface selection [skip ci]"
+      ],
+      [
+        "09788c340e3851fd59f5bee6d3957a176e3ceddb",
+        "Reuse one authenticated metadata page during native corpus traversal [skip ci]"
+      ],
+      [
+        "5930a75b1817c74cf6229b379ff6df3d5e38d8b1",
+        "Independently reopen new K06 and verify exact native Motion on held-out times [skip ci]"
+      ],
+      [
+        "1596006b1ae46976eca6cca88963c85e5c6e9e80",
+        "Keep independently verified restoration decisions stable across Android navigation [skip ci]"
+      ],
+      [
+        "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
+        "Recompute the signed fitted cohort from independently reopened reviewer records [skip ci]"
+      ]
+    ],
+    "sources": [
+      {
+        "defects": [
+          "ASRC-007"
+        ],
+        "gates": [],
+        "requirements": [
+          "E01.1",
+          "E02.1",
+          "E04.1"
+        ],
+        "scope": "Ordered exact WebP/TIFF measurements, bounded PNG inflates, streamed GIF LZW and virtual original-range APNG, with metered presentation copies.",
+        "paths": [
+          "native/src/owned_png_conditioning.rs",
+          "native/src/owned_webp_conditioning.rs",
+          "native/src/owned_tiff_conditioning.rs",
+          "native/src/owned_image_region_measurements.rs",
+          "native/src/owned_gif_conditioning.rs",
+          "native/src/owned_video_animation_window.rs"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-012"
+        ],
+        "gates": [
+          "G11",
+          "G12"
+        ],
+        "requirements": [
+          "F26",
+          "E09.1",
+          "K01.1"
+        ],
+        "scope": "E09 checks current frozen grants and exact acquired jobs at publication; original K01 may reuse admitted Character Creation evidence. Corpus writes progress before retiring captures and reuses bounded verified metadata pages, with reader safety and no cross-call grant reuse.",
+        "paths": [
+          "native/src/native_creator.rs",
+          "native/src/native_creator_source.rs",
+          "native/src/native_creator_store.rs",
+          "native/src/native_corpus_acquisition.rs",
+          "native/src/native_nexus_corpus.rs"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-008",
+          "ASRC-013"
+        ],
+        "gates": [
+          "G11"
+        ],
+        "requirements": [
+          "E03.1",
+          "E04.1"
+        ],
+        "scope": "Fresh standalone E03/E04 use after E09 closes: independent GLB component position/winding equivalence, APNG lossless frame equivalence, exact uniform animation cadence.",
+        "paths": [
+          "asterion/owned/g11_clean_animation.py",
+          "asterion/owned/g11_clean_geometry.py",
+          "asterion/owned/g11_created_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-012",
+          "ASRC-013"
+        ],
+        "gates": [
+          "G16"
+        ],
+        "requirements": [
+          "F16"
+        ],
+        "scope": "Resolved reads cannot substitute the replay address, exact producer revision or record kind; D28 independently reads the real equipment/material supporting native record.",
+        "paths": [
+          "native/src/operative/conversation.rs",
+          "asterion/owned/wp09_shared_trials.py"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-012",
+          "ASRC-013"
+        ],
+        "gates": [
+          "G13",
+          "G17"
+        ],
+        "requirements": [
+          "E01.1",
+          "E02.1",
+          "F25"
+        ],
+        "scope": "Native best-valid selection of one retained same-canvas technical restoration requires exact owner policy and separately signed independent fidelity proof; raw is immutable and retained on ties or absent improvement.",
+        "paths": [
+          "native/src/native_action_forms.rs",
+          "asterion/owned/visual_observation.py",
+          "native/android/src/org/asterion/runtime/NativeResultPane.java",
+          "native/android/src/org/asterion/runtime/PackageView.java"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-013"
+        ],
+        "gates": [
+          "G17"
+        ],
+        "requirements": [
+          "F25"
+        ],
+        "scope": "Accessible keyboard/pixel mesh and image inspection and Unicode retained Writing use exact native selection and correction, not an alternate preview path.",
+        "paths": [
+          "asterion/web/studio.js",
+          "native/android/src/org/asterion/runtime/NativeResultPane.java"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-013"
+        ],
+        "gates": [
+          "G11"
+        ],
+        "requirements": [
+          "E01.1",
+          "E02.1"
+        ],
+        "scope": "Fresh E01/E02 standalone PNG independently reopens every decoded RGBA sample, exact actual artifact authority and ordinary native raster digest.",
+        "paths": [
+          "asterion/owned/g11_clean_visual.py"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-008",
+          "ASRC-013"
+        ],
+        "gates": [
+          "G11"
+        ],
+        "requirements": [
+          "K06.1"
+        ],
+        "scope": "Fresh standalone K06 Motion traces use exact clocks and actual native positions and rates against separately frozen held-out observations. No continuous mechanics claim.",
+        "paths": [
+          "asterion/owned/g11_clean_motion.py"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-013"
+        ],
+        "gates": [
+          "G11"
+        ],
+        "requirements": [
+          "K07.1"
+        ],
+        "scope": "Fresh independently opened K07 machine authority serves actual taxonomy family traversal and authorized CH collection pages, checked against separately frozen exact scope.",
+        "paths": [
+          "asterion/owned/g11_clean_taxonomy.py"
+        ]
+      },
+      {
+        "defects": [
+          "ASRC-012"
+        ],
+        "gates": [
+          "G10"
+        ],
+        "requirements": [
+          "E08.1"
+        ],
+        "scope": "Authorized exact grouped fit carrier optionally guides E08 pregraph comparison work without changing canonical order, pruning candidates, or asserting identity. Separate calibration remains unqualified.",
+        "paths": [
+          "native/src/native_pregraph_identity_likelihood.rs",
+          "asterion/owned/identification_native.py",
+          "asterion/owned/d14_grouped_fit_observation.py"
+        ]
+      }
+    ],
+    "execution": {
+      "builds": false,
+      "tests": false,
+      "product": false,
+      "calibration": false,
+      "acquisition": false,
+      "device": false,
+      "nexusWrites": false,
+      "ciDispatched": false
+    },
+    "qualificationBoundary": "Authored instruments prove no empirical metric; underlying operational artifacts, signed reviewer inputs and phone-native performance remain separately authorized.",
+    "stillOpen": [
+      "ASRC-007: multi-column/rotated exact TIFF measurement still takes the tiled fallback; continue verification of aggregate decoder allocation and cross-derivative original-use contracts without expanding the format roster.",
+      "ASRC-008: broader Character, materials, spatial dynamics and independent surface/contact and rendering source reconciliation remain open.",
+      "ASRC-012: generalized independently attributed multimodal discovery, noncircular competence and collection-scale canonical construction remain; the exact E08 carrier is distinct from enrolled calibration, post-graph fusion and qualification.",
+      "ASRC-013: all remaining D01–D29 / G01–G17 actual invocations and independent protected observables, including all derivative clean-use paths and native interface execution.",
+      "Best-valid raster selection is a bounded technical comparison; broader ranking, independent phone-host proof issuance and actual artistic acceptance remain open. No new runtime pin issued."
     ]
   }
 }
