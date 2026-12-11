@@ -2326,7 +2326,19 @@ async function production(card, expanded) {
       if(!Object.hasOwn(task.inputs,slot.id)&&Array.isArray(defaults.nativeInputs?.[slot.id]))task.inputs[slot.id]=defaults.nativeInputs[slot.id].slice();
       form.append(inputSlot(slot,local,task));
     }
-    form.append(taskParameters(controls,task.parameters));
+    const isBaselineControl=field=>field.id.startsWith("study.Baseline.");
+    const sharedStudy=()=>d.historicalBenchmark===true&&
+      (Boolean(fixed.baselineSource) || Boolean(local.taskCooperation?.baselineSource?.selected.size));
+    if(d.historicalBenchmark===true){
+      const baseline=taskParameters(controls.filter(isBaselineControl),task.parameters),
+        shared=el("p","These controls and originals are applied to both exact revisions. Neither producer file is changed.","caption");
+      const mode=()=>{
+        baseline.hidden=sharedStudy();shared.hidden=!baseline.hidden;
+        for(const element of baseline.querySelectorAll("input,select,textarea"))element.disabled=baseline.hidden;
+      };
+      form.append(shared,baseline,taskParameters(controls.filter(field=>!isBaselineControl(field)),task.parameters));
+      form.addEventListener("change",mode);mode();
+    }else form.append(taskParameters(controls,task.parameters));
     const optional = el("details",null,"native-details"), instructions = el("textarea",null,"task-instructions");
     instructions.placeholder=d.instructionPlaceholder||"Describe the result you want."; instructions.setAttribute("aria-label","Production request");
     instructions.value=task.instruction ?? defaults.instruction ?? ""; optional.open=Boolean(instructions.value);
@@ -2339,18 +2351,21 @@ async function production(card, expanded) {
       try{
         validateTaskFields(form);
         for(const slot of d.inputSlots||[])if(slot.required&&!(Object.hasOwn(fixed,"nativeInputs")?fixed.nativeInputs?.[slot.id]:task.inputs[slot.id])?.length)throw new Error("Choose "+(slot.label||words(slot.id))+" before continuing.");
+        const sharedControls=sharedStudy();
         for(const field of controls){
+          if(sharedControls&&isBaselineControl(field))continue;
           const value=task.parameters[field.id];
           if(["number","integer"].includes(field.type)&&!(field.nullable&&value===null)&&(!Number.isFinite(value)||field.type==="integer"&&!Number.isInteger(value)||field.minimum!=null&&value<field.minimum||field.maximum!=null&&value>field.maximum))throw new Error("Set "+(field.label||words(field.id))+" within its native control range.");
         }
         const inputs={...cooperationInputs(local),...(ownMethod ? ownMethod.bind():{})};
         if(d.studyForm){
-          const baseline={},candidate={};
+          let baseline={};const candidate={};
           for(const field of controls){
             if(!Object.hasOwn(task.parameters,field.id))continue;
             if(field.id.startsWith("study.Baseline."))baseline[field.id.slice("study.Baseline.".length)]=task.parameters[field.id];
             else if(field.id.startsWith("study.Candidate."))candidate[field.id.slice("study.Candidate.".length)]=task.parameters[field.id];
           }
+          if(sharedControls)baseline={...candidate};
           if(d.inputSlots?.length){baseline.nativeInputs={...task.inputs};candidate.nativeInputs={...task.inputs};}
           inputs.baselineInputs=baseline;inputs.candidateInputs=candidate;
         }

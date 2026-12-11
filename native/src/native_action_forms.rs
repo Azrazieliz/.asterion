@@ -3,6 +3,11 @@
 //! access or canonical effects; those remain the opening host's capabilities.
 use super::*;
 
+fn visual_benchmark_baseline(offer:&Value,namespace:&str,current:&str,producer:&Value)->bool{
+    offer["namespace"]==namespace&&offer["operation"]==*producer&&
+        offer["revision"].as_str().is_some_and(|revision|revision!=current)
+}
+
 fn picked_editable_geometry(session:&NativeSession,source:&PackageSnapshot,q:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
     if source.namespace()!=session.source.namespace()||source.revision()!=session.source.revision()||session.output_only{
         return Err("E_SCOPE: picked surface finish belongs to this exact local editable file".into());
@@ -1409,7 +1414,18 @@ impl NativeSession{
         let study=self.visual_study_form(&source,payload,&operation,b)?;
         if q["operation"]=="prepare"{
             let(offers,mut cooperation)=self.action_cooperation(payload,b,&cancel)?;
+            let historical_benchmark=!study.is_null()&&study["durable"]!=true&&cooperation.iter().any(|slot|slot["id"]=="baselineSource");
             for slot in &mut cooperation{
+                if historical_benchmark&&slot["id"]=="baselineSource"{
+                    let baselines=slot["offers"].as_array_mut().ok_or("E_INTEGRITY: actual matched study offers")?;
+                    baselines.retain(|offer|visual_benchmark_baseline(offer,source.namespace(),source.revision(),&study["producer"]));
+                    for offer in baselines{
+                        let revision=operative::field(offer,"revision")?;
+                        let title=offer["title"].as_str().filter(|name|!name.is_empty()).unwrap_or("Historical producer");
+                        b.charge(u64::try_from(title.len()+revision.len())?.div_ceil(16)+1,0)?;
+                        offer["title"]=json!(format!("{title} · {revision}"));
+                    }
+                }
                 if slot["nativeVectorResultChoice"]==true{self.vector_result_options(slot,b,cancel.clone())?;}
                 if slot["nativeRetainedSceneChoice"]==true{self.retained_scene_options(slot,b,cancel.clone())?;}
             }
@@ -1437,7 +1453,8 @@ impl NativeSession{
             }
             let result=json!({"actionPrompt":{"execution":"single","namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"hideInstruction":payload["hideInstruction"]==true,"inputDefaults":supplied,"contract":contract,"fixedInputs":action["inputs"],
-                "parameterControls":controls,"inputSlots":slots,"studyForm":!study.is_null(),"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
+                "parameterControls":controls,"inputSlots":slots,"studyForm":!study.is_null(),"historicalBenchmark":historical_benchmark,
+                "producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
                 "selection":self.view_state["selected"]}});
             b.output(&result)?;return Ok(result);
         }

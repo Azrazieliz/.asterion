@@ -270,6 +270,12 @@ public final class PackageView extends View implements AutoCloseable {
                     clear.setOnClickListener(v->{if(pick.isEnabled()){originals.remove(id);selection.setText("No original selected");}});form.addView(clear);}
             }
             JSONArray parameters=descriptor.optJSONArray("parameterControls");java.util.LinkedHashMap<String,View> controls=new java.util.LinkedHashMap<>();
+            final boolean historicalBenchmark=descriptor.optBoolean("historicalBenchmark");
+            final java.util.ArrayList<View> baselineControls=new java.util.ArrayList<>();
+            final android.widget.TextView sharedStudyNote=new android.widget.TextView(getContext());
+            sharedStudyNote.setText("These controls and originals are applied to both exact revisions. Neither producer file is changed.");
+            sharedStudyNote.setVisibility(View.GONE);
+            if(historicalBenchmark)form.addView(sharedStudyNote);
             if(parameters!=null)for(int i=0;i<parameters.length();i++){
                 JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");
                 if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText(field.optString("label",id)+": "+String.valueOf(fixedInputs.opt(id)));form.addView(fixed);continue;}
@@ -285,6 +291,8 @@ public final class PackageView extends View implements AutoCloseable {
                     if("number".equals(field.optString("type"))||"integer".equals(field.optString("type")))value.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
                     control=value;}
                 control.setContentDescription(field.optString("label",id));controls.put(id,control);form.addView(control);
+                final boolean baselineControl=historicalBenchmark&&id.startsWith("study.Baseline.");
+                if(baselineControl){baselineControls.add(label);baselineControls.add(control);}
                 // Only expose a range declared by the real operation. Keep
                 // the precise typed field so the visual scale never narrows
                 // the admitted numerical domain or silently changes a default.
@@ -309,7 +317,7 @@ public final class PackageView extends View implements AutoCloseable {
                         exact.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}
                             public void onTextChanged(CharSequence s,int start,int before,int count){synchronize.run();}
                             public void afterTextChanged(android.text.Editable editable){}});
-                        synchronize.run();form.addView(range);
+                        synchronize.run();form.addView(range);if(baselineControl)baselineControls.add(range);
                     }
                 }
             }
@@ -321,6 +329,18 @@ public final class PackageView extends View implements AutoCloseable {
             }
             JSONArray cooperation=descriptor.optJSONArray("cooperationSlots");
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.CheckBox>> cooperationControls=new java.util.LinkedHashMap<>();
+            final java.util.function.BooleanSupplier sharedStudy=()->{
+                if(!historicalBenchmark)return false;
+                if(fixedInputs!=null&&fixedInputs.optJSONObject("baselineSource")!=null)return true;
+                java.util.ArrayList<android.widget.CheckBox> choices=cooperationControls.get("baselineSource");
+                if(choices!=null)for(android.widget.CheckBox choice:choices)if(choice.isChecked())return true;
+                return false;
+            };
+            final Runnable refreshBenchmark=()->{
+                boolean shared=sharedStudy.getAsBoolean();
+                for(View control:baselineControls)control.setVisibility(shared?View.GONE:View.VISIBLE);
+                sharedStudyNote.setVisibility(shared?View.VISIBLE:View.GONE);
+            };
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> driverControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>>> periodControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,EditText>>> intensityControls=new java.util.LinkedHashMap<>();
@@ -500,11 +520,13 @@ public final class PackageView extends View implements AutoCloseable {
                         if(checked&&!slot.optBoolean("multiple"))for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);
                         if(exactPickers!=null)for(android.widget.Spinner picker:exactPickers)picker.setVisibility(checked?View.VISIBLE:View.GONE);
                         driverPane.setVisibility(checked&&(!driverChoices.isEmpty()||selectableContext)?View.VISIBLE:View.GONE);
+                        if(historicalBenchmark&&"baselineSource".equals(id))refreshBenchmark.run();
                     });
                 }
                 if(compatible.length()==0){android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Attach a compatible Knowledge file to make a selection.");form.addView(note);}
                 cooperationControls.put(id,choices);
             }
+            if(historicalBenchmark)refreshBenchmark.run();
             AlertDialog.Builder builder=new AlertDialog.Builder(getContext()).setTitle(protectedCorrection?"Correct selected text":descriptor.optString("title","Production request")).setView(scroll)
                 .setNegativeButton("Close",null).setPositiveButton(protectedCorrection?"Correct":"Start",null);
             if(!single)builder.setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null));
@@ -515,10 +537,12 @@ public final class PackageView extends View implements AutoCloseable {
             }
             dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
                 if(slots!=null)for(int i=0;i<slots.length();i++){JSONObject slot=slots.getJSONObject(i);if(slot.optBoolean("required")&&(originals.optJSONArray(slot.getString("id"))==null||originals.getJSONArray(slot.getString("id")).length()==0))throw new IOException("Choose "+slot.optString("label",slot.getString("id")));}
-                if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);if(control==null)continue;Object value;
+                final boolean sharedControls=sharedStudy.getAsBoolean();
+                if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);if(control==null||sharedControls&&id.startsWith("study.Baseline."))continue;Object value;
                     if(control instanceof android.widget.Spinner)value=field.getJSONArray("options").getJSONObject(((android.widget.Spinner)control).getSelectedItemPosition()).get("value");
                     else if(control instanceof android.widget.CheckBox)value=((android.widget.CheckBox)control).isChecked();
-                    else{String text=((EditText)control).getText().toString();if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else{if(field.has("maximumCharacters")&&text.codePointCount(0,text.length())>field.getLong("maximumCharacters"))throw new IOException(field.optString("label",id)+": exceeds the native text extent");value=field.optBoolean("nullable")&&text.isEmpty()?JSONObject.NULL:text;}
+                    else{String text=((EditText)control).getText().toString();if(("integer".equals(type)||"number".equals(type))&&field.optBoolean("nullable")&&text.trim().isEmpty())value=JSONObject.NULL;
+                        else if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else{if(field.has("maximumCharacters")&&text.codePointCount(0,text.length())>field.getLong("maximumCharacters"))throw new IOException(field.optString("label",id)+": exceeds the native text extent");value=field.optBoolean("nullable")&&text.isEmpty()?JSONObject.NULL:text;}
                         if(value instanceof Number){double number=((Number)value).doubleValue();if(!Double.isFinite(number)||field.has("minimum")&&number<field.getDouble("minimum")||field.has("maximum")&&number>field.getDouble("maximum"))throw new IOException(field.optString("label",id)+": outside the native control range");}}
                     inputs.put(id,value);
                 }
@@ -625,6 +649,7 @@ public final class PackageView extends View implements AutoCloseable {
                         if(id.startsWith("study.Baseline."))baseline.put(id.substring("study.Baseline.".length()),inputs.get(id));
                         else if(id.startsWith("study.Candidate."))candidate.put(id.substring("study.Candidate.".length()),inputs.get(id));
                     }
+                    if(sharedControls)baseline=new JSONObject(candidate.toString());
                     if(slots!=null&&slots.length()>0){
                         baseline.put("nativeInputs",originals);candidate.put("nativeInputs",new JSONObject(originals.toString()));
                     }
