@@ -7010,6 +7010,13 @@
         "remaining": "A single independent D08 produced clinical artwork/readback and held-out anatomy receipt is not yet a complete joined acceptance route.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1410": {
+        "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
+        "connected": "A joined native authored scenario now requests standalone learned clinical E01 production from exactly reopened K01 morphometry and independently decodes its genuine PNG alongside the canonical case.",
+        "remaining": "Source needs full independent anatomy/appearance and correspondence observation; no actual artwork, empirical judgment or canonical change occurred.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8085,6 +8092,13 @@
         "remaining": "Complete actual fast/guarded producer acceptance, protected paired speed and rollback exercise remain separate.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1410": {
+        "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
+        "connected": "Signed protected speed law now consumes normalized actual paired timing and nonvacuously requires both orders on distinct groups at common clock/scale.",
+        "remaining": "Complete end-to-end certified actual projector successor, regression and rollback remain separate.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8185,6 +8199,13 @@
         "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
         "connected": "Independent E04 pipeline now supplies, measures and historically replays a bounded native multi-point batch on a single actual K06 phase/derivative.",
         "remaining": "Complete certified portable bounds and exercised limit-edge refusal have not been established.",
+        "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1410": {
+        "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
+        "connected": "Both final ordinary signed arms test inside and outside limits of a separately certified angle bracket, and old historical dispatch still uses the active physical publication.",
+        "remaining": "General certified portable compatibility bounds and all unexecuted qualifying observations remain separate.",
         "sourceComplete": false,
         "runtimeVerified": false
       }
@@ -21771,6 +21792,22 @@
         "ASRC-012",
         "ASRC-013"
       ]
+    },
+    "connectedSourceCorrections20261211_1410": {
+      "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 85,
+        "architectureDecisions": 80,
+        "annexA": 78
+      },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
     }
   },
   "last_remote_preservation": {
@@ -22549,7 +22586,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+    "reviewedSourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22633,6 +22670,11 @@
     },
     "connectedSourceCorrections20261211_1405": {
       "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1410": {
+      "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

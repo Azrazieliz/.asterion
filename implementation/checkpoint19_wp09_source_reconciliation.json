@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+  "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4109,6 +4109,62 @@
           "asterion/owned/full_product_validation.py",
           "asterion/owned/d20_graph_replay.py",
           "tests/test_d20_graph_replay.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1410": {
+    "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
+    "baseline": "df5599878194f66f203e6eaa8f98807a205d9ea0",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Five changed Python sources parsed as AST and three Java sources parsed as Java 8 source only. Exact Rust source and host dispatch statically reviewed without compiling. Authored tests were not run.",
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "The ordinary Nexus snapshot page retains its measured allocation across live JNI index delivery and independently checks the exact contiguous ordinal and asset identity before each retained row can become a native source.",
+        "limit": "The full original corpus/mixed producer scale has not run or been qualified.",
+        "source": [
+          "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+          "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+          "native/android/tests/org/asterion/runtime/NexusCorpusStorageBudgetTest.java"
+        ]
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Timed native recovery now checks true absence of detached endpoints, not just equality when records happen to be present; a restored continuously seated child cannot manufacture a signed-looking transition. Joined D08 source first reads exact K01 morphometry from the immutable original and actually requests independent E01 learned construction, exporting its PNG to a separate decoder and preserving the canonical edit checks.",
+        "limit": "Complete general feature-changing and deforming supports, and independent acceptance of anatomy and appearance, are not established.",
+        "source": [
+          "native/src/owned_mechanics_timed_projection.rs",
+          "native/src/owned_mechanics_cartesian_face_slide.rs",
+          "asterion/owned/wp04_d08_qualification.py",
+          "asterion/owned/checkpoint19_wp04_scenarios.py"
+        ]
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "Host-granted nativeLearningCycle/startExperiment takes exact retained owner-granted episodes and an independently frozen finite matching plan. It retains actual comparison results and baseline with promotion blocked, including comparisons without development gain when exact development evidence supports safe sampling.",
+        "limit": "Requires separate owner execution grant, actual content and independently enrolled evidence; no files trained or acquired in this phase.",
+        "source": [
+          "native/src/native_learning_cycle.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "D18 protected speed comparison can freeze a targeted positive gain rule, bounded actual monotonic clocks, common normalized units and opposing arm orders on distinct independent groups; native measured losses flow to the existing protected bound. D19 added separately dispatched angle acceptance and native angle failure on both old and new exact E04 revisions with independently certified fixed bracket. D08 binds actual PNG readback to retained learned decoder and exact original morphometry.",
+        "limit": "Instrumented scoped source, not a result of any executed fixture; wider D17/D18/D19 and remaining D/G source obligations and artistic/operational evaluation are not established.",
+        "source": [
+          "native/src/native_learning_observation.rs",
+          "native/src/native_learning_cycle.rs",
+          "asterion/owned/wp04_d08_qualification.py",
+          "asterion/owned/checkpoint19_wp04_scenarios.py",
+          "asterion/owned/wp04_d19_qualification.py",
+          "asterion/owned/wp04_d19_producer.py",
+          "tests/test_wp04_d19_qualification.py"
         ]
       }
     ]
