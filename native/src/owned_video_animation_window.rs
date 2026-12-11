@@ -19,8 +19,10 @@ fn crc_update(crc:&mut u32,bytes:&[u8]){
 fn original_crc(source:&mut impl ImageByteSource,kind:&[u8;4],start:usize,len:usize,scratch:&mut [u8],b:&mut Budget,c:&AtomicBool)->Result<u32>{
     let end=start.checked_add(len).filter(|end|*end<=source.len()).ok_or("E_TRUNCATED: original animation chunk")?;
     let mut crc=0xffff_ffff;crc_update(&mut crc,kind);let mut at=start;
-    while at<end{let n=scratch.len().min(end-at);source.read_at(at,&mut scratch[..n])?;
-        b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: original PNG checksum work")?,c)?;crc_update(&mut crc,&scratch[..n]);at+=n;}
+    if scratch.is_empty(){return Err("E_INVARIANT: original PNG checksum scratch".into());}
+    while at<end{let n=scratch.len().min(end-at);
+        b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: original PNG checksum work")?,c)?;
+        source.read_at(at,&mut scratch[..n])?;crc_update(&mut crc,&scratch[..n]);at+=n;}
     Ok(!crc)
 }
 // APNG chunks have already passed the original container's CRC and
@@ -33,7 +35,7 @@ impl<'a,S:ImageByteSource> FramePng<'a,S>{
         metadata_limit:usize,encoded_limit:usize,scratch:&mut [u8],b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let count=global.len().checked_add(data.len()).ok_or("E_LIMIT: virtual APNG range count")?;
         if amount(count,std::mem::size_of::<FrameChunk>())?>metadata_limit{
-            return Err("E_BUDGET: virtual APNG frame index");
+            return Err("E_BUDGET: virtual APNG frame index".into());
         }
         let mut length=45usize;
         for len in global.iter().map(|&(_,_,n)|n).chain(data.iter().map(|&(_,n)|n)){
@@ -85,6 +87,21 @@ impl<S:ImageByteSource> ImageByteSource for FramePng<'_,S>{
     }
 }
 
+fn copy_display_canvas(canvas:&RgbaImage,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+    let baseline=b.live_bytes;
+    let result=(||->Result<_>{
+        let mut bytes=vector(canvas.as_raw().len(),b)?;
+        for chunk in canvas.as_raw().chunks(8192){
+            b.charge(u64::try_from(chunk.len())?,c)?;
+            bytes.extend_from_slice(chunk);
+        }
+        RgbaImage::from_raw(canvas.width(),canvas.height(),bytes)
+            .ok_or_else(||"E_INVARIANT: retained display canvas byte extent".into())
+    })();
+    if result.is_err(){b.live_bytes=baseline;}
+    result
+}
+
 struct OriginalGif<'a,S>{source:&'a mut S,at:usize}
 impl<S:ImageByteSource> OriginalGif<'_,S>{
     // Only fixed headers, at most 768 palette bytes and 255-byte subblocks
@@ -118,6 +135,11 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,
     let maximum=required(program,"maximumFrames")?;let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;let metadata_limit=required(program,"maximumMetadataBytes")?;
     let encoded_limit=required(program,"maximumEncodedFrameBytes")?;
+    // Admit the fixed source headers and simultaneously live palettes
+    // before allocating them, separately from any frame/display buffer.
+    let mut metadata_used=4096usize;
+    if metadata_used>metadata_limit{return Err("E_BUDGET: GIF metadata".into());}
+    b.reserve(metadata_used as u64)?;
     let length=source.len();let mut source=OriginalGif{source,at:0};let signature=source.take(6)?;
     if signature.as_slice()!=b"GIF87a"&&signature.as_slice()!=b"GIF89a"{return Err("E_MEDIA: GIF signature".into());}
     let descriptor=source.take(7)?;
@@ -132,8 +154,7 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,
     let mut canvas=RgbaImage::new(width,height);
     let mut clocks=Vec::new();let mut controls=Vec::<Value>::new();
     let mut time=Time::new(0,1)?;let mut pending=None::<GifControl>;let mut loop_count=None::<u16>;
-    let mut metadata_used=4096usize;let mut ended=false;
-    if metadata_used>metadata_limit{return Err("E_BUDGET: GIF metadata".into());}b.reserve(metadata_used as u64)?;
+    let mut ended=false;
     while source.at<length{
         b.charge(1,c)?;
         match source.byte()?{
@@ -215,7 +236,7 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,
                 if position!=raster_pixels{return Err("E_INTEGRITY: GIF interlace coverage".into());}
                 reserve_items(&mut clocks,1,b)?;reserve_items(&mut controls,1,b)?;
                 metadata_used=metadata_used.checked_add(1024).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: GIF frame metadata")?;
-                b.reserve(canvas_bytes as u64+1024)?;observe(canvas.clone(),clocks.len(),b,c)?;
+                b.reserve(1024)?;let frame=copy_display_canvas(&canvas,b,c)?;observe(frame,clocks.len(),b,c)?;
                 let delay=Time::new(i128::from(control.delay),100)?;
                 clocks.push((time,Some(delay)));time=time.add(delay)?;
                 controls.push(json!({"rectangle":[x,y,w,h],"delayCentiseconds":control.delay,"disposal":control.disposal,
@@ -309,8 +330,8 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
             })
         })?;
         reserve_items(controls,1,b)?;
-        b.reserve(canvas_bytes as u64)?;
-        let frame=if orientation==1{canvas.clone()}else{
+        let frame=if orientation==1{copy_display_canvas(canvas,b,c)?}else{
+            b.reserve(canvas_bytes as u64)?;
             let(width,height)=canvas.dimensions();let(w,h)=if orientation>=5{(height,width)}else{(width,height)};
             let mut display=RgbaImage::new(w,h);
             for y in 0..height{b.charge(u64::from(width),c)?;for x in 0..width{
