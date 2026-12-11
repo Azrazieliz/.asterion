@@ -552,10 +552,13 @@ async function mesh(card, expanded) {
     if(!params||disposed)return;
     const sequence=++pickTicket;
     pickRequest?.abort();pickRequest=new AbortController();materialPane.hidden=true;
+    const signal=pickRequest.signal, current=()=>!disposed&&sequence===pickTicket;
+    const pendingSelection={...card.handle};
+    state.card=card;state.selection=pendingSelection;selectionCaption();by("context").hidden=true;
     inspectStatus.textContent=`Inspecting column ${params.x}, row ${params.y}…`;
     try{
-      const hit=await rpc("scenePick",params,pickRequest.signal);
-      if(disposed||sequence!==pickTicket)return;
+      const hit=await rpc("scenePick",params,signal);
+      if(!current()||state.selection!==pendingSelection)return;
       const selection=requireDisplayedMeshPick(hit,params);
       if(!selection){
         inspectStatus.textContent=`No native surface at column ${params.x}, row ${params.y}.`;
@@ -573,7 +576,7 @@ async function mesh(card, expanded) {
           el("p",(selection.name||"Native component")+" · triangle "+selection.triangle+frameLabel,"caption"),facts);
         materialPane.hidden=false;
       }
-      if(hit.feature)await selectFeature(card,hit.feature);
+      if(hit.feature)await selectFeature(card,hit.feature,{signal,current});
       else{
         state.selection={...card.handle,nativeSelection:selection};
         selectionCaption();await showContext(card,{native:selection,evidence:hit.evidence});
@@ -2975,11 +2978,14 @@ async function showContext(card, context, related = []) {
   if (!by("context-content").children.length) by("context-content").append(valueView(context.native ?? card.native)); by("context").hidden = false;
 }
 async function selectNative(reference, owner) { const handle = typeof reference === "object" ? reference : { object: reference }, source = owner || state.card || state.file, result = await rpc("derivativeSelect", { ...nativePin(handle, source), object: handle.object }); state.selection = result.selection; state.card = { ...result.content, fileView: source.fileView }; selectionCaption(); await showContext(state.card, result.context || {}, result.related || []); }
-async function selectFeature(card, feature) { if (!feature) return selectNative(card.handle); const selector = typeof feature === "object" && feature.nativePath ? { nativePath: feature.nativePath } : { feature };
-  state.card = card; state.selection = { ...card.handle, ...selector }; selectionCaption(); const result = await rpc("derivativeSelect", { ...nativePin(card), object: card.id, ...selector });
+async function selectFeature(card, feature, request = {}) { if (!feature) return selectNative(card.handle); const selector = typeof feature === "object" && feature.nativePath ? { nativePath: feature.nativePath } : { feature };
+  const selection={...card.handle,...selector}, current=()=>!card.viewScope?.disposed&&state.selection===selection&&(request.current?.()??true);
+  state.card=card;state.selection=selection;selectionCaption();
+  const result = await rpc("derivativeSelect", { ...nativePin(card), object: card.id, ...selector },request.signal);
+  if(!current())return;
   const featureNative = native(result.featureRecord), selected = result.featureRecord ? { ...card, native: featureNative, title: featureNative?.title || featureNative?.name || featureNative?.canonicalLabel || (typeof feature === "string" ? feature : feature.nativePath) } : card;
   await showContext(selected, { ...(result.context || {}), native: featureNative ?? result.context?.native, correspondences: result.correspondence?.correspondences, relations: result.featureRelations || result.context?.relations }, result.related || []);
-  if (!result.featureRecord && result.featureMatches?.length > 1) { const choices = el("section", null, "detail-section"); choices.append(el("h3", "Choose the corresponding native role"));
+  if (current() && !result.featureRecord && result.featureMatches?.length > 1) { const choices = el("section", null, "detail-section"); choices.append(el("h3", "Choose the corresponding native role"));
     for (const match of result.featureMatches) choices.append(button(native(match)?.title || native(match)?.name || match.nativePath, () => selectFeature(card, { nativePath: match.nativePath })));
     by("context-content").prepend(choices); } }
 async function load() {
