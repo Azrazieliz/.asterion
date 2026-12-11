@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "6fe7f1990c0b894876309423e1b863dddbc362e3",
+  "sourceAnchor": "d5b8d69e5d8216f90a22cb51b7b8f1505a3444ba",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3282,14 +3282,15 @@
   },
   "retainedOriginalWindowContinuation20261211_1121": {
     "checkpointBefore": "d86c83024eea0e55efb408d7e8f8d45199dd8f7b",
-    "sourceAnchor": "6fe7f1990c0b894876309423e1b863dddbc362e3",
+    "sourceAnchor": "d5b8d69e5d8216f90a22cb51b7b8f1505a3444ba",
     "phase": "strictly-code-only",
     "qualificationPerformed": false,
     "commits": {
-      "6fe7f1990c0b894876309423e1b863dddbc362e3": "An exact already-signed native original capture reopens under its current exact receipt and actual metered package reads, not a fictional second payload grant. Cold capture admits content extent plus an EOF probe up front. Successful capture reports observed incoming payload bytes and whether a native input package was built."
+      "6fe7f1990c0b894876309423e1b863dddbc362e3": "An exact already-signed native original capture reopens under its current exact receipt and actual metered package reads, not a fictional second payload grant. Cold capture admits content extent plus an EOF probe up front. Successful capture reports observed incoming payload bytes and whether a native input package was built.",
+      "d5b8d69e5d8216f90a22cb51b7b8f1505a3444ba": "Carry an exact already-captured original only when the immediate next optimizer window selects its same authenticated occurrence under live eligibility. Retire active handles, require a fresh exact receipt and independently scoped occurrences before reuse, and retire expired or no-longer-selected private files. Pause, cancel and phase exit invalidate adjacent reuse. Native bind reports successful actual incoming payload bytes and whether a native input package was built."
     },
     "remaining": [
-      "An original descriptor still requires live partner authority. A prepared-only hit after retirement still needs an exact capture-native revision and current checked resource handle, so may capture again. No provider-byte, throughput, fitting, output or qualification result is inferred."
+      "A live provider descriptor is still opened and renewed. The patch can avoid reading its incoming payload and rebuilding the native package for an immediate exact repeat, not prove zero network bytes or remove the descriptor. Nonadjacent cache hits after raw retirement still require an exact capture-native revision and a current resource handle. No full cache bypass, acquisition performance or empirical verdict."
     ]
   }
 }
