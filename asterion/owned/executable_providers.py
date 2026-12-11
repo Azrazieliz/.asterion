@@ -2326,6 +2326,15 @@ class ExecutableNativeConstructor:
                         calibration_pin=assets["joint_identity_calibration_pin"]),reading_contract,
                         dependencies=[assembly.operation(band_json)])
                     native_entries["calibrate_retained_identification"]=calibrated_reading
+                if assets.get("pregraph_identity_fit_policy") is not None:
+                    from .pregraph_identity_fit_native import pregraph_fit_program
+                    pregraph_fit=prefix+"fit-reviewed-pregraph-identity-group"
+                    fit_contract=contract(pregraph_fit,["reviewedCases"],
+                        ["state","revision","calibration","reason","canonicalWrite","promoted"],
+                        nullable=["revision","calibration","reason"])
+                    fit_contract["inputs"]["reviewedCases"].update(native_type="asterion:native-object-handles")
+                    assembly.program(pregraph_fit,pregraph_fit_program(assets["pregraph_identity_fit_policy"]),fit_contract)
+                    native_entries["fit_reviewed_pregraph_identity_group"]=pregraph_fit
                 measurement_operation=prefix+"source-measurements"
                 assembly.program(measurement_operation,measurement_program(assets["measurement_policy"],maximum_source_bytes=maximum_input),
                     contract(measurement_operation,["pixels","masks","maskShape","landmarks","source"],
