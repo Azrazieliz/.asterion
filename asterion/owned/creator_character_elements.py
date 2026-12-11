@@ -501,14 +501,23 @@ def portable_element_program():
             V("choice"),"exact-independent-measured-element-selection"),C(0))),
         ("planar",Q("eq",I("/dimension"),C("2d"))),
         ("originalRest",Q("eq",I("/dimension"),C("3d-rest-original"))),
+        # A partial fit keeps the complete original as the ordinary native
+        # element. It does not duplicate that buffer in the signed catalogue.
+        ("separateRest",optional_get(V("selected"),"/originalUnriggedRest",None)),
+        ("alreadyFullRest",Both(
+            Q("in",optional_get(V("selected"),"/rigAcquisition/state",None),
+                C(["independently-observed-partial-element-skin","unresolved-insufficient-independent-element-surface-skin"])),
+            Q("eq",optional_get(V("selected"),"/rigAcquisition/observedSurfaceScope/fullOriginalAvailable",False),C(True)),
+            Q("eq",optional_get(V("selected"),"/rigAcquisition/canonicalMutation",None),C(False)),
+            Q("eq",optional_get(V("selected"),"/rigAcquisition/bodyGeometryIncluded",None),C(False)))),
         ("observedArticulation",Q("eq",I("/dimension"),C("3d-articulated-observed"))),
         ("representation",T(V("planar"),Require(Q("eq",G(V("selected"),"/independent2DAcquired"),C(True)),
             G(V("selected"),"/illustration/object"),"independent-element-illustration-not-available"),
             T(V("observedArticulation"),Require(Both(Q("ne",optional_get(V("selected"),"/observedArticulation",None),C(None)),
                 Q("eq",G(V("selected"),"/rigAcquisition/state"),C("independently-observed-partial-element-skin"))),
                 G(V("selected"),"/observedArticulation/object"),"explicitly-selected-independently-observed-element-skin-subregion"),
-                T(V("originalRest"),Require(Q("ne",optional_get(V("selected"),"/originalUnriggedRest",None),C(None)),
-                    G(V("selected"),"/originalUnriggedRest/object"),"separately-admitted-original-unrigged-element-rest"),
+                T(V("originalRest"),T(Q("ne",V("separateRest"),C(None)),G(V("separateRest"),"/object"),
+                    Require(V("alreadyFullRest"),G(V("selected"),"/object"),"separately-admitted-original-unrigged-element-rest")),
                     G(V("selected"),"/object"))))),
         ("page",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
             id=V("representation"),pointer=C("/payload"))}),
@@ -532,14 +541,20 @@ def portable_element_program():
                 G(V("selected"),"/rigAcquisition/observedSurfaceScope/originalCorrespondenceDigest"))),
             C(True),"exact-signed-independently-observed-partial-element-skin"),C(True))),
         ("exactAcquisition",T(V("planar"),C(True),T(V("observedArticulation"),V("observedAcquisition"),
-            T(V("originalRest"),Require(Both(
-                Q("eq",G(V("selected"),"/originalUnriggedRest/nativeDigest"),
-                    {"op":"digest","domain":"K01-independent-isolated-element-rig-rest/v1","value":V("original")}),
-                Q("eq",G(V("selected"),"/rigAcquisition/originalRestElementDigest"),
-                    G(V("selected"),"/originalUnriggedRest/nativeDigest")),
+            T(V("originalRest"),L([
+                ("separate",Q("ne",V("separateRest"),C(None))),
+                # The ordinary catalogue object can have a view-only semantic
+                # decoration. The native fitter hashed the isolated buffer
+                # without this decoration, never without geometry/materials.
+                ("restBytes",T(V("separate"),V("original"),Obj(Filter(Entries(V("original")),
+                    Q("ne",At(V("item"),C(0)),C("semanticBindings")))))),
+                ("restDigest",{"op":"digest","domain":"K01-independent-isolated-element-rig-rest/v1","value":V("restBytes")}),
+            ],Require(Both(
+                Q("eq",G(V("selected"),"/rigAcquisition/originalRestElementDigest"),V("restDigest")),
+                T(V("separate"),Q("eq",G(V("selected"),"/originalUnriggedRest/nativeDigest"),V("restDigest")),V("alreadyFullRest")),
                 Q("eq",Len(G(V("original"),"/weights",C([]))),C(0)),
                 Q("eq",Len(G(V("original"),"/joint_indices",C([]))),C(0))),C(True),
-                "exact-independent-element-unrigged-rest-buffer-and-original-topology"),
+                "exact-independent-element-unrigged-rest-buffer-and-original-topology")),
             T(Q("ne",optional_get(V("selected"),"/rigGeometryDigest",None),C(None)),
             Require(Q("eq",G(V("selected"),"/rigGeometryDigest"),
                 {"op":"digest","domain":"K01-creator-controlled-element-rigged-native/v1",
@@ -567,7 +582,8 @@ def portable_element_program():
                 originalRestElementDigest=G(V("observedCorrespondence"),"/originalRestElementDigest")),C({}))),bodyRequired=C(False),receiverTrainingRequired=C(False),canonicalMutation=C(False),
             spatiallySelectable=T(V("planar"),C(False),T(V("observedArticulation"),
                 G(V("selected"),"/observedArticulation/spatiallySelectable"),
-                T(V("originalRest"),G(V("selected"),"/originalUnriggedRest/spatiallySelectable"),G(V("selected"),"/e04Selectable")))),
+                T(Both(V("originalRest"),Q("ne",V("separateRest"),C(None))),
+                    G(V("selected"),"/originalUnriggedRest/spatiallySelectable"),G(V("selected"),"/e04Selectable")))),
             rigAcquisition=T(Both(Q("eq",V("planar"),C(False)),Q("eq",V("originalRest"),C(False))),
                 optional_get(V("selected"),"/rigAcquisition",None),C(None))),
             "actual-independent-measured-K01-element-reopened-without-body")))

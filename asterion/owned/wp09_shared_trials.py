@@ -384,7 +384,7 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
 
 def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, observations,
                         weight_variant, weight_digest, export_policy, max_input_bytes, maximum_elements,
-                        graph_replay=None, dispatch_cache=None):
+                        graph_replay=None, dispatch_cache=None, renderer_workspace=None):
     """Actual K07 cached/exhaustive comparison, deletion and independent closure audit.
 
     Allocate a signed four-record K07 fixture and its exact observed eye
@@ -495,6 +495,16 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
         extras[DISPATCH_KEY]=True
         truth[DISPATCH_KEY]=dispatch_cache
         checks+=dispatch_checks()
+    if renderer_workspace is not None:
+        from .d20_renderer_workspace import KEY as RENDERER_KEY, canonical, extend as renderer_steps, checks as renderer_checks
+        renderer_workspace=canonical(renderer_workspace)
+        renderer_pin=truth.get("D20Graph",{}).get("roles",{}).get(renderer_workspace["role"],{})
+        if any(renderer_pin.get(k)!=renderer_workspace[k] for k in ("namespace","revision")):
+            fail("D20 ordinary renderer must work from an exact already allocated Character graph role")
+        steps=renderer_steps(steps,renderer_workspace)
+        extras[RENDERER_KEY]=True
+        truth[RENDERER_KEY]=renderer_workspace
+        checks+=renderer_checks()
     instruments = {
         "indexed_exhaustive_equivalence":exact_measure("indexed_exhaustive_equivalence","",checks+closure,
             export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)}

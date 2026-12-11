@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import stat
 from types import SimpleNamespace
+from uuid import UUID
 
 from .conformance import reserved
 from .contracts import Architecture, OwnedFault, digest
@@ -87,6 +88,13 @@ def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options
             closure = reader.closure(include_manifest_profiles=True)
             reader.verify_semantic_tables()
             reader.unchanged_source()
+            profile_export = reader.selected.info["exports"].get("asterion.profile")
+            if profile_export is None:
+                fail("The independently reopened package has no operative profile export")
+            raw_identity = profile_export[0]
+            profile_object = f"{UUID(bytes=raw_identity[:16])}:{UUID(bytes=raw_identity[16:])}"
+            if signed.get("object") is not None and signed["object"] != profile_object:
+                fail("Initial profile export does not match the exact retained candidate object")
         if (header["profile"] != item.derivative or header["authority"] != "authorized-for-observation"
                 or header["namespace"] != item.authority or header["signedManifestChunk"] != signed["manifestChunk"]
                 or header["ignoredTailBytes"] != 0 or closure.get("complete") is not True):
@@ -292,7 +300,58 @@ def _independent_initial_targets(plans, retained_profiles=frozenset()):
     return INITIAL_SEED_ORDER
 
 
+_INITIAL_SEED_CHECKPOINT_SCHEMA = "asterion.initial-owned-seed-checkpoint/1"
+
+
+@dataclass(frozen=True)
+class InitialSeedCheckpoint:
+    """One path-free prepublication record plus its separately retained pin."""
+    record: dict
+    expected_digest: str
+
+
+def initial_seed_checkpoint(seed):
+    """Export a privately prepared seed's recoverable exact identity, not its grants."""
+    if (type(seed) is not PreparedInitialSeed or type(seed.file) is not ExperimentFile
+            or type(seed.candidate) is not dict or type(seed.closure) is not dict
+            or seed.candidate.get("published") is not False or seed.closure.get("complete") is not True):
+        fail("Only independently observed private seed bytes can make a recovery checkpoint")
+    record = {"schema": _INITIAL_SEED_CHECKPOINT_SCHEMA, "profile": seed.file.profile,
+              "namespace": seed.file.namespace, "revision": seed.file.revision,
+              "manifestChunk": seed.candidate.get("manifestChunk"), "object": seed.candidate.get("object"),
+              "candidateSha256": seed.candidate.get("candidateSha256"), "candidateDigest": seed.candidate_digest,
+              "closureDigest": seed.closure.get("closureDigest")}
+    if (seed.candidate.get("namespace") != record["namespace"] or seed.candidate.get("revision") != record["revision"]
+            or not _bounded_initial_checkpoint_record(record)):
+        fail("The private seed checkpoint does not identify an exact complete issued candidate")
+    return InitialSeedCheckpoint(record, digest(record))
+
+
+def _bounded_initial_checkpoint_record(record):
+    return (type(record) is dict and set(record) == {"schema", "profile", "namespace", "object",
+            "candidateDigest", *_INITIAL_BASELINE_PINS} and record["schema"] == _INITIAL_SEED_CHECKPOINT_SCHEMA
+            and record["profile"] in INITIAL_SEED_ORDER and type(record["namespace"]) is str
+            and 1 <= len(record["namespace"]) <= 128 and type(record["object"]) is str
+            and 1 <= len(record["object"]) <= 160
+            and all(pin(record[key]) for key in ("candidateDigest", *_INITIAL_BASELINE_PINS)))
+
+
 def _reopen_retained_initial_seed(item, retained, target, maximum_signed_bytes, open_options, budget):
+    if type(retained) is InitialSeedCheckpoint:
+        record = retained.record
+        if (not _bounded_initial_checkpoint_record(record) or not pin(retained.expected_digest)
+                or digest(record) != retained.expected_digest
+                or (record["namespace"], record["profile"]) != (item.authority, item.derivative)):
+            fail("Retained seed checkpoint differs from its trusted pin or the exact current authoring plan")
+        signed = {"namespace": record["namespace"], "revision": record["revision"], "manifestChunk": record["manifestChunk"],
+                  "object": record["object"], "candidateSha256": record["candidateSha256"],
+                  "candidateFile": str(target), "published": False}
+        closure = _inspect_initial_seed(target, item, signed, maximum_signed_bytes, open_options, budget)
+        if closure.get("closureDigest") != record["closureDigest"]:
+            fail("The retained checkpoint does not reopen the originally observed complete seed")
+        return PreparedInitialSeed(ExperimentFile(target, item.authority, signed["revision"], item.derivative,
+                                                   deepcopy(open_options), preserved_baseline_sha256=signed["candidateSha256"]),
+                                   signed, record["candidateDigest"], closure)
     if (type(retained) is not PreparedInitialSeed or type(retained.file) is not ExperimentFile
             or not isinstance(retained.closure, dict) or not pin(retained.candidate_digest)
             or (retained.file.namespace, retained.file.profile) != (item.authority, item.derivative)
@@ -314,13 +373,20 @@ def _reopen_retained_initial_seed(item, retained, target, maximum_signed_bytes, 
 
 
 def prepare_initial_owned_roster(plans, *, budget, phase_grants, retained=None):
-    """Stage all sixteen privately in bootstrap order under one explicit grant.
+    """Return all sixteen independently observed private initial files."""
+    return dict(iter_prepared_initial_owned_roster(plans, budget=budget, phase_grants=phase_grants, retained=retained))
 
-    This call does not fit, evaluate, publish or enable any file. Starting the
-    Creator for automated work still requires independent operational evidence.
-    If materialization is interrupted, supply exact previous prepared records
-    for the existing private files. Reobserve all of them before writing any
-    new package; never silently overwrite or replace an initial revision.
+
+def iter_prepared_initial_owned_roster(plans, *, budget, phase_grants, retained=None):
+    """Yield each verified private file before attempting the next derivative.
+
+    A caller can persist its initial_seed_checkpoint before advancing the
+    iterator, so a failed later profile cannot strand all earlier receipts in
+    a discarded result map. On resume supply those independently pinned
+    records, or exact PreparedInitialSeed objects, by derivative. Reopen all
+    declared retained files before any fresh write. Uncheckpointed existing
+    bytes still fail closed; this entry never silently adopts or replaces one.
+    This entry does not fit, evaluate, publish, or enable any file.
     """
     if not {"private_fixture_construction", "product_execution", "independent_evaluation"} <= set(phase_grants):
         raise OwnedFault("execution_not_authorized", "Private initial seed roster requires separate authorization")
@@ -359,11 +425,10 @@ def prepare_initial_owned_roster(plans, *, budget, phase_grants, retained=None):
             plan = plans[profile]
             verified[profile] = _reopen_retained_initial_seed(item, retained[profile], target,
                     plan["maximum_signed_bytes"], plan["open_options"], budget)
-    packages = {}
     for profile in order:
         budget.charge(work=1)
         if profile in verified:
-            packages[profile] = verified[profile]
+            seed = verified[profile]
         else:
-            packages[profile] = prepare_initial_owned_seed(**plans[profile], budget=budget, phase_grants=phase_grants)
-    return packages
+            seed = prepare_initial_owned_seed(**plans[profile], budget=budget, phase_grants=phase_grants)
+        yield profile, seed

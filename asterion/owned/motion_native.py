@@ -36,6 +36,7 @@ def all_(value,name,predicate):
 
 def mechanical_schema(limits):
     from .mechanical_cooperation import cooperation_schema
+    from .spatial_contact_projector_native import scope_schema as affine_projector_scope
     number={"type":"number","maxDigits":20}
     nonnegative={**number,"minimum":0}
     positive={**number,"minimum":1e-12}
@@ -191,6 +192,7 @@ def mechanical_schema(limits):
         "steps":arr(step,limits["steps"],1),"duration":time,"periodic":{"type":"boolean"},"view":view,
         "parameterEvidence":arr(label,limits["evidence"]),"uncertainty":nonnegative,"unresolved":arr(label,limits["evidence"]),
         **cooperation_schema(limits)})
+    schema["properties"]["affineProjectorConstraints"]=affine_projector_scope(label,positive)
     # Owned constitutive parameters and authorized original material
     # attachments; do not require the author to invent per-coordinate roots
     # for cloth or driven hair strips.
@@ -603,7 +605,8 @@ def equation_functions(namespace,plan,entries):
 
 def realization_functions(namespace,plan,entries):
     from .construction_native import kind_is
-    functions={}
+    from .spatial_contact_projector_native import projection_functions
+    functions=projection_functions(namespace)
     allows_viscous=plan["spatial_profile"].get("mechanics",{}).get("forceSolve",{}).get("allowMixedInertialViscousMetric") is True
     motion,scene=var("motion"),var("scene")
     binding=var("binding")
@@ -672,7 +675,14 @@ def realization_functions(namespace,plan,entries):
             call("motion.mass",get(motion,"/inverseMass"),var("extent")),const(None))),
         ("physics",branch(kind_is(get(motion,"/surfacePhysics"),"array"),{"op":"object","entries":map_(get(motion,"/surfacePhysics"),"surface",array(get(var("surface"),"/id"),var("surface")))},get(motion,"/surfacePhysics"))),
         ("interpolation",require(compare("in",get(motion,"/trajectory/interpolation"),const(["linear","cubic-hermite"])),const(True),"actual-retained-coordinate-interpolation")),
-    ],merge(motion,record(inverseMass=var("mass"),surfacePhysics=var("physics")))))
+        ("normalized",merge(motion,record(inverseMass=var("mass"),surfacePhysics=var("physics")))),
+        ("projectorSource",{"op":"input","path":"/affineProjectorSource","default":const(None)}),
+        ("projectorScope",require(branch(or_(compare("ne",var("projectorSource"),const(None)),
+            compare("ne",get(motion,"/affineProjectorConstraints",None),const(None))),
+            and_(compare("ne",{"op":"input","path":"/nativeDynamics","default":const(None)},const(None)),
+                 compare("eq",{"op":"input","path":"/nativeSpatialCorrection","default":const(None)},const(None))),
+            const(True)),const(True),"actual-affine-contact-projection-cannot-rewrite-generated-or-retained-edit-state")),
+    ],call("contact.projector.admit",var("normalized"),var("projectorSource"))))
     mass=var("mass")
     diagonal=branch(kind_is(mass,"array"),mass,get(mass,"/diagonal",None))
     functions["motion.mass"] = function(["mass","extent"],bind([("diagonal",diagonal)],

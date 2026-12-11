@@ -240,8 +240,8 @@ impl NativeSession{
     pub(super) fn creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
         if operation=="reviewPlanStatus"{return self.creator_plan_status(&configuration,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"){return Err("E_OPERATION: native File Creator work operation".into());}
-        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"))?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"|"clinicalCandidateStudy"){return Err("E_OPERATION: native File Creator work operation".into());}
+        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"|"clinicalCandidateStudy"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         // Memory is appended by a separate owner session. An interrupted job
         // always resumes its original code and parameters after actual
@@ -256,6 +256,10 @@ impl NativeSession{
         let scope=authority_scope(configuration)?;
         if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-creator/1"||state["scope"]!=scope||state["baseline"]!=self.source.revision()){
             return Err("E_REBASE_REQUIRED: actual Creator source, target or independent policy differs from its durable job".into());
+        }
+        if operation=="clinicalCandidateStudy"{
+            let state=current.ok_or("E_UNAVAILABLE: exact actual Creator work")?;
+            return self.creator_clinical_candidate_study(work,configuration,&state,q,b,&cancel);
         }
         if operation=="preview"{
             let state=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;
@@ -464,6 +468,181 @@ impl NativeSession{
             work.save(&mut state,&key,&configuration,b)
         })();b.limits.memory_bytes=saved;changed?;summary(&state,configuration,b)
     }
+    // This private handoff is neither ordinary preview compute nor a
+    // Creator phase transition. The caller must bring an existing exact
+    // independently bound owner clip; this adapter cannot issue one.
+    fn creator_clinical_candidate_study(&self,work:&Work,configuration:&Value,state:&Value,q:&Value,
+            b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        use sha2::{Digest as HashDigest,Sha256};
+        const READ:&str="character.surface.read-retained-reconstructed-semantics";
+        const RECONCILE:&str="character.surface.reconcile-reconstructed-semantics";
+        const SEMANTICS:&str="asterion.character-retained-reconstructed-semantics/1";
+        let grant=&configuration["privateClinicalProducer"];
+        if configuration["privateClinicalStudyGrant"]!=true||
+            grant.as_object().is_none_or(|fields|fields.len()!=3)||
+            q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+                "method"|"operation"|"job"|"attachment"|"seed"|"budget"|"maximumReplyBytes"))){
+            return Err("E_PERMISSION: private clinical study needs an explicit bounded Creator operating grant".into());
+        }
+        let producer_ns=operative::field(grant,"namespace")?;
+        let producer_revision=operative::field(grant,"revision")?;
+        let operation=operative::field(grant,"operation")?;
+        NamespaceId::from_str(producer_ns)?;Digest::from_str(producer_revision)?;
+        if !operation.strip_prefix("produce/drawing/").is_some_and(|label|!label.is_empty()){
+            return Err("E_SCOPE: private clinical study needs the exact ordinary learned E01 drawing export".into());
+        }
+        let candidate=&state["candidate"];
+        let ns=operative::field(candidate,"namespace")?;
+        let revision=operative::field(candidate,"revision")?;
+        if state["publication"]["published"]==true||state["request"]["derivative"]!="K01"||candidate["profile"]!="K01"||
+            candidate["state"]!="private_unpublished_candidate"||self.source.namespace()==ns||producer_ns==ns||
+            producer_ns==self.source.namespace()||target(configuration,&state["request"])?["namespace"]!=ns{
+            return Err("E_PERMISSION: unpublished K01 materialization and separate independently granted E01 are required".into());
+        }
+        let path=Path::new(operative::field(candidate,"candidateFile")?);
+        if path.parent()!=Some(work.root.as_path()){
+            return Err("E_AUTHORITY: private clinical source escaped its exact job workspace".into());
+        }
+        let maximum=configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: native candidate bound")?;
+        let (hash,size)=store::digest_file(path,maximum,b)?;
+        if candidate["candidateSha256"]!=hash||candidate["candidateBytes"]!=size{
+            return Err("E_STALE: candidate changed before the private clinical read".into());
+        }
+        let instruction="Construct a nonsexual, age-appropriate clinical full-body study of the selected Character, in neutral stance and expression, emphasizing its intrinsic morphology and proportions rather than canonical clothing.";
+        if q["seed"].as_i64().is_none(){return Err("E_TYPE: exact private clinical drawing seed required".into());}
+        let attachment=&q["attachment"];
+        if attachment.as_object().is_none_or(|fields|fields.len()!=5)||
+            attachment["method"]!="clipAttach"||attachment["namespace"]!=ns||attachment["revision"]!=revision||
+            attachment["manifestChunk"]!=candidate["manifestChunk"]||!attachment["policy"].is_object(){
+            return Err("E_PERMISSION: exact separately signed private K01 clinical clip is required".into());
+        }
+        let policy=&attachment["policy"];
+        let chain=policy["leases"].as_array().filter(|entries|!entries.is_empty()&&entries.len()<=8)
+            .ok_or("E_RESOURCE: bounded signed private clinical lease chain")?;
+        let active=chain.iter().filter(|entry|entry["lease"]["id"]==policy["activeLease"]).collect::<Vec<_>>();
+        let bindings=policy["bindings"].as_object().filter(|rows|rows.len()==1&&rows.contains_key(READ))
+            .ok_or("E_PERMISSION: private clinical clip may bind only the original-bound read")?;
+        if active.len()!=1||active[0]["lease"]["operations"]!=json!(["invoke"])||
+            active[0]["lease"]["effects"].as_array().is_none_or(|effects|!effects.is_empty())||
+            active[0]["lease"]["delegate"]!=false||active[0]["lease"]["caller"]!=producer_ns{
+            return Err("E_PERMISSION: active clinical clip may invoke only for the exact nondelegating E01".into());
+        }
+        let binding=bindings.get(READ).ok_or("E_INVARIANT: clinical binding")?;
+        let verifier_ns=operative::field(binding,"evaluatorNamespace")?;
+        let verifier_revision=operative::field(&binding["witness"],"evaluator_revision")?;
+        if [ns,producer_ns,self.source.namespace()].contains(&verifier_ns)||
+            self.source_at(verifier_ns,verifier_revision)?.authority()!=AuthorityState::Authorized{
+            return Err("E_AUTHORITY: the existing exact independent semantic conformance verifier is required".into());
+        }
+        let origin=self.source_at(producer_ns,producer_revision)?;
+        if origin.authority()!=AuthorityState::Authorized||origin.manifest().manifest.profile!=Some(Profile::Executable(1)){
+            return Err("E_AUTHORITY: exact authorized independent E01 was not pre-enrolled".into());
+        }
+        let producer_path=self.dependency_paths.get(producer_ns).ok_or("E_UNAVAILABLE: pinned E01 dependency file")?;
+        let verifier_path=self.dependency_paths.get(verifier_ns).ok_or("E_UNAVAILABLE: pinned clinical verifier file")?;
+        let options=json!({"dependencies":[{"path":path,"revision":revision},{"path":verifier_path,"revision":verifier_revision}],
+            "compute":true,"edit":false,"caller":"private-character-clinical-study"});
+        let (mut child,_memory)=self.creator_child(producer_path,producer_revision,configuration,b,Some(&options))?;
+        if child.source.namespace()!=producer_ns||child.source.reader.manifest().chunk_digest()?!=origin.manifest().chunk_digest()?{
+            return Err("E_STALE: isolated E01 mechanism closure changed".into());
+        }
+        let export=child.source.reader.manifest().manifest.exports.get(operation).ok_or("E_UNAVAILABLE: authorized ordinary E01 drawing export")?;
+        let node=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual E01 drawing mechanism")?;
+        let contract:operative::contracts::Contract=serde_json::from_value(node["payload"]["contract"].clone())?;
+        if !contract.effects.is_empty()||!contract.inputs.contains_key("clinicalMorphologyAuto")||
+            !contract.inputs.contains_key("clinicalMorphologySource"){
+            return Err("E_PERMISSION: private clinical producer must be the effect-free owned drawing mechanism".into());
+        }
+        let source=PackageSnapshot::new(child.source_at(ns,revision)?);
+        if source.reader.authority()!=AuthorityState::Authorized||
+            source.reader.manifest().manifest.profile.map(|p|p.to_string()).as_deref()!=Some("K01")||
+            source.reader.manifest().chunk_digest()?.to_string()!=candidate["manifestChunk"]{
+            return Err("E_STALE: isolated E01 did not reopen the exact signed private K01 candidate".into());
+        }
+        let profile_id=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: private K01 profile")?.object.to_string();
+        let data=source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: actual K01 clinical source profile")?;
+        let semantics=&data["payload"]["data"]["retainedReconstructedSemantics"];
+        if semantics["schema"]!=SEMANTICS||semantics["read"]!=READ||!source.reader.manifest().manifest.exports.contains_key(READ)||
+            data["payload"]["data"]["mandatoryReconciliation"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==RECONCILE)){
+            return Err("E_UNAVAILABLE: private K01 lacks the enrolled original-bound reconciliation provider".into());
+        }
+        let record=source.record("objects",operative::field(semantics,"record")?,b)?
+            .ok_or("E_UNAVAILABLE: private K01 clinical semantic record is missing")?;
+        let retained=&record["payload"]["correspondence"];
+        if retained["schema"]!=SEMANTICS||retained["state"]!="retained-original-bound-correspondence"||
+            retained["body"]["geometry"]["role"]!="original-bound-editable-native-body-geometry"{
+            return Err("E_UNAVAILABLE: private K01 has no actual owner-reconciled original-bound morphology".into());
+        }
+        let semantic_digest=operative::field(retained,"digest")?;
+        Digest::from_str(semantic_digest)?;
+        let policy_bytes=crate::native_program::value_bytes(policy,b.limits.memory_bytes,0)?;
+        b.charge(policy_bytes.checked_mul(128).and_then(|n|n.checked_add(6_400_000u64*chain.len()as u64))
+            .ok_or("E_LIMIT: private clinical signed policy verification")?,0)?;
+        let attached=child.attach_clip(attachment,cancel.clone())?;
+        if attached["attached"]!=true||attached["receiverUnchanged"]!=true||attached["namespace"]!=ns||attached["revision"]!=revision||
+            attached["recipient"]!=json!({"namespace":producer_ns,"revision":producer_revision}){
+            return Err("E_AUTHORITY: private clinical clip resolved to another owner or receiver".into());
+        }
+        let request=json!({"operation":operation,"revision":producer_revision,"inputs":{"instruction":instruction,
+            "seed":q["seed"],"revision":producer_revision,"namespace":producer_ns,"task":{},"selection":null,
+            "deterministic":true,"nativeInputs":{},"nativeConstruction":null,"nativeProtection":null,
+            "characterSources":[],"characterSelections":[],"themeSource":null,"themeSelection":null,
+            "styleKnowledgeSource":null,"styleSelection":null,"nativeReferenceMode":"reconstruction",
+            "nativeDrawing":null,"drawingConstraints":[],"editableParameters":null,"protectedFeatures":[],
+            "styleSource":null,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":null,
+            "clinicalMorphology":null,"clinicalMorphologyAuto":true,"clinicalMorphologySource":{
+                "namespace":ns,"revision":revision,"operation":READ,"lease":attached["lease"],
+                "lease_epoch":attached["lease_epoch"],"generation":attached["generation"]}}});
+        let mut actual=self.creator_call(&child,&request,configuration,b,cancel)?;
+        child.check_output_retention(&actual["dependencies"],"local",cancel)?;
+        if actual["namespace"]!=producer_ns||actual["revision"]!=producer_revision||actual["receipt"].is_null()||
+            actual["validatedPure"]!=true||actual["acquisitionGranted"]!=false{
+            return Err("E_INTEGRITY: private clinical output lost its actual enrolled E01 invocation".into());
+        }
+        let result=actual.as_object_mut().and_then(|data|data.remove("result")).ok_or("E_INCOMPLETE: actual clinical drawing result")?;
+        let construction_id=operative::field(&result,"construction")?;
+        let objects=result["objects"].as_array().ok_or("E_INCOMPLETE: actual clinical editable objects")?;
+        let matches=objects.iter().filter(|row|row["id"]==construction_id&&row["type"]=="owned:E01-construction").collect::<Vec<_>>();
+        let payload=matches.first().map(|value|&value["payload"]).unwrap_or(&Value::Null);
+        let evidence=&payload["clinicalMorphologyEvidence"];
+        let decoder=&payload["clinicalDecoderBinding"];
+        if result["state"]!="unaccepted-candidate"||matches.len()!=1||
+            evidence["source"]!=json!({"namespace":ns,"revision":revision,"operation":READ})||
+            evidence["actualMorphology"]["semanticDigest"]!=semantic_digest||
+            evidence["selectionAuthority"]!="exact-retained-K01-eligible-original-roster"||
+            evidence["independentlyOriginatedArtworkVerified"]!=false||
+            decoder["namespace"]!=producer_ns||decoder["revision"]!=producer_revision||
+            payload["independentAnatomyAppearanceAcceptance"]!="pending"{
+            return Err("E_INCOMPLETE: learned drawing did not retain the exact private Character and operator lineage".into());
+        }
+        let artifact=result["artifacts"].as_array().filter(|rows|rows.len()==1).map(|rows|&rows[0])
+            .ok_or("E_INCOMPLETE: one actual clinical PNG")?;
+        if artifact["mime"]!="image/png"||artifact["construction"]!=construction_id{
+            return Err("E_INTEGRITY: clinical PNG escaped its actual editable construction".into());
+        }
+        let octets=artifact["bytes"]["nativeBytes"].as_array().filter(|data|data.len()>=8)
+            .ok_or("E_INCOMPLETE: actual clinical PNG bytes were not retained")?;
+        let mut digest=Sha256::new();
+        for (index,row) in octets.iter().enumerate(){
+            if index%65536==0{b.charge(u64::try_from((octets.len()-index).min(65536))?,0)?;b.check()?;}
+            let byte=u8::try_from(row.as_u64().ok_or("E_TYPE: clinical PNG octet")?)?;
+            if index<8&&byte!=b"\x89PNG\r\n\x1a\n"[index]{return Err("E_INTEGRITY: actual clinical PNG signature".into());}
+            digest.update([byte]);
+        }
+        if artifact["sha256"]!=format!("{:x}",digest.finalize())||
+            store::digest_file(path,maximum,b)?!=(hash.clone(),size){
+            return Err("E_INTEGRITY: actual clinical PNG or private candidate bytes changed".into());
+        }
+        let lineage=json!({"namespace":ns,"revision":revision,"manifestChunk":candidate["manifestChunk"],
+            "candidateSha256":hash,"semanticDigest":semantic_digest});
+        let answer=json!({"schema":"asterion.native-creator-private-clinical-study/1","job":state["id"],
+            "sourceCandidate":lineage,"producer":{"namespace":producer_ns,"revision":producer_revision,"operation":operation},
+            "nativeReceipt":actual["receipt"],"result":result,"canonicalPublication":false,
+            "candidateMutated":false,"independentAnatomicalAndArtisticAcceptance":"pending"});
+        b.output(&answer)?;b.check()?;
+        Ok(answer)
+    }
+
     fn advance_creator(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let(plan,digest)=self.creator_plan(configuration,&state["request"],b)?;
         if state["planDigest"]!=digest||state["plan"]!=plan{return Err("E_STALE: actual independent frozen construction plan changed".into());}

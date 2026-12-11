@@ -39,14 +39,27 @@ def test_d20_freezes_actual_e08_on_both_sides_of_physical_k07_eviction():
               weight_digest="e"*64,export_policy={},max_input_bytes=1<<20,maximum_elements=1000)
     partial=d20_candidate_trial(**args)
     assert KEY not in partial["request"] and "unchanged_graph_calls" not in partial["workedObservations"]
-    trial=d20_candidate_trial(**args,graph_replay=graph)
+    assert "actual_deleted_disposable_state" not in partial["workedObservations"]
+    renderer=dict(role="d20-character-0", **_pin(3), object=_handle(3,"unused")["object"],
+                  viewport=[80,60],pick=[40,30],stateBinding="cpu-state",evictBinding="cpu-evict")
+    dispatch=dict(role="recognition",producer=_pin(1),task="ordinary-task",stage=1,
+                  bindings={"receipt":"read-receipt","cacheState":"read-cache","evictCache":"evict-cache"})
+    trial=d20_candidate_trial(**args,graph_replay=graph,dispatch_cache=dispatch,renderer_workspace=renderer)
     request=trial["request"]
     row={"profile":"E08","gate":"G10","fixtures":["D20"],"instruments":{METRIC:{"identity":METRIC,"kind":"exact"}},
          "workedObservations":{"D20":trial["workedObservations"]}}
     assert verify_route(request,row,trial["truth"])==trial["truth"]["D20Graph"]
+    from asterion.owned.d20_dispatch_cache import verify_route as verify_dispatch
+    from asterion.owned.d20_renderer_workspace import verify_route as verify_renderer
+    assert verify_dispatch(request,row,trial["truth"])==dispatch
+    assert verify_renderer(request,row,trial["truth"])==renderer
+    assert "actual_deleted_disposable_state" not in trial["workedObservations"]
     steps=request["experiments"]["candidate"]["steps"]
     ids=[step["id"] for step in steps]
     assert ids.index(STAGES[0])<ids.index("delete")<ids.index("reopen-taxonomy")<ids.index(STAGES[1])
+    eviction=steps[ids.index("d20-dispatch-cache-evict")]["request"]
+    assert eviction["cacheKey"]["pointer"]=="/receipt/actual/cache/key"
+    assert eviction["expectedRecord"]["pointer"]=="/record"
     first,second=(steps[ids.index(identity)]["request"] for identity in STAGES)
     assert first==second and first["inputs"]["nativeInputs"]=={"source":[{"observedStep":ORIGINAL,"pointer":""}]}
     bad=deepcopy(request)

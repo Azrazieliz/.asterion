@@ -223,14 +223,17 @@ fn observe_motion_original(q:&Value,source:&mut impl ImageByteSource,sha:&str,b:
     let mut observer=motion_observation::Observation::admit(&q["motionObservation"],q,b,c)?;
     let selection=observer.range()?;
     let frames=observer.selected_frames(b,c)?;
+    let mut decoded_members=0usize;
     let mut visit=|image:RgbaImage,frame:usize,scope:&mut Budget,c:&AtomicBool|->Result<()>{
+        decoded_members=decoded_members.checked_add(1).ok_or("E_LIMIT: actual K06 decoded frame count")?;
         if observer.wants(frame){observer.visit(frame,&image,scope,c)?;}
         let size=u64::from(image.width()).checked_mul(u64::from(image.height()))
             .and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: actual K06 raster release")?;
         drop(image);scope.release(size);Ok(())
     };
     let signature=exact::<4>(source,0,b,c)?;
-    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||signature==[b'P',b'K',3,4];
+    let archive=signature==[b'P',b'K',3,4];
+    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||archive;
     if animation&&q.get("track").is_some_and(|track|!track.is_null()&&track.as_u64()!=Some(0)){
         return Err("E_NOT_FOUND: original K06 animation has only one actual track".into());
     }
@@ -238,19 +241,26 @@ fn observe_motion_original(q:&Value,source:&mut impl ImageByteSource,sha:&str,b:
         super::animation_window::gif(source,q,super::animation_window::GifView::Full,b,c,&mut visit)?
     }else if signature==[0x89,b'P',b'N',b'G']{
         super::animation_window::apng(source,q,super::animation_window::ApngView::Full,b,c,&mut visit)?
-    }else if signature==[b'P',b'K',3,4]{
-        super::animation_window::ugoira(source,q,q,None,b,c,&mut visit)?
+    }else if archive{
+        super::animation_window::ugoira_view(source,q,q,super::animation_window::ArchiveView::Sparse(&frames),b,c,&mut visit)?
     }else{
         let (packets,mut metadata)=index(source,q,q,b,c)?;
         let (clocks,total,extent)=visit_packet_frames(q,source,packets,&mut metadata,Some(&selection),Some(&frames),b,c,&mut visit)?;
         (clocks,metadata,total,extent)
     };
-    drop(visit);let spent=held(&frames)?;drop(frames);b.release(spent);
+    drop(visit);
+    if archive&&decoded_members!=frames.len(){return Err("E_INTEGRITY: exact K06 archive observation roster".into());}
+    let spent=held(&frames)?;drop(frames);b.release(spent);
     let codec=metadata["container"].clone();
     let mut observed=observer.finish_hash(clocks,metadata,sha,b,c)?;
     // The common authenticated resource route also checks the actual decoder
     // container against the original's descriptor MIME before returning.
     observed["native"]=json!({"source":{"container":codec}});
+    if archive{
+        let complete=observed["originalFrameCount"].as_u64()==Some(u64::try_from(decoded_members)?);
+        observed["native"]["archiveRasterObservation"]=json!({"decodedFrameCount":decoded_members,
+            "decodedWholeSource":complete,"completeArchiveMemberHeadersVerified":true});
+    }
     Ok(observed)
 }
 
@@ -727,11 +737,11 @@ mod tests{
     fn exact_observed_archive_window_rasterizes_only_requested_member_but_checks_every_canvas()->Result<()>{
         use crate::owned_codec::png;
         use std::io::Write;
-        fn archive(last_width:u32)->Result<Vec<u8>>{
+        fn archive(middle_width:u32,last_width:u32)->Result<Vec<u8>>{
             let mut writer=zip::ZipWriter::new(Cursor::new(Vec::new()));
             let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
             let mut schedule=Vec::new();
-            for(i,width)in [8u32,8,last_width].into_iter().enumerate(){
+            for(i,width)in [8u32,middle_width,last_width].into_iter().enumerate(){
                 let name=format!("{i}.png");
                 let pixels=[(i*75)as u8,0,0,255].repeat(usize::try_from(width*4)?);
                 writer.start_file(&name,options)?;
@@ -742,7 +752,7 @@ mod tests{
             writer.write_all(&serde_json::to_vec(&json!({"frames":schedule}))?)?;
             Ok(writer.finish()?.into_inner())
         }
-        let c=AtomicBool::new(false);let raw=archive(8)?;
+        let c=AtomicBool::new(false);let raw=archive(8,8)?;
         let sha=format!("{:x}",Sha256::digest(&raw));
         let base=json!({"mode":"describe","track":0,"maximumFrames":3,"maximumPixels":96,
             "maximumFramePixels":64,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
@@ -764,10 +774,28 @@ mod tests{
         assert!(cut_budget.work<full_budget.work);
         assert_eq!(cut["native"]["packetRasterObservation"]["decodedWholeSource"],false);
         assert_eq!(cut["native"]["packetRasterObservation"]["completeArchiveMemberHeadersVerified"],true);
-        let wrong=archive(7)?;let wrong_sha=format!("{:x}",Sha256::digest(&wrong));
+        let wrong=archive(8,7)?;let wrong_sha=format!("{:x}",Sha256::digest(&wrong));
         window["observedWindowSource"]["sourceSha256"]=json!(wrong_sha);
         let mut budget=Budget::new(1<<24,1<<24);
         assert!(decode_packet_window(&window,&mut SliceSource(&wrong),&wrong_sha,&mut budget,&c)
+            .unwrap_err().to_string().contains("changing Ugoira display extent"));
+
+        let mut motion=json!({"mode":"motion-regions","expectedSourceSha256":sha,"expectedSourceBytes":raw.len(),
+            "track":0,"maximumFrames":3,"maximumPixels":96,"maximumFramePixels":64,"maximumEncodedFrameBytes":1024,
+            "maximumMetadataBytes":65536,"motionObservation":{"maximumObservations":2,"maximumPixelsPerObservation":1},
+            "regions":[{"quantity":"color","minimumObservedAlphaMass":1.0,
+                "samples":[{"frame":0,"pixels":[[0,0]]},{"frame":2,"pixels":[[0,0]]}]}]});
+        let retained=decode_packet_window(&motion,&mut SliceSource(&raw),&sha,&mut Budget::new(1<<24,1<<24),&c)?;
+        let fully_decoded=decode(&motion,&motion,&raw,&mut Budget::new(1<<24,1<<24),&c)?;
+        for key in ["rows","sourceSha256","originalFrameCount","completeOriginalClockObserved","originalSourcePreserved"]{
+            assert_eq!(retained[key],fully_decoded[key]);
+        }
+        assert_eq!(retained["rows"][0][1]["time"],json!({"numerator":101,"denominator":1000}));
+        assert_eq!(retained["native"]["archiveRasterObservation"],json!({"decodedFrameCount":2,
+            "decodedWholeSource":false,"completeArchiveMemberHeadersVerified":true}));
+        let wrong=archive(7,8)?;let wrong_sha=format!("{:x}",Sha256::digest(&wrong));
+        motion["expectedSourceSha256"]=json!(wrong_sha);motion["expectedSourceBytes"]=json!(wrong.len());
+        assert!(decode_packet_window(&motion,&mut SliceSource(&wrong),&wrong_sha,&mut Budget::new(1<<24,1<<24),&c)
             .unwrap_err().to_string().contains("changing Ugoira display extent"));
         Ok(())
     }

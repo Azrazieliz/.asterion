@@ -1169,6 +1169,20 @@ impl NativeSession {
             "nativeCanonicalObserved"=>self.external_canonical_observed(&q,&mut b),
             "nativeCanonicalSync"=>self.synchronize_external_canonical(&q,&mut b),
             "nativeCanonicalMigrate"=>self.migrate_legacy_canonical(&q,&mut b),
+            "nativeRendererCache"=>{
+                if self.source.reader.authority()!=AuthorityState::Authorized||q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
+                    return Err("E_PERMISSION: exact signed renderer cache receiver required".into());
+                }
+                let operation=operative::field(&q,"operation")?;
+                if !matches!(operation,"state"|"evict"){return Err("E_TYPE: renderer workspace operation".into());}
+                b.charge(32,0)?;let mut cache=self.scene_cache.borrow_mut();
+                let before=cache.preparation_state();let after=if operation=="state"{before.clone()}else{json!({"compiledScene":false,"rasterFrame":false})};
+                let mut out=json!({"operation":operation,"backend":"native-cpu-scene","namespace":self.source.namespace(),
+                    "revision":self.source.revision(),"before":before,"after":after,"canonicalWrite":false});
+                b.output(&out)?;b.check()?;
+                if operation=="evict"{cache.clear();}
+                out["budget"]=b.receipt();Ok(out)
+            },
             "projectionCache"=>{
                 let cache=self.projection_cache.as_deref().ok_or("E_PERMISSION: no host-granted disposable projection cache")?;
                 let remove=match q["operation"].as_str(){Some("state")=>false,Some("evict")=>true,_=>return Err("E_TYPE: disposable cache operation".into())};

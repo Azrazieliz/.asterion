@@ -2860,6 +2860,7 @@ impl NativeAssetCache{
         self.frame=None;let frame=Arc::new(asset.render_observed(width,height,view,budget,c,1,work)?);
         check(c)?;self.frame=Some((cache_key,Arc::clone(&frame)));Ok(frame)
     }
+    pub(crate) fn preparation_state(&self)->Value{json!({"compiledScene":self.asset.is_some(),"rasterFrame":self.frame.is_some()})}
     pub fn clear(&mut self){self.asset=None;self.frame=None;}
 }
 

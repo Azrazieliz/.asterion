@@ -1102,8 +1102,12 @@ def test_measured_garment_does_not_depend_on_successful_body_rig_and_retains_sep
     receiver = retained_character_element_functions()["motion.resolve-character-supplement"]
     assert "unresolved-receiving-Character-rig-not-independently-supported" in list(walk(producer))
     assert "geometry.bind-character-element-rig" in list(walk(producer))
-    assert "/originalUnriggedRest/nativeDigest" in list(walk(reader))
-    assert "3d-rest-original" in list(walk(reader))
+    terms=list(walk(reader))
+    assert "/originalUnriggedRest/nativeDigest" in terms
+    assert "/rigAcquisition/observedSurfaceScope/fullOriginalAvailable" in terms
+    assert "K01-independent-isolated-element-rig-rest/v1" in terms
+    assert "unresolved-insufficient-independent-element-surface-skin" in terms
+    assert "3d-rest-original" in terms
     assert "3d-rest-original" in list(walk(receiver))
     assert "/originalElementPoseEvidence" in list(walk(receiver))
     assert "/receivingRigObservedSurfaceOnly" in list(walk(receiver))

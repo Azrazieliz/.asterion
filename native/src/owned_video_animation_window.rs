@@ -648,7 +648,38 @@ fn zip_index(source:&mut impl ImageByteSource,maximum:usize,metadata_limit:usize
     b.reserve(storage)?;b.charge((size as u64).checked_mul(64).ok_or("E_LIMIT: ZIP directory parsing work")?,c)?;Ok(storage)
 }
 
-pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Value,retained:Option<&std::ops::Range<usize>>,b:&mut Budget,c:&AtomicBool,mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
+#[derive(Clone,Copy)]
+pub(super) enum ArchiveView<'a>{Full,Window(&'a std::ops::Range<usize>),Sparse(&'a[usize])}
+impl ArchiveView<'_>{
+    fn admit(self,count:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        match self{
+            Self::Full=>{},
+            Self::Window(span)=>{
+                if span.is_empty()||span.end>count{return Err("E_CLOCK: selected original archive range beyond the acquired schedule".into());}
+            },
+            Self::Sparse(frames)=>{
+                if frames.is_empty(){return Err("E_CLOCK: empty selected original archive observations".into());}
+                let mut previous=None;
+                for &frame in frames{
+                    b.charge(1,c)?;
+                    if frame>=count||previous.is_some_and(|prior|prior>=frame){
+                        return Err("E_CLOCK: selected original archive observations must be distinct ordered source frames".into());
+                    }
+                    previous=Some(frame);
+                }
+            },
+        }
+        Ok(())
+    }
+    fn contains(self,frame:usize)->bool{
+        match self{Self::Full=>true,Self::Window(span)=>span.contains(&frame),
+            Self::Sparse(frames)=>frames.binary_search(&frame).is_ok()}
+    }
+}
+pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Value,retained:Option<&std::ops::Range<usize>>,b:&mut Budget,c:&AtomicBool,observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
+    ugoira_view(source,inputs,program,retained.map_or(ArchiveView::Full,ArchiveView::Window),b,c,observe)
+}
+pub(super) fn ugoira_view(source:&mut impl ImageByteSource,inputs:&Value,program:&Value,view:ArchiveView<'_>,b:&mut Budget,c:&AtomicBool,mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
     let maximum=required(program,"maximumFrames")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
     let maximum_pixels=required(program,"maximumPixels")?;
@@ -679,9 +710,7 @@ pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Val
     if archive.len()!=rows.len().checked_add(usize::from(embedded)).ok_or("E_LIMIT: exact Ugoira entry coverage")?{
         return Err("E_TYPE: complete Ugoira schedule must identify every actual frame member".into());
     }
-    if retained.is_some_and(|span|span.is_empty()||span.end>rows.len()){
-        return Err("E_CLOCK: selected original archive range beyond the acquired schedule".into());
-    }
+    view.admit(rows.len(),b,c)?;
     let mut dimensions=None;
     let mut clocks=vector(rows.len(),b)?;
     let mut source_pixels=0usize;let mut decoded_pixels=0usize;let mut time=Time::new(0,1)?;
@@ -708,10 +737,10 @@ pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Val
         }
         // Every member remains bound to its authenticated ZIP entry, exact
         // bytes, declared schedule and oriented coded canvas. For an
-        // already observed retained window only its actual rasters need
-        // to be reconstructed; unrelated members are checked without
-        // constructing their decoded canvases.
-        let (actual,image)=if retained.is_none_or(|span|span.contains(&clocks.len())){
+        // selected raster consumer only the enrolled source ordinals need
+        // to be reconstructed; other members keep their exact header and
+        // clock authority without a claim about their decoded pixels.
+        let (actual,image)=if view.contains(clocks.len()){
             let image=decode_image(&raw,format,maximum_frame,maximum_pixels.saturating_sub(source_pixels),None,b,c)?;
             (image.dimensions(),Some(image))
         }else{

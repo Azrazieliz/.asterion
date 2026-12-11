@@ -213,6 +213,8 @@ class FullProductValidation:
                 d20_graph=d20_graph_route(request,frozen,task["truth"])
                 from .d20_dispatch_cache import OUTPUT as D20_DISPATCH_OUTPUT, observe as observe_d20_dispatch, verify_route as d20_dispatch_route
                 d20_dispatch=d20_dispatch_route(request,frozen,task["truth"])
+                from .d20_renderer_workspace import OUTPUT as D20_CPU_RENDERER_OUTPUT, observe as observe_d20_renderer, verify_route as d20_renderer_route
+                d20_renderer=d20_renderer_route(request,frozen,task["truth"])
                 if "actual_deleted_disposable_state" in frozen.get("workedObservations",{}).get("D20",{}):
                     fail("incomplete_worked_fixture","D20 cannot equate physical posting and dispatch-index deletion with all disposable state: search embeddings and renderer compilation need their own witness")
                 from .d21_portable_trials import D21_REQUEST_KEY, verify_d21_frozen_route
@@ -637,6 +639,13 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(dispatch_witness)
                                 decoded.records[D20_DISPATCH_OUTPUT]=dispatch_witness
+                            if side=="candidate" and d20_renderer is not None:
+                                if D20_CPU_RENDERER_OUTPUT in decoded.records:
+                                    fail("invalid_observation","Candidate bytes cannot impersonate the D20 ordinary renderer observer")
+                                renderer_witness=observe_d20_renderer(result,d20_renderer,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(renderer_witness)
+                                decoded.records[D20_CPU_RENDERER_OUTPUT]=renderer_witness
                             if side == "candidate" and d12_voice is not None:
                                 if D12_OUTPUT in decoded.records:
                                     fail("invalid_observation", "An artifact cannot impersonate the D12 independent voice observation")

@@ -1214,7 +1214,7 @@ class ExecutableNativeConstructor:
                             spatial={**spatial,"action_presets":action_presets}
                         spatial_defaults={**defaults,**action_defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native",
-                            "nativeSpatialStyle":None,"nativeCharacterElements":None}
+                            "nativeSpatialStyle":None,"nativeCharacterElements":None,"affineProjectorSource":None}
                         from .spatial_retained_scene_native import INPUT as RETAINED_3D,OBJECT as RETAINED_OBJECT,slot as retained_3d_slot
                         spatial_defaults.update({RETAINED_3D:None,RETAINED_OBJECT:""})
                         from ..knowledge_motion import mechanical_fields_contract
@@ -1228,7 +1228,8 @@ class ExecutableNativeConstructor:
                             "acceptedMimeTypes":["application/json"],"extensions":[".json"],"required":False,
                             "multiple":True,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["meteredLighting"]})
                         from .geometry_character_native import character_geometry_slots
-                        spatial_cooperation=[retained_3d_slot(allow_native_optical=True),*character_geometry_slots(),
+                        from .spatial_contact_projector_native import projector_slot
+                        spatial_cooperation=[retained_3d_slot(allow_native_optical=True),*character_geometry_slots(),projector_slot(),
                             {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
                             "multiple":True,"required":False,"requiredContract":mechanical_fields_contract(),
                             "requiredRelatedContracts":related_verifier()}]

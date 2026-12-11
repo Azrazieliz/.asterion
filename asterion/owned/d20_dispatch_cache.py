@@ -36,9 +36,9 @@ def canonical(scope):
 
 def fragment(scope):
     scope=canonical(scope)
-    key=ref(IDS[0],"/result/receipt/actual/cache/key")
+    key=ref(IDS[0],"/receipt/actual/cache/key")
     args=({"task":scope["task"],"stage":scope["stage"]},{"cacheKey":key},
-          {"cacheKey":key,"expectedRecord":ref(IDS[1],"/result/record")},{"cacheKey":key},
+          {"cacheKey":key,"expectedRecord":ref(IDS[1],"/record")},{"cacheKey":key},
           {"task":scope["task"],"stage":scope["stage"]})
     return [step(identity,scope["role"],"nativeTask",operation=operation,hostBinding=scope["bindings"][operation],**fields)
             for identity,operation,fields in zip(IDS,OPS,args)]

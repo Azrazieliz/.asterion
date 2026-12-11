@@ -20,6 +20,7 @@ CONSTRUCTION = TRUST | {"/path", "/signingKeyFile", "/construct", "/edit", "/nam
     "/profile", "/nexusOriginals", "/maximumCandidateBytes"}
 HOST_METHODS = {
     "projectionCache": frozenset(),
+    "nativeRendererCache": frozenset(),
     "nativeTask": TRUST | {"/journal", "/files", "/schedulerPolicy", "/taskGrant", "/executionAuthorized", "/worker"},
     "nativeConstruct": CONSTRUCTION,
     "nativeStageCandidate": CONSTRUCTION | {"/stagingPath", "/baseFile"},
@@ -49,6 +50,7 @@ HOST_METHODS = {
 }
 OPERATIONS = {
     "projectionCache": {"state", "evict"},
+    "nativeRendererCache": {"state", "evict"},
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage",
         "submit", "pause", "cancel", "invalidate", "invalidateSource", "resume", "recover", "run", "cacheState", "evictCache"},
     "nativeConstruct": {None}, "nativeStageCandidate": {None}, "nativePublishCandidate": {None}, "nativeMaterializePortable": {None},
@@ -74,6 +76,7 @@ OPERATIONS = {
 }
 READ_ONLY = {
     "projectionCache": {"state"},
+    "nativeRendererCache": {"state"},
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage", "cacheState"},
     "nativeTransaction": {"coherentState", "coherentHistorical", "state", "inspect", "proposalDigest", "prepared",
         "coordinatorDecision", "completion", "coordinatorDelivery"},
