@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
+  "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3469,6 +3469,80 @@
           "native/src/native_learning_observation.rs"
         ],
         "verification": "Authored shared-input and disallowed side-binding tests. No initial revisions materialized, experiment performed or promotion attempted."
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1301": {
+    "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+    "baseline": "fe6e6e95a0a3261cb9f5fe8fc615c09a1bbad3d9",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Parsed 15 changed Python sources without importing modules or running tests; exact unique patch anchors and Git tree were verified.",
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "One exact scoped preparation window inventory tracks staged and retained physical bytes. Direct-color BMP window conversion decodes only selected pixel codes and still authenticates every original byte.",
+        "source": [
+          "native/src/native_corpus_prepared_cache.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_corpus_acquisition.rs",
+          "native/src/owned_bmp_conditioning.rs"
+        ],
+        "limit": "Future scale/pressure measurements and other producer paths remain; no source bandwidth reduction claimed."
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Independent K06 original STEP and CUBICSPLINE whole cells reach signed-clock verification without invented fit samples. Mixed-domain E04 can independently verify simultaneous isolated frictionless contact pivots with whole-cell finite pair evidence.",
+        "source": [
+          "asterion/knowledge_motion_native_affine_fit.py",
+          "asterion/knowledge_motion_native_finite.py",
+          "native/src/owned_mechanics_interval.rs",
+          "native/src/owned_mechanics_viscous.rs"
+        ],
+        "limit": "General coupled/frictional contact and independently generated Character clinical anatomy remain open."
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "An independently live receiver can reuse exact signed sibling original bytes under its own work root, grant, original identity and lease; the optional no-copy transfer is bounded and replay-safe.",
+        "source": [
+          "native/src/native_nexus_corpus.rs",
+          "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+          "native/android/src/org/asterion/runtime/PackageView.java"
+        ],
+        "limit": "Nexus multi-selection caller, full shared-corpus reuse and autonomous population remain open."
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "D12 now binds ordinary pinned E06 speech and singing, read-only exact K01 articulation, independently decoded complete matching PCM24 WAV/FLAC, and signed pitch, timing and tract evidence. G11 retains the actual independently reopened D23 child bytes in the durable trial.",
+        "source": [
+          "asterion/owned/d12_voice_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/g11_clean_creator.py",
+          "asterion/owned/g11_clean_writing.py"
+        ],
+        "limit": "Independent phonetic/audio alignment, identity/listening cohorts and complete D/G source still open. No empirical acceptance."
+      },
+      {
+        "scope": "E01/E02 refinement",
+        "outcome": "Physical E02 reflection honors normal-map mirror parity without changing scalar fields. Governed owned visual flow learning receives actual decoded predicted-endpoint protected-region gradients and rejects contradictory pairs.",
+        "source": [
+          "native/src/owned_transport_fields.rs",
+          "asterion/owned/training.py"
+        ],
+        "limit": "Native device optimizer and artistic quality unverified; complete named refinement equivalence not assumed."
+      },
+      {
+        "scope": "Acquired bundle staging",
+        "outcome": "Signed neutral staging verifies each whole acquired parameter and each emitted native span from one bounded open-file pass; the writer still verifies each span on materialization.",
+        "source": [
+          "asterion/owned/package.py",
+          "tests/test_owned_parameter_staging.py"
+        ],
+        "limit": "No initial operative files or weights were fabricated or materialized."
       }
     ]
   }

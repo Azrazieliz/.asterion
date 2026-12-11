@@ -218,5 +218,11 @@
     "mayAdvancePin": false,
     "finalPin": null,
     "acquisitionBatch": "SDK accepts separately opened exact E09 sessions for existing authorized job IDs; Nexus multi-selection/isolated-open integration and execution not observed."
+  },
+  "connectedSourceCorrections20261211_1301": {
+    "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "acquisition": "Existing SDK can offer an exact still-live sibling original; partner caller still has to supply the separately authorized isolated sessions."
   }
 }

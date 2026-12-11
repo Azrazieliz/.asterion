@@ -21454,6 +21454,17 @@
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "note": "Narrow connected corrections with authored checks update the source frontier. No whole normative row or device gate is closed by this batch."
+    },
+    "connectedSourceCorrections20261211_1301": {
+      "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+      "sourceComplete": false,
+      "remainingPartial": {
+        "requirements": 85,
+        "architectureDecisions": 80,
+        "annexA": 78
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "note": "Connected obligations advanced; this does not discharge complete normative rows or acceptance gates."
     }
   },
   "last_remote_preservation": {

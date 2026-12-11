@@ -96,6 +96,18 @@
           "native/src/native_acquisition_storage.rs"
         ],
         "verification": "Authored canonical-byte and restore-on-failure cache regression, plus exact retention/accounting coverage. Full signed history verification still runs; durable shared-corpus scaling remains open."
+      },
+      "connectedSourceCorrections20261211_1301": {
+        "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+        "scope": "ASRC-007",
+        "outcome": "One exact scoped preparation window inventory tracks staged and retained physical bytes. Direct-color BMP window conversion decodes only selected pixel codes and still authenticates every original byte.",
+        "source": [
+          "native/src/native_corpus_prepared_cache.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_corpus_acquisition.rs",
+          "native/src/owned_bmp_conditioning.rs"
+        ],
+        "limit": "Future scale/pressure measurements and other producer paths remain; no source bandwidth reduction claimed."
       }
     },
     {
@@ -231,6 +243,18 @@
           "tests/test_native_knowledge_reconstruction.py"
         ],
         "verification": "Authored native admission fixture for verified handle, source-roster and byte boundaries. This does not establish autonomous anatomical inference, independent quality, arbitrary visibility reconstruction or all geometry/contact source."
+      },
+      "connectedSourceCorrections20261211_1301": {
+        "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+        "scope": "ASRC-008",
+        "outcome": "Independent K06 original STEP and CUBICSPLINE whole cells reach signed-clock verification without invented fit samples. Mixed-domain E04 can independently verify simultaneous isolated frictionless contact pivots with whole-cell finite pair evidence.",
+        "source": [
+          "asterion/knowledge_motion_native_affine_fit.py",
+          "asterion/knowledge_motion_native_finite.py",
+          "native/src/owned_mechanics_interval.rs",
+          "native/src/owned_mechanics_viscous.rs"
+        ],
+        "limit": "General coupled/frictional contact and independently generated Character clinical anatomy remain open."
       }
     },
     {
@@ -402,6 +426,17 @@
           "native/src/native_nexus_corpus.rs"
         ],
         "verification": "Authored roster identity, distinct session and ready-job cursor fixtures. Needs an actual Nexus batch caller and authorized curricula; shared original byte reuse, durable batch and autonomous population remain open. Authored registry guard and same-path renewal regression."
+      },
+      "connectedSourceCorrections20261211_1301": {
+        "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+        "scope": "ASRC-012",
+        "outcome": "An independently live receiver can reuse exact signed sibling original bytes under its own work root, grant, original identity and lease; the optional no-copy transfer is bounded and replay-safe.",
+        "source": [
+          "native/src/native_nexus_corpus.rs",
+          "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+          "native/android/src/org/asterion/runtime/PackageView.java"
+        ],
+        "limit": "Nexus multi-selection caller, full shared-corpus reuse and autonomous population remain open."
       }
     },
     {
@@ -558,6 +593,18 @@
           "tests/test_wp04_d10_qualification.py"
         ],
         "verification": "Authored substitutions, withheld and detached timeline probes. No original cohort executed or acceptance gate closed."
+      },
+      "connectedSourceCorrections20261211_1301": {
+        "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+        "scope": "ASRC-013",
+        "outcome": "D12 now binds ordinary pinned E06 speech and singing, read-only exact K01 articulation, independently decoded complete matching PCM24 WAV/FLAC, and signed pitch, timing and tract evidence. G11 retains the actual independently reopened D23 child bytes in the durable trial.",
+        "source": [
+          "asterion/owned/d12_voice_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/g11_clean_creator.py",
+          "asterion/owned/g11_clean_writing.py"
+        ],
+        "limit": "Independent phonetic/audio alignment, identity/listening cohorts and complete D/G source still open. No empirical acceptance."
       }
     }
   ],
@@ -1741,6 +1788,11 @@
     },
     "connectedSourceCorrections20261211_1232": {
       "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1301": {
+      "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
