@@ -253,7 +253,7 @@ impl NativeSession{
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: actual E09 journal owner")?.clone();
         let mut state=if operation=="start"{
             let request=&q["request"];
-            if request.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"target"|"derivative"|"identity"|"mode"|"objective"|"evidence"|"obligations"|"operation"|"reconstructionOperation"|"acquisitionJob"|"expectedAcquisitionRequest"|"seed"))){
+            if request.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"target"|"derivative"|"identity"|"mode"|"objective"|"evidence"|"evidenceSelection"|"obligations"|"operation"|"reconstructionOperation"|"acquisitionJob"|"expectedAcquisitionRequest"|"seed"))){
                 return Err("E_PERMISSION: a construction request may select semantics, never host paths, keys or policy".into());
             }
             let target=target(&configuration,request)?;let derivative=operative::field(request,"derivative")?;Profile::parse(derivative)?;
@@ -268,6 +268,11 @@ impl NativeSession{
                 return Err("E_PERMISSION: owned full-file construction receives only declared semantic objectives".into());
             }
             if request["acquisitionJob"].is_string()==request["operation"].is_string(){return Err("E_TYPE: choose one actual complete-file operation or one completed owned acquisition job".into());}
+            let automatic=request["evidenceSelection"]=="automatic";
+            if !request["evidenceSelection"].is_null()&&(!automatic||request["acquisitionJob"].is_string()||
+                request["evidence"].as_array().is_none_or(|rows|!rows.is_empty())||target["reuseCandidate"].is_object()){
+                return Err("E_PERMISSION: automatic evidence replaces manual input selection only for a new direct construction".into());
+            }
             if let Some(expected)=request.get("expectedAcquisitionRequest").filter(|value|!value.is_null()){
                 if !request["acquisitionJob"].is_string(){return Err("E_SCOPE: acquisition request binding requires its exact job".into());}
                 Digest::from_str(expected.as_str().ok_or("E_TYPE: exact acquisition request digest")?)?;
@@ -279,6 +284,17 @@ impl NativeSession{
                 self.creator_recover_publication(&configuration,&mut current,b)?;self.creator_restore_view(&configuration,&mut current,b,&cancel)?;
                 return summary(&current,b);
             }
+            // The unsigned request digest identifies the invariant intent, not
+            // the time a live lease happened to be available. The resolved
+            // request is signed within the same durable work state and never
+            // opportunistically reselected after interruption.
+            let mut resolved=None;
+            if automatic{
+                let mut selected=request.clone();
+                selected["evidence"]=json!(self.creator_select_automatic_evidence(configuration,target,request,b)?);
+                resolved=Some(selected);
+            }
+            let request=resolved.as_ref().unwrap_or(request);
             let(plan,plan_digest)=self.creator_plan(&configuration,request,b)?;
             let mut initial=json!({"schema":"asterion.native-creator/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,
                 "request":request,"requestDigest":digest,"planDigest":plan_digest,"plan":plan,"phase":if target["reuseCandidate"].is_object(){"retained"}else{"construction"},"sequence":0,"observations":[],"inspection":[],"attempt":0});

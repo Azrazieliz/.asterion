@@ -80,6 +80,157 @@ fn creator_observation_source(actual:&Value,source:&Value,info:&Value,modality:&
     }
     Ok(())
 }
+// An opt-in opening-host recipe names a bounded roster of already granted
+// candidates per role. E09 determines the actual distinct eligible originals;
+// this never obtains read/construction rights from metadata or changes scope.
+fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivative:&str, now:u64,
+    mut observable:impl FnMut(&Value,&mut Budget<'_>)->Result<bool>, b:&mut Budget<'_>)->Result<Vec<&'a str>>{
+    if recipe.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"derivative"|"roles")))||
+        recipe["derivative"]!=derivative{
+        return Err("E_PERMISSION: automatic Creator evidence must be scoped to the exact target and derivative".into());
+    }
+    let roles=recipe["roles"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=16)
+        .ok_or("E_RESOURCE: bounded automatic Creator evidence roles")?;
+    let sources=configuration["evidence"].as_object().ok_or("E_PERMISSION: automatic Creator requires actual original grants")?;
+    let protected=configuration["protectedGroups"].as_array().ok_or("E_PERMISSION: independent evidence groups must be explicit")?;
+    let mut families=BTreeSet::new();
+    let mut slots:Vec<usize>=Vec::new();
+    let mut pools=Vec::new();
+    for rule in roles{
+        b.branch()?;
+        if rule.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"role"|"kind"|"modality"|"count"|"candidates"))){
+            return Err("E_SCHEMA: typed automatic Creator evidence role".into());
+        }
+        let role=operative::field(rule,"role")?;
+        let kind=operative::field(rule,"kind")?;
+        let modality=rule["modality"].as_str();
+        if role.len()>128||role.chars().any(char::is_control)||!families.insert(role)||
+            !matches!((kind,modality),("original-media",Some("image"|"audio"|"video"|"geometry"|"text"|"character-calibrated-original"))|
+                ("native-record"|"retained-methodology-candidate",None))||
+            (modality.is_none()&&!rule["modality"].is_null()){
+            return Err("E_SCHEMA: distinct automatic Creator evidence role and actual source type required".into());
+        }
+        let count=rule["count"].as_u64().filter(|n|*n>0&&*n<=64).ok_or("E_RESOURCE: finite automatic evidence role count")? as usize;
+        if slots.len()+count>64{return Err("E_RESOURCE: finite automatic evidence selection extent".into());}
+        let mut pool=BTreeMap::<&str,&str>::new();
+        let candidates=rule["candidates"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=256)
+            .ok_or("E_RESOURCE: bounded existing grants per automatic evidence role")?;
+        for entry in candidates{
+            b.branch()?;
+            let candidate=entry.as_str().ok_or("E_SCHEMA: actual automatic evidence grant key")?;
+            let declared=sources.get(candidate).ok_or("E_PERMISSION: automatic candidate is outside the opening evidence grant")?;
+            if declared["kind"]!=kind||modality.is_some_and(|value|declared["modality"]!=value){continue;}
+            if !creator_auto_rights(declared,now)||!observable(declared,b)?{continue;}
+            let granted=actual_source(configuration,candidate,now)?;
+            let groups=creator_construction_groups(granted,&[],b)?;
+            let mut withheld=false;
+            for group in groups{ for blocked in protected{ b.branch()?;withheld|=&group==blocked; } }
+            if withheld{continue;}
+            let root=creator_granted_evidence_root(granted)?;
+            // Aliases may carry different provenance, but must never increase
+            // the number of usable distinct original slots.
+            let keep=pool.entry(root).or_insert(candidate);
+            if candidate<*keep{*keep=candidate;}
+        }
+        if pool.len()<count{return Err(format!("E_EVIDENCE: insufficient authorized distinct originals for automatic role {role}").into());}
+        slots.extend(std::iter::repeat(pools.len()).take(count));pools.push(pool);
+    }
+    // Assign distinct actual roots globally. An augmenting path preserves a
+    // narrower later role instead of exhausting its only source on an earlier
+    // broad role. This is eligibility matching, not grade or identity proof.
+    fn assign<'a>(slot:usize, slots:&[usize], pools:&[BTreeMap<&'a str,&'a str>], seen:&mut BTreeSet<&'a str>,
+        used:&mut BTreeMap<&'a str,usize>, b:&mut Budget<'_>)->Result<bool>{
+        for root in pools[slots[slot]].keys().copied(){
+            b.branch()?;
+            if !seen.insert(root){continue;}
+            let prior=used.get(root).copied();
+            if match prior{None=>true,Some(other)=>assign(other,slots,pools,seen,used,b)?}{
+                used.insert(root,slot);return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    let mut used=BTreeMap::new();
+    for slot in 0..slots.len(){
+        if !assign(slot,&slots,&pools,&mut BTreeSet::new(),&mut used,b)?{
+            return Err("E_EVIDENCE: automatic evidence roles cannot be filled with nonduplicated exact originals".into());
+        }
+    }
+    let mut selected:BTreeMap<&str,&str>=BTreeMap::new();
+    let mut ordered=vec!["";slots.len()];
+    for (root,slot) in used{
+        let key=pools[slots[slot]][root];
+        selected.insert(root,key);ordered[slot]=key;
+    }
+    // Container companion bindings are retained exactly, not converted into
+    // an inferred schedule and not counted as another original slot.
+    let mut companions=Vec::new();
+    for key in selected.values(){
+        if let Some(clock)=sources[*key].get("clockEvidence"){
+            let exact=operative::field(clock,"source")?;
+            let row=actual_source(configuration,exact,now)?;
+            if row["kind"]!="native-record"||row.get("clockEvidence").is_some(){
+                return Err("E_EVIDENCE: automatic container requires its exact independent native clock".into());
+            }
+            creator_construction_groups(row,protected,b)?;
+            companions.push((creator_granted_evidence_root(row)?,exact));
+        }
+    }
+    for (root,key) in companions{
+        match selected.entry(root){
+            std::collections::btree_map::Entry::Vacant(slot)=>{slot.insert(key);ordered.push(key);},
+            std::collections::btree_map::Entry::Occupied(slot) if *slot.get()==key=>{},
+            _=>return Err("E_EVIDENCE: automatic clock binding conflicts with an original alias".into()),
+        }
+    }
+    if selected.len()>64{return Err("E_RESOURCE: complete automatic evidence selection including companion clocks".into());}
+    Ok(ordered)
+}
+fn creator_auto_rights(source:&Value, now:u64)->bool{
+    source["purposes"].as_array().is_some_and(|rows|rows.iter().any(|value|value=="construct_owned_file"))&&
+        source["notBefore"].as_u64().is_some_and(|time|time<=now)&&source["expires"].as_u64().is_some_and(|time|time>now)&&
+        source["rightsReceipt"].as_str().is_some_and(|text|!text.is_empty())
+}
+
+impl NativeSession{
+    pub(super) fn creator_select_automatic_evidence(&self,configuration:&Value,target:&Value,request:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
+        let operation=operative::field(request,"operation")?;
+        let derivative=operative::field(request,"derivative")?;
+        let profile=self.creator_profile(b)?;
+        let data=&profile["payload"]["data"];
+        if data["portableProviderOperations"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|item|item==operation))||
+            !self.source.reader.manifest().manifest.exports.contains_key(operation){
+            return Err("E_PERMISSION: automatic evidence must serve this E09 revision's actual constructor".into());
+        }
+        let recipe=target["automaticEvidence"].get(operation).ok_or("E_PERMISSION: exact target has no automatic evidence recipe for this constructor")?;
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let observable=|source:&Value,b:&mut Budget<'_>|->Result<bool>{
+            if source["kind"]=="retained-methodology-candidate"{return Ok(derivative=="K02");}
+            if source["kind"]!="original-media"{return Ok(true);}
+            if source["bytes"].as_u64().is_none_or(|bytes|bytes==0||bytes>configuration["maximumEvidenceBytes"].as_u64().unwrap_or(0)){
+                return Ok(false);
+            }
+            let modality=source["modality"].as_str().unwrap_or("");
+            if modality=="character-calibrated-original"{
+                if derivative!="K01"||!matches!(source["mime"].as_str(),Some("application/json"|"image/png")){return Ok(false);}
+                let identity=operative::field(request,"identity")?;
+                let mut matching=0usize;
+                for row in data["characterMetricOriginalInputs"][identity].as_array().into_iter().flatten(){
+                    b.branch()?;
+                    if row["sha256"]==source["sha256"]&&["namespace","revision","object"].into_iter()
+                        .all(|key|row["handle"][key]==source["resource"][key]){matching+=1;}
+                }
+                return Ok(matching==1);
+            }
+            let Some(enrollment)=data["observationOperations"][modality].as_array()else{return Ok(false);};
+            let selected=source["observationOperation"].as_str().filter(|name|enrollment.iter().any(|entry|entry==*name))
+                .or_else(||if source["observationOperation"].is_null()&&enrollment.len()==1{enrollment[0].as_str()}else{None});
+            Ok(selected.is_some_and(|name|self.source.reader.manifest().manifest.exports.contains_key(name)))
+        };
+        Ok(creator_auto_selection(configuration,recipe,derivative,now,observable,b)?.into_iter().map(str::to_owned).collect())
+    }
+}
+
 fn safe_observations(value:&Value,remaining:&mut usize)->Result<()>{
     *remaining=remaining.checked_sub(1).ok_or("E_RESOURCE_EXHAUSTED: actual perception result tree")?;
     match value{
@@ -855,6 +1006,28 @@ fn actual_roots(evidence:&Value)->Result<BTreeSet<String>>{
         let mut roots=BTreeSet::new();
         assert!(creator_retain_evidence_root(&original,&mut roots).is_ok());
         assert!(creator_retain_evidence_root(&other,&mut roots).is_err());
+    }
+    #[test]fn automatic_evidence_fills_intersecting_roles_without_crossing_grants_or_partitions(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let owner=NamespaceId::mint().unwrap();
+        let object=SemanticId::mint(owner).unwrap().to_string();
+        let make=|digest:&str,work:&str|json!({"kind":"original-media","modality":"text","sha256":digest.repeat(32),
+            "resource":{"namespace":owner.to_string(),"revision":"01".repeat(32),"object":object},
+            "groups":["allowed"],"provenance":{"sourceWork":work},"rightsReceipt":"owner-test-grant",
+            "purposes":["construct_owned_file"],"notBefore":0,"expires":20});
+        let configuration=json!({"protectedGroups":["held-out"],"evidence":{
+            "alpha":make("ab","one"),"alias":make("ab","one"),"beta":make("cd","two"),"held":make("ff","held-out")
+        }});
+        let mut recipe=json!({"derivative":"E07","roles":[
+            {"role":"general-text","count":1,"kind":"original-media","modality":"text","candidates":["alpha","beta","held"]},
+            {"role":"specific-source","count":1,"kind":"original-media","modality":"text","candidates":["alias"]}
+        ]});
+        assert_eq!(creator_auto_selection(&configuration,&recipe,"E07",5,|_,_|Ok(true),&mut b).unwrap(),["beta","alias"]);
+        assert!(creator_auto_selection(&configuration,&recipe,"E07",20,|_,_|Ok(true),&mut b).is_err());
+        recipe["roles"][0]["candidates"]=json!(["alpha","held"]);
+        assert!(creator_auto_selection(&configuration,&recipe,"E07",5,|_,_|Ok(true),&mut b).is_err());
+        recipe["roles"][0]["candidates"]=json!(["not-granted"]);
+        assert!(creator_auto_selection(&configuration,&recipe,"E07",5,|_,_|Ok(true),&mut b).is_err());
     }
     #[test]fn original_observer_cannot_replace_the_granted_raw_source(){
         let source=json!({"resource":{"object":"actual"},"embeddedImage":2});

@@ -294,7 +294,11 @@ impl NativeSession{
             let mut controls=vec![json!({"id":"target","label":"Destination","type":"choice","options":targets.iter().map(|(key,target)|json!({"value":key,"label":target["title"].as_str().unwrap_or(key)})).collect::<Vec<_>>(),"default":targets.keys().next()}),
                 json!({"id":"identity","label":"Name or existing canonical identity","type":"text","default":""}),
                 json!({"id":"mode","label":"Construction","type":"choice","options":[{"value":"original","label":"Create original knowledge or intelligence"},{"value":"reconstruction","label":"Reconstruct from the selected evidence"}],"default":"original"})];
+
             let mut acquisitions=vec![json!({"value":"direct","label":"Build from selected evidence"})];
+            if targets.values().any(|target|target["automaticEvidence"].get(operation).is_some()){
+                acquisitions.push(json!({"value":"automatic","label":"Find suitable authorized evidence"}));
+            }
             for(key,target)in &targets{
                 if let Some(routes)=target["completedAcquisitions"].as_object(){for(name,route)in routes{
                     b.branch()?;
@@ -329,7 +333,7 @@ impl NativeSession{
         if action["inputs"]["target"].as_str().is_some_and(|fixed|fixed!=selected){return Err("E_PERMISSION: construction target conflicts with the signed action".into());}
         if let Some(value)=supplied.get("acquisition").filter(|value|!value.is_null()){
             let key=value.as_str().ok_or("E_TYPE: actual Creator acquisition option")?;
-            if key!="direct"{
+            if !matches!(key,"direct"|"automatic"){
                 let mut choice=None;
                 for(name,route)in target["completedAcquisitions"].as_object().into_iter().flatten(){
                     b.branch()?;
@@ -360,15 +364,26 @@ impl NativeSession{
             .ok_or("E_TYPE: actual new or existing entity identity required")?;
         if target["canonicalIdentity"].as_str().is_some_and(|canonical|canonical!=identity){return Err("E_IDENTITY: construction cannot rename the granted canonical entity".into());}
         let mode=supplied.get("mode").and_then(Value::as_str).unwrap_or("original");
-        let instruction=supplied.get("instruction").and_then(Value::as_str).ok_or("E_TYPE: actual construction goal")?;
+
+        let automatic=supplied.get("acquisition").is_some_and(|value|value=="automatic");
+        let instruction=supplied.get("instruction").filter(|value|!value.is_null()).map(|value|
+            value.as_str().ok_or("E_TYPE: actual construction goal")).transpose()?;
         let mut selected_evidence=BTreeSet::new();
         if let Some(values)=supplied.get("evidence").and_then(Value::as_array){for value in values{selected_evidence.insert(value.as_str().ok_or("E_TYPE: exact authorized evidence key")?.to_owned());}}
         for(key,value)in supplied{if let Some(source)=key.strip_prefix("evidence:"){if value==true{selected_evidence.insert(source.into());}}}
         for source in &selected_evidence{if configuration["evidence"].get(source).is_none(){return Err("E_PERMISSION: selected original is outside the opening host evidence grant".into());}}
         let mut objective=target["objectiveDefaults"].clone();if !objective.is_object(){return Err("E_PERMISSION: the host has not bound the actual target's native contract and export policy".into());}
-        objective["namespace"]=target["namespace"].clone();objective["identity"]=json!(identity);objective["goals"]=json!({"instruction":instruction});objective["original"]=json!(mode=="original");
+        objective["namespace"]=target["namespace"].clone();objective["identity"]=json!(identity);objective["original"]=json!(mode=="original");
+        if let Some(instruction)=instruction.filter(|text|!automatic||!text.trim().is_empty()){
+            objective["goals"]=json!({"instruction":instruction});
+        }else if !automatic||objective["goals"].as_object().is_none_or(|value|value.is_empty()){
+            return Err("E_TYPE: actual construction goal or authorized target defaults required".into());
+        }
         let mut request=json!({"target":selected,"derivative":derivative,"identity":identity,"mode":mode,"objective":objective,"evidence":selected_evidence,
             "obligations":target["obligations"],"operation":operation});
+        if automatic{
+            request["evidenceSelection"]=json!("automatic");
+        }
         if let Some(fitter)=action.get("reconstructionOperation").filter(|value|value.is_string()){request["reconstructionOperation"]=fitter.clone();}
         request["seed"]=supplied.get("seed").filter(|value|!value.is_null()).cloned().unwrap_or(json!(operative::digest("native-creator-action-seed",&json!({
             "source":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],"request":request}))?));
