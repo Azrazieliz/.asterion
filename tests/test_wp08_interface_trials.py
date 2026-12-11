@@ -152,6 +152,33 @@ class NativeInterfaceAllocation(unittest.TestCase):
         with self.assertRaises(OwnedFault):
             role_inventory_observation(step, result, Meter())
 
+    def test_g17_writing_passage_needs_a_literal_read_and_live_context_change(self):
+        from asterion.owned.wp08_g17_allocation import profile_actions, action_matches, _e07_passage_witness
+        authority=self.files()["E07"];path="/payload/text";digest="d"*64;literal="🦉e\u0301"
+        select={"method":"nativeText","operation":"select","object":"retained-work","textPath":path,
+                "sha256":digest,"start":1,"end":4,"text":literal}
+        methods=profile_actions("E07")["passage-selection"]
+        self.assertTrue(action_matches("passage-selection",select,methods))
+        self.assertFalse(action_matches("passage-selection",{**select,"method":"derivativeSelect"},methods))
+        self.assertFalse(action_matches("passage-selection",{**select,"text":"🦉é"},methods))
+        read={"method":"nativeText","operation":"read","object":"retained-work","textPath":path,"sha256":digest}
+        requests={"before":{"method":"viewState"},"read":read,"select":select,"after":{"method":"viewState"}}
+        handle={**authority,"object":"retained-work","textRange":{"path":path,"sha256":digest,"start":1,"end":4,"text":literal,
+                 "links":[{"path":"/payload/passages/0","kind":"passage","start":0,"end":5,"native":{"speaker":"Narrator"}}]}}
+        page={"object":"retained-work","textPath":path,"sha256":digest,"offsetUnit":"unicode-scalar","start":0,"end":5,
+              "text":"A"+literal+"B"}
+        observations=[{"step":"read","path":"/"+key,"value":value} for key,value in page.items()]
+        observations.append({"step":"select","path":"/selection","value":handle})
+        changes=[{"before":"before","after":"after","path":"/selected","beforeValue":None,"afterValue":handle}]
+        def witness(obs=observations, delta=changes):
+            return _e07_passage_witness("select",requests,requests,obs,delta,authority,authority["revision"])
+        self.assertTrue(witness())
+        self.assertFalse(witness(delta=[]))
+        self.assertFalse(witness(obs=observations[-1:]))
+        self.assertFalse(witness(delta=[{**changes[0],"beforeValue":handle}]))
+        self.assertFalse(witness(obs=observations[:-1]+[{**observations[-1],"value":{**handle,
+            "textRange":{**handle["textRange"],"links":[]}}}]))
+
     def test_interface_media_membership_rejects_repeated_actual_handle(self):
         from asterion.owned.conformance import Artifact
         from asterion.owned.wp08_interface_trials import actual_artifact_membership

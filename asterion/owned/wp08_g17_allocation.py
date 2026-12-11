@@ -85,7 +85,7 @@ ADDITIONAL={
     "E04":{"frame-inspection":{"mediaSeek","viewImage","nativeRetainedAnimationCorrection"},"motion-phase-contact":SELECT | STUDY,"synchronized-comparison":{"mediaCompare"},"long-planar-correction":{"nativeRetainedAnimationCorrection"},"spatial-correction":{"nativeRetainedSpatialAnimationCorrection"}},
     "E05":{"non-musical-sound":INVOKE,"waveform-spectrum":ANALYSIS,"arrangement-comparison":STUDY},
     "E06":{"speech":INVOKE,"singing":INVOKE,"phoneme-note-alignment":SELECT | ANALYSIS,"timing-pitch-spectrum":ANALYSIS,"voice-comparison":STUDY},
-    "E07":{"passage-selection":SELECT | {"viewEditorial"},"alternative-passages":STUDY | {"viewEditorial"},"continuity":{"viewEditorial","viewSelect","nativeQuery"}},
+    "E07":{"passage-selection":{"nativeText"},"alternative-passages":STUDY | {"viewEditorial"},"continuity":{"viewEditorial","viewSelect","nativeQuery"}},
     "E08":{"source-region-overlay":{"viewSelect","derivativeSelect","imagePick","viewRecognitionEvidence"},"hypotheses":{"viewSelect","derivativeSelect","viewRecognitionEvidence","nativeRecognitionCorrection"},"uncertainty":SELECT | {"viewRecognitionEvidence"},"cross-reference":{"viewRecognitionEvidence","nativeQuery","characterGraphMatch"},"scoped-reinspection":{"derivativeTask"}},
     "E09":{"original-construction":{"nativeOriginalCharacter","nativeCreator"},"reconstruction":{"nativeCreator"},"created-file-content":{"nativeConstructedView","derivativeSelect"},"evidence-conflicts":{"nativeCreator","nativeResearch"},"source-inventory":{"nativeOriginalCharacter"}},
 }
@@ -203,9 +203,80 @@ def e08_witness_path(action, call, path, value):
     return branch("/assignments") or branch("/relations")
 
 
+def _e07_passage_request(call):
+    start, end, text = (call.get(name) for name in ("start", "end", "text"))
+    obj = call.get("object")
+    return (call.get("method") == "nativeText" and call.get("operation") == "select"
+            and (isinstance(obj, str) and bool(obj) or isinstance(obj, dict)
+                 and set(obj) == {"observedStep", "pointer"} and isinstance(obj.get("observedStep"), str)
+                 and obj.get("observedStep") and _matches(r"/[^/]+(?:/[^/]+)*", obj.get("pointer")))
+            and _matches(r"/[^/]+(?:/[^/]+)*", call.get("textPath"))
+            and _matches(r"[0-9a-f]{64}", call.get("sha256"))
+            and type(start) is int and type(end) is int and 0 <= start < end
+            and isinstance(text, str) and 0 < len(text) == end - start <= 8192
+            and not any(0xD800 <= ord(char) <= 0xDFFF for char in text)
+            and call.get("ask", False) is False and call.get("prepareRevision", False) is False)
+
+
+def _e07_passage_witness(name, scope, requests, observations, changes, file_pin, revision):
+    """The same native action used by the accessible passage picker must
+    select a literal from a read of this exact object and change live context.
+    Source semantics are witnessed separately from later physical UI use.
+    """
+    call = requests[name]
+    observed_values = {(row["step"], row["path"]): row["value"] for row in observations}
+    handle = observed_values.get((name, "/selection"))
+    if not isinstance(handle, dict) or handle.get("namespace") != file_pin["namespace"]:
+        return False
+    if isinstance(revision, str) and handle.get("revision") != revision:
+        return False
+    obj = handle.get("object")
+    if not isinstance(obj, str) or not obj or isinstance(call["object"], str) and obj != call["object"]:
+        return False
+    selected = handle.get("textRange")
+    if not isinstance(selected, dict) or selected.get("path") != call["textPath"] or any(
+            selected.get(key) != call[key] for key in ("sha256", "start", "end", "text")):
+        return False
+    links = selected.get("links")
+    if not isinstance(links, list) or not any(
+            isinstance(link, dict) and isinstance(link.get("kind"), str) and bool(link["kind"])
+            and _matches(r"/[^/]+(?:/[^/]+)*", link.get("path"))
+            and type(link.get("start")) is int and type(link.get("end")) is int
+            and link["start"] < call["end"] and link["end"] > call["start"] and link["end"] > link["start"]
+            and link.get("native") not in (None, {}, [], "")
+            for link in links):
+        return False
+    positions = {step: index for index, step in enumerate(scope)}
+    for reader in list(scope)[:positions[name]]:
+        read = requests[reader]
+        if (read.get("method") != "nativeText" or read.get("operation", "read") != "read"
+                or read.get("object") != call["object"] or read.get("textPath") != call["textPath"]
+                or read.get("sha256") != call["sha256"]):
+            continue
+        page = {key: observed_values.get((reader, "/" + key)) for key in ("object", "textPath", "sha256", "offsetUnit", "start", "end", "text")}
+        if (page["object"] != obj or page["textPath"] != call["textPath"] or page["sha256"] != call["sha256"]
+                or page["offsetUnit"] != "unicode-scalar" or type(page["start"]) is not int or type(page["end"]) is not int
+                or not isinstance(page["text"], str) or page["end"] - page["start"] != len(page["text"])
+                or not 0 <= page["start"] <= call["start"] < call["end"] <= page["end"]):
+            continue
+        if page["text"][call["start"] - page["start"]:call["end"] - page["start"]] != call["text"]:
+            continue
+        return any(isinstance(change, dict) and change.get("path") == "/selected"
+                   and isinstance(change.get("before"), str) and change["before"] in positions
+                   and isinstance(change.get("after"), str) and change["after"] in positions
+                   and requests[change["before"]].get("method") == "viewState"
+                   and requests[change["after"]].get("method") == "viewState"
+                   and positions[change["before"]] < positions[name] < positions[change["after"]]
+                   and change.get("beforeValue") != handle and change.get("afterValue") == handle
+                   for change in changes)
+    return False
+
+
 def action_matches(action,call,methods):
     if call.get("method") not in methods:
         return False
+    if action == "passage-selection":
+        return _e07_passage_request(call)
     if action in E08_EVIDENCE_ACTIONS:
         return _e08_binding(action, call)
     if action in ACTION_PARAMETERS:
@@ -381,6 +452,11 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
         changes = row["changes"]
         if not isinstance(changes, list) or action in EFFECTS and not changes:
             fail("Actual effect requires separately observed before and after values", action=action)
+        if action == "passage-selection" and not any(
+                _e07_passage_witness(name, scope, requests, row["observations"], changes, pins[profile], revision)
+                for name in verified):
+            fail("Passage evidence needs the exact retained read, selected literal and semantic correspondence, and changed native context",
+                 action=action)
         positions = {name: i for i, name in enumerate(scope)}
         coverage[clause(profile,"action",action)]="G17/"+profile+"/all_annex_actions"
         if action in EFFECTS:
