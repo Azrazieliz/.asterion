@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "f1e7bd8b6189892f9d18f417b3b569eb1bf1fd62",
+  "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -5032,6 +5032,42 @@
           "native/src/native_learning_observation.rs",
           "asterion/owned/d18_paired_impact.py",
           "asterion/owned/d18_impact_gate.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1540": {
+    "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+    "baseline": "df73176e112d32bf7137bf46ba33f57b3ab169c7",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Exact Rust source, ancestry, scoped module registration and legacy integration anchors were inspected. No Rust compilation or authored storage regression was executed.",
+    "partial": {
+      "requirements": 82,
+      "architectureDecisions": 72,
+      "annexA": 76
+    },
+    "structural": {
+      "architectureDecisions": [
+        "A01",
+        "NCA-15"
+      ],
+      "annexA": [],
+      "scope": "literal connected structural source only, unexecuted"
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "New Nexus-only retained index frontiers now copy at most one fixed bounded tail roster block per page activation, rather than physically storing every intermediate full roster. Legacy full files are retained and selected first, each compact envelope reconstructs its exact signed canonical body and logical digest before owner proof, and one exclusive Work storage census admits immutable nodes, cursor staging and capacity. No torn cursor advance when admission fails.",
+        "limit": "Existing complete old physical frontiers are never retroactively pruned. Full canonical body verification still grows with current represented roster and is charged. Broader supported original-media census and real-device corpus qualification remain open.",
+        "source": [
+          "native/src/native_nexus_index_history.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_nexus_corpus.rs"
         ]
       }
     ]

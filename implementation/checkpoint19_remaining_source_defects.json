@@ -339,6 +339,16 @@
           "native/src/neutral_view/media.rs",
           "native/src/owned_video.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1540": {
+        "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+        "outcome": "New Nexus-only retained index frontiers now copy at most one fixed bounded tail roster block per page activation, rather than physically storing every intermediate full roster. Legacy full files are retained and selected first, each compact envelope reconstructs its exact signed canonical body and logical digest before owner proof, and one exclusive Work storage census admits immutable nodes, cursor staging and capacity. No torn cursor advance when admission fails.",
+        "remaining": "Existing complete old physical frontiers are never retroactively pruned. Full canonical body verification still grows with current represented roster and is charged. Broader supported original-media census and real-device corpus qualification remain open.",
+        "paths": [
+          "native/src/native_nexus_index_history.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_nexus_corpus.rs"
+        ]
       }
     },
     {
@@ -3074,6 +3084,24 @@
         "requirements": 82,
         "architectureDecisions": 74,
         "annexA": 76
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1540": {
+      "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 72,
+        "annexA": 76
+      },
+      "structural": {
+        "architectureDecisions": [
+          "A01",
+          "NCA-15"
+        ],
+        "annexA": [],
+        "scope": "literal connected structural source only, unexecuted"
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

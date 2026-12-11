@@ -2645,6 +2645,16 @@
         "conclusion": "Selective indexed loading/admission, bounded retained streams and task cancellation/replay/accounting are connected. Legacy construction/publication, every branch/read/codec/OS boundary and collection-scale per-file caller meter are not yet wholly reconciled.",
         "source_complete": false,
         "runtime_verified": false
+      },
+      "connectedSourceCorrections20261211_1540": {
+        "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+        "outcome": "New Nexus-only retained index frontiers now copy at most one fixed bounded tail roster block per page activation, rather than physically storing every intermediate full roster. Legacy full files are retained and selected first, each compact envelope reconstructs its exact signed canonical body and logical digest before owner proof, and one exclusive Work storage census admits immutable nodes, cursor staging and capacity. No torn cursor advance when admission fails.",
+        "remaining": "Existing complete old physical frontiers are never retroactively pruned. Full canonical body verification still grows with current represented roster and is charged. Broader supported original-media census and real-device corpus qualification remain open.",
+        "source": [
+          "native/src/native_nexus_index_history.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_nexus_corpus.rs"
+        ]
       }
     },
     {
@@ -13443,7 +13453,7 @@
         "native/src/owned_mechanics_rotation.rs",
         "native/src/scene_asset.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-01",
@@ -13456,16 +13466,26 @@
         "C19-RESUME-15"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/neutral/cbor.rs::Value; native/src/neutral/identity.rs::RevisionManifest::{type_root,owned_roots,exports}; native/src/native_snapshot.rs; asterion/owned/package.py::OwnedNeutralMaterializer; asterion/owned/package.py::OwnedNeutralMaterializer; native/src/native_task_cache.rs; native/src/operative/tasks.rs::{cache_call,cached_call}; native/src/owned_inference.rs",
-        "conclusion": "Owned model parameters travel with operative graphs; optional proven-pure caches remain separate. A complete authorized disposable cache/index deletion and exact-output rerun fixture is still missing.",
-        "source_complete": false,
+        "method": "literal controlling row and connected native source reconciliation",
+        "entrypoint_trace": "native/src/neutral/cbor.rs::Value; native/src/neutral/identity.rs::RevisionManifest; asterion/owned/package.py::OwnedNeutralMaterializer; native/src/owned_inference.rs; native/src/native_candidate_postings.rs",
+        "conclusion": "Mechanism-specific learned parameters materialize as exact owned chunks where used. Independent structured, knowledge and fixed native routes use their own signed native objects/operations without a common latent substrate. This closes only the optional mechanism-internal architectural rule; no assertion that all learned behavior exists or that the D20 real disposable-index deletion is closed.",
+        "source_complete": true,
         "runtime_verified": false,
         "dependent_requirement_keys": [
           "F05@706",
           "F11@712"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
+        "source_anchor": "aab8310204178392634897ff35f1a85f9e941820",
+        "independent_verification_route": [
+          "native/tests/owned_inference.rs",
+          "native/tests/neutral_documents.rs",
+          "tests/test_knowledge_portable.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1540": {
+        "scope": "literal structural selection only; empirical witness not executed",
+        "noEmpiricalClaim": true
       }
     },
     {
@@ -14500,18 +14520,29 @@
       "decision": "Immutable typed native chunks plus persistent semantic maps and a strictly checked portable locator allow exact ownership and selective reads.",
       "references": [],
       "sources": [],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "neutral::container::{Reader,Writer} -> typed chunks/portable locator -> merkle::MerkleMap get/range/update/verify_delta -> native_session::PackageSnapshot selective queries",
-        "conclusion": "Storage/selective/delta-verification source exists; complete central signature/history work admission, all bounded cache/retained-revision accounting and collection scenario source.",
-        "source_complete": false,
+        "method": "literal controlling row and connected native source reconciliation",
+        "entrypoint_trace": "native/src/neutral/container.rs::{Reader,Writer}; native/src/neutral/identity.rs::RevisionManifest; native/src/neutral/merkle.rs::{get,range,update,verify_delta}; native/src/native_snapshot.rs; asterion/owned/d21_portable_trials.py",
+        "conclusion": "The signed owner manifest and locator identify immutable typed bytes, verified bounded reads, and persistent AVL semantic roots. The actual native query and D21 empty-store materialized closure/missing-chunk routes distinguish self-contained authority from a locator-only copy. This does not close wider corpus ingestion, every historical performance budget, or empirical portability.",
+        "source_complete": true,
         "runtime_verified": false,
         "dependent_requirement_keys": [],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
+        "source_anchor": "aab8310204178392634897ff35f1a85f9e941820",
+        "independent_verification_route": [
+          "native/src/neutral/merkle.rs authored selective and missing-baseline test source",
+          "native/tests/neutral_documents.rs",
+          "tests/test_d21_portable_trials.py",
+          "tests/test_knowledge_portable.py"
+        ]
       },
-      "related_source_changes": []
+      "related_source_changes": [],
+      "connectedSourceCorrections20261211_1540": {
+        "scope": "literal structural selection only; empirical witness not executed",
+        "noEmpiricalClaim": true
+      }
     },
     {
       "id": "A02",
@@ -22458,6 +22489,24 @@
         "annexA": 76
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1540": {
+      "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 72,
+        "annexA": 76
+      },
+      "structural": {
+        "architectureDecisions": [
+          "A01",
+          "NCA-15"
+        ],
+        "annexA": [],
+        "scope": "literal connected structural source only, unexecuted"
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
   "last_remote_preservation": {
@@ -23496,6 +23545,24 @@
         "requirements": 82,
         "architectureDecisions": 74,
         "annexA": 76
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1540": {
+      "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 72,
+        "annexA": 76
+      },
+      "structural": {
+        "architectureDecisions": [
+          "A01",
+          "NCA-15"
+        ],
+        "annexA": [],
+        "scope": "literal connected structural source only, unexecuted"
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
