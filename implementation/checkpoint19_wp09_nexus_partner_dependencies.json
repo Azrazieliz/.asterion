@@ -254,5 +254,10 @@
     "mayAdvancePin": false,
     "finalPin": null,
     "scope": "Read-only partner pin verification; provisional phone work is separate from WP09 closure."
+  },
+  "connectedSourceCorrections20261211_1333": {
+    "sourceAnchor": "bf0743bcc4ba02e65e0dab72441b818878dc9826",
+    "mayAdvancePin": false,
+    "finalPin": null
   }
 }

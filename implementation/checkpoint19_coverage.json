@@ -7775,13 +7775,16 @@
         "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
       },
       "latestConnectedSourceReadback": {
-        "sourceAnchor": "1603b8b5baa84d05bbf69905bdb1e42f3485b474",
-        "actual": "Actual fresh original D16 canonical publication requires existing E09 work, a physically independently reopened signed current K03 head and the same two complete ordinary versions. A read-only study cannot satisfy publication.",
-        "remaining": "A separately frozen preexecution study cannot be bound to the exact not-yet-produced original using prefilled pins. Its actual-target ordered continuation, the remaining D/G source and empirical acceptance are distinct.",
+        "sourceAnchor": "bf0743bcc4ba02e65e0dab72441b818878dc9826",
+        "actual": "The freshly captured K03 associated with an actual original publication can now feed the independently frozen D16 study in the same experiment. A separate read-only child reopens its actual current signed manifest and exact original bytes, takes actual revision and closure at runtime and uses only the exact independently authorized optional E01 manifest pin.",
+        "remaining": "Creator configuration must actually include the exact owner-authorized optional E01 dependency. No minting a grant, bypassing edit controls, guessing a future revision, or claiming authored, acquired, canonical, artistic or device evidence was executed.",
         "paths": [
-          "asterion/owned/d16_original_publication.py",
+          "asterion/owned/d16_created_continuation.py",
+          "tests/test_d16_created_continuation.py",
           "asterion/owned/d16_theme_trials.py",
+          "asterion/owned/g11_clean_theme.py",
           "asterion/owned/g11_created_trials.py",
+          "asterion/owned/g11_clean_writing.py",
           "asterion/owned/full_product_validation.py"
         ],
         "runtimeVerified": false
@@ -21646,6 +21649,17 @@
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "note": "Source corrected in exact scoped routes; whole normative coverage and independent acceptance not discharged."
+    },
+    "connectedSourceCorrections20261211_1333": {
+      "sourceAnchor": "bf0743bcc4ba02e65e0dab72441b818878dc9826",
+      "sourceComplete": false,
+      "remainingPartial": {
+        "requirements": 85,
+        "architectureDecisions": 80,
+        "annexA": 78
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "note": "Same-original D16 continuation authored; the full independent scenarios and acceptance system remain open."
     }
   },
   "last_remote_preservation": {

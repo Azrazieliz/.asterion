@@ -828,6 +828,21 @@
           "asterion/owned/full_product_validation.py"
         ],
         "limit": "A separately frozen preexecution study cannot be bound to the exact not-yet-produced original using prefilled pins. Its actual-target ordered continuation, the remaining D/G source and empirical acceptance are distinct."
+      },
+      "connectedSourceCorrections20261211_1333": {
+        "sourceAnchor": "bf0743bcc4ba02e65e0dab72441b818878dc9826",
+        "scope": "ASRC-013 / D16",
+        "outcome": "The freshly captured K03 associated with an actual original publication can now feed the independently frozen D16 study in the same experiment. A separate read-only child reopens its actual current signed manifest and exact original bytes, takes actual revision and closure at runtime and uses only the exact independently authorized optional E01 manifest pin.",
+        "source": [
+          "asterion/owned/d16_created_continuation.py",
+          "tests/test_d16_created_continuation.py",
+          "asterion/owned/d16_theme_trials.py",
+          "asterion/owned/g11_clean_theme.py",
+          "asterion/owned/g11_created_trials.py",
+          "asterion/owned/g11_clean_writing.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "limit": "Creator configuration must actually include the exact owner-authorized optional E01 dependency. No minting a grant, bypassing edit controls, guessing a future revision, or claiming authored, acquired, canonical, artistic or device evidence was executed."
       }
     }
   ],
@@ -2041,6 +2056,11 @@
     },
     "connectedSourceCorrections20261211_1329": {
       "sourceAnchor": "1603b8b5baa84d05bbf69905bdb1e42f3485b474",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1333": {
+      "sourceAnchor": "bf0743bcc4ba02e65e0dab72441b818878dc9826",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
