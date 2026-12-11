@@ -156,6 +156,90 @@ def _d15(truth):
         "Actual held-out stereo, reopened signed K06, novel receiver, off-grid/derivative and torque identifiability.")]
 
 
+def _d15_prepared_route(stages,truth,motion):
+    """The same exact raw-byte/retarget authority applies at authoring and reopening."""
+    from .wp04_d15_candidate import validate_d15_replay_sources
+    receiver=stages["receiver"][-1]["request"]
+    retarget=stages["retarget-motion"][-1]["request"].get("inputs",{})
+    source=retarget.get("receiverState") if isinstance(retarget,dict) else None
+    correspondence=retarget.get("correspondenceState") if isinstance(retarget,dict) else None
+    if (receiver.get("method")!="nativeQuery" or receiver.get("operation")!="get" or receiver.get("kind")!="objects"
+            or not isinstance(source,dict) or set(source)!={"observedStep","pointer"} or source["observedStep"]!="receiver"
+            or not isinstance(source["pointer"],str)
+            or not any(source["pointer"]==base or source["pointer"].startswith(base+"/")
+                       for base in ("/records/0/value","/records/0/payload"))
+            or not isinstance(correspondence,dict)
+            or correspondence.get("source")!={"observedStep":"sample-motion","pointer":truth["wp04MotionAcquisition"]["samplePointer"]+"/source"}
+            or any(retarget.get(key) is not None for key in ("receiver","correspondence"))):
+        _fail("D15 clean native retarget must consume the actual exact signed receiver object and the observed new K06 source pin")
+    receiving_state_pointer=source["pointer"]
+    partition=truth["wp04MotionAcquisition"]
+    if (sorted(row["sha256"] for row in partition["fitViews"])!=motion["fitRoots"] or
+            sorted(row["sha256"] for row in partition["selectionViews"])!=motion["selectionRoots"] or
+            sorted(row["sha256"] for row in partition["heldoutViews"])!=motion["heldoutRoots"]):
+        _fail("D15 actual construction and independent replay must use the same exact original byte partitions")
+    fit_steps={row.get("step") for row in partition["fitViews"]}
+    selection_steps={row.get("step") for row in partition["selectionViews"]}
+    heldout_steps={row.get("step") for row in partition["heldoutViews"]}
+    all_steps=fit_steps|selection_steps|heldout_steps
+    if (any(len(group)!=2 for group in (fit_steps,selection_steps,heldout_steps)) or len(all_steps)!=6
+            or any(not isinstance(step,str) or not (step=="evidence" or step.startswith("evidence:")) for step in all_steps)):
+        _fail("D15 actual E09 fit replay and held-out verification require distinct original read steps")
+    def origins(value):
+        if isinstance(value,dict):
+            if set(value)=={"observedStep","pointer"}:
+                yield value["observedStep"]
+            else:
+                for part in value.values():
+                    yield from origins(part)
+        elif isinstance(value,list):
+            for part in value:
+                yield from origins(part)
+    # Native stage inputs may refer to other native reconstruction steps,
+    # but every source edge feeding this stage is checked transitively by
+    # walking all its authored requests before allowing qualification.
+    dependencies={x for row in stages["reconstruct-motion"] for x in origins(row["request"])}
+    involved={x for x in dependencies if x.startswith("evidence")}
+    if involved!=fit_steps|selection_steps or "d15-attach-acquisition" not in dependencies:
+        _fail("D15 native E09 replay cannot see any independent withheld stereo source")
+    replay_inputs=stages["reconstruct-motion"][-1]["request"].get("inputs")
+    if not isinstance(replay_inputs,dict):
+        _fail("D15 actual native Creator replay needs its typed ordinary acquisition input")
+    validate_d15_replay_sources(replay_inputs.get("evidence"),
+        {row["step"]:row["sha256"] for row in partition["fitViews"]+partition["selectionViews"]},partition)
+    return receiving_state_pointer
+
+
+def require_normal_d15_enrollment(request,frozen,truth,binding):
+    """Only complete prepared portable Motion counts as the normal D15 row."""
+    from .wp04_d15_candidate import validate_d15_attachment, validate_d15_enrollment
+    from .wp04_d15_complete_qualification import SECTIONS, validate_configuration
+
+    if (frozen.get("fixtures")!=["D15"] or frozen.get("profile")!="K06" or frozen.get("gate")!="G06"
+            or request.get("wp04Qualification")!=SCHEMAS["D15"] or not isinstance(truth,dict)
+            or not isinstance(binding,dict) or binding.get("fixture")!="D15"):
+        _fail("D15 normal gate requires its independently enrolled ordinary complete signed K06 scenario")
+    motion=validate_d15_enrollment(binding.get("admitted_motion"))
+    complete=validate_configuration(binding.get("d15_complete"))
+    validate_d15_attachment(binding.get("d15_attachment"))
+    if motion!=truth.get("wp04PreparedD15Motion") or complete!=truth.get("wp04D15Complete"):
+        _fail("D15 normal gate cannot substitute the signed prepared Motion or omit its physical playback and variation")
+    admitted,_=_d15(truth)
+    if (_d15_prepared_route(binding["stages"],truth,motion)!=truth.get("wp04D15ReceiverStatePointer")
+            or frozen.get("workedObservations")!={"D15":_worked("D15",complete)}
+            or set(frozen.get("observables",()))!={"new_rig_motion","playback"}):
+        _fail("D15 normal gate must bind the actual signed receiver and complete playback in the same protected scope")
+    instruments=frozen.get("instruments",{})
+    for name in ("new_rig_motion","playback"):
+        if (instruments.get(name,{}).get("identity")!="G06/D15/"+name
+                or instruments.get(name,{}).get("kind")!="exact"):
+            _fail("D15 normal gate needs its exact signed scoped independent instrument",observable=name)
+    admitted.update(candidateManifest=motion["manifestChunk"],fitEnvelope=motion["fitEnvelopeDigest"],
+                    completeSections=list(SECTIONS))
+    if admitted!=truth.get("wp04SpatialAdmission"):
+        _fail("D15 normal independent observer scope differs from the actual fit, selection and untouched originals")
+
+
 def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equation_tolerances,
                                   owner_policy,max_input_bytes,maximum_elements=4096,maximum_checks=64,
                                   prepared_motion=None,d09_attachment=None,d15_attachment=None,d15_complete=None):
@@ -164,7 +248,7 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         _fail("Only real D09/D15 scoped G06 instruments are supported")
     motion=None
     if prepared_motion is not None:
-        from .wp04_d15_candidate import PreparedD15Candidate,validate_d15_enrollment,validate_d15_replay_sources
+        from .wp04_d15_candidate import PreparedD15Candidate,validate_d15_enrollment
         if fixture!="D15" or not isinstance(prepared_motion,PreparedD15Candidate):
             _fail("D15 requires the actual separately prepared signed K06 role")
         motion=validate_d15_enrollment(prepared_motion.enrollment)
@@ -176,54 +260,7 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
     admitted,groups=_d09(truth,readers) if fixture=="D09" else _d15(truth)
     receiving_state_pointer=None
     if motion is not None:
-        receiver=stages["receiver"][-1]["request"]
-        retarget=stages["retarget-motion"][-1]["request"].get("inputs",{})
-        source=retarget.get("receiverState") if isinstance(retarget,dict) else None
-        correspondence=retarget.get("correspondenceState") if isinstance(retarget,dict) else None
-        if (receiver.get("method")!="nativeQuery" or receiver.get("operation")!="get" or receiver.get("kind")!="objects"
-                or not isinstance(source,dict) or set(source)!={"observedStep","pointer"} or source["observedStep"]!="receiver"
-                or not isinstance(source["pointer"],str)
-                or not any(source["pointer"]==base or source["pointer"].startswith(base+"/")
-                           for base in ("/records/0/value","/records/0/payload"))
-                or not isinstance(correspondence,dict)
-                or correspondence.get("source")!={"observedStep":"sample-motion","pointer":truth["wp04MotionAcquisition"]["samplePointer"]+"/source"}
-                or any(retarget.get(key) is not None for key in ("receiver","correspondence"))):
-            _fail("D15 clean native retarget must consume the actual exact signed receiver object and the observed new K06 source pin")
-        receiving_state_pointer=source["pointer"]
-        partition=truth["wp04MotionAcquisition"]
-        if (sorted(row["sha256"] for row in partition["fitViews"])!=motion["fitRoots"] or
-                sorted(row["sha256"] for row in partition["selectionViews"])!=motion["selectionRoots"] or
-                sorted(row["sha256"] for row in partition["heldoutViews"])!=motion["heldoutRoots"]):
-            _fail("D15 actual construction and independent replay must use the same exact original byte partitions")
-        fit_steps={row.get("step") for row in partition["fitViews"]}
-        selection_steps={row.get("step") for row in partition["selectionViews"]}
-        heldout_steps={row.get("step") for row in partition["heldoutViews"]}
-        all_steps=fit_steps|selection_steps|heldout_steps
-        if (any(len(group)!=2 for group in (fit_steps,selection_steps,heldout_steps)) or len(all_steps)!=6
-                or any(not isinstance(step,str) or not (step=="evidence" or step.startswith("evidence:")) for step in all_steps)):
-            _fail("D15 actual E09 fit replay and held-out verification require distinct original read steps")
-        def origins(value):
-            if isinstance(value,dict):
-                if set(value)=={"observedStep","pointer"}:
-                    yield value["observedStep"]
-                else:
-                    for part in value.values():
-                        yield from origins(part)
-            elif isinstance(value,list):
-                for part in value:
-                    yield from origins(part)
-        # Native stage inputs may refer to other native reconstruction steps,
-        # but every source edge feeding this stage is checked transitively by
-        # walking all its authored requests before allowing qualification.
-        dependencies={x for row in stages["reconstruct-motion"] for x in origins(row["request"])}
-        involved={x for x in dependencies if x.startswith("evidence")}
-        if involved!=fit_steps|selection_steps or "d15-attach-acquisition" not in dependencies:
-            _fail("D15 native E09 replay cannot see any independent withheld stereo source")
-        replay_inputs=stages["reconstruct-motion"][-1]["request"].get("inputs")
-        if not isinstance(replay_inputs,dict):
-            _fail("D15 actual native Creator replay needs its typed ordinary acquisition input")
-        validate_d15_replay_sources(replay_inputs.get("evidence"),
-            {row["step"]:row["sha256"] for row in partition["fitViews"]+partition["selectionViews"]},partition)
+        receiving_state_pointer=_d15_prepared_route(stages,truth,motion)
         admitted.update(candidateManifest=motion["manifestChunk"],fitEnvelope=motion["fitEnvelopeDigest"])
         groups[0][0].extend((_assert("/actualPreparedMotion/actualCandidateManifest","equal",truth="candidateManifest"),
                               _assert("/actualPreparedMotion/actualFitEnvelopeDigest","equal",truth="fitEnvelope"),
@@ -231,7 +268,7 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
                               _assert("/actualPreparedMotion/actualCreatorRequiredByReceivers","equal",literal=False)))
     observables=_observables(fixture,d15_complete)
     if d15_complete is not None:
-        from .wp04_d15_complete_qualification import SECTIONS
+        from .wp04_d15_complete_qualification import SECTIONS, VARIATION_REJECTION
         admitted["completeSections"]=list(SECTIONS)
         m="/actualCompleteMotion"
         groups.append(([_assert(m+"/actualSections","exact-set",truth="completeSections"),
@@ -240,8 +277,8 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
                         _assert(m+"/actualVariationSampleCount","equal",literal=7),
                         _assert(m+"/actualMaximumVariationErrorsRadiansAndRate/0","less-or-equal",literal=1e-8),
                         _assert(m+"/actualMaximumVariationErrorsRadiansAndRate/1","less-or-equal",literal=1e-8),
-                        _assert(m+"/actualVariationRejections/variation-outside","equal",literal="E_ASSERT"),
-                        _assert(m+"/actualVariationRejections/variation-hinge-bound","equal",literal="E_ASSERT")],
+                        _assert(m+"/actualVariationRejections/variation-outside","equal",literal=VARIATION_REJECTION),
+                        _assert(m+"/actualVariationRejections/variation-hinge-bound","equal",literal=VARIATION_REJECTION)],
                        "Actual reopened K06 sections, independently decoded signed generated demonstration, and bounded continuous variation/rejection."))
     if any(len(checks)>maximum_checks for checks,_ in groups):
         _fail("Spatial native independent checks exceed the stated measurement grant")

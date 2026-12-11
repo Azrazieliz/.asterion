@@ -1096,6 +1096,51 @@ function retainedAnimationFrameInspector(card, pin, expanded) {
   controls.hidden=true;panel.append(open,controls,wrap,note);
   retain(()=>{disposed=true;controller?.abort();},expanded,card.viewScope);return panel;
 }
+// The durable spatial producer already provides both the exact original
+// rendered PNG and its solved physical interval. Never re-render for review.
+function retainedSpatialFrameInspector(card,pin,expanded){
+  const count=card.native.frameCount,panel=el("section",null,"native-form"),controls=el("div",null,"view-controls"),
+    stage=el("div",null,"media"),frame=el("input"),clock=el("output"),note=el("p","","caption");
+  frame.type="range";frame.min=1;frame.max=count;frame.value=1;frame.setAttribute("aria-label","Inspect retained spatial frame");
+  const seconds=value=>{
+    if(!Array.isArray(value)||value.length!==2||value.some(n=>typeof n!=="string"||!/^(0|[1-9][0-9]*)$/.test(n))||value[1]==="0")throw Error("Invalid exact retained spatial time.");
+    return value[1]==="1"?value[0]+" s":value.join("/")+" s";
+  };
+  let disposed=false,generation=0,controller=null;
+  const seek=async index=>{
+    if(disposed||!Number.isSafeInteger(index)||index<0||index>=count)return;
+    const g=++generation;controller?.abort();controller=new AbortController();
+    frame.value=index+1;clock.textContent="";stage.replaceChildren();note.textContent="Reopening retained spatial sample…";
+    try{
+      const data=await rpc("nativeRetainedSpatialAnimationCorrection",{namespace:pin.namespace,revision:pin.revision,
+        expected:pin.revision,operation:"inspect-frame",object:card.id,frame:index},controller.signal);
+      if(disposed||g!==generation)return;
+      if(data.available===false){note.textContent="This result has no independently retained spatial frame journal.";return;}
+      if(data.namespace!==pin.namespace||data.revision!==pin.revision||data.object!==card.id||data.frame!==index||data.frameCount!==count||
+         data.width!==card.native.width||data.height!==card.native.height||data.conventionalExport!==false||data.mime!=="image/png"||
+         !data.resource||!/^[a-f0-9]{64}$/.test(data.sha256)||!Number.isSafeInteger(data.mechanicalInterval)||data.mechanicalInterval<0)
+        throw Error("Actual retained spatial image or mechanical interval identity changed.");
+      const at=seconds(data.sourceTime),duration=seconds(data.sourceDuration),
+        begin=seconds(data.mechanicalStart),end=seconds(data.mechanicalEnd);
+      const image=el("img");image.alt="Retained spatial frame "+(index+1);
+      image.onload=()=>{
+        if(disposed||g!==generation)return;
+        if(image.naturalWidth!==data.width||image.naturalHeight!==data.height){note.textContent="Retained spatial frame extent changed.";return;}
+        stage.replaceChildren(image);note.textContent="";
+        clock.textContent="Frame "+(index+1)+" of "+count+" at "+at+" of "+duration+
+          " · solved interval "+(data.mechanicalInterval+1)+" ["+begin+", "+end+")";
+      };
+      image.onerror=()=>{if(!disposed&&g===generation)note.textContent="Could not reopen the exact retained spatial frame.";};
+      image.src=mediaURL({resource:data.resource,mime:data.mime},card);
+    }catch(problem){if(!disposed&&g===generation&&problem.name!=="AbortError")note.textContent=problem.message;}
+  };
+  frame.oninput=()=>seek(Number(frame.value)-1);
+  controls.append(button("Previous spatial sample",()=>seek(Number(frame.value)-2)),frame,
+    button("Next spatial sample",()=>seek(Number(frame.value))),clock);
+  const open=button("Inspect spatial frames and solved time",node=>{node.disabled=true;controls.hidden=false;seek(0);});
+  controls.hidden=true;panel.append(open,controls,stage,note);
+  retain(()=>{disposed=true;controller?.abort();},expanded,card.viewScope);return panel;
+}
 async function animation(card, expanded) {
   const box = el("div"), wrap = el("div", null, "media"), v = card.native, video = items(card).find(m => m.mime?.startsWith("video/")), apng = items(card).find(m => ["image/apng", "image/png"].includes(m.mime));
   if (video) { const node = el("video"); node.src = mediaURL(video, card); node.controls = true; node.loop = v.cyclic === true; node.preload = "metadata"; wrap.append(node); box.append(wrap);
@@ -1119,6 +1164,8 @@ async function animation(card, expanded) {
     try{const offer=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"prepare",object:card.id,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
       if(offer.available)box.append(button("Correct selected frames and region",()=>retainedAnimationCorrection(card,offer,box,expanded)));else if(offer.reason&&v.native2D===true)box.append(el("p",offer.reason,"caption"));
     }catch(problem){box.append(el("p","Frame correction unavailable: "+problem.message,"caption"));}
+    if(v.native3D===true&&[v.frameCount,v.width,v.height].every(n=>Number.isSafeInteger(n)&&n>0))
+      box.append(retainedSpatialFrameInspector(card,pin,expanded));
     if(v.native3D===true)try{const offer=await rpc("nativeRetainedSpatialAnimationCorrection",{...pin,operation:"prepare",object:card.id,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
       if(offer.available)box.append(button("Correct selected mechanical intervals",()=>retainedSpatialAnimationCorrection(card,offer,box,expanded)));
       else if(offer.reason)box.append(el("p",offer.reason,"caption"));

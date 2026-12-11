@@ -158,6 +158,7 @@ def tiled_visual_study_program(profile,namespace,plan,operations):
     candidate=V("candidate")
     roles=C(sorted(plan["production_request_contract"]["inputs"]))
     stable=Concat(C(["namespace","revision"]),changes)
+    shared_knowledge=list(plan.get("shared_visual_knowledge_roles",()))
     def stripped(value,ignored):
         return Obj(Filter(Entries(value),{"op":"not","value":Q("in",At(V("item"),C(0)),ignored)}))
     def unknown(value):
@@ -170,7 +171,7 @@ def tiled_visual_study_program(profile,namespace,plan,operations):
         Q("eq",G(base,"/seed"),G(request,"/seed")),Q("eq",G(candidate,"/seed"),G(request,"/seed")),
         Q("gt",Len(changes),C(0)),Q("eq",Len({"op":"unique","value":changes}),Len(changes)),
         Q("eq",Len(Filter(changes,Q("in",V("item"),roles))),Len(changes)),
-        Q("eq",Len(Filter(changes,Q("in",V("item"),C(["revision","namespace","seed"])))),C(0)),
+        Q("eq",Len(Filter(changes,Q("in",V("item"),C(["revision","namespace","seed",*shared_knowledge])))),C(0)),
         Q("eq",Len(Filter(changes,Q("ne",At(base,V("item")),At(candidate,V("item"))))),Len(changes)),
         Q("eq",stripped(base,stable),stripped(candidate,stable)))
     scope={"op":"digest","domain":"owned-matched-high-resolution-study/v1","value":R(entry=G(context,"/entry"),

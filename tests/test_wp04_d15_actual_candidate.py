@@ -169,7 +169,7 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
                 complete=result["actualCompleteMotion"]
                 assert complete["actualSections"]==list(SECTIONS)
                 assert complete["actualGeneratedLoopSha256"]==conventional.records[OUTPUT]["sha256"]
-                assert complete["actualVariationRejections"]=={"variation-outside":"E_ASSERT","variation-hinge-bound":"E_ASSERT"}
+                assert complete["actualVariationRejections"]=={"variation-outside":"E_PREDICATE","variation-hinge-bound":"E_PREDICATE"}
                 product=ObservedProduct(actual.profile,actual.native_state,actual.outputs,actual.receipts,{"wp04-worked-observation":result})
                 measure_task,observation=spatial_measurement_input(task,row,product)
                 for assignment in row["instruments"].values():

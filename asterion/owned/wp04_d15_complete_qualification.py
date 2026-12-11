@@ -4,13 +4,18 @@ from fractions import Fraction
 import math
 
 from .conformance import rational
-from .contracts import OwnedFault
+from .contracts import OwnedFault, digest
 from .native_experiments import exact_pointer
 from .wp04_d15_hinge_authority import _spectrum, _value
 from .wp04_d23_seed_observation import _loop_measure, validate_calibration
 
 OUTPUT = "d15-generated-loop"
 VARIATION = "motion.sample-variation"
+VARIATION_REJECTION = "E_PREDICATE"
+VARIATION_MARKERS = {
+    "variation-outside": "signed amplitude scale or directed angular domain",
+    "variation-hinge-bound": "complete-cycle authored angle envelope; not an endpoint-only check",
+}
 SECTIONS = {
     "overview": {"motion.identity", "motion.loops"}, "dynamics": {"motion.dynamics"},
     "interactions": {"motion.interactions"}, "variation": {"motion.variation"},
@@ -74,12 +79,12 @@ def extra_steps(configuration, enrollment):
             "driver": b["driver"], "amplitudeScale": b["acceptedScale"], "times": deepcopy(_TIMES)}}),
         step("variation-outside", {"method": "nativeInvoke", "operation": VARIATION, **identity, "inputs": {
             "driver": b["driver"], "amplitudeScale": b["rejectedScale"], "times": deepcopy(_TIMES)}},
-            expectedError="E_ASSERT"),
+            expectedError=VARIATION_REJECTION),
         step("variation-hinge-bound", {"method": "nativeInvoke", "operation": VARIATION, **identity, "inputs": {
             # Neither clock sees the peak. The source must reject the entire
             # continuous law, not merely compare the nominated sample values.
             "driver": b["driver"], "amplitudeScale": b["hingeRejectedScale"], "times": [[0, 1], [2, 1]]}},
-            expectedError="E_ASSERT"),
+            expectedError=VARIATION_REJECTION),
     ], {OUTPUT: {"mediaTypes": ["image/apng"], **b["reader"]}}
 
 
@@ -199,14 +204,22 @@ def observe(native, records, configuration, pin, budget):
             or max(abs(hinge_angle(phase)) for phase in (Fraction(1,4),Fraction(3,4))) <= hinge):
         fail("actual variation failed independent bounds or derivative/closure replay; the hinge probe must exceed the bound only between its samples")
     rejections={}
-    for key in ("variation-outside", "variation-hinge-bound"):
-        adverse = steps["d15-" + key]
-        reason = adverse["observation"]
+    rejection_requests={row["id"]:row["request"] for row in extra_steps(b,pin)[0] if "expectedError" in row}
+    for key, marker in VARIATION_MARKERS.items():
+        identity = "d15-" + key
+        adverse = steps[identity]
+        reason, failure = adverse["observation"], adverse["result"]
+        # The portable interpreter transports the exact owned PredicateFailure,
+        # not E_ASSERT. Bounds and hidden continuous extrema must fail at
+        # their own different gates, not merely fail somewhere in dispatch.
         if (reason.get("actualNativeDispatch") is not True or reason.get("nativeRequestMethod") != "nativeInvoke"
-                or reason.get("expectedFailureObserved") is not True or adverse["result"].get("actualError") != "E_ASSERT"
+                or reason.get("expectedFailureObserved") is not True or reason.get("actualCode") != VARIATION_REJECTION
+                or failure.get("actualError") != VARIATION_REJECTION
+                or not isinstance(failure.get("message"),str) or not failure["message"].endswith(marker)
+                or reason.get("requestDigest") != digest(rejection_requests[identity])
                 or (reason.get("sourceNamespace"), reason.get("sourceRevision")) != (pin["namespace"], pin["revision"])):
-            fail("actual signed Motion did not reject its invalid amplitude or between-sample hinge bound")
-        rejections[key]=adverse["result"]["actualError"]
+            fail("actual signed Motion did not reject the exact independently allocated amplitude or between-sample hinge predicate")
+        rejections[key]=failure["actualError"]
     return {"actualSections": list(SECTIONS), "actualGeneratedLoopSha256": media["sha256"],
             "actualGeneratedLoop": loop_observation, "actualMaximumVariationErrorsRadiansAndRate": errors,
             "actualVariationSampleCount": len(samples), "actualVariationRejections": rejections}

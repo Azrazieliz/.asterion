@@ -256,7 +256,20 @@ impl NativeSession{
         let now=self.creator_evidence_time()?;
         let observable=|source:&Value,clock:Option<&str>,b:&mut Budget<'_>|->Result<bool>{
             if source["kind"]=="retained-methodology-candidate"{
-                return Ok(clock.is_none()&&creator_retained_methodology_allowed(configuration,request,source));
+                if clock.is_some()||!creator_retained_methodology_allowed(configuration,request,source){return Ok(false);}
+                // Only opening-host selected files are consulted. The
+                // ordinary retained reader verifies the exact signed K02,
+                // completed checkpoint, candidate index, realized native
+                // artifact identities and live source-transfer permissions.
+                // No provider is invoked to fabricate a missing candidate.
+                let path=Path::new(operative::field(source,"sourceFile")?);
+                let journal=Path::new(operative::field(&source["taskRuntime"],"journal")?);
+                if !path.try_exists()?||!journal.try_exists()?{return Ok(false);}
+                return match self.creator_methodology_evidence(configuration,request,source,b,cancel){
+                    Ok((_evidence,_buffers))=>Ok(true),
+                    Err(error) if creator_automatic_source_unavailable(error.as_ref())=>Ok(false),
+                    Err(error)=>Err(error),
+                };
             }
             let handle=&source["resource"];
             let (owner,revision)=(operative::field(handle,"namespace")?,operative::field(handle,"revision")?);
@@ -1213,6 +1226,23 @@ fn actual_roots(evidence:&Value)->Result<BTreeSet<String>>{
         assert!(!creator_retained_methodology_allowed(&configuration,&request,&source));
         request["derivative"]=json!("K01");source["methodologyKind"]=json!("Theme Creation");
         assert!(!creator_retained_methodology_allowed(&configuration,&request,&source));
+    }
+    #[test]fn unavailable_preferred_retained_methodology_does_not_hide_an_alternate(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let owner=NamespaceId::mint().unwrap();
+        let make=|part:&str,work:&str|json!({"kind":"retained-methodology-candidate","methodologyKind":"Character Creation",
+            "digest":part.repeat(32),"resource":{"namespace":owner.to_string(),"revision":"01".repeat(32),
+                "object":SemanticId::mint(owner).unwrap().to_string()},
+            "groups":[work],"provenance":{"sourceWork":work},"rightsReceipt":"owner-test-grant",
+            "purposes":["construct_owned_file"],"notBefore":0,"expires":20});
+        let configuration=json!({"protectedGroups":[],"evidence":{"earlier":make("01","one"),"live":make("02","two")}});
+        let recipe=json!({"derivative":"K01","roles":[
+            {"role":"new-design","count":1,"kind":"retained-methodology-candidate","candidates":["earlier","live"]}]});
+        let mut read=0;
+        assert_eq!(creator_auto_selection(&configuration,&recipe,"K01",5,|source,clock,_|{
+            assert!(clock.is_none());read+=1;Ok(source["digest"]=="02".repeat(32))
+        },&mut b).unwrap(),["live"]);
+        assert_eq!(read,2);
     }
     #[test]fn original_aliases_and_protected_work_cannot_inflate_construction_evidence(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);

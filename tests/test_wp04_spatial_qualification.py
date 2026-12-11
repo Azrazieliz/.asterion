@@ -91,6 +91,17 @@ def test_d15_native_gate_has_no_source_reuse_or_unearned_complete_k06_scope():
         compile_spatial_qualification("D15",**case)
 
 
+def test_normal_d15_rejects_generic_and_partial_trials_but_keeps_partial_authoring():
+    from asterion.owned.checkpoint19_wp04_scenarios import validate_worked_request
+
+    frozen={"fixtures":["D15"],"profile":"K06","gate":"G06","observables":["new_rig_motion","playback"]}
+    with pytest.raises(OwnedFault,match="generic or partial trial"):
+        validate_worked_request({"experiments":{"candidate":{}}},frozen,truth={})
+    partial=compile_spatial_qualification("D15",**_d15_case())
+    with pytest.raises(OwnedFault,match="prepared enrollment"):
+        validate_worked_request(partial["request"],frozen,truth=partial["truth"])
+
+
 def test_d15_sketch_cannot_seal_a_preexisting_file_as_a_prepared_actual_candidate():
     from asterion.owned.contracts import Budget
     from asterion.owned.wp04_spatial_qualification import seal_spatial_task

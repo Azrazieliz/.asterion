@@ -379,6 +379,85 @@ impl Snapshot for PackageSnapshot {
 /// Verify each contributing chunk under the caller's live resource grant.
 /// A range read may select a few bytes, but hashing/decompression still charges
 /// the complete native chunk that was actually needed to authenticate them.
+#[derive(Clone,Copy)]
+struct ResourceSpan{digest:Digest,first:u64,end:u64,offset:u64}
+/// Operation-local lookup for a single authorized immutable resource. The
+/// table derives only from the actual package descriptor and reader; it is
+/// never reused across revisions or returned as original evidence itself.
+pub(crate) struct ResourceReadPlan{reader:Arc<Reader>,size:u64,spans:Vec<ResourceSpan>}
+impl ResourceReadPlan{
+    pub(crate) fn memory(&self)->Result<u64>{
+        u64::try_from(self.spans.capacity())?.checked_mul(std::mem::size_of::<ResourceSpan>()as u64)
+            .and_then(|n|n.checked_add(512)).ok_or_else(||"E_LIMIT: packed original span table".into())
+    }
+    fn compile(source:&PackageSnapshot,resource:&Value,b:&mut Budget<'_>)->Result<Option<Self>>{
+        let size=resource["size"].as_u64().ok_or("E_TYPE: resource size")?;
+        let chunks=resource["chunks"].as_array().ok_or("E_TYPE: resource chunks")?;
+        // Tiny descriptors need no extra retained index. Preserve the
+        // ordinary authenticated path if the optional index cannot fit.
+        if chunks.len()<=8{return Ok(None);}
+        let held=crate::native_program::value_bytes(resource,b.limits.memory_bytes,0)?;
+        let planned=u64::try_from(chunks.len())?.checked_mul(std::mem::size_of::<ResourceSpan>()as u64)
+            .and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: packed original resource span table")?;
+        if planned.checked_add(held).is_none_or(|n|n>b.limits.memory_bytes){return Ok(None);}
+        let mut plan=Self{reader:Arc::clone(&source.reader),size,spans:Vec::new()};
+        plan.spans.try_reserve_exact(chunks.len())?;
+        if plan.memory()?.checked_add(held).is_none_or(|n|n>b.limits.memory_bytes){return Ok(None);}
+        let mut logical=0u64;
+        for chunk in chunks{
+            let span=resource_span(&plan.reader,chunk,logical,size,b)?;
+            logical=span.end;plan.spans.push(span);
+        }
+        if logical!=size{return Err("E_INTEGRITY: resource slice coverage".into());}
+        Ok(Some(plan))
+    }
+    /// The caller reserves memory() for the complete reader lifetime. The
+    /// range and actual selected physical records remain checked on each use.
+    pub(crate) fn read(&self,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
+        b.check()?;
+        let length=end.checked_sub(start).filter(|n|end<=self.size&&*n<=b.limits.output_bytes&&*n<=b.limits.memory_bytes/4)
+            .ok_or("E_RESOURCE_EXHAUSTED: native resource range output")?;
+        if length==0{return Ok(Vec::new());}
+        let available=b.limits.memory_bytes.checked_sub(length).filter(|n|*n>0)
+            .ok_or("E_RESOURCE_EXHAUSTED: original resource range result memory")?;
+        let mut result=Vec::new();result.try_reserve_exact(usize::try_from(length)?)?;
+        b.charge(u64::from(usize::BITS-self.spans.len().leading_zeros())+1,0)?;
+        let at=self.spans.partition_point(|span|span.end<=start);
+        for span in self.spans[at..].iter().take_while(|span|span.first<end){
+            b.charge(1,0)?;
+            append_resource_span(&self.reader,*span,start,end,available,&mut result,b)?;
+        }
+        if u64::try_from(result.len())?!=length{return Err("E_INTEGRITY: packed original resource slice coverage".into());}
+        Ok(result)
+    }
+}
+fn resource_span(reader:&Reader,item:&Value,logical:u64,size:u64,b:&mut Budget<'_>)->Result<ResourceSpan>{
+    b.charge(1,0)?;
+    let declared=item.get("reference").unwrap_or(item);
+    let reference=reader.reference(Digest::from_str(operative::field(declared,"chunk")?)?)?;
+    if declared["kind"].as_u64()!=Some(u64::from(reference.kind.0))||declared["bytes"].as_u64()!=Some(reference.raw_bytes){
+        return Err("E_INTEGRITY: resource reference".into());
+    }
+    let count=item["length"].as_u64().unwrap_or(reference.raw_bytes);
+    let offset=item["offset"].as_u64().unwrap_or(0);
+    if offset.checked_add(count).is_none_or(|value|value>reference.raw_bytes){return Err("E_RANGE: native chunk subrange".into());}
+    let end=logical.checked_add(count).filter(|value|*value<=size).ok_or("E_INTEGRITY: resource declared extent")?;
+    Ok(ResourceSpan{digest:reference.digest,first:logical,end,offset})
+}
+fn append_resource_span(reader:&Reader,span:ResourceSpan,start:u64,end:u64,available:u64,out:&mut Vec<u8>,b:&mut Budget<'_>)->Result<()>{
+    let chunk={
+        let cancel=b.cancellation();
+        let debit=std::cell::RefCell::new(&mut *b);
+        // Same immutable locator, bounded record framing and complete
+        // digest proof as the ordinary signed chunk path.
+        reader.get_metered(span.digest,available,cancel,&|work,bytes|debit.borrow_mut().charge(work,bytes))?
+    };
+    let from=usize::try_from(span.offset+start.saturating_sub(span.first))?;
+    let until=usize::try_from(span.offset+(end.min(span.end)-span.first))?;
+    let bytes=chunk.bytes.get(from..until).ok_or("E_INTEGRITY: exact authenticated original slice")?;
+    for block in bytes.chunks(65536){b.charge((block.len()as u64).div_ceil(64),0)?;out.extend_from_slice(block);}
+    Ok(())
+}
 pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
     let size=resource["size"].as_u64().ok_or("E_TYPE: resource size")?;
     let length=end.checked_sub(start).filter(|length|end<=size&&*length<=b.limits.output_bytes).ok_or("E_RANGE: native resource range")?;
@@ -387,26 +466,11 @@ pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,en
         .filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: resource descriptor and result memory")?;
     let mut result=Vec::new();result.try_reserve_exact(usize::try_from(length)?)?;let mut logical=0u64;
     for item in resource["chunks"].as_array().ok_or("E_TYPE: resource chunks")?{
-        b.charge(1,0)?;
-        let declared=item.get("reference").unwrap_or(item);
-        let reference=source.reader.reference(Digest::from_str(operative::field(declared,"chunk")?)?)?;
-        if declared["kind"].as_u64()!=Some(u64::from(reference.kind.0))||declared["bytes"].as_u64()!=Some(reference.raw_bytes){return Err("E_INTEGRITY: resource reference".into());}
-        let count=item["length"].as_u64().unwrap_or(reference.raw_bytes);let offset=item["offset"].as_u64().unwrap_or(0);
-        if offset.checked_add(count).is_none_or(|value|value>reference.raw_bytes){return Err("E_RANGE: native chunk subrange".into());}
-        let next=logical.checked_add(count).filter(|value|*value<=size).ok_or("E_INTEGRITY: resource declared extent")?;
-        if length!=0&&next>start&&logical<end{
-            let chunk={
-                let cancel=b.cancellation();
-                let debit=std::cell::RefCell::new(&mut *b);
-                // Reader binds the locator kind/extent, validates physical
-                // framing, and authenticates the complete digest. A second
-                // hash here would repeat work without gaining evidence.
-                source.reader.get_metered(reference.digest,available,cancel,&|work,bytes|debit.borrow_mut().charge(work,bytes))?
-            };
-            let from=usize::try_from(offset+start.saturating_sub(logical))?;let until=usize::try_from(offset+(end.min(next)-logical))?;
-            for block in chunk.bytes[from..until].chunks(65536){b.charge((block.len()as u64).div_ceil(64),0)?;result.extend_from_slice(block);}
+        let span=resource_span(&source.reader,item,logical,size,b)?;
+        if length!=0&&span.end>start&&span.first<end{
+            append_resource_span(&source.reader,span,start,end,available,&mut result,b)?;
         }
-        logical=next;
+        logical=span.end;
     }
     if logical!=size||result.len()as u64!=length{return Err("E_INTEGRITY: resource slice coverage".into());}Ok(result)
 }
@@ -438,6 +502,25 @@ mod resource_read_observation{
         assert!(read_resource(&snapshot,&resource,1,3,&mut deny).is_err());
         assert_eq!(deny.read_bytes,RECORD_BYTES);assert_eq!(shared.used(),RECORD_BYTES);
         assert!(deny.work>=4*32+4*8+512,"already-admitted decode tariff survives denied payload");
+
+        let repeated=json!({"size":28,"chunks":(0..14).map(|index|{
+            json!({"reference":{"chunk":chunk.digest.to_string(),"kind":chunk.kind.0,"bytes":4},
+                "offset":index%3,"length":2})
+        }).collect::<Vec<_>>()});
+        let plan=ResourceReadPlan::compile(&snapshot,&repeated,&mut budget)?.ok_or("fixture packed original span table")?;
+        let mut life=Budget::new(Limits::default(),&cancel);
+        let mut comparison=Budget::new(Limits::default(),&cancel);
+        for (start,end) in [(23,28),(3,9),(0,1),(8,8),(13,15)]{
+            let projected=life.with_memory_cap(life.limits.memory_bytes-plan.memory()?,|b|plan.read(start,end,b))?;
+            let reference=read_resource(&snapshot,&repeated,start,end,&mut comparison)?;
+            assert_eq!(projected,reference);
+        }
+        assert_eq!(life.read_bytes,comparison.read_bytes);
+        let mut bad=repeated.clone();bad["chunks"][13]["reference"]["bytes"]=json!(99);
+        assert!(ResourceReadPlan::compile(&snapshot,&bad,&mut budget).is_err());
+        let mut deny=Budget::new(Limits{read_bytes:RECORD_BYTES,..Limits::default()},&cancel);
+        assert!(plan.read(6,7,&mut deny).is_err());
+        assert_eq!(deny.read_bytes,RECORD_BYTES);
         Ok(())
     }
 }
@@ -976,6 +1059,13 @@ impl NativeSession {
         if extent.checked_mul(2).is_none_or(|bytes|bytes>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: resource descriptor copy".into());}
         b.charge(extent.div_ceil(64)+1,0)?;
         Ok(payload.clone())
+    }
+    pub(crate) fn prepare_resource_read(&self,id:&str,b:&mut Budget<'_>)->Result<(u64,Option<ResourceReadPlan>)>{
+        b.check()?;
+        let resource=self.resource_info_bounded(id,b)?;
+        let size=resource["size"].as_u64().ok_or("E_TYPE: media resource extent")?;
+        let plan=if self.artifacts.contains_key(id){None}else{ResourceReadPlan::compile(&self.source,&resource,b)?};
+        Ok((size,plan))
     }
     pub fn resource(&self,id:&str,start:u64,end:u64)->Result<Vec<u8>>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(self.host_limits.clone(),&cancel);self.resource_bounded(id,start,end,&mut b)

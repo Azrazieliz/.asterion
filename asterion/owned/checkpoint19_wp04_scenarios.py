@@ -587,7 +587,10 @@ def validate_worked_request(request, frozen, *, truth=None):
     """Reconstruct the required stage/reader binding from the actual sealed
     request; do not allow a scenario label to replace the native sequence."""
     binding = request.get("wp04Scenario")
+    normal_d15 = "D15" in frozen.get("fixtures", ())
     if binding is None:
+        if normal_d15:
+            fail("D15 normal gate cannot label a generic or partial trial as its actual prepared portable Motion")
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
     if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d15_attachment","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native","d15_complete","d24_local_edit","d08_clinical"}:
@@ -605,10 +608,9 @@ def validate_worked_request(request, frozen, *, truth=None):
                     or enrolled.get("learnedClinical")!=clinical):
                 fail("Joined clinical trial requires the same independently frozen original canonical K01 scope")
             validate_d08_clinical(clinical,enrolled["scope"])
-    if fixture=="D15" and truth is not None and (
-            binding.get("d15_complete")!=truth.get("wp04D15Complete") or
-            binding.get("admitted_motion")!=truth.get("wp04PreparedD15Motion")):
-        fail("D15 actual complete portable scope must retain the exact signed candidate and independently frozen display and variation")
+    if normal_d15:
+        from .wp04_spatial_qualification import require_normal_d15_enrollment
+        require_normal_d15_enrollment(request,frozen,truth,binding)
     if fixture == "D10" and truth is not None:
         d10_spatial_scopes(truth)
     if fixture=="D24" and truth is not None and binding.get("d24_local_edit")!=truth.get("wp04D24LocalEditSupport"):

@@ -44,6 +44,37 @@ fn interval(q:&Value,count:usize)->Result<(usize,usize)>{
     if first>=end||end>count{return Err("E_RANGE: native mechanical interval scope".into());}
     Ok((first,end))
 }
+fn spatial_exact_clock(value:&Value)->Result<operative::contracts::Rational>{
+    let clock:operative::contracts::Rational=serde_json::from_value(value.clone())?;
+    clock.validate()?;Ok(clock)
+}
+fn mechanical_interval_at(steps:&[Value],at:operative::contracts::Rational,total:operative::contracts::Rational,b:&mut Budget<'_>)->Result<usize>{
+    let clock=|index:usize|->Result<(operative::contracts::Rational,operative::contracts::Rational)>{
+        let row=steps.get(index).ok_or("E_INTEGRITY: actual mechanical clock row")?;
+        if row["clock"]["units"]!="s"{return Err("E_INTEGRITY: actual mechanical clock units".into());}
+        let start=spatial_exact_clock(&row["clock"]["start"])?;
+        let end=spatial_exact_clock(&row["clock"]["end"])?;
+        if start.numerator<0||!start.compare(&end)?.is_lt(){return Err("E_INTEGRITY: actual mechanical interval extent".into());}
+        Ok((start,end))
+    };
+    if steps.is_empty()||at.numerator<0||!at.compare(&total)?.is_lt()||
+        clock(0)?.0.numerator!=0||clock(steps.len()-1)?.1!=total{
+        return Err("E_INTEGRITY: actual mechanical and rendering extents differ".into());
+    }
+    // The verified producer retains ordered contiguous definitions. Find the
+    // first interval whose end is strictly after the exact render sample.
+    let mut lower=0;let mut upper=steps.len();
+    while lower<upper{
+        b.charge(1,0)?;let mid=lower+(upper-lower)/2;
+        if at.compare(&clock(mid)?.1)?.is_lt(){upper=mid;}else{lower=mid+1;}
+    }
+    let (begin,end)=clock(lower)?;
+    if at.compare(&begin)?.is_lt()||!at.compare(&end)?.is_lt()||
+        lower>0&&clock(lower-1)?.1!=begin||lower+1<steps.len()&&clock(lower+1)?.0!=end{
+        return Err("E_INTEGRITY: actual rendered sample is outside its solved mechanical interval".into());
+    }
+    Ok(lower)
+}
 fn same(left:&Value,right:&Value,b:&mut Budget<'_>)->Result<bool>{
     let work=crate::native_program::value_bytes(left,b.limits.memory_bytes,0)?
         .checked_add(crate::native_program::value_bytes(right,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: retained spatial comparison")?;
@@ -156,18 +187,62 @@ impl NativeSession{
         b.output(&result)?;Ok(result)
     }
     pub(super) fn retained_spatial_animation_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||!self.compute||
+        let frame_inspection=q["operation"]=="inspect-frame";
+        if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||!frame_inspection&&!self.compute||
             self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(4))||
             q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
             return Ok(json!({"available":false,"reason":"exact local Animation producer authority is required"}));
         }
         if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|
-            "object"|"sourceTask"|"productionObject"|"action"|"firstStep"|"lastStepExclusive"|"instruction"|"after"|"limit"|"budget"))){
+            "object"|"sourceTask"|"productionObject"|"action"|"firstStep"|"lastStepExclusive"|"instruction"|"after"|"limit"|"budget")&&
+            !(frame_inspection&&key=="frame"))){
             return Err("E_PERMISSION: spatial correction accepts actual retained selectors only".into());
         }
         let id=operative::field(q,"object")?;
         let Some(scope)=self.spatial_animation_scope(id,b,&cancel)?else{return Ok(json!({"available":false,"reason":"no-retained-spatial-trajectory"}));};
         let count=scope.steps.len();
+        if frame_inspection{
+            if !scope.durable||scope.retained["frameJournal"].as_array().is_none_or(|rows|rows.len()!=scope.frames){
+                return Ok(json!({"available":false,"reason":"no-retained-spatial-frame-journal"}));
+            }
+            let frame=usize::try_from(q["frame"].as_u64().ok_or("E_TYPE: actual spatial sample index")?)?;
+            let row=scope.retained["frameJournal"].get(frame).ok_or("E_RANGE: actual spatial sample index")?;
+            if row["index"]!=frame as u64{return Err("E_INTEGRITY: actual spatial frame journal ordinal".into());}
+            let at=spatial_exact_clock(&row["time"])?;
+            let delay=spatial_exact_clock(&row["duration"])?;
+            let duration=spatial_exact_clock(&scope.native["duration"])?;
+            let elapsed=|index:usize|->Result<operative::contracts::Rational>{
+                operative::contracts::Rational::new(delay.numerator.checked_mul(i64::try_from(index)?)
+                    .ok_or("E_LIMIT: exact spatial sample clock")?,delay.denominator)
+            };
+            if delay.numerator<=0||elapsed(frame)?!=at||elapsed(scope.frames)?!=duration{
+                return Err("E_INTEGRITY: actual spatial journal and presentation clock differ".into());
+            }
+            let selected=mechanical_interval_at(scope.steps,at,duration,b)?;
+            let clock=&scope.steps[selected]["clock"];
+            let solved=&scope.retained["mechanicalResult"]["frames"][selected];
+            if solved["converged"]!=true||!matches!(solved.pointer("/integration/sourceClock"),Some(value) if value["start"]==clock["start"]&&value["end"]==clock["end"]){
+                return Err("E_INTEGRITY: spatial journal sample lacks the exact solved interval clock".into());
+            }
+            let name=operative::field(row,"name")?;
+            let prefix=format!("{}@{}/",self.source.namespace(),self.source.revision());
+            let frame_resource=name.strip_prefix(&prefix).ok_or("E_INTEGRITY: exact retained spatial frame namespace and revision")?;
+            let info=self.resource_info_bounded(frame_resource,b)?;
+            if info["mime"]!="image/png"||info["sha256"]!=row["sha256"]||info["construction"]!=scope.construction||
+                !self.artifacts.contains_key(frame_resource){
+                return Err("E_INTEGRITY: retained spatial frame artifact identity".into());
+            }
+            self.retained_output_right(frame_resource,&info,"local")?;
+            self.check_output_retention(&info["consumption"],"local",&cancel)?;
+            let pair=|time:operative::contracts::Rational|json!([time.numerator.to_string(),time.denominator.to_string()]);
+            let result=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,
+                "frame":frame,"frameCount":scope.frames,"width":scope.native["width"],"height":scope.native["height"],
+                "sourceTime":pair(at),"sourceDuration":pair(duration),
+                "resource":frame_resource,"mime":info["mime"],"sha256":info["sha256"],
+                "mechanicalInterval":selected,"mechanicalStart":pair(spatial_exact_clock(&clock["start"])?),
+                "mechanicalEnd":pair(spatial_exact_clock(&clock["end"])?),"conventionalExport":false});
+            b.output(&result)?;return Ok(result);
+        }
         if q["operation"]=="intervals"{
             let after=usize::try_from(q["after"].as_u64().unwrap_or(0))?;
             let limit=usize::try_from(q["limit"].as_u64().unwrap_or(32))?;
@@ -355,6 +430,24 @@ mod tests{
         corrected["nativeStyleObservations"][0]["revision"]=json!("different-source");
         assert!(verify_style_scope(&previous,&corrected,&mut budget).is_err());
         assert!(verify_style_scope(&previous,&json!({}),&mut budget).is_err());
+        Ok(())
+    }
+    #[test]fn spatial_frame_clock_uses_exact_half_open_mechanical_intervals()->Result<()>{
+        use operative::contracts::Rational;
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(Limits::default(),&cancel);
+        let steps=vec![json!({"clock":{"start":Rational::new(0,1)?,"end":Rational::new(1,1)?,"units":"s"}}),
+            json!({"clock":{"start":Rational::new(1,1)?,"end":Rational::new(2,1)?,"units":"s"}})];
+        let before=Rational::new((1i64<<54)-1,1u64<<54)?;
+        let boundary=Rational::new(1,1)?;
+        let total=Rational::new(2,1)?;
+        assert_eq!(before.numerator as f64 / before.denominator as f64,1.);
+        assert_eq!(mechanical_interval_at(&steps,before,total,&mut budget)?,0);
+        assert_eq!(mechanical_interval_at(&steps,boundary,total,&mut budget)?,1);
+        assert!(mechanical_interval_at(&steps,total,total,&mut budget).is_err());
+        let mut broken=steps;
+        broken[1]["clock"]["start"]=json!(Rational::new(5,4)?);
+        assert!(mechanical_interval_at(&broken,boundary,total,&mut budget).is_err());
         Ok(())
     }
     #[test]fn interval_selects_actual_mechanical_steps(){

@@ -2821,13 +2821,17 @@ class ExecutableNativeConstructor:
                 if source_plan.get("kind")=="native-tiled-image-task":
                     production_operation=source_plan["operation"]
                     study_operation="study/visual/"+production_operation.removeprefix("produce/")
+                    study_defaults=visual_knowledge_defaults()
+                    shared_study_roles=tuple(sorted(study_defaults))
                     study_request=contract(study_operation+"/request",["instruction","seed","revision",
-                        "baselineInputs","candidateInputs","changedInputRoles"],["artifacts","objects","outputs","construction","state"])
+                        "baselineInputs","candidateInputs","changedInputRoles",*shared_study_roles],
+                        ["artifacts","objects","outputs","construction","state"],nullable=shared_study_roles)
                     plans.append({**source_plan,"operation":study_operation,"kind":"native-tiled-image-study-task",
                         "production_operation":production_operation,
                         "production_request_defaults":source_plan["request_defaults"],
                         "production_request_contract":source_plan["request_contract"],
-                        "request_contract":study_request,"request_defaults":{},"input_defaults":{},
+                        "shared_visual_knowledge_roles":shared_study_roles,
+                        "request_contract":study_request,"request_defaults":study_defaults,"input_defaults":{},
                         "contract":contract(study_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                             ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
                     assembly.object("production/"+study_operation,"owned:production-interface",{
@@ -2836,12 +2840,17 @@ class ExecutableNativeConstructor:
                         "actions":{"compare":{"operation":study_operation,"taskOperation":study_operation,
                             "continuationProtocol":"asterion.continuation/1","mode":"creative"}},
                         "actionLabels":{"compare":"Create matched high-resolution study"},
-                        "inputSlots":[],"parameterControls":[],"nativeStateRetained":True,
-                        "contextualOperations":{"baselineInputs":{"input":"baselineInputs","contract":source_plan["request_contract"],
+                        "inputSlots":[],"parameterControls":[],"nativeStateRetained":True,"inputDefaults":study_defaults,
+                        "cooperationSlots":visual_knowledge_slots(),
+                        "contextualOperations":{**{role:{**control,"directRealizationChoices":["conditioning"]}
+                                if role in ("themeSelection","styleSelection") else control for role,control in visual_knowledge_controls().items()},
+                            "sharedVisualKnowledge":{"roles":list(shared_study_roles),"scope":"same-exact-authorized-Knowledge-for-both-sides"},
+                            "baselineInputs":{"input":"baselineInputs","contract":source_plan["request_contract"],
                                 "defaults":source_plan["request_defaults"]},
                             "candidateInputs":{"input":"candidateInputs","contract":source_plan["request_contract"],
                                 "defaults":source_plan["request_defaults"]},
-                            "changedInputRoles":{"input":"changedInputRoles","choices":sorted(set(source_plan["request_contract"]["inputs"])-{"seed","revision","namespace"})}}
+                            "changedInputRoles":{"input":"changedInputRoles","choices":sorted(set(source_plan["request_contract"]["inputs"])
+                                -{"seed","revision","namespace"}-set(shared_study_roles))}}
                         },role="executable.production")
                     portfolio_operation="produce/composition-portfolio/"+production_operation.rsplit("/",1)[-1]
                     # The normal production form sends signed typed roles, not
@@ -3012,6 +3021,12 @@ class ExecutableNativeConstructor:
             assembly.data["vocalIdentityObservationOperations"]=[plan["operation"] for plan in plans if plan.get("vocal_identity_observer")]
             assembly.data["characterVoiceStudyOperations"]=audio_study_operations
         if item.derivative == "E09":
+            # The direct independently authored E09 seed owns the stable
+            # worked projection. A guarded successor is a new E09 proposal,
+            # not a silent mutation of this initial comparison revision.
+            from .d18_projector_native import OPERATION as stable_projector, install_candidate
+            install_candidate(assembly, adaptive_schur=False)
+            assembly.data["stableAffineProjectorOperation"] = stable_projector
             from .series_research_native import research_policy, reasoning_program, reconciliation_program
             investigation = research_policy(assets.get("series_research"),assets.get("portrait_reference_calibration"))
             portrait_calibration=investigation.get("portraitCalibration")

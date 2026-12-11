@@ -466,7 +466,8 @@ impl NativeSession{
                 return Err("E_AUTHORITY: successor affine program is not owned by the exact new E09".into());
             }
             let body=child.source.record("objects",program,b)?.ok_or("E_INCOMPLETE: successor affine body")?;
-            if body["type"]=="owned:native-program"&&body["payload"]==super::super::projection_execution::exact_affine_body(true){
+            if matches!(body["type"].as_str(),Some("owned:native-program"|"owned:constructed-program"))&&
+                body["payload"]==super::super::projection_execution::exact_affine_body(true){
                 observed["workedProjector"]=json!({"operation":next_operation,"guard":"adaptive-schur-rank-aware",
                     "exportClosure":export.closure.to_string(),"program":program});
             }

@@ -81,12 +81,17 @@ pub(super) fn resource_id(value:&Value)->Result<&str>{
 pub(super) fn all(s:&NativeSession,id:&str,limit:usize,c:&AtomicBool)->Result<Vec<u8>>{
     Grant::new(s,s.available_memory()?,s.host_limits.work,c)?.all(id,limit,c)
 }
-pub(super) struct Resource<'a>{grant:Grant<'a>,id:String,cancel:&'a AtomicBool,pos:u64,size:u64}
+pub(super) struct Resource<'a>{
+    grant:Grant<'a>,id:String,cancel:&'a AtomicBool,pos:u64,size:u64,
+    prepared:Option<crate::native_session::ResourceReadPlan>,_prepared_memory:Option<MemoryScope<'a>>,
+}
 impl<'a> Resource<'a>{
     pub fn new(session:&'a NativeSession,id:&str,cancel:&'a AtomicBool)->Result<Self>{Self::with_grant(&Grant::new(session,session.available_memory()?,session.host_limits.work,cancel)?,id)}
     fn with_grant(grant:&Grant<'a>,id:&str)->Result<Self>{
-        let size=grant.info(id)?["size"].as_u64().ok_or("E_TYPE: media resource extent")?;
-        if id.len()>4096{return Err("E_LIMIT: native media identity".into());}Ok(Self{grant:grant.clone(),id:id.into(),cancel:grant.cancel,pos:0,size})
+        if id.len()>4096{return Err("E_LIMIT: native media identity".into());}
+        let (size,prepared)=grant.with_budget(|b|grant.session.prepare_resource_read(id,b))?;
+        let memory=prepared.as_ref().map(|plan|plan.memory()).transpose()?.map(|bytes|grant.hold(bytes)).transpose()?;
+        Ok(Self{grant:grant.clone(),id:id.into(),cancel:grant.cancel,pos:0,size,prepared,_prepared_memory:memory})
     }
 }
 impl Read for Resource<'_>{
@@ -94,7 +99,11 @@ impl Read for Resource<'_>{
         check(self.cancel).map_err(|e|io::Error::other(e.to_string()))?;
         let n=self.size.saturating_sub(self.pos).min(out.len() as u64).min(4<<20) as usize;
         if n>0{
-            let bytes=self.grant.read(&self.id,self.pos,self.pos+n as u64).map_err(|e|io::Error::other(e.to_string()))?;
+            let end=self.pos+n as u64;
+            let bytes=match &self.prepared{
+                Some(plan)=>self.grant.with_budget(|b|plan.read(self.pos,end,b)),
+                None=>self.grant.read(&self.id,self.pos,end),
+            }.map_err(|e|io::Error::other(e.to_string()))?;
             if bytes.len()!=n{return Err(io::Error::other("E_INTEGRITY: short verified media range"));}
             out[..n].copy_from_slice(&bytes);self.pos+=n as u64;
         }Ok(n)

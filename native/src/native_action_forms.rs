@@ -1022,6 +1022,17 @@ impl NativeSession{
             }
         }
         let (producer,fixed)=found.ok_or("E_INCOMPLETE: actual production interface for matched study")?;
+        let shared=payload["contextualOperations"]["sharedVisualKnowledge"]["roles"].clone();
+        if !shared.is_null(){
+            let roles=shared.as_array().ok_or("E_TYPE: actual shared visual Knowledge roles")?;
+            let expected=["characterSelections","characterSources","styleKnowledgeSource","styleSelection","themeSelection","themeSource"];
+            if !durable||!production.starts_with("produce/high-resolution-task/")||
+                payload["cooperationSlots"]!=producer["cooperationSlots"]||
+                roles.len()!=expected.len()||!expected.iter().all(|role|roles.iter().any(|entry|entry==*role)&&
+                    actual.inputs.contains_key(*role)&&fixed.get(*role).is_none()){
+                return Err("E_BINDING: matched-study Knowledge must be the same authorized inputs to its actual tiled producer".into());
+            }
+        }
         let mut defaults=serde_json::Map::new();
         for row in [&mechanism["payload"]["inputDefaults"],&producer["inputDefaults"],&mechanism["payload"]["requestDefaults"],&fixed]{
             if let Some(fields)=row.as_object(){for(name,value)in fields{
@@ -1033,6 +1044,7 @@ impl NativeSession{
         for control in declared.as_array().into_iter().flatten(){
             let role=operative::field(control,"id")?;
             if !actual.inputs.contains_key(role)||fixed.get(role).is_some()||matches!(role,"seed"|"revision"|"namespace"|"nativeInputs"|"nativeProtection"|"nativeEdit"|"instruction")||
+                shared.as_array().is_some_and(|roles|roles.iter().any(|entry|entry==role))||
                 payload["contextualOperations"]["changedInputRoles"]["choices"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==role)){
                 continue;
             }
@@ -1059,7 +1071,7 @@ impl NativeSession{
         }
         let slots=if actual.inputs.contains_key("nativeInputs") {producer["inputSlots"].clone()}else{json!([])};
         let result=json!({"producer":production,"contract":actual,"fingerprint":fingerprint,"defaults":defaults,
-            "controls":controls,"pairedControls":paired,"inputSlots":slots,"fixed":fixed,"durable":durable});
+            "controls":controls,"pairedControls":paired,"inputSlots":slots,"fixed":fixed,"durable":durable,"sharedVisualKnowledge":shared});
         b.output(&result)?;Ok(result)
     }
 
@@ -1067,6 +1079,19 @@ impl NativeSession{
         if form.is_null(){return Ok(());}
         let contract:operative::contracts::Contract=serde_json::from_value(form["contract"].clone())?;
         let controls=form["controls"].as_array().ok_or("E_TYPE: actual study controls")?;
+        // Compatible/current offers and selected Style subject authority
+        // were validated by the ordinary action. No side can override them.
+        let mut shared=Vec::new();let mut shared_bytes=0u64;
+        for row in form["sharedVisualKnowledge"].as_array().into_iter().flatten(){
+            let role=row.as_str().ok_or("E_TYPE: actual shared Knowledge input role")?;
+            let value=inputs.get(role).ok_or("E_INCOMPLETE: shared matched-study Knowledge input")?;
+            let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes/8,0)?;
+            shared_bytes=shared_bytes.checked_add(extent).and_then(|n|n.checked_add(role.len()as u64+512))
+                .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_LIMIT: matched-study shared Knowledge")?;
+            b.charge(extent.div_ceil(16)+1,0)?;
+            shared.push((role,value));
+        }
+        let _copy=if shared_bytes==0{None}else{Some(self.reserve_external(shared_bytes.checked_mul(3).ok_or("E_LIMIT: shared visual Knowledge copies")?)?)};
         let mut sides=Vec::new();
         for side in ["baselineInputs","candidateInputs"]{
             let selected=inputs.get(side).and_then(Value::as_object).ok_or("E_INCOMPLETE: prepare both sides of the actual study")?;
@@ -1091,6 +1116,7 @@ impl NativeSession{
                 }
                 values.insert(role.clone(),value.clone());
             }
+            values.extend(shared.iter().map(|(role,value)|(role.to_string(),Value::clone(*value))));
             if contract.inputs.contains_key("seed"){values.insert("seed".into(),seed.clone());}
             if contract.inputs.contains_key("namespace"){values.insert("namespace".into(),json!(namespace));}
             if contract.inputs.contains_key("revision"){values.insert("revision".into(),json!(revision));}
