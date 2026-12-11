@@ -7,6 +7,35 @@ fn optional_number(value:&Value,key:&str,default:f64)->Result<f64>{value.get(key
 fn optional_unsigned(value:&Value,key:&str)->Result<Option<u64>>{value.get(key).map(|v|v.as_u64().ok_or_else(||format!("E_TYPE: nonnegative material {key}").into())).transpose()}
 fn optional_boolean(value:&Value,key:&str,default:bool)->Result<bool>{value.get(key).map(|v|v.as_bool().ok_or_else(||format!("E_TYPE: material boolean {key}").into())).unwrap_or(Ok(default))}
 
+// Resolve the same stable native catalog identity used by conventional
+// export. A string is a reference, never an inline material with implicit
+// defaults. A component-owned object or absent binding stays independent.
+pub(super) fn material_slot(root:&Value,reference:&Value,mut admit:impl FnMut(u64)->Result<()>)->Result<Option<usize>>{
+    if reference.is_null()||reference.is_object(){return Ok(None);}
+    let rows=root["materials"].as_array().ok_or("E_SCOPE: native material catalog")?;
+    if let Some(name)=reference.as_str(){
+        let component=root["components"].is_array();
+        let flat=!component&&!root["parts"].is_array();
+        let scan=48u64.checked_add(u64::try_from(name.len())?).ok_or("E_LIMIT: material identity work")?;
+        for (index,row) in rows.iter().enumerate(){
+            admit(scan)?;
+            let original=row.get("gltf").unwrap_or(row);
+            let label=if component&&row.get("gltf").is_none(){row["id"].as_str()}
+                else if flat{row["id"].as_str().or_else(||original["name"].as_str())}
+                else if component{original["name"].as_str()}else{row["name"].as_str()};
+            if label==Some(name){
+                if !row.is_object(){return Err("E_TYPE: actual named native material".into());}
+                return Ok(Some(index));
+            }
+        }
+        return Err("E_NOT_FOUND: assigned native material name is absent from the original palette".into());
+    }
+    admit(32)?;
+    let index=usize::try_from(reference.as_u64().ok_or("E_TYPE: exact native material index, name or inline object")?)?;
+    if rows.get(index).is_none_or(|row|!row.is_object()){return Err("E_SCOPE: actual native material index".into());}
+    Ok(Some(index))
+}
+
 pub(super) fn floats<const N:usize>(value:&Value,c:&AtomicBool)->Result<Vec<[f32;N]>>{
     let rows=value.as_array().ok_or("E_TYPE: native attribute array")?;let mut result=Vec::with_capacity(rows.len());
     for(index,row)in rows.iter().enumerate(){if index%4096==0{check(c)?;}let row=row.as_array().filter(|v|v.len()==N).ok_or("E_SHAPE: native attribute row")?;

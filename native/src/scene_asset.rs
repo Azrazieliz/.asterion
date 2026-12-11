@@ -1895,6 +1895,12 @@ impl NativeAsset{
                 .and_then(|n|n.checked_add((triangles as u64).checked_mul(1024)?)).and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: native geometry work")?;
             if let Some(rows)=part["weights"].as_array(){for row in rows{if let Some(row)=row.as_array(){work=work.checked_add((row.len()as u64)
                 .checked_mul(128).ok_or("E_LIMIT: native influence work")?).ok_or("E_LIMIT: native skin work")?;}}}
+            if let Some(name)=part["material"].as_str(){
+                let catalog=value["materials"].as_array().ok_or("E_SCOPE: actual named native material catalog")?;
+                let lookup=u64::try_from(name.len())?.checked_add(48)
+                    .and_then(|n|n.checked_mul(catalog.len() as u64)).ok_or("E_LIMIT: native named material incidence work")?;
+                work=work.checked_add(lookup).ok_or("E_LIMIT: native material preparation work")?;
+            }
             Ok(work)
         };
         let has_graph=component_pose::Hierarchy::requested(&parts);
@@ -1988,7 +1994,9 @@ impl NativeAsset{
             if normals.as_ref().is_some_and(|v|v.iter().any(|n|dot(*n,*n)<=1e-20))||tangents.as_ref().is_some_and(|v|v.iter().any(|t|t[0]*t[0]+t[1]*t[1]+t[2]*t[2]<=1e-20||(t[3].abs()-1.).abs()>1e-5))||
                 colors.as_ref().is_some_and(|v|v.iter().flatten().any(|n|!(0.0..=1.0).contains(n))){return Err("E_INTEGRITY: native normals, tangents or colors".into());}
             let deformation=dynamic::native_deformation(part,count,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c)?;bytes+=deformation.bytes();
-            let material_value=if let Some(index)=part["material"].as_u64(){value["materials"].get(usize::try_from(index)?).ok_or("E_SCOPE: native material index")?}else{part.get("material").unwrap_or(&Value::Null)};
+            let source_material=&part["material"];
+            let base_slot=native::material_slot(value,source_material,|_|check(c))?;
+            let material_value=if let Some(index)=base_slot{&value["materials"][index]}else{source_material};
             let material_residency=2*std::mem::size_of::<Material>()+64;
             bytes=bytes.checked_add(material_residency).filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes))
                 .ok_or("E_LIMIT: retained native material catalog before texture decoding")?;
@@ -2001,7 +2009,7 @@ impl NativeAsset{
                 bytes=bytes.checked_add(face_count.checked_mul(96).ok_or("E_LIMIT: face material workspace")?)
                     .filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes)).ok_or("E_LIMIT: native face material allocation")?;
                 let mut local=BTreeMap::new();let mut mapped=Vec::with_capacity(face_count);
-                if let Some(base)=part["material"].as_u64(){local.insert(usize::try_from(base)?,mat);}
+                if let Some(base)=base_slot{local.insert(base,mat);}
                 for (face,row) in assignments.iter().enumerate(){
                     if face%128==0{check(c)?;}
                     let id=usize::try_from(row.as_u64().ok_or("E_TYPE: actual native face material index")?)?;
@@ -3229,6 +3237,32 @@ mod tests{
         assert!(failure.err().expect("aliased f64 duration must not pass exact rational check").to_string().contains("exact native duration"));
         let mut bad=source.clone();bad["materials"][0]["alphaMode"]=json!("OPAQUE");
         assert!(rasterize_native_scene_observed(&bad,&view,48,48,&budget,&resolve,&c,&mut work).is_err());
+        Ok(())
+    }
+    #[test]
+    fn named_palette_binding_renders_and_animates_the_same_exact_component_as_its_original_slot()->Result<()>{
+        let cancel=AtomicBool::new(false);let budget=RenderBudget::default();
+        let resolve=|_:&str,_:usize,_:&AtomicBool|Err("no fixture resources".into());
+        let mut indexed=authored_material_fixture();
+        indexed["materials"][0]["id"]=json!("owned-glaze");
+        indexed["materials"][0]["baseColor"]=json!([0.2,0.6,0.4,1.]);
+        indexed["components"][0].as_object_mut().ok_or("material fixture component")?.remove("faceMaterials");
+        indexed["components"][0]["material"]=json!(0);
+        let mut named=indexed.clone();named["components"][0]["material"]=json!("owned-glaze");
+        let rest=NativeAsset::from_mesh(&named,json!({}),&budget,&cancel)?;
+        assert_eq!(rest.asset.materials[rest.asset.instances[0].face_material(0)].base,[0.2,0.6,0.4,1.]);
+        let mut view=explicit_fixture_view();view["mode"]=json!("surface");view["animation"]=json!(0);
+        view["loopAnimation"]=json!(false);view["time"]=json!(1./6.);
+        let mut left=0;let mut right=0;
+        let expected=rasterize_native_scene_observed(&indexed,&view,48,48,&budget,&resolve,&cancel,&mut left)?;
+        let actual=rasterize_native_scene_observed(&named,&view,48,48,&budget,&resolve,&cancel,&mut right)?;
+        assert_eq!(actual.face_ids,expected.face_ids);
+        assert!(actual.face_ids.contains(&0)&&actual.face_ids.contains(&1));
+        assert_eq!(actual.rgba,expected.rgba);
+        assert_eq!(actual.metadata["sampledMaterialObservation"],expected.metadata["sampledMaterialObservation"]);
+        assert_eq!(actual.metadata["sampledMaterialObservation"]["channels"][0]["sampledActual"],json!([0.5,0.,0.5]));
+        named["components"][0]["material"]=json!("unbound-material");
+        assert!(NativeAsset::from_mesh(&named,json!({}),&budget,&cancel).is_err());
         Ok(())
     }
     #[test]

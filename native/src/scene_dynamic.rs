@@ -143,7 +143,7 @@ struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,co
     material:Option<material_timeline::Track>,portable_material:Option<portable_material::Tracks>,start:f64,end:f64,clock:Option<Value>}
 pub(super) struct Rig{nodes:Vec<Node>,order:Vec<usize>,skins:Vec<Skin>,animations:Vec<Animation>,bytes:usize}
 
-fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:&[Material],owns_view_motion:bool,native_joints:&[Value],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Animation>{
+fn native_timeline(value:&Value,scene:&Value,parts:&[&Value],instances:&[Instance],materials:&[Material],owns_view_motion:bool,native_joints:&[Value],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Animation>{
     fn reserve(bytes:&mut usize,n:usize,limit:usize)->Result<()>{
         *bytes=bytes.checked_add(n).filter(|n|*n<=limit).ok_or("E_LIMIT: retained timeline memory")?;Ok(())
     }
@@ -348,7 +348,7 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
     *bytes-=hierarchy_nodes.len();
     drop(hierarchy_nodes);
     let material=value.get("materialChannels").filter(|row|!row.is_null()).map(|row|
-        material_timeline::Track::load(row,&times,&value["times"],&value["duration"],end,parts,instances,materials,bytes,limit,admit)).transpose()?;
+        material_timeline::Track::load(row,&times,&value["times"],&value["duration"],end,scene,parts,instances,materials,bytes,limit,admit)).transpose()?;
     if channels.is_empty()&&surfaces.is_empty()&&coordinate.is_none()&&material.is_none()&&!owns_view_motion{
         return Err("E_INCOMPLETE: retained timeline has no owned geometry, materials or actual production optics".into());
     }
@@ -548,7 +548,7 @@ impl Rig{
                 !light["radianceTrack"].is_null()||!light["orientationTrack"].is_null())){
                 super::light_timeline::count(lights)?>0
             }else{false};
-            vec![native_timeline(timeline,parts,instances,materials,owns_view_motion,joints,&names,start,&nodes,&mut bytes,limit,c,&admit)?]
+            vec![native_timeline(timeline,value,parts,instances,materials,owns_view_motion,joints,&names,start,&nodes,&mut bytes,limit,c,&admit)?]
         }else{Vec::new()};
         Ok(Some(Self{nodes,order,skins,animations,bytes}))
     }
@@ -1048,7 +1048,7 @@ mod glb_rig_accounting {
         let nodes=[Node{matrix:None,translation:[0.;3],rotation:[0.,0.,0.,1.],scale:[1.;3],weights:Vec::new(),skin:None,parent:None}];
         let names=BTreeMap::from([("root",0)]);
         let observed=Cell::new(0u64);let cancel=AtomicBool::new(false);let mut bytes=0;
-        let result=native_timeline(&authored,&[],&[],&[],false,&[],&names,0,&nodes,&mut bytes,1<<20,&cancel,&|units|{
+        let result=native_timeline(&authored,&Value::Null,&[],&[],&[],false,&[],&names,0,&nodes,&mut bytes,1<<20,&cancel,&|units|{
             observed.set(observed.get()+units);Ok(())
         });
         assert!(result.err().ok_or("malformed key produced an animation")?.to_string().contains("finite retained channel scalar"));

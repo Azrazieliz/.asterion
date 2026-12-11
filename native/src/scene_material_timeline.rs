@@ -230,7 +230,7 @@ fn source_instance<'a>(row:&Value,parts:&[&'a Value],admit:&dyn Fn(u64)->Result<
 }
 
 impl Track{
-    pub(super) fn load(value:&Value,times:&[f64],exact_times:&Value,exact_end:&Value,end:f64,parts:&[&Value],instances:&[Instance],materials:&[Material],
+    pub(super) fn load(value:&Value,times:&[f64],exact_times:&Value,exact_end:&Value,end:f64,scene:&Value,parts:&[&Value],instances:&[Instance],materials:&[Material],
         bytes:&mut usize,limit:usize,admit:&dyn Fn(u64)->Result<()>)->Result<Self>{
         if times.len()<2||times.last().copied()!=Some(end){return Err("E_CLOCK: continuous material state needs complete native timeline clock".into());}
         let definitions=rows(value)?;
@@ -268,10 +268,11 @@ impl Track{
             let instance=instances.get(index).ok_or("E_BINDING: actual native material instance")?;
             let mut slot=None;
             let source_faces=part["faceMaterials"].as_array();
+            let default_slot=if source_faces.is_none(){native::material_slot(scene,&part["material"],admit)?}else{None};
             for face in 0..instance.geometry.triangles.len(){
                 admit(20)?;
-                let catalog=source_faces.map_or(&part["material"],|v|&v[face]).as_u64();
-                if catalog!=Some(wanted as u64){continue;}
+                let catalog=source_faces.map_or(default_slot,|v|v.get(face).and_then(Value::as_u64).and_then(|i|usize::try_from(i).ok()));
+                if catalog!=Some(wanted){continue;}
                 let actual=instance.face_material(face);
                 if slot.replace(actual).is_some_and(|prior|prior!=actual){return Err("E_BINDING: source material incidence has divergent actual slots".into());}
             }
@@ -394,7 +395,7 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             else{channel(raw)?};
         if !harmonic&&values.len()!=times.len(){return Err("E_CLOCK: independent material key coverage".into());}
         let name=raw["component"].as_str().ok_or("E_BINDING: independent material component identity")?;
-        let source=raw["material"].as_u64().ok_or("E_BINDING: independent source material identity")?;
+        let source=usize::try_from(raw["material"].as_u64().ok_or("E_BINDING: independent source material identity")?)?;
         let mut active=None;
         for (index,part) in bindings.iter().enumerate(){
             b.charge((name.len()as u64).saturating_add(32),c)?;
@@ -470,10 +471,11 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         seam&=closed;
         let mut actual=[0.;3];let mut matched=0usize;let mut target=None;
         let faces=part.get("faceMaterials").and_then(Value::as_array);
+        let default_slot=if faces.is_none(){super::native::material_slot(native,&part["material"],|work|b.charge(work,c))?}else{None};
         for face in 0..old.geometry.triangles.len(){
             b.charge(160,c)?;
             if new.face_material(face)!=old.face_material(face){return Err("E_BINDING: posed material changed face assignment".into());}
-            let catalog=faces.map_or(&part["material"],|v|&v[face]).as_u64();
+            let catalog=faces.map_or(default_slot,|v|v.get(face).and_then(Value::as_u64).and_then(|i|usize::try_from(i).ok()));
             if catalog!=Some(source){continue;}
             let used=new.face_material(face);
             if target.replace(used).is_some_and(|first|first!=used){return Err("E_BINDING: independent material slot divergence".into());}
