@@ -62,7 +62,8 @@ def freeze_route(request, frozen, truth, budget):
             or type(route["maximumBytes"]) is not int or not 1 <= route["maximumBytes"] <= 16_777_216):
         _fail("D13 requires its actual E07 production and bounded document capture")
     truth_fields = {"evidence", "namespace", "revision", "events", "maximumEvents", "maximumEdges", "bridge"}
-    if (not isinstance(enrolled, dict) or set(enrolled) not in (truth_fields, truth_fields | {"changedClue"})
+    if (not isinstance(enrolled, dict) or not truth_fields <= set(enrolled)
+            or set(enrolled) - truth_fields - {"changedClue","focalization"}
             or not frozen.get("evidence") or enrolled["evidence"] != frozen["evidence"]
             or not _owner(enrolled["namespace"]) or not _pin(enrolled["revision"])
             or not isinstance(enrolled["events"], dict) or set(enrolled["events"]) != set(ROLES)
@@ -117,6 +118,8 @@ def freeze_route(request, frozen, truth, budget):
                 or bridge["closureAssertion"] not in protected):
             _fail("D13 actual bridge attempt must retain its independently enrolled closure assertion")
         budget.charge(work=len(protected))
+    if "focalization" in enrolled:
+        freeze_focalization(enrolled, call["inputs"])
     binding = {**route, "truth": enrolled, "method": call["operation"], "requestDigest": digest(call)}
     if "changedStep" in route or "changedClue" in enrolled:
         binding["change"] = freeze_changed_clue(route,enrolled,call,steps,budget)
@@ -566,6 +569,216 @@ def observe_changed_clue(state, body, route, budget):
         return changed_clue_witness(result.get("result"),truth,changed["maximumAttempts"],budget)
 
 
+
+def freeze_focalization(truth, inputs):
+    evidence = truth["focalization"]
+    ids = ("engineer","rival","rivalLearns","scene","engineerGoal","rivalGoal",
+           "engineerBelief","rivalBelief","clueEntity","clueProperty")
+    if (not isinstance(evidence,dict) or set(evidence) != set(ids) |
+            {"clueValue","maximumReadings","maximumClaims"}
+            or any(not _token(evidence[key]) for key in ids)
+            or any(evidence[a] == evidence[b] for a,b in
+                   (("engineer","rival"),("engineerGoal","rivalGoal"),("engineerBelief","rivalBelief"),("scene","rivalLearns")))
+            or any(evidence[k] in truth["events"].values() for k in ("scene","rivalLearns"))
+            or not (type(evidence["clueValue"]) in (bool,int) or _token(evidence["clueValue"]))
+            or type(evidence["maximumReadings"]) is not int or not 1 <= evidence["maximumReadings"] <= 256
+            or type(evidence["maximumClaims"]) is not int or not 1 <= evidence["maximumClaims"] <= 65536):
+        _fail("D13 focalization requires independently enrolled scene, knowledge and goal identities")
+    _focal_scope(inputs.get("narrativePerspective"), evidence)
+
+
+def _focal_scope(scope, evidence):
+    if (not isinstance(scope,dict) or set(scope) != {"mode","observer","asOf"}
+            or scope["mode"] != "limited" or scope["observer"] != evidence["engineer"]
+            or _minutes(scope["asOf"]) != 16*60+24):
+        _fail("D13 actual 16:24 focalized scene requires the independently enrolled engineer viewpoint")
+
+
+def focalization_witness(body, truth, budget):
+    evidence = truth["focalization"]
+    _focal_scope(body.get("narrativePerspective"),evidence)
+    scene_time = 16*60+24
+    source, memory = body.get("sourceMemory"),body.get("narrativeMemory")
+    if not isinstance(source,dict) or not isinstance(memory,dict):
+        _fail("D13 focalization needs pre-planning and retained story memory")
+
+    def table(world, name, maximum):
+        data = world.get(name)
+        if not isinstance(data,dict) or not 1 <= len(data) <= maximum:
+            _fail("D13 focalization source table is missing or escaped the observation grant")
+        budget.charge(work=len(data))
+        return data
+
+    maximum = evidence["maximumClaims"]
+    events = table(source,"events",truth["maximumEvents"])
+    final_events = table(memory,"events",truth["maximumEvents"])
+    entities = table(source,"entities",maximum)
+    if any(key not in entities for key in (evidence["engineer"],evidence["rival"],evidence["clueEntity"])):
+        _fail("D13 viewpoint and clue participants must already exist in original memory")
+
+    def sees(event, actor, time, include_participants=True):
+        participants, viewpoints = event.get("participants",[]),event.get("viewpoints")
+        if (not isinstance(participants,list) or len(participants) > maximum or
+                (viewpoints is not None and (not isinstance(viewpoints,list) or len(viewpoints) > maximum))):
+            _fail("D13 original witness scope must be a bounded participant or timed viewpoint roster")
+        budget.charge(work=len(participants)+len(viewpoints or ()))
+        if include_participants and actor in participants:
+            return True
+        for viewer in viewpoints or ():
+            if viewer == actor or (isinstance(viewer,dict) and viewer.get("observer") == actor
+                    and _minutes(viewer.get("learnedAt")) <= time
+                    and (viewer.get("until") is None or _minutes(viewer["until"]) > time)):
+                return True
+        return False
+
+    def clue(claim, entity=None):
+        return (claim.get("entity") == (entity or evidence["clueEntity"]) and claim.get("property") == evidence["clueProperty"]
+                and type(claim.get("value")) is type(evidence["clueValue"]) and claim["value"] == evidence["clueValue"]
+                and claim.get("polarity","positive") == "positive")
+
+    beliefs = table(source,"beliefs",maximum)
+    retained_beliefs = table(memory,"beliefs",maximum)
+    for actor,peer,event_id,belief_id,when in (
+            (evidence["engineer"],evidence["rival"],truth["events"]["clue"],evidence["engineerBelief"],16*60+12),
+            (evidence["rival"],evidence["engineer"],evidence["rivalLearns"],evidence["rivalBelief"],16*60+28)):
+        event,belief = events.get(event_id),beliefs.get(belief_id)
+        if (not isinstance(event,dict) or event.get("id") != event_id or event != final_events.get(event_id)
+                or _minutes(event.get("time")) != when or not sees(event,actor,when) or sees(event,peer,when)
+                or not isinstance(belief,dict) or belief != retained_beliefs.get(belief_id)
+                or not clue(belief) or belief.get("observer") != actor or belief.get("sourceEvent") != event_id
+                or _minutes(belief.get("start")) != when
+                or (belief.get("end") is not None and _minutes(belief["end"]) <= max(scene_time,when))):
+            _fail("D13 needs unchanged, independently scoped engineer and rival clue origins at 16:12 and 16:28")
+    for world in (source,memory):
+        claims = world.get("assertions")
+        if not isinstance(claims,dict) or len(claims) > maximum:
+            _fail("D13 focalization needs bounded original and final world claims")
+        budget.charge(work=len(claims))
+        for claim in claims.values():
+            if (isinstance(claim,dict) and claim.get("entity") == evidence["rival"]
+                    and claim.get("status") in ("accepted","observed","inferred")
+                    and clue(claim,evidence["rival"])
+                    and _minutes(claim.get("start",0)) <= scene_time):
+                _fail("D13 world memory added rival knowledge before its independent 16:28 source")
+    for bank in (beliefs,retained_beliefs):
+        for belief in bank.values():
+            if (isinstance(belief,dict) and clue(belief) and belief.get("observer") == evidence["rival"]
+                    and _minutes(belief.get("start")) <= scene_time):
+                _fail("D13 original or final memory licenses rival knowledge before its independent 16:28 source")
+
+    plan,causal = body.get("plan"),body.get("causalTrace")
+    planned = plan.get("events") if isinstance(plan,dict) else None
+    trace = causal.get("trace") if isinstance(causal,dict) else None
+    goals = table(source,"goals",maximum)
+    final_goals = table(memory,"goals",maximum)
+    if (not isinstance(planned,list) or not 1 <= len(planned) <= truth["maximumEvents"]
+            or not isinstance(trace,list) or not 1 <= len(trace) <= truth["maximumEvents"]):
+        _fail("D13 requires an actual selected plan and causal replay")
+    budget.charge(work=2*(len(planned)+len(trace)))
+    targets = []
+    for actor,goal_id,event_id,when in (
+            (evidence["engineer"],evidence["engineerGoal"],truth["events"]["approach"],16*60+12),
+            (evidence["rival"],evidence["rivalGoal"],evidence["scene"],scene_time)):
+        event,goal = final_events.get(event_id),goals.get(goal_id)
+        selected = [item for item in planned if isinstance(item,dict) and item.get("id") == event_id]
+        replay = [item for item in trace if isinstance(item,dict) and item.get("event") == event_id]
+        intent = event.get("intent") if isinstance(event,dict) else None
+        replayed = replay[0].get("intent") if len(replay) == 1 else None
+        if (not isinstance(event,dict) or _minutes(event.get("time")) != when
+                or not isinstance(event.get("participants"),list) or len(event["participants"]) > maximum
+                or actor not in event["participants"] or len(selected) != 1
+                or selected[0].get("intent") != intent or not isinstance(intent,dict)
+                or intent.get("actor") != actor or intent.get("goal") != goal_id
+                or not isinstance(replayed,dict) or replayed.get("actor") != actor or replayed.get("goal") != goal_id
+                or not isinstance(goal,dict) or goal != final_goals.get(goal_id) or goal.get("actor") != actor
+                or not _minutes(goal.get("start")) <= when < _minutes(goal.get("deadline"))
+                or not isinstance(goal.get("target"),dict)):
+            _fail("D13 selected engineer and rival actions must actually use independent active goals")
+        target = goal["target"]
+        if (not _token(target.get("entity")) or not _token(target.get("property"))
+                or "value" not in target or type(target["value"]) not in (int,bool,str,type(None))
+                or target.get("polarity","positive") not in ("positive","negative")):
+            _fail("D13 independent goals need actual operative propositions")
+        targets.append((target["entity"],target["property"],type(target["value"]),target["value"],target.get("polarity","positive")))
+    if targets[0] == targets[1]:
+        _fail("D13 rival goal must differ semantically rather than merely by ID")
+    scene = final_events[evidence["scene"]]
+    if not sees(scene,evidence["engineer"],scene_time,include_participants=scene.get("viewpoints") is None):
+        _fail("D13 actual selected scene is unavailable to the engineer's authored scope")
+
+    # This is a comparator over the very final retained native parse and its
+    # actual export, not an independent natural-language parsing oracle.
+    text = body.get("text")
+    duplex = body.get("duplexSemantics")
+    semantic = duplex.get("semantic") if isinstance(duplex,dict) else None
+    readings = semantic.get("readings") if isinstance(semantic,dict) else None
+    if (not isinstance(text,str) or not text or not isinstance(duplex,dict) or duplex.get("text") != text
+            or not isinstance(readings,list) or not 1 <= len(readings) <= evidence["maximumReadings"]
+            or semantic.get("compatible") is not True or semantic.get("complete") is not True
+            or duplex.get("canonicalAcceptance") is not False):
+        _fail("D13 requires actual final source-grounded duplex observations of the exported narration")
+    observed = 0
+    for reading in readings:
+        analysis = reading.get("reading") if isinstance(reading,dict) else None
+        check = reading.get("check") if isinstance(reading,dict) else None
+        clauses = analysis.get("clauses") if isinstance(analysis,dict) else None
+        claims_checked = check.get("witnesses") if isinstance(check,dict) else None
+        if (not isinstance(check,dict) or check.get("compatible") is not True or check.get("completeLiteralCoverage") is not True
+                or reading.get("supportedInterpretation") is not True
+                or not isinstance(claims_checked,list) or not 1 <= len(claims_checked) <= maximum-observed
+                or not isinstance(clauses,list) or not 1 <= len(clauses) <= maximum-observed-len(claims_checked)):
+            _fail("D13 focalization cannot use a partial or unsupported parse")
+        observed += len(claims_checked)
+        budget.charge(work=len(claims_checked))
+        scene_spans = set()
+        for witnessed in claims_checked:
+            if not isinstance(witnessed,dict):
+                _fail("D13 final parse retained a malformed native witness")
+            claim,span = witnessed.get("claim"),witnessed.get("span")
+            if (witnessed.get("status") == "supported" and witnessed.get("canonicalAcceptance") is False
+                    and witnessed.get("support") == [evidence["scene"]] and isinstance(claim,dict)
+                    and claim.get("kind") == "event" and claim.get("event") == evidence["scene"]
+                    and claim.get("polarity") == "positive" and _minutes(claim.get("time")) == scene_time
+                    and isinstance(span,dict) and type(span.get("start")) is int and type(span.get("end")) is int):
+                scene_spans.add((span["start"],span["end"]))
+        has_lived_scene = False
+        for clause in clauses:
+            observed += 1
+            budget.charge(work=1)
+            span = clause.get("span") if isinstance(clause,dict) else None
+            claims = clause.get("claims") if isinstance(clause,dict) else None
+            if (not isinstance(span,dict) or set(span) != {"start","end","text"}
+                    or type(span["start"]) is not int or type(span["end"]) is not int
+                    or not 0 <= span["start"] < span["end"] <= len(text)
+                    or not isinstance(claims,list) or len(claims) > maximum-observed):
+                _fail("D13 focalization parser span or claim escaped the exact bounded document")
+            budget.charge(work=span["end"]-span["start"]+len(claims))
+            with reserved(budget,4096+(span["end"]-span["start"])*4):
+                if span["text"] != text[span["start"]:span["end"]]:
+                    _fail("D13 focalization parser did not observe the literal exported text")
+            observed += len(claims)
+            if clause.get("commitment") != "asserted":
+                continue
+            for claim in claims:
+                if not isinstance(claim,dict):
+                    _fail("D13 focalized narration has a malformed native claim")
+                if claim.get("kind") == "event" and claim.get("event") == evidence["scene"]:
+                    if _minutes(claim.get("time")) != scene_time or claim.get("polarity") != "positive":
+                        _fail("D13 actual narration changed the focal scene's story clock")
+                    has_lived_scene |= (span["start"],span["end"]) in scene_spans
+                premature_belief = claim.get("kind") == "belief" and claim.get("observer") == evidence["rival"] and clue(claim)
+                premature_state = (claim.get("kind") == "state" and claim.get("entity") == evidence["rival"]
+                    and clue(claim,evidence["rival"]))
+                if (premature_belief or premature_state) and _minutes(claim.get("time")) <= scene_time:
+                    _fail("D13 actual focalized narration asserted the rival knew the clue prematurely")
+        if not has_lived_scene:
+            _fail("D13 actual document must render the enrolled focal scene, not omit all scoped narrative")
+    return {"observer":evidence["engineer"],"sceneEvent":evidence["scene"],"storyMinute":scene_time,
+            "rivalKnowledgeSourceEvent":evidence["rivalLearns"],"rivalKnowledgeStoryMinute":16*60+28,
+            "independentlyComparedNativeReadings":len(readings),"distinctRivalGoal":evidence["rivalGoal"],
+            "independentNaturalLanguageParser":False}
+
+
 def observe_trial(outcome, route, budget):
     state = outcome.native_state
     truth = route["truth"]
@@ -631,4 +844,7 @@ def observe_trial(outcome, route, budget):
                 "originalAcceptedBranchOnly":True,"licensedNarrationEstablished":False,"qualityEstablished":False}
     if "change" in route:
         observed["changedClueNegativeBranch"] = observe_changed_clue(state,body,route,budget)
+    if "focalization" in truth:
+        with reserved(budget,32768+truth["focalization"]["maximumClaims"]*192):
+            observed["focalization"] = focalization_witness(body,truth,budget)
     return observed

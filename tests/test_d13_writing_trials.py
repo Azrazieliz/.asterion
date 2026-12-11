@@ -5,7 +5,8 @@ import pytest
 
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.d13_writing_trials import (
-    bridge_rejection, changed_clue_witness, freeze_changed_clue, freeze_route, independent_clock,
+    bridge_rejection, changed_clue_witness, focalization_witness, freeze_changed_clue,
+    freeze_focalization, freeze_route, independent_clock,
 )
 
 
@@ -235,3 +236,79 @@ def test_changed_clue_rejects_another_predicate_or_inconsistent_alternatives():
     attempt["value"]["events"][1]["causes"] = []
     with pytest.raises(OwnedFault,match="did not actually invalidate"):
         changed_clue_witness(study,truth,2,_budget())
+
+
+def _focalized():
+    truth = {"events":_events(),"maximumEvents":16,"focalization":{
+        "engineer":"mara","rival":"ivo","rivalLearns":"second-radio","scene":"visible-act",
+        "engineerGoal":"rescue","rivalGoal":"keep-watch","engineerBelief":"mara-clue","rivalBelief":"ivo-clue",
+        "clueEntity":"ferry","clueProperty":"marked","clueValue":True,"maximumReadings":2,"maximumClaims":64}}
+    def belief(actor, source, start):
+        return {"observer":actor,"sourceEvent":source,"start":start,"end":None,
+                "entity":"ferry","property":"marked","value":True,"polarity":"positive"}
+    before = {"entities":{"mara":{},"ivo":{},"ferry":{},"archive":{}},
+        "events":{"radio":{"id":"radio","time":972,"participants":["mara"]},
+                  "second-radio":{"id":"second-radio","time":988,"participants":["ivo"]}},
+        "beliefs":{"mara-clue":belief("mara","radio",972),"ivo-clue":belief("ivo","second-radio",988)},
+        "assertions":{},"goals":{
+            "rescue":{"actor":"mara","start":960,"deadline":995,
+                "target":{"entity":"archive","property":"recovered","value":True}},
+            "keep-watch":{"actor":"ivo","start":960,"deadline":990,
+                "target":{"entity":"ferry","property":"observed","value":True}}}}
+    memory = deepcopy(before)
+    memory["events"].update({
+        "walk":{"id":"walk","time":972,"participants":["mara"],"intent":{"actor":"mara","goal":"rescue"}},
+        "visible-act":{"id":"visible-act","time":984,"participants":["ivo"],
+                      "viewpoints":[{"observer":"mara","learnedAt":984}],"intent":{"actor":"ivo","goal":"keep-watch"}}})
+    text = "Mara saw Ivo keep watch."
+    span = {"start":0,"end":len(text),"text":text}
+    claim = {"kind":"event","event":"visible-act","time":984,"polarity":"positive","participants":["ivo"]}
+    reading = {"reading":{"clauses":[{"span":span,"commitment":"asserted","claims":[claim]}]},
+        "check":{"compatible":True,"completeLiteralCoverage":True,"witnesses":[
+          {"claim":deepcopy(claim),"span":deepcopy(span),"status":"supported","canonicalAcceptance":False,
+           "support":["visible-act"]}]},"supportedInterpretation":True}
+    actual = {"text":text,"sourceMemory":before,"narrativeMemory":memory,
+        "narrativePerspective":{"mode":"limited","observer":"mara","asOf":984},
+        "plan":{"events":[deepcopy(memory["events"][identity]) for identity in ("walk","visible-act")]},
+        "causalTrace":{"trace":[{"event":identity,"intent":deepcopy(memory["events"][identity]["intent"])}
+            for identity in ("walk","visible-act")]},
+        "duplexSemantics":{"text":text,"canonicalAcceptance":False,
+            "semantic":{"compatible":True,"complete":True,"readings":[reading]}}}
+    return actual,truth
+
+
+def test_focalization_compares_visible_actual_scene_to_separate_original_origins_and_goals():
+    actual,truth = _focalized()
+    freeze_focalization(truth,{"narrativePerspective":actual["narrativePerspective"]})
+    observed = focalization_witness(actual,truth,_budget())
+    assert observed["rivalKnowledgeStoryMinute"] == 988
+    assert observed["sceneEvent"] == "visible-act"
+    assert observed["independentNaturalLanguageParser"] is False
+    actual["narrativePerspective"]["observer"] = "ivo"
+    with pytest.raises(OwnedFault):
+        focalization_witness(actual,truth,_budget())
+
+
+def test_focalization_rejects_laundered_belief_reused_goal_target_and_missing_literal_scene():
+    for discrepancy in ("early-belief","early-claim","same-goal","wrong-text","no-scene-witness","hidden-scene"):
+        actual,truth = _focalized()
+        memory = actual["narrativeMemory"]
+        reading = actual["duplexSemantics"]["semantic"]["readings"][0]
+        if discrepancy == "early-belief":
+            early = memory["beliefs"]["early"] = deepcopy(memory["beliefs"]["ivo-clue"])
+            early["start"] = 984
+        elif discrepancy == "early-claim":
+            reading["reading"]["clauses"][0]["claims"].append(
+                {"kind":"belief","observer":"ivo","entity":"ferry","property":"marked",
+                    "value":True,"time":984,"polarity":"positive"})
+        elif discrepancy == "same-goal":
+            for bank in (memory,actual["sourceMemory"]):
+                bank["goals"]["keep-watch"]["target"] = bank["goals"]["rescue"]["target"]
+        elif discrepancy == "wrong-text":
+            reading["reading"]["clauses"][0]["span"]["text"] = "Another draft"
+        elif discrepancy == "no-scene-witness":
+            reading["check"]["witnesses"][0]["support"] = ["radio"]
+        else:
+            memory["events"]["visible-act"]["viewpoints"] = []
+        with pytest.raises(OwnedFault):
+            focalization_witness(actual,truth,_budget())
