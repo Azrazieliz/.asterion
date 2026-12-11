@@ -118,7 +118,8 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         ("read",call("read_bounded_preflight_original",handle,const(plan["maximum_source_bytes"]),var("original_info"))),
         ("decoded", get(native_invocation(namespace, operations[plan["entries"]["decode"]], record(bytes=get(var("read"), "/bytes"),
             **({"track": get(selection, "/track", None)} if modality in ("audio", "video") else {}),
-            **({"schedule": get(selection, "/schedule", None)} if modality == "video" else {}))), "/result"))]
+            **({"schedule": get(selection, "/schedule", None)} if modality == "video" else {}),
+            **({"sourceMime": get(var("read"), "/metadata/mime")} if modality == "text" else {}))), "/result"))]
     if modality == "image":
         functions.update(image_window_functions(plan))
         # Do not call read_resource or materialize the full decoded raster.
@@ -161,7 +162,11 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
     elif modality == "text":
         if tokenizer_operation is None or token_capacity is None or tokenizer is None:
             raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")
-        prefix.extend([("text", get(var("decoded"), "/text")), ("start", get(selection, "/start", 0)), ("end", get(selection, "/end", None)),
+        decoded_sha = get(var("decoded"), "/sourceSha256")
+        prefix.extend([
+            ("exact_text_original", require(compare("eq", decoded_sha, get(var("read"), "/metadata/sha256")),
+                const(True), "decoded-document-projection-must-bind-the-exact-signed-original")),
+            ("text", get(var("decoded"), "/text")), ("start", get(selection, "/start", 0)), ("end", get(selection, "/end", None)),
             ("end", branch(compare("eq", var("end"), const(None)), length(var("text")), var("end"))),
             ("selected", require(and_(compare("ge", var("start"), const(0)), compare("gt", var("end"), var("start")), compare("le", var("end"), length(var("text")))),
                 {"op": "text.slice", "value": var("text"), "start": var("start"), "end": var("end")}, "actual-literal-acquisition-selection")),
@@ -173,6 +178,7 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             targets=record(shape=const([1, token_capacity - 1]), dtype=const("int64"), values=map_(range_(const(token_capacity - 1)), "index",
                 branch(compare("lt", integer("add", var("index"), const(1)), count), at(tokens, integer("add", var("index"), const(1))), const(-100)))))
         source = merge(source, record(start=var("start"), end=var("end"), units=const("Unicode scalar positions"),
+            decodedSourceSha256=decoded_sha, documentCoverage=get(var("decoded"), "/native/documentCoverage", None),
             tokens=count, tokenizer=const(tokenizer), literalDigest={"op": "digest", "domain": "native-acquisition-literal", "value": var("selected")}))
     elif modality == "geometry":
         # Exact decoded geometry remains native: point/face/rig fields can be
