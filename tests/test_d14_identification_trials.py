@@ -180,3 +180,93 @@ def test_d14_pregraph_case_does_not_equate_cue_support_or_missing_values_with_li
     assert not actual["cueGroupsAdditive"] and not actual["posteriorAsserted"] and not actual["exclusionAuthority"]
     with pytest.raises(OwnedFault,match="postgraph evidence"):
         pregraph_case({**row,"graph":{}},row,member,mask,truth,pins,pins,"d"*64,Budget(1<<20,10000,1<<20))
+
+
+def _family_trace():
+    from asterion.owned.contracts import digest
+    binding,annotation=fixture()
+    binding["canonicalFamilyTrace"]=True
+    scopes={"subject":["hair","eyes","height","horn"],"image":["scene/prop"]}
+    authority={name:{"scope":scope,"alias":name} for scope,roster in scopes.items() for name in roster}
+    annotation["canonicalFamilyTrace"]={"familyLimit":5,**{
+        scope:[{"identity":name,"authoritySha256":digest(authority[name])} for name in roster]
+        for scope,roster in scopes.items()}}
+    return binding,annotation,authority
+
+
+def test_d14_real_k07_family_observation_depends_on_actual_subject_calls_and_does_not_expose_truth():
+    binding,annotation,_=_family_trace()
+    trial=d14_subject_trial(binding=binding,annotation=annotation,export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+    experiment=trial["request"]["experiments"]["candidate"]
+    assert experiment["immutableReceivers"]==["identification","taxonomy"]
+    assert [row["id"] for row in experiment["steps"]][-3:]==["family-subject-0","family-subject-1","family-image"]
+    assert experiment["steps"][-1]["request"]["inputs"]["sceneryOnly"]=={
+        "observedStep":"family-subject-1","pointer":"/result/canonicalFactsAssertedVisible"}
+    assert "authoritySha256" not in repr(experiment)
+    assert trial["workedObservations"]["all_applicable_families"]=="canonical_family_trace"
+    frozen={"fixtures":["D14"],"profile":"E08","gate":"G10","instruments":trial["instruments"],
+            "workedObservations":{"D14":trial["workedObservations"]}}
+    assert verify_d14_request(trial["request"],frozen,trial["truth"],Budget(1<<20,10000,1<<20))
+    forged=deepcopy(trial["request"])
+    forged["experiments"]["candidate"]["steps"][-1]["request"]["inputs"]["sceneryOnly"]=False
+    with pytest.raises(OwnedFault,match="differs from"):
+        verify_d14_request(forged,frozen,trial["truth"],Budget(1<<20,10000,1<<20))
+
+
+def _observed_family_replay():
+    from asterion.owned.contracts import digest
+    binding,annotation,authority=_family_trace()
+    taxonomy=binding["taxonomy"]
+    def traversed(names,subject,observations):
+        retained={"state":"traversed","subject":subject,"canonicalFactsAssertedVisible":False,"rows":[
+            {"family":name,"subject":subject,"authority":authority[name],
+             "observation":observations.get(name,{"status":"missing-evidence","family":name,"subject":subject,"values":[]})}
+            for name in names]}
+        result={"result":deepcopy(retained)}
+        request={"method":"nativeInvoke","operation":"taxonomy.traverse","revision":taxonomy["revision"],
+                 "inputs":{"observations":observations,"subject":subject,"sceneryOnly":False}}
+        proof={"actualNativeDispatch":True,"nativeRequestMethod":"nativeInvoke","nativeOperation":"taxonomy.traverse",
+               "requestDigest":digest(request),"resultDigest":digest(result),
+               "sourceNamespace":taxonomy["namespace"],"sourceRevision":taxonomy["revision"]}
+        return {"result":result,"observation":proof},retained
+
+    members=[{"identity":"subject-0","observations":{"hair":{"family":"hair","subject":"subject-0","status":"accepted"}}},
+             {"identity":"subject-1","observations":{"eyes":{"family":"eyes","subject":"subject-1","status":"not-visible"}}}]
+    observed_steps,decisions={},[]
+    for index,member in enumerate(members):
+        row,retained=traversed(["hair","eyes","height","horn"],member["identity"],member["observations"])
+        observed_steps[f"family-subject-{index}"]=row
+        decisions.append({"subject":member["identity"],"characterization":retained})
+    image={"scene/prop":{"subject":None,"family":"scene/prop","status":"accepted"}}
+    observed_steps["family-image"],scene=traversed(["scene/prop"],None,image)
+    native={"files":{"taxonomy":{key:taxonomy[key] for key in ("namespace","revision")}|{"profile":"K07"}},
+            "steps":observed_steps}
+    output={"regionSubjects":deepcopy(members),"interpretations":[{"identifications":decisions,
+            "imageObservations":image,"scene":scene}],"scene":deepcopy(scene)}
+    return native,binding,annotation,output,members,{"A":(1,1.0),"B":(0,1.0)}
+
+
+def test_d14_native_family_trace_rejects_relabelled_authority_and_created_missing_observation():
+    from asterion.owned.contracts import digest
+    from asterion.owned.d14_family_observation import observe_families
+    args=_observed_family_replay()
+    witness=observe_families(*args,Budget(1<<20,1<<20,1<<20))
+    assert witness["A"]==args[2]["canonicalFamilyTrace"]["subject"]
+    assert witness["canonicalScopesBeforeImage"] is True
+    for discrepancy in ("foreign-authority","forged-observation","wrong-request","swapped-family"):
+        native,binding,annotation,output,members,matched=_observed_family_replay()
+        replay=native["steps"]["family-subject-0"]
+        retained=output["interpretations"][0]["identifications"][0]["characterization"]
+        if discrepancy=="wrong-request":
+            replay["observation"]["requestDigest"]="0"*64
+        else:
+            if discrepancy=="foreign-authority":
+                retained["rows"][0]["authority"]["alias"]="different"
+            elif discrepancy=="forged-observation":
+                retained["rows"][1]["observation"]["status"]="accepted"
+            else:
+                retained["rows"][0],retained["rows"][1]=retained["rows"][1],retained["rows"][0]
+            replay["result"]["result"]=deepcopy(retained)
+            replay["observation"]["resultDigest"]=digest(replay["result"])
+        with pytest.raises(OwnedFault):
+            observe_families(native,binding,annotation,output,members,matched,Budget(1<<20,1<<20,1<<20))
