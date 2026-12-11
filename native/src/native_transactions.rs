@@ -1001,12 +1001,38 @@ fn request_admitted(q:&Value,cancel:&AtomicBool,limits:Limits)->Result<Value>{
             Ok(json!({"status":"decided","vector":journal.decide_bounded(&receipt,&authority,&mut budget)?}))
         }
         "recover"=>{
+            let checked_revocation=if q.get("expectedRevokedCoordinatorKey").is_some(){
+                let id=operative::field(q,"acceptedTransaction")?;
+                let expected=operative::field(q,"expectedRevokedCoordinatorKey")?;
+                let key=crate::native_session::decode_hex::<32>(expected)?;
+                // Check the actual native recovery trust, not an external
+                // fixture configuration. No unscoped recovery or live-origin
+                // fallback can establish this anchored-revocation witness.
+                if !authority.trust.revoked.contains(&key){
+                    return Err("E_AUTHORITY: selected recovery coordinator key is not revoked".into());
+                }
+                let common=journal.coordinator_decision_bounded(id,&mut budget)?;
+                let origin=operative::field(&common,"coordinator")?;
+                let namespace=NamespaceId::from_str(origin)?;
+                if common["proof"]["publicKey"]!=expected||common["body"]["transaction"]!=id
+                    || !authority.coordinators.contains(origin)
+                    || !authority.trust.keys.get(&namespace).is_some_and(|known|known.contains(&key)){
+                    return Err("E_AUTHORITY: revoked recovery key does not identify the retained signed coordinator origin".into());
+                }
+                Some((id,expected))
+            }else{None};
             let recovery=if q.get("acceptedTransaction").is_some(){
                 journal.recover_accepted_bounded(operative::field(q,"acceptedTransaction")?,&authority,&mut budget)?
             }else{
                 journal.recover_bounded(&authority,&mut budget)?
             };
-            Ok(json!({"recovery":recovery}))
+            let actual_revocation=checked_revocation.filter(|(id,_)|recovery.len()==1
+                && recovery[0]["transaction"]==*id && recovery[0]["decision"].is_string());
+            let mut observed=json!({"recovery":recovery});
+            if let Some((_,key))=actual_revocation{
+                observed["acceptedCoordinatorRevocation"]=json!(key);
+            }
+            Ok(observed)
         }
         "signProposal"|"signDecision"|"signCoordinator"=>{
             use std::io::Read;use ed25519_dalek::Signer;

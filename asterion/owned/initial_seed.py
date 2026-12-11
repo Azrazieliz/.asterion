@@ -171,6 +171,102 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
 
 INITIAL_SEED_ORDER = tuple(f"K{i:02}" for i in range(1, 8)) + tuple(f"E{i:02}" for i in range(1, 10))
 
+_INITIAL_BASELINE_SCHEMA = "asterion.initial-owned-baselines/1"
+_INITIAL_BASELINE_PINS = ("revision", "manifestChunk", "candidateSha256", "closureDigest")
+
+
+@dataclass(frozen=True)
+class InitialBaselineObservation:
+    """Receiver's separately selected file, trusted owner and extent."""
+    path: Path
+    namespace: str
+    maximum_signed_bytes: int
+    open_options: dict
+
+
+def _validate_baseline_manifest(manifest):
+    if (type(manifest) is not dict or set(manifest) != {"schema", "files"}
+            or manifest["schema"] != _INITIAL_BASELINE_SCHEMA
+            or type(manifest["files"]) is not list or len(manifest["files"]) != len(INITIAL_SEED_ORDER)):
+        fail("The portable baseline manifest must contain exactly the existing sixteen initial profiles")
+    owners = set()
+    for profile, row in zip(INITIAL_SEED_ORDER, manifest["files"]):
+        if (type(row) is not dict or set(row) != {"profile", "namespace", *_INITIAL_BASELINE_PINS}
+                or row["profile"] != profile or type(row["namespace"]) is not str
+                or not 1 <= len(row["namespace"]) <= 128 or row["namespace"] in owners
+                or not all(pin(row[key]) for key in _INITIAL_BASELINE_PINS)):
+            fail("Portable baselines require distinct exact owners, immutable package pins and bootstrap order")
+        owners.add(row["namespace"])
+
+
+def initial_baseline_manifest(prepared):
+    """Describe the already staged roster without exporting paths or open grants.
+
+    Deliver its digest through the trusted handoff separately. This manifest
+    is not an owner grant, a fresh observation, or a release authorization.
+    """
+    if type(prepared) is not dict or set(prepared) != set(INITIAL_SEED_ORDER):
+        fail("A portable initial baseline manifest needs the complete prepared roster")
+    rows = []
+    for profile in INITIAL_SEED_ORDER:
+        seed = prepared[profile]
+        if (type(seed) is not PreparedInitialSeed or type(seed.file) is not ExperimentFile
+                or type(seed.candidate) is not dict or type(seed.closure) is not dict
+                or seed.file.profile != profile or seed.candidate.get("namespace") != seed.file.namespace
+                or seed.candidate.get("revision") != seed.file.revision
+                or seed.candidate.get("published") is not False or seed.closure.get("complete") is not True):
+            fail("Only independently reopened private initial packages can be described")
+        rows.append({"profile": profile, "namespace": seed.file.namespace, "revision": seed.file.revision,
+                     "manifestChunk": seed.candidate.get("manifestChunk"),
+                     "candidateSha256": seed.candidate.get("candidateSha256"),
+                     "closureDigest": seed.closure.get("closureDigest")})
+    manifest = {"schema": _INITIAL_BASELINE_SCHEMA, "files": rows}
+    _validate_baseline_manifest(manifest)
+    return manifest, digest(manifest)
+
+
+def reopen_initial_baselines(manifest, expected_manifest_digest, observations, *, budget, phase_grants):
+    """Independently reopen the portable roster at receiver-selected paths.
+
+    Matching a manifest pin never authorizes reading a path, executing a file
+    or writing a canonical revision. Both the independently delivered pin and
+    separate local owner observation authority are required.
+    """
+    if "independent_evaluation" not in set(phase_grants):
+        raise OwnedFault("execution_not_authorized", "Portable initial baselines require independent observation authority")
+    _validate_baseline_manifest(manifest)
+    if not pin(expected_manifest_digest) or digest(manifest) != expected_manifest_digest:
+        fail("The portable baseline manifest does not match the independently supplied handoff pin")
+    if type(observations) is not dict or set(observations) != set(INITIAL_SEED_ORDER):
+        fail("The receiver must independently bind every exact baseline file and ownership grant")
+    grants = {}
+    paths = set()
+    for row in manifest["files"]:
+        profile = row["profile"]
+        selected = observations[profile]
+        if (type(selected) is not InitialBaselineObservation or not isinstance(selected.path, Path)
+                or not selected.path.is_absolute() or selected.namespace != row["namespace"]
+                or type(selected.maximum_signed_bytes) is not int or selected.maximum_signed_bytes <= 0
+                or type(selected.open_options) is not dict
+                or set(selected.open_options) - {"trustedKeys", "revokedKeys", "minimumEpochs"}
+                or not selected.open_options.get("trustedKeys")):
+            fail("Portable readback requires separate exact file, owner, extent and read-only trust bindings")
+        target = selected.path.resolve(strict=True)
+        if target != selected.path or target in paths:
+            fail("The receiver must select distinct ordinary baseline paths without aliases")
+        paths.add(target)
+        grants[profile] = (target, selected.maximum_signed_bytes, deepcopy(selected.open_options))
+    result = {}
+    for row in manifest["files"]:
+        profile = row["profile"]
+        target, extent, options = grants[profile]
+        identity = SimpleNamespace(derivative=profile, authority=row["namespace"])
+        closure = _inspect_initial_seed(target, identity, row, extent, options, budget)
+        if closure.get("closureDigest") != row["closureDigest"]:
+            fail("The portable baseline closure differs from the original handoff")
+        result[profile] = (ExperimentFile(target, identity.authority, row["revision"], profile, options), closure)
+    return result
+
 
 def _independent_initial_targets(plans, retained_profiles=frozenset()):
     """Check that the complete roster cannot overwrite or borrow a seed file."""

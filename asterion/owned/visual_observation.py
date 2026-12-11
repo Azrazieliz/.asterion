@@ -415,6 +415,21 @@ def refinement_set_selection_request(outcome, policies, truth, identities, autho
             "refinementPolicy": authorization, "refinementCandidates": candidates}
 
 
+def refinement_set_selection_step(outcome, policies, truth, identities, authorization, *, measured_at,
+                                  sign_review, budget, identity, file):
+    """Prepare a read-only native ranking step for the live retaining session.
+
+    The caller executes the existing native experiment on the same live
+    session holding the raw and candidate artifacts. This helper neither
+    starts a producer nor transfers its independent frozen truth to it.
+    """
+    if any(not isinstance(value,str) or not value for value in (identity,file)):
+        fail("invalid_observation","Retained refinement selection requires an exact experiment step and file role")
+    request=refinement_set_selection_request(outcome,policies,truth,identities,authorization,
+                                             measured_at=measured_at,sign_review=sign_review,budget=budget)
+    return {"id":identity,"kind":"request","file":file,"request":{**request,"updateViewSelection":False}}
+
+
 def observe_regions(frame, regions, budget):
     """Independently count exact/near palette incidence in registered regions.
 

@@ -33,6 +33,42 @@ impl Window{
 }
 #[derive(Clone,Copy)]
 struct Profile{frames:usize,channels:usize,packet_frames:usize,packet_bytes:usize,metadata:usize,metadata_workspace:usize,complete:bool}
+
+/// Binds a separately observed original/track before the consumer reads it;
+/// the decoder must then independently reproduce this full clock commitment.
+struct ObservedAudio<'a>{sha:&'a str,track:u32,channels:u64,frames:u64,rate:u64,packets:u64,clock:&'a str}
+impl<'a> ObservedAudio<'a>{
+    fn admit(pin:&'a Value,expected:&str,track:Option<u32>,window:Window,profile:Profile)->Result<Self>{
+        let fields=pin.as_object().filter(|v|v.len()==7).ok_or("E_TYPE: exact observed original audio window binding")?;
+        let digest=|key|->Result<&'a str>{
+            fields.get(key).and_then(Value::as_str)
+                .filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit()))
+                .ok_or_else(||"E_TYPE: exact observed original audio digest".into())
+        };
+        let observed=Self{sha:digest("sourceSha256")?,
+            track:u32::try_from(pin["track"].as_u64().ok_or("E_TYPE: exact observed original audio track")?)?,
+            channels:positive(pin,"channels")?,frames:positive(pin,"frameCount")?,rate:positive(pin,"sampleRate")?,
+            packets:positive(pin,"packetCount")?,clock:digest("packetClockDigest")?};
+        if !observed.sha.eq_ignore_ascii_case(expected)||track!=Some(observed.track){
+            return Err("E_BINDING: observed audio original or track differs from the authorized window".into());
+        }
+        if observed.channels>u64::try_from(profile.channels)?||observed.frames>u64::try_from(profile.frames)?||
+            observed.rate>u64::from(u32::MAX)||window.origin[0]as u64>=observed.channels||window.origin[1]as u64>=observed.frames{
+            return Err("E_SCOPE: observed audio clock or channels exceed the signed window grant".into());
+        }
+        Ok(observed)
+    }
+    fn verify(&self,result:&Value)->Result<()>{
+        let native=&result["native"];
+        if result["sourceSha256"].as_str().is_none_or(|v|!v.eq_ignore_ascii_case(self.sha))||
+            result["sampleRate"]!=self.rate||native["track"]!=self.track||
+            native["sourceShape"]!=json!([1,self.channels,self.frames])||native["packetCount"]!=self.packets||
+            native["packetClockDigest"].as_str().is_none_or(|v|!v.eq_ignore_ascii_case(self.clock)){
+            return Err("E_BINDING: actual original audio window differs from the independently reproduced source clock".into());
+        }
+        Ok(())
+    }
+}
 fn product(a:usize,z:usize)->Result<usize>{a.checked_mul(z).ok_or_else(||"E_LIMIT: audio extent".into())}
 fn read_exact<const N:usize>(source:&mut impl ImageByteSource,offset:usize)->Result<[u8;N]>{let mut a=[0u8;N];source.read_at(offset,&mut a)?;Ok(a)}
 fn result(window:Option<Window>,channels:usize,frames:usize,rate:u32,sha:&str,values:Vec<Value>,complete:bool,mut native:Value)->Result<Value>{
@@ -715,6 +751,10 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
             return Err("E_SCOPE: bounded original audio window".into());
         }
         Some(Window{origin,extent,exact})},_=>return Err("E_TYPE: actual audio source projection mode".into())};
+    let observed=q.get("observedWindowSource").map(|pin|->Result<_>{
+        if q["mode"]!="window"{return Err("E_SCOPE: observed audio commitment requires a source-described window".into());}
+        ObservedAudio::admit(pin,expected,track,window.ok_or("E_INVARIANT: described audio window extent")?,profile)
+    }).transpose()?;
     let work_limit=b.limits.work;let remaining=work_limit.checked_sub(b.work).ok_or("E_LIMIT: original audio work")?;
     let read_work=remaining/2;let numeric_work=remaining-read_work;let cancel=b.cancellation();
     let mut numeric=owned_inference::Budget::new(numeric_cap,numeric_work);
@@ -766,7 +806,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
         })
     })();
     b.limits.work=work_limit;b.record_observed(numeric.work.checked_add(worker_work).ok_or("E_LIMIT: original audio observed work")?,0,true)?;
-    let result=outcome?;b.check()?;Ok(result)
+    let result=outcome?;
+    if let Some(pin)=observed{pin.verify(&result)?;}
+    b.check()?;Ok(result)
 }
 
 #[cfg(test)]
@@ -1004,6 +1046,19 @@ mod future_tests{
         let desc=condition(&q,&info,&mut b,read)?;
         assert_eq!(desc["audio"]["shape"],json!([1,2,3]));assert!(desc["audio"].get("values").is_none());
         q["mode"]=json!("window");q["origin"]=json!([0,1]);q["conditioningExtent"]=json!([2,4]);
+        q["observedWindowSource"]=json!({"sourceSha256":desc["sourceSha256"],"track":0,"channels":2,
+            "frameCount":3,"sampleRate":8000,"packetCount":1,"packetClockDigest":desc["native"]["packetClockDigest"]});
+        let mut wrong=q.clone();
+        wrong["observedWindowSource"]["sourceSha256"]=json!("0".repeat(64));
+        assert!(condition(&wrong,&info,&mut b,|_,_,_|panic!("Wrong original reached the range reader")).is_err());
+        wrong=q.clone();wrong["observedWindowSource"]["track"]=json!(1);
+        assert!(condition(&wrong,&info,&mut b,|_,_,_|panic!("Wrong track reached the range reader")).is_err());
+        for (field,value) in [("frameCount",json!(4)),("sampleRate",json!(16000)),("packetCount",json!(2)),
+            ("packetClockDigest",json!("0".repeat(64)))]{
+            wrong=q.clone();wrong["observedWindowSource"][field]=value;
+            let problem=condition(&wrong,&info,&mut b,read).unwrap_err();
+            assert!(problem.to_string().contains("reproduced source clock"));
+        }
         let tile=condition(&q,&info,&mut b,read)?;
         assert_eq!(tile["native"]["conditioning"]["validExtent"],json!([2,2]));
         assert_eq!(tile["audio"]["values"],json!([0.,32767.0f32/32768.,0.,0.,-0.5,0.,0.,0.]));
@@ -1011,6 +1066,7 @@ mod future_tests{
 
         // The observed original channel count, not the granted maximum,
         // determines the one-pass all-channel result and exact sample shape.
+        q.as_object_mut().unwrap().remove("observedWindowSource");
         q["mode"]=json!("exact-window");q["maximumChannels"]=json!(4);
         q["conditioningExtent"]=json!([0,2]);
         let exact=condition(&q,&info,&mut b,read)?;

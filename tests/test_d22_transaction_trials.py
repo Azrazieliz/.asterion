@@ -106,6 +106,12 @@ def test_d22_acceptance_needs_a_separate_live_participant_host_grant():
     for role in ("character","theme"):
         assert step_ids.index("stage-delivery-"+role)<step_ids.index("accept-delivery-"+role)<step_ids.index("reopen-"+role)
     assert frozen["truth"]["D22"]["coordinatorRevocationKey"]==coordinator_key
+    for role in ("character","theme"):
+        by_id={row["id"]:row for row in steps}
+        for label in ("recover-","repeat-accepted-"):
+            call=by_id[label+role]["request"]
+            assert call["acceptedTransaction"]==proposal()["id"] and call["expectedRevokedCoordinatorKey"]==coordinator_key
+        assert step_ids.index("completion-"+role)<step_ids.index("repeat-accepted-"+role)
 
     participants={"character":"k01","theme":"k03","coordinator":"coordinator"}
     files={CHARACTER:"/fixture/k01",THEME:"/fixture/k03"}
@@ -125,7 +131,7 @@ def test_d22_acceptance_needs_a_separate_live_participant_host_grant():
               "/transactionGrant":True,"/participantVoteAuthorities":vote_authorities}
         if operation in {"attestPrepareVote","signCoordinator","signDecision","attestDecisionAcceptance"}:
             host["/signingKeyFile"]="/fixture/"+role+"-key"
-        if step["id"]=="recover-"+role:
+        if step["id"] in {"recover-"+role,"repeat-accepted-"+role}:
             host["/revokedKeys"]=[coordinator_key]
         hosts[step["id"]]=host
     caps=d22_capabilities(frozen,hosts)
@@ -144,6 +150,15 @@ def test_d22_acceptance_needs_a_separate_live_participant_host_grant():
     del fallback["recover-theme"]["/revokedKeys"]
     with pytest.raises(OwnedFault,match="exactly the revoked coordinator"):
         d22_capabilities(frozen,fallback)
+    mismatched=deepcopy(frozen)
+    row=next(row for row in requests(mismatched) if row["id"]=="recover-theme")
+    row["request"]["acceptedTransaction"]="unrelated-journal-entry"
+    with pytest.raises(OwnedFault,match="exact accepted transaction"):
+        d22_capabilities(mismatched,hosts)
+    repeat_not_revoked=deepcopy(hosts)
+    del repeat_not_revoked["repeat-accepted-theme"]["/revokedKeys"]
+    with pytest.raises(OwnedFault,match="exactly the revoked coordinator"):
+        d22_capabilities(frozen,repeat_not_revoked)
     expanded=deepcopy(hosts)
     expanded["stage-delivery-theme"]["/signingKeyFile"]=hosts["accept-delivery-theme"]["/signingKeyFile"]
     with pytest.raises(OwnedFault,match="staging and recovery"):

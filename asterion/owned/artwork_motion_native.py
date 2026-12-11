@@ -111,7 +111,10 @@ def artwork_functions(namespace, plan, entries):
     define("observe", ["source"], L([("observed", observed), ("pin", G(V("observed"), "/result/source")),
         ("pinCheck", Require(Both(Q("eq", G(V("pin"), "/namespace"), G(source, "/namespace")),
             Q("eq", G(V("pin"), "/revision"), G(source, "/revision")),
-            Q("eq", G(V("observed"), "/result/state"), C("native-sampled-fields"))), C(True), "actual-sampled-Motion-export-and-pin")),
+            Q("eq", G(V("observed"), "/result/state"), C("native-sampled-fields")),
+            Q("eq", G(V("observed"), "/result/receiverModified", C(None)), C(False)),
+            Q("eq", G(V("observed"), "/result/sourceAuthorityUnchanged", C(None)), C(True)),
+            Q("eq", G(V("observed"), "/result/retargeting", C(None)), C(None))), C(True), "actual-sampled-Motion-export-and-pin")),
         ("profile", _one(read(G(V("pin"), "/object")))), ("prototypes", prototypes)],
         R(source=source, pin=V("pin"), profile=V("profile"), prototypes=V("prototypes"), observation=V("observed"),
             sourceObservationOnly=C(True), canonicalAuthorityChanged=C(False))))
@@ -471,6 +474,35 @@ def _schedule_functions(functions, define, call, policy):
             Q("eq",G(actual_field,"/observationPlan",C(None)),C(None)))),
             Q("in",actual_id,{"op":"keys","value":bound_periods}),
             Q("eq",G(actual_field,"/nativeDriver/period"),At(bound_periods,actual_id)))))
+    # Rebind the returned transfer, not merely the invocation's requested
+    # arguments or its echoed Motion pin. The exact already admitted receiver
+    # and correspondence are content-addressed in K06's native operation.
+    native_transfer=G(V("sampled"),"/retargeting",C(None))
+    exact_receiver=G(V("correspondence"),"/receiver")
+    exact_correspondence=R(kind=C("supplied-native-state"),
+        digest={"op":"digest","domain":"motion-correspondence-state/v1","value":V("correspondence")})
+    exact_q={"op":"digest","domain":"motion-receiver-q/v1","value":G(V("receiver"),"/qBinding")}
+    actual_pin=G(V("observation"),"/pin")
+    receiver_bound=Both(
+        Q("eq",G(V("sampled"),"/receiverModified",C(None)),C(False)),
+        Q("eq",G(V("sampled"),"/sourceAuthorityUnchanged",C(None)),C(True)),
+        Q("eq",G(native_transfer,"/state",C(None)),C("native-retarget-candidate")),
+        Q("eq",G(native_transfer,"/source",C(None)),actual_pin),
+        Q("eq",G(native_transfer,"/receiver",C(None)),exact_receiver),
+        Q("eq",G(native_transfer,"/correspondence",C(None)),V("correspondencePin")),
+        Q("eq",G(native_transfer,"/receiverModified",C(None)),C(False)),
+        Q("eq",G(native_transfer,"/sourceAuthorityUnchanged",C(None)),C(True)),
+        _all(actual_fields,Both(
+            Q("eq",G(actual_field,"/source",C(None)),actual_pin),
+            Q("eq",G(actual_field,"/receiver",C(None)),exact_receiver),
+            Q("eq",G(actual_field,"/coordinateBinding/scope",C(None)),C("receiver-native")),
+            Q("eq",G(actual_field,"/coordinateBinding/sourceBinding/qBindingDigest",C(None)),V("receiverQ")),
+            Q("eq",G(actual_field,"/coordinateBinding/sourceBinding/canonicalAuthority",C(None)),C(False)),
+            Q("eq",G(actual_field,"/transfer/state",C(None)),C("native-correspondence-transferred")),
+            Q("eq",G(actual_field,"/transfer/id",C(None)),actual_id),
+            Q("eq",G(actual_field,"/transfer/receiver",C(None)),exact_receiver),
+            Q("eq",G(actual_field,"/transfer/correspondence",C(None)),V("correspondencePin")),
+            Q("eq",G(actual_field,"/transfer/originalReceiverUnchanged",C(None)),C(True)))))
     samples = L([("slot",At(V("callSlots"),V("sampleCallIndex"))),
         ("sourceIndex",G(V("slot"),"/sourceIndex")),("observation", At(V("sources"), V("sourceIndex"))),
         ("placement",G(V("slot"),"/placement")),
@@ -478,10 +510,11 @@ def _schedule_functions(functions, define, call, policy):
         ("selectedPeriods",Obj(Map(V("choices"),List(G(V("item"),"/driver"),G(V("item"),"/choice/period"))))),
         ("sourceTimes",T(placed,Map(V("times"),_rational(V("item"),offset=G(placement,"/sourceTimeShift"))),V("times"))),
         ("correspondence", call("correspondence", V("artwork"), V("observation"), V("sourceIndex"), V("receiver"))),
+        ("correspondencePin",exact_correspondence),("receiverQ",exact_q),
         ("called", invocation), ("sampled", G(V("called"), "/result"))],
-        Require(Both(Q("eq", G(V("sampled"), "/source"), G(V("observation"), "/pin")),
+        Require(Both(Q("eq", G(V("sampled"), "/source"), actual_pin),
             Q("eq", G(V("sampled"), "/state"), C("native-sampled-fields")),
-            Q("eq", G(V("sampled"), "/clock/times"), V("sourceTimes")),
+            Q("eq", G(V("sampled"), "/clock/times"), V("sourceTimes")),receiver_bound,
             T(placed,placement_source_check,C(True))),
             R(source=G(V("observation"), "/source"), pin=G(V("observation"), "/pin"), invocation=V("called"),
                 correspondence=V("correspondence"), choices=V("choices"),placement=placement,

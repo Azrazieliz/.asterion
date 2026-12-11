@@ -56,3 +56,27 @@ class InitialSeedAuthorityTests(unittest.TestCase):
                 _independent_initial_targets(plans)
             self.assertEqual(_independent_initial_targets(plans, {"E09"}), INITIAL_SEED_ORDER)
             self.assertEqual(target.read_bytes(), b"retain immutable private bytes")
+
+    def test_portable_baseline_manifest_does_not_export_paths_or_trust(self):
+        from pathlib import Path
+        from asterion.owned.initial_seed import (INITIAL_SEED_ORDER, PreparedInitialSeed,
+                                                initial_baseline_manifest, reopen_initial_baselines)
+        from asterion.owned.native_experiments import ExperimentFile
+        prepared = {}
+        for profile in INITIAL_SEED_ORDER:
+            owner = "owner-" + profile
+            file = ExperimentFile(Path("/local/private") / profile, owner, "a" * 64, profile,
+                                  {"trustedKeys": {"opaque local authority": "secret"}})
+            candidate = {"namespace": owner, "revision": file.revision, "manifestChunk": "b" * 64,
+                         "candidateSha256": "c" * 64, "published": False}
+            prepared[profile] = PreparedInitialSeed(file, candidate, "e" * 64,
+                                                    {"complete": True, "closureDigest": "d" * 64})
+        manifest, expected = initial_baseline_manifest(prepared)
+        self.assertEqual([row["profile"] for row in manifest["files"]], list(INITIAL_SEED_ORDER))
+        self.assertNotIn("local", str(manifest))
+        self.assertNotIn("secret", str(manifest))
+        with self.assertRaisesRegex(OwnedFault, "independent observation authority"):
+            reopen_initial_baselines(manifest, expected, None, budget=None, phase_grants=())
+        manifest["files"][0]["candidateSha256"] = "f" * 64
+        with self.assertRaisesRegex(OwnedFault, "independently supplied handoff pin"):
+            reopen_initial_baselines(manifest, expected, None, budget=None, phase_grants=("independent_evaluation",))

@@ -39,12 +39,66 @@ INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "q
     "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare", "nativeText",
     "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence",
     "resultPick", "resultPresentation", "nativeRecognitionCorrection", "nativeConstructedView",
-    "nativeRefinementComparison"})
+    "nativeRefinementComparison", "nativeResultCorrection"})
 EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand",
     "nativeRetainedAnimationCorrection", "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
 HOST_FIELDS = frozenset({"path", "journal", "directory", "outputPath", "signingKeyFile", "trustedKeys", "revokedKeys",
     "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "compute", "edit", "construct"}) | SENSITIVE_FIELDS
+
+
+def _admit_refinement_selection(request):
+    # The ordinary method also starts new visualization/correction work.
+    # This independent observer is restricted to reviewing already retained
+    # artifacts; never let a trial call the edit producer or change the view.
+    if (set(request)!={"method","operation","namespace","revision","object","refinementPolicy",
+                       "refinementCandidates","updateViewSelection"}
+            or request["operation"]!="selectIndependentRefinementSet"
+            or request["updateViewSelection"] is not False):
+        fail("permission_denied","Native experiment permits only read-only independent refinement set selection")
+
+
+def _observe_refinement_selection(request, result, budget):
+    def pin(value):
+        return {key:value.get(key) for key in ("namespace","revision","object")}
+
+    raw=result.get("rawBaseline")
+    offered=request["refinementCandidates"]
+    alternatives=result.get("alternatives")
+    policy=request["refinementPolicy"]
+    body=policy.get("body") if isinstance(policy,dict) else None
+    if (result.get("schema")!="asterion.retained-raster-refinement-set-selection/1"
+            or result.get("canonicalPublication") is not False or result.get("ownerAcceptance")!="not-observed"
+            or not isinstance(raw,dict) or not isinstance(body,dict)
+            or raw!=body.get("rawBaseline") or pin(raw)!=pin(request)
+            or raw.get("replacement")!="not-authorized" or not isinstance(offered,list)
+            or not isinstance(alternatives,list) or not 2<=len(offered)==len(alternatives)<=6):
+        fail("invalid_observation","Native selection did not bind the exact signed set and immutable raw fallback")
+    selected=result.get("selected")
+    if not isinstance(selected,dict) or result.get("selection")!=pin(selected):
+        fail("invalid_observation","Native selection did not return an exact retained member")
+    reasons=("immutable-raw-fallback","tied-best-immutable-raw-fallback")
+    admissible=[]
+    for review,alternative in zip(offered,alternatives,strict=True):
+        budget.charge(work=1)
+        candidate=alternative.get("candidate") if isinstance(alternative,dict) else None
+        allow=alternative.get("individuallyAdmissible") if isinstance(alternative,dict) else None
+        if (not isinstance(review,dict) or not isinstance(candidate,dict) or type(allow) is not bool
+                or candidate.get("object")!=review.get("candidateObject") or any(
+                    candidate.get(key)!=raw.get(key) for key in ("namespace","revision"))
+                or candidate.get("object")==raw.get("object") or candidate.get("resource")==raw.get("resource")):
+            fail("invalid_observation","Native selection substituted or lost an already retained reviewed alternative")
+        if allow:
+            admissible.append(candidate)
+    if result.get("candidateSelected") is True:
+        valid=(result.get("reason")=="unique-best-measured-fidelity"
+               and sum(member==selected for member in admissible)==1)
+    else:
+        reason=result.get("reason")
+        valid=(result.get("candidateSelected") is False and reason in reasons and selected==raw
+               and (not admissible if reason==reasons[0] else len(admissible)>=2))
+    if not valid:
+        fail("invalid_observation","Native best-valid selection did not preserve the exact immutable raw fallback")
 
 
 def exact_pointer(value, pointer):
@@ -475,6 +529,8 @@ class NativeExperimentSession:
             fail("invalid_experiment", "Native request parameters must be a named record")
         if method not in INSPECTION | EXECUTION | OWNER_EFFECTS | HOST_METHODS.keys():
             fail("invalid_experiment", "A frozen native sequence cannot create a new host capability", method=method)
+        if method=="nativeResultCorrection":
+            _admit_refinement_selection(request)
         forbidden = HOST_FIELDS - {"dependencies"} if method in {"nativeConstruct", "nativeStageCandidate"} else HOST_FIELDS
         if set(request) & forbidden or set(request.get("params", {})) & forbidden:
             fail("permission_denied", "Trial input cannot replace host paths, sources or authority")
@@ -579,7 +635,9 @@ class NativeExperimentSession:
                 "wallNanoseconds": elapsed, "nativeReceipt": receipt, "nativeBudget": observed,
                 "workAccounting": accounting, "outputAccounting": output_accounting,
                 "replyBytes": reply_bytes, "chargedOutputBytes": output}
-            if method in {"nativeInvoke", "nativeRefinementComparison", "derivativeInvoke",
+            if method=="nativeResultCorrection":
+                _observe_refinement_selection(request,result,self.budget)
+            if method in {"nativeInvoke", "nativeRefinementComparison", "nativeResultCorrection", "derivativeInvoke",
                           "nativeTask", "derivativeTask", "derivativeAction"}:
                 # Positive proof belongs to the actual host dispatch, not to
                 # the producer result. Expected-error evidence is recorded by

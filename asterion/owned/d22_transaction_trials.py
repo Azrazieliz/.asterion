@@ -181,7 +181,7 @@ def _step(identity,role,operation,*,expected_error=None,**arguments):
     return row
 
 
-def _joint_steps(proposal,ids,owners,*,prefix="",anchor_acceptance=False):
+def _joint_steps(proposal,ids,owners,*,prefix="",coordinator_revocation_key=None):
     """Drive the same live signed protocol for the original edit and the rollback."""
     i=lambda name:prefix+name
     transaction,coordinator=proposal["id"],proposal["coordinator"]
@@ -208,19 +208,23 @@ def _joint_steps(proposal,ids,owners,*,prefix="",anchor_acceptance=False):
         steps.append(_step(i("read-delivery-"+role),"coordinator","coordinatorDelivery",transaction=transaction))
         steps.append(_step(i("stage-delivery-"+role),role,"stageDecisionDelivery",
                            delivery=ref(i("read-delivery-"+role),"/delivery")))
-        if anchor_acceptance:
+        if coordinator_revocation_key is not None:
             steps.append(_step(i("accept-delivery-"+role),role,"attestDecisionAcceptance",
                                transaction=transaction,namespace=owners[role]))
         steps.append({"id":i("reopen-"+role),"kind":"reopen","file":role})
     steps.append(_step(i("pending-before-recover"),"coordinator","coherentState",transaction=transaction,expected_error="E_PENDING"))
-    steps.append(_step(i("recover-character"),"character","recover"))
+    selected={} if coordinator_revocation_key is None else {"acceptedTransaction":transaction,
+        "expectedRevokedCoordinatorKey":coordinator_revocation_key}
+    steps.append(_step(i("recover-character"),"character","recover",**selected))
     steps.append(_step(i("pending-partial-publication"),"coordinator","coherentState",transaction=transaction,
                        expected_error="E_PENDING"))
-    steps.append(_step(i("recover-theme"),"theme","recover"))
+    steps.append(_step(i("recover-theme"),"theme","recover",**selected))
     steps.append(_step(i("coherent-current"),"coordinator","coherentState",transaction=transaction))
     steps.append(_step(i("exact-history"),"coordinator","coherentHistorical",transaction=transaction,
                        commonDecisionDigest=ref(i("coherent-current"),"/commonDecisionDigest")))
     steps.extend(_step(i("completion-"+role),role,"completion",transaction=transaction) for role in ROLES)
+    if selected:
+        steps.extend(_step(i("repeat-accepted-"+role),role,"recover",**selected) for role in ROLES)
     return steps
 
 
@@ -257,7 +261,7 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         fail("D22 decision acceptance requires the exact pinned coordinator public key")
     anchored=coordinator_revocation_key is not None
     steps=[_step("initialize-"+role,role,"initialize",heads=initial) for role in ROLES]
-    steps.extend(_joint_steps(proposal,ids,owners,anchor_acceptance=anchored))
+    steps.extend(_joint_steps(proposal,ids,owners,coordinator_revocation_key=coordinator_revocation_key))
 
     prepare=[]
     for role in ROLES:
@@ -314,7 +318,7 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         worked["retained_history"]="interrupted_commit"
     if crash_process_policies is not None:
         from .d22_crash_trials import KEY,crash_plan,recovery_checks
-        if any(value is not None for value in (history_geometry,conflict_proposal,rollback_proposal)) or missing_parent_character:
+        if anchored or any(value is not None for value in (history_geometry,conflict_proposal,rollback_proposal)) or missing_parent_character:
             fail("D22 crash qualification requires its separate bounded two-participant fixture")
         plan,aggregate=crash_plan(crash_process_policies)
         request.update({KEY:plan,"processTrials":{"candidate":aggregate}})
@@ -354,8 +358,10 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
     if rollback_proposal is not None:
         restored=rollback_proposal["id"]
         truth["rollbackHeads"]=deepcopy(rollback_proposal["heads"])
+        if anchored:
+            truth["rollbackTransaction"]=restored
         truth["rollbackPaths"]=d22_rollback_obligation(target,initial)["right"]["literal"]
-        steps.extend(_joint_steps(rollback_proposal,ids,owners,prefix="rollback-",anchor_acceptance=anchored))
+        steps.extend(_joint_steps(rollback_proposal,ids,owners,prefix="rollback-",coordinator_revocation_key=coordinator_revocation_key))
         steps.extend([
             _step("prior-decision-no-longer-current","coordinator","coherentState",
                   transaction=transaction,expected_error="E_PENDING"),
@@ -397,12 +403,20 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
 
 def _acceptance_checks(prefix=""):
     key="/D22/coordinatorRevocationKey"
+    tx="/D22/rollbackTransaction" if prefix else "/D22/transaction"
     checks=[truth_check(result_path(prefix+"sign-common","/proof/publicKey"),key)]
     for role in ROLES:
         checks.extend([truth_check(result_path(prefix+"sign-receipt-"+role,"/proof/publicKey"),key),
             eq(result_path(prefix+"accept-delivery-"+role,"/status"),"participant_decision_accepted"),
             eq(result_path(prefix+"accept-delivery-"+role,"/published"),False),
-            eq(result_path(prefix+"recover-"+role,"/recovery/0/decision"),"commit")])
+            eq(result_path(prefix+"recover-"+role,"/recovery/0/decision"),"commit"),
+            truth_check(result_path(prefix+"recover-"+role,"/acceptedCoordinatorRevocation"),key),
+            truth_check(result_path(prefix+"recover-"+role,"/recovery/0/transaction"),tx),
+            truth_check(result_path(prefix+"repeat-accepted-"+role,"/acceptedCoordinatorRevocation"),key),
+            truth_check(result_path(prefix+"repeat-accepted-"+role,"/recovery/0/transaction"),tx),
+            eq(result_path(prefix+"repeat-accepted-"+role,"/recovery/0/status"),"participant_completion_already_durable"),
+            eq(result_path(prefix+"repeat-accepted-"+role,"/recovery/0/durableCompletion"),True),
+            eq(result_path(prefix+"repeat-accepted-"+role,"/recovery/0/claimsCurrent"),False)])
     return checks
 
 
@@ -492,9 +506,13 @@ def _bind_acceptance_capability(row,binding,bindings,truth):
             fail("D22 acceptance must bind this participant's independently granted prepare-vote signer",step=row["id"])
     if operation in {"stageDecisionDelivery","recover"} and "/signingKeyFile" in binding:
         fail("D22 staging and recovery do not hold the separate participant signing key",step=row["id"])
-    revoke=operation=="recover" and row["id"]==prefix+"recover-"+role
+    revoke=operation=="recover" and row["id"] in {prefix+"recover-"+role,prefix+"repeat-accepted-"+role}
     revoked=binding.get("/revokedKeys",[])
     if revoke:
+        expected=truth.get("rollbackTransaction" if prefix else "transaction")
+        if (row["request"].get("acceptedTransaction")!=expected or not _sha(row["request"].get("expectedRevokedCoordinatorKey"))
+                or row["request"]["expectedRevokedCoordinatorKey"]!=key):
+            fail("D22 revoked recovery must select the exact accepted transaction and origin key",step=row["id"])
         trusted=binding.get("/trustedKeys",{})
         if (not isinstance(trusted,dict) or not isinstance(trusted.get(coordinator),list)
                 or key not in trusted[coordinator] or not isinstance(trusted.get(owner),list)

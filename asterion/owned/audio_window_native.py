@@ -10,6 +10,14 @@ from .production_native import integer, scoped_request
 from .construction_native import and_
 
 
+def observed_audio_source(description):
+    """The producer's exact original, selected track and complete packet clock."""
+    return record(sourceSha256=get(description,"/sourceSha256"),track=get(description,"/native/track"),
+        channels=get(description,"/audio/shape/1"),frameCount=get(description,"/audio/shape/2"),
+        sampleRate=get(description,"/sampleRate"),packetCount=get(description,"/native/packetCount"),
+        packetClockDigest=get(description,"/native/packetClockDigest"))
+
+
 def audio_window_functions(plan):
     channels, frames = plan["source_extent"]
     limits = plan["audio_source_limits"]
@@ -51,11 +59,14 @@ def audio_window_functions(plan):
         "audio.window":function(["handle","description","ordinal"],bind([
             ("ordinal",require(and_(compare("ge",ordinal,const(0)),compare("lt",ordinal,integer("mul",channel_windows,frame_windows))),
                 ordinal,"actual-audio-window-ordinal")),
-            ("origin",origin),("tile",project("window",get(desc,"/native/track"),origin=var("origin"),conditioningExtent=const([channels,frames]))),
+            ("origin",origin),("tile",project("window",get(desc,"/native/track"),origin=var("origin"),
+                conditioningExtent=const([channels,frames]),observedWindowSource=observed_audio_source(desc))),
         ],require(and_(compare("eq",get(tile,"/sourceSha256"),get(desc,"/sourceSha256")),
             compare("eq",get(tile,"/sampleRate"),get(desc,"/sampleRate")),
             compare("eq",get(native,"/sourceShape"),shape),
             compare("eq",get(native,"/packetClockDigest"),get(desc,"/native/packetClockDigest")),
+            compare("eq",get(native,"/packetCount"),get(desc,"/native/packetCount")),
+            compare("eq",get(native,"/track"),get(desc,"/native/track")),
             compare("eq",get(native,"/conditioning/origin"),var("origin")),
             compare("eq",valid,array(*expected)),
             compare("eq",get(tile,"/audio/shape"),const([1,channels,frames]))),
@@ -136,10 +147,13 @@ def audio_interval_functions(limits, maximum_source_bytes):
                 compare("le",integer("add",channel,channels),at(shape,const(1))),
                 compare("ge",start,const(0)),compare("gt",end,start),compare("le",end,at(shape,const(2)))),
                 const(True),"exact-specialist-source-interval")),
-            ("tile",project("window",get(description,"/native/track"),origin=origin,conditioningExtent=extent)),
+            ("tile",project("window",get(description,"/native/track"),origin=origin,conditioningExtent=extent,
+                observedWindowSource=observed_audio_source(description))),
         ],require(and_(compare("eq",get(tile,"/sourceSha256"),get(description,"/sourceSha256")),
             compare("eq",get(tile,"/sampleRate"),get(description,"/sampleRate")),
             compare("eq",get(tile,"/native/packetClockDigest"),get(description,"/native/packetClockDigest")),
+            compare("eq",get(tile,"/native/packetCount"),get(description,"/native/packetCount")),
+            compare("eq",get(tile,"/native/track"),get(description,"/native/track")),
             compare("eq",get(tile,"/native/sourceShape"),shape),
             compare("eq",get(tile,"/native/conditioning/origin"),origin),
             compare("eq",get(tile,"/native/conditioning/validExtent"),extent),

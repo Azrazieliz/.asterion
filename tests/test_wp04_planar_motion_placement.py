@@ -98,6 +98,15 @@ def test_frozen_two_clipped_motions_use_native_shifted_phase_and_actual_product_
         assert place["sourcePin"] == call["pin"]
         raw = call["invocation"]["result"]
         assert raw["source"] == call["pin"]
+        assert raw["receiverModified"] is False and raw["sourceAuthorityUnchanged"] is True
+        transfer = raw["retargeting"]
+        assert transfer["receiver"] == call["correspondence"]["receiver"]
+        assert transfer["source"] == call["pin"] and transfer["receiverModified"] is False
+        for field in raw["fields"]:
+            assert field["receiver"] == transfer["receiver"]
+            assert field["transfer"]["correspondence"] == transfer["correspondence"]
+            assert field["transfer"]["originalReceiverUnchanged"] is True
+            assert field["coordinateBinding"]["sourceBinding"]["canonicalAuthority"] is False
         fields = {point["id"]:point for point in raw["fields"]}
         assert len(fields)==1  # artifact chosen to independently isolate the two additive contributions
         shifted = duration-place["firstFrame"]*delay+_time(place["phaseOffset"])
