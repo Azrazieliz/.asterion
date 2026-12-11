@@ -261,7 +261,9 @@ def build_d08_request(*,sources,scope,owner_command,locale,guard,mirror,media,eq
         "independent_plates":[_assert("/actualCrossMediaEdit/actualClinicalAnchorPixels/1","greater-or-equal",literal=117.4),
                               _assert("/actualCrossMediaEdit/actualClinicalAnchorPixels/1","less-or-equal",literal=121.)],
         "correspondence":[_assert("/actualCrossMediaEdit/actualClothedMediaUnchanged","equal",literal=True),
-                          _assert("/actualCrossMediaEdit/actualOcclusionFeature","equal",truth="/sources/feature")],
+                          _assert("/actualCrossMediaEdit/actualOcclusionFeature","equal",truth="/sources/feature"),
+                          {"actual":"/actualCrossMediaEdit/actualOccludedPoint","relation":"different",
+                           "otherActual":"/actualCrossMediaEdit/priorOccludedPoint"}],
         "orientation":[_assert("/actualAdverseRejection","equal",truth="/mirrorRejection"),
                        _assert("/actualCrossMediaEdit/actualSideAfter","equal",literal="left"),
                        _assert("/actualResolvedEditField","equal",truth="/guard/pointer")],
@@ -382,6 +384,68 @@ def read_d08_publication(path,file,revisions,sources,budget,read_bytes,deadline)
     return observed
 
 
+def _observe_occluded_projection(query,enrolled,media,media_truth,budget):
+    """Reproject from signed K01 data, not the producer's own covered point."""
+    from math import floor,ceil
+    from .native_experiments import exact_pointer
+    roles=enrolled["sources"]
+    models=[]
+    coordinates=[]
+    for edition in ("before","after"):
+        rows=query[edition]["records"]
+        profile=exact_pointer(rows[_ORDER["profile"]],"/payload/data/character")
+        bank=exact_pointer(profile,"/nativeStudies/models")
+        if not isinstance(bank,dict):
+            _fail("actual signed original clothed study model is absent")
+        budget.charge(work=64*len(bank)+64)
+        selected=None
+        for item in bank.values():
+            if (isinstance(item,dict) and item.get("kind")=="occluded-native-illustration"
+                    and item.get("representation")==roles["clothed"] and item.get("feature")==roles["feature"]):
+                if selected is not None:
+                    _fail("ambiguous signed clothed mapping for the edited feature")
+                selected=item
+        if selected is None:
+            _fail("occluded correspondence is not enrolled on this exact signed study")
+        models.append(selected)
+        coordinates.append(exact_pointer(profile,selected["projection"]["sourcePath"]))
+    model=models[0]
+    projection=model["projection"]
+    cloth=rows[_ORDER["clothed"]]["payload"]
+    occlusion=cloth.get("studyOcclusion",{})
+    proof=occlusion.get("proof",{})
+    if (observed_fingerprint(model,budget)!=observed_fingerprint(models[1],budget)
+            or projection.get("kind")!="scoped-affine-scalar"
+            or "/payload/data/character"+projection["sourcePath"]!=enrolled["guard"]["pointer"]
+            or model.get("frame")!=cloth.get("frame") or model.get("units")!="px"
+            or occlusion.get("feature")!=roles["feature"] or occlusion.get("visibility")!="occluded"
+            or occlusion!=exact_pointer(query["after"],media_truth["pointers"]["occlusion"])
+            or proof.get("projectedNativePoint")!=media["actualOccludedPoint"]
+            or any(proof.get(k)!=model[k] for k in ("foreground","underlying"))):
+        _fail("published occlusion must use the unchanged signed projection, anatomical edit and ordered garment paths")
+    old,u=coordinates
+    uncertainty=exact_pointer(profile,projection["uncertaintyPath"])
+    margin=model["minimumPixelMargin"]
+    if (old!=enrolled["guard"]["expected"] or u!=enrolled["guard"]["replacement"]
+            or type(uncertainty) not in (int,float) or abs(uncertainty-.03)>media_truth["tolerance"]
+            or type(margin) not in (int,float) or not 1<=margin<=min(cloth["width"],cloth["height"])):
+        _fail("signed occlusion projection lacks the actual corrected coordinate, uncertainty or pixel margin")
+    before=[]
+    for i,(s,o) in enumerate(zip(projection["scale"],projection["offset"],strict=True)):
+        budget.charge(work=256)
+        observed=proof["projectedNativePoint"][i]
+        low,high=proof["outwardNativeFootprint"][i]
+        before.append(o+s*old)
+        centre=Fraction(o)+Fraction(s)*Fraction(u)
+        radius=abs(Fraction(s))*Fraction(uncertainty)+Fraction(margin)
+        if (observed!=o+s*u or Fraction(low)>centre-radius or Fraction(high)<centre+radius
+                or proof["coveredNativePixelPatch"][i]!=[floor(low),ceil(high)]):
+            _fail("actual garment coverage does not enclose the corrected projected chart interval")
+    if len(before)!=2 or before==proof["projectedNativePoint"]:
+        _fail("the signed occluded correspondence never moved away from the old anchor")
+    return before
+
+
 def observe_d08_enrollment(native,media_truth,enrolled,budget):
     from .checkpoint19_wp04_scenarios import _d08_observe_media
 
@@ -433,6 +497,7 @@ def observe_d08_enrollment(native,media_truth,enrolled,budget):
             or query["before"]["records"][_ORDER["mesh"]]!=query["after"]["records"][_ORDER["mesh"]]):
         _fail("new signed canonical edit did not retain the old operative Character and unchanged owned body")
     media=_d08_observe_media(query["before"],query["after"],media_truth,budget)
+    media["priorOccludedPoint"]=_observe_occluded_projection(query,enrolled,media,media_truth,budget)
     coordinate=media["actualChartCoordinates"][1]
     return {"canonicalRevisionBefore":old["revision"],"canonicalRevisionAfter":new["revision"],
             "originalClosureRetainedBeforePublication":True,"actualHistoricalQueryUnchanged":True,

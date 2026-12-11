@@ -1,42 +1,62 @@
 {
   "schema": "asterion.wp09.current-native-dependency-contract/1",
   "scope": "WP09 source only; not a Cargo-native or Android runtime acceptance",
-  "checkedSource": "b1c0ffa6894e586549de81a59c21578d392a6ac5",
+  "checkedSource": "7e06cf330ec300bc0ba98c451bfad58513fd728f",
   "artifactInputs": [
     {
       "path": "native/Cargo.toml",
       "blob": "0b41d553659a3fc249067543346f397d3a0b61b4",
-      "scope": "baseline before optional immutable build-source binding"
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
     },
     {
       "path": "native/Cargo.lock",
       "blob": "3ae78c5fc1f1279725bdb7fdcc013da0082aa012",
-      "scope": "baseline before optional immutable build-source binding"
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
     },
     {
       "path": "native/android/build.sh",
-      "blob": "ca38e48587ae1f6ea61a924387b930b2b3db4e9b",
-      "scope": "baseline before optional immutable build-source binding"
+      "blob": "7bb00e06bf84799b0ab0466a180106c4d5ad1ea0",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
     },
     {
       "path": "native/android/package_qairt.py",
-      "blob": "249c26b0324d121ca8617c60dd552854f5ea520c",
-      "scope": "baseline before optional immutable build-source binding"
+      "blob": "29e205d0cbceca44e1a39f6ce6b01f06276a475e",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
     },
     {
       "path": "native/android/AndroidManifest.xml",
       "blob": "b73c2648238ce6db917aaf5c98125fbd177d1bb4",
-      "scope": "baseline before optional immutable build-source binding"
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
     },
     {
       "path": "native/android/src/org/asterion/runtime/NativePackage.java",
       "blob": "808bcfd20e81d064855a7df9cc110512b78f64e7",
-      "scope": "baseline before optional immutable build-source binding"
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
     },
     {
       "path": "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
       "blob": "6239abd712e3b763bdbae5f0230342770d9243c8",
-      "scope": "baseline before optional immutable build-source binding"
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/qa/physical_device.py",
+      "blob": "bd956c2caebba286a9867f4c854772e280dc1fc8",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/tests/org/asterion/runtime/OwnerQualityReview.java",
+      "blob": "e5ec884bc5dba8d0d5e4d59c68b8309a0411d196",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
+      "blob": "018be700520f9dcc2ff056b30362d90c5083cc32",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "tests/browser.py",
+      "blob": "ba6ced2e01f49a1088866e1c5b5e0cf371bad574",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
     }
   ],
   "registry": {
@@ -2510,10 +2530,21 @@
     "installedProductionPreflight": {
       "entry": "native/qa/physical_device.py",
       "profile": "SM-S948B-native",
-      "requiredInputs": ["--authorized", "--serial", "--package", "--apk-sha256", "--runtime-pin", "--require-d29-build-receipt", "--runtime-receipt-sha256", "--output"],
+      "requiredInputs": [
+        "--authorized",
+        "--serial",
+        "--package",
+        "--apk-sha256",
+        "--runtime-pin",
+        "--require-d29-build-receipt",
+        "--runtime-receipt-sha256",
+        "--output"
+      ],
       "independentReceiptPin": "Use receiptSha256 from the separately retained nexus.native-runtime-handoff/1 record, not from the installed APK. The verified build manifest supplies the final runtime pin; the owner supplies the exact signed APK digest.",
       "reopened": "Installed base APK; matched embedded production receipt; ARM64 store, accelerator, five QAIRT native libraries and optional packaged libc++_shared; pinned V81 manifest and all three digest-bound DSP assets. This is not operational or artistic acceptance.",
-      "reviewBinding": "Bind the measured deviceScope, exact preflight file and independent preflight pin under D29. Native review rejects legacy store-only or qualification-fixture presentations."
+      "reviewBinding": "Bind the measured deviceScope, exact preflight file and independent preflight pin under D29. Native review rejects legacy store-only or qualification-fixture presentations.",
+      "partnerHandoff": "Nexus repo source at 9f97f616a0fed59e751b0e8929d1b72db29c4f9a builds an AAR from the exact committed vendor/asterion-format gitlink. Its nexus.native-runtime-handoff/1 records sourceRevision, aarSha256 and receiptSha256. Independently bind sourceCheckpoint.commit and gitTree in the embedded native-build receipt; intermediate branch refs and unsigned play-only smoke runs cannot substitute.",
+      "presentation": "Ordinary Android review obtains immutable live Samsung fields and exact same-APK identities before presentation and judgment. Separate human-facing browser companion uses independently opened persisted native file, actual foreground Studio, displayed exact revision and actual context updates; no browser requirement for machine-only K07."
     }
   },
   "remainingAuthorizedVerification": [

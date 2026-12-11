@@ -137,7 +137,7 @@ def test_actual_d10_shared_solve_decoded_exports_signed_motion_style_and_gate():
             candidates={(file.namespace,file.revision) for file in files.values()},budget=budget,read_bytes=signed["independentReadBytes"])
         row,task=seal_d10_task(compiled,**case["allocation"],instruments=instruments,budget=budget)
         request=task["request"]
-        assert validate_worked_request(request,row)["fixture"]=="D10"
+        assert validate_worked_request(request,row,truth=task["truth"])["fixture"]=="D10"
         readers=request["outputObservations"]["candidate"]
         projector=d10_frame_projection(readers,task["truth"],budget)
         native_grant=ExperimentGrant(**case["experimentGrant"])

@@ -117,7 +117,7 @@ def test_actual_d08_normal_signed_character_edit_and_retained_old_current_author
             raise OwnedFault("unavailable_authority","D08 actual signed private candidate edit needs the host granted canonical signer.")
         private=ExperimentFile(clone,source.namespace,source.revision,"K01",{**source.options,**edit,"edit":True},
             writable_root=root,allowed_effects=frozenset({"nativeStagePatch","nativeCommitPatch"}))
-        assert validate_worked_request(task["request"],row)["fixture"]=="D08"
+        assert validate_worked_request(task["request"],row,truth=task["truth"])["fixture"]=="D08"
         with NativeExperimentSession(library,{"original":source,"character":private},primary="character",
             grant=ExperimentGrant(**case["experimentGrant"]),budget=budget,phase_grants=grants) as runner:
             with runner.run(task["request"]["experiments"]["candidate"]) as executed:

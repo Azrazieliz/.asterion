@@ -5658,7 +5658,30 @@
     "productExecuted": false,
     "testsExecuted": false,
     "d14Carrier": "bounded-fit-carrier-source-addressed-unexecuted",
-    "proportionalVisualComparison": "exact independently protected proportional grid complete in source and unexecuted; no general resizing or artistic equivalence claim"
+    "proportionalVisualComparison": "exact independently protected proportional grid complete in source and unexecuted; no general resizing or artistic equivalence claim",
+    "currentReviewedSource": "7e06cf330ec300bc0ba98c451bfad58513fd728f",
+    "areasWithClosedSource": [
+      "ASRC-007",
+      "ASRC-008",
+      "ASRC-012"
+    ],
+    "acceptancePending": [
+      "ASRC-013"
+    ],
+    "boundedRemaining": [
+      "D11 real fractional pluck period, knock, direct/reflected path and physical independent measurement",
+      "D12 exact actual phone/period/identity technical and independent owner measurement binding",
+      "D13 exact retained text/clock/changed clue/focalization and protected independent interpretation binding",
+      "Protected G03/G06/G12/G13/G15 final cross-scope readback"
+    ],
+    "empiricalSeparate": [
+      "owner-controlled signed originals and consent",
+      "actual first 16 file bytes",
+      "device/APK and installed test agents",
+      "trainable baseline competence and comparison results",
+      "independent owner quality"
+    ],
+    "physicalExecution": false
   },
   "connectedSourceCorrections20261211_2110Z": {
     "sourceAnchor": "679c616e39306028e2056e9dc1ec949b7b492a45",
