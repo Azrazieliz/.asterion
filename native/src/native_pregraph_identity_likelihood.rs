@@ -193,6 +193,63 @@ pub(super) fn fit(rows:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
     Ok(json!({"state":"fitted","revision":revision,"calibration":model,"canonicalWrite":false,"promoted":false}))
 }
 
+pub(super) fn predict(observed:&Value,fitted:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let model=&fitted["calibration"];
+    let revision=sha(&fitted["revision"])?;
+    let policy=&model["policy"];
+    let unavailable=|reason:&str| Ok(json!({"state":"unavailable","reason":reason,"fitRevision":revision,
+        "logLikelihoodRatio":Value::Null,"logRatioLowerBound":Value::Null,"logRatioUpperBound":Value::Null,
+        "canonicalWrite":false,"exclusionAuthority":false,"posteriorAsserted":false,"identityAsserted":false}));
+    let (_,bytes)=crate::native_program::canonical_extent(model,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    let digest_work=bytes.checked_mul(2).ok_or("E_LIMIT: grouped likelihood pin work")?;
+    let digest_memory=digest_work.checked_add(8192).ok_or("E_LIMIT: grouped likelihood pin memory")?;
+    b.charge(digest_work,c)?;
+    b.reserve(digest_memory)?;
+    if fitted["state"]!="fitted"||fitted["promoted"]!=false||
+        model["schema"]!="asterion.pregraph-group-likelihood-fit/1"||model["policy"]["schema"]!=POLICY||
+        model["posteriorAsserted"]!=false||model["canonicalWrite"]!=false||
+        model["operatingSupport"]!="exact-complete-group-and-reviewed-cohort-only"||
+        crate::operative::digest("pregraph-group-likelihood-fit",model)?!=revision{
+        return Err("E_INTEGRITY: exact approved independently evaluated grouped likelihood required".into());
+    }
+    b.release(digest_memory);
+    if observed["producer"]!=policy["producer"]||observed["taxonomy"]!=policy["taxonomy"]{
+        return unavailable("observation-outside-exact-e08-k07-scope");
+    }
+    let families=policy["orderedFamilies"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: exact fitted families")?;
+    let Some(cues)=observed["orderedJointPattern"].as_array().filter(|v|v.len()==families.len())else{
+        return unavailable("incomplete-supported-cue-group")
+    };
+    let count=u64::try_from(cues.len())?;
+    b.charge(count,c)?;
+    b.reserve(count.checked_mul(32).ok_or("E_LIMIT: grouped likelihood query")?)?;
+    let mut pattern=Vec::with_capacity(cues.len());
+    for (cue,family) in cues.iter().zip(families){
+        if cue["family"]!=family["family"]||cue["calibration"]!=family["calibration"]{
+            return unavailable("observation-outside-exact-cue-calibration-scope");
+        }
+        pattern.push(match cue["comparison"].as_str(){
+            Some("supported-alternative")=>true,Some("unresolved-disagreement")=>false,
+            _=>return unavailable("unsupported-cue-is-not-a-contradiction"),
+        });
+    }
+    let expected=json!(pattern);
+    let cells=model["patterns"].as_array().filter(|v|!v.is_empty()&&v.len()<=n(&policy["maximumPatterns"]).unwrap_or(0))
+        .ok_or("E_INTEGRITY: exact fitted group support")?;
+    b.charge(u64::try_from(cells.len())?.checked_mul(count+1).ok_or("E_LIMIT: joint pattern lookup")?,c)?;
+    let mut matches=cells.iter().filter(|c|c["orderedPattern"]==expected);
+    let Some(row)=matches.next()else{return unavailable("outside-independently-evaluated-group-patterns")};
+    if matches.next().is_some(){return Err("E_INTEGRITY: duplicate fitted group pattern".into())}
+    let number=|key:&str|row[key].as_f64().filter(|v|v.is_finite()).ok_or("E_INTEGRITY: invalid fitted ratio bound");
+    let estimate=number("logLikelihoodRatio")?;
+    let lower=number("logRatioLowerBound")?;
+    let upper=number("logRatioUpperBound")?;
+    if !(lower<=estimate&&estimate<=upper){return Err("E_INTEGRITY: unordered fitted ratio interval".into())}
+    Ok(json!({"state":"scored-within-exact-group-scope","reason":Value::Null,"fitRevision":revision,
+        "logLikelihoodRatio":estimate,"logRatioLowerBound":lower,"logRatioUpperBound":upper,
+        "canonicalWrite":false,"exclusionAuthority":false,"posteriorAsserted":false,"identityAsserted":false}))
+}
+
 #[cfg(test)]
 mod authored_regression {
     use super::*;
@@ -234,7 +291,15 @@ mod authored_regression {
         assert_eq!(p["pGivenIndependentMatch"],0.75);
         assert_eq!(p["pGivenIndependentNonmatch"],0.25);
         assert_eq!(fitted["calibration"]["posteriorAsserted"],false);
-
+        let mut probe=json!({"producer":producer,"taxonomy":taxonomy,"orderedJointPattern":[
+            {"family":"HC","comparison":"supported-alternative","calibration":calibration},
+            {"family":"EC","comparison":"supported-alternative","calibration":calibration}]});
+        let scored=predict(&probe,&fitted,&mut budget,&cancel).unwrap();
+        assert_eq!(scored["state"],"scored-within-exact-group-scope");
+        assert_eq!(scored["identityAsserted"],false);
+        assert!(scored["logRatioLowerBound"].as_f64().unwrap()>0.);
+        probe["orderedJointPattern"]=json!([]);
+        assert_eq!(predict(&probe,&fitted,&mut budget,&cancel).unwrap()["logLikelihoodRatio"],Value::Null);
         let previous=rows[0]["case"]["work"].clone();
         rows[1]["case"]["work"]=previous;
         let mut retry=Budget::new(1<<27,20_000_000);

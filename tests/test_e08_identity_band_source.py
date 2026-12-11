@@ -67,3 +67,16 @@ def test_pregraph_fit_reopens_signed_reviewed_cases_and_never_uses_graph_or_post
     assert "/probability" not in program
     with pytest.raises(OwnedFault,match="Calibration reviewer cannot be the producer or K07"):
         pregraph_fit_program({**policy,"reviewer":policy["taxonomy"]})
+
+
+def test_retained_pregraph_score_reads_canonical_trace_and_separately_approved_fit():
+    from asterion.owned.pregraph_identity_fit_native import pregraph_score_program
+
+    pin={"namespace":"review","revision":"a"*64,"object":"review:approved-fit","fitRevision":"b"*64}
+    declaration=pregraph_score_program("consumer","native-page-decoder",1<<20,pin)
+    text=json.dumps(declaration,sort_keys=True)
+    assert "/comparison/candidates" in text
+    assert "exact-retained-k07-candidate-trace-with-original-subject-scope" in text
+    assert pin["fitRevision"] in text and "statistics.apply-pregraph-group-likelihood" in text
+    assert "/payload/label" not in text and "characterGraphMatch" not in text
+    assert "independentGeneralizationAsserted" in text and "identityAsserted" in text

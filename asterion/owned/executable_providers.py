@@ -2336,6 +2336,19 @@ class ExecutableNativeConstructor:
                     fit_contract["inputs"]["reviewedCases"].update(native_type="asterion:native-object-handles")
                     assembly.program(pregraph_fit,pregraph_fit_program(assets["pregraph_identity_fit_policy"]),fit_contract)
                     native_entries["fit_reviewed_pregraph_identity_group"]=pregraph_fit
+                if assets.get("pregraph_identity_fit_pin") is not None:
+                    from .pregraph_identity_fit_native import pregraph_score_program
+                    pregraph_score=prefix+"score-retained-pregraph-identity-group"
+                    score_contract=contract(pregraph_score,["constructionSource","subject","candidate","pageOrdinal","calibrationSource"],
+                        ["state","reason","fitRevision","logLikelihoodRatio","logRatioLowerBound","logRatioUpperBound","canonicalWrite",
+                         "exclusionAuthority","posteriorAsserted","identityAsserted","independentGeneralizationAsserted","candidate","subject"],
+                        nullable=["reason","logLikelihoodRatio","logRatioLowerBound","logRatioUpperBound"])
+                    for key in ("constructionSource","calibrationSource"):
+                        score_contract["inputs"][key].update(native_type="asterion:native-object-handle")
+                    score_contract["outputs"]["logLikelihoodRatio"].update(semantic_id="asterion:recognition/joint-candidate-conditioned-log-likelihood-ratio")
+                    assembly.program(pregraph_score,pregraph_score_program(assembly.namespace,assembly.operation(band_json),maximum_input,
+                        assets["pregraph_identity_fit_pin"]),score_contract,dependencies=[assembly.operation(band_json)])
+                    native_entries["score_retained_pregraph_identity_group"]=pregraph_score
                 measurement_operation=prefix+"source-measurements"
                 assembly.program(measurement_operation,measurement_program(assets["measurement_policy"],maximum_source_bytes=maximum_input),
                     contract(measurement_operation,["pixels","masks","maskShape","landmarks","source"],

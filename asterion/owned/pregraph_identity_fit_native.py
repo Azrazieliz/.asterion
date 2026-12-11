@@ -74,3 +74,133 @@ def pregraph_fit_program(policy):
     ],R(state=G(V("fit"),"/state"),revision=G(V("fit"),"/revision",None),
         calibration=G(V("fit"),"/calibration",None),reason=G(V("fit"),"/reason",None),
         canonicalWrite=C(False),promoted=C(False))))
+
+
+def pregraph_score_program(namespace,decoder,maximum_page_bytes,pin):
+    from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,merge,require,map_
+    from .construction_native import and_
+    from .production_native import length,native_invocation,resource_functions
+
+    if (not isinstance(pin,dict) or set(pin)!={"namespace","revision","object","fitRevision"}
+            or any(not isinstance(value,str) or not value for value in pin.values())
+            or not SHA.fullmatch(pin["revision"]) or not SHA.fullmatch(pin["fitRevision"])
+            or not pin["object"].startswith(pin["namespace"]+":")):
+        fail("invalid_calibration_policy","Read-only grouped likelihood requires an exact separately approved fitted record")
+    if type(maximum_page_bytes) is not int or maximum_page_bytes<=0:
+        fail("invalid_calibration_policy","Grouped likelihood requires a bounded retained-page reader")
+    inputs={"op":"input","path":""}
+    construction=get(inputs,"/constructionSource")
+    source=get(inputs,"/calibrationSource")
+    who=get(inputs,"/subject")
+    target=get(inputs,"/candidate")
+    ordinal=get(inputs,"/pageOrdinal")
+    fitted=var("fitted");policy=get(fitted,"/calibration/policy")
+    evidence=var("evidence");member=var("member");decision=var("decision")
+    actual_subject=get(member,"/identity")
+    taxonomy=get(evidence,"/taxonomy")
+    tax_pin=record(namespace=get(taxonomy,"/namespace"),revision=get(taxonomy,"/revision"))
+    producer=get(evidence,"/identityBandProducer")
+    page=var("page");decoded=var("decoded");content=get(decoded,"/value/content")
+    cue=var("cue")
+    family=get(cue,"/family")
+    observed=get(cue,"/observed")
+    canonical=get(cue,"/canonical")
+    support=get(observed,"/support")
+    probability=get(support,"/probability",None)
+    def kind(value,native_type):
+        return get({"op":"match","value":value,"pattern":{"$var":"typed","$type":native_type}},"/matched")
+    def select(values,name,test):
+        return {"op":"filter","value":values,"itemName":name,"body":test}
+    def read(handle,label):
+        return bind([("found",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
+            id=get(handle,"/object"),pointer=const(""))})],
+            require(and_(get(var("found"),"/complete"),compare("eq",length(get(var("found"),"/records")),const(1))),
+                at(get(var("found"),"/records"),const(0)),label))
+    def one(values,name,test,label):
+        return bind([("rows",select(values,name,test))],require(compare("eq",length(var("rows")),const(1)),
+            at(var("rows"),const(0)),label))
+    def unavailable(reason):
+        return record(state=const("unavailable"),reason=const(reason),fitRevision=get(fitted,"/revision"),
+            logLikelihoodRatio=const(None),logRatioLowerBound=const(None),logRatioUpperBound=const(None),
+            canonicalWrite=const(False),exclusionAuthority=const(False),posteriorAsserted=const(False),identityAsserted=const(False))
+    supported=and_(
+        compare("in",family,var("fitFamilies")),
+        compare("eq",get(observed,"/status"),const("accepted")),
+        compare("eq",get(observed,"/applicability"),const("applicable")),
+        compare("eq",get(observed,"/visibility"),const("visible")),
+        compare("eq",get(canonical,"/status"),const("known")),
+        compare("eq",get(canonical,"/applicability",None),const("applicable")),
+        compare("gt",length(get(canonical,"/evidence",[])),const(0)),
+        compare("eq",get(observed,"/subject"),actual_subject),
+        compare("eq",get(observed,"/source"),get(evidence,"/source")),
+        compare("eq",get(support,"/epistemic",None),const("inferred-observation")),
+        compare("eq",get(support,"/mask",None),var("mask")),
+        kind(get(observed,"/evidenceGroup",None),"string"),
+        kind(get(observed,"/calibration",None),"string"),
+        kind(probability,"number"),compare("ge",probability,const(0)),compare("le",probability,const(1)),
+        compare("gt",length(get(observed,"/evidenceGroup")),const(0)),
+        compare("gt",length(get(observed,"/values")),const(0)),
+        compare("gt",length(get(canonical,"/values")),const(0)))
+    overlap=select(get(observed,"/values"),"term",compare("in",var("term"),get(canonical,"/values")))
+    expected_comparison=branch(compare("gt",length(overlap),const(0)),
+        const("supported-alternative"),const("unresolved-disagreement"))
+    compatible=and_(compare("eq",get(evidence,"/interpretationState"),const("grounded-interpretation")),
+        compare("eq",length(get(evidence,"/interpretations")),const(1)),
+        compare("eq",producer,get(policy,"/producer")),compare("eq",tax_pin,get(policy,"/taxonomy")))
+    opened=bind([
+        ("member",one(get(evidence,"/regionSubjects"),"row",compare("eq",get(var("row"),"/identity"),who),
+            "actual-grounded-recognition-subject")),
+        ("mask",at(get(evidence,"/masks"),get(member,"/region"))),
+        ("decision",one(get(evidence,"/interpretations/0/identifications"),"row",compare("eq",get(var("row"),"/subject"),who),
+            "actual-retained-recognition-candidate-pages")),
+        ("pages",get(decision,"/candidatePages")),
+        ("page",require(and_(kind(ordinal,"number"),compare("ge",ordinal,const(0)),compare("lt",ordinal,length(var("pages")))),
+            at(var("pages"),ordinal),"actual-candidate-page-ordinal")),
+        ("resource",call("read_resource_bounded",merge(construction,record(object=get(page,"/resource"))),const(maximum_page_bytes))),
+        ("decoded",get(native_invocation(namespace,decoder,record(bytes=get(var("resource"),"/bytes"))),"/result")),
+        ("valid",require(and_(
+            compare("eq",get(var("resource"),"/metadata/mime"),const("application/json")),
+            compare("eq",get(var("resource"),"/resourcePin/sha256"),get(page,"/sha256")),
+            compare("eq",get(decoded,"/sourceSha256"),get(page,"/sha256")),
+            compare("eq",get(decoded,"/value/schema"),const("asterion.recognition-evidence-page/1")),
+            compare("eq",get(decoded,"/value/kind"),const("candidate-comparisons")),
+            compare("eq",get(decoded,"/value/scope"),get(page,"/scope")),
+            compare("eq",get(decoded,"/value/source"),get(evidence,"/source")),
+            compare("eq",get(decoded,"/value/selection"),get(page,"/selection")),
+            compare("eq",get(decoded,"/value/selection/subject"),who),
+            compare("eq",get(decoded,"/value/selection/ordinal"),ordinal),
+            compare("eq",get(content,"/taxonomy"),taxonomy)),
+            const(True),"exact-retained-k07-candidate-trace-with-original-subject-scope")),
+        ("trace",require(compare("eq",length(get(content,"/trace")),const(1)),at(get(content,"/trace"),const(0)),
+            "actually-executed-k07-candidate-page-comparison")),
+        ("k07",require(compare("eq",get(var("trace"),"/comparison/subject"),who),get(var("trace"),"/comparison/candidates"),
+            "subject-local-k07-comparison-before-k01")),
+        ("candidate",one(var("k07"),"row",compare("eq",get(var("row"),"/identity"),target),
+            "one-actual-pregraph-candidate-not-eliminated-by-k07")),
+        ("fitFamilies",map_(get(policy,"/orderedFamilies"),"row",get(var("row"),"/family"))),
+        ("cues",select(get(var("candidate"),"/evidence"),"cue",branch(compare("eq",get(observed,"/status"),const("accepted")),supported,const(False)))),
+        ("sameObservation",require(compare("eq",length(select(var("cues"),"cue",
+            and_(compare("eq",observed,at(get(member,"/observations"),family)),
+                compare("eq",get(cue,"/state"),expected_comparison)))),length(var("cues"))),
+            const(True),"exact-actually-observed-cue-not-the-canonical-tag")),
+    ],{"op":"statistics.apply-pregraph-group-likelihood","observation":record(producer=producer,taxonomy=tax_pin,
+        orderedJointPattern=map_(var("cues"),"cue",record(family=family,comparison=get(cue,"/state"),calibration=get(observed,"/calibration")))),
+        "calibration":fitted})
+    body=bind([
+        ("fitSource",require(and_(*[compare("eq",get(source,"/"+key),const(pin[key]))
+            for key in ("namespace","revision","object")]),source,"exact-owner-approved-grouped-fit-record")),
+        ("fitRecord",read(var("fitSource"),"signed-grouped-likelihood-fit")),
+        ("fitted",require(and_(compare("eq",get(var("fitRecord"),"/type"),const("recognition:grouped-pregraph-fit")),
+            compare("eq",get(var("fitRecord"),"/id"),const(pin["object"])),
+            compare("eq",get(var("fitRecord"),"/payload/schema"),const("asterion.approved-pregraph-group-fit/1")),
+            compare("eq",get(var("fitRecord"),"/payload/fit/revision"),const(pin["fitRevision"]))),
+            get(var("fitRecord"),"/payload/fit"),"exact-approved-independent-grouped-fit-value")),
+        ("entry",read(construction,"signed-retained-e08-construction")),
+        ("evidence",require(and_(compare("eq",get(var("entry"),"/id"),get(construction,"/object")),
+            compare("eq",get(var("entry"),"/type"),const("owned:E08-construction"))),
+            get(var("entry"),"/payload"),"exact-actual-e08-retained-result")),
+        ("scoped",require(and_(compare("eq",get(producer,"/namespace"),get(construction,"/namespace")),
+            compare("eq",get(producer,"/revision"),get(construction,"/revision"))),const(True),"actual-retained-e08-producer-pin")),
+    ],merge(branch(compatible,opened,unavailable("retained-reading-outside-exact-e08-k07-fit")),
+        record(candidate=target,subject=who,independentGeneralizationAsserted=const(False))))
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":resource_functions(),"body":body}
