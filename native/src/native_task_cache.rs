@@ -7,13 +7,30 @@ use operative::tasks::{Journal,Policy,PureCallScope,StageCall};
 use sha2::{Digest as HashDigest,Sha256};
 
 fn runtime_fingerprint(b:&mut Budget<'_>)->Result<String>{
-    let sources:[&[u8];7]=[include_bytes!("native_task_cache.rs"),include_bytes!("operative/sandbox.rs"),
+    // These are compiled-in immutable inputs. Concurrent cold callers may
+    // both compute the same value under their own grant; a cancelled build
+    // of the fingerprint must not poison the reusable value.
+    static FINGERPRINT:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+    b.charge(1,0)?;
+    if let Some(value)=FINGERPRINT.get(){return Ok(value.clone());}
+    let sources:[&[u8];9]=[include_bytes!("native_task_cache.rs"),include_bytes!("operative/sandbox.rs"),
         include_bytes!("operative/contracts.rs"),include_bytes!("neutral/cbor.rs"),include_bytes!("native_session.rs"),
+        include_bytes!("operative/mod.rs"),include_bytes!("operative/tasks.rs"),
         include_bytes!("../Cargo.toml"),include_bytes!("../Cargo.lock")];
-    let mut hash=Sha256::new();hash.update(b"ASTERION/request-free-cache-runtime/1\0");
-    for source in sources{b.charge((source.len()as u64).div_ceil(32)+1,0)?;hash.update((source.len()as u64).to_le_bytes());hash.update(source);}
-    for value in [env!("CARGO_PKG_VERSION"),std::env::consts::ARCH,std::env::consts::OS]{hash.update((value.len()as u64).to_le_bytes());hash.update(value.as_bytes());}
-    hash.update([u8::from(cfg!(target_endian="little"))]);Ok(format!("{:x}",hash.finalize()))
+    let mut hash=Sha256::new();hash.update(b"ASTERION/request-free-cache-runtime/2\0");
+    for source in sources{
+        hash.update((source.len()as u64).to_le_bytes());
+        for block in source.chunks(8192){
+            b.charge((block.len()as u64).div_ceil(32)+1,0)?;
+            hash.update(block);
+        }
+    }
+    for value in [env!("CARGO_PKG_VERSION"),std::env::consts::ARCH,std::env::consts::OS]{
+        hash.update((value.len()as u64).to_le_bytes());hash.update(value.as_bytes());
+    }
+    hash.update([u8::from(cfg!(target_endian="little"))]);
+    b.check()?;
+    let value=format!("{:x}",hash.finalize());let _=FINGERPRINT.set(value.clone());Ok(value)
 }
 fn uleb(bytes:&[u8],at:&mut usize)->Result<u32>{let mut value=0u32;
     for index in 0..5{let byte=*bytes.get(*at).ok_or("E_ENCODING: truncated Wasm import extent")?;*at+=1;
