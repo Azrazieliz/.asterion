@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import unicodedata
 import math
 import re
 
-from .contracts import OwnedFault
+from .contracts import OwnedFault,canonical,digest
 from .conformance import reserved
 from .wp03_visual_trials import eq,step
 
@@ -222,3 +227,108 @@ def observe(native,binding,truth,budget):
                 _assert_close(row.get(name),value)
     return {"independentConditionalBoundsVerified":True,"fitRevision":result["revision"],"duplicateSignedWorkRejected":True,
         "evaluatedJointPatternCount":len(selected),"liveRankingVerified":False,"posteriorAsserted":False}
+
+
+@dataclass(frozen=True)
+class GroupedFitApprovalAuthority:
+    """Host-provided authority; never parsed from a producer or trial request."""
+    carrier_namespace: str
+    evaluator_namespace: str
+    evaluator_revision: str
+    signing_key_file: Path
+    evaluation_authorized: bool
+    approval_authorized: bool
+
+
+def _approval_statement_message(body):
+    """Native request-domain SHA-256 for this string-only signed statement."""
+    def normalized(value):
+        if isinstance(value,str):
+            return unicodedata.normalize("NFC",value)
+        if isinstance(value,dict):
+            keys={unicodedata.normalize("NFC",key):normalized(item) for key,item in value.items()}
+            if len(keys)!=len(value):
+                fail("Duplicate normalized independent approval field")
+            return keys
+        fail("Independent fit approval statements contain only exact string pins")
+    raw=canonical(normalized(body))
+    domain=b"independent-pregraph-fit-approval"
+    return sha256(b"ASTERION/request/v1\0"+len(domain).to_bytes(8,"little")+domain
+        +len(raw).to_bytes(8,"little")+raw).hexdigest().encode("ascii")
+
+
+@contextmanager
+def approve_grouped_fit_carrier(session,binding,truth,*,authority):
+    """Reopen/replay the admitted reviewed cohort, then sign its exact observed fit.
+
+    This independent host entry point requires a separate evaluator file and
+    its authorized key. It never accepts a caller's fit result, report,
+    approval, or evidence digest. The resulting evidence may subsequently be
+    admitted by the ordinary E08 carrier constructor; it does not publish or
+    attach that carrier or qualify live recognition.
+    """
+    from .collection import _key,_regular
+    from .d14_identification_trials import _owner
+    from .native_experiments import NativeExperimentSession
+    from .ownership import MemoryOwner
+    if (type(session) is not NativeExperimentSession or type(authority) is not GroupedFitApprovalAuthority
+            or authority.evaluation_authorized is not True or authority.approval_authorized is not True
+            or not _owner(authority.carrier_namespace) or not _owner(authority.evaluator_namespace)
+            or not _digest(authority.evaluator_revision) or not isinstance(authority.signing_key_file,Path)):
+        fail("Grouped fit approval requires a real independently authorized evaluation and signing session")
+    fitter,_,policy=enrollment(binding,truth)
+    blocked={policy["producer"]["namespace"],policy["taxonomy"]["namespace"],authority.carrier_namespace}
+    if (len(blocked)!=3 or authority.evaluator_namespace in blocked or fitter["namespace"] in blocked
+            or authority.evaluator_namespace==fitter["namespace"] or policy["reviewer"]["namespace"] in blocked):
+        fail("Fitter, candidate supplier, K07, evaluator and approved carrier must preserve their independence")
+    evaluator={"namespace":authority.evaluator_namespace,"revision":authority.evaluator_revision}
+    scope={
+        "grouped-fitter":{key:fitter[key] for key in ("namespace","revision")},
+        "grouped-reviewer":policy["reviewer"],
+        "grouped-approval-evaluator":evaluator,
+    }
+    for role,expected in scope.items():
+        enrolled=session.files.get(role)
+        if (enrolled is None or {"namespace":enrolled.namespace,"revision":enrolled.revision}!=expected
+                or enrolled.allowed_effects or enrolled.options.get("edit") or enrolled.options.get("inspectUntrusted")):
+            fail("Grouped fit approval requires an actual independently opened immutable source for every role")
+    signer=session.files["grouped-approval-evaluator"]
+    budget=session.budget
+    # The key path is the host capability; no trial data supplies a path.
+    budget.charge(work=100000)
+    key,public=_key(_regular(authority.signing_key_file))
+    if (public not in signer.options["trustedKeys"].get(authority.evaluator_namespace,())
+            or any(public in enrolled.options.get("revokedKeys",()) for enrolled in session.files.values())
+            or any(public in enrolled.options["trustedKeys"].get(owner,())
+                   for enrolled in session.files.values() for owner in blocked|{fitter["namespace"]})):
+        fail("Grouped fit approval key is not independently trusted by the host")
+    experiment={"schema":"asterion.native-experiment/1","immutableReceivers":["grouped-approval-evaluator"],"steps":[]}
+    extend(experiment,binding)
+    with session.run(experiment) as outcome, MemoryOwner(budget) as retained:
+        observations=outcome.native_state
+        if observations.get("receiverUnchanged") is not True or any(
+                observations["files"].get(role,{}).get(key)!=value
+                for role,pin in scope.items() for key,value in pin.items()):
+            fail("Grouped fit approval evaluated a changed or unpinned native source")
+        independent=observe(observations,binding,truth,budget)
+        fit=observations["steps"][PREFIX]["result"]["result"]
+        evidence_digest=fit["calibration"].get("evidenceDigest")
+        if not _digest(evidence_digest) or independent["fitRevision"]!=fit["revision"]:
+            fail("Grouped fit approval requires the actual fitted cohort digest")
+        report={"schema":"asterion.independently-observed-grouped-fit-report/1",
+            "experiment":observations["experiment"],"sources":scope,
+            "fitInvocation":observations["steps"][PREFIX]["observation"]["resultDigest"],
+            "duplicateRejection":digest(observations["steps"][PREFIX+"-duplicate"]),
+            "fitRevision":fit["revision"],"fitEvidenceDigest":evidence_digest,
+            "producer":policy["producer"],"taxonomy":policy["taxonomy"],"measurement":independent}
+        body={"schema":"asterion.independent-pregraph-fit-approval/1","state":"approved-after-independent-evaluation",
+            "carrierNamespace":authority.carrier_namespace,"producer":policy["producer"],"taxonomy":policy["taxonomy"],
+            "caseReviewer":policy["reviewer"],"evaluator":evaluator,"fitRevision":fit["revision"],
+            "fitEvidenceDigest":evidence_digest,"reportDigest":digest(report)}
+        budget.charge(work=100000,output=len(canonical(body))+len(canonical(report))+512)
+        proof={"publicKey":public,"signature":key.sign(_approval_statement_message(body)).hex()}
+        retained.claim((report,body,proof))
+        # Keep the actual fit's admitted memory alive through handoff. The
+        # consumer must retain/import the evidence before leaving this scope.
+        yield {"report":report,"native":{"approvedPregraphGroupFit":{"schema":"asterion.approved-pregraph-group-fit/1",
+            "fit":fit,"approval":{"body":body,"proof":proof}}}}
