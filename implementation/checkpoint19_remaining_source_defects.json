@@ -119,6 +119,16 @@
           "asterion/knowledge_providers.py"
         ],
         "limit": "No claim of decoding off-window rasters or measured corpus bandwidth; other media and full-scale producer/consumer verification remain."
+      },
+      "connectedSourceCorrections20261211_1313": {
+        "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+        "scope": "ASRC-007",
+        "outcome": "The exclusive original-import transition now retires only recognized abandoned staging names; committed originals, sibling hardlinks and signed states remain. One exact source and journal census admits the next actual original.",
+        "source": [
+          "native/src/native_input.rs",
+          "native/src/native_nexus_corpus.rs"
+        ],
+        "limit": "No measured storage or corpus-scale claim; other original-media paths remain subject to exact verification."
       }
     },
     {
@@ -275,6 +285,16 @@
           "native/src/owned_element.rs"
         ],
         "limit": "No independent Character clinical generation or full general contact closure."
+      },
+      "connectedSourceCorrections20261211_1313": {
+        "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+        "scope": "ASRC-008",
+        "outcome": "Initial K01 clinical guides use actual measured original 2D sensor cells, an independently fitted plate, exact calibrated body correspondence, and distinct held-out evidence. Guides remain editable native neutral annotations.",
+        "source": [
+          "asterion/knowledge_character_plate_fit.py",
+          "tests/test_native_knowledge_reconstruction.py"
+        ],
+        "limit": "Guides do not supply independent clinical generation, hidden anatomy certainty, or artistic acceptance."
       }
     },
     {
@@ -470,6 +490,19 @@
           "native/android/tests/org/asterion/runtime/MixedResearchDiscoveryTest.java"
         ],
         "limit": "Independent provider coverage, admitted original data, autonomous population and physical Nexus workflows remain open."
+      },
+      "connectedSourceCorrections20261211_1313": {
+        "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+        "scope": "ASRC-012",
+        "outcome": "Ordinary Research can now start, resume, pause and advance a bounded locally signed Series population and open an exact prepared roster for separate owner review. Retained navigation is scoped to the producer revision.",
+        "source": [
+          "native/src/native_session.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+          "native/android/src/org/asterion/runtime/NativeResearchPopulationPane.java",
+          "native/android/src/org/asterion/runtime/ResearchRunPointers.java",
+          "native/android/tests/org/asterion/runtime/NativeResearchPopulationNavigationTest.java"
+        ],
+        "limit": "No auto-submit or auto-admit, actual Nexus grants, independent Series evidence and real population remain separate."
       }
     },
     {
@@ -649,6 +682,17 @@
           "asterion/owned/full_product_validation.py"
         ],
         "limit": "Discrete pluck/knock/reflection equations, independent novelty and listening remain open; no empirical acceptance."
+      },
+      "connectedSourceCorrections20261211_1313": {
+        "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+        "scope": "ASRC-013",
+        "outcome": "D02 ordinary immutable K01 original, native K04 style intervention and E01 before/after PNG now feed signed independent arithmetic, protected anchor/pixel and native raster measurements.",
+        "source": [
+          "asterion/owned/d02_drawing_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "tests/test_d02_drawing_trials.py"
+        ],
+        "limit": "No whole G05 source closure, acquired artist cohort or qualitative result."
       }
     }
   ],
@@ -1842,6 +1886,11 @@
     },
     "connectedSourceCorrections20261211_1307": {
       "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1313": {
+      "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

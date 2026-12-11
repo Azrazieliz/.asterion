@@ -229,5 +229,11 @@
     "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
     "mayAdvancePin": false,
     "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1313": {
+    "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "sourcePrerequisite": "Nexus can wire the ordinary granted population surface when the upstream final pin is genuinely ready; do not make a provisional pin from this batch."
   }
 }

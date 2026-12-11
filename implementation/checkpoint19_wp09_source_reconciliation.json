@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+  "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3615,6 +3615,79 @@
           "tests/test_owned_evidence_streaming.py"
         ],
         "limit": "No initial operative files claimed; provider enrollment and acquisition still separate."
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1313": {
+    "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+    "baseline": "c50a446e1599d90a11277d9cc6b29642b6dd2344",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Parsed ten changed Python sources and four Java sources in Java 8 source mode without compiling project code, importing product modules or running tests. Exact source-only Git diff checked.",
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "The exclusive original-import transition now retires only recognized abandoned staging names; committed originals, sibling hardlinks and signed states remain. One exact source and journal census admits the next actual original.",
+        "source": [
+          "native/src/native_input.rs",
+          "native/src/native_nexus_corpus.rs"
+        ],
+        "limit": "No measured storage or corpus-scale claim; other original-media paths remain subject to exact verification."
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Initial K01 clinical guides use actual measured original 2D sensor cells, an independently fitted plate, exact calibrated body correspondence, and distinct held-out evidence. Guides remain editable native neutral annotations.",
+        "source": [
+          "asterion/knowledge_character_plate_fit.py",
+          "tests/test_native_knowledge_reconstruction.py"
+        ],
+        "limit": "Guides do not supply independent clinical generation, hidden anatomy certainty, or artistic acceptance."
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "Ordinary Research can now start, resume, pause and advance a bounded locally signed Series population and open an exact prepared roster for separate owner review. Retained navigation is scoped to the producer revision.",
+        "source": [
+          "native/src/native_session.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+          "native/android/src/org/asterion/runtime/NativeResearchPopulationPane.java",
+          "native/android/src/org/asterion/runtime/ResearchRunPointers.java",
+          "native/android/tests/org/asterion/runtime/NativeResearchPopulationNavigationTest.java"
+        ],
+        "limit": "No auto-submit or auto-admit, actual Nexus grants, independent Series evidence and real population remain separate."
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "D02 ordinary immutable K01 original, native K04 style intervention and E01 before/after PNG now feed signed independent arithmetic, protected anchor/pixel and native raster measurements.",
+        "source": [
+          "asterion/owned/d02_drawing_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "tests/test_d02_drawing_trials.py"
+        ],
+        "limit": "No whole G05 source closure, acquired artist cohort or qualitative result."
+      },
+      {
+        "scope": "E01/E02 native acquisition",
+        "outcome": "Authorized original-image preparation can bind disjoint oriented source/window pixel runs to the actual original and one-channel no-padding protection field. Existing native protected loss accepts those exact field pointers on a chosen real owned image output.",
+        "source": [
+          "asterion/owned/preparation_native.py",
+          "native/src/native_program.rs",
+          "tests/test_bounded_image_acquisition.py"
+        ],
+        "limit": "A real source cohort and separately authorized recipe/graph acquisition remain absent."
+      },
+      {
+        "scope": "Initial noncircular materialization",
+        "outcome": "The existing direct D23 initial Motion route shares a private neutral stage and independent exact-file readback with direct authored K01–K07 and E01–E09 preparation. The executable route requires an exact owned already-acquired bundle and refuses mandatory Creator or foreign executable competence in the initial E09.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "asterion/owned/wp04_d23_direct_seed.py",
+          "tests/test_initial_seed_authority.py"
+        ],
+        "limit": "The source is not an acquired cohort, completed public release or a claim that sixteen initial files were materialized."
       }
     ]
   }
