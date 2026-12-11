@@ -472,7 +472,10 @@ async function retainedSurfaceCorrection(card, offer, box, expanded) {
 function meshDisplayedPickRequest(frame, bounds, clientX, clientY) {
   if(!frame||!(bounds.width>0)||!(bounds.height>0)||!Number.isFinite(clientX)||!Number.isFinite(clientY))return null;
   const x=Math.floor((clientX-bounds.left)*frame.width/bounds.width),y=Math.floor((clientY-bounds.top)*frame.height/bounds.height);
-  if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||x<0||y<0||x>=frame.width||y>=frame.height)return null;
+  return meshFramePixelRequest(frame,x,y);
+}
+function meshFramePixelRequest(frame,x,y) {
+  if(!frame||!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||x<0||y<0||x>=frame.width||y>=frame.height)return null;
   return {...frame.pin,object:frame.object,address:frame.object,width:frame.width,height:frame.height,...frame.view,x,y};
 }
 function requireDisplayedMeshPick(hit, request) {
@@ -499,9 +502,23 @@ function meshMaterialFacts(selection) {
 
 async function mesh(card, expanded) {
   const box = el("div"), viewport = el("div", null, "mesh-viewport"), canvas = el("canvas"), controls = el("div", null, "view-controls");
-  canvas.setAttribute("aria-label", `${card.title}, rotate, zoom and select native features`); canvas.tabIndex = 0; viewport.append(canvas);
+  canvas.setAttribute("aria-label", `${card.title}, arrow keys rotate; plus and minus zoom; Enter inspects the centre pixel`); canvas.tabIndex = 0; viewport.append(canvas);
   const pin=nativePin(card), description=await rpc("sceneDescribe",{...pin,object:card.id,address:card.id});
   const materialPane=el("section",null,"detail-section");materialPane.hidden=true;
+  const inspectControls=el("fieldset",null,"view-controls"), inspectStatus=el("p","Waiting for the first native frame.","caption");
+  inspectControls.append(el("legend","Inspect a displayed surface pixel"));
+  inspectStatus.setAttribute("role","status");
+  const coordinates=["Column (X)","Row (Y)"].map(label=>{
+    const field=el("label",label+" "), input=el("input");
+    input.type="number";input.min="0";input.step="1";input.required=true;
+    field.append(input);inspectControls.append(field);return input;
+  });
+  const inspect=button("Inspect pixel",()=>{
+    if(!coordinates.every(input=>input.reportValidity()))return;
+    const picked=displayed;
+    return pickSurface(picked,meshFramePixelRequest(picked,...coordinates.map(input=>input.valueAsNumber)));
+  });
+  inspectControls.append(inspect);inspectControls.disabled=true;
   const ctx = canvas.getContext("2d"); let yaw = .25, pitch = .1, zoom = 1, mode = "surface", isolation = [], uvSet = 0, sectionAxis = "y", sectionPosition = .5, animationIndex, time = 0, loopAnimation = true, playing = false, playback = 0, lastTick = 0, request;
   let ticket = 0, pointer = null, moved = false, disposed = false, pending = false, displayed = null, pickTicket = 0, pickRequest = null;
   const camera = () => ({ yaw, pitch, zoom, mode, isolation, uvSet, sectionAxis, sectionPosition, time, loopAnimation, ...(animationIndex == null ? {} : { animation: animationIndex }) });
@@ -514,24 +531,39 @@ async function mesh(card, expanded) {
     try {
       if(!disposed&&sequence===ticket){
         if(image.width!==width||image.height!==height)throw Error("The native viewport returned an unexpected pixel extent.");
+        const resized=displayed?.width!==width||displayed?.height!==height;
         canvas.width=width;canvas.height=height;ctx.drawImage(image,0,0);displayed=frame;
+        if(resized){
+          coordinates.forEach((input,i)=>{
+            const extent=i===0?width:height, chosen=input.valueAsNumber;
+            input.max=String(extent-1);
+            input.value=String(Number.isSafeInteger(chosen)?Math.min(extent-1,Math.max(0,chosen)):Math.floor(extent/2));
+          });
+          inspectControls.disabled=false;
+          inspectStatus.textContent=`Native frame: ${width} × ${height} pixels. Coordinates start at zero.`;
+        }
       }
     } finally {image.close();}
   };
   const schedule = () => { if (pending || disposed) return; pending = true; requestAnimationFrame(() => { pending = false; if (!disposed) render().catch(reason => { if (reason.name !== "AbortError") error(reason); }); }); };
   canvas.onpointerdown = e => { pointer = [e.clientX, e.clientY]; moved = false; canvas.setPointerCapture(e.pointerId); };
   canvas.onpointermove = e => { if (!pointer) return; const dx = e.clientX - pointer[0], dy = e.clientY - pointer[1]; moved ||= Math.abs(dx) + Math.abs(dy) > 2; yaw += dx * .009; pitch = Math.max(-1.5, Math.min(1.5, pitch + dy * .009)); pointer = [e.clientX, e.clientY]; schedule(); };
-  canvas.onpointerup=async e=>{
-    pointer=null;if(moved||disposed)return;
-    const picked=displayed, params=meshDisplayedPickRequest(picked,canvas.getBoundingClientRect(),e.clientX,e.clientY);
-    if(!params)return;
+  async function pickSurface(picked,params) {
+    if(!params||disposed)return;
     const sequence=++pickTicket;
     pickRequest?.abort();pickRequest=new AbortController();materialPane.hidden=true;
+    inspectStatus.textContent=`Inspecting column ${params.x}, row ${params.y}…`;
     try{
       const hit=await rpc("scenePick",params,pickRequest.signal);
       if(disposed||sequence!==pickTicket)return;
       const selection=requireDisplayedMeshPick(hit,params);
-      if(!selection)return;
+      if(!selection){
+        inspectStatus.textContent=`No native surface at column ${params.x}, row ${params.y}.`;
+        return;
+      }
+      const frameTime=picked.view.animation==null?"":" at "+timeLabel(picked.view.time);
+      inspectStatus.textContent=(selection.name||"Native component")+
+        `, triangle ${selection.triangle}, at column ${params.x}, row ${params.y}${frameTime}.`;
       const materials=meshMaterialFacts(selection);
       if(materials.length){
         const facts=el("dl");
@@ -546,11 +578,34 @@ async function mesh(card, expanded) {
         state.selection={...card.handle,nativeSelection:selection};
         selectionCaption();await showContext(card,{native:selection,evidence:hit.evidence});
       }
-    }catch(reason){if(!disposed&&sequence===pickTicket)error(reason);}
+    }catch(reason){if(!disposed&&sequence===pickTicket&&reason.name!=="AbortError"){
+      inspectStatus.textContent="Surface inspection failed: "+reason.message;
+      error(reason);
+    }}
+  }
+  canvas.onpointerup=e=>{
+    pointer=null;if(moved||disposed)return;
+    const picked=displayed;
+    void pickSurface(picked,meshDisplayedPickRequest(picked,canvas.getBoundingClientRect(),e.clientX,e.clientY));
   };
   canvas.onpointercancel = () => pointer = null;
   canvas.onwheel = e => { e.preventDefault(); zoom = Math.min(20, Math.max(.1, zoom * Math.exp(-e.deltaY * .001))); schedule(); };
-  canvas.onkeydown = e => { if (e.key === "ArrowLeft") yaw -= .1; else if (e.key === "ArrowRight") yaw += .1; else if (e.key === "ArrowUp") pitch = Math.max(-1.55,pitch-.1); else if (e.key === "ArrowDown") pitch = Math.min(1.55,pitch+.1); else return; e.preventDefault(); schedule(); };
+  canvas.onkeydown = e => {
+    if (e.altKey||e.ctrlKey||e.metaKey) return;
+    if (e.key === "ArrowLeft") yaw -= .1;
+    else if (e.key === "ArrowRight") yaw += .1;
+    else if (e.key === "ArrowUp") pitch = Math.max(-1.55,pitch-.1);
+    else if (e.key === "ArrowDown") pitch = Math.min(1.55,pitch+.1);
+    else if (e.key === "+"||e.key === "=") zoom=Math.min(20,zoom*1.15);
+    else if (e.key === "-") zoom=Math.max(.1,zoom/1.15);
+    else if(e.key==="Enter"){
+      e.preventDefault();
+      const picked=displayed;
+      if(picked&&!e.repeat)void pickSurface(picked,meshFramePixelRequest(picked,Math.floor(picked.width/2),Math.floor(picked.height/2)));
+      return;
+    }else return;
+    e.preventDefault();schedule();
+  };
   const chooser = el("select"); chooser.setAttribute("aria-label", "Asset view"); for (const value of description.viewerModes || card.native.viewModes || ["surface"]) { const option = el("option", words(value)); option.value = value; chooser.append(option); }
   const sliceControls = el("div", null, "view-controls"), axis = el("select"), depth = el("input"); axis.setAttribute("aria-label", "Section axis"); depth.setAttribute("aria-label", "Section position");
   for (const value of ["x", "y", "z"]) { const option = el("option", value.toUpperCase()); option.value = value; axis.append(option); } axis.value = "y"; depth.type = "range"; depth.min = 0; depth.max = 1; depth.step = .001; depth.value = .5;
@@ -561,7 +616,7 @@ async function mesh(card, expanded) {
   const isolate = el("select"); isolate.setAttribute("aria-label", "Isolate native component"); isolate.append(el("option", "Whole asset")); isolate.firstChild.value = "";
   for (const component of description.components || []) { const option = el("option", component.label || component.name || String(component.node)); option.value = JSON.stringify(component.id); isolate.append(option); }
   isolate.onchange = () => { isolation = isolate.value ? [JSON.parse(isolate.value)] : []; schedule(); }; controls.append(isolate, button("Reset view", () => { yaw = .25; pitch = .1; zoom = 1; isolation = []; isolate.value = ""; schedule(); }));
-  box.append(viewport, controls, sliceControls, materialPane);
+  box.append(viewport, controls, sliceControls, inspectControls, inspectStatus, materialPane);
   const clips = description.animation?.clips || [];
   if (clips.length) { const timeline = el("div", null, "timeline"), clipPicker = el("select"), seek = el("input"), clock = el("output"), looping = el("input"), label = el("label", "Loop");
     clipPicker.setAttribute("aria-label", "Authored animation"); seek.setAttribute("aria-label", "Native animation time"); seek.type = "range"; seek.step = "any"; looping.type = "checkbox"; looping.checked = true; label.prepend(looping);
