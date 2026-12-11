@@ -15,6 +15,20 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
             .put("admission",new JSONObject().put("inventoryId","inventory").put("snapshotId","snapshot").put("revision","revision")
                 .put("count",3).put("nextObserved",10).put("digest",sha).put("complete",true).put("claimsCanonicalTruth",false));
     }
+    public void testPhasePlanStagingDoesNotTouchUnselectedBanks()throws Exception{
+        JSONObject bindings=new JSONObject().put("audio","audio-snapshot").put("stills","stills-snapshot")
+            .put("unavailable","unselected-snapshot");
+        org.json.JSONArray selected=new org.json.JSONArray().put("stills").put("audio");
+        assertEquals(java.util.Arrays.asList("audio","stills"),NexusAcquisition.selectPhaseIndexes(selected,bindings));
+        assertTrue(NexusAcquisition.selectPhaseIndexes(new org.json.JSONArray(),bindings).isEmpty());
+        for(org.json.JSONArray invalid:new org.json.JSONArray[]{
+            new org.json.JSONArray().put("audio").put("audio"),
+            new org.json.JSONArray().put("unbound"),
+            new org.json.JSONArray().put(7)}){
+            try{NexusAcquisition.selectPhaseIndexes(invalid,bindings);fail("Unknown or duplicate phase bank accepted");}
+            catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_AUTHORITY:"));}
+        }
+    }
     public void testReadySelectionMustStillNameTheDurableSnapshotAndSubset()throws Exception{
         JSONObject frontier=frontier(),binding=NexusAcquisition.preparedBinding(frontier),admission=frontier.getJSONObject("admission");
         NexusAcquisition.requirePreparedSelection(binding,admission);

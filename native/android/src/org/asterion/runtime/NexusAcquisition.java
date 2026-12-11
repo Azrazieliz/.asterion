@@ -289,12 +289,23 @@ public final class NexusAcquisition {
     /** One bounded metadata activation; caller can also schedule this before
      * training. Native index status is authoritative after process death. */
     public synchronized JSONObject prepareIndexes(NativePackage file,int maximumPages,CancellationSignal cancelled)throws IOException{
-        try{NexusCorpusClient.require(maximumPages>0,"E_RESOURCE: finite metadata activation");long token=cancellations.get();return prepare(file,maximumPages,cancelled,token,null);}
+        try{NexusCorpusClient.require(maximumPages>0,"E_RESOURCE: finite metadata activation");long token=cancellations.get();return prepare(file,keys(corpusSnapshots),maximumPages,cancelled,token,null);}
         catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact metadata-index cursor remains durably resumable",error);}
     }
-    private JSONObject prepare(NativePackage file,int maximumPages,CancellationSignal signal,long token,String expected)throws Exception {
-        int pages=0;boolean complete=true;JSONArray observations=new JSONArray();if(providerCapabilities==null)providerCapabilities=client.capabilities();JSONObject capabilities=providerCapabilities;
-        for(String corpus:keys(corpusSnapshots)){
+    static List<String> selectPhaseIndexes(JSONArray selected,JSONObject configured)throws Exception{
+        NexusCorpusClient.require(selected.length()<=configured.length(),"E_AUTHORITY: native index plan exceeds the exact bound Nexus banks");
+        java.util.TreeSet<String> names=new java.util.TreeSet<>();
+        for(int i=0;i<selected.length();i++){
+            Object name=selected.get(i);
+            NexusCorpusClient.require(name instanceof String&&configured.has((String)name)&&names.add((String)name),
+                "E_AUTHORITY: unbound or repeated Nexus bank in native phase plan");
+        }
+        return new ArrayList<>(names);
+    }
+    private JSONObject prepare(NativePackage file,List<String> corpora,int maximumPages,CancellationSignal signal,long token,String expected)throws Exception {
+        int pages=0;boolean complete=true;JSONArray observations=new JSONArray();
+        if(!corpora.isEmpty()&&providerCapabilities==null)providerCapabilities=client.capabilities();JSONObject capabilities=providerCapabilities;
+        for(String corpus:corpora){
             check(token);if(signal!=null)signal.throwIfCanceled();String id=corpusSnapshots.getString(corpus);JSONObject pin=renewed(id);
             NexusCorpusClient.require(pin.getString("canonicalAuthority").equals(capabilities.getString("canonicalAuthority"))&&pin.getString("authorityEpoch").equals(capabilities.getString("authorityEpoch")),"E_AUTHORITY: renewed source owner changed");
             JSONObject selected=observedSelections.optJSONObject(corpus);
@@ -323,28 +334,35 @@ public final class NexusAcquisition {
             String job=request.getString("job");
             String expected=request.has("expected")?request.getString("expected"):null;
             check(token);signal.throwIfCanceled();
-            JSONObject state=invoke(file,new JSONObject().put("operation","inspect").put("job",job),expected);
-            NexusCorpusClient.require("asterion.native-corpus-acquisition/1".equals(state.getString("protocol"))&&job.equals(state.getString("job")),
-                "E_INTEGRITY: exact authenticated source acquisition job changed");
-            String status=state.getString("status");
-            if("paused".equals(status)||"complete".equals(status)||"cancelled".equals(status)||"rejected".equals(status))
+            JSONObject plan=invoke(file,new JSONObject().put("operation","index-plan").put("job",job),expected);
+            NexusCorpusClient.require("asterion.nexus-acquisition-index-plan/1".equals(plan.getString("protocol"))&&job.equals(plan.getString("job")),
+                "E_INTEGRITY: exact authenticated source acquisition bank plan changed");
+            String status=plan.getString("status");
+            if("paused".equals(status)||"complete".equals(status)||"cancelled".equals(status)||"rejected".equals(status)){
+                JSONObject state=invoke(file,new JSONObject().put("operation","inspect").put("job",job),plan.getString("sourceRevision"));
+                NexusCorpusClient.require("asterion.native-corpus-acquisition/1".equals(state.getString("protocol"))&&job.equals(state.getString("job")),
+                    "E_INTEGRITY: exact authenticated retained source acquisition job changed");
                 return state.put("nativeAcquisitionAdvanced",false).toString();
+            }
             NexusCorpusClient.require("active".equals(status),"E_INTEGRITY: unknown native source acquisition lifecycle");
             // Metadata only, streamed in independently committed pages. The
             // total collection size is not a memory or activation-size cap.
             int maximumIndexPages=request.optInt("maximumIndexPages",4);
             NexusCorpusClient.require(maximumIndexPages>0&&maximumIndexPages<=32,"E_RESOURCE: finite automatic metadata activation");
-            expected=state.getString("sourceRevision");
-            JSONObject frontier=prepare(file,maximumIndexPages,signal,token,expected);
+            expected=plan.getString("sourceRevision");
+            List<String> phaseIndexes=selectPhaseIndexes(plan.getJSONArray("indexCorpora"),corpusSnapshots);
+            JSONObject frontier=prepare(file,phaseIndexes,maximumIndexPages,signal,token,expected);
             if(!frontier.getBoolean("complete")){
                 return frontier.put("status","source-index-pending").put("job",job)
-                    .put("sourceNamespace",state.getString("sourceNamespace")).put("sourceRevision",expected)
+                    .put("sourceNamespace",plan.getString("sourceNamespace")).put("sourceRevision",expected)
                     .put("nativeAcquisitionAdvanced",false).toString();
             }
             request.remove("maximumIndexPages");request.put("expected",expected);
             check(token);signal.throwIfCanceled();
             JSONObject required=invoke(file,new JSONObject().put("operation","requirements").put("job",job),expected);
             NexusCorpusClient.require("asterion.nexus-acquisition-window/1".equals(required.getString("protocol"))&&required.getString("job").equals(request.getString("job")),"E_INTEGRITY: actual source-window job changed");
+            NexusCorpusClient.require(plan.getString("phase").equals(required.getString("phase"))&&expected.equals(required.getString("sourceRevision")),
+                "E_PENDING: acquisition phase changed while staging metadata; retry against the exact durable phase");
             JSONObject sources=required.getJSONObject("sources");NexusCorpusClient.require(sources.length()<=maximumOpenOriginals,"E_RESOURCE_EXHAUSTED: reduce the owned checkpoint window to fit the granted source descriptors");
             for(String key:keys(sources)){
                 check(token);JSONObject source=sources.getJSONObject(key),frozen=source.getJSONObject("pin");String id=corpusSnapshots.getString(source.getString("corpus"));

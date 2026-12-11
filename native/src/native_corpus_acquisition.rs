@@ -30,6 +30,48 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "canonicalWrite":false,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
+/// Names the next phase's transport metadata banks without opening any of
+/// them. The signed job or its signed topology proposal selects the names;
+/// the preparation host cannot substitute its own. Actual corpus admission,
+/// graph checks, original authorization and all learning remain in advance.
+fn nexus_index_plan<'a>(configuration:&Value,state:&'a Value,now:u64,b:&mut Budget<'_>)->Result<BTreeSet<&'a str>>{
+    let mut names=BTreeSet::new();
+    if acquisition_status(state)?!="active"{return Ok(names);}
+    let mut add=|name:&'a str,metric:bool|->Result<()>{
+        b.branch()?;
+        if name.is_empty()||name.len()>1024{return Err("E_TYPE: bounded exact acquisition corpus identity".into());}
+        let declaration=configuration["corpora"].get(name).ok_or("E_PERMISSION: phase corpus is outside the opening grant")?;
+        if declaration["kind"]=="nexus-snapshot"{
+            if metric{return Err("E_PERMISSION: Nexus construction snapshots are not calibrated Character evidence banks".into());}
+            require_corpus_construction_right(declaration,now)?;
+            names.insert(name);
+        }
+        Ok(())
+    };
+    let phase=operative::field(state,"phase")?;
+    if phase=="acquisition"{
+        let proposal=&state["proposal"]["result"]["architectureProposal"];
+        let limit=configuration["graphAcquisition"]["maximumStages"].as_u64().ok_or("E_PERMISSION: exact curriculum stage grant")?;
+        let stages=proposal["acquisition"]["stages"].as_array().filter(|rows|!rows.is_empty()&&rows.len()as u64<=limit)
+            .ok_or("E_MODEL: bounded phase corpus roster of the actual native architecture proposal")?;
+        // The native graph admission preserves each stage corpus verbatim;
+        // it does not allocate, resolve aliases, or admit any original here.
+        for stage in stages{add(operative::field(stage,"corpus")?,false)?;}
+    }else{
+        let request=&state["request"];
+        let derivative=operative::field(request,"derivative")?;
+        let evidence=request["evidence"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=64)
+            .ok_or("E_INTEGRITY: exact phase's initial construction bank roster")?;
+        for reference in evidence{
+            add(operative::field(reference,"corpus")?,is_character_metric_reference(reference,derivative)?)?;
+        }
+        if phase=="fitting"||phase=="assembly"{
+            let learned=state["corpora"].as_object().ok_or("E_INTEGRITY: signed admitted learning-bank roster")?;
+            for name in learned.keys(){add(name,false)?;}
+        }
+    }
+    Ok(names)
+}
 fn scoped(reference:&Value,configuration:&Value)->Result<Value>{
     let namespace=operative::field(reference,"namespace")?;NamespaceId::from_str(namespace)?;
     let revision=operative::field(reference,"revision")?;Digest::from_str(revision)?;
@@ -1192,8 +1234,8 @@ impl NativeSession{
     pub(super) fn corpus_acquisition(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.corpus_configuration()?;let operation=operative::field(q,"operation")?;
         if matches!(operation,"index-start"|"index-page"|"index-seal"|"index-status"){return self.nexus_index(&configuration,q,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"pause"|"resume"|"cancel"|"requirements"|"bind-original"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
-        let job=operative::field(q,"job")?;let work=Work::open(&configuration,job,!matches!(operation,"inspect"|"candidate"))?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"pause"|"resume"|"cancel"|"index-plan"|"requirements"|"bind-original"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
+        let job=operative::field(q,"job")?;let work=Work::open(&configuration,job,!matches!(operation,"inspect"|"index-plan"|"candidate"))?;
         let scope=authority_scope(&configuration)?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-corpus-acquisition/1"||
@@ -1201,6 +1243,16 @@ impl NativeSession{
             return Err("E_REBASE_REQUIRED: actual acquisition work, source revision or authority differs".into());
         }
         if operation=="inspect"{return summary(&current.ok_or("E_UNAVAILABLE: actual acquisition job")?,b);}
+        if operation=="index-plan"{
+            let state=current.ok_or("E_UNAVAILABLE: actual acquisition job")?;
+            let held=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+            let _state=self.reserve_external(held)?;
+            let indexes=nexus_index_plan(&configuration,&state,current_corpus_time(self)?,b)?;
+            let outcome=json!({"protocol":"asterion.nexus-acquisition-index-plan/1","job":state["id"],
+                "sourceNamespace":state["owner"],"sourceRevision":state["baseline"],"phase":state["phase"],
+                "status":acquisition_status(&state)?,"indexCorpora":indexes,"originalMediaCopied":false});
+            b.output(&outcome)?;return Ok(outcome);
+        }
         if operation=="candidate"{
             let state=current.ok_or("E_UNAVAILABLE: actual acquisition job")?;
             if state["phase"]!="complete"{return Err("E_PENDING: actual acquisition and operative file construction are incomplete".into());}
@@ -1546,6 +1598,29 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn phase_index_plan_selects_only_bound_nexus_banks_without_unrelated_expiry(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let live=json!({"kind":"nexus-snapshot","rightsReceipt":"owner","notBefore":0,"expires":20,
+            "purposes":["train_owned_candidate"]});
+        let mut excluded=live.clone();excluded["expires"]=json!(4);
+        let conf=json!({"corpora":{"proposal":live,"audio":live,"still":live,"native":{"kind":"native"},"off":excluded},
+            "graphAcquisition":{"maximumStages":8}});
+        let mut state=json!({"phase":"proposal","request":{"derivative":"E01","evidence":[{"corpus":"proposal","ordinal":0},
+            {"corpus":"native","ordinal":0}]}});
+        assert_eq!(nexus_index_plan(&conf,&state,5,&mut b).unwrap(),BTreeSet::from(["proposal"]));
+        state["phase"]=json!("acquisition");
+        state["proposal"]=json!({"result":{"architectureProposal":{"acquisition":{"stages":[
+            {"corpus":"still"},{"corpus":"audio"},{"corpus":"still"},{"corpus":"native"}]}}}});
+        assert_eq!(nexus_index_plan(&conf,&state,5,&mut b).unwrap(),BTreeSet::from(["audio","still"]));
+        state["proposal"]["result"]["architectureProposal"]["acquisition"]["stages"][2]["corpus"]=json!("off");
+        assert!(nexus_index_plan(&conf,&state,5,&mut b).is_err());
+        state["proposal"]["result"]["architectureProposal"]["acquisition"]["stages"][2]["corpus"]=json!("ungranted");
+        assert!(nexus_index_plan(&conf,&state,5,&mut b).is_err());
+        state["phase"]=json!("fitting");state["corpora"]=json!({"still":{},"native":{},"audio":{}});
+        assert_eq!(nexus_index_plan(&conf,&state,5,&mut b).unwrap(),BTreeSet::from(["audio","proposal","still"]));
+        state["phase"]=json!("assembly");state["paused"]=json!(true);
+        assert!(nexus_index_plan(&conf,&state,5,&mut b).unwrap().is_empty());
+    }
     #[test]fn acquired_e08_auxiliary_check_cannot_hide_calibration_source_roots_or_shared_works(){
         let c=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&c);
         let sample="aa".repeat(32);let original="bb".repeat(32);let companion="cc".repeat(32);
