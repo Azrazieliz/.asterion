@@ -6,6 +6,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -30,7 +31,7 @@ final class NativeTextPane implements AutoCloseable {
     private NativeEditorialPane editorial;
     private TextView text,position,selection;
     private LinearLayout navigation;
-    private Button previous,next,ask,correct;
+    private Button previous,next,ask,correct,passage;
     private JSONObject page;
     private long generation;
     private boolean disposed,busy;
@@ -55,13 +56,14 @@ final class NativeTextPane implements AutoCloseable {
         position=new TextView(host.getContext());position.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         transport.addView(previous);transport.addView(position,new LinearLayout.LayoutParams(0,-2,1));transport.addView(next);form.addView(transport);
         text=new TextView(host.getContext());text.setTextSize(18);text.setTextIsSelectable(true);text.setPadding(16,12,16,12);
-        text.setContentDescription("Actual authored text; select a passage");
+        // Keep authored text itself exposed to accessibility, not a generic description.
         ScrollView reading=new ScrollView(host.getContext());reading.addView(text);
         form.addView(reading,new LinearLayout.LayoutParams(-1,Math.round(320*host.getResources().getDisplayMetrics().density)));
         selection=new TextView(host.getContext());selection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);form.addView(selection);
         LinearLayout actions=new LinearLayout(host.getContext());actions.setOrientation(LinearLayout.HORIZONTAL);
         ask=button("Ask or change selection",()->choose(true));actions.addView(ask);
         actions.addView(button("Inspect selection",()->choose(false)));form.addView(actions);
+        passage=button("Choose a passage by character",()->choosePassage());form.addView(passage);
         correct=button("Correct selected text",()->choose(false,true));correct.setVisibility(View.GONE);form.addView(correct);
         if(actual.optBoolean("editorialComparisonAvailable"))form.addView(button("Compare original and revision",()->compare()));
         text.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
@@ -107,7 +109,8 @@ final class NativeTextPane implements AutoCloseable {
         if(!"asterion.native-text/1".equals(actual.getString("protocol"))||!"unicode-scalar".equals(actual.getString("offsetUnit")))throw new IOException("The native document range is unavailable.");
         String literal=actual.getString("text");long start=actual.getLong("start"),end=actual.getLong("end");
         if(end<start||end-start!=literal.codePointCount(0,literal.length())||end-start>65536)throw new IOException("The native document interval does not match its actual text.");
-        page=actual;text.setText(literal);selection.setText("Select text to inspect its context or request a change.");
+        page=actual;text.setText(literal);passage.setEnabled(!literal.isEmpty());
+        selection.setText("Select text, or choose a passage by character, to inspect it or request a change.");
         position.setText((start+(actual.getLong("characters")==0?0:1))+"–"+end+" / "+actual.getLong("characters"));
         previous.setEnabled(start>0);next.setEnabled(!actual.isNull("next"));ask.setEnabled(actual.optBoolean("conversationAvailable"));
         correct.setVisibility(actual.optBoolean("retainedCorrectionAvailable")?View.VISIBLE:View.GONE);correct.setEnabled(true);
@@ -131,19 +134,71 @@ final class NativeTextPane implements AutoCloseable {
             catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
     }catch(Exception error){failure(error);}}
     private void load(JSONObject q){
-        if(disposed||dialog==null||busy)return;busy=true;final long ticket=++generation;previous.setEnabled(false);next.setEnabled(false);ask.setEnabled(false);correct.setEnabled(false);
+        if(disposed||dialog==null||busy)return;busy=true;final long ticket=++generation;previous.setEnabled(false);next.setEnabled(false);ask.setEnabled(false);correct.setEnabled(false);passage.setEnabled(false);
         worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));verifyPinnedReply(q,result);result.put("structureAfter",q.optLong("structureAfter",0));
             host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;try{display(result);}catch(Exception error){failure(error);}});
         }catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
     }
     private static boolean boundary(String value,int offset){return !(offset>0&&offset<value.length()&&Character.isLowSurrogate(value.charAt(offset))&&Character.isHighSurrogate(value.charAt(offset-1)));}
+    private EditText characterIndex(LinearLayout layout,String caption){
+        TextView label=new TextView(host.getContext());label.setText(caption);
+        EditText field=new EditText(host.getContext());field.setSingleLine(true);field.setId(View.generateViewId());
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);label.setLabelFor(field.getId());
+        layout.addView(label);layout.addView(field);return field;
+    }
+    private void choosePassage(){
+        if(disposed||dialog==null||busy||page==null)return;
+        final JSONObject pinned=page;
+        try{
+            final String literal=pinned.getString("text");final int count=literal.codePointCount(0,literal.length());
+            if(count==0)return;
+            android.content.Context context=host.getContext();
+            LinearLayout content=new LinearLayout(context);content.setOrientation(LinearLayout.VERTICAL);
+            TextView guidance=new TextView(context);guidance.setText("Choose the first and last character of this page, both included: 1 to "+count+".");content.addView(guidance);
+            EditText first=characterIndex(content,"First character"),last=characterIndex(content,"Last character");
+            int selectedA=Math.min(text.getSelectionStart(),text.getSelectionEnd()),selectedZ=Math.max(text.getSelectionStart(),text.getSelectionEnd());
+            if(selectedA>=0&&selectedZ>selectedA&&selectedZ<=literal.length()&&boundary(literal,selectedA)&&boundary(literal,selectedZ)){
+                first.setText(String.valueOf(literal.codePointCount(0,selectedA)+1));last.setText(String.valueOf(literal.codePointCount(0,selectedZ)));
+            }
+            android.widget.Spinner operation=new android.widget.Spinner(context);operation.setContentDescription("Passage operation");
+            java.util.ArrayList<String> labels=new java.util.ArrayList<>();java.util.ArrayList<Integer> actions=new java.util.ArrayList<>();
+            labels.add("Inspect passage");actions.add(0);
+            if(pinned.optBoolean("conversationAvailable")){labels.add("Ask or change passage");actions.add(1);}
+            if(pinned.optBoolean("retainedCorrectionAvailable")){labels.add("Correct passage");actions.add(2);}
+            operation.setAdapter(new android.widget.ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));content.addView(operation);
+            ScrollView scroll=new ScrollView(context);scroll.addView(content);
+            if(contextDialog!=null)contextDialog.dismiss();
+            AlertDialog picker=new AlertDialog.Builder(context).setTitle("Choose an exact passage").setView(scroll)
+                .setNegativeButton("Close",null).setPositiveButton("Use passage",null).create();
+            contextDialog=picker;
+            picker.setOnShowListener(d->picker.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                if(disposed||dialog==null||busy||page!=pinned){picker.dismiss();return;}
+                int a,z;
+                try{a=Integer.parseInt(first.getText().toString().trim());}
+                catch(NumberFormatException e){first.setError("Enter a character number from 1 to "+count);return;}
+                if(a<1||a>count){first.setError("Enter a character number from 1 to "+count);return;}
+                try{z=Integer.parseInt(last.getText().toString().trim());}
+                catch(NumberFormatException e){last.setError("Enter a character number from "+a+" to "+count);return;}
+                if(z<a||z>count){last.setError("Enter a character number from "+a+" to "+count);return;}
+                int index=operation.getSelectedItemPosition();if(index<0||index>=actions.size())return;
+                int action=actions.get(index);
+                int utf16Start=literal.offsetByCodePoints(0,a-1),utf16End=literal.offsetByCodePoints(0,z);
+                picker.dismiss();submitPassage(utf16Start,utf16End,action==1,action==2);
+            }));
+            picker.show();
+        }catch(Exception error){failure(error);}
+    }
     private void choose(boolean askQuestion){choose(askQuestion,false);}
     private void choose(boolean askQuestion,boolean revision){
         if(disposed||dialog==null||busy||page==null)return;
-        if(revision&&!page.optBoolean("retainedCorrectionAvailable"))return;
+        submitPassage(Math.min(text.getSelectionStart(),text.getSelectionEnd()),Math.max(text.getSelectionStart(),text.getSelectionEnd()),askQuestion,revision);
+    }
+    private void submitPassage(int a,int z,boolean askQuestion,boolean revision){
+        if(disposed||dialog==null||busy||page==null)return;
+        if(askQuestion&&!page.optBoolean("conversationAvailable")||revision&&!page.optBoolean("retainedCorrectionAvailable"))return;
         try{
-            String literal=page.getString("text");int a=Math.min(text.getSelectionStart(),text.getSelectionEnd()),z=Math.max(text.getSelectionStart(),text.getSelectionEnd());
-            if(a<0||a==z||z>literal.length()||!boundary(literal,a)||!boundary(literal,z))throw new IOException("Select the actual text you want to inspect.");
+            String literal=page.getString("text");
+            if(a<0||a>=z||z>literal.length()||!boundary(literal,a)||!boundary(literal,z))throw new IOException("Select the actual text you want to inspect.");
             if(!literal.contentEquals(text.getText()))throw new IOException("The displayed text differs from the native source.");
             JSONObject q=request("select").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256"))
                 .put("start",page.getLong("start")+literal.codePointCount(0,a)).put("end",page.getLong("start")+literal.codePointCount(0,z))
@@ -203,7 +258,7 @@ final class NativeTextPane implements AutoCloseable {
             TextView row=new TextView(host.getContext());row.setText(literal);row.setTextIsSelectable(true);row.setPadding(depth*10,0,0,4);content.addView(row);}
     }
     private void failure(Exception error){selection.setText(String.valueOf(error.getMessage()));
-        if(page!=null&&!busy){previous.setEnabled(page.optLong("start")>0);next.setEnabled(!page.isNull("next"));ask.setEnabled(page.optBoolean("conversationAvailable"));correct.setEnabled(true);}
+        if(page!=null&&!busy){previous.setEnabled(page.optLong("start")>0);next.setEnabled(!page.isNull("next"));ask.setEnabled(page.optBoolean("conversationAvailable"));correct.setEnabled(true);passage.setEnabled(!page.optString("text").isEmpty());}
         Toast.makeText(host.getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
     @Override public void close(){disposed=true;generation++;if(editorial!=null)editorial.close();host.post(()->{if(dialog!=null)dialog.dismiss();if(contextDialog!=null)contextDialog.dismiss();page=null;});}
 }
