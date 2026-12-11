@@ -59,7 +59,7 @@ def extend(experiment,binding):
     experiment["immutableReceivers"].extend(["grouped-reviewer","grouped-fitter"])
     for index,handle in enumerate(handles):
         experiment["steps"].append(step(f"{PREFIX}-case-{index}","grouped-reviewer","nativeQuery",
-            operation="get",kind="objects",id=handle["object"]))
+            operation="getGroupedPregraphReview",kind="objects",id=handle["object"]))
     experiment["steps"].append(step(PREFIX,"grouped-fitter","nativeInvoke",operation=fitter["operation"],
         inputs={"reviewedCases":handles}))
     # Replay an existing signed case in the same bounded input width. This is
@@ -142,13 +142,17 @@ def observe(native,binding,truth,budget):
     identities={key:set() for key in ("work","originalSha256","reviewEvidence","jointSubjectAperture")}
     lineage=set()
     patterns=set()
+    record_digests=set()
     with reserved(budget,4096+len(handles)*(1024+256*policy["maximumFamilies"])):
         for index,handle in enumerate(handles):
             budget.charge(work=1)
             opened_case=_actual_result(native,"grouped-reviewer",f"{PREFIX}-case-{index}",policy["reviewer"],"nativeQuery")["result"]
             records=opened_case.get("records")
-            if opened_case.get("complete") is not True or not isinstance(records,list) or len(records)!=1:
+            record_digest=opened_case.get("signedRecordDigest")
+            if (opened_case.get("complete") is not True or not isinstance(records,list) or len(records)!=1
+                    or not _digest(record_digest) or record_digest in record_digests):
                 fail("D14 grouped fit is missing an actual independently queried signed case")
+            record_digests.add(record_digest)
             record=records[0]
             payload=record.get("payload",{})
             phase=payload.get("partition")
@@ -189,6 +193,14 @@ def observe(native,binding,truth,budget):
         if len(patterns)>policy["maximumPatterns"]:
             fail("D14 fitted categorical pattern roster exceeded its authorized scope")
 
+        # Reconstruct the native fit's cohort commitment from independently
+        # reopened immutable records, never from producer-declared provenance.
+        commitment={"work":sorted(identities["work"]),"originals":sorted(identities["originalSha256"]),
+            "adjudications":sorted(identities["reviewEvidence"]),"apertures":sorted(identities["jointSubjectAperture"]),
+            "signedRecords":sorted(record_digests)}
+        cohort=_native_string_digest("pregraph-group-admitted-work-reviews",commitment)
+        if model.get("evidenceDigest")!=cohort:
+            fail("D14 fitted cohort digest differs from the exact independently reopened records")
         total_rows=[[totals[phase][label] for label in (False,True)] for phase in PHASES]
         if model.get("workCounts")!=total_rows or any(totals[phase][label]<policy["minimumClassWorks"][phase]
                 for phase in PHASES for label in (False,True)):
@@ -240,21 +252,27 @@ class GroupedFitApprovalAuthority:
     approval_authorized: bool
 
 
-def _approval_statement_message(body):
-    """Native request-domain SHA-256 for this string-only signed statement."""
+def _native_string_digest(scope,body):
+    """Native request-domain SHA-256 for an exact string/array/record commitment."""
     def normalized(value):
         if isinstance(value,str):
             return unicodedata.normalize("NFC",value)
+        if isinstance(value,list):
+            return [normalized(item) for item in value]
         if isinstance(value,dict):
             keys={unicodedata.normalize("NFC",key):normalized(item) for key,item in value.items()}
             if len(keys)!=len(value):
                 fail("Duplicate normalized independent approval field")
             return keys
-        fail("Independent fit approval statements contain only exact string pins")
+        fail("Independent fit commitments contain only exact string pins")
     raw=canonical(normalized(body))
-    domain=b"independent-pregraph-fit-approval"
+    domain=scope.encode("ascii")
     return sha256(b"ASTERION/request/v1\0"+len(domain).to_bytes(8,"little")+domain
-        +len(raw).to_bytes(8,"little")+raw).hexdigest().encode("ascii")
+        +len(raw).to_bytes(8,"little")+raw).hexdigest()
+
+
+def _approval_statement_message(body):
+    return _native_string_digest("independent-pregraph-fit-approval",body).encode("ascii")
 
 
 @contextmanager

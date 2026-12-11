@@ -1154,7 +1154,27 @@ impl NativeSession {
             }
             "nativeQuery"|"query"=>{
                 let foreign=self.foreign_request(&q);
-                if !foreign&&q["operation"]=="resourceInfo"{
+                if !foreign&&q["operation"]=="getGroupedPregraphReview"{
+                    if self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||q["kind"]!="objects"||
+                        q.get("revision").is_some_and(|pin|pin!=self.source.revision()){
+                        return Err("E_PERMISSION: immutable authorized grouped review file pin required".into());
+                    }
+                    let id=operative::field(&q,"id")?;let lease=self.lease();
+                    lease.check(self.source.namespace(),self.source.revision(),"query",self.now)?;lease.select(id,"")?;
+                    let record=self.source.record("objects",id,&mut b)?.ok_or("E_REFERENT: exact signed grouped review case")?;
+                    if record["type"]!="recognition:grouped-pregraph-case"||
+                        record["payload"]["schema"]!="asterion.independently-reviewed-pregraph-case/1"{
+                        return Err("E_EVIDENCE: exact signed grouped pregraph review case required".into());
+                    }
+                    let(native,encoded)=crate::native_program::canonical_extent(&record,b.limits.memory_bytes/4,0)?;
+                    if encoded.checked_mul(4).and_then(|bytes|bytes.checked_add(native)).is_none_or(|bytes|bytes>b.limits.memory_bytes){
+                        return Err("E_RESOURCE_EXHAUSTED: grouped review case digest workspace".into());
+                    }
+                    b.charge(encoded.checked_mul(4).ok_or("E_LIMIT: grouped review digest work")?,0)?;
+                    let digest=operative::digest("independently-reviewed-pregraph-case",&record)?;
+                    let out=json!({"records":[record],"complete":true,"signedRecordDigest":digest,"revision":self.source.revision()});
+                    b.output(&out)?;Ok(out)
+                }else if !foreign&&q["operation"]=="resourceInfo"{
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     let info=self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?;
                     Ok(json!({"info":info,"namespace":self.source.namespace(),"revision":self.source.revision(),"budget":b.receipt()}))
