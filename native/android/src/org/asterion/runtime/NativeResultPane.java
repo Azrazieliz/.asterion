@@ -408,7 +408,7 @@ final class NativeResultPane {
         double yaw=0,pitch=0,zoom=1,clipStart=0;
         long duration=0,position=0,anchorTime,anchorPosition;
         int generation=0,animation=-1;
-        boolean mesh,playable,audible,dragging;
+        boolean mesh,playable,audible,dragging,sectionDragging;
         JSONObject currentHandle,presentation,displayedRequest;
         long displayedTime;
         JSONObject nativeTarget;
@@ -439,7 +439,8 @@ final class NativeResultPane {
             uvChoice.setContentDescription("Authored UV set");orbit.addView(uvChoice);uvChoice.setVisibility(View.GONE);
             sliceControls.setOrientation(1);axisChoice.setContentDescription("Cross-section axis");
             axisChoice.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,Arrays.asList("X","Y","Z")));axisChoice.setSelection(1);
-            sectionDepth.setContentDescription("Cross-section position");sectionDepth.setMax(1000);sectionDepth.setProgress(500);
+            sectionDepth.setContentDescription(title+" cross-section position");sectionDepth.setFocusable(true);
+            sectionDepth.setMax(1000);sectionDepth.setProgress(500);
             sliceControls.addView(axisChoice);sliceControls.addView(sectionDepth);orbit.addView(sliceControls);sliceControls.setVisibility(View.GONE);
             modeChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onItemSelected(AdapterView<?> parent,View item,int index,long id){
@@ -464,9 +465,13 @@ final class NativeResultPane {
                 public void onNothingSelected(AdapterView<?> parent){}
             });
             sectionDepth.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-                public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user)sectionPosition=progress/1000.;}
-                public void onStartTrackingTouch(SeekBar bar){pause();}
-                public void onStopTrackingTouch(SeekBar bar){if("cross-section".equals(mode))draw();}
+                public void onProgressChanged(SeekBar bar,int progress,boolean user){
+                    if(!user)return;sectionPosition=progress/1000.;
+                    // A keyboard or accessibility range action has no touch end.
+                    if(!sectionDragging&&"cross-section".equals(mode)){pause();draw();}
+                }
+                public void onStartTrackingTouch(SeekBar bar){sectionDragging=true;pause();}
+                public void onStopTrackingTouch(SeekBar bar){sectionDragging=false;if("cross-section".equals(mode))draw();}
             });
             view.setOnTouchListener((v,event)->{
                 if(event.getAction()==android.view.MotionEvent.ACTION_UP){pick(event.getX(),event.getY());return true;}
@@ -474,6 +479,7 @@ final class NativeResultPane {
             });
             root.addView(orbit);orbit.setVisibility(View.GONE);
             loop.setText("Loop");media.addView(clip);media.addView(play);media.addView(loop);
+            seek.setContentDescription(title+" playback position");seek.setFocusable(true);
             seek.setMax(10000);media.addView(seek);media.addView(clock);root.addView(media);media.setVisibility(View.GONE);
             clip.setVisibility(View.GONE);
             audioTools.setOrientation(1);audioTools.addView(audioSource);audioTools.addView(mix);
@@ -485,9 +491,14 @@ final class NativeResultPane {
                 public void onNothingSelected(AdapterView<?> parent){}
             });
             seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-                public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user&&duration>0){position=Math.min(duration-1,Math.round((double)duration*progress/10000));updateClock();}}
-                public void onStartTrackingTouch(SeekBar bar){dragging=true;pause();phraseRange=null;}
-                public void onStopTrackingTouch(SeekBar bar){dragging=false;draw();}
+                public void onProgressChanged(SeekBar bar,int progress,boolean user){
+                    if(!user||duration<=0)return;
+                    if(!dragging)pauseTimelineSeek();
+                    position=Math.min(duration-1,Math.round((double)duration*progress/10000));updateClock();
+                    if(!dragging)draw();
+                }
+                public void onStartTrackingTouch(SeekBar bar){dragging=true;pauseTimelineSeek();}
+                public void onStopTrackingTouch(SeekBar bar){dragging=false;updateClock();draw();}
             });
             loop.setOnCheckedChangeListener((b,checked)->{if(playing==this){pause();toggle();}});
             clip.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
@@ -537,6 +548,15 @@ final class NativeResultPane {
             ui.removeCallbacks(next);
             if(playing==this){playing=null;play.setText("Play");generation++;}
             AudioTransport old=transport;transport=null;if(old!=null)worker.execute(old::close);
+        }
+        void pauseTimelineSeek(){
+            pause();phraseRange=null;if(presentation!=null)generation++;
+            // Scrubbing either side owns the next linked elapsed time. Stop an
+            // existing peer clock so it cannot overwrite the user's new frame.
+            if(compareVisible&&linked!=null&&linked.isChecked()&&slots.size()==2){
+                Slot peer=slots.get(0)==this?slots.get(1):slots.get(0);
+                if(peer.playable&&peer.presentation!=null){peer.pause();peer.generation++;}
+            }
         }
         void updateClock(){
             if(!dragging)seek.setProgress(duration==0?0:(int)Math.min(10000,Math.round((double)position*10000/duration)));
