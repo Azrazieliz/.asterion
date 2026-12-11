@@ -1,8 +1,9 @@
 """G11 ordinary E03 clean-use proof of editable geometry and portable GLB.
 
-Independently unpack actual positions, oriented triangles, parent incidence and
-static rest transforms in the active glTF scene. This is not a proof of
-skinning, deformation, materials or artistic quality.
+Independently unpack actual positions, oriented triangles, authored surface
+vertex attributes, parent incidence and static rest transforms in the active
+glTF scene. This is not a proof of skinning, deformation, texture sampling,
+material rendering or artistic quality.
 """
 from __future__ import annotations
 
@@ -93,13 +94,16 @@ _IDENTITY_ROTATION = [0.0, 0.0, 0.0, 1.0]
 _IDENTITY_SCALE = [1.0, 1.0, 1.0]
 
 
-def _f32_vector(values, width):
+def _f32_bytes(values, width):
     if (not isinstance(values, list) or len(values) != width
             or any(type(x) not in (int, float) or (type(x) is int and x.bit_length() > 128)
                    or not math.isfinite(x) or abs(x) > 3.4028234663852886e38 for x in values)):
-        _fail("Static component placement lacks a finite conventional f32 vector")
-    layout = "<" + "f" * width
-    return list(unpack_from(layout, pack(layout, *values)))
+        _fail("Native component data lacks a finite conventional f32 vector")
+    return pack("<" + "f" * width, *values)
+
+
+def _f32_vector(values, width):
+    return list(unpack_from("<" + "f" * width, _f32_bytes(values, width)))
 
 
 def _rest_transform(matrix, trs):
@@ -160,6 +164,69 @@ def _glb_placement(node, parent, mesh):
             "deforming": "skin" in node or morphing}
 
 
+def _surface_width(semantic):
+    if semantic == "NORMAL":
+        return 3
+    if semantic == "TANGENT" or semantic.startswith("COLOR_"):
+        return 4
+    if semantic.startswith("TEXCOORD_"):
+        return 2
+    _fail("Unknown independently compared surface attribute")
+
+
+def _native_surface(part, identity, extent, budget):
+    texcoords = part.get("texcoords")
+    if identity == "id" and texcoords is None:
+        texcoords = part.get("uvSets")
+    colors = part.get("colors")
+    if identity == "id" and isinstance(colors, list):
+        colors = {"0": colors}
+    uv0 = part.get("uv")
+    normals, tangents = part.get("normals"), part.get("tangents")
+    result = {}
+    ordinary = (("TEXCOORD_0", uv0), ("NORMAL", normals), ("TANGENT", tangents))
+    extra = 0
+    for catalog in (texcoords, colors):
+        if catalog is not None:
+            if not isinstance(catalog, dict):
+                _fail("Native indexed surface attributes have no typed set catalog")
+            extra += len(catalog)
+    with reserved(budget, 1024 + 512 * extra):
+        def observe(semantic, data):
+            width = _surface_width(semantic)
+            if not isinstance(data, list) or len(data) != extent:
+                _fail("Native surface attribute does not cover the exact component vertex domain")
+            budget.charge(work=64 + extent * width * 4)
+            h = sha256()
+            for row in data:
+                bits = _f32_bytes(row, width)
+                if semantic.startswith("COLOR_") and not all(0 <= value <= 1 for value in unpack_from("<4f", bits)):
+                    _fail("Native vertex colors exceed the portable channel domain")
+                h.update(bits)
+            result[semantic] = h.hexdigest()
+        for semantic, data in ordinary:
+            if data is not None and data != []:
+                observe(semantic, data)
+        for prefix, catalog in (("TEXCOORD_", texcoords), ("COLOR_", colors)):
+            for name, data in (catalog or {}).items():
+                if (not isinstance(name, str) or not 1 <= len(name) <= 20 or not name.isascii()
+                        or not name.isdecimal() or str(int(name)) != name or int(name) >= 2**64):
+                    _fail("Native indexed surface attributes need a canonical conventional set index")
+                semantic = prefix + name
+                if semantic == "TEXCOORD_0" and semantic in result:
+                    # UV0 may have a legacy alias only if the two native f32
+                    # views agree; the directly stored UV order is authoritative.
+                    if not isinstance(data, list) or len(data) != extent:
+                        _fail("The native direct UV and indexed UV0 domains disagree")
+                    budget.charge(work=64 + extent * 16)
+                    for direct, indexed in zip(uv0, data):
+                        if _f32_vector(direct, 2) != _f32_vector(indexed, 2):
+                            _fail("The native direct UV and indexed UV0 authorities disagree")
+                else:
+                    observe(semantic, data)
+    return result
+
+
 def native_geometry(asset, scope, budget):
     if not isinstance(asset, dict):
         _fail("Actual E03 construction carries no editable native asset")
@@ -193,7 +260,8 @@ def native_geometry(asset, scope, budget):
             with reserved(budget, 4096 + 256 * len(faces)):
                 triangles = _face_hash([_oriented(face, len(vertices)) for face in faces], budget)
             result[name] = {"vertices": len(vertices), "triangles": len(faces), "positionSha256": positions.hexdigest(),
-                            "orientedIncidenceSha256": triangles, "placement": _native_placement(part, identity)}
+                            "orientedIncidenceSha256": triangles, "placement": _native_placement(part, identity),
+                            "authoredSurfaceAttributes": _native_surface(part, identity, len(vertices), budget)}
         # The independent conventional graph below must be a forest. Require
         # every declared native parent to be present in the exact mesh roster,
         # not a hidden package object or invented transform carrier.
@@ -230,7 +298,7 @@ def _accessor(doc, index, available, count_limit, kind, components):
             or not 0 <= start < start + size <= available or not 0 <= offset < size):
         _fail("GLB lacks a conforming exact embedded position or index accessor")
     width = widths[component]
-    packed = width * (3 if kind == "VEC3" else 1)
+    packed = width * {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[kind]
     stride = view.get("byteStride", packed)
     if (type(stride) is not int or (kind == "SCALAR" and stride != packed)
             or not packed <= stride <= 252 or stride % width or (start + offset) % width
@@ -291,7 +359,8 @@ def independently_observe_glb(raw, expected, scope, budget):
     for name, pins in expected.items():
         budget.charge(work=64)
         if (not isinstance(name, str) or not isinstance(pins, dict)
-                or set(pins) != {"vertices", "triangles", "positionSha256", "orientedIncidenceSha256", "placement"}
+                or set(pins) != {"vertices", "triangles", "positionSha256", "orientedIncidenceSha256", "placement", "authoredSurfaceAttributes"}
+                or not isinstance(pins["authoredSurfaceAttributes"], dict)
                 or any(type(pins[k]) is not int or pins[k] <= 0 for k in ("vertices", "triangles"))):
             _fail("Retained native geometry has malformed independent pins")
         total_vertices += pins["vertices"]
@@ -322,7 +391,9 @@ def independently_observe_glb(raw, expected, scope, budget):
                 _fail("GLB has no complete conventional triangle partition")
             position = None
             faces = []
-            with reserved(budget, 4096 + 256 * pins["triangles"]):
+            authored = pins["authoredSurfaceAttributes"]
+            projections = {}
+            with reserved(budget, 4096 + 256 * pins["triangles"] + 512 * len(authored)):
                 for primitive in primitives:
                     attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
                     if (not isinstance(attributes, dict) or primitive.get("mode", 4) != 4 or primitive.get("extensions")):
@@ -331,6 +402,16 @@ def independently_observe_glb(raw, expected, scope, budget):
                     if position is not None and projection != position:
                         _fail("GLB material parts do not share the exact same component position domain")
                     position = projection
+                    budget.charge(work=len(attributes) * 8 + len(authored) * 32)
+                    for key in attributes:
+                        if ((key.startswith(("COLOR_", "TEXCOORD_")) or key == "TANGENT") and key not in authored):
+                            _fail("GLB introduces an unobserved surface attribute set")
+                    for semantic in authored:
+                        width = _surface_width(semantic)
+                        slot = _accessor(doc, attributes.get(semantic), available, pins["vertices"], f"VEC{width}", {5126})
+                        if slot[2] != position[2] or (semantic in projections and projections[semantic] != slot):
+                            _fail("GLB surface data loses its exact vertex or material-partition domain")
+                        projections[semantic] = slot
                     at, stride, count, component = _accessor(doc, primitive.get("indices"), available,
                         3 * (pins["triangles"] - len(faces)), "SCALAR", {5121, 5123, 5125})
                     if count % 3:
@@ -350,11 +431,26 @@ def independently_observe_glb(raw, expected, scope, budget):
                     if not all(map(math.isfinite, values)):
                         _fail("Independent GLB has nonfinite positions")
                     positions.update(binary[begin:begin + 12])
+                surface = {}
+                for semantic, (at, stride, count, _) in projections.items():
+                    width = _surface_width(semantic)
+                    form = "<" + "f" * width
+                    budget.charge(work=count * width * 4)
+                    output = sha256()
+                    for i in range(count):
+                        begin = at + i * stride
+                        if not all(map(math.isfinite, unpack_from(form, binary, begin))):
+                            _fail("Independent GLB has nonfinite authored surface attributes")
+                        output.update(binary[begin:begin + 4*width])
+                    surface[semantic] = output.hexdigest()
+                if surface != authored:
+                    _fail("GLB surface attributes disagree with exact native UV, color, normal or tangent samples")
                 placement = _glb_placement(node, parent, mesh)
                 if placement != pins["placement"]:
                     _fail("Active conventional GLB parent, rest pose or deformation mode does not match native E03")
                 summary = {"vertices": count, "triangles": len(faces), "positionSha256": positions.hexdigest(),
-                           "orientedIncidenceSha256": _face_hash(faces, budget), "placement": placement}
+                           "orientedIncidenceSha256": _face_hash(faces, budget), "placement": placement,
+                           "authoredSurfaceAttributes": surface}
                 if summary != pins:
                     _fail("Independent GLB local positions or oriented triangle multiplicities differ from native E03")
                 result[name] = summary
@@ -363,6 +459,7 @@ def independently_observe_glb(raw, expected, scope, budget):
         # decoded static vertices, not skin/morph evaluation or motion.
         static = not doc.get("animations") and not any(pin["placement"]["deforming"] for pin in result.values())
         return {"actualComponents": result, "componentRestPlacementEstablished": True,
+                "authoredSurfaceAttributeParityEstablished": any(row["authoredSurfaceAttributes"] for row in result.values()),
                 "worldPlacementEstablished": static, "materialAndRigEquivalenceEstablished": False}
 
 

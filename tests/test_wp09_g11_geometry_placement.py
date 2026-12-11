@@ -88,3 +88,77 @@ def test_same_local_triangles_do_not_excuse_world_placement_substitutions(substi
         doc["meshes"][1]["primitives"][0]["targets"] = [{"POSITION": 0}]
     with pytest.raises(OwnedFault):
         independently_observe_glb(portable(doc, binary), expected, SCOPE, budget())
+
+def surface_fixture():
+    native, doc, binary = fixture()
+    frame = native["components"][0]
+    frame["triangles"] = [[0, 1, 2], [0, 2, 1]]
+    frame["uv"] = [[-0.0, 0.0], [1.0, 0.0], [0.25, 1.0]]
+    frame["uvSets"] = {"0": [[0.0, 0.0], [1.0, 0.0], [0.25, 1.0]],
+                       "1": [[0.25, 0.5], [0.75, 0.5], [0.25, 0.75]]}
+    frame["colors"] = [[1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1]]
+    frame["normals"] = [[0, 0, 1]] * 3
+    frame["tangents"] = [[1, 0, 0, 1]] * 3
+    attributes = doc["meshes"][0]["primitives"][0]["attributes"]
+    def append(rows, width, component, form, stride=0):
+        nonlocal binary
+        view, accessor = len(doc["bufferViews"]), len(doc["accessors"])
+        extra = (b"\x00" * 4) if stride else b""
+        raw = b"".join(pack("<" + form * width, *row) + extra for row in rows)
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(raw)})
+        if stride:
+            doc["bufferViews"][-1]["byteStride"] = stride
+        binary += raw
+        doc["accessors"].append({"bufferView": view, "componentType": component, "count": len(rows),
+                                "type": "SCALAR" if width == 1 else f"VEC{width}"})
+        return accessor
+    for name, rows, width in [("TEXCOORD_0", frame["uv"], 2), ("TEXCOORD_1", frame["uvSets"]["1"], 2),
+                              ("COLOR_0", frame["colors"], 4), ("NORMAL", frame["normals"], 3),
+                              ("TANGENT", frame["tangents"], 4)]:
+        attributes[name] = append(rows, width, 5126, "f", 12 if name == "TEXCOORD_0" else 0)
+    # Disjoint oriented faces in different primitive partitions use the same
+    # native vertex and editable surface data.
+    doc["meshes"][0]["primitives"].append({"attributes": dict(attributes),
+        "indices": append([[0], [2], [1]], 1, 5125, "I")})
+    doc["buffers"][0]["byteLength"] = len(binary)
+    return native, doc, binary
+
+
+SURFACE_SCOPE = {"maximumComponents": 2, "maximumVertices": 6, "maximumTriangles": 3}
+
+
+def test_g11_decodes_exact_surface_vertex_data_in_every_primitive():
+    native, doc, binary = surface_fixture()
+    expected = native_geometry(native, SURFACE_SCOPE, budget())
+    observed = independently_observe_glb(portable(doc, binary), expected, SURFACE_SCOPE, budget())
+    assert observed["actualComponents"]["Frame"]["authoredSurfaceAttributes"] == expected["Frame"]["authoredSurfaceAttributes"]
+    assert observed["authoredSurfaceAttributeParityEstablished"] is True
+    assert observed["materialAndRigEquivalenceEstablished"] is False
+
+
+@pytest.mark.parametrize("change", ["uv-edited", "uv-lost", "uv-rebound", "color-edited", "normal-edited", "tangent-added"])
+def test_correct_positions_and_triangles_cannot_hide_surface_attribute_regressions(change):
+    native, doc, binary = surface_fixture()
+    expected = native_geometry(native, SURFACE_SCOPE, budget())
+    primitives = doc["meshes"][0]["primitives"]
+    first, second = [primitive["attributes"] for primitive in primitives]
+    if change == "uv-lost":
+        del second["TEXCOORD_1"]
+    elif change == "uv-rebound":
+        second["TEXCOORD_0"] = second["TEXCOORD_1"]
+    elif change == "tangent-added":
+        doc["meshes"][1]["primitives"][0]["attributes"]["TANGENT"] = first["TANGENT"]
+    else:
+        semantic = {"uv-edited": "TEXCOORD_0", "color-edited": "COLOR_0", "normal-edited": "NORMAL"}[change]
+        view = doc["accessors"][first[semantic]]["bufferView"]
+        start = doc["bufferViews"][view]["byteOffset"]
+        binary = binary[:start] + pack("<f", .125) + binary[start+4:]
+    with pytest.raises(OwnedFault):
+        independently_observe_glb(portable(doc, binary), expected, SURFACE_SCOPE, budget())
+
+
+def test_independent_source_rejects_competing_native_uv_aliases():
+    native, _, _ = surface_fixture()
+    native["components"][0]["uvSets"]["0"][0][0] = 0.5
+    with pytest.raises(OwnedFault):
+        native_geometry(native, SURFACE_SCOPE, budget())
