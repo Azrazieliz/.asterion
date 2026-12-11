@@ -9,7 +9,24 @@ fn evidence_roots(configuration:&Value,entry:&Value)->Result<Vec<String>>{
     let mut roots=BTreeSet::new();let mut insert=|value:&Value|->Result<()>{
         let root=value.as_str().filter(|root|!root.is_empty()&&root.len()<=1024).ok_or("E_EVIDENCE: canonical evidence must preserve its actual root identity")?;
         roots.insert(root.to_owned());if roots.len()>256{return Err("E_RESOURCE: this entry's evidence requires a bounded acquisition continuation before full-file construction".into());}Ok(())};
-    for root in configuration["sharedEvidence"].as_array().into_iter().flatten().chain(entry["evidence"].as_array().into_iter().flatten()){insert(root)?;}
+    let queue=&configuration["approvedResearch"]["body"];
+    let per_identity=&queue["evidenceByIdentity"];
+    let identity_roots=if per_identity.is_null(){
+        entry["evidence"].as_array()
+    }else{
+        let identity=operative::field(entry,"identity")?;
+        let exact=per_identity.get(identity).and_then(Value::as_array)
+            .ok_or("E_AUTHORITY: no exact owner-approved reconstruction evidence scope for this Character")?;
+        if exact.is_empty(){return Err("E_UNAVAILABLE: no original in this identity's approved investigation; retain unresolved construction".into());}
+        for root in exact{
+            let root=root.as_str().ok_or("E_EVIDENCE: exact approved source root")?;
+            if !queue["sourceBindings"].get(root).is_some_and(Value::is_object){
+                return Err("E_UNAVAILABLE: approved reconstruction original has no exact retained descriptor".into());
+            }
+        }
+        Some(exact)
+    };
+    for root in configuration["sharedEvidence"].as_array().into_iter().flatten().chain(identity_roots.into_iter().flatten()){insert(root)?;}
     if roots.is_empty(){return Err("E_EVIDENCE: actual Character has no available canonical reconstruction evidence".into());}Ok(roots.into_iter().collect())
 }
 pub(super) fn stable_descriptor(value:&Value)->Value{
@@ -310,5 +327,21 @@ impl NativeSession{
             for source in evidence.values_mut(){source["resource"]["generation"]=json!(generation);}
         }
         child.resident_bytes()?;Ok((child,reserve))
+    }
+}
+
+#[cfg(test)]
+mod approved_reconstruction_evidence_tests{
+    use super::*;
+    #[test]
+    fn current_approved_evidence_for_existing_ch_is_distinct_from_legacy_citations(){
+        let source=json!({"identity":"CH000042","evidence":["historical-unavailable"]});
+        let mut configuration=json!({"approvedResearch":{"body":{"evidenceByIdentity":{"CH000042":["approved-original"]},
+            "sourceBindings":{"approved-original":{"sha256":"approved-original"}}}}});
+        assert_eq!(evidence_roots(&configuration,&source).unwrap(),vec!["approved-original".to_owned()]);
+        assert!(evidence_roots(&configuration,&json!({"identity":"CH000043","evidence":[] })).is_err());
+        configuration["approvedResearch"]["body"]["sourceBindings"]=json!({});
+        assert!(evidence_roots(&configuration,&source).is_err());
+        assert_eq!(evidence_roots(&json!({}),&source).unwrap(),vec!["historical-unavailable".to_owned()]);
     }
 }

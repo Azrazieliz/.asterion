@@ -144,8 +144,9 @@ impl NativeSession{
             // New identities exercise independently attributed original
             // references, never a Character file reconstructed from the
             // same image. All evidence remains noncanonical.
-            if matches.is_empty(){
-                if self.research_provisional_portrait(c,s,plan,candidate,b,cancel)?{return Ok(true);}
+            let anchor=admission::bootstrap_anchor(&s["objective"],matches);
+            if matches.is_empty()||anchor.is_some(){
+                if self.research_provisional_portrait(c,s,plan,candidate,anchor.as_ref(),b,cancel)?{return Ok(true);}
                 continue;
             }
             // A new canonical alternative invalidates a provisional-only

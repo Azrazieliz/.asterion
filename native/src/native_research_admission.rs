@@ -24,6 +24,19 @@ fn series_member(row:&Value,series:&str)->bool{
     row["series_code"]==series||row["relationships"].as_array().is_some_and(|links|links.iter().any(|link|
         link["target"]["canonicalNamespace"]=="SE"&&link["target"]["canonicalId"]==series))
 }
+// A bootstrap witness compares original works, not existing Character files.
+pub(super) fn bootstrap_anchor(objective:&Value,matches:&[Value])->Option<Value>{
+    let series=objective["seriesScope"].as_str()?;
+    let [row]=matches else{return None;};
+    if objective["mode"]!="update-characters"||row["lifecycle"]!="active"||
+        row["associationStatus"]!="unassociated"||!row["character"].is_null()||!series_member(row,series){
+        return None;
+    }
+    let id=row["canonicalId"].as_str()?.strip_prefix("CH")?;
+    if id.is_empty()||!id.bytes().all(|c|c.is_ascii_digit())||row["object"].as_str()?.is_empty(){return None;}
+    Digest::from_str(row["entryDigest"].as_str()?).ok()?;
+    Some(json!({"canonicalId":row["canonicalId"],"object":row["object"],"entryDigest":row["entryDigest"],"series":series}))
+}
 fn actual_entry(session:&NativeSession,code:&str,id:&str,b:&mut Budget<'_>)->Result<Value>{
     let result=crate::canonical_catalog::query(&session.source.reader,&json!({"revision":session.source.revision(),"canonicalNamespace":code,"mode":"get","canonicalId":id}),&session.lease(),session.now,b)?;
     let entries=array(&result,"entries",1)?;let row=entries.first().ok_or("E_UNAVAILABLE: actual approved canonical identity")?;
@@ -63,9 +76,12 @@ fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<V
         source["notBefore"].as_u64().is_some_and(|n|n<=now)&&source["expires"].as_u64().is_some_and(|n|n>now)&&
         source["purposes"].as_array().is_some_and(|v|v.iter().any(|p|p=="research"))&&
         match identity["mode"].as_str(){
-            Some("existing")=>witness["verificationKind"]=="independent-canonical-Character"&&witness["identity"]==identity["canonicalId"],
+            Some("existing")=>(witness["verificationKind"]=="independent-canonical-Character"&&witness["identity"]==identity["canonicalId"])||
+                (!identity["canonicalBootstrap"].is_null()&&witness["canonicalBootstrap"]==identity["canonicalBootstrap"]&&
+                witness["verificationKind"]=="provisional-independent-reference"&&witness["provisionalCandidate"]==row["key"]&&
+                witness["canonicalCharacterUsed"]==false&&witness["identity"].is_null()),
             Some("new")=>witness["verificationKind"]=="provisional-independent-reference"&&witness["provisionalCandidate"]==row["key"]&&
-                witness["canonicalCharacterUsed"]==false&&witness["identity"].is_null(),
+                witness["canonicalBootstrap"].is_null()&&witness["canonicalCharacterUsed"]==false&&witness["identity"].is_null(),
             _=>false
         }
     };
@@ -338,8 +354,16 @@ impl NativeSession{
             let mut identity=if decision=="include"{
                 let default=json!({"mode":"new"});
                 let choice=s["identityChoices"].get(&key).unwrap_or(&default);
-                let actual=approved_entry(row,choice)?;
-                if actual["mode"]=="existing"&&!chosen.insert(entry_id(&actual)?){return Err("E_IDENTITY: duplicate approved canonical CH".into());}
+                let mut actual=approved_entry(row,choice)?;
+                if actual["mode"]=="existing"{
+                    if !chosen.insert(entry_id(&actual)?){return Err("E_IDENTITY: duplicate approved canonical CH".into());}
+                    let matches=array(&row["canonicalMatches"],"entries",4096)?;
+                    if let Some(anchor)=bootstrap_anchor(&s["objective"],matches){
+                        if anchor["canonicalId"]==actual["canonicalId"]&&anchor["object"]==actual["object"]&&anchor["entryDigest"]==actual["entryDigest"]{
+                            actual["canonicalBootstrap"]=anchor;
+                        }
+                    }
+                }
                 evidence(&row["evidence"])?;
                 actual
             }else{Value::Null};
@@ -524,21 +548,78 @@ impl NativeSession{
             s["admission"]["pending"]=json!({"expectedRevision":current,"action":action,"candidate":key});
             return Ok(());
         }
-        let rows=s["admission"]["characters"].as_object().ok_or("E_INTEGRITY: approved CH allocations")?.values().cloned().collect::<Vec<_>>();
-        let mut identities=BTreeSet::new();for row in &rows{if !identities.insert(entry_id(row)?){return Err("E_IDENTITY: duplicate approved construction identity".into());}}
-        let wanted=rows.iter().flat_map(|row|row["evidence"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect::<BTreeSet<_>>();
-        let mut bindings=serde_json::Map::new();
-        for root in wanted{
+        let rows=s["admission"]["characters"].as_object().ok_or("E_INTEGRITY: approved CH allocations")?;
+        let acquired=array(s,"acquired",4096)?;
+        let mut originals=BTreeMap::new();
+        for original in acquired{
             b.branch()?;
-            if let Some(original)=array(s,"acquired",4096)?.iter().find(|row|row["source"]["sha256"]==root){
-                bindings.insert(root.to_owned(),construction_binding(original)?);
-            }else{bindings.insert(root.to_owned(),Value::Null);}
+            if let Some(hash)=original["source"]["sha256"].as_str(){
+                originals.entry(hash).and_modify(|candidate|*candidate=None).or_insert(Some(original));
+            }
         }
+        let mut identities=BTreeSet::new();
+        let mut bindings=serde_json::Map::new();
+        let mut evidence_by_identity=serde_json::Map::new();
+        let mut bind_original=|hash:&str,original:&Value|->Result<()>{
+            let binding=construction_binding(original)?;
+            if let Some(old)=bindings.insert(hash.to_owned(),binding.clone()){
+                if old!=binding{return Err("E_CONFLICT: one construction root has different approved original occurrences".into());}
+            }
+            Ok(())
+        };
+        for decision in array(&body,"decisions",4096)?{
+            if decision["decision"]!="include"{continue;}
+            b.branch()?;
+            let key=label(decision,"key",64)?;
+            let row=rows.get(&key).ok_or("E_INTEGRITY: approved construction identity was not admitted")?;
+            let identity=entry_id(row)?;
+            if !identities.insert(identity.clone()){return Err("E_IDENTITY: duplicate approved construction identity".into());}
+            let choice=&decision["identityChoice"];
+            let candidate=&decision["candidate"];
+            // Existing IDs keep their signed K07 row and historical citations.
+            // Their current reviewed sources travel separately to E09; do not
+            // turn an unavailable historical citation into required media.
+            let mut roots=BTreeSet::new();
+            let visual=&choice["portraitReview"];
+            for root in evidence(&candidate["evidence"])?{
+                b.branch()?;
+                if visual["state"]=="native-identity-verified"&&visual["sha256"]==root{continue;}
+                if let Some(Some(original))=originals.get(root.as_str()){
+                    bind_original(&root,original)?;
+                    roots.insert(root);
+                }
+            }
+            if visual["state"]=="native-identity-verified"{
+                let hash=pin(visual,"sha256")?;
+                let portrait=array(candidate,"portraits",4096)?.iter().find(|p|p["source"]["sha256"]==hash&&p["receipt"]==visual["receipt"])
+                    .ok_or("E_INTEGRITY: reviewed original absent from frozen candidate")?;
+                let witness=&portrait["nativeIdentityWitness"];
+                if operative::digest("research-reviewed-portrait-witness",witness)?!=visual["witnessDigest"]||
+                    (!choice["canonicalBootstrap"].is_null()&&(witness["canonicalBootstrap"]!=choice["canonicalBootstrap"]||
+                        choice["canonicalBootstrap"]["canonicalId"]!=identity||choice["canonicalBootstrap"]["entryDigest"]!=row["entryDigest"])){
+                    return Err("E_INTEGRITY: reviewed original differs from exact approved identity witness".into());
+                }
+                let mut exact=None;
+                for original in acquired{
+                    b.branch()?;
+                    if original["media"]=="image"&&original["receipt"]==visual["receipt"]&&original["source"]==portrait["source"]{
+                        exact=Some(original);break;
+                    }
+                }
+                let original=exact.ok_or("E_PENDING: restore the exact owner-reviewed original before construction handoff")?;
+                bind_original(&hash,original)?;
+                roots.insert(hash);
+            }
+            if roots.len()>256{return Err("E_RESOURCE: approved original evidence per identity extent".into());}
+            evidence_by_identity.insert(identity,json!(roots));
+        }
+        drop(bind_original);
         let bindings=Value::Object(bindings);
         let(original_sources,missing)=construction_sources(s,&bindings,b)?;
         let queue=json!({"protocol":"asterion.research-approved-construction/1","producer":s["owner"],"revision":s["baseline"],"run":s["id"],
             "submission":submission,"taxonomy":{"namespace":taxonomy.source.namespace(),"revision":taxonomy.source.revision()},
-            "series":series,"identities":identities,"sourceBindings":bindings,"originalSources":original_sources,"missingConstructionGrants":missing,"ownerAuthorized":true,"independentlyAdmitted":false});
+            "series":series,"identities":identities,"evidenceByIdentity":evidence_by_identity,"sourceBindings":bindings,
+            "originalSources":original_sources,"missingConstructionGrants":missing,"ownerAuthorized":true,"independentlyAdmitted":false});
         s["admission"]["constructionQueue"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research queue owner")?,"native-research-construction-queue",&queue,b)?;
         s["constructionQueueRenewalRequired"]=json!(false);
         s["phase"]=json!("admitted");Ok(())
@@ -570,6 +651,19 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn exact_existing_unassociated_character_can_bootstrap_without_allocating_again(){
+        let objective=json!({"mode":"update-characters","seriesScope":"SE0042"});
+        let row=json!({"canonicalId":"CH000042","entryDigest":"12".repeat(32),"object":"exact-object",
+            "lifecycle":"active","associationStatus":"unassociated","character":null,"series_code":"SE0042"});
+        let matched=bootstrap_anchor(&objective,&[row.clone()]).unwrap();
+        assert_eq!(matched["canonicalId"],"CH000042");
+        let mut other=row.clone();other["series_code"]=json!("SE0043");
+        assert!(bootstrap_anchor(&objective,&[other]).is_none());
+        let mut associated=row.clone();associated["character"]=json!({"object":"existing-graph"});
+        assert!(bootstrap_anchor(&objective,&[associated]).is_none());
+        assert!(bootstrap_anchor(&objective,&[row.clone(),row]).is_none());
+    }
     fn pending_external()->Value{
         json!({"phase":"admitting","id":"research-1","scope":"scope","owner":"owner","baseline":"revision",
             "admission":{"submission":"submission","pending":{"externalNamespace":"K07",

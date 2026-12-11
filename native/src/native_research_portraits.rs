@@ -181,7 +181,7 @@ impl NativeSession{
         let digest=operative::digest("native-research-portrait-result",result)?;
         actual_observation(data,source,&producer,&actual["receipt"],&digest,b)
     }
-    pub(super) fn research_provisional_portrait(&self,c:&Value,s:&mut Value,plan:&Value,candidate:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<bool>{
+    pub(super) fn research_provisional_portrait(&self,c:&Value,s:&mut Value,plan:&Value,candidate:&Value,anchor:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<bool>{
         let key=label(candidate,"key",64)?;let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
         let acquired=array(s,"acquired",4096)?;
         let portraits=array(candidate,"portraits",4096)?;
@@ -238,9 +238,11 @@ impl NativeSession{
                 }
             }
             reference_rows.sort_by(|a,b|a.0.cmp(&b.0));
-            let scope=operative::digest("research-provisional-portrait-scope",&json!({"candidate":key,"target":target,
+            let mut scope_body=json!({"candidate":key,"target":target,
                 "observationResult":observation["resultDigest"],"references":reference_rows.iter().map(|(id,_,_,_,_,_)|id).collect::<Vec<_>>(),
-                "attributionConflicts":candidate["portraitAttributionConflicts"],"identityConflicts":candidate["unresolved"]}))?;
+                "attributionConflicts":candidate["portraitAttributionConflicts"],"identityConflicts":candidate["unresolved"]});
+            if let Some(anchor)=anchor{scope_body["canonicalBootstrap"]=anchor.clone();}
+            let scope=operative::digest("research-provisional-portrait-scope",&scope_body)?;
             if portrait["nativeIdentityWitness"]["scope"]==scope&&portrait["nativeIdentityWitness"]["verificationKind"]=="provisional-independent-reference"{continue;}
             let mut comparisons=portrait["provisionalComparisons"].as_object().cloned().unwrap_or_default();
             // The currently applicable frontier is exact. Old comparison
@@ -326,7 +328,7 @@ impl NativeSession{
             let single=if region_witnesses.len()==1{region_witnesses[0].clone()}else{json!({"calibrationRevision":null,"requiredIndependentWorks":null,"supportingReferences":[],"independentWorks":0,"conflicts":[],"unresolvedComparisons":[]})};
             let region_conflicts=region_witnesses.iter().any(|w|w["conflicts"].as_array().is_some_and(|v|!v.is_empty()));
             let selected_region=if unique_region{(*supported[0]).clone()}else{Value::Null};
-            let witness=json!({"schema":"asterion.research-portrait-witness/1","verificationKind":"provisional-independent-reference",
+            let mut witness=json!({"schema":"asterion.research-portrait-witness/1","verificationKind":"provisional-independent-reference",
                 "scope":scope,"provisionalCandidate":key,"originalSha256":target["sha256"],"source":target["resource"],"provider":c["portraitProvider"],
                 "perception":observation,"calibrationRevision":single["calibrationRevision"],"requiredIndependentWorks":single["requiredIndependentWorks"],"supportingReferences":single["supportingReferences"],
                 "independentWorks":single["independentWorks"].as_u64().unwrap_or(0),"conflicts":single["conflicts"],"unresolvedComparisons":single["unresolvedComparisons"],"identityConflict":identity_conflict,
@@ -334,6 +336,7 @@ impl NativeSession{
                 "attributionConflict":attribution_conflict,"identityVerified":verified,"identity":null,"canonicalWrite":false,
                 "state":if verified{"verified-under-independent-reference-scope"}else if unique_region{"supported-region-not-individual-portrait"}else if region_conflicts||identity_conflict||attribution_conflict{"conflicting-evidence"}else{"unresolved-independent-reference-evidence"},
                 "generalIdentityAcceptance":false,"canonicalCharacterUsed":false});
+            if let Some(anchor)=anchor{witness["canonicalBootstrap"]=anchor.clone();}
             let row=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).and_then(|v|v.iter_mut().find(|r|r["receipt"]==portrait["receipt"]&&r["source"]==*target)).ok_or("E_STALE: provisional portrait changed")?;
             row["provisionalComparisons"]=Value::Object(comparisons);row["nativeIdentityWitness"]=witness;row["identityVerified"]=json!(verified);
             return Ok(true);
