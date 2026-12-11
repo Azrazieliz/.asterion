@@ -162,6 +162,85 @@ def _order(traversal, subject, expected_scope, revision, source, maximum, budget
     return order
 
 
+def _partition_subjects(region_rows, groups, decisions, masks, pixels, revision, source, limit, budget):
+    """Independently verify the physical support of each unique subject."""
+    if not isinstance(region_rows, list) or not 0 < len(region_rows) <= len(masks):
+        _fail("Clean E08 is missing its native region observations")
+    with reserved(budget, 4096 + 384 * len(region_rows)):
+        regions_by_number, region_ids = {}, set()
+        for row in region_rows:
+            budget.charge(work=64)
+            if not isinstance(row, dict):
+                _fail("Standalone E08 has an invalid native region")
+            index, identity = row.get("region"), row.get("identity")
+            if (type(index) is not int or not 0 <= index < len(masks) or index in regions_by_number
+                    or not _label(identity) or identity in region_ids or row.get("source") != source):
+                _fail("Standalone E08 lost exact source-local region identity")
+            regions_by_number[index] = identity
+            region_ids.add(identity)
+
+        observed, seen, used = [], set(), set()
+        for group, decision in zip(groups, decisions, strict=True):
+            if not isinstance(group, dict) or not isinstance(decision, dict):
+                _fail("Standalone E08 group lacks a native decision")
+            identity, regions, mask = group.get("identity"), group.get("regions"), group.get("mask")
+            members, readings = group.get("members"), decision.get("members")
+            if (not _label(identity) or identity in seen or group.get("source") != source
+                    or group.get("canonicalWrite") is not False
+                    or decision.get("subject") != identity or decision.get("identity") is not None
+                    or decision.get("status") != "characterized-with-owned-default"
+                    or decision.get("canonical_write") is not False
+                    or not isinstance(regions, list) or not 1 <= len(regions) <= len(regions_by_number)
+                    or any(type(index) is not int or index not in regions_by_number for index in regions)
+                    or not isinstance(members, list) or len(members) != len(regions)
+                    or not isinstance(readings, list) or len(readings) != len(regions)):
+                _fail("Standalone E08 fabricated an identity or lost the actual subject source")
+            region_set = set(regions)
+            if len(region_set) != len(regions) or not used.isdisjoint(region_set):
+                _fail("An observed region contributes to multiple subject slots")
+            member_regions = set()
+            for member in members:
+                if not isinstance(member, dict):
+                    _fail("Standalone E08 subject member lacks native evidence")
+                index = member.get("region")
+                if (type(index) is not int or index not in region_set or index in member_regions
+                        or member.get("source") != source or member.get("identity") != regions_by_number[index]):
+                    _fail("Standalone E08 changed a subject's member identity or source")
+                member_regions.add(index)
+            expected_members = {regions_by_number[index] for index in regions}
+            read_members = set()
+            order = None
+            for reading in readings:
+                budget.charge(work=64)
+                if not isinstance(reading, dict):
+                    _fail("Standalone E08 group member lacks native characterization")
+                member = reading.get("subject")
+                if (not _label(member) or member not in expected_members or member in read_members
+                        or reading.get("identity") is not None or reading.get("canonical_write") is not False
+                        or reading.get("status") != "characterized-with-owned-default"
+                        or reading.get("corpusIdentityAuthority") is not False or reading.get("taxonomyRevision") != revision):
+                    _fail("Standalone E08 group member substituted an identity or cue authority")
+                read_members.add(member)
+                measured = _order(reading.get("characterization"), member, "subject", revision, source, limit, budget)
+                if order is not None and measured != order:
+                    _fail("Same-subject regions disagree on ordered cue authority")
+                order = measured
+            _mask(mask, pixels, budget)
+            for index in regions:
+                _mask(masks[index], pixels, budget)
+            # Do not reuse the producer's union function or count correlated
+            # member observations as independent subjects.
+            budget.charge(work=pixels*len(regions))
+            if any(value != any(masks[index][pixel] for index in regions) for pixel, value in enumerate(mask)):
+                _fail("Actual subject mask is not the independent union of its native regions")
+            observed.append({"mask": mask, "order": order})
+            seen.add(identity)
+            used.update(region_set)
+        if used != set(regions_by_number):
+            _fail("Standalone E08 dropped native observations from its final subject partition")
+        return observed
+
+
 def _observe(dispatched, namespace, scope, source, budget):
     native = dispatched.get("result")
     if (not isinstance(native, dict) or native.get("state") != "unaccepted-candidate"
@@ -191,34 +270,8 @@ def _observe(dispatched, namespace, scope, source, budget):
         _fail("Retained E08 native mask and subject roster escaped the held-out grid")
     revision = owned["revision"]
     scene_order = _order(body.get("scene"), None, "image", revision, source, scope["maximumFamilies"], budget)
-    observed = []
-    seen = set()
-    for group, decision in zip(groups, decisions, strict=True):
-        if not isinstance(group, dict) or not isinstance(decision, dict):
-            _fail("Standalone E08 group lacks a native decision")
-        identity, regions, mask = group.get("identity"), group.get("regions"), group.get("mask")
-        members, readings = group.get("members"), decision.get("members")
-        if (not isinstance(members, list) or len(members) != 1 or not isinstance(members[0], dict)
-                or not isinstance(readings, list) or len(readings) != 1 or not isinstance(readings[0], dict)):
-            _fail("Standalone E08 requires actual independent single-region subject decisions")
-        reading = readings[0]; member = members[0]
-        if (not _label(identity) or identity in seen or group.get("source") != source
-                or not isinstance(regions, list) or len(regions) != 1 or type(regions[0]) is not int
-                or not 0 <= regions[0] < len(masks) or decision.get("subject") != identity
-                or member.get("region") != regions[0] or member.get("source") != source
-                or reading.get("subject") != member.get("identity") or reading.get("identity") is not None
-                or decision.get("status") != "characterized-with-owned-default" or decision.get("identity") is not None
-                or decision.get("canonical_write") is not False or reading.get("canonical_write") is not False
-                or reading.get("corpusIdentityAuthority") is not False or reading.get("taxonomyRevision") != revision):
-            _fail("Standalone E08 fabricated an identity or lost the actual subject source")
-        seen.add(identity)
-        _mask(mask, width*height, budget)
-        _mask(masks[regions[0]], width*height, budget)
-        budget.charge(work=width*height)
-        if mask != masks[regions[0]]:
-            _fail("Actual subject mask substituted another native region")
-        order = _order(reading.get("characterization"), member["identity"], "subject", revision, source, scope["maximumFamilies"], budget)
-        observed.append({"mask": mask, "order": order})
+    observed = _partition_subjects(body.get("regionSubjects"), groups, decisions, masks, width*height,
+                                   revision, source, scope["maximumFamilies"], budget)
     return {"subjects": observed, "imageOrder": scene_order, "genericTaxonomyRevision": revision,
             "canonicalIdentityAcceptanceEstablished": False}
 
