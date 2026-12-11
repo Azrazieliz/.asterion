@@ -171,26 +171,52 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
             try{view.dispatchTouchEvent(down);view.dispatchTouchEvent(up);}finally{down.recycle();up.recycle();}
         },deadline);
     }
+    // The passage picker uses one View.setLabelFor relationship. Use the
+    // platform's single-label API for this exact legacy relation (API 17+),
+    // rather than depending on newer multiple-label flags or nearby text.
+    @SuppressWarnings("deprecation")
+    private static boolean ownsLabel(AccessibilityNodeInfo field,String label,String packageName){
+        if(!field.isEnabled()||!field.isEditable()||!packageName.contentEquals(String.valueOf(field.getPackageName())))return false;
+        AccessibilityNodeInfo labelNode=field.getLabeledBy();
+        if(labelNode==null)return false;
+        try{
+            return labelNode.isVisibleToUser()&&labelNode.getWindowId()==field.getWindowId()
+                &&packageName.contentEquals(String.valueOf(labelNode.getPackageName()))
+                &&labelNode.getText()!=null&&label.contentEquals(labelNode.getText());
+        }finally{labelNode.recycle();}
+    }
     private void dialog(JSONObject step,long deadline) throws Exception {
         if(!interaction)throw new IOException("E_PERMISSION: actual dialog interaction is not granted");
+        String label=step.getString("label"),type=step.getString("className"),kind=step.getString("kind");
+        boolean byRelationship=step.has("labelSource");
+        if(byRelationship&&(!"labeledBy".equals(step.getString("labelSource"))||
+            !"dialogText".equals(kind)||!"android.widget.EditText".equals(type)||label.isEmpty()
+            ||label.length()>maximumTreeBytes))throw new IOException("E_TYPE: exact accessibility-labeled EditText selector");
+        String packageName=view.getContext().getPackageName();
         AccessibilityNodeInfo root=instrumentation.getUiAutomation().getRootInActiveWindow();
         if(root==null)throw new IOException("E_UNAVAILABLE: active Android dialog");
         ArrayList<AccessibilityNodeInfo> pending=new ArrayList<>();pending.add(root);AccessibilityNodeInfo selected=null;
-        String label=step.getString("label"),type=step.getString("className");int visited=0;
+        int visited=0;
         try{
+            if(byRelationship&&!packageName.contentEquals(String.valueOf(root.getPackageName())))
+                throw new IOException("E_PERMISSION: active window is not the bound package's dialog");
             for(int index=0;index<pending.size();index++){
                 check(deadline);AccessibilityNodeInfo node=pending.get(index);if(++visited>maximumSteps*64L)throw new IOException("E_RESOURCE_EXHAUSTED: actual accessibility traversal");
-                String text=String.valueOf(node.getText()),description=String.valueOf(node.getContentDescription());
-                if(node.isVisibleToUser()&&node.getClassName()!=null&&type.contentEquals(node.getClassName())&&(label.equals(text)||label.equals(description))){
-                    if(selected!=null)throw new IOException("E_AMBIGUOUS: dialog selector identifies several real controls");selected=node;
+                if(node.isVisibleToUser()&&node.getClassName()!=null&&type.contentEquals(node.getClassName())){
+                    boolean matches=byRelationship?node.getWindowId()==root.getWindowId()&&ownsLabel(node,label,packageName):
+                        label.equals(String.valueOf(node.getText()))||label.equals(String.valueOf(node.getContentDescription()));
+                    if(matches){
+                        if(selected!=null)throw new IOException("E_AMBIGUOUS: dialog selector identifies several real controls");selected=node;
+                    }
                 }
                 for(int child=0;child<node.getChildCount();child++){AccessibilityNodeInfo value=node.getChild(child);if(value!=null)pending.add(value);}
             }
             if(selected==null)throw new IOException("E_UNAVAILABLE: actual dialog control");Bundle arguments=new Bundle();int action;
-            if("dialogText".equals(step.getString("kind"))){action=AccessibilityNodeInfo.ACTION_SET_TEXT;
+            if("dialogText".equals(kind)){action=AccessibilityNodeInfo.ACTION_SET_TEXT;
                 String text=step.getString("text");if(text.length()>maximumTreeBytes)throw new IOException("E_RESOURCE_EXHAUSTED: dialog text grant");
                 arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text);
             }else action=AccessibilityNodeInfo.ACTION_CLICK;
+            check(deadline);
             if(!selected.performAction(action,arguments))throw new IOException("E_DEVICE: actual dialog action rejected");
         }finally{for(AccessibilityNodeInfo node:pending)node.recycle();}
     }
