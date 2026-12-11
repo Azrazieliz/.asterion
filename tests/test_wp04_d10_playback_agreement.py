@@ -26,14 +26,14 @@ def make_pixels(values, *, protected_change=False):
     return out
 
 
-def apng(images):
+def apng(images, *, milliseconds=1000):
     raw = BytesIO()
     images[0].save(raw, format="PNG", save_all=True, append_images=images[1:],
-                   duration=1000, loop=0, disposal=0, blend=0)
+                   duration=milliseconds, loop=0, disposal=0, blend=0)
     return raw.getvalue()
 
 
-def ugoira(images):
+def ugoira(images, *, milliseconds=1000):
     raw = BytesIO()
     with ZipFile(raw, "w") as archive:
         rows = []
@@ -42,22 +42,22 @@ def ugoira(images):
             image.save(frame,format="PNG")
             name = f"{phase:08}.png"
             archive.writestr(name,frame.getvalue())
-            rows.append(dict(file=name,delay=1000))
+            rows.append(dict(file=name,delay=milliseconds))
         archive.writestr("animation.json",json.dumps({"frames":rows}))
     return raw.getvalue()
 
 
-def moving_png_stream(images):
+def moving_png_stream(images, *, fps=1):
     import av
     import numpy as np
     raw = BytesIO()
     with av.open(raw, mode="w", format="mov") as container:
-        stream = container.add_stream("png", rate=1)
+        stream = container.add_stream("png", rate=fps)
         stream.width,stream.height,stream.pix_fmt = 4,2,"rgba"
         for phase,image in enumerate(images):
             frame = av.VideoFrame.from_ndarray(np.asarray(image),format="rgba")
             frame.pts = phase
-            frame.time_base = Fraction(1)
+            frame.time_base = Fraction(1,fps)
             for packet in stream.encode(frame):
                 container.mux(packet)
         for packet in stream.encode():
@@ -145,3 +145,39 @@ def test_bounded_projection_observes_actual_three_format_clock_and_rois():
         measured=observe_decoded_playback(records,truth["wp04DecodedPlaybackAgreement"],budget)
         assert measured["actualComparedRegions"][0]["actualMaximumDeviationFromStartRgb"]==[40,1]
     assert budget.reservations==0
+
+
+def test_actual_extra_presentation_frames_cannot_hide_a_protected_flash():
+    from asterion.owned.wp04_d10_frame_projection import MODE, d10_frame_projection
+    imgs=make_pixels([value for value in (10,30,50,45,25,11) for _ in range(2)])
+    truth={"wp04PaintedTrack":{"exports":{name:[{"frame":i,"point":[0,0]} for i in (0,2,8)]
+                                            for name in ("apng","ugoira","video")}},
+           "wp04DecodedPlaybackAgreement":frozen_truth()}
+    options={name:dict(maximumFrames=12,maximumPixels=96,retainFrames=MODE,maximumRetainedProjectionBytes=65536)
+             for name in ("apng","ugoira","video")}
+    for bad in (None,"apng","ugoira","video"):
+        changed=list(imgs)
+        changed[1]=imgs[1].copy()
+        changed[1].putpixel((2,0),(90,90,90,255))
+        sources={"apng":(apng(changed if bad=="apng" else imgs,milliseconds=500),"image/apng"),
+                 "ugoira":(ugoira(changed if bad=="ugoira" else imgs,milliseconds=500),"application/x-ugoira"),
+                 "video":(moving_png_stream(changed if bad=="video" else imgs,fps=2),"video/quicktime")}
+        for bounded in (False,True):
+            budget=Budget(32 << 20,2_000_000,32 << 20)
+            project=d10_frame_projection(options,truth,budget) if bounded else None
+            records={}
+            with MemoryOwner(budget) as owner:
+                for name,(raw,media) in sources.items():
+                    if bounded:
+                        with project(name,records) as projector:
+                            records[name]={"decoded":_frames(raw,media,options[name],budget,owner,projector)}
+                        between=records[name]["decoded"]["frames"][1]["wp04D10Regions"]
+                        assert set(between)=={"locked stationary ROI"}
+                    else:
+                        records[name]={"decoded":_frames(raw,media,options[name],budget,owner)}
+                if bad is None:
+                    measured=observe_decoded_playback(records,truth["wp04DecodedPlaybackAgreement"],budget)
+                    assert measured["actualComparedRegions"][1]["actualProtectedPresentationFrames"]==dict.fromkeys(sources,12)
+                else:
+                    with unittest.TestCase().assertRaisesRegex(OwnedFault,"protected pixels changed|protected opening raster"):
+                        observe_decoded_playback(records,truth["wp04DecodedPlaybackAgreement"],budget)

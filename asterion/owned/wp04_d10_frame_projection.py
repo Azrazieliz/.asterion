@@ -33,8 +33,9 @@ def d10_frame_projection(reader_requests,truth,budget):
             or not isinstance(times,list) or not 5<=len(times)<=4096):
         _fail("D10 bounded decode requires actual pinned canvas, phases and compared regions")
     width,height=extent
-    pixels=0
+    pixels=protected_pixels=0
     by_region={}
+    protected={}
     for region in regions:
         budget.charge(work=64)
         if not isinstance(region,dict):
@@ -45,7 +46,13 @@ def d10_frame_projection(reader_requests,truth,budget):
                 or not 0<=rectangle[0]<rectangle[2]<=width or not 0<=rectangle[1]<rectangle[3]<=height):
             _fail("D10 complete frozen playback rectangle falls outside the actual viewport")
         by_region[name]=rectangle
-        pixels+=(rectangle[2]-rectangle[0])*(rectangle[3]-rectangle[1])
+        area=(rectangle[2]-rectangle[0])*(rectangle[3]-rectangle[1])
+        pixels+=area
+        if region.get("scope")=="protected":
+            protected[name]=rectangle
+            protected_pixels+=area
+    if not protected:
+        _fail("D10 bounded decode needs the actual protected pixel scope")
     phase_set=set(map(rational,times))
     if (len(phase_set)!=len(times) or any(t.denominator.bit_length()>64 or not 0<=t<6 for t in phase_set)):
         _fail("D10 frozen bounded decode needs distinct exact comparison phases")
@@ -58,9 +65,10 @@ def d10_frame_projection(reader_requests,truth,budget):
         if (type(maximum) is not int or maximum<=0 or type(frame_count) is not int or frame_count<=0 or
                 not isinstance(probes,list) or not 3<=len(probes)<=frame_count or not len(times)<=frame_count):
             _fail("D10 independently measured pixels need an explicit retained-output projection grant",output=name)
-        # Admission is on all phase/ROI pixels, even if the actual asset
-        # subsequently decodes with missing phases and fails qualification.
-        ceiling=len(times)*(pixels*4+len(regions)*256+1024)+len(probes)*1024
+        # All compared phases retain every ROI; other presentation frames
+        # retain only protected pixels, within the signed frame-count bound.
+        ceiling=(len(times)*(pixels*4+len(regions)*256+1024)+len(probes)*1024
+                 +(frame_count-len(times))*(protected_pixels*4+len(protected)*256+1024))
         if ceiling>maximum:
             _fail("D10 frozen compared phase pixels exceed the actual bounded allocation",output=name)
         target={}
@@ -103,13 +111,15 @@ def d10_frame_projection(reader_requests,truth,budget):
                 if index in target:
                     at=target[index]
                     measurement["wp04D10PaintPixel"]={"offset":at,"rgba":list(rgba[at:at+4])}
-                if clock in phase_set:
-                    cropped={}
-                    with reserved(budget,pixels*12+len(by_region)*1024+65536):
-                        for region,(x0,y0,x1,y1) in by_region.items():
-                            budget.charge(work=(x1-x0)*(y1-y0)*4+y1-y0)
-                            cropped[region]=b"".join(memoryview(rgba)[(y*width+x0)*4:(y*width+x1)*4] for y in range(y0,y1))
-                    measurement["wp04D10Regions"]=cropped
+                paired=clock in phase_set
+                compared=by_region if paired else protected
+                compared_pixels=pixels if paired else protected_pixels
+                cropped={}
+                with reserved(budget,compared_pixels*12+len(compared)*1024+65536):
+                    for region,(x0,y0,x1,y1) in compared.items():
+                        budget.charge(work=(x1-x0)*(y1-y0)*4+y1-y0)
+                        cropped[region]=b"".join(memoryview(rgba)[(y*width+x0)*4:(y*width+x1)*4] for y in range(y0,y1))
+                measurement["wp04D10Regions"]=cropped
                 return measurement
             yield capture
 

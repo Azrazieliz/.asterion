@@ -3,7 +3,8 @@
 Lossless exports must agree at the *same* actual presentation times. Lossy
 video has independent byte error bounds. Protected and moving regions have
 different temporal predicates. No decoded pixel is substituted by a hash.
-These finite readbacks do not establish continuous raster visibility.
+The protected scope must also survive every independently decoded presentation
+frame; these finite checks do not establish continuous raster visibility.
 """
 from fractions import Fraction
 import math
@@ -44,7 +45,7 @@ def _selected_frames(records, identity, times, extent, maximum_count, budget):
     frames = decoded.get("frames")
     if not isinstance(frames, list) or not 0 < len(frames) <= maximum_count:
         _fail("D10 playback reader exceeded its frozen clock grant", output=identity)
-    selected, clock, cursor = [], Fraction(0), 0
+    selected, additional, clock, cursor = [], [], Fraction(0), 0
     for frame in frames:
         budget.charge(work=64)
         if not isinstance(frame, dict) or [frame.get("width"), frame.get("height")] != extent:
@@ -52,25 +53,26 @@ def _selected_frames(records, identity, times, extent, maximum_count, budget):
         delay = _wire_time(frame.get("duration"))
         if delay <= 0 or ("timestamp" in frame and _wire_time(frame["timestamp"]) != clock):
             _fail("D10 independent decode cannot establish actual presentation order", output=identity)
+        raster=frame.get("rgba")
+        if not isinstance(raster,(bytes,bytearray)) or len(raster)!=extent[0]*extent[1]*4:
+            raster=frame.get("wp04D10Regions")
+            if not isinstance(raster,dict) or not raster:
+                _fail("D10 presentation frame has no actual independently decoded protected pixels",output=identity)
         if cursor < len(times) and clock == times[cursor]:
-            raster=frame.get("rgba")
-            if isinstance(raster,(bytes,bytearray)) and len(raster)==extent[0]*extent[1]*4:
-                selected.append(raster)
-            else:
-                projection=frame.get("wp04D10Regions")
-                if not isinstance(projection,dict) or not projection:
-                    _fail("D10 paired phase has no actual independently decoded pixel raster",output=identity)
-                selected.append(projection)
+            selected.append(raster)
             cursor += 1
+        else:
+            additional.append((clock,raster))
         clock += delay
         if clock.denominator.bit_length() > 64 or clock > _DURATION:
             _fail("D10 decoded playback exceeds the bounded six-second source clock", output=identity)
     if clock != _DURATION or cursor != len(times):
         _fail("D10 independently decoded exports do not contain the frozen common presentation phases", output=identity)
-    return selected
+    return selected, additional
 
 
-def _read_agreement(a, u, v, previous, first, width, rectangle, budget):
+def _read_agreement(a, u, v, previous, first, width, rectangle, budget, *,
+                    lossless_error="D10 actual APNG and Ugoira pixels differ at the same presentation time"):
     left, top, right, bottom = rectangle
     count = (right-left)*(bottom-top)*3
     total_lossy = max_lossy = prior = opening = 0
@@ -82,7 +84,7 @@ def _read_agreement(a, u, v, previous, first, width, rectangle, budget):
             for channel in range(i,i+3):
                 value = a[channel]
                 if value != u[channel]:
-                    _fail("D10 actual APNG and Ugoira pixels differ at the same presentation time")
+                    _fail(lossless_error)
                 error = abs(value-v[channel])
                 total_lossy += error
                 max_lossy = max(max_lossy, error)
@@ -97,7 +99,7 @@ def _ratio(value):
     return [value.numerator, value.denominator]
 
 
-def _observe_region(frames, times, area, extent, budget):
+def _observe_region(frames, additional, times, area, extent, budget):
     rectangle = area.get("rectangle")
     fields = {"identity", "rectangle", "scope", "maximumVideoMean", "maximumVideoPixel",
               "minimumTemporalMean", "maximumStepMean", "maximumWrapMean"}
@@ -153,12 +155,32 @@ def _observe_region(frames, times, area, extent, budget):
         _fail("D10 actual decoded regional motion is only a static presentation impostor", region=area["identity"])
     if wrap > max_wrap:
         _fail("D10 independently decoded playback contradicts its bounded wrap seam", region=area["identity"])
+    if area["scope"]=="protected":
+        # The opening APNG bytes are the same source baseline independently
+        # verified against the opening Ugoira frame above. Each additional
+        # actual lossless presentation must match exactly; every additional
+        # lossy presentation retains the same calibrated limits as paired
+        # video. Checking their own previous frames would permit slow drift.
+        for identity,rows in additional.items():
+            for clock,raw in rows:
+                current=rgb(raw)
+                if identity=="video":
+                    mean,pixel,_,_=_read_agreement(first,first,current,None,None,width,local,budget)
+                    if mean>mean_limit or pixel>pixel_limit:
+                        _fail("D10 actual video color disagrees with protected opening raster between paired phases",
+                              region=area["identity"],time=_ratio(clock))
+                    max_mean,max_pixel=max(max_mean,mean),max(max_pixel,pixel)
+                else:
+                    _read_agreement(first,current,first,None,None,width,local,budget,
+                                    lossless_error="D10 actual lossless protected pixels changed between paired phases")
     return {"identity": area["identity"], "scope": area["scope"],
             "actualLosslessRgbaComparedPixels": (rectangle[2]-rectangle[0])*(rectangle[3]-rectangle[1])*len(times),
             "actualMaximumVideoMeanAbsoluteRgb": _ratio(max_mean),
             "actualMaximumVideoAbsoluteChannelError": max_pixel,
             "actualMaximumDeviationFromStartRgb": _ratio(max_motion),
-            "actualMaximumAdjacentMeanRgb": _ratio(max_prior), "actualWrapMeanRgb": _ratio(wrap)}
+            "actualMaximumAdjacentMeanRgb": _ratio(max_prior), "actualWrapMeanRgb": _ratio(wrap),
+            **({"actualProtectedPresentationFrames":{name:len(times)+len(rows) for name,rows in additional.items()}}
+               if area["scope"]=="protected" else {})}
 
 
 def observe_decoded_playback(records, truth, budget):
@@ -172,7 +194,7 @@ def observe_decoded_playback(records, truth, budget):
             or not isinstance(areas,list) or not 2 <= len(areas) <= 64
             or any(not isinstance(row,dict) or not isinstance(row.get("identity"),str) for row in areas)):
         _fail("D10 playback needs bounded nonempty clocks, canvas and independently measured regions")
-    with reserved(budget,4096+len(times)*4096+len(areas)*4096):
+    with reserved(budget,4096+len(times)*4096+len(areas)*4096+maximum*len(_DECODERS)*256):
         times = [_wire_time(t) for t in times]
         gap = _wire_time(truth["maximumGap"])
         if (not 0 < gap <= Fraction(3,2) or times[0] != 0 or not 0 < _DURATION-times[-1] <= gap
@@ -182,7 +204,9 @@ def observe_decoded_playback(records, truth, budget):
         if len(identities)!=len(areas) or not any(row.get("scope")=="moving" for row in areas) or not any(
                 row.get("scope")=="protected" for row in areas):
             _fail("D10 playback needs distinct moving and protected region identities")
-        framed = {identity: _selected_frames(records,identity,times,extent,maximum,budget) for identity in _DECODERS}
-        output = [_observe_region(framed,times,area,extent,budget) for area in areas]
+        timelines = {identity: _selected_frames(records,identity,times,extent,maximum,budget) for identity in _DECODERS}
+        framed = {identity: rows[0] for identity,rows in timelines.items()}
+        additional = {identity: rows[1] for identity,rows in timelines.items()}
+        output = [_observe_region(framed,additional,times,area,extent,budget) for area in areas]
         return {"actualPairedPresentationTimes":list(map(_ratio,times)), "actualWrapInterval":_ratio(_DURATION-times[-1]),
                 "actualComparedRegions":output, "empiricalAcceptance":False}
