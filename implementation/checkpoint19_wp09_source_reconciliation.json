@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
+  "sourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4482,6 +4482,76 @@
           "asterion/owned/native_experiments.py",
           "native/src/native_conformance.rs",
           "native/src/neutral/container.rs",
+          "tests/test_d21_portable_trials.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1447": {
+    "sourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+    "baseline": "7592406e4a8fbe8ef59327e628ecdb8867e05c15",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Seven changed Python sources parsed as AST and two changed Java sources parsed as Java 8 source. Native exact sources, connection and branch anchors inspected without compilation. Authored tests were not run.",
+    "partial": {
+      "requirements": 83,
+      "architectureDecisions": 75,
+      "annexA": 77
+    },
+    "closedWorkedSource": [
+      "D21@637"
+    ],
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "Authorized original range-backed VP8 now checks packet tag and reference chronology and pre-admits actual padded decoder memory/work before allocating or requesting packet payload; staged bytes must agree with exact native preflight.",
+        "limit": "Remaining producer/corpus breadth and all empirical behavior stay separate.",
+        "source": [
+          "native/src/owned_video.rs",
+          "native/src/owned_video_packet_window.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "E04 independently checks each enrolled original reappearance in reopened APNG/Ugoira/PNG-in-MOV output. Native best-valid selection depends on actual authorized independent reference reopen, raster hash and lattice/sample equality rather than detached pixel values.",
+        "limit": "Protected local evidence, not empirical artistic or all-scene geometry/fidelity qualification.",
+        "source": [
+          "native/src/owned_animation_reappearance.rs",
+          "native/src/owned_animation_playback_paint.rs",
+          "asterion/owned/animation_continuation_native.py",
+          "native/src/owned_animation_ugoira_stream.rs",
+          "asterion/owned/visual_observation.py",
+          "native/src/native_action_forms.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "A signed completed approved native collection can incorporate its exact originated Creator/K07 outcome into the same signed research state after independently reopening its exact origin, approved roster and current indexed signed census/sweep.",
+        "limit": "Historical scoped subset only; no self-approval, whole-population claim or actual publication executed.",
+        "source": [
+          "native/src/native_collection.rs",
+          "native/src/native_research.rs",
+          "native/android/src/org/asterion/runtime/NativeCollectionPane.java",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "The normal D21 package gate now requires real separately authorized native materialization of exact signed packages, three readers of the actual output, digest-linked transfer to clipped/default CPU runs, and original native missing-essential rejection before preview. E09 fit/selection grammar can emit guarded dense symmetric-weight rank-aware affine source.",
+        "limit": "D21 literal source closes, not empirical qualification. D17 full operative matched enrollment and adaptive successor release, D20 other cache classes, and remaining D/G source stay open.",
+        "source": [
+          "native/src/native_affine_row_projection.rs",
+          "native/src/native_mechanism_affine.rs",
+          "native/src/native_mechanism_induction.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/experiment_authority.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/d21_portable_trials.py",
           "tests/test_d21_portable_trials.py"
         ]
       }

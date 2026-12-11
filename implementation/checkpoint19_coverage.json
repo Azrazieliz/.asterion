@@ -7982,6 +7982,13 @@
         "remaining": "Full trained/induced protected worked enrollment, exact applicability breadth and released successor demonstration remain open.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1447": {
+        "sourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+        "sourceComplete": false,
+        "runtimeVerified": false,
+        "connected": "Exact measured dense symmetric weights can now support a portable guarded rank-aware row-space candidate after honest fit and selection, with original-equation physical residual readback.",
+        "remaining": "Full protected original cloth/prop/skin enrollment and operated successor proof remain open. No synthesized, executed or published model/function in WP09 source mode."
       }
     },
     {
@@ -8382,13 +8389,14 @@
       "id": "D21",
       "requirement": "Work offline with no accelerator or external intelligence",
       "source_line": 637,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/acceleration_policy.py",
         "asterion/owned/checkpoint19_worked_fixtures.py",
         "asterion/owned/conformance.py",
         "asterion/owned/conventional_observation.py",
+        "asterion/owned/d21_portable_trials.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/experiment_authority.py",
         "asterion/owned/full_product_validation.py",
@@ -8418,6 +8426,7 @@
         "native/src/native_collection_action.rs",
         "native/src/native_collection_runner.rs",
         "native/src/native_collection_source.rs",
+        "native/src/native_conformance.rs",
         "native/src/native_creator.rs",
         "native/src/native_creator_action.rs",
         "native/src/native_creator_retained.rs",
@@ -8454,11 +8463,11 @@
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
         "tests/test_native_semantic_conformance.py",
-        "tests/test_owned_conformance.py"
+        "tests/test_owned_conformance.py",
+        "tests/test_d21_portable_trials.py",
+        "native/tests/checkpoint19_package.rs"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": [],
       "key": "D21@637",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8469,19 +8478,20 @@
         "C19-RESUME-48",
         "C19-FINAL-05"
       ],
-      "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
+      "source_review_scope": "Literal controlling D21 worked-source route only, including real donor materialization and digest-bound reference-host readback. Empirical acceptance remains unexecuted.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "static exact ordinary native materialization and independent reference process reconciliation",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D21)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "d21_portable_trials::d21_package_trial, freeze_d21_task, validate_d21_plan",
+          "NativeExperimentSession materializePortable and threeReaders",
+          "native_session native portable materialization",
+          "d21_portable_trials::native_admit_complete, native_reject_malformed, observe_d21_pixel",
+          "FullProductValidation isolated D21 reference CPU cases"
         ],
-        "source_complete": false,
+        "source_complete": true,
         "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "source_anchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+        "remaining": "Requires actual independently authorized D21 files, confined reference CPU host and future worked execution; no empirical evidence was submitted."
       },
       "connectedSourceCorrections20261211_1358": {
         "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
@@ -8496,6 +8506,12 @@
         "remaining": "The normal gate still needs actual authorized donor-to-portable materialization/transfer rather than only activity on pre-existing materialized bytes.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1447": {
+        "sourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+        "sourceComplete": true,
+        "runtimeVerified": false,
+        "closedScope": "D21 worked source"
       }
     },
     {
@@ -21762,7 +21778,8 @@
       "K03.1@739",
       "K03.2@740",
       "K06.1@745",
-      "D19@629"
+      "D19@629",
+      "D21@637"
     ],
     "source_complete_annex_clause_keys": [
       "AnnexA-L956",
@@ -22059,6 +22076,25 @@
         "architectureDecisions": 75,
         "annexA": 77
       },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
+    },
+    "connectedSourceCorrections20261211_1447": {
+      "sourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 83,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "closedWorkedSource": [
+        "D21@637"
+      ],
       "openDefects": [
         "ASRC-007",
         "ASRC-008",
@@ -22843,7 +22879,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
+    "reviewedSourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22999,6 +23035,19 @@
         "architectureDecisions": 75,
         "annexA": 77
       },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1447": {
+      "sourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 83,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "closedWorkedSource": [
+        "D21@637"
+      ],
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
