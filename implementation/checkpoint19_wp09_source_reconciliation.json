@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "6e8de59012f914fea3614ce78ded8929d941ba45",
+  "sourceAnchor": "2a4876bdf9f8c06330364d15157fd949c1062d7e",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4808,6 +4808,68 @@
           "asterion/owned/wp09_shared_trials.py",
           "asterion/owned/full_product_validation.py",
           "asterion/owned/native_experiments.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1523": {
+    "sourceAnchor": "2a4876bdf9f8c06330364d15157fd949c1062d7e",
+    "baseline": "e5116e008a72707fd93c16be30b701d64763f9c4",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "12 changed Python source files were parsed without imports or execution. Exact Rust anchors/module paths reviewed; no compilation, build, authored tests, or product operations ran.",
+    "partial": {
+      "requirements": 82,
+      "architectureDecisions": 75,
+      "annexA": 77
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "K06 signed Motion feature queries now selectively decode the exact sparse authored Ugoira frame ordinals while retaining bounded readback and original member/canvas/clock inventory authority. Authored sparse/full original fixture is not run.",
+        "limit": "Physical retained signed prefix amplification and full acquisition-source obligations are not discharged.",
+        "source": [
+          "native/src/owned_video_animation_window.rs",
+          "native/src/owned_video_packet_window.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "K01 selector now returns the exact signed unrigged rest outfit on explicit request even after an ordinary partial or insufficient fit, without substituting inferred articulation. Read-only private Creator-to-E01 clinical computation can use an already owner-reconciled signed K01 candidate under its separately granted restricted K01 read lease, preserving exact input, learned computation, editable results and verified PNG lineage without changing owner state.",
+        "limit": "Ordinary new Creator materials do not automatically reconcile missing K01 morphology or publish the study. Tactile visual quality and full outfit/material/motion requirements are not qualified.",
+        "source": [
+          "asterion/owned/creator_character_elements.py",
+          "native/src/native_creator.rs",
+          "tests/test_wp04_character_metric_surface.py"
+        ]
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "Initial-file construction yields one bounded private verified checkpoint before each later derivative can fail. Resume requires trusted path-free pins, exact privately set paths, byte digests, owner profile export and reopened full closure; the complete exact sixteen-roster manifest interface is preserved.",
+        "limit": "No initial runtime files or actual learned parameters produced. Resumption only accepts independently retained exact checkpoints.",
+        "source": [
+          "asterion/owned/initial_seed.py"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "The actual opt-in ordinary E04 native Motion route derives bounded bilateral contact rows from authored constraints, consumes the exact leased E09 affine projector, checks its correction against original rows and propagates it to real solver initialization and outputs. D20 performs measured real native CPU prepared scene and raster eviction/reconstruction and matched exact scene selection, alongside corrected actual dispatch receipt references and bitmap/original graph checks.",
+        "limit": "D18 still requires remaining real portable, loop and appearance-dependent outlets; D20 disposable search embeddings and any applicable hardware renderer pipeline evidence are still open. Full independent acceptance is not executed.",
+        "source": [
+          "asterion/owned/spatial_contact_projector_native.py",
+          "asterion/owned/motion_native.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/scene_asset.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/d20_renderer_workspace.py",
+          "asterion/owned/d20_dispatch_cache.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "tests/test_d20_graph_replay.py"
         ]
       }
     ]

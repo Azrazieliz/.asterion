@@ -7066,6 +7066,16 @@
           "asterion/owned/executable_providers.py",
           "asterion/owned/illustration_character_mark_native.py"
         ]
+      },
+      "connectedSourceCorrections20261211_1523": {
+        "sourceAnchor": "2a4876bdf9f8c06330364d15157fd949c1062d7e",
+        "outcome": "An exact private owner-reconciled K01 candidate now feeds the signed learned E01 drawing under a separately bound limited retained-measurement clip.",
+        "remaining": "Automatic preparation of a fully reconciled initial morphology candidate and actual full independent anatomical plates and artistic evaluation remain open.",
+        "source": [
+          "asterion/owned/creator_character_elements.py",
+          "native/src/native_creator.rs",
+          "tests/test_wp04_character_metric_surface.py"
+        ]
       }
     },
     {
@@ -8231,6 +8241,23 @@
           "asterion/owned/full_product_validation.py",
           "asterion/owned/native_experiments.py"
         ]
+      },
+      "connectedSourceCorrections20261211_1523": {
+        "sourceAnchor": "2a4876bdf9f8c06330364d15157fd949c1062d7e",
+        "outcome": "Ordinary bounded E04 first-contact fit now consumes the actual authorized E09 immutable export and uses its checked coordinates in the actual contact solver; previous D18 readback and independent real impact-enrollment remain in force.",
+        "remaining": "Remaining genuine dependent workloads and empirical execution remain outstanding.",
+        "source": [
+          "asterion/owned/spatial_contact_projector_native.py",
+          "asterion/owned/motion_native.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/scene_asset.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/d20_renderer_workspace.py",
+          "asterion/owned/d20_dispatch_cache.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "tests/test_d20_graph_replay.py"
+        ]
       }
     },
     {
@@ -8471,6 +8498,23 @@
           "asterion/owned/wp09_shared_trials.py",
           "asterion/owned/full_product_validation.py",
           "asterion/owned/native_experiments.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1523": {
+        "sourceAnchor": "2a4876bdf9f8c06330364d15157fd949c1062d7e",
+        "outcome": "Actual native CPU renderer prepared-model and raster buffers are verifiably dropped, then matched ordinary pixel selection is reproduced after reconstruction. Existing dispatch index now references exact native receipt fields directly.",
+        "remaining": "Independent search embedding deletion and applicable hardware pipeline compilation-cache evidence remain required.",
+        "source": [
+          "asterion/owned/spatial_contact_projector_native.py",
+          "asterion/owned/motion_native.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/scene_asset.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/d20_renderer_workspace.py",
+          "asterion/owned/d20_dispatch_cache.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "tests/test_d20_graph_replay.py"
         ]
       }
     },
@@ -22252,6 +22296,16 @@
         "annexA": 77
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1523": {
+      "sourceAnchor": "2a4876bdf9f8c06330364d15157fd949c1062d7e",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
   "last_remote_preservation": {
@@ -23236,6 +23290,16 @@
     },
     "connectedSourceCorrections20261211_1516": {
       "sourceAnchor": "6e8de59012f914fea3614ce78ded8929d941ba45",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1523": {
+      "sourceAnchor": "2a4876bdf9f8c06330364d15157fd949c1062d7e",
       "sourceComplete": false,
       "partial": {
         "requirements": 82,
