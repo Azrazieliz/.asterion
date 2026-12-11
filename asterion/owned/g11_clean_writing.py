@@ -121,14 +121,15 @@ def execute(runner, role, step, results, artifacts, deadline):
     from .native_experiments import ExperimentFile, NativeExperimentSession
     from . import (g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual,
                    g11_clean_taxonomy, g11_clean_motion,
-                   g11_clean_character, g11_clean_methodology, g11_clean_theme, g11_clean_style, g11_clean_artist)
+                   g11_clean_character, g11_clean_methodology, g11_clean_theme, g11_clean_style, g11_clean_artist, g11_clean_identification)
     capture = step.get("created", {}).get("observedStep")
     kind=step.get("kind")
     extra={g11_clean_character.KIND:("K01","character",g11_clean_character),
            g11_clean_methodology.KIND:("K02","methodology",g11_clean_methodology),
            g11_clean_theme.KIND:("K03","theme",g11_clean_theme),
            g11_clean_style.KIND:("K04","style",g11_clean_style),
-           g11_clean_artist.KIND:("K05","artist",g11_clean_artist)}
+           g11_clean_artist.KIND:("K05","artist",g11_clean_artist),
+           g11_clean_identification.KIND:("E08","identification",g11_clean_identification)}
     if kind in extra:
         desired_profile,key,module=extra[kind]
         operation=module.validate_step(step,capture,role)
@@ -198,6 +199,16 @@ def execute(runner, role, step, results, artifacts, deadline):
         if left <= 0:
             _fail("No frozen wall allowance remains for ordinary clean use")
         multi=extra.get(kind) if desired_profile in ["K02","K03"] else None
+        if desired_profile=="E08":
+            capability=creator.operation_capabilities.get(operation["hostBinding"])
+            if capability is None:
+                _fail("Clean Identification requires an exact original read capability")
+            file=ExperimentFile(path,namespace,revision,desired_profile,options,
+                operation_capabilities={operation["hostBinding"]:capability})
+            observed,receipts=g11_clean_identification.execute_identification(runner,file,operation,deadline,artifacts)
+            return ({"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
+                "creatorActive":False,"ordinaryReadOnlyOpening":True,"identificationObservation":observed},
+                {"operation":kind,"source":capture,"actualNativeDispatch":True,"invocations":receipts})
         calls=(multi[2].requests(operation,revision) if multi else
                g11_clean_taxonomy.requests(operation,revision) if desired_profile=="K07"
                else {"operate":create_request(operation,revision)})

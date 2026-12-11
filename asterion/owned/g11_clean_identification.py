@@ -1,0 +1,311 @@
+"""G11 stand-alone E08 on a held-out, host-authorized untouched original.
+
+This checks the file-owned perception and generic taxonomy path, not K07
+corpus identity, candidate coverage or calibrated open-set recognition.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from fractions import Fraction
+import re
+import time
+
+from .contracts import OwnedFault, digest
+from .conformance import decode_images, png_schedule, reserved
+from .d14_identification_trials import _identity, _label, _mask, _owner, _runs
+from .experiment_authority import ExperimentCapability
+
+KIND = "g11CleanIdentification"
+OUTPUT = "g11-independent-clean-identification"
+TRUTH = "g11IdentificationAnnotation"
+ORIGINAL = "g11-held-out-identification-original"
+
+
+def _fail(message):
+    raise OwnedFault("invalid_g11_clean_identification", message)
+
+
+def _sha(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def _extent(value):
+    return (isinstance(value, list) and len(value) == 2
+            and all(type(n) is int and 0 < n <= 65536 for n in value))
+
+
+def validate_step(step, capture, producer):
+    if (not isinstance(step, dict) or set(step) != {"id", "kind", "file", "created", "identification"}
+            or step["kind"] != KIND or step["file"] != producer
+            or step["created"] != {"observedStep": capture, "pointer": ""}):
+        _fail("Clean Identification selects only the independently captured Creator output")
+    scope = step["identification"]
+    if (not isinstance(scope, dict) or set(scope) != {"operation", "hostBinding", "seed", "source", "grid", "maximumGridPixels", "maximumSubjects", "maximumFamilies"}
+            or not isinstance(scope["operation"], str)
+            or re.fullmatch(r"produce/[A-Za-z0-9_.-]{1,160}", scope["operation"]) is None
+            or not _label(scope["hostBinding"]) or type(scope["seed"]) is not int
+            or not 0 <= scope["seed"] < 2**64 or not _extent(scope["grid"])
+            or type(scope["maximumGridPixels"]) is not int or not 0 < scope["maximumGridPixels"] <= 4_194_304
+            or scope["grid"][0] * scope["grid"][1] > scope["maximumGridPixels"]
+            or type(scope["maximumSubjects"]) is not int or not 1 <= scope["maximumSubjects"] <= 32
+            or type(scope["maximumFamilies"]) is not int or not 1 <= scope["maximumFamilies"] <= 4096):
+        _fail("Clean E08 requires a bounded ordinary learned operation and a frozen mask grid")
+    source = scope["source"]
+    if (not isinstance(source, dict) or set(source) != {"filename", "size", "sha256", "extent", "maximumBytes", "maximumPixels"}
+            or not _label(source["filename"]) or "/" in source["filename"] or not _sha(source["sha256"])
+            or not _extent(source["extent"]) or any(type(source[k]) is not int or source[k] <= 0
+                for k in ("size", "maximumBytes", "maximumPixels"))
+            or source["size"] > source["maximumBytes"] or source["extent"][0] * source["extent"][1] > source["maximumPixels"]):
+        _fail("Clean E08 needs a separately admitted immutable, independently decodable original")
+    return scope
+
+
+def validate_truth(truth, frozen, scope):
+    sealed = truth.get(TRUTH) if isinstance(truth, dict) else None
+    if (not isinstance(sealed, dict) or set(sealed) != {"evidence", "originalSha256", "constructionOriginals",
+                "subjects", "excludedImageSupport", "familyOrders", "minimumIoU"}
+            or not frozen.get("evidence") or sealed["evidence"] != frozen["evidence"]
+            or sealed["originalSha256"] != scope["source"]["sha256"]):
+        _fail("Identification requires independent support tied to the exact held-out original")
+    seen, subjects, orders, threshold = (sealed[key] for key in ("constructionOriginals", "subjects", "familyOrders", "minimumIoU"))
+    if (not isinstance(seen, list) or not seen or len(seen) > 65536 or not all(_sha(value) for value in seen)
+            or len(set(seen)) != len(seen) or sealed["originalSha256"] in seen
+            or not isinstance(subjects, list) or not 0 < len(subjects) <= scope["maximumSubjects"]
+            or type(threshold) not in (int, float) or not .5 < threshold <= 1
+            or not isinstance(orders, dict) or set(orders) != {"subject", "image"}):
+        _fail("Clean E08 requires a separately frozen construction partition, blinded masks and ordered cue authority")
+    for mode in orders:
+        if (not isinstance(orders[mode], list) or not 0 < len(orders[mode]) <= scope["maximumFamilies"]
+                or not all(_label(value) for value in orders[mode]) or len(set(orders[mode])) != len(orders[mode])):
+            _fail("The independent generic taxonomy order contains invalid or repeated families")
+    if set(orders["subject"]) & set(orders["image"]):
+        _fail("Independent subject and image families must be distinct")
+    pixels = scope["grid"][0] * scope["grid"][1]
+    for rows in [*subjects, sealed["excludedImageSupport"]]:
+        _runs(rows, pixels)
+    return sealed
+
+
+def _import(scope):
+    source = scope["source"]
+    return {"method": "nativeImport", "hostBinding": scope["hostBinding"], "mime": "image/png",
+            "filename": source["filename"], "expectedBytes": source["size"], "maximumBytes": source["maximumBytes"],
+            "expectedSha256": source["sha256"]}
+
+
+def _request(scope, revision, source):
+    return {"method": "nativeInvoke", "operation": scope["operation"], "revision": revision, "seed": scope["seed"],
+            "inputs": {"instruction": "Characterize the visible subjects and scene evidence.", "revision": revision,
+                       "seed": scope["seed"], "deterministic": True, "nativeInputs": {"source": [source]}}}
+
+
+def _order(traversal, subject, expected_scope, revision, source, maximum, budget):
+    if (not isinstance(traversal, dict) or traversal.get("subject") != subject
+            or traversal.get("state") != "traversed" or traversal.get("canonicalFactsAssertedVisible") is not False
+            or traversal.get("corpusIdentityAuthority") is not False or traversal.get("taxonomyRevision") != revision
+            or not isinstance(traversal.get("rows"), list) or not 0 < len(traversal["rows"]) <= maximum):
+        _fail("E08 lacks its actual scope-specific traversal of the acquired default")
+    order = []
+    for row in traversal["rows"]:
+        budget.charge(work=64)
+        if not isinstance(row, dict):
+            _fail("Native traversal row lacks evidence authority")
+        family, evidence, authority = row.get("family"), row.get("observation"), row.get("authority")
+        if (not _label(family) or row.get("subject") != subject or not isinstance(evidence, dict)
+                or not isinstance(authority, dict) or authority.get("scope") != expected_scope):
+            _fail("Native E08 mixed generic subject and image evidence")
+        if evidence.get("status") == "accepted" and (
+                evidence.get("subject") != subject or evidence.get("source") != source
+                or evidence.get("visibility") != "visible" or evidence.get("applicability") != "applicable"):
+            _fail("E08 claimed observed cues from another source, another subject or an occluded region")
+        order.append(family)
+    if len(set(order)) != len(order):
+        _fail("Native E08 repeated a generic taxonomy family")
+    return order
+
+
+def _observe(dispatched, namespace, scope, source, budget):
+    native = dispatched.get("result")
+    if (not isinstance(native, dict) or native.get("state") != "unaccepted-candidate"
+            or native.get("artifacts") != [] or not _identity(native.get("construction"), namespace)
+            or not isinstance(native.get("objects"), list) or len(native["objects"]) != 2):
+        _fail("No actual ordinary E08 construction was returned")
+    rows = [item for item in native["objects"] if isinstance(item, dict)
+            and item.get("id") == native["construction"] and item.get("type") == "owned:E08-construction"]
+    if len(rows) != 1 or not isinstance(rows[0].get("payload"), dict):
+        _fail("Native E08 did not return its actual perception evidence")
+    body = rows[0]["payload"]
+    pixels, owned, observations = (body.get(key) for key in ("pixels", "ownedDefault", "observations"))
+    if (not isinstance(pixels, dict) or pixels.get("sourceSha256") != scope["source"]["sha256"]
+            or body.get("source") != source or body.get("taxonomy") is not None
+            or body.get("canonical_write") is not False or body.get("interpretationState") != "grounded-interpretation"
+            or not isinstance(owned, dict) or not _sha(owned.get("revision"))
+            or owned.get("corpusIdentityAuthority") is not False or not isinstance(observations, dict)):
+        _fail("Standalone E08 did not process the exact original using its acquired own perception and taxonomy")
+    logits = observations.get("mask_logits")
+    shape = logits.get("shape") if isinstance(logits, dict) else None
+    masks, groups, decisions = (body.get(key) for key in ("masks", "subjects", "identifications"))
+    width, height = scope["grid"]
+    if (not isinstance(shape, list) or len(shape) != 4 or any(type(n) is not int for n in shape)
+            or shape[0] != 1 or shape[2:] != [height, width] or not isinstance(masks, list)
+            or len(masks) != shape[1] or not isinstance(groups, list) or not 0 < len(groups) <= scope["maximumSubjects"]
+            or not isinstance(decisions, list) or len(decisions) != len(groups)):
+        _fail("Retained E08 native mask and subject roster escaped the held-out grid")
+    revision = owned["revision"]
+    scene_order = _order(body.get("scene"), None, "image", revision, source, scope["maximumFamilies"], budget)
+    observed = []
+    seen = set()
+    for group, decision in zip(groups, decisions, strict=True):
+        if not isinstance(group, dict) or not isinstance(decision, dict):
+            _fail("Standalone E08 group lacks a native decision")
+        identity, regions, mask = group.get("identity"), group.get("regions"), group.get("mask")
+        members, readings = group.get("members"), decision.get("members")
+        if (not isinstance(members, list) or len(members) != 1 or not isinstance(members[0], dict)
+                or not isinstance(readings, list) or len(readings) != 1 or not isinstance(readings[0], dict)):
+            _fail("Standalone E08 requires actual independent single-region subject decisions")
+        reading = readings[0]; member = members[0]
+        if (not _label(identity) or identity in seen or group.get("source") != source
+                or not isinstance(regions, list) or len(regions) != 1 or type(regions[0]) is not int
+                or not 0 <= regions[0] < len(masks) or decision.get("subject") != identity
+                or member.get("region") != regions[0] or member.get("source") != source
+                or reading.get("subject") != member.get("identity") or reading.get("identity") is not None
+                or decision.get("status") != "characterized-with-owned-default" or decision.get("identity") is not None
+                or decision.get("canonical_write") is not False or reading.get("canonical_write") is not False
+                or reading.get("corpusIdentityAuthority") is not False or reading.get("taxonomyRevision") != revision):
+            _fail("Standalone E08 fabricated an identity or lost the actual subject source")
+        seen.add(identity)
+        _mask(mask, width*height, budget)
+        _mask(masks[regions[0]], width*height, budget)
+        budget.charge(work=width*height)
+        if mask != masks[regions[0]]:
+            _fail("Actual subject mask substituted another native region")
+        order = _order(reading.get("characterization"), member["identity"], "subject", revision, source, scope["maximumFamilies"], budget)
+        observed.append({"mask": mask, "order": order})
+    return {"subjects": observed, "imageOrder": scene_order, "genericTaxonomyRevision": revision,
+            "canonicalIdentityAcceptanceEstablished": False}
+
+
+def execute_identification(runner, child_file, scope, deadline, artifacts):
+    from .native_experiments import NativeExperimentSession
+    if ORIGINAL in artifacts or runner.sessions or child_file.allowed_effects or child_file.profile != "E08" or child_file.options.get("dependencies"):
+        _fail("G11 E08 must reopen without the producing Creator or a borrowed Knowledge clip")
+    capability = child_file.operation_capabilities.get(scope["hostBinding"])
+    if (not isinstance(capability, ExperimentCapability) or capability.method != "nativeImport"
+            or capability.mutates or scope["source"]["maximumBytes"] > runner.grant.read_bytes):
+        _fail("No independent read-only grant covers the untouched original")
+    left = int(deadline - time.monotonic())
+    if runner.grant.maximum_steps < 2 or left <= 0:
+        _fail("Clean E08 requires a bounded later import and native invocation")
+    role = "created"
+    grant = replace(runner.grant, wall_seconds=min(left, runner.grant.wall_seconds), maximum_steps=2)
+    recipe = {"schema": "asterion.native-experiment/1", "steps": [
+        {"id": "original", "file": role, "request": _import(scope), "artifacts": [{"id": ORIGINAL, "pointer": ""}]},
+        {"id": "operate", "file": role, "request": _request(scope, child_file.revision, {"observedStep": "original", "pointer": ""})}]}
+    with NativeExperimentSession(runner.library, {role: child_file}, primary=role, grant=grant,
+                                 budget=runner.budget, phase_grants=runner.phase_grants) as child:
+        with child.run(recipe) as trial:
+            steps = trial.native_state["steps"]
+            source = steps["original"]["result"]
+            imported = steps["original"]["observation"]
+            dispatched = steps["operate"]["observation"]
+            image = trial.outputs.get(ORIGINAL)
+            pin = scope["source"]
+            if (not isinstance(source, dict) or not _identity(source.get("resource"), child_file.namespace)
+                    or image is None or image.media_type != "image/png" or image.size != pin["size"] or image.sha256 != pin["sha256"]
+                    or (image.namespace, image.revision) != (child_file.namespace, child_file.revision)
+                    or imported.get("hostBinding") != scope["hostBinding"] or imported.get("requestDigest") != digest(_import(scope))
+                    or imported.get("resultDigest") != digest(source) or dispatched.get("actualNativeDispatch") is not True
+                    or dispatched.get("nativeOperation") != scope["operation"] or dispatched.get("sourceNamespace") != child_file.namespace
+                    or dispatched.get("sourceRevision") != child_file.revision
+                    or dispatched.get("requestDigest") != digest(_request(scope, child_file.revision, source))
+                    or not _sha(dispatched.get("resultDigest"))):
+                _fail("Fresh E08 did not import and actually dispatch on the exact held-out bytes")
+            with trial.sources.read(image, runner.budget) as raw:
+                physical = runner._capture(raw, identity=ORIGINAL, role=runner.primary, media_type="image/png")
+                if physical.sha256 != pin["sha256"] or physical.size != pin["size"]:
+                    _fail("Retained E08 original does not match the actual native source read")
+                artifacts[ORIGINAL] = replace(physical, namespace=child_file.namespace, revision=child_file.revision)
+            observed = _observe(steps["operate"]["result"], child_file.namespace, scope, source, runner.budget)
+            return {**observed, "originalArtifact": ORIGINAL, "sourceHandle": source}, {"import": imported, "operate": dispatched}
+
+
+def observe_retained(outcome, route, budget):
+    scope, truth = route["identification"], route["identificationTruth"]
+    steps = outcome.native_state.get("steps", {})
+    row = steps.get(route["clean"], {})
+    created = steps.get(route["capture"], {}).get("result", {})
+    result, proof = row.get("result", {}), row.get("observation", {})
+    actual, receipts = result.get("identificationObservation"), proof.get("invocations")
+    revision, namespace = result.get("revision"), result.get("namespace")
+    if (namespace != route["namespace"] or revision != created.get("revision")
+            or result.get("profile") != "E08" or result.get("sourceSha256") != created.get("sha256")
+            or result.get("creatorActive") is not False or result.get("ordinaryReadOnlyOpening") is not True
+            or proof.get("operation") != KIND or proof.get("source") != route["capture"] or proof.get("actualNativeDispatch") is not True
+            or not isinstance(actual, dict) or not isinstance(receipts, dict) or set(receipts) != {"import", "operate"}
+            or any(not isinstance(row, dict) or not _sha(row.get("resultDigest")) for row in receipts.values())):
+        _fail("Retained E08 does not establish exact source and actual clean dispatch")
+    source = actual.get("sourceHandle")
+    imported, dispatched = (receipts[key] for key in ("import", "operate"))
+    if (not isinstance(source, dict) or not _identity(source.get("resource"), namespace)
+            or imported.get("hostBinding") != scope["hostBinding"] or imported.get("requestDigest") != digest(_import(scope))
+            or imported.get("resultDigest") != digest(source) or dispatched.get("actualNativeDispatch") is not True or dispatched.get("nativeOperation") != scope["operation"]
+            or dispatched.get("sourceNamespace") != namespace or dispatched.get("sourceRevision") != revision
+            or dispatched.get("requestDigest") != digest(_request(scope, revision, source))):
+        _fail("Retained E08 substituted the pinned original or native source")
+    original, pin = outcome.outputs.get(ORIGINAL), scope["source"]
+    groups = actual.get("subjects")
+    if (original is None or actual.get("originalArtifact") != ORIGINAL or original.sha256 != pin["sha256"]
+            or original.size != pin["size"] or original.media_type != "image/png"
+            or (original.namespace, original.revision) != (namespace, revision)
+            or actual.get("canonicalIdentityAcceptanceEstablished") is not False
+            or actual.get("imageOrder") != truth["familyOrders"]["image"]
+            or not isinstance(groups, list) or len(groups) != len(truth["subjects"])):
+        _fail("Standalone E08 original, family scope or independently annotated subject count changed")
+    with outcome.sources.read(original, budget) as raw:
+        envelope = png_schedule(raw, budget, maximum_frames=1)
+        if envelope["plays"] is not None or envelope["frames"]:
+            _fail("Held-out E08 original must be a true still image")
+        with decode_images(raw, budget, maximum_frames=1, maximum_pixels=pin["maximumPixels"]) as decoded:
+            if len(decoded) != 1 or [decoded[0]["width"], decoded[0]["height"]] != pin["extent"]:
+                _fail("Independent original decoder does not match the held-out extent")
+            original_observation = {"extent": pin["extent"], "rgbaSha256": decoded[0]["rgbaSha256"],
+                                    "sha256": original.sha256, "size": original.size}
+    pixels = scope["grid"][0] * scope["grid"][1]
+    threshold = Fraction(str(truth["minimumIoU"]))
+    supports = [*truth["subjects"], truth["excludedImageSupport"]]
+    with reserved(budget, pixels + 4096):
+        owner = bytearray(pixels)
+        sizes = []
+        for label, runs in enumerate(supports, 1):
+            sizes.append(_runs(runs, pixels, budget))
+            for start, count in runs:
+                budget.charge(work=count+1)
+                for index in range(start, start+count):
+                    if owner[index]:
+                        _fail("Independent subject and background supports overlap")
+                    owner[index] = label
+        matched = {}
+        for group in groups:
+            if not isinstance(group, dict) or group.get("order") != truth["familyOrders"]["subject"]:
+                _fail("Generic subject evidence violates independent cue order")
+            mask = group.get("mask")
+            _mask(mask, pixels, budget)
+            counts = [0] * (len(supports)+1)
+            budget.charge(work=pixels)
+            for index, value in enumerate(mask):
+                if value:
+                    counts[owner[index]] += 1
+            if counts[-1]:
+                _fail("An individually observed subject contains excluded scene support")
+            area = sum(counts)
+            matches = [(index, Fraction(counts[index], sizes[index-1]+area-counts[index]))
+                       for index in range(1, len(supports))]
+            qualifying = [(index, score) for index, score in matches if score >= threshold]
+            if len(qualifying) != 1 or qualifying[0][0] in matched:
+                _fail("E08 masks fail blinded held-out subject assignment or the independent IoU floor")
+            index, score = qualifying[0]
+            matched[index] = [score.numerator, score.denominator]
+    summary = {k: v for k, v in actual.items() if k not in ("subjects", "sourceHandle")}
+    return {**result, "identificationObservation": {**summary, "subjectCount": len(groups),
+            "heldOutIoU": [matched[index] for index in sorted(matched)], "original": original_observation},
+            "dispatch": proof, "independentEvidence": truth["evidence"]}
