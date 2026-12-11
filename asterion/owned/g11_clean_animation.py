@@ -30,6 +30,16 @@ def _delay(value):
     return Fraction(value["numerator"], value["denominator"])
 
 
+def _ordinary_apng_delay(animation, frames):
+    # The short standalone E04 operation draws a uniformly sampled native
+    # timeline: every frame delay is the requested duration / frame count.
+    # An equal total alone lets a forged variable clock pass the witness.
+    expected = _delay(animation["inputs"]["duration"]) / frames
+    if expected.numerator > 65535 or expected.denominator > 65535:
+        _fail("Requested uniform ordinary E04 clock is not exactly representable in APNG")
+    return expected
+
+
 def validate_step(step, capture, producer):
     if (not isinstance(step, dict) or set(step) != {"id", "file", "kind", "created", "animation"}
             or step["kind"] != KIND or step["file"] != producer
@@ -119,9 +129,10 @@ def capture_animation(native, animation, runner, role, artifacts, source_pin):
     delays = state.get("durations")
     if not isinstance(delays, list) or len(delays) != frames or delays != shown.get("durations") or delays != body.get("durations"):
         _fail("Native E04 frame clock is missing or diverges from its displayed clock")
-    clock = [_delay(delay) for delay in delays]
-    if sum(clock) != _delay(animation["inputs"]["duration"]):
-        _fail("Actual E04 native frame clock does not span the exact held-out duration")
+    clock = _ordinary_apng_delay(animation, frames)
+    runner.budget.charge(work=frames * 64)
+    if any(_delay(delay) != clock for delay in delays):
+        _fail("Actual E04 native frame delays differ from the uniform held-out clock")
     hashes = native_frame_fingerprints(state.get("media"), frames, width, height, runner.budget)
     encoded = export.get("bytes")
     octets = encoded.get("nativeBytes") if isinstance(encoded, dict) else None
@@ -141,7 +152,7 @@ def capture_animation(native, animation, runner, role, artifacts, source_pin):
         artifacts[identity] = replace(physical, namespace=source_pin[0], revision=source_pin[1])
     return {"artifact": identity, "sha256": fingerprint, "bytes": len(octets), "frameCount": frames,
             "width": width, "height": height, "nativeRgbaFrameSha256": hashes,
-            "nativeDelays": [[d.numerator, d.denominator] for d in clock],
+            "nativeDelays": [[clock.numerator, clock.denominator] for _ in range(frames)],
             "instruction": animation["inputs"]["instruction"], "artisticAcceptanceEstablished": False}
 
 
@@ -151,11 +162,14 @@ def independently_observe_playback(raw, observed, animation, budget):
             or not 2 <= frames <= animation["maximumFrames"] or width * height * frames > animation["maximumPixels"]):
         _fail("Retained APNG escaped the frozen native extent")
     with reserved(budget, 4096 + 512 * frames):
+        clock = _ordinary_apng_delay(animation, frames)
+        expected = [clock.numerator, clock.denominator]
         schedule = png_schedule(raw, budget, maximum_frames=frames)
         delays = [control["duration"] for control in schedule["frames"]]
+        budget.charge(work=frames * 8)
         if ((schedule["width"], schedule["height"], schedule["depth"], schedule["colorType"], schedule["plays"])
                 != (width, height, 8, 6, 1) or len(delays) != frames or delays != observed.get("nativeDelays")
-                or sum(Fraction(*delay) for delay in delays) != _delay(animation["inputs"]["duration"])
+                or any(delay != expected for delay in delays)
                 or any(row["rect"] != [0, 0, width, height] or row["blend"] != 0 or row["dispose"] != 0
                        for row in schedule["frames"])):
             _fail("Independent APNG clock, frame count, canvas or complete-replacement operations differ from the native timeline")

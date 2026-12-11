@@ -196,8 +196,10 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
         budget = Budget(32 << 20, 1_000_000, 32 << 20)
         delays = [[1, 8], [1, 8]]
         animation = {"maximumFrames": 2, "maximumPixels": 2, "inputs": {"duration": {"numerator": 1, "denominator": 4}}}
-        first, second = b"\xff\0\0\xff", b"\0\x80\xff\xff"
-        native = {"shape": [1, 3, 2, 1, 1], "values": [1, -1, -1, 0, -1, 1]}
+        # -0.4 maps to 76.5: the native signed-unit quantizer selects the
+        # even code 76, not the superficially plausible half-up code 77.
+        first, second = b"\xff\0\0\xff", b"\0\x4c\xff\xff"
+        native = {"shape": [1, 3, 2, 1, 1], "values": [1, -1, -1, -0.4, -1, 1]}
         observed = {"width": 1, "height": 1, "frameCount": 2, "nativeDelays": delays,
                     "nativeRgbaFrameSha256": native_frame_fingerprints(native, 2, 1, 1, budget)}
         self.assertEqual(observed["nativeRgbaFrameSha256"], [sha256(row).hexdigest() for row in (first, second)])
@@ -207,6 +209,15 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
             independently_observe_playback(apng([second, first], delays), observed, animation, budget)
         with self.assertRaises(OwnedFault):
             independently_observe_playback(apng([first, second], [[1, 16], [3, 16]]), observed, animation, budget)
+        # A mutually consistent producer report and APNG can still encode
+        # the wrong normal playback. The frozen short-route cadence wins.
+        jitter = [[1, 16], [3, 16]]
+        with self.assertRaises(OwnedFault):
+            independently_observe_playback(apng([first, second], jitter),
+                {**observed, "nativeDelays": jitter}, animation, budget)
+        with self.assertRaises(OwnedFault):
+            independently_observe_playback(apng([first, second], delays), observed,
+                {**animation, "inputs": {"duration": {"numerator": 1, "denominator": 65537}}}, budget)
         invisible = [first[:3] + b"\0", second[:3] + b"\0"]
         with self.assertRaises(OwnedFault):
             independently_observe_playback(apng(invisible, delays),
