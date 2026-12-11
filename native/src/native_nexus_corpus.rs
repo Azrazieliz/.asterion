@@ -538,7 +538,10 @@ fn curriculum_bank_counts(recipe:&Value,mut bank:impl FnMut(&str,&mut Budget<'_>
 impl NativeSession{
     pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
         let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
-        let current=work.load(self.source.namespace(),&self.trust,b)?;let existed=current.is_some();
+        let (current,roster)=match work.load_nexus_index(self.source.namespace(),&self.trust,b)?{
+            Some((state,roster))=>(Some(state),roster),None=>(None,None),
+        };
+        let existed=current.is_some();
         if operation=="index-start"&&!existed{validate_mime_preparations(declared,b)?;}
         let identity=index_identity(declared)?;
         if current.as_ref().is_some_and(|state|state["identity"]!=identity||state["baseline"]!=self.source.revision()||state["schema"]!="asterion.nexus-acquisition-index-state/1"){return Err("E_REBASE_REQUIRED: immutable Nexus index source or recipe changed".into());}
@@ -580,7 +583,7 @@ impl NativeSession{
         }
         else if !matches!(operation,"index-start"|"index-status"){return Err("E_UNSUPPORTED: Nexus metadata index operation".into());}
         if operation=="index-page"||operation=="index-seal"||operation=="index-start"&&!existed{
-            work.save_with_growth(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: actual metadata index owner")?,growth,b)?;
+            work.save_nexus_index(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: actual metadata index owner")?,growth,roster.as_ref(),b)?;
         }
         let digest=if state["complete"]==true{Some(index_digest(self,&mut state,b)?)}else{None};
         let result=json!({"protocol":"asterion.nexus-acquisition-index/1","corpus":name,"source":declared["source"],"nextOrdinal":state["nextOrdinal"],"count":state["count"],"pageSize":state["pageSize"],"complete":state["complete"],"indexDigest":digest,"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)

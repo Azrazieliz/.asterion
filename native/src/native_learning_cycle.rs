@@ -8,6 +8,8 @@ use std::{fs::{File,OpenOptions},io::{BufWriter,Read,Seek,SeekFrom,Write}};
 
 #[path="native_learning_d17.rs"]mod worked_d17;
 #[path="native_learning_rollback.rs"]mod publication_rollback;
+#[path="native_nexus_index_history.rs"]mod nexus_history;
+pub(super) use nexus_history::Roster as NexusIndexRoster;
 #[path="native_learning_d18_read.rs"]mod worked_d18;
 #[path="native_learning_observation.rs"]mod observation;
 #[path="native_learning_candidate.rs"]mod candidate;
@@ -198,12 +200,30 @@ impl Work{
         state["numericalRollback"]=json!({"stateDigest":pin,"fromSequence":current,"restoredSequence":previous,"restoredStep":state["acquisitionCheckpoint"]["step"]});
         Ok(())
     }
+    pub(super) fn load_nexus_index(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<(Value,Option<NexusIndexRoster>)>>{
+        if nexus_history::work_id(self).is_none(){return Err("E_PERMISSION: exact Nexus index journal identity".into());}
+        self.current_pin(b)?.map(|pin|self.load_pin_with_roster(&pin,owner,trust,b)).transpose()
+    }
     fn load_pin(&self,pin:&str,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
+        self.load_pin_with_roster(pin,owner,trust,b).map(|(body,_)|body)
+    }
+    fn load_pin_with_roster(&self,pin:&str,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)
+        ->Result<(Value,Option<NexusIndexRoster>)>{
         if Digest::from_str(pin)?.to_string()!=pin{return Err("E_ENCODING: exact learning state digest".into());}
-        let mut envelope=operative::transactions::read_pinned_json_bounded(&self.root.join(format!("state-{pin}.json")),self.maximum,"learning-cycle-envelope",pin,b)?;
+        let legacy=self.root.join(format!("state-{pin}.json"));
+        let (mut envelope,roster)=if nexus_history::work_id(self).is_some(){
+            match std::fs::symlink_metadata(&legacy){
+                Ok(metadata)if metadata.file_type().is_file()=>(operative::transactions::read_pinned_json_bounded(&legacy,self.maximum,"learning-cycle-envelope",pin,b)?,None),
+                Ok(_)=>return Err("E_PERMISSION: historic Nexus state must be its regular immutable file".into()),
+                Err(error)if error.kind()==std::io::ErrorKind::NotFound=>{
+                    let (envelope,roster)=nexus_history::read(self,pin,b)?;(envelope,Some(roster))
+                }
+                Err(error)=>return Err(error.into()),
+            }
+        }else{(operative::transactions::read_pinned_json_bounded(&legacy,self.maximum,"learning-cycle-envelope",pin,b)?,None)};
         if envelope["body"]["owner"]!=owner{return Err("E_INTEGRITY: learning checkpoint owner changed".into());}
         verify_work_body(trust,owner,&envelope,0,b)?;
-        Ok(envelope["body"].take())
+        Ok((envelope["body"].take(),roster))
     }
     /// An explicitly granted host retention policy may retire old numerical
     /// checkpoint payloads, not signed state envelopes or accepted revisions.
@@ -295,6 +315,15 @@ impl Work{
     }
     pub(super) fn save_with_growth(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,
         growth:Option<WorkGrowth<'_>>,b:&mut Budget<'_>)->Result<()> {
+        self.save_layout(state,key,growth,None,b)
+    }
+    pub(super) fn save_nexus_index(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,
+        growth:Option<WorkGrowth<'_>>,previous:Option<&NexusIndexRoster>,b:&mut Budget<'_>)->Result<()> {
+        if !self.exclusive||nexus_history::work_id(self).is_none(){return Err("E_PERMISSION: exact exclusive Nexus index journal".into());}
+        self.save_layout(state,key,growth,Some(previous),b)
+    }
+    fn save_layout(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,
+        growth:Option<WorkGrowth<'_>>,nexus:Option<Option<&NexusIndexRoster>>,b:&mut Budget<'_>)->Result<()> {
         if growth.as_ref().is_some_and(|census|!std::ptr::eq(self,census.work)){
             return Err("E_PERMISSION: learning checkpoint growth census belongs to another Work lock".into());
         }
@@ -324,6 +353,9 @@ impl Work{
         // authoritative body to the caller after the streaming write.
         envelope["body"]=state.take();
         let result=(||->Result<()>{
+            if let Some(previous)=nexus{
+                return nexus_history::publish(self,&mut envelope,extent,sequence,previous,growth,b);
+            }
             // A private staged write is installed with no-clobber; the
             // envelope itself is never accumulated in a second byte buffer.
             let staged_extent=extent.checked_add(8192).ok_or("E_LIMIT: immutable checkpoint staging extent")?;
@@ -825,6 +857,69 @@ impl NativeSession{
 #[cfg(test)]
 mod numerical_rollback_fixture{
     use super::*;
+
+    #[test]
+    fn compact_nexus_history_reopens_exact_legacy_and_compact_prefixes()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:200_000_000,memory_bytes:64<<20,read_bytes:64<<20,output_bytes:64<<20,..Limits::default()},&cancel);
+        let temporary=tempfile::tempdir()?;
+        let configuration=json!({"journal":temporary.path(),"maximumStateBytes":2<<20,"maximumJournalBytes":64<<20});
+        let id=format!("nexus-{:064x}",3);let mut work=Work::open(&configuration,&id,true)?;
+        let key=ed25519_dalek::SigningKey::from_bytes(&[39u8;32]);
+        let namespace=crate::neutral::identity::NamespaceId([0x42,0x70,0x56,0x99,0x11,0x12,0x43,0x00,0x8a,0x22,0x33,0x45,0x66,0x77,0x88,0x99]);
+        let owner=namespace.to_string();let mut trust=TrustedKeys::default();
+        trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let mut state=json!({"schema":"asterion.nexus-acquisition-index-state/1","id":id,"owner":owner,
+            "sequence":0,"count":130,"pageSize":1,"nextOrdinal":127,"complete":false,
+            "pages":(0..127).map(|i|format!("{i:064x}")).collect::<Vec<_>>()});
+        work.save(&mut state,&key,&configuration,&mut b)?;
+        let legacy=work.current_pin(&mut b)?.ok_or("fixture legacy CURRENT")?;
+        let legacy_bytes=std::fs::read(work.root.join(format!("state-{legacy}.json")))?;
+        let (mut state,none)=work.load_nexus_index(&owner,&trust,&mut b)?.ok_or("fixture signed legacy index")?;
+        assert!(none.is_none());
+        let push=|state:&mut Value,next:u64|{
+            state["pages"].as_array_mut().unwrap().push(json!(format!("{:064x}",next-1)));
+            state["nextOrdinal"]=json!(next);
+        };
+        push(&mut state,128);
+        work.save_nexus_index(&mut state,&key,None,None,&mut b)?;
+        let first=work.current_pin(&mut b)?.ok_or("fixture compact CURRENT")?;
+        let first_body=state.clone();
+        let (mut state,previous)=work.load_nexus_index(&owner,&trust,&mut b)?.ok_or("fixture compact frontier")?;
+        assert_eq!(state,first_body);assert!(previous.is_some());
+        push(&mut state,129);
+        work.save_nexus_index(&mut state,&key,None,previous.as_ref(),&mut b)?;
+        let second=work.current_pin(&mut b)?.ok_or("fixture second compact CURRENT")?;
+        assert_eq!(work.load_pin(&second,&owner,&trust,&mut b)?,state);
+        assert_eq!(work.load_pin(&first,&owner,&trust,&mut b)?,first_body);
+        assert_eq!(std::fs::read(work.root.join(format!("state-{legacy}.json")))?,legacy_bytes);
+        let legacy_envelope:Value=serde_json::from_slice(&legacy_bytes)?;
+        assert_eq!(work.load_pin(&legacy,&owner,&trust,&mut b)?,legacy_envelope["body"]);
+
+        for logical in [&first,&second]{
+            let path=work.root.join(format!("index-state-{logical}.json"));
+            let raw=std::fs::read(&path)?;assert!(raw.len()<legacy_bytes.len());
+            let mut stored:Value=serde_json::from_slice(&raw)?;
+            assert!(stored["envelope"]["body"]["pages"].is_null());
+            stored["envelope"]["body"]=work.load_pin(logical,&owner,&trust,&mut b)?;
+            assert_eq!(operative::digest("learning-cycle-envelope",&stored["envelope"])?,*logical);
+        }
+        let (_,previous)=work.load_nexus_index(&owner,&trust,&mut b)?.ok_or("fixture final compact frontier")?;
+        work.storage=work.storage_footprint(&mut b)?.bytes;
+        push(&mut state,130);
+        assert!(work.save_nexus_index(&mut state,&key,None,previous.as_ref(),&mut b).is_err());
+        assert_eq!(work.current_pin(&mut b)?.as_deref(),Some(second.as_str()));
+        let stored:Value=serde_json::from_slice(&std::fs::read(work.root.join(format!("index-state-{second}.json")))?)?;
+        let root=operative::field(&stored,"rosterHead")?;
+        let path=work.root.join(format!("index-roster-{root}.json"));
+        let mut damaged=std::fs::read(&path)?;damaged[0]^=1;std::fs::write(&path,damaged)?;
+        assert!(work.load_pin(&second,&owner,&trust,&mut b).is_err());
+        std::fs::remove_file(&path)?;std::fs::create_dir(&path)?;
+        let error=work.load_pin(&second,&owner,&trust,&mut b).unwrap_err();
+        assert!(error.to_string().contains("regular immutable file"));
+        assert_eq!(work.load_pin(&first,&owner,&trust,&mut b)?,first_body);
+        Ok(())
+    }
 
     #[test]
     fn exact_checkpoint_envelope_reuses_the_counted_signed_roster()->Result<()>{
