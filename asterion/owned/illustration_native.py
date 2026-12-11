@@ -313,7 +313,7 @@ def drawing_functions(profile,extent):
 def drawing_program(namespace,plan,operations):
     from .production_native import uuid_functions,value_functions,native_invocation,native_result,scoped_request
     from .construction_native import native_functions,condition_bindings
-    from .visual_knowledge_native import visual_knowledge_bindings,visual_knowledge_functions,clinical_morphology_functions
+    from .visual_knowledge_native import visual_knowledge_bindings,visual_knowledge_functions,clinical_morphology_functions,clinical_decoder_binding
     p=drawing_profile(plan["drawing_profile"]);entries={key:operations[name] for key,name in plan["entries"].items()}
     functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions(),**clinical_morphology_functions(namespace)}
     if "drawing_pixel_decode" in entries:
@@ -355,7 +355,10 @@ def drawing_program(namespace,plan,operations):
             Either(Q("eq",G(V("visual_knowledge"),"/drawing"),C(None)),Q("eq",supplied,C(None)))),
             T(Q("ne",G(V("visual_knowledge"),"/drawing"),C(None)),G(V("visual_knowledge"),"/drawing"),supplied),
             "one-actual-native-drawing-authority-and-no-incompatible-physical-scene")),
-        ("decoded",T(Q("eq",source,C(None)),G(native_invocation(namespace,entries["drawing"],R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))),"/result"),
+        ("decoderInputs",R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))),
+        ("decoderReply",T(Q("eq",source,C(None)),native_invocation(namespace,entries["drawing"],V("decoderInputs")),C(None))),
+        ("clinicalDecoderBinding",clinical_decoder_binding(namespace,entries["drawing"],V("clinicalMorphology"),V("decoderInputs"),V("decoderReply"))),
+        ("decoded",T(Q("eq",source,C(None)),G(V("decoderReply"),"/result"),
             R(complete=C(True),values=List(R(value=source,tokens=C([])))))),
         ("proposals",Require(Both(G(V("decoded"),"/complete"),Q("gt",Len(G(V("decoded"),"/values")),C(0)),
             Q("le",Len(G(V("decoded"),"/values")),C(p["maximumCandidates"]))),G(V("decoded"),"/values"),"complete-bounded-actual-drawing-proposal-domain")),
@@ -388,7 +391,7 @@ def drawing_program(namespace,plan,operations):
             construction=R(native=V("native"),trials=V("trials"),selected=V("chosen"),styleInvocation=V("styled"),authorityInvocations=V("authority"),
                 sourceNativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained"),protectedFeatures=protected,
                 nativeCharacterAttribution=V("nativeCharacterAttribution"),clinicalMorphologyEvidence=V("clinicalMorphology"),
-                independentAnatomyAppearanceAcceptance=C("pending")),
+                clinicalDecoderBinding=V("clinicalDecoderBinding"),independentAnatomyAppearanceAcceptance=C("pending")),
             encoded=V("encoded_output"),format_="png",medium="media:image"))
     unresolved=native_result("E01",namespace,plan,payload=R(state=C("unresolved-analytic-drawing"),globalInfeasibilityProved=C(False),
         reason=C("No proposed construction satisfied its actual anatomical and declared hard constraints.")),construction=R(trials=V("trials"),sourceNativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained")))

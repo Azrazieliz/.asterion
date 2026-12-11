@@ -205,6 +205,8 @@ class FullProductValidation:
                                          or TRIAL_ENROLLMENT_KEY in request)
                 if shared_enrollment:
                     verify_trial_request_enrollment(request,frozen,self.instruments)
+                from .d20_graph_replay import OUTPUT as D20_OUTPUT, observe as observe_d20_graph, verify_route as d20_graph_route
+                d20_graph=d20_graph_route(request,frozen,task["truth"])
                 from .d21_portable_trials import D21_REQUEST_KEY, verify_d21_frozen_route
                 if "D21" in frozen.get("fixtures",()):
                     verify_d21_frozen_route(request,task["truth"],frozen,budget)
@@ -566,6 +568,13 @@ class FullProductValidation:
                                     owner = lifetime.enter_context(MemoryOwner(budget))
                                     owner.claim(witness)
                                     decoded.records[key] = witness
+                            if side=="candidate" and d20_graph is not None:
+                                if D20_OUTPUT in decoded.records:
+                                    fail("invalid_observation","Candidate bytes cannot impersonate the D20 graph observer")
+                                witness=observe_d20_graph(result,decoded.records,d20_graph,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[D20_OUTPUT]=witness
                             if side == "candidate" and d12_voice is not None:
                                 if D12_OUTPUT in decoded.records:
                                     fail("invalid_observation", "An artifact cannot impersonate the D12 independent voice observation")

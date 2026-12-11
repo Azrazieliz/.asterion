@@ -118,6 +118,14 @@ impl SealedLedger {
         self.retired.extend(groups);Ok(())
     }
 }
+fn release_disposition(failures:&[Value])->&'static str{
+    if failures.is_empty(){"eligible"}
+    else if failures.iter().all(|row| row["reason"]=="insufficient_independent_groups" ||
+        row["reason"]=="insufficient_completed_coverage"){
+        "deferred_for_insufficient_independent_evidence"
+    }else{"failed_or_unverified_requirement"}
+}
+
 pub fn admit(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_weight:f64,
              scope:&BTreeSet<String>,verify:impl FnOnce(&EvaluationBatch)->Result<()>)->Result<Value> {
     let cancel=std::sync::atomic::AtomicBool::new(false);
@@ -144,8 +152,10 @@ pub fn admit_bounded(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_wei
     }
     let coverage=if batch.attempted==0{0.0}else{batch.completed as f64/batch.attempted as f64};
     if batch.completed>batch.attempted||!policy.minimum_coverage.is_finite()||
-       !(0.0..=1.0).contains(&policy.minimum_coverage)||coverage<policy.minimum_coverage {
-        failures.push(json!({"coverage":coverage,"required":policy.minimum_coverage}));
+       !(0.0..=1.0).contains(&policy.minimum_coverage) {
+        failures.push(json!({"coverage":coverage,"required":policy.minimum_coverage,"reason":"invalid_frozen_coverage_or_batch_extent"}));
+    }else if coverage<policy.minimum_coverage {
+        failures.push(json!({"coverage":coverage,"required":policy.minimum_coverage,"reason":"insufficient_completed_coverage"}));
     }
     for m in &policy.metrics {
         budget.charge(1,0)?;
@@ -191,7 +201,19 @@ pub fn admit_bounded(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_wei
     }
     Ok(json!({"candidate":batch.candidate,"baseline":batch.baseline,"policy":policy.id,
         "allocation":batch.allocation,"status":if failures.is_empty(){"eligible_for_authorized_atomic_promotion"}else{"retain_previous_revision"},
-        "coverage":coverage,"metrics":summaries,"failures":failures,"published":false}))
+        "coverage":coverage,"disposition":release_disposition(&failures),"metrics":summaries,"failures":failures,"published":false}))
+}
+
+#[cfg(test)]
+mod deficit_disposition{
+    use super::*;
+    #[test]
+    fn insufficient_groups_are_not_a_success_or_a_measured_regression(){
+        let gap=json!({"metric":"solver","stratum":"near-rank","reason":"insufficient_independent_groups","groups":2});
+        assert_eq!(release_disposition(&[gap.clone()]),"deferred_for_insufficient_independent_evidence");
+        assert_eq!(release_disposition(&[gap.clone(),json!({"reason":"protected_or_gain_bound"})]),"failed_or_unverified_requirement");
+        assert_eq!(release_disposition(&[gap,json!({"reason":"failed_or_unverified","exact":"branch"})]),"failed_or_unverified_requirement");
+    }
 }
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq,PartialOrd,Ord)]

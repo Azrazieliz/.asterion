@@ -609,18 +609,34 @@ public final class NexusCorpusStore implements Closeable {
         }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_PENDING: observed acquisition admission",e);}
     }
 
+    @FunctionalInterface
+    interface SelectedPageConsumer<T>{T accept(JSONArray page)throws Exception;}
+
     public synchronized JSONArray selectedAssets(String inventory,String snapshotId,long first,int limit)throws IOException{
+        return withSelectedAssets(inventory,snapshotId,first,limit,page->page);
+    }
+
+    /** Size the exact indexed projection before opening its payload cursor.
+     * The consuming native index request may serialize this page while the
+     * same memory grant is held; never spend it again on a second lookup. */
+    synchronized <T> T withSelectedAssets(String inventory,String snapshotId,long first,int limit,
+            SelectedPageConsumer<T> consumer)throws IOException{
         try{
-            JSONObject state=admission(inventory,snapshotId);JSONArray result=new JSONArray();
+            JSONObject state=admission(inventory,snapshotId);
             NexusCorpusClient.require(state.getBoolean("complete")&&first>=0&&first<=state.getLong("count")&&limit>0&&limit<=512,"E_PERMISSION: exact bounded admitted selection page");
-            try(Cursor c=db.rawQuery("SELECT s.ordinal,a.payload FROM observed_selection s JOIN assets a ON a.snapshot=s.snapshot AND a.id=s.asset WHERE s.run=? AND s.snapshot=? AND s.ordinal>=? ORDER BY s.ordinal LIMIT ?",new String[]{inventory,snapshotId,Long.toString(first),Integer.toString(limit)})){
-                while(c.moveToNext()){
-                    NexusCorpusClient.require(c.getLong(0)==first+result.length(),"E_INTEGRITY: observed selection ordinal gap");
-                    result.put(new JSONObject(c.getString(1)));
+            final String sql="SELECT s.ordinal,a.payload FROM observed_selection s JOIN assets a ON a.snapshot=s.snapshot AND a.id=s.asset WHERE s.run=? AND s.snapshot=? AND s.ordinal>=? ORDER BY s.ordinal LIMIT ?";
+            final String[] args={inventory,snapshotId,Long.toString(first),Integer.toString(limit)};
+            try(ForeignMemory.Lease projection=ForeignMemory.reserve(projectedJsonBytes(db,sql,args))){
+                JSONArray result=new JSONArray();
+                try(Cursor c=db.rawQuery(sql,args)){
+                    while(c.moveToNext()){
+                        NexusCorpusClient.require(c.getLong(0)==first+result.length(),"E_INTEGRITY: observed selection ordinal gap");
+                        result.put(new JSONObject(c.getString(1)));
+                    }
                 }
+                NexusCorpusClient.require(result.length()==Math.min((long)limit,state.getLong("count")-first),"E_INTEGRITY: incomplete admitted observed selection page");
+                return consumer.accept(result);
             }
-            NexusCorpusClient.require(result.length()==Math.min((long)limit,state.getLong("count")-first),"E_INTEGRITY: incomplete admitted observed selection page");
-            return result;
         }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_STORAGE: selected source metadata",e);}
     }
 

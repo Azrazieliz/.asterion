@@ -262,7 +262,31 @@ fn append_completed_pair(case:&Value,result:&Value,observations:&mut Vec<Value>)
     }
     Ok(())
 }
+const NATIVE_EXACT_SCOPES:[(&str,&str);2]=[
+    ("native-weighted-projection-optimality","projectionOptimality"),
+    ("native-rank-boundary","rankBoundary"),
+];
+fn assigned_exact(case:&Value,key:&str)->bool{
+    NATIVE_EXACT_SCOPES.iter().find(|(k,_)|*k==key)
+        .is_none_or(|(_,selector)|case.get(*selector).is_some())
+}
+pub(super) fn check_native_exact_coverage(plan:&Value)->Result<()>{
+    let keys=plan["releasePolicy"]["exact_checks"].as_array().ok_or("E_TYPE: exact independent release checks")?;
+    for (key,scope) in NATIVE_EXACT_SCOPES{
+        if !keys.iter().any(|k|k.as_str()==Some(key)){continue;}
+        // Exact native instruments can apply to specific signed cases;
+        // never vacuously satisfy a release check without an allocation.
+        for phase in ["development","sealed"]{
+            if plan[phase]["cases"].as_array().is_none_or(|cases|
+                !cases.iter().any(|case|case.get(scope).is_some_and(Value::is_object))){
+                return Err("E_EVIDENCE: promised exact native check has no applicable case in one frozen phase".into());
+            }
+        }
+    }
+    Ok(())
+}
 pub(super) fn batch(plan:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
+    check_native_exact_coverage(plan)?;
     let mut observations=Vec::new();let mut exact=BTreeMap::new();let mut attempted=0u64;let mut completed=0u64;
     for key in plan["releasePolicy"]["exact_checks"].as_array().ok_or("E_TYPE: frozen exact release predicates")?{
         exact.insert(key.as_str().ok_or("E_TYPE: exact release key")?.to_owned(),true);
@@ -274,7 +298,9 @@ pub(super) fn batch(plan:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
     for(case,result)in cases.iter().zip(results){
         validate_retained_pair(plan,state,case,result,true,&partition,b)?;
         attempted+=1;if result["completed"]==true{completed+=1;}
-        for(key,passes)in &mut exact{*passes&=result["completed"]==true&&result["exactResults"][key]==true;}
+        for(key,passes)in &mut exact{
+            if assigned_exact(case,key){*passes&=result["completed"]==true&&result["exactResults"][key]==true;}
+        }
         append_completed_pair(case,result,&mut observations)?;
     }
     Ok(json!({"candidate":state["candidate"]["revision"],"baseline":state["baseline"],"evaluator_revision":plan["releasePolicy"]["evaluator_revision"],
@@ -411,7 +437,10 @@ impl NativeSession{
             validate_retained_pair(plan,state,case,result,false,&partition,b)?;
             exact&=result["completed"]==true;
             metrics(case,&result["observations"],true)?;
-            for name in plan["releasePolicy"]["exact_checks"].as_array().ok_or("E_TYPE: protected exact predicates")?{exact&=result["exactResults"][name.as_str().ok_or("E_TYPE: exact predicate")?]==true;}
+            for name in plan["releasePolicy"]["exact_checks"].as_array().ok_or("E_TYPE: protected exact predicates")?{
+                let name=name.as_str().ok_or("E_TYPE: exact predicate")?;
+                if assigned_exact(case,name){exact&=result["exactResults"][name]==true;}
+            }
             for row in result["observations"].as_array().ok_or("E_TYPE: measured development loss")?{
                 base_loss+=finite(&row["baseline_loss"])?;candidate_loss+=finite(&row["candidate_loss"])?;observations+=1;
             }
@@ -509,9 +538,9 @@ impl NativeSession{
         let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
         let scope=json!({"matrix":"/system","rightHand":"/right","solution":"/invocation/result/solution",
             "outcome":"/invocation/result/state","branch":"/invocation/result/branch","acceptedOutcome":"accepted",
-            "rejectedOutcome":"rank-rejected","requiredBranch":"guarded-rank","relativeDeterminantBoundary":1e-10,"maximumPositionError":1e-6});
-        let near=json!({"system":[[1.,1.],[1.,1.00000001]],"right":[0.2,0.200000001]});
-        let dropped=json!({"system":[[1.,1.],[1.,1.]],"right":[0.2,0.200000001]});
+            "rejectedOutcome":"rank-rejected","requiredBranch":"guarded-rank","relativeDeterminantBoundary":1e-10,"maximumPositionError":1e-4});
+        let near=json!({"system":[[1.,-1.],[1.,-0.99999999]],"right":[0.,1e-9]});
+        let dropped=json!({"system":[[1.,-1.],[1.,-1.]],"right":[0.,1e-9]});
         let actual=|state,branch,solution|json!({"invocation":{"result":{"state":state,"branch":branch,"solution":solution}}});
         let accurate=actual("accepted","guarded-rank",json!([0.1,0.1]));
         let rejected=actual("rank-rejected","guarded-rank",Value::Null);
@@ -521,6 +550,18 @@ impl NativeSession{
         assert_eq!(rank_boundary(&dropped,&accurate,&scope,&mut b).unwrap()["nativeRankBoundaryEstablished"],false);
         assert_eq!(rank_boundary(&dropped,&rejected,&scope,&mut b).unwrap()["nativeRankBoundaryEstablished"],true);
         assert_eq!(rank_boundary(&near,&rejected,&scope,&mut b).unwrap()["nativeRankBoundaryEstablished"],false);
+    }
+    #[test]fn exact_native_checks_apply_to_frozen_related_cases_but_never_pass_without_one(){
+        let plain=json!({"metrics":[]});
+        let rank=json!({"rankBoundary":{"matrix":"/A"}});
+        assert!(!assigned_exact(&plain,"native-rank-boundary"));
+        assert!(assigned_exact(&rank,"native-rank-boundary"));
+        assert!(assigned_exact(&plain,"ordinary-universal-check"));
+        let mut plan=json!({"releasePolicy":{"exact_checks":["native-rank-boundary"]},
+            "development":{"cases":[rank.clone(),plain.clone()]},"sealed":{"cases":[plain]}});
+        assert!(check_native_exact_coverage(&plan).is_err());
+        plan["sealed"]["cases"].as_array_mut().unwrap().push(rank);
+        assert!(check_native_exact_coverage(&plan).is_ok());
     }
     #[test]fn omitted_or_repeated_metric_never_becomes_complete_coverage(){
         let case=json!({"metrics":[{"metric":"identity","stratum":"occluded"},{"metric":"structure","stratum":"all"}]});

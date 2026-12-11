@@ -363,7 +363,7 @@ impl NativeSession{
             let mut resolved=None;
             if automatic{
                 let mut selected=request.clone();
-                selected["evidence"]=json!(self.creator_select_automatic_evidence(configuration,target,request,b)?);
+                selected["evidence"]=json!(self.creator_select_automatic_evidence(configuration,target,request,b,&cancel)?);
                 resolved=Some(selected);
             }
             let request=resolved.as_ref().unwrap_or(request);

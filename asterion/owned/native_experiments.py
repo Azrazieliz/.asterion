@@ -1590,6 +1590,12 @@ class NativeExperimentSession:
                             owner.claim(result)
                         observation={"operation":"independent_signed_equipment_objects",
                                      "implementation":"asterion.independent-python-reader/1"}
+                    elif kind=="d20GraphAdmit":
+                        if set(step)!={"id","kind","file","scope"} or identity!="d20-admit" or role!="recognition":
+                            fail("invalid_experiment","D20 graph admission cannot substitute a host role")
+                        from .d20_graph_replay import admit
+                        result=admit(self,step["scope"],fixed)
+                        observation={"operation":"independent_d20_graph_admission"}
                     elif kind == "d19SignedReplacement":
                         fields={"id","kind","file","operation"}
                         historical=step.get("historicalRole")

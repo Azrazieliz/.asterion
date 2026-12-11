@@ -19,6 +19,23 @@ pub(super) fn enrolled(program:&Value)->bool{
 fn free_preview_velocity(inputs:&Value,program:&Value,state:expression::State<'_>,dt:f64,
     b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,&'static str)>{
     let n=state.coordinates.len();
+    if mechanics::optional(inputs,"massMatrix").is_some(){
+        // Match the native nonlinear solve's first contact-free target:
+        // the initial iterate is the original q and v, evaluated on the
+        // physical endpoint clock. Nomination is not a converged iterate.
+        let end=state.time.ok_or("E_CLOCK: original focal preview start")?+dt;
+        if !end.is_finite(){return Err("E_CLOCK: original focal preview end overflow".into());}
+        let endpoint=expression::State{coordinates:state.coordinates,velocity:state.velocity,time:Some(end)};
+        let metric=metric::Metric::parse(inputs,endpoint,program,b,c)?;
+        let mut applied=metric::forces(inputs,endpoint,program,b,c)?;
+        for (f,inertial) in applied.iter_mut().zip(&metric.inertial){
+            b.charge(4,c)?;*f-=inertial;
+        }
+        let acceleration=metric.inverse(&applied,b,c)?;
+        b.reserve(bytes(n,8)?)?;
+        let velocity=state.velocity.iter().zip(acceleration).map(|(&v,a)|v+dt*a).collect::<Vec<_>>();
+        return Ok((velocity,"original-configuration-inertia-first-free-iterate"));
+    }
     let force=metric::forces(inputs,state,program,b,c)?;
     if let Some(viscous)=mechanics::viscous::Viscous::read(inputs,program,n,b,c)?{
         let effective=viscous.effective(dt,b,c)?;
@@ -59,15 +76,16 @@ pub(super) fn prepare<'a>(program:&Value,inputs:&'a Value,b:&mut Budget,c:&Atomi
     }
     if active.is_empty(){return Ok(None);}
     let mixed=mechanics::optional(inputs,"viscousMetric").is_some();
+    let configuration=mechanics::optional(inputs,"massMatrix").is_some();
     if ["discoverContactImpact","forceExpressions","potentialExpression",
-        "massMatrix","sweptBodyContacts"].into_iter().any(|key|mechanics::optional(inputs,key).is_some())||
+        "sweptBodyContacts"].into_iter().any(|key|mechanics::optional(inputs,key).is_some())||
         program["warmStart"]==true||inputs["signedBallisticFlight"]==true||real(&inputs["damping"])?!=0.||
-        mixed&&force_policy["allowMixedViscousFiniteManifold"]!=true{
+        mixed&&(configuration||force_policy["allowMixedViscousFiniteManifold"]!=true){
         return Err("E_SCOPE: auto focal nomination needs a cold signed finite phase with a verified physical step metric and constant source forces; event handling is separate".into());
     }
     let impact=mechanics::optional(inputs,"initialContactImpact");
-    if mixed&&impact.is_some(){
-        return Err("E_SCOPE: mixed viscous finite focal nomination may not authorize a seating impulse".into());
+    if (mixed||configuration)&&impact.is_some(){
+        return Err("E_SCOPE: this mixed or configuration-inertia finite focal nomination may not authorize a seating impulse".into());
     }
     if impact.is_some(){
         if !mechanics::cartesian_face_slide::admits_seating_impulse(program,inputs,&roster,b,c)?{
@@ -276,6 +294,20 @@ mod mixed_free_prediction_source_tests{
         let (actual,law)=free_preview_velocity(&inputs,&program,state,0.125,&mut b,&c)?;
         assert_eq!(law,"original-diagonal-inertia-and-viscous-free-step");
         assert_eq!(actual,[0.5,1.1875]);
+        Ok(())
+    }
+
+    #[test]
+    fn focal_preview_observes_original_configuration_inertial_force_at_end_clock()->Result<()>{
+        let program=json!({"maximumExpressionDepth":12,"maximumExpressionNodes":128});
+        let inputs=json!({"forces":[5.],"massMatrix":{"entries":[[
+            {"op":"add","args":[{"op":"constant","value":2.},{"op":"time"}]}]]}});
+        let q=[0.];let v=[1.];
+        let state=expression::State{coordinates:&q,velocity:&v,time:Some(1.)};
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
+        let (actual,law)=free_preview_velocity(&inputs,&program,state,1.,&mut b,&c)?;
+        assert_eq!(law,"original-configuration-inertia-first-free-iterate");
+        assert_eq!(actual,[2.]); // 1 + (5 - dM/dt * 1)/M(2)
         Ok(())
     }
 }

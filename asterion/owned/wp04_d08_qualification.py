@@ -269,6 +269,83 @@ def observe_d08_enrollment(native,media_truth,enrolled,budget):
             "clinical_anchor_pixels":media["actualClinicalAnchorPixels"][1:]}
 
 
+def observe_d08_conditioned_clinical_artwork(construction, k01_reply, scope, budget):
+    """Read actual E01 construction and independently reopened K01 result.
+    
+    This compact check qualifies source linkage only. A case must still
+    dispatch the real producer, reopen its independent PNG/native path, and
+    compare anatomy separately with held-out clinical observations.
+    """
+    required={"artworkNamespace","artworkRevision","decoderMechanism","characterNamespace",
+              "characterRevision","characterMechanism","semanticDigest"}
+    if (not isinstance(scope,dict) or set(scope)!=required
+            or not all(isinstance(scope[k],str) and scope[k] for k in required)
+            or not all(_sha(scope[k]) for k in ("artworkRevision","characterRevision","semanticDigest"))
+            or scope["artworkNamespace"]==scope["characterNamespace"] or not isinstance(construction,dict)
+            or not isinstance(k01_reply,dict)):
+        _fail("clinical source linkage needs distinct admitted artwork and Character pins")
+    if any(k01_reply.get(key)!=scope[pin] for key,pin in
+            (("namespace","characterNamespace"),("revision","characterRevision"),("mechanism","characterMechanism"))):
+        _fail("the independent clinical morphology reader escaped the exact original K01 pins")
+    result=k01_reply.get("result")
+    if (not isinstance(result,dict) or result.get("state")!="retained-original-bound-correspondence"
+            or result.get("nativeGeometry") is not None or result.get("receiverTrainingRequired") is not False
+            or result.get("canonicalMutation") is not False or not isinstance(result.get("source"),dict)
+            or result["source"].get("digest")!=scope["semanticDigest"]
+            or not isinstance(result.get("matches"),list) or len(result["matches"])!=1):
+        _fail("the original K01 reader did not return one actual compact clinical morphology")
+    morphology=result["matches"][0]
+    evidence=construction.get("clinicalMorphologyEvidence")
+    binding=construction.get("clinicalDecoderBinding")
+    encoded=construction.get("sourceNativeConstruction")
+    if (not isinstance(morphology,dict) or morphology.get("schema")!="asterion.native-clinical-morphology-conditioning/1"
+            or morphology.get("units")!="m" or morphology.get("semanticDigest")!=scope["semanticDigest"]
+            or morphology.get("independentSourcePixelsIncluded") is not False
+            or morphology.get("exactLandmarkPointAsserted") is not False or not isinstance(evidence,dict)
+            or evidence.get("actualMorphology")!=morphology or evidence.get("independentlyOriginatedArtworkVerified") is not False
+            or not isinstance(binding,dict) or any(binding.get(key)!=scope[pin] for key,pin in
+                (("namespace","artworkNamespace"),("revision","artworkRevision"),("mechanism","decoderMechanism")))
+            or not all(_sha(binding.get(k)) for k in ("encodedInputDigest","decoderReceiptDigest","proposalsDigest"))
+            or binding.get("independentArtworkAcceptance")!="pending" or not isinstance(encoded,dict)
+            or encoded.get("projection")!="owned-typed-fields/1" or not isinstance(encoded.get("nativeConstruction"),dict)
+            or not isinstance(encoded.get("fields"),list)):
+        _fail("actual E01 learned-decoder binding or original clinical morphology does not match the read-only witness")
+    landmarks=morphology.get("landmarks")
+    if (not isinstance(landmarks,list) or not 2<=len(landmarks)<=8 or not isinstance(morphology.get("frame"),str)
+            or any(not isinstance(landmark,dict) or not isinstance(landmark.get("feature"),str)
+                or not isinstance(landmark.get("triangleMetres"),list) or len(landmark["triangleMetres"])!=3
+                or not isinstance(landmark.get("barycentricEnclosure"),list) or len(landmark["barycentricEnclosure"])!=3
+                for landmark in landmarks)):
+        _fail("incomplete exact clinical triangle or uncertainty topology")
+    conditioned={"units":"m","frame":morphology["frame"],"landmarks":[
+        {"feature":landmark["feature"],"triangleMetres":{"units":"m","coordinates":landmark["triangleMetres"]},
+         "barycentricEnclosure":{"units":"1","bounds":landmark["barycentricEnclosure"]}} for landmark in landmarks]}
+    if encoded["nativeConstruction"].get("clinicalMorphology")!=conditioned or evidence.get("conditioning")!=conditioned:
+        _fail("the acquired drawing retained different clinical inputs than the independent K01 result")
+    indexed={}
+    for row in encoded["fields"]:
+        budget.charge(work=1)
+        if isinstance(row,dict) and isinstance(row.get("path"),list) and row["path"][:1]==["clinicalMorphology"]:
+            if any(type(part) not in (str,int) for part in row["path"]):
+                _fail("malformed typed clinical projection path")
+            key=tuple(row["path"])
+            if key in indexed:
+                _fail("duplicate native clinical conditioning field")
+            indexed[key]=row
+    for i,landmark in enumerate(conditioned["landmarks"]):
+        budget.charge(work=24)
+        for field,key,width,unit in (("triangleMetres","coordinates",3,"m"),("barycentricEnclosure","bounds",2,"1")):
+            for j,axis in enumerate(landmark[field][key]):
+                if not isinstance(axis,list) or len(axis)!=width:
+                    _fail("clinical triangle or uncertainty vector has a different shape")
+                for k,expected in enumerate(axis):
+                    row=indexed.get(("clinicalMorphology","landmarks",i,field,key,j,k),{})
+                    if row.get("kind") not in {"number","integer"} or row.get("value")!=expected or row.get("unit")!=unit or row.get("frame")!=conditioned["frame"]:
+                        _fail("actual compact morphology value did not reach the native construction field projection")
+    return {"selectedMorphologyDigest":scope["semanticDigest"],"actualDecoderBinding":deepcopy(binding),
+            "typedMorphologyLandmarks":len(conditioned["landmarks"]),"independentArtisticAcceptance":"pending"}
+
+
 def seal_d08_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
     metrics=set(METRICS.values())|set(EQUATIONS)
     if (compiled.get("schema")!=SCHEMA or not evidence or

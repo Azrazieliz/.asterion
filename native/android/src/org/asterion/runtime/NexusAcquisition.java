@@ -317,8 +317,17 @@ public final class NexusAcquisition {
                 if(next==count){state=invoke(file,new JSONObject().put("operation","index-seal").put("corpus",corpus),expected);pages++;continue;}
                 int wanted=(int)Math.min(pageSize,count-next);JSONObject retained=store.progress(id);
                 if(selected==null&&retained.getLong("assetCount")<next+wanted){store.advance(client,id,pageSize,1,false,signal);pages++;continue;}
-                JSONArray assets=selected==null?store.assets(id,next,wanted):store.selectedAssets(selected.getString("inventoryId"),id,next,wanted);NexusCorpusClient.require(assets.length()==wanted,"E_INTEGRITY: retained Nexus source metadata has a hole");
-                state=invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets),expected);pages++;
+                if(selected==null){
+                    JSONArray assets=store.assets(id,next,wanted);
+                    NexusCorpusClient.require(assets.length()==wanted,"E_INTEGRITY: retained Nexus source metadata has a hole");
+                    state=invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets),expected);
+                }else{
+                    state=store.withSelectedAssets(selected.getString("inventoryId"),id,next,wanted,assets->{
+                        NexusCorpusClient.require(assets.length()==wanted,"E_INTEGRITY: retained Nexus source metadata has a hole");
+                        return invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets),expected);
+                    });
+                }
+                pages++;
             }
             complete&=state.getBoolean("complete");observations.put(state);
         }
@@ -371,11 +380,15 @@ public final class NexusAcquisition {
             for(String key:keys(sources)){
                 check(token);JSONObject source=sources.getJSONObject(key),frozen=source.getJSONObject("pin");String id=corpusSnapshots.getString(source.getString("corpus"));
                 NexusCorpusClient.require(id.equals(frozen.getString("snapshotId")),"E_STALE: requested original belongs to another snapshot");
-                JSONObject pin=renewed(id),asset=store.asset(id,frozen.getString("assetId"));
+                JSONObject pin=renewed(id),asset;
                 JSONObject selected=observedSelections.optJSONObject(source.getString("corpus"));
-                if(selected!=null){
-                    JSONArray rows=store.selectedAssets(selected.getString("inventoryId"),id,source.getLong("ordinal"),1);
-                    NexusCorpusClient.require(rows.length()==1&&asset.getString("assetId").equals(rows.getJSONObject(0).getString("assetId")),"E_INTEGRITY: acquisition source escaped the admitted observed selection");
+                if(selected==null){
+                    asset=store.asset(id,frozen.getString("assetId"));
+                }else{
+                    asset=store.withSelectedAssets(selected.getString("inventoryId"),id,source.getLong("ordinal"),1,rows->{
+                        NexusCorpusClient.require(rows.length()==1&&frozen.getString("assetId").equals(rows.getJSONObject(0).getString("assetId")),"E_INTEGRITY: acquisition source escaped the admitted observed selection");
+                        return rows.getJSONObject(0);
+                    });
                 }
                 for(String field:new String[]{"assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime"})NexusCorpusClient.require(asset.get(field).equals(frozen.get(field)),"E_STALE: current metadata differs from frozen acquisition source");
                 NexusCorpusClient.require(pin.getString("revision").equals(frozen.getString("snapshotRevision"))&&pin.getString("taxonomyRevision").equals(frozen.getString("taxonomyRevision"))&&asset.getLong("originalBytes")<=maximumOriginalBytes,

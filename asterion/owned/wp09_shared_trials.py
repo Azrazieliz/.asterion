@@ -383,15 +383,16 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
 
 
 def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, observations,
-                        weight_variant, weight_digest, export_policy, max_input_bytes, maximum_elements):
+                        weight_variant, weight_digest, export_policy, max_input_bytes, maximum_elements,
+                        graph_replay=None):
     """Actual K07 cached/exhaustive comparison, deletion and independent closure audit.
 
     Allocate a signed four-record K07 fixture and its exact observed eye
     evidence. The expected survivor identities are never sent as a candidate
     answer. The recognition closure must be the actual E08 owner and the
     independently prepared deletion variant must physically omit its weight.
-    This slice does not assert eviction of caches outside the posting host
-    or that actual E08 graph evaluation has already been measured.
+    The optional full graph route replays the same actual E08 original across
+    the K07 deletion intervention; omitting it cannot claim graph coverage.
     """
     taxonomy, recognition = pin(taxonomy), pin(recognition)
     if not isinstance(identities, (list, tuple)) or len(identities) != 4 or len(set(identities)) != 4:
@@ -469,15 +470,25 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
         eq(result_path("omitted-weight","/requiredClosureRejected"),True),
         eq(result_path("omitted-weight","/requiredClosureUnchanged"),False),
         compare(result_path("e08-before","/closureDigest"),result_path("omitted-weight","/baselineClosureDigest"))]
+    roles=["taxonomy","recognition"]
+    extras={}
+    truth={"candidateOrder":identities,"frontier":frontier,"missingOwnedWeight":weight_digest}
+    worked={key:"indexed_exhaustive_equivalence" for key in
+            ("actual_deleted_disposable_state","reconstructed_postings","owned_weight_deletion_rejected","empty_store_closure")}
+    if graph_replay is not None:
+        from .d20_graph_replay import KEY, ORIGINAL, checks as graph_checks, extend, graph_scope, reader_policy
+        scoped=graph_scope(graph_replay,recognition,taxonomy,frontier)
+        steps=extend(steps,scoped)
+        roles.extend(scoped["roles"])
+        extras={KEY:True,"outputObservations":{"candidate":{ORIGINAL:reader_policy(scoped)}}}
+        truth["D20Graph"]=scoped
+        checks+=graph_checks()
+        worked["unchanged_graph_calls"]="indexed_exhaustive_equivalence"
     instruments = {
         "indexed_exhaustive_equivalence":exact_measure("indexed_exhaustive_equivalence","",checks+closure,
             export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)}
-    return {"fixture":"D20", "request":{"experiments":{"candidate":recipe(steps,["taxonomy","recognition"])}},
-            "truth":{"candidateOrder":identities,"frontier":frontier,"missingOwnedWeight":weight_digest},
-            "instruments":instruments, "workedObservations":{
-                "reconstructed_postings":"indexed_exhaustive_equivalence",
-                "owned_weight_deletion_rejected":"indexed_exhaustive_equivalence",
-                "empty_store_closure":"indexed_exhaustive_equivalence"}}
+    return {"fixture":"D20", "request":{"experiments":{"candidate":recipe(steps,roles)},**extras},
+            "truth":truth,"instruments":instruments,"workedObservations":worked}
 
 
 def freeze_shared_task(trial, *, identity, profile, gate, evidence, independent_group, stratum,

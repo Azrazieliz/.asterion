@@ -223,12 +223,28 @@ def clinical_morphology_functions(namespace):
         *[Q("eq",G(record,"/character/"+key),G(pinned,"/"+key)) for key in keys]),
         R(source=R(namespace=G(source,"/namespace"),revision=G(source,"/revision"),operation=G(source,"/operation")),
           receipt=G(V("reply"),"/receipt"),actualMorphology=record,
-          conditioning=R(units=C("m"),frame=G(record,"/frame"),landmarks=G(record,"/landmarks")),
+          conditioning=R(units=C("m"),frame=G(record,"/frame"),landmarks=Map(G(record,"/landmarks"),
+            R(feature=G(V("landmark"),"/feature"),
+              triangleMetres=R(units=C("m"),coordinates=G(V("landmark"),"/triangleMetres")),
+              barycentricEnclosure=R(units=C("1"),bounds=G(V("landmark"),"/barycentricEnclosure"))),"landmark")),
           independentlyOriginatedArtworkVerified=C(False)), "K01-clinical-uncertain-landmarks-not-a-raster-or-a-mesh"))
     body=L([("source",G(request,"/clinicalMorphologySource",C(None))),("spec",G(request,"/clinicalMorphology",C(None))),
         ("pair",Require(Q("eq",Q("eq",source,C(None)),Q("eq",spec,C(None))),C(True),"complete-clinical-morphology-cooperation"))],
         T(Q("eq",source,C(None)),C(None),bound))
     return {"visual.clinical.morphology":{"parameters":["request"],"body":body}}
+
+
+def clinical_decoder_binding(namespace, mechanism, clinical, inputs, reply):
+    """Retain the actual local decoder binding, not a quality certificate."""
+    digest = lambda domain, value: {"op":"digest","domain":domain,"value":value}
+    return T(Q("eq",clinical,C(None)),C(None),Require(Both(
+        Q("eq",G(reply,"/namespace"),C(namespace)),Q("eq",G(reply,"/mechanism"),C(mechanism)),
+        Q("eq",Len(G(reply,"/revision")),C(64)),Q("ne",G(reply,"/receipt",C(None)),C(None))),
+        R(namespace=G(reply,"/namespace"),revision=G(reply,"/revision"),mechanism=G(reply,"/mechanism"),
+            encodedInputDigest=digest("E01-clinical-typed-drawing-input/v1",inputs),
+            decoderReceiptDigest=digest("E01-clinical-drawing-receipt/v1",G(reply,"/receipt")),
+            proposalsDigest=digest("E01-clinical-drawing-native-proposals/v1",G(reply,"/result/values")),
+            independentArtworkAcceptance=C("pending")),"actual-local-owned-drawing-decoder-for-clinical-materialization"))
 
 
 def visual_knowledge_bindings(inputs):

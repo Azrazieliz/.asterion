@@ -82,6 +82,37 @@ public final class NexusCorpusStorageBudgetTest extends AndroidTestCase {
         }
     }
 
+    public void testSelectedProjectionChecksAggregateBeforeDelivery()throws Exception{
+        long grant=16L<<20;
+        try(NexusCorpusStore ignored=new NexusCorpusStore(getContext(),file,grant)){}
+        char[] chars=new char[1100*1024];java.util.Arrays.fill(chars,'x');
+        String padding=new String(chars);
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
+            db.execSQL("INSERT INTO snapshots(id,pin,query_digest) VALUES('fixture-snapshot','{}','fixture')");
+            db.execSQL("INSERT INTO observed_runs(id,collection_id,collection_policy,authority_epoch) VALUES('fixture-run','fixture','[]','fixture')");
+            db.execSQL("INSERT INTO observed_admissions(run,snapshot,revision,next_observed,selected_count,chain,complete) VALUES('fixture-run','fixture-snapshot','fixture',3,3,'fixture',1)");
+            for(int ordinal=0;ordinal<3;ordinal++){
+                String id="selected-"+ordinal;
+                String payload=new JSONObject().put("assetId",id).put("padding",ordinal<2?padding:"").toString();
+                db.execSQL("INSERT INTO assets(snapshot,id,ordinal,payload) VALUES('fixture-snapshot',?,?,?)",new Object[]{id,ordinal,payload});
+                db.execSQL("INSERT INTO observed_selection(run,snapshot,ordinal,asset) VALUES('fixture-run','fixture-snapshot',?,?)",new Object[]{ordinal,id});
+            }
+        }
+        try(NexusCorpusStore store=new NexusCorpusStore(getContext(),file,grant)){
+            try{
+                store.withSelectedAssets("fixture-run","fixture-snapshot",0,2,page->{
+                    fail("Over-budget aggregate selection reached the native page consumer");
+                    return null;
+                });
+                fail("An aggregate retained selection over the byte ceiling was admitted");
+            }catch(IOException expected){
+                assertTrue(expected.getMessage().contains("bounded retained metadata page"));
+            }
+            assertEquals("selected-2",store.withSelectedAssets("fixture-run","fixture-snapshot",2,1,
+                page->page.getJSONObject(0).getString("assetId")));
+        }
+    }
+
     public void testSamePathCannotOpenUnderSecondGrantWhileOwned()throws Exception{
         try(NexusCorpusStore ignored=new NexusCorpusStore(getContext(),file,GRANT)){
             try(NexusCorpusStore unexpected=new NexusCorpusStore(getContext(),file,GRANT*2)){

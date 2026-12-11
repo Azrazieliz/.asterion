@@ -393,6 +393,7 @@ impl NativeSession{
                 }
             }
         }
+        observation::check_native_exact_coverage(&plan)?;
         for key in ["descriptionWeight","workWeight","lossWeight","minimumGain","minimumLossGain"]{
             if finite(&plan["development"][key])?<0.0{return Err("E_EVALUATION: negative frozen development criterion".into());}
         }
@@ -469,7 +470,7 @@ impl NativeSession{
             if state["phase"]=="published"{return Err("E_STATE: published learning uses explicit guarded rollback, not cancellation".into());}
             state["phase"]=json!("cancelled");state["pending"]=json!("retained previous operational revision");
         }else if operation=="advance"{
-            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"cancelled")){return summary_bounded(&work,&state,b);}
+            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"deferred-evidence"|"cancelled")){return summary_bounded(&work,&state,b);}
             if state["baseline"]!=self.source.revision()&&state["candidate"]["revision"]!=self.source.revision(){return Err("E_REBASE_REQUIRED: learning owner revision changed".into());}
             let(plan,pin)=self.cycle_plan(&configuration,b)?;if pin!=state["planDigest"]||plan!=state["plan"]{return Err("E_REBASE_REQUIRED: frozen independent plan changed".into());}
             self.advance_learning(&work,&configuration,&plan,&mut state,b,cancel)?;
@@ -564,8 +565,16 @@ impl NativeSession{
                 let signed=self.cycle_authority(configuration,plan,state,"signBatch",b,json!({"batch":batch}))?;
                 let mut batch=batch;batch["signature"]=signed["proof"].clone();
                 let review=self.cycle_authority(configuration,plan,state,"evaluate",b,json!({"batch":batch}))?;
-                state["phase"]=json!(if review["review"]["body"]["decision"]["status"]=="eligible_for_authorized_atomic_promotion"{"promotion"}else{"rejected"});
-                state["review"]=review;
+                let decision=&review["review"]["body"]["decision"];
+                let phase=if decision["status"]=="eligible_for_authorized_atomic_promotion"{"promotion"}
+                    else if decision["status"]=="retain_previous_revision"&&
+                        decision["disposition"]=="deferred_for_insufficient_independent_evidence"&&
+                        review["review"]["body"]["retiredToDevelopment"]==true{
+                        state["pending"]=json!({"reason":"insufficient independent evidence without a measured release failure",
+                            "baselinePreserved":true,"allocationRetired":true,"requiresNewIndependentlyAuthorizedAllocation":true});
+                        "deferred-evidence"
+                    }else{"rejected"};
+                state["phase"]=json!(phase);state["review"]=review;
             }
             "promotion"=>{self.learning_promote(work,configuration,plan,state,b,&cancel)?;}
             other=>return Err(format!("E_STATE: unknown retained learning phase {other}").into()),

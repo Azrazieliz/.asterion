@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from ..knowledge_motion import _rational
-from ..knowledge_providers import (C,V,I,G,A,Q,R,L,At,List,Len,Require,Program,Both,ordinary_contract)
+from ..knowledge_providers import (C,V,I,G,A,Q,R,L,At,List,Len,Map,Require,Program,Both,ordinary_contract)
 from .contracts import OwnedFault
 from .package import native_dispatch_body, construct_digest
 from .production_native import scoped_request
@@ -58,13 +58,23 @@ def owned_program(variant):
         id=G(motion,"/object"),inputs=R(times=List(present_time),start=C(0),end=C(2),receiver=C(None),
          correspondence=C(None),receiverState=C(None),correspondenceState=C(None),
          drivers=List(I("/driver")),periods=C(None)))}
-    k,p,t=map(_vector,(I("/axis"),I("/point"),I("/translation")))
+    k,t=map(_vector,(I("/axis"),I("/translation")))
     posed=_vector(V("rotated"))
-    apply=L([("rotated",_rotate(k,p,variant))],R(
+    def transform(point):
+        return L([("rotated",_rotate(k,_vector(Require(Q("eq",Len(point),C(3)),point,
+                    "D19-three-axis-portable-point")),variant))],R(
+            position=List(*(_sum(x,z) for x,z in zip(posed,t,strict=True))),
+            velocity=List(*(_mul(component,V("rate")) for component in _cross(k,posed)))))
+    # Share the actual K06 phase, derivative and trigonometric terms across
+    # every element. No separate call/rebinding for each point and no
+    # external numerical provider needed for the portable batch.
+    points=G(I(),"/points",C([]))
+    apply=L([("primary",transform(I("/point")))],R(
         source=R(namespace=G(motion,"/namespace"),revision=G(motion,"/revision"),
                  object=G(motion,"/object"),lease=G(motion,"/lease")),
-        phase=I("/phase"),role=I("/role"),position=List(*(_sum(x,z) for x,z in zip(posed,t,strict=True))),
-        velocity=List(*(_mul(component,V("rate")) for component in _cross(k,posed)))))
+        phase=I("/phase"),role=I("/role"),position=G(V("primary"),"/position"),velocity=G(V("primary"),"/velocity"),
+        pointTransforms=Map(Require(Q("le",Len(points),C(128)),points,"D19-bounded-portable-point-batch"),
+                            transform(V("pointInput")),"pointInput")))
     validate=Both(*(Q("eq",Len(I("/"+field)),C(3)) for field in ("axis","point","translation")),
                   Q("gt",I("/angleLimitRadians"),C(0.)),
                   Q("eq",I("/role"),C("hinge")),Q("eq",present_time,phase_time))
@@ -104,8 +114,8 @@ def d19_publication_request(configuration, expected, target, variant):
     except (ValueError,TypeError,AttributeError) as error:
         raise OwnedFault("incomplete_worked_fixture","D19 must sign distinct owned native mechanism and program identities") from error
     contract=ordinary_contract("animation","d19-hinge-transform",
-        ["motion","driver","time","phase","axis","point","translation","angleLimitRadians","role"],
-        ["source","phase","role","position","velocity"])
+        ["motion","driver","time","phase","axis","point","translation","angleLimitRadians","role","points"],
+        ["source","phase","role","position","velocity","pointTransforms"],nullable=["points"])
     # Both editions publish one identical calibrated positive error law. The
     # independent evaluator may enroll narrower bounds, never wider ones.
     contract["fidelity"]={name:{"lower":{"numerator":0,"denominator":1},

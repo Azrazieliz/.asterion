@@ -11,7 +11,7 @@ from .contracts import OwnedFault
 from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Len,Merge,Concat,Both,Either,Require,Entries,Obj,Program
 from .production_native import uuid_functions,value_functions,native_invocation,native_result,scoped_request
 from .construction_native import native_functions,condition_bindings
-from .visual_knowledge_native import visual_knowledge_functions,clinical_morphology_functions
+from .visual_knowledge_native import visual_knowledge_functions,clinical_morphology_functions,clinical_decoder_binding
 from .illustration_native import drawing_profile,drawing_functions
 from .visual_tiling_native import _request
 
@@ -54,8 +54,11 @@ def drawing_task_program(namespace,plan,operations):
                 R(base=G(V("visual_knowledge"),"/native"),clinicalMorphology=G(V("clinicalMorphology"),"/conditioning"))),
             G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
         ("encoded",Merge(V("encoded"),R(context=G(V("construction_context"),"/context"),mask=G(V("construction_context"),"/mask")))),
-        ("decoded",invoke("drawing",R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))))],
-        Merge(V("decoded"),R(sourceNativeConstruction=G(V("construction_context"),"/retained"))))
+        ("decoderInputs",R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))),
+        ("decoderReply",native_invocation(namespace,entries["drawing"],V("decoderInputs"))),
+        ("clinicalDecoderBinding",clinical_decoder_binding(namespace,entries["drawing"],V("clinicalMorphology"),V("decoderInputs"),V("decoderReply")))],
+        Merge(G(V("decoderReply"),"/result"),R(sourceNativeConstruction=G(V("construction_context"),"/retained"),
+            clinicalDecoderBinding=V("clinicalDecoderBinding"))))
     supplied=G(request,"/nativeDrawing",C(None))
     initial=L([("visual_knowledge",Call("visual.knowledge",request)),
         ("clinicalMorphology",Call("visual.clinical.morphology",request)),
@@ -71,7 +74,8 @@ def drawing_task_program(namespace,plan,operations):
             G(V("decoded"),"/values"),"complete-bounded-actual-drawing-proposal-domain"))],
         R(schema=C("asterion.analytic-drawing-task-state/1"),phase=C("candidate"),candidate=C(0),proposals=V("proposals"),trials=C([]),
             sourceNativeConstruction=G(V("decoded"),"/sourceNativeConstruction"),knowledgeCooperation=G(V("visual_knowledge"),"/retained"),
-            clinicalMorphologyEvidence=V("clinicalMorphology"),current=C(None),native=C(None),chosen=C(None),styleInvocation=C(None),authority=C([])))
+            clinicalMorphologyEvidence=V("clinicalMorphology"),clinicalDecoderBinding=G(V("decoded"),"/clinicalDecoderBinding",C(None)),
+            current=C(None),native=C(None),chosen=C(None),styleInvocation=C(None),authority=C([])))
     define("initialize",[],initial)
     editable_valid=T(Q("eq",V("editable"),C(None)),C(True),Both(Q("eq",Len({"op":"unique","value":V("editable")}),Len(V("editable"))),
         Q("eq",Len(Filter(V("editable"),Q("in",V("item"),Map(G(V("candidateState"),"/parameters"),G(V("parameter"),"/id"),"parameter")))),Len(V("editable")))))
@@ -162,6 +166,7 @@ def drawing_task_program(namespace,plan,operations):
     construction=R(native=G(state,"/native"),trials=G(state,"/trials"),selected=G(state,"/chosen"),styleInvocation=G(state,"/styleInvocation"),authorityInvocations=G(state,"/authority"),
         sourceNativeConstruction=G(state,"/sourceNativeConstruction"),knowledgeCooperation=G(state,"/knowledgeCooperation"),
         clinicalMorphologyEvidence=G(state,"/clinicalMorphologyEvidence",C(None)),
+        clinicalDecoderBinding=G(state,"/clinicalDecoderBinding",C(None)),
         protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending"),continuationScope=V("scope"))
     final=native_result("E01",namespace,plan,payload=Merge(G(state,"/native"),R(native2D=C(True),analyticConstruction=C(True),independentOutputVerification=C("pending"))),
         construction=Merge(construction,R(nativeCharacterAttribution=V("nativeCharacterAttribution"))),

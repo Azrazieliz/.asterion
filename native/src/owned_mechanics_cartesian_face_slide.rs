@@ -1792,6 +1792,33 @@ mod future_sustained_friction{
         assert!(actual.iter().all(|row|row["chosenOriginalCorner"]==2&&
             row["independentlyVerifiedResolvedSweep"]["completeContinuousCoverage"]==true));
         assert_eq!(first["continuousVerification"]["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],true);
+        // Keep the exact independently observed reactions, but express the
+        // first body inertia as M_xx = 1 + z². At its actual seated path
+        // z = dz/dt = 0, not at every possible original configuration.
+        budget.with_live_scope(|b|->Result<()>{
+            let mut variable=input.clone();variable.as_object_mut().unwrap().remove("inverseMass");
+            let mut coupled=program.clone();
+            coupled["forceSolve"]=json!({"maximumIterations":8,"residualTolerance":1e-8,"relaxation":1.});
+            let constant=|v:f64|json!({"op":"constant","value":v});
+            let z=json!({"op":"coordinate","index":1});
+            let inertia=json!({"op":"add","args":[constant(1.),{"op":"mul","args":[z.clone(),z]}]});
+            variable["massMatrix"]=json!({"entries":[
+                [inertia,constant(0.),constant(0.),constant(0.)],
+                [constant(0.),constant(1.),constant(0.),constant(0.)],
+                [constant(0.),constant(0.),constant(1.),constant(0.)],
+                [constant(0.),constant(0.),constant(0.),constant(1.)]]});
+            variable["stateScale"]=json!(vec![1.;8]);variable["forceScale"]=json!(vec![1.;4]);
+            let solved=super::super::execute(&coupled,&variable,b,&cancellation)?;
+            assert_eq!(solved["converged"],true);
+            let actual=&solved["integration"]["originalSweptFocalSelection"];
+            assert_eq!(actual["originalFreePreviewLaw"],"original-configuration-inertia-first-free-iterate");
+            assert!(actual["selectedFiniteRelations"].as_array().unwrap().iter().all(|row|
+                row["chosenOriginalCorner"]==2&&row["resolvedCompressiveLoadThroughout"]==true));
+            let proof=&solved["continuousVerification"]["continuousManifoldForceBalance"];
+            assert_eq!(proof["solverMultipliersUsed"],false);
+            assert_eq!(proof["loadedFiniteCoulombProved"],true);
+            Ok(())
+        })?;
         input["state"]=first["state"].clone();
         input["time"]=json!(0.25);input["clock"]=json!({"start":clock(1,4),"end":clock(1,2),"units":"s"});
         program["operation"]=json!("constrained-step-stage");

@@ -26,6 +26,7 @@ RAW_STAGES={"before":("predecessor","motion"),"after":("animation","motion"),"un
 ATTACHMENTS=("before","after","unfamiliar","adverse","history")
 _KNOWN_PHASE={"numerator":1,"denominator":8}
 _KNOWN_TIME={"numerator":1,"denominator":4}
+_KNOWN_BATCH=((.40,0.,0.),(0.,.20,0.),(.08,-.13,.11),(0.,0.,.15))
 _PINS=("namespace","revision","signedManifestChunk","closureDigest")
 
 
@@ -109,6 +110,8 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
         scope=dict(operation=sources[role]["operation"],object=_ref(actual,"/records/0/id"),
                    **{key:_ref(attach,"/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")})
         inputs={**deepcopy(unfamiliar if role=="unfamiliar" else known),"motion":scope}
+        if stage in ("before","after","history"):
+            inputs["points"]=[list(row) for row in _KNOWN_BATCH]
         for key in ("phase","time"):
             clock=rational(inputs[key])
             inputs[key]={"numerator":clock.numerator,"denominator":clock.denominator}
@@ -125,10 +128,14 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
     enrolled={"sources":deepcopy(sources),"scope":{role:{key:pin[key] for key in _PINS} for role,pin in sources.items()},
               "operation":operation,"adverseError":adverse_error,"adverseRole":adverse_role,
               "adverseTemplate":deepcopy(stages["adverse"][0]["request"]),
+              "knownBatchPoints":[list(row) for row in _KNOWN_BATCH],
               "positionTolerance":reference["maximumPositionError"],"velocityTolerance":reference["maximumVelocityError"],
               "equationTolerances":deepcopy(equation_tolerances)}
     checks={
         "compatible_replacement":[_assert("/actualSignedMechanismReplacement/actualNativeDispatchComparisons","equal",literal=4),
+                                  _assert("/d19IndependentlyMeasuredBatchPoints","equal",literal=len(_KNOWN_BATCH)),
+                                  _assert("/maximumBatchPositionErrorMetres","less-or-equal",truth="/positionTolerance"),
+                                  _assert("/maximumBatchVelocityErrorMetresPerSecond","less-or-equal",truth="/velocityTolerance"),
                                   _assert("/actualSignedOperation","equal",truth="/operation"),
                                   _assert("/positionError","less-or-equal",truth="/positionTolerance"),
                                   _assert("/velocityError","less-or-equal",truth="/velocityTolerance"),
@@ -228,8 +235,37 @@ def observe_d19_enrollment(native,report,enrolled,budget):
                 or any(actual.get(key)!=source[key] for key in ("namespace","revision","object","lease"))):
             _fail("rebound Motion output must match the one exact genuine native lease receipt")
         actual_sources[stage]={key:closure_pins[clip][key] for key in _PINS}
+    # Recompute the fixed 3D point batch without calling either E04
+    # implementation. Check every signed arm and exact historical repetition.
+    points=enrolled.get("knownBatchPoints")
+    if points!=[list(row) for row in _KNOWN_BATCH]:
+        _fail("exact independently frozen portable batch scope differs")
+    phase=float(rational(_KNOWN_PHASE))
+    theta=.1*math.sin(2*math.pi*phase)
+    rate=.1*math.pi*math.cos(2*math.pi*phase)
+    c,s=math.cos(theta),math.sin(theta)
+    raw={}
+    max_batch_pos=max_batch_vel=0.
+    from .wp04_replacement_observation import vector,vec_error
+    for stage in ("before","after","history"):
+        actual=steps[stage]["result"]["result"].get("pointTransforms")
+        if not isinstance(actual,list) or len(actual)!=len(points):
+            _fail("actual E04 ordinary invocation did not produce the complete portable point batch")
+        raw[stage]=actual
+        for (x,y,z),sample in zip(points,actual,strict=True):
+            budget.charge(work=64)
+            if not isinstance(sample,dict) or set(sample)!={"position","velocity"}:
+                _fail("one actual retained batch sample has no position and derivative")
+            px,py=c*x-s*y,s*x+c*y
+            max_batch_pos=max(max_batch_pos,vec_error(vector(sample["position"]),(px,py,z)))
+            max_batch_vel=max(max_batch_vel,vec_error(vector(sample["velocity"]),(-py*rate,px*rate,0.)))
+    if (raw["before"]!=raw["history"] or max_batch_pos>enrolled["positionTolerance"]
+            or max_batch_vel>enrolled["velocityTolerance"]):
+        _fail("actual portable batch disagrees with independent positions, derivatives, or exact historical replay")
     actual_after=steps["after"]["result"]["result"]
     return report|{"actualNativeSignedScope":closure_pins,"actualSignedOperation":signed["operation"],
+        "d19IndependentlyMeasuredBatchPoints":len(points),"maximumBatchPositionErrorMetres":max_batch_pos,
+        "maximumBatchVelocityErrorMetresPerSecond":max_batch_vel,
         "actualSignedContractFidelity":signed_fidelity,
         "actualUnfamiliarSource":actual_sources["unfamiliar"],"actualRejectedIncompatibleRole":rejected_role,
         "retargeted_tip_metres":actual_after["position"],
