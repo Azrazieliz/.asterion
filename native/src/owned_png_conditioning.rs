@@ -566,6 +566,50 @@ fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],ou
     projection.finish(b,c)
 }
 
+/// Decode a checked APNG frame's virtual still PNG view directly into its
+/// compositor. Adam7 visits each sample at its actual frame-local location.
+pub(super) fn visit_apng_frame_codes(source:&mut impl ImageByteSource,maximum:usize,extent:[u32;2],
+    b:&mut Budget,c:&AtomicBool,
+    mut emit:impl FnMut(usize,usize,[u8;4],&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
+    b.with_live_scope(|b|{
+        b.reserve(128<<10)?;
+        let header=Header::parse(source,maximum,b,c)?;
+        if header.orientation!=1||[header.width,header.height]!=extent.map(|v|v as usize){
+            return Err("E_INTEGRITY: APNG frame PNG view differs from its verified rectangle".into());
+        }
+        let max_row=row_bytes(header.width,header.samples,header.depth)?;
+        b.reserve(u64::try_from(amount(max_row,2)?)?.checked_add(512<<10).ok_or("E_LIMIT: APNG PNG scanline workspace")?)?;
+        let mut current=filled(max_row,0u8)?;let mut previous=filled(max_row,0u8)?;
+        let bpp=checked_add(amount(header.samples,header.depth)?,7)?/8;
+        let mut stream=Inflate::new(source)?;
+        let plain=[(0usize,0usize,1usize,1usize)];
+        let passes=if header.interlaced{ADAM7.as_slice()}else{plain.as_slice()};
+        let mut covered=0usize;
+        for &(sx,sy,dx,dy) in passes{
+            let pw=pass_count(header.width,sx,dx);let ph=pass_count(header.height,sy,dy);
+            if pw==0||ph==0{continue;}
+            let len=row_bytes(pw,header.samples,header.depth)?;previous[..len].fill(0);
+            let work=u64::try_from(len)?.checked_mul(24)
+                .and_then(|v|v.checked_add(u64::try_from(pw).ok()?.checked_mul(16)?)).ok_or("E_LIMIT: APNG scanline work")?;
+            for py in 0..ph{
+                b.charge(work,c)?;
+                let mut filter=[0u8;1];stream.exact(&mut filter,b,c)?;stream.exact(&mut current[..len],b,c)?;
+                unfilter(filter[0],&mut current[..len],&previous[..len],bpp)?;
+                for px in 0..pw{
+                    if px%2048==0{b.charge(0,c)?;}
+                    let codes=header.rgba16(&current[..len],px)?.map(|v|((u32::from(v)+128)/257)as u8);
+                    emit(sx+px*dx,sy+py*dy,codes,b,c)?;
+                }
+                std::mem::swap(&mut current,&mut previous);
+            }
+            covered=checked_add(covered,amount(pw,ph)?)?;
+        }
+        stream.finish(header.compressed,b,c)?;
+        if covered!=amount(header.width,header.height)?{return Err("E_INTEGRITY: complete APNG frame coverage".into());}
+        Ok(())
+    })
+}
+
 /// Visit actual exact RGBA codes in native row-major presentation order.
 /// Adam7 and nonidentity EXIF may not feed ordered support runs directly;
 /// those sources keep their separately bounded exact tile route.

@@ -23,12 +23,66 @@ fn original_crc(source:&mut impl ImageByteSource,kind:&[u8;4],start:usize,len:us
         b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: original PNG checksum work")?,c)?;crc_update(&mut crc,&scratch[..n]);at+=n;}
     Ok(!crc)
 }
-fn append_chunk(out:&mut Vec<u8>,kind:&[u8;4],source:&mut impl ImageByteSource,start:usize,len:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
-    let end=out.len().checked_add(len).and_then(|n|n.checked_add(12)).ok_or("E_LIMIT: reconstructed original PNG extent")?;
-    if end>out.capacity(){return Err("E_BUDGET: reconstructed original PNG exceeds exact frame grant".into());}
-    out.extend_from_slice(&u32::try_from(len)?.to_be_bytes());out.extend_from_slice(kind);
-    let at=out.len();out.resize(at+len,0);source.read_at(start,&mut out[at..])?;
-    let crc=checksum(kind,&out[at..],b,c)?;out.extend_from_slice(&crc.to_be_bytes());Ok(())
+// APNG chunks have already passed the original container's CRC and
+// sequence checks. Expose a temporary regular PNG view over the exact
+// original payload ranges, without materializing its compressed bytes.
+struct FrameChunk{at:usize,source:usize,len:usize,head:[u8;8],crc:[u8;4]}
+struct FramePng<'a,S>{source:&'a mut S,prefix:[u8;33],ranges:Vec<FrameChunk>,terminal:usize,length:usize}
+impl<'a,S:ImageByteSource> FramePng<'a,S>{
+    fn new(source:&'a mut S,ihdr:&[u8;13],global:&[([u8;4],usize,usize)],data:&[(usize,usize)],
+        metadata_limit:usize,encoded_limit:usize,scratch:&mut [u8],b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let count=global.len().checked_add(data.len()).ok_or("E_LIMIT: virtual APNG range count")?;
+        if amount(count,std::mem::size_of::<FrameChunk>())?>metadata_limit{
+            return Err("E_BUDGET: virtual APNG frame index");
+        }
+        let mut length=45usize;
+        for len in global.iter().map(|&(_,_,n)|n).chain(data.iter().map(|&(_,n)|n)){
+            length=length.checked_add(len).and_then(|n|n.checked_add(12)).ok_or("E_LIMIT: virtual APNG frame extent")?;
+        }
+        if length>encoded_limit{return Err("E_BUDGET: complete reconstructed APNG encoded frame".into());}
+        let mut prefix=[0u8;33];prefix[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        prefix[8..12].copy_from_slice(&13u32.to_be_bytes());prefix[12..16].copy_from_slice(b"IHDR");
+        prefix[16..29].copy_from_slice(ihdr);prefix[29..].copy_from_slice(&checksum(b"IHDR",ihdr,b,c)?.to_be_bytes());
+        let mut at=prefix.len();let mut ranges=vector(count,b)?;
+        for (kind,source_at,len) in global.iter().copied().chain(data.iter().map(|&(at,n)|(*b"IDAT",at,n))){
+            let mut head=[0u8;8];head[..4].copy_from_slice(&u32::try_from(len)?.to_be_bytes());head[4..].copy_from_slice(&kind);
+            let crc=original_crc(source,&kind,source_at,len,scratch,b,c)?.to_be_bytes();
+            ranges.push(FrameChunk{at,source:source_at,len,head,crc});
+            at=at.checked_add(len).and_then(|n|n.checked_add(12)).ok_or("E_LIMIT: virtual APNG range")?;
+        }
+        if at.checked_add(12)!=Some(length){return Err("E_INTEGRITY: virtual APNG range coverage".into());}
+        Ok(Self{source,prefix,ranges,terminal:at,length})
+    }
+}
+impl<S:ImageByteSource> ImageByteSource for FramePng<'_,S>{
+    fn len(&self)->usize{self.length}
+    fn read_at(&mut self,mut at:usize,mut out:&mut[u8])->Result<()>{
+        if at.checked_add(out.len()).is_none_or(|end|end>self.length){
+            return Err("E_RANGE: virtual APNG frame bytes".into());
+        }
+        const IEND:[u8;12]=[0,0,0,0,b'I',b'E',b'N',b'D',0xae,0x42,0x60,0x82];
+        while !out.is_empty(){
+            let take=if at<self.prefix.len(){
+                let bytes=&self.prefix[at..];let n=out.len().min(bytes.len());out[..n].copy_from_slice(&bytes[..n]);n
+            }else if at>=self.terminal{
+                let bytes=&IEND[at-self.terminal..];let n=out.len().min(bytes.len());out[..n].copy_from_slice(&bytes[..n]);n
+            }else{
+                let i=self.ranges.partition_point(|entry|entry.at<=at).checked_sub(1).ok_or("E_INTEGRITY: virtual APNG index")?;
+                let entry=&self.ranges[i];let within=at-entry.at;
+                if within<8{
+                    let bytes=&entry.head[within..];let n=out.len().min(bytes.len());out[..n].copy_from_slice(&bytes[..n]);n
+                }else if within-8<entry.len{
+                    let body=within-8;let n=out.len().min(entry.len-body);
+                    self.source.read_at(entry.source.checked_add(body).ok_or("E_LIMIT: virtual APNG payload")?,&mut out[..n])?;n
+                }else{
+                    let bytes=&entry.crc[within-8-entry.len..];let n=out.len().min(bytes.len());out[..n].copy_from_slice(&bytes[..n]);n
+                }
+            };
+            if take==0{return Err("E_INTEGRITY: virtual APNG byte coverage".into());}
+            at+=take;out=&mut out[take..];
+        }
+        Ok(())
+    }
 }
 
 struct OriginalGif<'a,S>{source:&'a mut S,at:usize}
@@ -217,7 +271,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
     b.reserve(metadata_used as u64)?;
     let mut display_extent=None;
     let mut finish=|source:&mut _,control:Control,data:&mut Vec<(usize,usize)>,canvas:&mut RgbaImage,header:&[u8;13],
-        global:&Vec<([u8;4],usize,usize)>,controls:&mut Vec<Control>,orientation:u16,b:&mut Budget|->Result<()>{
+        global:&Vec<([u8;4],usize,usize)>,controls:&mut Vec<Control>,orientation:u16,scratch:&mut [u8],b:&mut Budget|->Result<()>{
         if data.is_empty()||controls.len()>=maximum{return Err("E_TYPE: actual APNG frame data/count".into());}
         let pixels=usize::try_from(u64::from(canvas.width())*u64::from(canvas.height()))?;
         if controls.len().checked_add(1).and_then(|n|n.checked_mul(pixels)).is_none_or(|value|value>maximum_pixels){
@@ -227,25 +281,22 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
             ||control.y.checked_add(control.height).is_none_or(|n|n>canvas.height())||control.dispose>2||control.blend>1{
             return Err("E_TYPE: actual APNG frame rectangle/control".into());
         }
-        let mut encoded_size=45usize; // signature, IHDR and IEND
-        for (_,_,length) in global{encoded_size=encoded_size.checked_add(length.checked_add(12).ok_or("E_LIMIT: APNG ancillary chunk")?).ok_or("E_LIMIT: reconstructed APNG frame")?;}
-        for (_,length) in data.iter(){encoded_size=encoded_size.checked_add(length.checked_add(12).ok_or("E_LIMIT: APNG data chunk")?).ok_or("E_LIMIT: reconstructed APNG frame")?;}
-        if encoded_size>encoded_limit{return Err("E_BUDGET: complete reconstructed APNG encoded frame".into());}
-        b.reserve(encoded_size as u64)?;
-        let mut encoded=Vec::with_capacity(encoded_size);encoded.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-        let mut ihdr=*header;ihdr[..4].copy_from_slice(&control.width.to_be_bytes());ihdr[4..8].copy_from_slice(&control.height.to_be_bytes());
-        png_chunk(&mut encoded,b"IHDR",&ihdr,b,c)?;
-        for(kind,start,length)in global{append_chunk(&mut encoded,kind,source,*start,*length,b,c)?;}
-        for(start,length)in data.iter(){append_chunk(&mut encoded,b"IDAT",source,*start,*length,b,c)?;}
-        png_chunk(&mut encoded,b"IEND",&[],b,c)?;
-        let image=decode_image(&encoded,image::ImageFormat::Png,maximum_frame,maximum_frame,Some((control.width,control.height)),b,c)?;
         let canvas_bytes=amount(pixels,4)?;
-        let previous=if control.dispose==2{b.reserve(canvas_bytes as u64)?;Some(canvas.clone())}else{None};
-        for y in 0..control.height{
-            b.charge(u64::from(control.width).checked_mul(16).ok_or("E_LIMIT: APNG compositing work")?,c)?;
-            for x in 0..control.width{
-                let source=image.get_pixel(x,y).0;
-                let target=canvas.get_pixel_mut(control.x+x,control.y+y);
+        let mut ihdr=*header;ihdr[..4].copy_from_slice(&control.width.to_be_bytes());ihdr[4..8].copy_from_slice(&control.height.to_be_bytes());
+        let previous=if control.dispose==2{
+            let width=usize::try_from(control.width)?;let height=usize::try_from(control.height)?;
+            let mut saved=vector(amount(width,height)?,b)?;
+            for y in 0..control.height{
+                b.charge(u64::from(control.width),c)?;
+                for x in 0..control.width{saved.push(*canvas.get_pixel(control.x+x,control.y+y));}
+            }
+            Some(saved)
+        }else{None};
+        b.with_live_scope(|b|{
+            let mut frame=FramePng::new(source,&ihdr,global,data,metadata_limit,encoded_limit,scratch,b,c)?;
+            super::png_conditioning::visit_apng_frame_codes(&mut frame,maximum_frame,[control.width,control.height],b,c,|x,y,source,b,c|{
+                b.charge(16,c)?;
+                let target=canvas.get_pixel_mut(control.x+u32::try_from(x)?,control.y+u32::try_from(y)?);
                 if control.blend==0{target.0=source;}
                 else{
                     let sa=u32::from(source[3]);let da=u32::from(target[3]);let alpha=sa*255+da*(255-sa);
@@ -254,8 +305,9 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                     };}
                     target[3]=((alpha+127)/255)as u8;
                 }
-            }
-        }
+                Ok(())
+            })
+        })?;
         reserve_items(controls,1,b)?;
         b.reserve(canvas_bytes as u64)?;
         let frame=if orientation==1{canvas.clone()}else{
@@ -273,9 +325,15 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
             for y in 0..control.height{b.charge(u64::from(control.width),c)?;for x in 0..control.width{
                 canvas.put_pixel(control.x+x,control.y+y,image::Rgba([0,0,0,0]));
             }}
-        }else if let Some(previous)=previous{*canvas=previous;b.release(canvas_bytes as u64);}
-        let image_bytes=amount(usize::try_from(u64::from(image.width())*u64::from(image.height()))?,4)?;
-        drop(image);drop(encoded);data.clear();b.release(image_bytes as u64+encoded_size as u64);Ok(())
+        }else if let Some(previous)=previous{
+            let mut at=0usize;
+            for y in 0..control.height{
+                b.charge(u64::from(control.width),c)?;
+                for x in 0..control.width{canvas.put_pixel(control.x+x,control.y+y,previous[at]);at+=1;}
+            }
+            let bytes=held(&previous)?;drop(previous);b.release(bytes);
+        }
+        data.clear();Ok(())
     };
     while at<length{
         b.charge(1,c)?;
@@ -315,7 +373,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                 expected_sequence=expected_sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;
                 if let Some(control)=current{
                     finish(source,control,&mut data,canvas.as_mut().ok_or("E_TYPE: APNG canvas")?,header.as_ref().ok_or("E_TYPE: APNG header")?,
-                        &global,&mut controls,source_orientation.unwrap_or(1),b)?;
+                        &global,&mut controls,source_orientation.unwrap_or(1),&mut scratch,b)?;
                 }else{default_excluded=idat;}
                 if controls.len()>=declared.ok_or("E_TYPE: APNG declared schedule")?{return Err("E_TYPE: excess actual APNG frame controls".into());}
                 let numerator=u16::from_be_bytes(body[20..22].try_into()?);let denominator=u16::from_be_bytes(body[22..24].try_into()?);
@@ -345,7 +403,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                 if body_len!=0{return Err("E_TYPE: PNG terminal chunk".into());}
                 if let Some(control)=current{
                     finish(source,control,&mut data,canvas.as_mut().ok_or("E_TYPE: APNG canvas")?,header.as_ref().ok_or("E_TYPE: APNG header")?,
-                        &global,&mut controls,source_orientation.unwrap_or(1),b)?;
+                        &global,&mut controls,source_orientation.unwrap_or(1),&mut scratch,b)?;
                 }
                 ended=true;break;
             },

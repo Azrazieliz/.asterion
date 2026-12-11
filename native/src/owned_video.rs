@@ -1571,8 +1571,12 @@ mod tests{
         png_chunk(&mut bytes,b"IDAT",&compressed(red)?,&mut b,&c)?;
         png_chunk(&mut bytes,b"fcTL",&frame_control(1),&mut b,&c)?;
         let mut prefix=Vec::with_capacity(4096);prefix.extend_from_slice(&bytes);
-        let mut data=2u32.to_be_bytes().to_vec();data.extend(compressed(green)?);
+        let compressed_green=compressed(green)?;
+        let split=compressed_green.len()/2;
+        let mut data=2u32.to_be_bytes().to_vec();data.extend(&compressed_green[..split]);
         png_chunk(&mut bytes,b"fdAT",&data,&mut b,&c)?;
+        let mut final_data=3u32.to_be_bytes().to_vec();final_data.extend(&compressed_green[split..]);
+        png_chunk(&mut bytes,b"fdAT",&final_data,&mut b,&c)?;
         png_chunk(&mut bytes,b"IEND",&[],&mut b,&c)?;
         let policy=json!({"maximumFrames":2,"maximumPixels":2,"maximumFramePixels":1,
             "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":65536});
@@ -1589,6 +1593,16 @@ mod tests{
             assert_eq!(a.sub(*z)?.n,0);assert_eq!(ad.unwrap().sub(zd.unwrap())?.n,0);
         }
         assert_eq!(stream_metadata,metadata);assert_eq!(observed,vec![(0,red),(1,green)]);
+        let mut observed_ranges=Vec::new();
+        let (range_clock,range_metadata,range_total,range_extent)=animation_window::apng(
+            &mut SliceSource(&bytes),&policy,&mut Budget::new(1<<20,1<<24),&c,|frame,index,b,_|{
+                observed_ranges.push((index,frame.get_pixel(0,0).0));b.release(4);Ok(())
+            })?;
+        assert_eq!(observed_ranges,observed);assert_eq!(range_extent,(1,1));
+        assert_eq!(range_total,total);assert_eq!(range_metadata,metadata);assert_eq!(range_clock.len(),clock.len());
+        for ((a,ad),(z,zd)) in range_clock.iter().zip(&clock){
+            assert_eq!(a.sub(*z)?.n,0);assert_eq!(ad.unwrap().sub(zd.unwrap())?.n,0);
+        }
         // A bad sequence with a correct CRC is still rejected, even after
         // the first frame was delivered to a streaming observer.
         let mut malformed=prefix;data[..4].copy_from_slice(&3u32.to_be_bytes());
