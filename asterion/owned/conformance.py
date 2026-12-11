@@ -249,7 +249,7 @@ class ActualArtifacts:
             yield bytes(data)
 
 
-def png_schedule(raw, budget):
+def png_schedule(raw, budget, *, maximum_frames=None):
     """Independent PNG/APNG envelope, CRC and exact frame-clock inspection."""
     if raw[:8] != b"\x89PNG\r\n\x1a\n":
         fail("invalid_image", "Actual PNG signature is absent")
@@ -278,6 +278,8 @@ def png_schedule(raw, budget):
             if size != 8 or animation is not None:
                 fail("corrupt_animation", "APNG control count/extent")
             animation = struct.unpack(">II", payload)
+            if maximum_frames is not None and not 0 < animation[0] <= maximum_frames:
+                fail("resource_exhausted", "APNG declared frames exceed the independent frame grant")
         elif kind == b"fcTL":
             if size != 26 or animation is None:
                 fail("corrupt_animation", "APNG frame has no actual animation control")
@@ -288,6 +290,8 @@ def png_schedule(raw, budget):
             duration = Fraction(numerator, denominator or 100)
             if duration <= 0:
                 fail("invalid_clock", "Accepted APNG needs a positive exact frame duration")
+            if maximum_frames is not None and len(frames) >= maximum_frames:
+                fail("resource_exhausted", "Actual APNG frames exceed the independent frame grant")
             frames.append({"duration": [duration.numerator, duration.denominator], "rect": [x, y, width, height], "dispose": disposal, "blend": blend})
         elif kind == b"fdAT":
             if size < 4 or not frames or struct.unpack_from(">I", payload)[0] != next_sequence:

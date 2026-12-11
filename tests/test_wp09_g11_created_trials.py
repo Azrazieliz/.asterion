@@ -98,6 +98,67 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
         with self.assertRaises(OwnedFault):
             frozen_route(request,frozen)
 
+
+    def test_exact_animation_clean_open_rejects_borrowed_sources_and_artifact_alias(self):
+        request, frozen = self.fixture()
+        steps = request["experiments"]["candidate"]["steps"]
+        steps[0]["request"]["request"]["derivative"] = frozen["profile"] = "E04"
+        steps[3] = {"id": "animate", "file": "creator", "kind": "g11CleanAnimation",
+                    "created": {"observedStep": "package", "pointer": ""},
+                    "animation": {"operation": "produce/planar", "inputs": {
+                        "instruction": "Follow a distinct held-out planar motion brief.",
+                        "duration": {"numerator": 1, "denominator": 4}},
+                        "seed": 17, "apngArtifact": "playback", "maximumFrames": 2,
+                        "maximumPixels": 2, "maximumBytes": 4096}}
+        route = frozen_route(request, frozen)
+        self.assertEqual((route["clean"], route["animation"]["apngArtifact"]), ("animate", "playback"))
+        for key in ("nativeArtwork", "motionSources", "nativeInputs"):
+            altered = deepcopy(request)
+            altered["experiments"]["candidate"]["steps"][3]["animation"]["inputs"][key] = [{"ref": "external"}]
+            with self.assertRaises(OwnedFault):
+                frozen_route(altered, frozen)
+        steps[3]["animation"]["apngArtifact"] = "writer"
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, frozen)
+
+    def test_exact_animation_playback_catches_frame_clock_and_invisible_motion(self):
+        from hashlib import sha256
+        from struct import pack
+        import zlib
+        from asterion.owned.g11_clean_animation import independently_observe_playback, native_frame_fingerprints
+
+        def chunk(name, data):
+            return pack(">I", len(data)) + name + data + pack(">I", zlib.crc32(name + data) & 0xFFFFFFFF)
+
+        def apng(samples, delays):
+            header = chunk(b"IHDR", pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            control = chunk(b"acTL", pack(">II", 2, 1))
+            playback = [b"\x89PNG\r\n\x1a\n", header, control]
+            for i, rgba in enumerate(samples):
+                playback.append(chunk(b"fcTL", pack(">IIIIIHHBB", i, 1, 1, 0, 0, *delays[i], 0, 0)))
+                encoded = zlib.compress(b"\0" + rgba)
+                playback.append(chunk(b"IDAT", encoded) if i == 0 else chunk(b"fdAT", pack(">I", 2) + encoded))
+            return b"".join([*playback, chunk(b"IEND", b"")])
+
+        budget = Budget(32 << 20, 1_000_000, 32 << 20)
+        delays = [[1, 8], [1, 8]]
+        animation = {"maximumFrames": 2, "maximumPixels": 2, "inputs": {"duration": {"numerator": 1, "denominator": 4}}}
+        first, second = b"\xff\0\0\xff", b"\0\x80\xff\xff"
+        native = {"shape": [1, 3, 2, 1, 1], "values": [1, -1, -1, 0, -1, 1]}
+        observed = {"width": 1, "height": 1, "frameCount": 2, "nativeDelays": delays,
+                    "nativeRgbaFrameSha256": native_frame_fingerprints(native, 2, 1, 1, budget)}
+        self.assertEqual(observed["nativeRgbaFrameSha256"], [sha256(row).hexdigest() for row in (first, second)])
+        playback = independently_observe_playback(apng([first, second], delays), observed, animation, budget)
+        self.assertEqual(playback["frameRgbaSha256"], observed["nativeRgbaFrameSha256"])
+        with self.assertRaises(OwnedFault):
+            independently_observe_playback(apng([second, first], delays), observed, animation, budget)
+        with self.assertRaises(OwnedFault):
+            independently_observe_playback(apng([first, second], [[1, 16], [3, 16]]), observed, animation, budget)
+        invisible = [first[:3] + b"\0", second[:3] + b"\0"]
+        with self.assertRaises(OwnedFault):
+            independently_observe_playback(apng(invisible, delays),
+                {**observed, "nativeRgbaFrameSha256": [sha256(row).hexdigest() for row in invisible]}, animation, budget)
+
     def test_independent_sound_clock_and_full_interleaved_signal(self):
         budget=Budget(8 << 20, 1_000_000, 8 << 20)
         time=lambda n,d:{"numerator":n,"denominator":d}
