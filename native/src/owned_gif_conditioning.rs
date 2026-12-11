@@ -68,16 +68,21 @@ impl Header{
 /// Sub-block reader retains at most one 255-byte block. All consumed
 /// original bytes (including metadata and terminal padding) enter the digest.
 struct Bits<'a,'s,S>{r:&'a mut Reader<'s,S>,block:[u8;255],at:usize,len:usize,
-    word:u32,used:u8,terminal:bool}
+    word:u32,used:u8,terminal:bool,encoded:usize,maximum:usize}
 impl<'a,'s,S:ImageByteSource> Bits<'a,'s,S>{
-    fn new(r:&'a mut Reader<'s,S>)->Self{Self{r,block:[0;255],at:0,len:0,word:0,used:0,terminal:false}}
+    fn new(r:&'a mut Reader<'s,S>,maximum:usize)->Self{
+        Self{r,block:[0;255],at:0,len:0,word:0,used:0,terminal:false,encoded:0,maximum}
+    }
+    fn refill(&mut self,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if self.terminal{return Ok(());}
+        let n=usize::from(self.r.byte(b,c)?);
+        if n==0{self.terminal=true;return Ok(());}
+        self.encoded=self.encoded.checked_add(n).filter(|n|*n<=self.maximum).ok_or("E_BUDGET: GIF sub-block extent")?;
+        self.r.read(&mut self.block[..n],b,c)?;self.at=0;self.len=n;Ok(())
+    }
     fn octet(&mut self,b:&mut Budget,c:&AtomicBool)->Result<u8>{
-        if self.at==self.len{
-            if self.terminal{return Err("E_TRUNCATED: GIF LZW end code".into());}
-            let n=usize::from(self.r.byte(b,c)?);
-            if n==0{self.terminal=true;return Err("E_TRUNCATED: GIF LZW end code".into());}
-            self.r.read(&mut self.block[..n],b,c)?;self.at=0;self.len=n;
-        }
+        if self.at==self.len{self.refill(b,c)?;}
+        if self.terminal{return Err("E_TRUNCATED: GIF LZW end code".into());}
         let v=self.block[self.at];self.at+=1;Ok(v)
     }
     fn code(&mut self,n:u8,b:&mut Budget,c:&AtomicBool)->Result<usize>{
@@ -85,16 +90,16 @@ impl<'a,'s,S:ImageByteSource> Bits<'a,'s,S>{
         while self.used<n{self.word|=u32::from(self.octet(b,c)?)<<self.used;self.used+=8;}
         let code=self.word&((1u32<<n)-1);self.word>>=n;self.used-=n;Ok(code as usize)
     }
-    fn finish(self,b:&mut Budget,c:&AtomicBool)->Result<()>{
-        // End code stops the actual raster. Remaining sub-block bytes are
-        // still original evidence and must be read and authenticated.
-        if !self.terminal{self.r.skip_blocks(b,c)?;}Ok(())
+    fn finish(mut self,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        // End code stops raster production, not encoded extent accounting.
+        // Consume and bear the same bound on all trailing sub-block bytes.
+        while !self.terminal{self.refill(b,c)?;}Ok(())
     }
 }
-fn lzw<S:ImageByteSource>(r:&mut Reader<'_,S>,minimum:u8,pixels:usize,b:&mut Budget,c:&AtomicBool,
+fn lzw<S:ImageByteSource>(r:&mut Reader<'_,S>,minimum:u8,pixels:usize,maximum:usize,b:&mut Budget,c:&AtomicBool,
     mut emit:impl FnMut(u8,&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
     if !(2..=8).contains(&minimum){return Err("E_MEDIA: GIF LZW minimum code size".into());}
-    let mut bits=Bits::new(r);let clear=1usize<<minimum;let stop=clear+1;let mut next=stop+1;
+    let mut bits=Bits::new(r,maximum);let clear=1usize<<minimum;let stop=clear+1;let mut next=stop+1;
     let mut width=minimum+1;let mut previous=None::<usize>;let mut initialized=false;let mut written=0usize;
     let mut prefix=[0u16;4096];let mut suffix=[0u8;4096];let mut stack=[0u8;4096];
     loop{
@@ -127,7 +132,19 @@ fn lzw<S:ImageByteSource>(r:&mut Reader<'_,S>,minimum:u8,pixels:usize,b:&mut Bud
     if written!=pixels{return Err("E_TRUNCATED: GIF raster pixel count".into());}
     bits.finish(b,c)
 }
-fn interlace_y(mut row:usize,h:usize,interlaced:bool)->Result<usize>{
+/// Decode one authenticated temporal GIF raster from the cursor immediately
+/// after its minimum code size. No encoded or decoded raster is retained.
+pub(super) fn visit_range_gif_indices(source:&mut impl ImageByteSource,at:&mut usize,
+    minimum:u8,pixels:usize,maximum:usize,b:&mut Budget,c:&AtomicBool,
+    emit:impl FnMut(u8,&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
+    b.with_live_scope(|b|{
+        b.reserve(SCRATCH)?;
+        let mut reader=Reader::new(source);reader.at=*at;
+        lzw(&mut reader,minimum,pixels,maximum,b,c,emit)?;
+        *at=reader.at;Ok(())
+    })
+}
+pub(super) fn interlace_y(mut row:usize,h:usize,interlaced:bool)->Result<usize>{
     if !interlaced{return if row<h{Ok(row)}else{Err("E_INTEGRITY: GIF row incidence".into())};}
     for (start,step) in [(0usize,8usize),(4,8),(2,4),(1,2)]{
         let n=if start<h{(h-1-start)/step+1}else{0};
@@ -186,7 +203,7 @@ fn rows<S:ImageByteSource>(r:&mut Reader<'_,S>,head:&Header,b:&mut Budget,c:&Ato
                     if ry<y||ry>=y+h{b.charge(u64::try_from(head.width)?,c)?;sink(ry,&row,b,c)?;}
                 }
                 let minimum=r.byte(b,c)?;let mut at=0usize;
-                lzw(r,minimum,count(w,h)?,b,c,|index,b,c|{
+                lzw(r,minimum,count(w,h)?,usize::MAX,b,c,|index,b,c|{
                     let pixel=palette.pixel(index)?;let col=at%w;
                     row[x+col]=if transparent==Some(index){fill}else{pixel};at+=1;
                     if col==w-1{
@@ -308,7 +325,7 @@ mod future_tests{
         let raw=[3,bits as u8,(bits>>8)as u8,(bits>>16)as u8,0];
         let mut source=SliceSource(&raw);let mut reader=Reader::new(&mut source);
         let mut actual=Vec::new();
-        lzw(&mut reader,2,7,&mut b,&cancel,|v,_,_|{actual.push(v);Ok(())})?;
+        lzw(&mut reader,2,7,usize::MAX,&mut b,&cancel,|v,_,_|{actual.push(v);Ok(())})?;
         assert_eq!(actual,[1,1,1,1,1,1,0]);
         assert_eq!(reader.finish()?,format!("{:x}",Sha256::digest(raw)));
         Ok(())

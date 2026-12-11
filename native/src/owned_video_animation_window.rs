@@ -128,29 +128,37 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,
                 let palette=local.as_deref().or(global.as_deref()).ok_or("E_MEDIA: GIF raster lacks actual color table")?;
                 let control=pending.take().unwrap_or_default();
                 if let Some(index)=control.transparent{gif_color(palette,index)?;}
-                let minimum=source.byte()?;let compressed=source.sub_blocks(encoded_limit,true,b,c)?;
-                let raster_pixels=usize::try_from(u64::from(w)*u64::from(h))?;
-                let indices=gif_lzw(&compressed,minimum,raster_pixels,b,c)?;
-                let allocation=compressed.capacity();drop(compressed);b.release(allocation as u64);
+                let minimum=source.byte()?;
+                let rw=usize::try_from(w)?;let rh=usize::try_from(h)?;
+                let raster_pixels=amount(rw,rh)?;
                 if clocks.is_empty(){
                     let fill=if control.transparent.is_some(){transparent}else{opaque_background.unwrap_or(transparent)};
                     b.charge(pixels as u64,c)?;for pixel in canvas.pixels_mut(){*pixel=fill;}
                 }
-                let previous=if control.disposal==3{b.reserve(canvas_bytes as u64)?;Some(canvas.clone())}else{None};
-                let interlaced=packed&0x40!=0;
-                let passes:&[(u32,u32)]=if interlaced{&[(0,8),(4,8),(2,4),(1,2)]}else{&[(0,1)]};
-                let mut position=0usize;
-                for &(start,step) in passes{
-                    for row in (start..h).step_by(step as usize){
-                        b.charge(u64::from(w)*4,c)?;
-                        for column in 0..w{
-                            let index=indices[position];position+=1;
-                            if control.transparent!=Some(index){canvas.put_pixel(x+column,y+row,gif_color(palette,index)?);}
-                        }
+                // Restore-to-previous needs only the actual frame rectangle.
+                let previous=if control.disposal==3{
+                    let mut saved=vector(raster_pixels,b)?;
+                    for row in y..y+h{
+                        b.charge(u64::from(w),c)?;
+                        for column in x..x+w{saved.push(*canvas.get_pixel(column,row));}
                     }
-                }
+                    Some(saved)
+                }else{None};
+                let interlaced=packed&0x40!=0;
+                let mut position=0usize;let mut target_row=0u32;
+                super::gif_conditioning::visit_range_gif_indices(&mut *source.source,&mut source.at,
+                    minimum,raster_pixels,encoded_limit,b,c,|index,b,c|{
+                        let column=position%rw;
+                        if column==0{
+                            b.charge(u64::from(w)*4,c)?;
+                            target_row=u32::try_from(super::gif_conditioning::interlace_y(position/rw,rh,interlaced)?)?;
+                        }
+                        if control.transparent!=Some(index){
+                            canvas.put_pixel(x+u32::try_from(column)?,y+target_row,gif_color(palette,index)?);
+                        }
+                        position+=1;Ok(())
+                    })?;
                 if position!=raster_pixels{return Err("E_INTEGRITY: GIF interlace coverage".into());}
-                let capacity=indices.capacity();drop(indices);b.release(capacity as u64);
                 reserve_items(&mut clocks,1,b)?;reserve_items(&mut controls,1,b)?;
                 metadata_used=metadata_used.checked_add(1024).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: GIF frame metadata")?;
                 b.reserve(canvas_bytes as u64+1024)?;observe(canvas.clone(),clocks.len(),b,c)?;
@@ -161,7 +169,14 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,
                 if control.disposal==2{
                     let fill=if control.transparent.is_some(){transparent}else{opaque_background.unwrap_or(transparent)};
                     for row in y..y+h{b.charge(u64::from(w),c)?;for column in x..x+w{canvas.put_pixel(column,row,fill);}}
-                }else if let Some(previous)=previous{canvas=previous;b.release(canvas_bytes as u64);}
+                }else if let Some(previous)=previous{
+                    let mut at=0usize;
+                    for row in y..y+h{
+                        b.charge(u64::from(w),c)?;
+                        for column in x..x+w{canvas.put_pixel(column,row,previous[at]);at+=1;}
+                    }
+                    let bytes=held(&previous)?;drop(previous);b.release(bytes);
+                }
             }
             _=>return Err("E_MEDIA: invalid GIF block introducer".into()),
         }
@@ -526,4 +541,35 @@ pub(super) fn ugoira(source:&mut impl ImageByteSource,inputs:&Value,program:&Val
         "pixelSpace":"source-codec-raster-with-explicit-orientation","sourceOrientationsApplied":true,
         "colorProfiles":"retained-in-original-resource; no colorimetric calibration asserted",
         "zeroDelayMeaning":"source-declared-as-fast-as-possible"}),total,dimensions.ok_or("E_MEDIA: no actual archive display frames")?))
+}
+
+#[cfg(test)]
+mod streamed_gif_tests{
+    use super::*;
+    #[test]
+    fn bounded_frame_lzw_restores_only_previous_rectangle_and_checks_trailing_extent()->Result<()>{
+        let mut raw=b"GIF89a\x02\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff".to_vec();
+        raw.extend([0x2c,0,0,0,0,2,0,1,0,0,2,2,4,10,0]);
+        raw.extend([0x21,0xf9,4,12,1,0,0,0,0x2c,1,0,0,0,1,0,1,0,0,2,2,0x4c,1,1,0,0]);
+        raw.extend([0x2c,0,0,0,0,1,0,1,0,0,2,2,0x4c,1,0,0x3b]);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let mut program=json!({"maximumFrames":3,"maximumPixels":6,"maximumFramePixels":2,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":3});
+        let mut observed=Vec::new();
+        let (clock,_,total,extent)=gif(&mut SliceSource(&raw),&program,&mut b,&c,|image,at,b,_|{
+            assert_eq!(at,observed.len());
+            observed.push([image.get_pixel(0,0).0,image.get_pixel(1,0).0]);
+            b.release(8);Ok(())
+        })?;
+        let red=[255,0,0,255];let blue=[0,0,255,255];
+        assert_eq!(observed,vec![[red,red],[red,blue],[blue,red]]);
+        assert_eq!((clock.len(),total,extent),(3,6,(2,1)));
+        program["maximumEncodedFrameBytes"]=json!(2);
+        let mut b=Budget::new(1<<20,1<<20);let mut observed=0;
+        assert!(gif(&mut SliceSource(&raw),&program,&mut b,&c,|_,_,b,_|{
+            observed+=1;b.release(8);Ok(())
+        }).is_err());
+        assert_eq!(observed,1);
+        Ok(())
+    }
 }
