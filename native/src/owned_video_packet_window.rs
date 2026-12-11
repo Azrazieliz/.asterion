@@ -331,6 +331,22 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         Some(Value::Bool(true)) if program["mode"]=="window"=>true,
         _=>return Err("E_TYPE: selected original clock requires an ordinary video window".into()),
     };
+    // The enrolled ordinary producer has already observed this exact full
+    // source. Authenticate its digest again and check the whole packet clock,
+    // but do not claim that unselected rasters were decoded in this query.
+    let pinned_clock=if let Some(pin)=program.get("observedWindowSource"){
+        let fields=pin.as_object().filter(|fields|fields.len()==3).ok_or("E_TYPE: exact observed video window source pin")?;
+        if !compact_clock||fields.get("sourceSha256").and_then(Value::as_str)!=Some(sha){
+            return Err("E_BINDING: selective video window must name its exact observed original".into());
+        }
+        let count=usize::try_from(fields.get("frameCount").and_then(Value::as_u64).filter(|n|*n>0)
+            .ok_or("E_CLOCK: exact observed original frame count")?)?;
+        let clock=fields.get("frameClockDigest").and_then(Value::as_str)
+            .filter(|value|value.len()==64&&value.bytes().all(|v|v.is_ascii_hexdigit()))
+            .ok_or("E_CLOCK: exact observed original frame clock digest")?;
+        if count>required(program,"maximumFrames")?{return Err("E_BUDGET: exact complete observed original frame count".into());}
+        Some((count,clock))
+    }else{None};
     let mut values=Vec::<f32>::new();
     if let Some((_,extent))=window{
         let count=extent.iter().try_fold(1usize,|n,v|amount(n,*v))?;
@@ -363,7 +379,15 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
         return Err("E_NOT_FOUND: original animation has one actual display track".into());
     }
-    let (clocks,metadata,total,(width,height))=if &signature==b"GIF8"{
+    // Composite GIF/APNG and scheduled archives retain their existing full
+    // visitor here. Packet media have actual independently addressable
+    // packets plus the selected VP8 dependency interval where applicable.
+    let packet_window=if let Some((count,_))=pinned_clock.filter(|_|!animation){
+        let (origin,extent)=window.as_ref().ok_or("E_INVARIANT: pinned ordinary original window shape")?;
+        if origin[1]>=count{return Err("E_SCOPE: video window outside observed original clock".into());}
+        Some(origin[1]..origin[1]+extent[1].min(count-origin[1]))
+    }else{None};
+    let (clocks,mut metadata,total,(width,height))=if &signature==b"GIF8"{
         super::animation_window::gif(source,program,b,c,&mut observe)?
     }else if signature==[0x89,b'P',b'N',b'G']{
         super::animation_window::apng(source,program,b,c,&mut observe)?
@@ -371,13 +395,25 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         super::animation_window::ugoira(source,program,program,b,c,&mut observe)?
     }else{
         let(packets,mut metadata)=index(source,program,program,b,c)?;
-        let(clocks,total,dimensions)=visit_packet_frames(program,source,packets,&mut metadata,selection.as_ref(),None,b,c,&mut observe)?;
+        if let Some((count,_))=pinned_clock.filter(|_|packet_window.is_some()){
+            let size=metadata["sampleExtent"].as_array().filter(|value|value.len()==2).ok_or("E_TYPE: exact original packet canvas")?;
+            let width=usize::try_from(size[0].as_u64().ok_or("E_TYPE: exact original packet width")?)?;
+            let height=usize::try_from(size[1].as_u64().ok_or("E_TYPE: exact original packet height")?)?;
+            if amount(amount(width,height)?,count)?>required(program,"maximumPixels")?{
+                return Err("E_BUDGET: full observed source canvas and frame extent".into());
+            }
+        }
+        let(clocks,total,dimensions)=visit_packet_frames(program,source,packets,&mut metadata,
+            selection.as_ref().or(packet_window.as_ref()),None,b,c,&mut observe)?;
         (clocks,metadata,total,dimensions)
     };
     drop(observe);
+    let packet_dependencies=if packet_window.is_some(){metadata.as_object_mut().and_then(|object|object.remove("phaseDependencyPacketWindow"))}
+        else{None};
     let zero_allowed=matches!(metadata["container"].as_str(),Some("gif"|"apng"|"ugoira"));
     let frame_count=clocks.len();let shape=[4,frame_count,height as usize,width as usize];
-    let retained_count=selection.as_ref().map_or(frame_count,|span|span.len());
+    if pinned_clock.is_some_and(|(count,_)|count!=frame_count){return Err("E_CLOCK: actual source frame count differs from the observed original".into());}
+    let retained_count=selection.as_ref().or(packet_window.as_ref()).map_or(frame_count,|span|span.len());
     if let Some(span)=&selection{
         if span.end>frame_count||width as u64!=size_policy["width"].as_u64().unwrap_or(0)||
             height as u64!=size_policy["height"].as_u64().unwrap_or(0){
@@ -417,6 +453,9 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         }
     }
     let clock_digest=format!("{:x}",clock.finalize());
+    if pinned_clock.is_some_and(|(_,observed)|observed!=clock_digest.as_str()){
+        return Err("E_CLOCK: actual complete source clock differs from the observed original".into());
+    }
     let source_shape=json!([1,4,frame_count,height,width]);
     let mut native=json!({"source":metadata,"width":width,"height":height,"frameCount":frame_count,"declaredDurations":declared,
         "pixelRepresentation":"straight-alpha-rgba8-derived-from-actual-codec",
@@ -426,6 +465,10 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     if compact_clock{native["clockWindow"]=json!({"firstFrame":clock_span.start,"frameCount":clock_span.len(),
         "clockDigest":clock_digest,"digestCoversFullSource":true});}
     if let Some(span)=selection{native["retainedPixelWindow"]=json!({"start":span.start,"count":span.len()});}
+    if let Some(span)=packet_window{
+        native["packetRasterObservation"]=json!({"firstFrame":span.start,"frameCount":span.len(),
+            "completeClockVerified":true,"decodedWholeSource":span.len()==frame_count,"decodeDependencies":packet_dependencies});
+    }
     let frames=if let Some((origin,extent))=window{
         if (0..4).any(|i|origin[i]>=shape[i]){return Err("E_SCOPE: video window outside actual source".into());}
         let mut valid=[0usize;4];for i in 0..4{valid[i]=extent[i].min(shape[i]-origin[i]);}
@@ -495,6 +538,66 @@ mod tests{
         let mut scope=Budget::new(1<<24,1<<24);
         assert!(visit_range_packet_raster_prefix(&policy,&request,&mut SliceSource(&bytes),&sha,2,3,[1,4],
             &mut |_,_,_|Ok(()),&mut scope,&cancel).is_err());
+        Ok(())
+    }
+
+    struct CountedMovie<'a>{bytes:&'a[u8],packets:&'a[(usize,usize)],observed:Vec<usize>}
+    impl ImageByteSource for CountedMovie<'_>{
+        fn len(&self)->usize{self.bytes.len()}
+        fn read_at(&mut self,at:usize,out:&mut[u8])->Result<()>{
+            out.copy_from_slice(span(self.bytes,at,out.len())?);
+            let stop=at.checked_add(out.len()).ok_or("E_LIMIT: test original range")?;
+            for ((first,length),observed) in self.packets.iter().zip(&mut self.observed){
+                let end=first.checked_add(*length).ok_or("E_LIMIT: test packet span")?;
+                *observed+=stop.min(end).saturating_sub(at.max(*first));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn exact_observed_movie_window_does_not_decode_unselected_intra_packets()->Result<()>{
+        use crate::owned_codec::{movie_clock,movie_header,movie_table,png};
+        let cancel=AtomicBool::new(false);
+        let mut bytes=movie_header()?;
+        let pictures=[[32u8,0,0,255],[50,0,0,255],[71,0,0,255]]
+            .into_iter().map(|pixels|png(&pixels,1,1)).collect::<Result<Vec<_>>>()?;
+        let payload=pictures.iter().map(Vec::len).sum::<usize>();
+        bytes.extend(u32::try_from(payload+8)?.to_be_bytes());bytes.extend(b"mdat");
+        let mut packets=Vec::new();let(mut offsets,mut sizes)=(Vec::new(),Vec::new());
+        for picture in pictures{
+            packets.push((bytes.len(),picture.len()));
+            offsets.push(u64::try_from(bytes.len())?);sizes.push(u32::try_from(picture.len())?);
+            bytes.extend(picture);
+        }
+        let delay=json!({"numerator":1,"denominator":5});
+        let (scale,ticks,total)=movie_clock(3,&json!([delay,delay,delay]))?;
+        bytes.extend(movie_table(1,1,scale,&ticks,total,&offsets,&sizes)?);
+        let sha=format!("{:x}",Sha256::digest(&bytes));
+        let mut program=json!({"mode":"describe","track":1,"maximumFrames":3,"maximumPixels":3,
+            "maximumFramePixels":1,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
+        let decode=|program:&Value,source:&mut SliceSource<'_>|decode_packet_window(program,source,&sha,&mut Budget::new(1<<24,1<<24),&cancel);
+        let original=decode(&program,&mut SliceSource(&bytes))?;
+        program["mode"]=json!("window");program["origin"]=json!([0,2,0,0]);
+        program["conditioningExtent"]=json!([4,2,1,1]);program["clockWindowOnly"]=json!(true);
+        let legacy=decode(&program,&mut SliceSource(&bytes))?;
+        program["observedWindowSource"]=json!({"sourceSha256":sha,"frameCount":3,
+            "frameClockDigest":original["native"]["frameClockDigest"]});
+        let mut counted=CountedMovie{bytes:&bytes,packets:&packets,observed:vec![0;3]};
+        let selected=decode_packet_window(&program,&mut counted,&sha,&mut Budget::new(1<<24,1<<24),&cancel)?;
+        assert_eq!(counted.observed,vec![8,8,packets[2].1]);
+        for key in ["frames","positions","durations","sourceSha256"]{assert_eq!(selected[key],legacy[key]);}
+        for key in ["source","sourceShape","frameClockDigest","conditioning","clockWindow"]{
+            assert_eq!(selected["native"][key],legacy["native"][key]);
+        }
+        assert_eq!(selected["native"]["packetRasterObservation"],json!({"firstFrame":2,"frameCount":1,
+            "completeClockVerified":true,"decodedWholeSource":false,"decodeDependencies":null}));
+        let mut wrong=program.clone();wrong["observedWindowSource"]["frameClockDigest"]=json!("0".repeat(64));
+        assert!(decode(&wrong,&mut SliceSource(&bytes)).is_err());
+        let mut wrong=program.clone();wrong["observedWindowSource"]["frameCount"]=json!(2);
+        assert!(decode(&wrong,&mut SliceSource(&bytes)).is_err());
+        let mut wrong=program;wrong["maximumPixels"]=json!(1);
+        assert!(decode(&wrong,&mut SliceSource(&bytes)).is_err());
         Ok(())
     }
 
