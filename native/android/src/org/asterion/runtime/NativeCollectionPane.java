@@ -29,6 +29,11 @@ final class NativeCollectionPane implements Closeable {
         if(closed)return;try{if(current!=null)current.dialog.dismiss();current=new Panel(actual);current.dialog.show();if(run)current.advance();}catch(Exception error){failure.accept(error);}
     }
     @Override public void close(){closed=true;if(current!=null){current.stop();current.dialog.dismiss();current=null;}}
+    // A delayed callback from a stopped slice is never a new user request.
+    static boolean foregroundContinuationCurrent(boolean live,boolean changingMode,boolean ended,
+                                                 AtomicBoolean token,AtomicBoolean current){
+        return live&&!changingMode&&!ended&&token==current&&!token.get();
+    }
     private final class Panel {
         final String run,revision,namespace;
         final AlertDialog dialog;
@@ -36,6 +41,9 @@ final class NativeCollectionPane implements Closeable {
         final LinearLayout entries;
         final Button proceed,pause,cancel,more,background;
         volatile boolean active=true,running=false;
+        // Only touched by the UI thread; a pending Pause/Cancel/Background
+        // is not an invitation to resume a prior foreground slice.
+        boolean changingMode=false;
         volatile AtomicBoolean stopped=new AtomicBoolean();
         Object after=JSONObject.NULL;
         JSONObject latest;
@@ -66,33 +74,82 @@ final class NativeCollectionPane implements Closeable {
             JSONObject counts=value.optJSONObject("counts");if(counts!=null)for(java.util.Iterator<String> keys=counts.keys();keys.hasNext();){String key=keys.next();long count=counts.optLong(key);if(count>0)message.append("\n").append(count).append(" ").append(key.replace('_',' '));}
             if(value.has("identity"))message.append("\n").append(value.optString("identity")).append(" · ").append(value.optString("phase",value.optString("status")));
             status.setText(message);if(value.has("reason"))detail.setText(value.optString("reason"));
-            boolean ended="cancelled".equals(value.optString("status"))||value.optBoolean("populationComplete");
-            proceed.setEnabled(!running&&!ended);pause.setEnabled(!ended);cancel.setEnabled(!ended);background.setEnabled(!ended);
+            updateControls();
+        }
+        boolean ended(){
+            return "cancelled".equals(latest.optString("status"))||latest.optBoolean("populationComplete");
+        }
+        void updateControls(){
+            if(!live())return;
+            boolean usable=!changingMode&&!ended();
+            proceed.setEnabled(usable&&!running);pause.setEnabled(usable);cancel.setEnabled(usable);background.setEnabled(usable);
         }
         void refresh(){worker.execute(()->{try{JSONObject state=request("inspect",null);view.post(()->update(state));}catch(Exception error){postError(error);}});}
         void advance(){
-            if(running||!live())return;running=true;AtomicBoolean token=new AtomicBoolean();stopped=token;proceed.setEnabled(false);
+            if(running||!live()||changingMode||ended())return;
+            running=true;AtomicBoolean token=new AtomicBoolean();stopped=token;updateControls();
             worker.execute(()->{
                 NativeCollection.Slice outcome=null;
                 try{
-                    JSONObject actual=request("inspect",null);if("paused".equals(actual.optString("status")))actual=request("resume",null);
-                    if(!token.get())outcome=NativeCollection.advance(file,revision,run,64,30000,token,value->view.post(()->update(value)));
-                }catch(Exception error){postError(error);}
+                    if(token.get())return;
+                    JSONObject actual=request("inspect",null);
+                    if(!token.get()&&"paused".equals(actual.optString("status")))request("resume",null);
+                    if(!token.get())outcome=NativeCollection.advance(file,revision,run,64,30000,token,value->view.post(()->{
+                        if(foregroundContinuationCurrent(live(),changingMode,ended(),token,stopped))update(value);
+                    }));
+                }catch(Exception error){view.post(()->{
+                    if(foregroundContinuationCurrent(live(),changingMode,ended(),token,stopped))failure.accept(error);
+                });}
                 finally{
                     final NativeCollection.Slice result=outcome;
-                    try{final JSONObject actual=request("inspect",null);view.post(()->{running=false;update(actual);if(live()&&result!=null){detail.setText(result.reason);if(result.reschedule&&!token.get())view.postDelayed(this::advance,100);}});}
-                    catch(Exception error){running=false;postError(error);}
+                    try{final JSONObject actual=request("inspect",null);view.post(()->{
+                        running=false;
+                        if(!live())return;
+                        if(token.get()||token!=stopped){updateControls();return;}
+                        update(actual);
+                        if(result!=null){
+                            detail.setText(result.reason);
+                            if(result.reschedule&&!ended())view.postDelayed(()->{
+                                if(foregroundContinuationCurrent(live(),changingMode,ended(),token,stopped))advance();
+                            },100);
+                        }
+                    });}
+                    catch(Exception error){view.post(()->{
+                        running=false;
+                        if(live()){
+                            updateControls();
+                            if(!token.get()&&token==stopped)failure.accept(error);
+                        }
+                    });}
                 }
             });
         }
         void stop(){stopped.set(true);if(running)file.cancel();}
-        void interrupt(boolean terminate){stop();worker.execute(()->{try{JSONObject state=request(terminate?"cancel":"pause",null);view.post(()->update(state));}catch(Exception error){postError(error);}});}
-        void background(){
-            stop();worker.execute(()->{try{
-                JSONObject state=request("inspect",null);if("paused".equals(state.optString("status")))state=request("resume",null);
-                NativeCollection.schedule(view.getContext(),namespace,revision,run);
-                view.post(()->{if(live())detail.setText("Android has accepted the bounded background continuation. Original-source grants and independent review remain required at each native stage.");});
-            }catch(Exception error){postError(error);}});
+        void interrupt(boolean terminate){changeMode(terminate?"cancel":"pause");}
+        void background(){changeMode("background");}
+        void changeMode(String mode){
+            if(!live()||changingMode||ended())return;
+            changingMode=true;stop();updateControls();
+            worker.execute(()->{
+                try{
+                    final JSONObject next;
+                    boolean backgroundMode="background".equals(mode);
+                    if(backgroundMode){
+                        JSONObject actual=request("inspect",null);
+                        next="paused".equals(actual.optString("status"))?request("resume",null):actual;
+                        if(!"cancelled".equals(next.optString("status"))&&!next.optBoolean("populationComplete"))
+                            NativeCollection.schedule(view.getContext(),namespace,revision,run);
+                    }else next=request(mode,null);
+                    view.post(()->{
+                        if(!live())return;
+                        changingMode=false;update(next);
+                        if(backgroundMode&&!ended())detail.setText("Android has accepted the bounded background continuation. Original-source grants and independent review remain required at each native stage.");
+                    });
+                }catch(Exception error){view.post(()->{
+                    if(!live())return;
+                    changingMode=false;updateControls();failure.accept(error);
+                });}
+            });
         }
         void page(){
             final Object cursor=after;more.setEnabled(false);worker.execute(()->{try{
