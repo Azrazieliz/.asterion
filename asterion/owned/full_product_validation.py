@@ -62,6 +62,7 @@ def replay_content(result, decoded, visual=None):
     return {"profile": result.profile, "experiment": state["experiment"], "files": state["files"], "steps": steps,
         "receiversBefore": state["receiversBefore"], "receiversAfter": state["receiversAfter"],
         **({"executionScope":state["executionScope"]} if "executionScope" in state else {}),
+        **({"d23FreshThemeHost":state["d23FreshThemeHost"]} if "d23FreshThemeHost" in state else {}),
         "outputs": {identity: {"mediaType": artifact.media_type, "namespace": artifact.namespace, "revision": artifact.revision,
             "sha256": artifact.sha256, "size": artifact.size} for identity, artifact in result.outputs.items()},
         "conventional": decoded.records, "independentVisual": visual or {}}
@@ -128,7 +129,8 @@ class FullProductValidation:
     actual NativeExperimentSession backed by the existing C-ABI host.
     """
     def __init__(self, plan, *, task_reader, session_factory, instruments, journal,
-                 output_authorities=None, scratch_root=None, process_host=None, d19_cutovers=None, d18_portable_hosts=None):
+                 output_authorities=None, scratch_root=None, process_host=None, d19_cutovers=None, d18_portable_hosts=None,
+                 d23_baseline_hosts=None):
         if not isinstance(plan, CompleteProductPlan):
             fail("incomplete_validation", "The complete checkpoint scope must be frozen before execution")
         self.plan, self.task_reader, self.session_factory = plan, task_reader, session_factory
@@ -140,6 +142,7 @@ class FullProductValidation:
         self.process_host = process_host
         self.d19_cutovers = {key:dict(value) for key,value in (d19_cutovers or {}).items()}
         self.d18_portable_hosts = dict(d18_portable_hosts or {})
+        self.d23_baseline_hosts = dict(d23_baseline_hosts or {})
         # The independent journal's host-owned sibling is its durable
         # conventional evidence store, never a path supplied by a candidate.
         self.trial_store = RetainedTrialStore(self.journal)
@@ -192,6 +195,10 @@ class FullProductValidation:
             from .d18_impact_gate import (SUMMARY as D18_IMPACT_OUTPUT, requirements as d18_impact_requirements,
                 selection as d18_impact_selection, observe as d18_impact_observe, reconcile as d18_impact_reconcile)
             d18_allocations, d18_observations = {}, {}
+            from .d23_bootstrap_join import (requirements as d23_requirements, reopen as d23_reopen,
+                                             observe as d23_observe, reconcile as d23_reconcile,
+                                             admit_fresh_theme_host as d23_admit_theme)
+            d23_allocations, d23_observations = {}, {}
             for task in self.task_reader(self.plan.identity):
                 budget.charge(work=1)
                 identity = task.get("identity")
@@ -339,6 +346,12 @@ class FullProductValidation:
                 d18_portable = d18_portable_route(experiments, task["truth"].get(D18_PORTABLE_KEY), d18_impact)
                 from .g11_created_trials import OUTPUT as G11_OUTPUT, frozen_route as g11_route, observe_created as observe_g11
                 g11_created = g11_route(request, frozen, truth=task["truth"])
+                d23_theme_scope = bool(g11_created and g11_created.get("d16Continuation"))
+                d23_scope = d23_requirements(task["truth"], frozen, expected, g11_created)
+                if d23_scope is not None:
+                    d23_allocations[identity] = (d23_scope, d23_reopen(d23_scope,
+                        self.d23_baseline_hosts.get(identity), expected, budget, grants))
+                    retained.claim(d23_allocations)
                 from .g11_clean_writing import OUTPUT as G11_WRITING_OUTPUT, observe_retained as observe_clean_writing
                 from .g11_clean_voice import OUTPUT as G11_VOICE_OUTPUT, observe_retained as observe_clean_voice
                 from .g11_clean_sound import OUTPUT as G11_SOUND_OUTPUT, observe_retained as observe_clean_sound
@@ -408,7 +421,7 @@ class FullProductValidation:
                                     wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
                                     wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme,
-                                    d17_released, d18_cutover, d18_portable,
+                                    d17_released, d18_cutover, d18_portable, d23_theme_scope,
                                 )))
                             if needs_admitted_host and side in process_trials:
                                 fail("incompatible_host", "Scoped trials require the actual host's distinct file admission, not an unbound process trial")
@@ -510,6 +523,7 @@ class FullProductValidation:
                                                      Path(d["path"]).resolve()==heldout_file.path.resolve())
                                                     for d in session.options["producer"].get("dependencies",()))):
                                             fail("invalid_observation","Ordinary stereo production cannot use the separately withheld semantic originals")
+                                    fresh_theme = d23_admit_theme(session, g11_created, budget) if side == "candidate" and d23_theme_scope else None
                                     dependency_witness = (d18_impact["step"] if side == "candidate" and d18_impact is not None
                                                           and d18_impact["kind"] == "g06Task" else None)
                                     if experiment.get("recovery") is None and experiment.get("publicationRecovery") is None:
@@ -535,6 +549,10 @@ class FullProductValidation:
                                         admission_owner = actual_execution.enter_context(MemoryOwner(budget))
                                         admission_owner.claim(admission)
                                         observed.native_state["wp04HostAdmission"] = admission
+                                    if fresh_theme is not None:
+                                        theme_owner = actual_execution.enter_context(MemoryOwner(budget))
+                                        theme_owner.claim(fresh_theme)
+                                        observed.native_state["d23FreshThemeHost"] = fresh_theme
                                     if transport is not None:
                                         transport_owner = actual_execution.enter_context(MemoryOwner(budget))
                                         transport_owner.claim(transport)
@@ -958,6 +976,11 @@ class FullProductValidation:
                             if not completed:
                                 retained.claim(state)
                                 save_evaluation_record(self.journal, state, budget)
+                        if set(frozen.get("fixtures", ())) & {"D15", "D16", "D23"}:
+                            d23_facts = d23_observe(frozen, outputs["candidate"], budget)
+                            if d23_facts:
+                                d23_observations[identity] = d23_facts
+                                retained.claim(d23_observations)
                         measurement_task,measured_product=task,outputs["candidate"]
                         if request.get("wp04Qualification") is not None:
                             from .wp04_g02_geometry_qualification import SCHEMA as G02_BODY,g02_geometry_measurement_input
@@ -1027,14 +1050,18 @@ class FullProductValidation:
                 fail("incomplete_validation", "Actual held-out allocation omitted frozen complete-product trials", missing=sorted(set(expected) - seen))
             impacts = d18_impact_reconcile(d18_allocations, d18_observations, state["tasks"])
             unverified_impact = {identity for identity, outcome in impacts.items() if not outcome["satisfied"]}
+            bootstrap = d23_reconcile(d23_allocations, d23_observations, state["tasks"], expected)
+            unverified_bootstrap = {identity for identity, outcome in bootstrap.items() if not outcome["satisfied"]}
             # D18's own executed row is genuinely retained. Its worked gate,
             # however, cannot count as complete before its linked independent
             # regression and unaffected-witness requirements have passed.
-            rows = ({**row, "complete": False} if identity in unverified_impact else row
+            unverified = unverified_impact | unverified_bootstrap
+            rows = ({**row, "complete": False} if identity in unverified else row
                     for identity, row in state["tasks"].items())
             review = self.plan.reconcile_observations(rows)
             review["d18ReverseImpact"] = impacts
-            review["completedTasks"] = sum(row["complete"] for identity, row in state["tasks"].items() if identity not in unverified_impact)
+            review["d23Bootstrap"] = bootstrap
+            review["completedTasks"] = sum(row["complete"] for identity, row in state["tasks"].items() if identity not in unverified)
             review["failedTasks"] = {identity: row["failure"] for identity, row in state["tasks"].items() if "failure" in row}
             review["sourceCompleteness"] = "requires_separate_source_reconciliation"
             review["productAccepted"] = False

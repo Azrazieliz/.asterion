@@ -479,6 +479,10 @@ impl<'a> ScanlineProjection<'a>{
         self.row_codes(raw_y,sx,dx,pw,|i|Ok(pixel(i)?.map(|v|u16::from(v)*257)),b,c)
     }
     pub(super) fn row_codes(&mut self,raw_y:usize,sx:usize,dx:usize,pw:usize,
+        pixel:impl FnMut(usize)->Result<[u16;4]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        self.row_code_precision(raw_y,sx,dx,pw,false,pixel,b,c)
+    }
+    fn row_code_precision(&mut self,raw_y:usize,sx:usize,dx:usize,pw:usize,preserve:bool,
         mut pixel:impl FnMut(usize)->Result<[u16;4]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
         if pw==0||dx==0||raw_y>=self.source[1]||checked_add(sx,amount(pw-1,dx)?)?>=self.source[0]{
             return Err("E_INTEGRITY: actual raw scanline incidence".into());}
@@ -499,7 +503,8 @@ impl<'a> ScanlineProjection<'a>{
                 let a=f64::from(rgba[3])/65535.;
                 let v=transform.linear([f64::from(rgba[0])/65535.,f64::from(rgba[1])/65535.,f64::from(rgba[2])/65535.])?;
                 [v[0]*a,v[1]*a,v[2]*a,a]
-            }else{rgba.map(|v|f64::from(((u32::from(v)+128)/257)as u8))};
+            }else if preserve{rgba.map(|v|f64::from(v)/257.)}
+            else{rgba.map(|v|f64::from(((u32::from(v)+128)/257)as u8))};
             b.charge(u64::try_from(dests.len())?.checked_mul(40).ok_or("E_LIMIT: horizontal sample work")?,c)?;
             for dest in dests{
                 let weight=along.weight(coord,dest);
@@ -518,28 +523,42 @@ impl<'a> ScanlineProjection<'a>{
         }
         Ok(())
     }
+    fn projected_codes(&self,x:usize,y:usize,b:&mut Budget,c:&AtomicBool)->Result<[f64;4]>{
+        let mut pixel=self.accum[y.min(self.valid[1]-1)*self.valid[0]+x.min(self.valid[0]-1)];
+        if pixel.iter().any(|v|!v.is_finite()){return Err("E_INTEGRITY: nonfinite conditioning sample".into());}
+        if self.color.is_some(){
+            b.charge(32,c)?;
+            let a=pixel[3];
+            for v in &mut pixel[..3]{*v=if a>0.{255.*super::image_color::srgb(*v/a)}else{0.};}
+            pixel[3]=255.*a.clamp(0.,1.0);
+        }
+        if pixel.iter().any(|v|!v.is_finite()){return Err("E_INTEGRITY: nonfinite calibrated source projection".into());}
+        Ok(pixel)
+    }
     pub(super) fn finish(self,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
         let[ow,oh]=self.output;let count=amount(ow,oh)?;
         let mut bytes=Vec::new();bytes.try_reserve_exact(amount(count,4)?)?;
         b.charge(u64::try_from(count)?.checked_mul(8).ok_or("E_LIMIT: output quantization work")?,c)?;
         for y in 0..oh{for x in 0..ow{
-            let mut pixel=self.accum[y.min(self.valid[1]-1)*self.valid[0]+x.min(self.valid[0]-1)];
-            if self.color.is_some(){
-                b.charge(32,c)?;
-                if pixel.iter().any(|v|!v.is_finite()){return Err("E_INTEGRITY: nonfinite calibrated source projection".into());}
-                let a=pixel[3];
-                for v in &mut pixel[..3]{*v=if a>0.{255.*super::image_color::srgb(*v/a)}else{0.};}
-                pixel[3]=255.*a.clamp(0.,1.);
-            }
-            for value in pixel{
-                if !value.is_finite(){return Err("E_INTEGRITY: nonfinite conditioning sample".into());}
-                bytes.push(value.round().clamp(0.,255.)as u8);
-            }
+            for value in self.projected_codes(x,y,b,c)?{bytes.push(value.round().clamp(0.,255.)as u8);}
         }}
         RgbaImage::from_raw(u32::try_from(ow)?,u32::try_from(oh)?,bytes).ok_or_else(||"E_INTEGRITY: actual conditioned extent".into())
     }
+    fn finish_precise(self,channels:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>{
+        let[ow,oh]=self.output;let count=amount(ow,oh)?;
+        let mut values=filled(amount(count,channels)?,0f32)?;
+        b.charge(u64::try_from(count)?.checked_mul(12).ok_or("E_LIMIT: full-precision conditioning work")?,c)?;
+        for y in 0..oh{for x in 0..ow{
+            let i=y*ow+x;if i%4096==0{b.charge(0,c)?;}
+            let pixel=self.projected_codes(x,y,b,c)?;
+            for k in 0..channels{values[k*count+i]=(pixel[k].clamp(0.,255.)/127.5-1.)as f32;}
+        }}
+        Ok(values)
+    }
 }
-fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],output:[usize;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+fn construct<'a,T>(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],output:[usize;2],grid:Option<ProjectionGrid>,
+    color:Option<&'a ColorTransform>,preserve:bool,finish:impl FnOnce(ScanlineProjection<'a>,&mut Budget,&AtomicBool)->Result<T>,
+    b:&mut Budget,c:&AtomicBool)->Result<T>{
     let mut projection=ScanlineProjection::new([header.width,header.height],header.orientation,window,output,grid,color,b,c)?;
     let max_row=row_bytes(header.width,header.samples,header.depth)?;
     let mut current=filled(max_row,0u8)?;let mut previous=filled(max_row,0u8)?;
@@ -558,12 +577,12 @@ fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],ou
             let mut filter=[0u8;1];stream.exact(&mut filter,b,c)?;
             stream.exact(&mut current[..len],b,c)?;
             unfilter(filter[0],&mut current[..len],&previous[..len],bpp)?;
-            projection.row_codes(sy+py*dy,sx,dx,pw,|px|header.rgba16(&current[..len],px),b,c)?;
+            projection.row_code_precision(sy+py*dy,sx,dx,pw,preserve,|px|header.rgba16(&current[..len],px),b,c)?;
             std::mem::swap(&mut current,&mut previous);
         }
     }
     stream.finish(header.compressed,b,c)?;
-    projection.finish(b,c)
+    finish(projection,b,c)
 }
 
 /// Decode a checked APNG frame's virtual still PNG view directly into its
@@ -745,6 +764,19 @@ pub(crate) fn decode_png_projection(source:&mut impl ImageByteSource,maximum:usi
     decode_png_managed_projection(source,maximum,window,output,grid,None,false,b,c)
 }
 pub(crate) fn decode_png_managed_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,require_color_authority:bool,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    decode_png_managed_projected(source,maximum,window,output,grid,color,require_color_authority,4,false,|p,b,c|p.finish(b,c),b,c)
+}
+/// The owned visual conditioner receives the actual resampling values in
+/// signed-unit NCHW, not an intermediate display/export RGBA8 raster.
+pub(crate) fn decode_png_precise_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],
+    grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,channels:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f32>,(u32,u32),[u32;4],String)>{
+    if !matches!(channels,3|4){return Err("E_TYPE: full-precision visual conditioning channels".into());}
+    decode_png_managed_projected(source,maximum,window,output,grid,color,true,amount(channels,4)?,true,
+        |p,b,c|p.finish_precise(channels,b,c),b,c)
+}
+fn decode_png_managed_projected<'a,T>(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],
+    grid:Option<ProjectionGrid>,color:Option<&'a ColorTransform>,require_color_authority:bool,pixel_storage:usize,preserve:bool,
+    finish:impl FnOnce(ScanlineProjection<'a>,&mut Budget,&AtomicBool)->Result<T>,b:&mut Budget,c:&AtomicBool)->Result<(T,(u32,u32),[u32;4],String)>{
     const PARSE_MEMORY:u64=128<<10;
     b.reserve(PARSE_MEMORY)?;
     let result=(||->Result<_>{
@@ -765,14 +797,14 @@ pub(crate) fn decode_png_managed_projection(source:&mut impl ImageByteSource,max
         }
         let pixels=amount(ow,oh)?;
         if pixels>maximum{return Err("E_BUDGET: actual PNG conditioning output extent".into());}
-        let retained=amount(pixels,4)?;
+        let retained=amount(pixels,pixel_storage)?;
         let row=amount(row_bytes(header.width,header.samples,header.depth)?,2)?;
-        let scratch=[SCRATCH,65536,row,ScanlineProjection::allocation([ow,oh])?.checked_sub(retained).ok_or("E_LIMIT: PNG projection scratch")?]
+        let scratch=[SCRATCH,65536,row,ScanlineProjection::allocation([ow,oh])?.checked_sub(amount(pixels,4)?).ok_or("E_LIMIT: PNG projection scratch")?]
             .into_iter().try_fold(0usize,checked_add)?;
         let reservation=u64::try_from(checked_add(retained,scratch)?)?;
         // Each bounded deflate call accounts for its admitted input and output.
         b.reserve(reservation)?;
-        let image=construct(source,&header,[x,y,w,h],[ow,oh],grid,color,b,c);
+        let image=construct(source,&header,[x,y,w,h],[ow,oh],grid,color,preserve,finish,b,c);
         b.release(if image.is_ok(){u64::try_from(scratch)?}else{reservation});
         Ok((image?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,header.digest))
     })();

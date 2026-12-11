@@ -343,11 +343,19 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
             compare(result_path("question-before", "/answer"), result_path(f"question-after-{group}", "/answer"))])
     checks.extend(compare(a, b, "different") for a, b in combinations(ids, 2))
     checks.extend(compare(a, b, "different") for a, b in combinations(seeds, 2))
-    # Do not equate different seeds with artistic quality. Byte equality is
-    # a failed differentiation witness for this concrete study allocation.
-    checks.extend(compare(result_path(f"study-{group}-{i}-bytes", "/sha256"),
-                          result_path(f"study-{group}-{j}-bytes", "/sha256"), "different")
-                  for group in range(2) for i, j in combinations(range(4), 2))
+    # Different compression, ancillary chunks or resource identifiers are
+    # not different studies. The signed independent evaluator compares the
+    # actual reopened conventional raster on the same authored canvas.
+    decoded = lambda identity, field: f"/conventional/{identity}/decoded/frames/0/{field}"
+    for group in range(2):
+        for i in range(4):
+            identity = f"study-{group}-{i}"
+            checks.extend([eq(decoded(identity, "width"), extent[0]), eq(decoded(identity, "height"), extent[1]),
+                compare(f"/conventional/{identity}/sha256", result_path(identity + "-bytes", "/sha256"))])
+        for i, j in combinations(range(4), 2):
+            left, right = f"study-{group}-{i}", f"study-{group}-{j}"
+            checks.extend([compare(result_path(left + "-bytes", "/sha256"), result_path(right + "-bytes", "/sha256"), "different"),
+                compare(decoded(left, "rgbaSha256"), decoded(right, "rgbaSha256"), "different")])
     steps.append({"id": "creative-cold", "kind": "reopen", "file": role})
     for group in (1, 0):
         for i in reversed(range(4)):
@@ -360,6 +368,9 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
             outputs[replay] = reader(extent, maximum_bytes)
             replay_checks.extend([compare(result_path(identity, "/creativeTask"), result_path(replay, "/creativeTask")),
                 compare(result_path(identity+"-bytes", "/sha256"), result_path(replay+"-bytes", "/sha256")),
+                compare(f"/conventional/{replay}/sha256", result_path(replay+"-bytes", "/sha256")),
+                compare(decoded(identity, "rgbaSha256"), decoded(replay, "rgbaSha256")),
+                eq(decoded(replay, "width"), extent[0]), eq(decoded(replay, "height"), extent[1]),
                 eq(result_path(replay, "/taskCheckpoint/newExecution"), False),
                 eq(result_path(replay, "/taskCheckpoint/recoveredActualBytes"), True),
                 compare(result_path(identity, "/taskCheckpoint/checkpoint"), result_path(replay, "/taskCheckpoint/checkpoint"))])

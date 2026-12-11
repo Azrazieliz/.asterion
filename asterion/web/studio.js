@@ -1056,6 +1056,46 @@ async function retainedSpatialAnimationCorrection(card, offer, box, expanded) {
     note,apply,button("Close",()=>{if(!busy)close();}));
   dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();await inspect();
 }
+// Inspect actual source samples, independently of conventional player/codec
+// timing and without requiring an enrolled correction action.
+function retainedAnimationFrameInspector(card, pin, expanded) {
+  const count=card.native.frameCount,width=card.native.width,height=card.native.height,edge=192;
+  const panel=el("section",null,"native-form"),controls=el("div",null,"view-controls"),wrap=el("div",null,"media");
+  const frame=el("input"),canvas=el("canvas"),clock=el("output"),note=el("p","","caption");
+  frame.type="range";frame.min=1;frame.max=count;frame.value=1;frame.setAttribute("aria-label","Inspect native animation frame");
+  canvas.hidden=true;canvas.setAttribute("aria-label","Exact selected native animation source sample");
+  let disposed=false,request=0,controller=null;
+  const seconds=value=>{
+    if(!Array.isArray(value)||value.length!==2||value.some(n=>typeof n!=="string"||!/^(0|[1-9][0-9]*)$/.test(n))||value[1]==="0")throw Error("Invalid exact retained source clock.");
+    return value[1]==="1"?value[0]+" s":value.join("/")+" s";
+  };
+  const seek=async index=>{
+    if(disposed||!Number.isSafeInteger(index)||index<0||index>=count)return;
+    const generation=++request;controller?.abort();controller=new AbortController();
+    frame.value=index+1;clock.textContent="";canvas.hidden=true;note.textContent="Reading exact native source sample…";
+    try{
+      const data=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"inspect-frame",object:card.id,frame:index,maxEdge:edge},controller.signal);
+      if(disposed||generation!==request)return;
+      if(data.namespace!==pin.namespace||data.revision!==pin.revision||data.object!==card.id||data.frame!==index||data.frameCount!==count||
+         data.sourceExtent?.[0]!==width||data.sourceExtent?.[1]!==height||data.conventionalExport!==false||
+         !Number.isSafeInteger(data.width)||!Number.isSafeInteger(data.height)||data.width<1||data.height<1||data.width>edge||data.height>edge||
+         !Array.isArray(data.argb)||data.argb.length!==data.width*data.height)
+        throw Error(data.available===false?"This producer has no retained native source samples.":"Actual animation sample identity changed.");
+      const start=seconds(data.clock?.start),end=seconds(data.clock?.end),duration=seconds(data.clock?.duration);
+      const pixels=new Uint8ClampedArray(data.argb.length*4);
+      data.argb.forEach((value,i)=>{pixels[i*4]=(value>>>16)&255;pixels[i*4+1]=(value>>>8)&255;pixels[i*4+2]=value&255;pixels[i*4+3]=value>>>24;});
+      canvas.width=data.width;canvas.height=data.height;canvas.getContext("2d").putImageData(new ImageData(pixels,data.width,data.height),0,0);
+      canvas.hidden=false;clock.textContent="Frame "+(index+1)+" of "+count+" · ["+start+", "+end+") of "+duration;note.textContent="";
+    }catch(problem){if(!disposed&&generation===request&&problem.name!=="AbortError")note.textContent=problem.message;}
+  };
+  frame.oninput=()=>seek(Number(frame.value)-1);
+  controls.append(button("Previous source frame",()=>seek(Number(frame.value)-2)),frame,
+    button("Next source frame",()=>seek(Number(frame.value))),clock);
+  wrap.append(canvas);
+  const open=button("Inspect native animation frames",node=>{node.disabled=true;controls.hidden=false;seek(0);});
+  controls.hidden=true;panel.append(open,controls,wrap,note);
+  retain(()=>{disposed=true;controller?.abort();},expanded,card.viewScope);return panel;
+}
 async function animation(card, expanded) {
   const box = el("div"), wrap = el("div", null, "media"), v = card.native, video = items(card).find(m => m.mime?.startsWith("video/")), apng = items(card).find(m => ["image/apng", "image/png"].includes(m.mime));
   if (video) { const node = el("video"); node.src = mediaURL(video, card); node.controls = true; node.loop = v.cyclic === true; node.preload = "metadata"; wrap.append(node); box.append(wrap);
@@ -1074,6 +1114,8 @@ async function animation(card, expanded) {
   else { unavailable(wrap, "The native loop or sequence is unavailable in this revision."); box.append(wrap); }
   const pin=nativePin(card);
   if(state.file.profile==="E04"&&v.role==="executable.results"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
+    if(v.native2D===true&&[v.frameCount,v.width,v.height].every(n=>Number.isSafeInteger(n)&&n>0))
+      box.append(retainedAnimationFrameInspector(card,pin,expanded));
     try{const offer=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"prepare",object:card.id,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
       if(offer.available)box.append(button("Correct selected frames and region",()=>retainedAnimationCorrection(card,offer,box,expanded)));else if(offer.reason&&v.native2D===true)box.append(el("p",offer.reason,"caption"));
     }catch(problem){box.append(el("p","Frame correction unavailable: "+problem.message,"caption"));}

@@ -145,6 +145,14 @@ impl NativeSession{
     }
     pub(super) fn retained_planar_animation_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let id=operative::field(q,"object")?;let scope=self.long_planar_scope(id,b,&cancel)?;
+        if q["operation"]=="inspect-frame"{
+            let frame=usize::try_from(q["frame"].as_u64().ok_or("E_TYPE: actual inspection frame")?)?;
+            let mut result=self.long_planar_preview(&scope,frame,usize::try_from(q["maxEdge"].as_u64().unwrap_or(192))?,b,&cancel)?;
+            result["namespace"]=json!(self.source.namespace());result["revision"]=json!(self.source.revision());result["object"]=json!(id);
+            result["frameCount"]=json!(scope.frames);
+            result["clock"]=super::animation_interface::retained_frame_clock(&scope.state["delay"],frame,scope.frames)?;
+            b.output(&result)?;return Ok(result);
+        }
         if scope.state["replayableFromLatent"]!=true{
             return Ok(json!({"available":false,"reason":"actual predecessor has no independently replayable signed latent windows"}));
         }

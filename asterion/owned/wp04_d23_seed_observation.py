@@ -244,5 +244,7 @@ def observe_d23_seed(native,records,truth,budget):
     return {"seed_tip_endpoint_metres":positions[0]+positions[-1],"seed_tip_endpoint_velocity_metres_per_second":velocities[0]+velocities[-1],
             "actualSeedScope":{k:source[k] for k in ("namespace","revision","closureDigest")},
             "actualIndependentSeed":True,"actualNativeSampleCount":len(samples),"actualIndependentClosedHostFiles":sorted(SOURCE_ROLES),
+            "actualSeedFileSha256":status["actualSeedFileSha256"],
+            "actualSeedOriginals":[records[name]["sha256"] for name in ("seed-measured-loop","held-out-measured-loop")],
             "actualMaximumAngularError":max_a,"actualMaximumAngularRateError":max_d,
             "actualNativeInvalidPhase":adverse["actualCode"],"actualSeedOriginal":original,"actualWithheldOriginal":independent}

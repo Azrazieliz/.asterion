@@ -66,6 +66,13 @@ fn admitted_collection_envelopes(s:&Value,id:&str,owner:&str,revision:&str,expec
     }
     Ok((queue.clone(),s["admission"]["constructionGrantRenewal"].clone()))
 }
+fn owner_selected_distinct_portrait(s:&Value,candidate:&str)->bool{
+    let choice=&s["identityChoices"][candidate];
+    // This signed selection nominates a research route only. Renewed
+    // findings still require the owner's precise roster/portrait review.
+    s["decisions"][candidate]=="include"&&s["decisionBindings"][candidate].as_str().is_some()&&
+        choice["mode"]=="new"&&choice["distinctFromMatches"]==true
+}
 fn portrait_transport_candidate(s:&Value,action:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
     let candidates=array(&s["proposal"],"candidates",4096)?;
     let goals=array(&s["proposal"],"goals",32768)?;
@@ -206,8 +213,12 @@ impl NativeSession{
             // New identities exercise independently attributed original
             // references, never a Character file reconstructed from the
             // same image. All evidence remains noncanonical.
-            let anchor=admission::bootstrap_anchor(&s["objective"],matches);
-            if anchor.is_some()||!matches.iter().any(|entry|admission::portrait_match_in_scope(&s["objective"],entry)){
+            let distinct=owner_selected_distinct_portrait(s,&key);
+            let anchor=if distinct{None}else{admission::bootstrap_anchor(&s["objective"],matches)};
+            if distinct||anchor.is_some()||!matches.iter().any(|entry|admission::portrait_match_in_scope(&s["objective"],entry)){
+                // A user returning this candidate to investigation after
+                // distinct-identity review must not be forced back into a
+                // same-name canonical Character's recognition path.
                 if self.research_provisional_portrait(c,s,plan,candidate,anchor.as_ref(),b,cancel)?{return Ok(true);}
                 continue;
             }
@@ -755,6 +766,19 @@ mod future_research_effect_fixtures{
         state["constructionQueueRenewalRequired"]=json!(false);
         state["admission"]["constructionQueue"]["body"]["submission"]=json!("other-selection");
         assert!(check(&state).is_err());
+    }
+    #[test]fn new_distinct_owner_choice_controls_only_its_exact_reinvestigated_portrait(){
+        let mut state=json!({"decisions":{"a":"include","b":"include"},
+            "decisionBindings":{"a":"previous-review","b":"separate-review"},
+            "identityChoices":{"a":{"mode":"new","distinctFromMatches":true},"b":{"mode":"existing"}}});
+        assert!(owner_selected_distinct_portrait(&state,"a"));
+        assert!(!owner_selected_distinct_portrait(&state,"b"));
+        assert!(!owner_selected_distinct_portrait(&state,"missing"));
+        state["decisionBindings"]["a"]=Value::Null;
+        assert!(!owner_selected_distinct_portrait(&state,"a"));
+        state["decisionBindings"]["a"]=json!("renewed-review");
+        state["decisions"]["a"]=json!("exclude");
+        assert!(!owner_selected_distinct_portrait(&state,"a"));
     }
     #[test]fn same_name_portrait_handoff_keeps_the_exact_candidate(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);

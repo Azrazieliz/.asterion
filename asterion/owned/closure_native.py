@@ -354,6 +354,8 @@ def full_file_program(namespace, plan, operations):
         functions.update(character_profile_functions())
         from ..knowledge_character_plate_fit import plate_assembly_functions
         functions.update(plate_assembly_functions())
+        from ..knowledge_character_semantic_publication import (GENESIS_CLINICAL_READ,GENESIS_CLINICAL_SCHEMA,
+            GENESIS_CLINICAL_HASH,GENESIS_CLINICAL_STATE,creator_clinical_contract,creator_clinical_port_program)
     inputs = {"op": "input", "path": ""}
     # The durable host continuation is not a new decoder feature or a
     # candidate-provided law. Only the exact native finalizer consumes it.
@@ -501,6 +503,11 @@ def full_file_program(namespace, plan, operations):
         rows[name] = map_(get(proposal, "/" + name), "row", call("closure.record", var("row"), const(kind), var("ids")))
     preview_key="creator-private-editable-body-preview"
     preview_field="creatorEditableBodyPreview"
+    clinical_key="creator-private-original-semantic-observation"
+    clinical_reader="creator-private-clinical-observation-reader"
+    clinical_field="creatorClinicalObservation"
+    clinical=var("creator_clinical_observation")
+    report=get(clinical,"/report")
     preview_result=var("creator_editable_attachment")
     preview_body=var("creator_editable_body")
     preview_mesh=get(preview_body,"/asset")
@@ -719,6 +726,33 @@ def full_file_program(namespace, plan, operations):
                             empiricalAcceptance=const(False))})))),
                     "editable-preview-must-be-the-actual-partial-original-bound-native-body"),
                 proposal))] if derivative=="K01" else []),
+        *([("creator_clinical_authority",require(and_(
+                compare("eq",get(proposal,"/data/"+clinical_field,None),const(None)),
+                all_(get(proposal,"/objects"),"candidate_object",compare("ne",get(var("candidate_object"),"/key"),const(clinical_key))),
+                all_(get(proposal,"/mechanisms"),"candidate_mechanism",compare("ne",get(var("candidate_mechanism"),"/key"),const(clinical_reader))),
+                {"op":"not","value":compare("in",const(GENESIS_CLINICAL_READ),keys(get(proposal,"/operations")))},
+                {"op":"not","value":compare("in",const(GENESIS_CLINICAL_READ),keys(get(proposal,"/exports")))}),
+                const(True),"only-actual-K01-fit-observation-can-bind-unaccepted-clinical-source")),
+            ("creator_clinical_observation",get(var("metric_frozen_candidate"),"/editableSemanticObservation",None)),
+            ("creator_clinical_available",compare("eq",get(clinical,"/state",None),const(GENESIS_CLINICAL_STATE))),
+            ("proposal",branch(var("creator_clinical_available"),require(and_(
+                compare("eq",get(clinical,"/retainedCanonicalSemantics"),const(False)),
+                compare("eq",get(clinical,"/empiricalAcceptance"),const(False)),
+                compare("eq",get(clinical,"/editableBodyDigest"),get(preview_body,"/editableDigest")),
+                compare("eq",get(report,"/source/editableBodyDigest"),get(preview_body,"/editableDigest")),
+                compare("eq",get(report,"/source/measuredCompositionDigest"),get(preview_result,"/measuredCompositionDigest")),
+                compare("ne",get(proposal,"/data/"+preview_field,None),const(None))),
+                merge(proposal,record(
+                    objects=concat(get(proposal,"/objects"),array(record(key=const(clinical_key),
+                        type=const("character:unaccepted-original-semantic-observation"),payload=report))),
+                    mechanisms=concat(get(proposal,"/mechanisms"),array(record(key=const(clinical_reader),kernel=const("native.program"),
+                        mode=const("deterministic"),program=const(creator_clinical_port_program()),contract=const(creator_clinical_contract())))),
+                    operations=merge(get(proposal,"/operations"),record(**{GENESIS_CLINICAL_READ:record(nativeRef=const(clinical_reader))})),
+                    data=merge(get(proposal,"/data"),record(**{clinical_field:record(schema=const(GENESIS_CLINICAL_SCHEMA),
+                        operation=const(GENESIS_CLINICAL_READ),state=const(GENESIS_CLINICAL_STATE),object=record(nativeRef=const(clinical_key)),
+                        digest={"op":"digest","domain":GENESIS_CLINICAL_HASH,"value":report},
+                        officialCharacterRepresentation=const(False),empiricalAcceptance=const(False))})))),
+                "actual-unaccepted-editable-fit-phases-for-clinical-cooperation"),proposal))] if derivative=="K01" else []),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
         ("induction_catalog",call("closure.induction-catalog")),
         ("induction_coverage",require(all_(var("induction_catalog"),"observed",
@@ -838,6 +872,14 @@ def full_file_program(namespace, plan, operations):
             record(**{METRIC_OPERATION:record(object=at(var("ids"),var("metric_fit_role")),
                 contract=const(metric_reconstruction_contract()),policy=get(inputs,"/objective/export_policy"),
                 closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),var("metric_fit_role")))))}),const({}))))]
+            if derivative=="K01" else []),
+        *([("exports",merge(var("exports"),branch(var("creator_clinical_available"),
+            record(**{GENESIS_CLINICAL_READ:record(object=at(var("ids"),const(clinical_reader)),
+                contract=const(creator_clinical_contract()),policy=get(inputs,"/objective/export_policy"),
+                closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),const(clinical_reader))),
+                    record(table=const("objects"),id=var("profile_id")),
+                    record(table=const("objects"),id=at(var("ids"),const(clinical_key))),
+                    record(table=const("objects"),id=at(var("ids"),const(preview_key)))))}),const({}))))]
             if derivative=="K01" else []),
         *([("exports",merge(var("exports"),branch(var("metric_frozen_bound"),
             record(**{METRIC_FROZEN_OPERATION:record(object=at(var("ids"),var("metric_frozen_read_role")),contract=const(metric_frozen_contract()),

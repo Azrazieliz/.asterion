@@ -20,7 +20,7 @@ fn prediction<'a>(s:&'a Value,q:&Value,b:&mut Budget<'_>)->Result<(&'a Value,&'a
     }
     matched.ok_or_else(||"E_UNAVAILABLE: actual retained portrait comparison receipt".into())
 }
-fn feature_payload(portrait:&Value,record:&Value)->Result<Value>{
+fn feature_payload(portrait:&Value,record:&Value)->Result<Option<Value>>{
     let measured=&record["comparison"];
     if measured["schema"]!="asterion.portrait-comparison/1"||measured["canonicalWrite"]!=false||
         measured["identityVerified"]!=false||record["comparisonReceipt"].is_null()||
@@ -32,24 +32,34 @@ fn feature_payload(portrait:&Value,record:&Value)->Result<Value>{
     }
     pin(measured,"leftSource")?;pin(measured,"rightSource")?;
     pin(measured,"leftMaskDigest")?;pin(measured,"rightMaskDigest")?;pin(record,"comparisonDigest")?;
-    for (field,lo,hi) in [("featureCosine",-1.,1.),("meanFamilyJaccard",0.,1.),("sharedFamilyFraction",0.,1.)]{
-        if measured["features"][field].as_f64().is_none_or(|v|!v.is_finite()||v<lo||v>hi){
-            return Err("E_EVIDENCE: no admissible raw measured portrait feature vector".into());
-        }
-    }
     let producer=&measured["producer"];
     NamespaceId::from_str(operative::field(producer,"namespace")?)?;
     Digest::from_str(operative::field(producer,"revision")?)?;
     if operative::field(producer,"mechanism")?.is_empty()||measured["taxonomyRevision"].as_str().is_none_or(str::is_empty){
         return Err("E_AUTHORITY: exact original perception mechanism and taxonomy pin required".into());
     }
-    Ok(json!({"schema":"asterion.portrait-comparison/1","kind":"unadjudicated-portrait-calibration-prediction",
+    // The real comparison can legitimately abstain (for example no
+    // mutually observed calibrated feature family). Do not let that
+    // well-formed negative result poison enumeration of other real cases.
+    if measured["state"]=="unresolved"&&measured["features"].is_null()&&
+        measured["probability"].is_null()&&measured["calibration"].is_null(){
+        return Ok(None);
+    }
+    if !matches!(measured["state"].as_str(),Some("measured-not-calibrated"|"same-under-calibrated-scope"|"distinct-under-calibrated-scope"|"ambiguous")){
+        return Err("E_INTEGRITY: unsupported or contradictory retained portrait comparison state".into());
+    }
+    for (field,lo,hi) in [("featureCosine",-1.,1.),("meanFamilyJaccard",0.,1.),("sharedFamilyFraction",0.,1.)]{
+        if measured["features"][field].as_f64().is_none_or(|v|!v.is_finite()||v<lo||v>hi){
+            return Err("E_EVIDENCE: no admissible raw measured portrait feature vector".into());
+        }
+    }
+    Ok(Some(json!({"schema":"asterion.portrait-comparison/1","kind":"unadjudicated-portrait-calibration-prediction",
         "producer":producer,"taxonomyRevision":measured["taxonomyRevision"],"features":measured["features"],
         "sourcePair":{"left":{"sha256":measured["leftSource"],"region":measured["leftRegion"],"maskDigest":measured["leftMaskDigest"]},
             "right":{"sha256":measured["rightSource"],"region":measured["rightRegion"],"maskDigest":measured["rightMaskDigest"]}},
         "sourceRoots":[measured["leftSource"],measured["rightSource"]],
         "comparisonReceipt":record["comparisonReceipt"],"comparisonDigest":record["comparisonDigest"],
-        "state":"measured-not-adjudicated","identityVerified":false,"canonicalWrite":false,"independentlyAccepted":false}))
+        "state":"measured-not-adjudicated","identityVerified":false,"canonicalWrite":false,"independentlyAccepted":false})))
 }
 fn group_set(source:&Value)->Result<BTreeSet<String>>{
     let mut out=BTreeSet::new();
@@ -103,10 +113,11 @@ impl NativeSession{
             if let Some(comparisons)=row["provisionalComparisons"].as_object(){
                 for (id,record) in comparisons{
                     b.branch()?;
+                    if seen.len()>=4096{return Err("E_RESOURCE: bounded retained calibration case frontier".into());}
                     if !seen.insert(id.clone()){return Err("E_AMBIGUOUS: exact comparison identity repeated".into());}
-                    if cases.len()>=4096{return Err("E_RESOURCE: bounded retained calibration case frontier".into());}
-                    let payload=feature_payload(row,record)?;
-                    cases.push(json!({"comparison":id,"sourcePair":payload["sourcePair"],"labelSupplied":false}));
+                    if let Some(payload)=feature_payload(row,record)?{
+                        cases.push(json!({"comparison":id,"sourcePair":payload["sourcePair"],"labelSupplied":false}));
+                    }
                 }
             }
         }
@@ -121,7 +132,7 @@ impl NativeSession{
         if grant["enabled"]!=true{return Err("E_PERMISSION: separately approved calibration-evidence transfer is required".into());}
         let consumer=operative::field(grant,"consumerNamespace")?;NamespaceId::from_str(consumer)?;
         let (portrait,record)=prediction(s,q,b)?;
-        let payload=feature_payload(portrait,record)?;
+        let payload=feature_payload(portrait,record)?.ok_or("E_EVIDENCE: exact portrait pair abstained and has no transferable calibration prediction")?;
         let left=source_binding(s,&payload["sourceRoots"][0],&portrait["receipt"],b)?;
         let right=source_binding(s,&payload["sourceRoots"][1],&record["referenceReceipt"],b)?;
         if !group_set(&left)?.is_disjoint(&group_set(&right)?){return Err("E_EVIDENCE: calibration pair reuses original work lineage".into());}
@@ -146,7 +157,7 @@ impl NativeSession{
         let read_work=positive(grant,"maximumReadWork",u64::MAX)?;
         let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
         let (portrait,record)=prediction(s,q,b)?;
-        let mut payload=feature_payload(portrait,record)?;
+        let mut payload=feature_payload(portrait,record)?.ok_or("E_EVIDENCE: exact portrait pair abstained and has no transferable calibration prediction")?;
         let producer=&payload["producer"];
         let reader=self.source_at(operative::field(producer,"namespace")?,operative::field(producer,"revision")?)?;
         let export=reader.manifest().manifest.exports.get(operative::field(producer,"mechanism")?).ok_or("E_EVIDENCE: exact E08 prediction export unavailable")?;
@@ -261,6 +272,24 @@ impl NativeSession{
 #[cfg(test)]
 mod future_calibration_capture{
     use super::*;
+    #[test]fn well_formed_abstention_is_skipped_without_hiding_a_real_case_or_forgery(){
+        let left="1".repeat(64);let right="2".repeat(64);
+        let left_mask="3".repeat(64);let right_mask="4".repeat(64);
+        let portrait=json!({"source":{"sha256":left}});
+        let mut record=json!({"referenceSha256":right,"targetRegion":0,"referenceRegion":1,
+            "targetMaskDigest":left_mask,"referenceMaskDigest":right_mask,"comparisonReceipt":{"actual":true},
+            "comparisonDigest":"5".repeat(64),"comparison":{"schema":"asterion.portrait-comparison/1",
+            "canonicalWrite":false,"identityVerified":false,"leftSource":left,"rightSource":right,
+            "leftRegion":0,"rightRegion":1,"leftMaskDigest":left_mask,"rightMaskDigest":right_mask,
+            "producer":{"namespace":"92b24d28-f821-4a14-8df9-7aea5b2de1fc","revision":"6".repeat(64),"mechanism":"perception"},
+            "taxonomyRevision":"7".repeat(64),"state":"unresolved","features":null,"probability":null,"calibration":null}});
+        assert!(feature_payload(&portrait,&record).unwrap().is_none());
+        record["comparison"]["state"]=json!("measured-not-calibrated");
+        record["comparison"]["features"]=json!({"featureCosine":0.4,"meanFamilyJaccard":0.5,"sharedFamilyFraction":0.5});
+        assert!(feature_payload(&portrait,&record).unwrap().is_some());
+        record["comparison"]["state"]=json!("unresolved");
+        assert!(feature_payload(&portrait,&record).is_err());
+    }
     #[test]fn no_prediction_from_unresolved_or_same_original_comparison(){
         assert!(feature_payload(&json!({"source":{"sha256":"same"}}),&json!({"comparison":{"leftSource":"same","rightSource":"same"}})).is_err());
     }

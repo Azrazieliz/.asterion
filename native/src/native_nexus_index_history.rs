@@ -116,7 +116,7 @@ fn extend_roster(work:&Work,pages:&[Value],previous:Option<&Roster>,growth:&mut 
     Ok(Some(write_node(work,first,&pages[first..],previous.as_deref(),growth,b)?))
 }
 
-pub(super) fn read(work:&Work,logical_pin:&str,b:&mut Budget<'_>)->Result<(Value,Roster)>{
+fn stored_checkpoint(work:&Work,logical_pin:&str,b:&mut Budget<'_>)->Result<(Value,Option<String>,usize,u64)>{
     let physical_cap=work.maximum.checked_add(8192).ok_or("E_LIMIT: compact Nexus checkpoint extent")?;
     let path=checkpoint_path(work,logical_pin);require_regular(&path,physical_cap)?;
     let mut stored=operative::transactions::read_json_bounded(&path,physical_cap,b)?;
@@ -126,7 +126,7 @@ pub(super) fn read(work:&Work,logical_pin:&str,b:&mut Budget<'_>)->Result<(Value
     let logical_extent=stored["logicalBytes"].as_u64().filter(|n|*n>0&&*n<=work.maximum)
         .ok_or("E_RESOURCE_EXHAUSTED: exact logical Nexus checkpoint size")?;
     let head=optional_pin(&stored["rosterHead"])?.map(str::to_owned);
-    let mut envelope=stored["envelope"].take();drop(stored);
+    let envelope=stored["envelope"].take();drop(stored);
     if envelope.as_object().is_none_or(|fields|fields.len()!=2)||!envelope["proof"].is_object()||envelope["body"].get("pages")!=Some(&Value::Null){
         return Err("E_INTEGRITY: compact Nexus checkpoint body placeholder".into());
     }
@@ -135,6 +135,10 @@ pub(super) fn read(work:&Work,logical_pin:&str,b:&mut Budget<'_>)->Result<(Value
         u64::try_from(count)?.checked_mul(66).is_none_or(|minimum|minimum>logical_extent){
         return Err("E_INTEGRITY: compact Nexus roster and signed logical extent".into());
     }
+    Ok((envelope,head,count,logical_extent))
+}
+pub(super) fn read(work:&Work,logical_pin:&str,b:&mut Budget<'_>)->Result<(Value,Roster)>{
+    let(mut envelope,head,count,logical_extent)=stored_checkpoint(work,logical_pin,b)?;
     let held=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
     let roster_room=u64::try_from(count)?.checked_mul(160).ok_or("E_LIMIT: compact Nexus roster reconstruction")?;
     let workspace=b.limits.memory_bytes.checked_sub(held).and_then(|n|n.checked_sub(roster_room))
@@ -159,6 +163,165 @@ pub(super) fn read(work:&Work,logical_pin:&str,b:&mut Budget<'_>)->Result<(Value
     let observed=operative::digest_write_metered("learning-cycle-envelope",&envelope,logical_extent,std::io::sink(),&mut |work|b.charge(work,0))?;
     if observed!=logical_pin{return Err("E_INTEGRITY: compact Nexus checkpoint cannot reconstruct its exact signed envelope".into());}
     Ok((envelope,Roster{work:work_id(work).ok_or("E_PERMISSION: compact Nexus work identity")?.to_owned(),head,count,commitment}))
+}
+
+/// Read-only consumers retain one immutable hash per block, not one JSON
+/// allocation per original page. Historical writers keep their exact logical
+/// array interface above and do not depend on this projection.
+pub(in crate::native_session) struct Traversal{blocks:Vec<Digest>,count:usize}
+impl Traversal{
+    pub(in crate::native_session) fn memory(&self)->Result<u64>{
+        u64::try_from(self.blocks.capacity())?.checked_mul(std::mem::size_of::<Digest>()as u64)
+            .and_then(|n|n.checked_add(4096)).ok_or_else(||"E_LIMIT: compact Nexus traversal table".into())
+    }
+    fn node(&self,work:&Work,index:usize,b:&mut Budget<'_>)->Result<Node>{
+        let digest=self.blocks.get(index).ok_or("E_INTEGRITY: compact Nexus block ordinal")?;
+        let end=index.checked_add(1).and_then(|n|n.checked_mul(PAGE_BLOCK)).ok_or("E_LIMIT: compact Nexus block extent")?.min(self.count);
+        b.branch()?;read_node(work,&digest.to_string(),end,b)
+    }
+    pub(in crate::native_session) fn page_pin(&self,work:&Work,ordinal:usize,b:&mut Budget<'_>)->Result<String>{
+        if ordinal>=self.count{return Err("E_RANGE: exact compact Nexus page ordinal".into());}
+        let node=self.node(work,ordinal/PAGE_BLOCK,b)?;
+        let value=node.pins.get(ordinal.checked_sub(node.first).ok_or("E_INTEGRITY: compact Nexus page offset")?)
+            .ok_or("E_INTEGRITY: compact Nexus page is absent")?;
+        Ok(pin(value)?.to_owned())
+    }
+}
+
+/// Encode only the small object skeleton with alternatives for the exact
+/// top-level pages slot. A byte-for-byte suffix comparison proves the splice
+/// point without scanning for a field name inside an unrelated JSON string.
+struct SplitCanonical{encoded:Vec<u8>,at:usize}
+impl SplitCanonical{
+    fn suffix(&self)->&[u8]{&self.encoded[self.at+4..]}
+    fn prefix(&self)->&[u8]{&self.encoded[..self.at]}
+    fn extent(&self,array:u64)->Result<u64>{
+        u64::try_from(self.encoded.len())?.checked_sub(4).and_then(|n|n.checked_add(array))
+            .ok_or_else(||"E_LIMIT: streamed Nexus authority extent".into())
+    }
+    fn resident(&self)->Result<u64>{Ok(u64::try_from(self.encoded.capacity())?)}
+}
+fn canonical_without_roster(value:&mut Value,b:&mut Budget<'_>)->Result<SplitCanonical>{
+    if value.get("pages")!=Some(&Value::Null){return Err("E_INTEGRITY: exact Nexus canonical roster splice".into());}
+    let bytes=operative::canonical_count_metered(value,&mut |w|b.charge(w,0))?;
+    let scratch=operative::canonical_scratch(value,&mut |w|b.charge(w,0))?;
+    if bytes.checked_mul(2).and_then(|n|n.checked_add(scratch)).and_then(|n|n.checked_add(8192))
+        .is_none_or(|n|n>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: bounded Nexus canonical skeletons".into());
+    }
+    let extent=usize::try_from(bytes)?;
+    let mut encoded=Vec::new();encoded.try_reserve_exact(extent)?;
+    operative::canonical_write_metered(value,&mut encoded,&mut |w|b.charge(w,0))?;
+    value["pages"]=Value::Array(Vec::new());
+    let mut other=Vec::new();
+    let result=(||->Result<()>{
+        other.try_reserve_exact(extent.checked_sub(2).ok_or("E_LIMIT: Nexus canonical roster skeleton")?)?;
+        operative::canonical_write_metered(value,&mut other,&mut |w|b.charge(w,0))
+    })();
+    value["pages"]=Value::Null;result?;
+    let at=encoded.iter().zip(&other).position(|(a,b)|a!=b).ok_or("E_INTEGRITY: canonical Nexus roster skeletons")?;
+    if encoded.get(at..at+4)!=Some(&b"null"[..])||other.get(at..at+2)!=Some(&b"[]"[..])||
+        encoded.get(at+4..)!=other.get(at+2..)||encoded.len()!=extent{
+        return Err("E_INTEGRITY: canonical Nexus roster splice boundaries".into());
+    }
+    Ok(SplitCanonical{encoded,at})
+}
+fn walk_storage(work:&Work,mut head:Option<String>,count:usize,base:u64,b:&mut Budget<'_>)->Result<Traversal>{
+    let number=count.div_ceil(PAGE_BLOCK);
+    let extent=u64::try_from(number)?.checked_mul(std::mem::size_of::<Digest>()as u64)
+        .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: compact Nexus traversal genesis")?;
+    let available=b.limits.memory_bytes.checked_sub(base).and_then(|n|n.checked_sub(extent))
+        .ok_or("E_RESOURCE_EXHAUSTED: compact Nexus traversal ancestry workspace")?;
+    let mut blocks=Vec::new();blocks.try_reserve_exact(number)?;
+    let mut end=count;
+    while let Some(node)=head{
+        if blocks.len()==number{return Err("E_INTEGRITY: excess compact Nexus traversal ancestry".into());}
+        b.branch()?;
+        let observed=b.with_memory_cap(available,|b|read_node(work,&node,end,b))?;
+        blocks.push(Digest::from_str(&node)?);head=observed.previous;end=observed.first;
+    }
+    if end!=0||blocks.len()!=number{return Err("E_INTEGRITY: incomplete compact Nexus traversal ancestry".into());}
+    blocks.reverse();Ok(Traversal{blocks,count})
+}
+
+pub(super) fn read_traversal(work:&Work,logical:&str,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)
+    ->Result<(Value,Traversal,String)>{
+    let(mut envelope,head,count,logical_extent)=stored_checkpoint(work,logical,b)?;
+    if envelope["body"]["owner"]!=owner{return Err("E_INTEGRITY: learning checkpoint owner changed".into());}
+    let held=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
+    let traversal=walk_storage(work,head,count,held,b)?;
+    let live=held.checked_add(traversal.memory()?).ok_or("E_LIMIT: compact Nexus traversal authority residency")?;
+    let body_space=b.limits.memory_bytes.checked_sub(live).ok_or("E_RESOURCE_EXHAUSTED: compact Nexus traversal body workspace")?;
+    let body=b.with_memory_cap(body_space,|b|canonical_without_roster(&mut envelope["body"],b))?;
+    let live=live.checked_add(body.resident()?).ok_or("E_LIMIT: Nexus canonical body residency")?;
+    let index_space=b.limits.memory_bytes.checked_sub(live).ok_or("E_RESOURCE_EXHAUSTED: compact Nexus public index workspace")?;
+    let index=b.with_memory_cap(index_space,|b|{
+        let state=&envelope["body"];
+        if state.get("identity").is_none()||state["count"].as_u64().is_none()||state["pageSize"].as_u64().is_none()||
+            !state["complete"].is_boolean(){
+            return Err("E_INTEGRITY: signed Nexus index payload fields are incomplete".into());
+        }
+        let clone=crate::native_program::value_bytes(&state["identity"],b.limits.memory_bytes,0)?
+            .checked_add(4096).ok_or("E_LIMIT: compact Nexus index projection residency")?;
+        let scratch=b.limits.memory_bytes.checked_sub(clone).ok_or("E_RESOURCE_EXHAUSTED: compact Nexus index projection")?;
+        let mut projection=json!({"schema":"asterion.nexus-acquisition-index/1","claimsCanonicalTruth":false,
+            "identity":state["identity"],"count":state["count"],"pageSize":state["pageSize"],"complete":state["complete"],"pages":null});
+        b.with_memory_cap(scratch,|b|canonical_without_roster(&mut projection,b))
+    })?;
+    let live=live.checked_add(index.resident()?).ok_or("E_LIMIT: compact Nexus projection residency")?;
+    let available=b.limits.memory_bytes.checked_sub(live).ok_or("E_RESOURCE_EXHAUSTED: compact Nexus roster replay workspace")?;
+    let proof=&envelope["proof"];
+    let proof_size=operative::canonical_count_metered(proof,&mut |w|b.charge(w,0))?;
+    let proof_scratch=operative::canonical_scratch(proof,&mut |w|b.charge(w,0))?;
+    if proof_scratch.checked_add(8192).is_none_or(|n|n>available){return Err("E_RESOURCE_EXHAUSTED: compact Nexus signature projection".into());}
+    let array=if count==0{2}else{u64::try_from(count)?.checked_mul(67).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: canonical Nexus page array")?};
+    let body_size=body.extent(array)?;
+    const BEGIN:&[u8]=b"{\"body\":";
+    const PROOF:&[u8]=b",\"proof\":";
+    let envelope_size=body_size.checked_add(proof_size).and_then(|n|n.checked_add((BEGIN.len()+PROOF.len()+1)as u64))
+        .ok_or("E_LIMIT: streamed Nexus envelope extent")?;
+    if envelope_size!=logical_extent{return Err("E_INTEGRITY: streamed Nexus logical extent changed".into());}
+    let body_hash=operative::request_digest_prefix("learning-cycle-state",body_size);
+    let envelope_hash=operative::request_digest_prefix("learning-cycle-envelope",envelope_size);
+    let public_hash=operative::request_digest_prefix("native-nexus-corpus-index",index.extent(array)?);
+    let mut hashes=[body_hash,envelope_hash,public_hash];
+    fn feed(hash:&mut Sha256,bytes:&[u8],b:&mut Budget<'_>)->Result<()>{
+        for block in bytes.chunks(8192){b.charge(u64::try_from(block.len())?,0)?;hash.update(block);}
+        Ok(())
+    }
+    feed(&mut hashes[0],body.prefix(),b)?;hashes[1].update(BEGIN);
+    feed(&mut hashes[1],body.prefix(),b)?;feed(&mut hashes[2],index.prefix(),b)?;
+    for hash in &mut hashes{hash.update(b"[");}
+    let mut printed=0usize;
+    for block in 0..traversal.blocks.len(){
+        let node=b.with_memory_cap(available,|b|traversal.node(work,block,b))?;
+        if printed!=node.first{return Err("E_INTEGRITY: streamed Nexus roster sequence".into());}
+        for item in &node.pins{
+            b.charge(67*3,0)?;
+            let digest=pin(item)?;
+            for hash in &mut hashes{
+                if printed!=0{hash.update(b",");}
+                hash.update(b"\"");hash.update(digest.as_bytes());hash.update(b"\"");
+            }
+            printed+=1;
+        }
+    }
+    if printed!=count{return Err("E_INTEGRITY: streamed Nexus roster count changed".into());}
+    for hash in &mut hashes{hash.update(b"]");}
+    feed(&mut hashes[0],body.suffix(),b)?;feed(&mut hashes[1],body.suffix(),b)?;feed(&mut hashes[2],index.suffix(),b)?;
+    hashes[1].update(PROOF);
+    struct HashSink<'a>(&'a mut Sha256);
+    impl Write for HashSink<'_>{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{self.0.update(bytes);Ok(bytes.len())}
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    operative::canonical_write_metered(proof,HashSink(&mut hashes[1]),&mut |w|b.charge(w,0))?;
+    hashes[1].update(b"}");
+    let [body_hash,envelope_hash,index_hash]=hashes;
+    if format!("{:x}",envelope_hash.finalize())!=logical{return Err("E_INTEGRITY: compact Nexus traversal cannot reconstruct exact signed envelope".into());}
+    b.charge(6_400_000,0)?;
+    verify_statement_with(trust,owner,proof,||Ok(format!("{:x}",body_hash.finalize())))?;
+    Ok((envelope["body"].take(),traversal,format!("{:x}",index_hash.finalize())))
 }
 
 pub(super) fn publish(work:&Work,envelope:&mut Value,logical_extent:u64,sequence:u64,previous:Option<&Roster>,

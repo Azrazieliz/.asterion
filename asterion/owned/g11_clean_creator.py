@@ -211,8 +211,16 @@ def capture_successor(dispatched, scope, runner, role, results, physical, artifa
                 "predecessorOperation": behavior["operations"]["predecessor"], "creatorManifestChunk": child_pin["manifestChunk"],
                 "expectedWitness": {"predecessor": predecessor["value"], "successor": value},
                 "childTrial": scope["trialId"], "child": child, "creatorAbsent": True}
+    if isinstance(behavior.get("workedProjector"), dict):
+        projector = behavior["workedProjector"]
+        if (projector.get("operation") != scope["operation"] or projector.get("exportClosure") != successor.get("exportClosure")):
+            _fail("The exact guarded projector body proof differs from its clean newly dispatched export")
+        observed["workedProjector"] = projector
     if trace is not None:
         observed["productionTrace"] = trace
+        if isinstance(trial.get("actualRegisteredSources"), list) and isinstance(trial.get("heldOutOriginalRootClosure"), list):
+            observed["actualRegisteredSources"] = trial["actualRegisteredSources"]
+            observed["heldOutOriginalRootClosure"] = trial["heldOutOriginalRootClosure"]
     return observed
 
 

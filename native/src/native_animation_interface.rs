@@ -34,6 +34,35 @@ fn uniform_clock(state:&Value,frames:usize,b:&mut Budget<'_>)->Result<operative:
     let n=tick.numerator.checked_mul(i64::try_from(frames)?).ok_or("E_LIMIT: actual animation duration")?;
     operative::contracts::Rational::new(n,tick.denominator)
 }
+// The inspection clock is source-relative and exact even beyond JavaScript's
+// safe integer interval. It is not a conventional encoder timing receipt.
+pub(super) fn retained_frame_clock(delay:&Value,frame:usize,frames:usize)->Result<Value>{
+    use operative::contracts::Rational;
+    if frame>=frames{return Err("E_RANGE: actual retained inspection frame".into());}
+    let tick:Rational=serde_json::from_value(delay.clone())?;
+    tick.validate()?;
+    if tick.numerator<=0{return Err("E_RANGE: actual positive retained inspection clock".into());}
+    let elapsed=|index:usize|->Result<Value>{
+        let numerator=tick.numerator.checked_mul(i64::try_from(index)?).ok_or("E_LIMIT: retained inspection clock")?;
+        Ok(json!([numerator.to_string(),tick.denominator.to_string()]))
+    };
+    Ok(json!({"start":elapsed(frame)?,"end":elapsed(frame+1)?,"duration":elapsed(frames)?}))
+}
+#[cfg(test)]
+mod retained_inspection_clock_tests{
+    use super::*;
+    #[test]
+    fn exact_source_frame_cuts_remain_distinct_past_browser_integer_precision(){
+        let delay=json!({"numerator":9007199254740993i64,"denominator":9007199254740992u64});
+        assert_eq!(retained_frame_clock(&delay,0,2).unwrap(),json!({
+            "start":["0","9007199254740992"],"end":["9007199254740993","9007199254740992"],
+            "duration":["18014398509481986","9007199254740992"]}));
+        let next=retained_frame_clock(&delay,1,2).unwrap();
+        assert_eq!(next["start"],json!(["9007199254740993","9007199254740992"]));
+        assert_eq!(next["end"],next["duration"]);
+        assert!(retained_frame_clock(&delay,2,2).is_err());
+    }
+}
 pub(super) fn correction_rect(value:&Value,width:usize,height:usize)->Result<[usize;4]>{
     let rows=value.as_array().filter(|rows|rows.len()==4).ok_or("E_TYPE: selected native half-open pixel rectangle")?;
     let mut rect=[0usize;4];
@@ -184,6 +213,16 @@ impl NativeSession{
         }
         let Some(scope)=self.animation_scope(id,b,&cancel)?else{return Ok(json!({"available":false,"reason":"no-independent-retained-frame-correction-state"}));};
         let [_,_,frames,height,width]=scope.extent;
+        if q["operation"]=="inspect-frame"{
+            let index=usize::try_from(q["frame"].as_u64().ok_or("E_TYPE: actual inspection frame")?)?;
+            let edge=usize::try_from(q["maxEdge"].as_u64().unwrap_or(192))?;
+            let _retained=self.reserve_external((edge.min(256)as u64).pow(2)*96+65536)?;
+            let mut result=animation_preview(&scope,index,edge,b)?;
+            result["namespace"]=json!(self.source.namespace());result["revision"]=json!(self.source.revision());result["object"]=json!(id);
+            result["frameCount"]=json!(frames);
+            result["clock"]=retained_frame_clock(&scope.state["durations"][0],index,frames)?;
+            b.output(&result)?;return Ok(result);
+        }
         let operation=operative::field(scope.state,"operation")?;
         let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: producer profile")?;
         let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: producer profile record")?;

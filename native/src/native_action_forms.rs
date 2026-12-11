@@ -1440,7 +1440,9 @@ impl NativeSession{
                 signed["inputs"].as_object().is_some_and(|fields|["nativeInputs","nativeProtection","nativeConstruction","instruction","seed"].iter().any(|role|fields.contains_key(*role))){
                 continue;
             }
-            choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"],"execution":"single","scope":"native-dense-raster-correction"}));
+            choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"],"execution":"single",
+                "scope":"native-dense-raster-correction","supportsPreserveSourceAlpha":capability["preserveSourceAlpha"]==true&&
+                    capability["alphaProtectionRole"]=="nativeProtection.preserveSourceAlpha"}));
         }
         if q["operation"]=="prepare"{
             let result=json!({"available":!choices.is_empty(),"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),
@@ -1539,13 +1541,26 @@ impl NativeSession{
             for column in 0..width{let dx=column as f64+0.5-x;let dy=row as f64+0.5-y;values.push(Value::Bool(dx*dx+dy*dy>radius2));}
         }
         if values.iter().all(|value|value==true){return Err("E_RANGE: correction does not contain any native sample".into());}
+        let mut protection=json!({"shape":[height,width],"values":values});
+        if preserve_alpha{protection["preserveSourceAlpha"]=json!(true);}
         let request=json!({"operation":"invoke","namespace":self.source.namespace(),"revision":self.source.revision(),
             "object":choice["object"],"action":choice["action"],"selection":{"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"point":[x,y]},
             "inputs":{"instruction":instruction,"nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
-                "nativeProtection":{"shape":[height,width],"values":values},"nativeConstruction":retained_input}});
+                "nativeProtection":protection,"nativeConstruction":retained_input}});
         let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
-            "scope":"raster-samples","outsideRegion":"protected-decoded-source-samples","rawBaseline":raw_baseline,"canonicalPublication":false});
+            "scope":"raster-samples","outsideRegion":"protected-decoded-source-samples","rawBaseline":raw_baseline,
+            "preserveSourceAlphaRequested":preserve_alpha,"canonicalPublication":false});
         let mut result=self.action_form(&request,b,cancel)?;
+        if preserve_alpha{
+            let corrected=operative::field(&result,"construction")?;
+            let produced=self.generated.get(corrected).ok_or("E_INTEGRITY: actual fixed correction construction")?;
+            let receipt=&produced["payload"]["exactCorrection"];
+            if receipt["preserveSourceAlphaRequested"]!=true||receipt["preservesSourceAlpha"]!=true||
+                receipt["changedAlphaPixels"].as_u64()!=Some(0)||receipt["sourceSha256"]!=provenance["rawBaseline"]["sha256"]||
+                receipt["extent"]!=json!([width,height]){
+                return Err("E_INTEGRITY: the fixed correction did not retain the requested exact original alpha".into());
+            }
+        }
         result["correction"]=provenance;b.output(&result)?;Ok(result)
     }
     fn audio_revision_candidate(&self,id:&str,role:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{

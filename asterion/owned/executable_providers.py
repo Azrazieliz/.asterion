@@ -2711,6 +2711,7 @@ class ExecutableNativeConstructor:
                         if item.derivative in ("E01","E02") else {}),
                     **({"localizedCorrection":{"protocol":"asterion.native-raster-correction/1","action":"produce",
                         "width":extent[1],"height":extent[0],"sourceRole":"source","protectionRole":"nativeProtection",
+                        "preserveSourceAlpha":True,"alphaProtectionRole":"nativeProtection.preserveSourceAlpha",
                         "preservation":"decoded-source-samples-outside-selected-region"}}
                         if item.derivative in ("E01","E02") else {}),
                     "parameterControls":production_controls,"inputDefaults":planar_defaults if item.derivative=="E04"

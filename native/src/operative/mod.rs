@@ -123,7 +123,7 @@ pub(crate) fn canonical_count_metered(value:&Value,charge:&mut impl FnMut(u64)->
     let mut count=Count::default();
     canonical_write_metered(value,&mut count,charge)?;Ok(count.0)
 }
-fn request_digest_prefix(domain:&str,extent:u64)->Sha256{
+pub(crate) fn request_digest_prefix(domain:&str,extent:u64)->Sha256{
     let mut hash=Sha256::new();
     hash.update(b"ASTERION/request/v1\0");
     hash.update((domain.len() as u64).to_le_bytes());

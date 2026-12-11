@@ -13,7 +13,7 @@ from asterion.owned.radiometric_observation import covered_area, tensor_values
 from asterion.owned.retained_trial import RetainedTrialStore, RetainedTrial
 from asterion.owned.visual_observation import selection_rows
 from asterion.owned.wp03_visual_trials import (
-    d03_theme_trial, d24_ribbon_edit, d26_learned_visual_trial, d27_theme_edits,
+    d03_theme_trial, d24_ribbon_edit, d26_learned_visual_trial, d27_theme_edits, d27_instruments,
     factorial_visual_cells, matched_visual_study, visual_source_scope,
 )
 
@@ -135,7 +135,8 @@ class FrozenVisualRecipes(unittest.TestCase):
             local_patch=patch, shared_patch=patch, failing_patch=patch, failure_code="invalid_theme",
             initial_a_context={}, initial_b_context={}, local_b_context={}, seed=1,
             search={"maximumBranches": 2, "maximumSolutions": 2, "maximumFrontierStates": 4},
-            render_producer={}, render_extent=[4, 4], render_maximum_bytes=4096,
+            render_producer={"namespace": "renderer", "revision": "b" * 64, "operation": "produce/image"},
+            render_extent=[4, 4], render_maximum_bytes=4096,
             render_regions={p: {"a": {"mark": {}}, "b": {"mark": {}}} for p in phases},
             controlled_paths=["/same"], changed_paths=["/varied"],
             solution_indices={p: [0, 0] for p in phases}, system_objects={"a": "sys-a", "b": "sys-b"})
@@ -144,6 +145,17 @@ class FrozenVisualRecipes(unittest.TestCase):
                          ["study-" + p for p in phases])
         self.assertEqual(len(trial["request"]["visualImageObservations"]["candidate"]), 8)
         self.assertEqual(trial["truth"]["D27FailureCode"], "invalid_theme")
+        self.assertEqual(trial["truth"]["D27Renderer"], {"namespace": "renderer", "revision": "b" * 64,
+                                                        "operation": "produce/image"})
+        measured = d27_instruments(ratio_path="/rules/ratio", interval_path="/rules/limits",
+            focal_path="/rules/focal", stable_paths=["/rules/held"], focal_rule="must-be-visible",
+            origin_paths={"/origins/shared": {"a": "shared", "b": "shared"}},
+            render_extent=[4, 4], render_regions={p: {"a": ["mark"], "b": ["mark"]} for p in phases},
+            export_policy={}, max_input_bytes=1 << 20, maximum_elements=4096, maximum_checks=128)
+        imagery = next(row["specification"] for row in measured if row["specification"]["metric"] == "D27/affected_version_imagery")
+        self.assertIn({"actual": "/independentVisual/images/historical-b/sourceSha256",
+                       "otherActual": "/native_state/steps/study-historical/result/artifacts/1/sha256",
+                       "relation": "equal"}, imagery["checks"])
 
     def test_d26_cache_omission_is_the_actual_producing_file(self):
         trial = d26_learned_visual_trial("action", knowledge={"characterSources": ["character"],

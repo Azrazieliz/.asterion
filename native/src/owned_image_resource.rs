@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,probe_png_extent,probe_jpeg_extent,probe_tiff_extent,probe_bmp_extent,probe_gif_extent,probe_webp_extent,image_color},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_precise_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,probe_png_extent,probe_jpeg_extent,probe_tiff_extent,probe_bmp_extent,probe_gif_extent,probe_webp_extent,image_color},operative::Budget,Result};
 use serde_json::{json,Value};
 
 #[path="owned_image_region_measurements.rs"]mod region_measurements;
@@ -105,6 +105,13 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             return Err("E_SCOPE: actual global reference output tile and canvas".into());}
         Some(ProjectionGrid{canvas,origin})
     }else if native_tile||artwork_canvas||header_probe||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
+    let full_precision=q.get("fullSamplePrecision").map(|v|v.as_bool().ok_or("E_TYPE: full-precision image conditioning request"))
+        .transpose()?.unwrap_or(false);
+    let admitted_precision=native_tile||codec=="png"&&(mode=="conditioning"||grid.is_some());
+    if full_precision&&!admitted_precision{
+        return Err("E_SCOPE: full-precision image samples require an enrolled native tile or PNG projection".into());
+    }
+    let precise_projection=full_precision&&!native_tile;
     let origin=if native_tile{Some(extent::<2>(&q["origin"],"oriented native source tile origin")?)}else{None};
     if native_tile&&window.is_some(){return Err("E_TYPE: native source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
@@ -193,7 +200,10 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 let ow=usize::try_from(output[0])?;
                 for (i,pixel) in tile.pixels.iter().enumerate(){
                     if source_window&&(i%ow>=valid[0]as usize||i/ow>=valid[1]as usize){continue;}
-                    let mut converted=pixel.map(|v|f64::from(((u32::from(v)+128)/257)as u8)/255.);
+                    // The decoded original is already exact unsigned RGBA16.
+                    // Keep its actual distinctions through the f32 conditioner.
+                    let mut converted=if full_precision{pixel.map(|v|f64::from(v)/65535.)}
+                        else{pixel.map(|v|f64::from(((u32::from(v)+128)/257)as u8)/255.)};
                     if let Some(transform)=&transform{
                         numeric.charge(1024,cancel)?;
                         let rgb=transform.linear([f64::from(pixel[0])/65535.,f64::from(pixel[1])/65535.,f64::from(pixel[2])/65535.])?;
@@ -206,7 +216,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                     // from pixels and transform workspace.
                     numeric.reserve(u64::try_from(raw.len())?.checked_mul(64).ok_or("E_LIMIT: original ICC metadata projection")?)?;
                 }
-                Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
+                let mut result=json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
                     "sourcePixels":if exact{json!({"shape":[1,4,output[1],output[0]],"values":codes,"sampleFormat":"uint16-expanded-rgba"})}else{Value::Null},
                     "linearSourcePixels":if linear_source&&transform.is_some(){json!({"shape":[1,3,output[1],output[0]],"values":linear_values,"sampleFormat":"extended-linear-srgb"})}else{Value::Null},
                     "sourceSha256":tile.digest,"native":{"mime":mime,"width":tile.extent[0],"height":tile.extent[1],
@@ -219,38 +229,55 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                             "padding":if source_window{"zero-conditioning-outside-canvas"}else{"replicated-edge-outside-canvas"},
                             "implementation":match codec{"png"=>"authenticated-range-png-exact-tile","jpeg"=>"authenticated-range-jpeg-native-decoded-tile","webp"=>"authenticated-range-webp-native-decoded-tile","gif"=>"authenticated-range-gif-native-decoded-tile","bmp"=>"authenticated-range-bmp-native-decoded-tile",_=>"authenticated-range-tiff-native-decoded-tile"},"fullOriginalDecodedCanvasRetained":false,
                             "fullOriginalCompressedProjectionRetained":false,
-                            "compressedSyntaxCoverage":if codec=="tiff"{Some("intersecting-original-blocks; every block range and complete original digest verified")}else{None}}}}))
+                            "compressedSyntaxCoverage":if codec=="tiff"{Some("intersecting-original-blocks; every block range and complete original digest verified")}else{None}}}});
+                if full_precision{result["native"]["conditioning"]["sampleEncoding"]=json!("signed-unit-f32-from-original-code-precision");}
+                Ok(result)
             })();
             drop(tile);numeric.release(retained_bytes);return result;
         }
-        let(image,(width,height),selected,digest)=if codec=="png"{
-            decode_png_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?
-        }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?}
-        else if codec=="webp"{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?}
-        else if codec=="gif"{decode_gif_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?}
-        else if codec=="bmp"{decode_bmp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
-        else{decode_tiff_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?};
-        let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
+        let(image,precise,(width,height),selected,digest)=if precise_projection{
+            let(values,extent,selected,digest)=decode_png_precise_projection(&mut source,maximum,window,output,grid,
+                transform.as_ref(),usize::try_from(channels)?,&mut numeric,cancel)?;
+            (None,Some(values),extent,selected,digest)
+        }else{
+            let(image,extent,selected,digest)=if codec=="png"{
+                decode_png_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?
+            }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?}
+            else if codec=="webp"{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),!artwork_codes,&mut numeric,cancel)?}
+            else if codec=="gif"{decode_gif_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?}
+            else if codec=="bmp"{decode_bmp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
+            else{decode_tiff_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?};
+            (Some(image),None,extent,selected,digest)
+        };
+        let raster_bytes=(if precise_projection{elements.checked_mul(4)}else{pixels.checked_mul(4)})
+            .ok_or("E_LIMIT: conditioned image allocation")?;
         if artwork_canvas&&[width,height]!=output{
             // The producer has a fixed sample grid. A successful result
             // must not advertise an implicitly resampled original.
-            drop(image);numeric.release(rgba_bytes);
+            drop(image);drop(precise);numeric.release(raster_bytes);
             return Err("E_SCOPE: exact source artwork dimensions must match the admitted animation canvas".into());
         }
         if !digest.eq_ignore_ascii_case(expected){
-            drop(image);numeric.release(rgba_bytes);
+            drop(image);drop(precise);numeric.release(raster_bytes);
             return Err("E_INTEGRITY: authenticated original SHA-256 mismatch".into());
         }
         let converted=(||->Result<Vec<Value>>{
             numeric.charge(elements,cancel)?;
-            let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
-            for channel in 0..channels as usize{for (index,pixel) in image.pixels().enumerate(){
-                if index%4096==0{numeric.charge(0,cancel)?;}
-                values.push(Value::from(f32::from(pixel[channel])/127.5-1.0));
-            }}
+            let n=usize::try_from(elements)?;
+            let mut values=Vec::new();values.try_reserve_exact(n)?;
+            if let Some(tensor)=&precise{
+                if tensor.len()!=n{return Err("E_INTEGRITY: full-precision visual conditioning extent".into());}
+                for(index,value)in tensor.iter().enumerate(){if index%4096==0{numeric.charge(0,cancel)?;}values.push(Value::from(*value));}
+            }else{
+                let raster=image.as_ref().ok_or("E_INVARIANT: actual byte conditioning raster")?;
+                for channel in 0..channels as usize{for (index,pixel) in raster.pixels().enumerate(){
+                    if index%4096==0{numeric.charge(0,cancel)?;}
+                    values.push(Value::from(f32::from(pixel[channel])/127.5-1.0));
+                }}
+            }
             Ok(values)
         })();
-        drop(image);numeric.release(rgba_bytes);
+        drop(image);drop(precise);numeric.release(raster_bytes);
         let values=converted?;
         let mut result=json!({"pixels":{"shape":[1,channels,output[1],output[0]]},
             "sourceSha256":digest,"native":{"mime":mime,"width":width,"height":height,
@@ -265,6 +292,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                     "fullOriginalCompressedProjectionRetained":false,"canonicalRepresentationReplaced":false,
                     "compressedSyntaxCoverage":if codec=="tiff"{Some("intersecting-original-blocks; every block range and complete original digest verified")}else{None}}}});
         result["pixels"]["values"]=Value::Array(values);
+        if precise_projection{result["native"]["conditioning"]["sampleEncoding"]=json!("signed-unit-f32-from-original-code-precision");}
         Ok(result)
     })();
     b.limits.work=work_limit;
@@ -474,6 +502,46 @@ mod future_tests{
             }
             q["mode"]=json!("native-source-window");q["origin"]=json!([0,0]);
             assert!(query(raw,mime,&q).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn learned_reference_conditioning_does_not_quantize_16_bit_png_to_display_codes()->Result<()>{
+        use image::ImageEncoder;
+        let rgba=[12345u16,23456,34567,54321];
+        let mut pixels=Vec::new();for _ in 0..2{for value in rgba{pixels.extend(value.to_ne_bytes());}}
+        let mut bytes=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(&pixels,2,1,image::ExtendedColorType::Rgba16)?;
+        let info=json!({"size":bytes.len(),"mime":"image/png","sha256":format!("{:x}",Sha256::digest(&bytes))});
+        let q=json!({"codec":"png","maximumSourceBytes":65536,"maximumPixels":8,
+            "conditioningExtent":[2,1],"conditioningChannels":4,"window":null});
+        let cancel=AtomicBool::new(false);
+        let run=|request:&Value|->Result<Value>{
+            let mut budget=Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:8<<20,
+                depth:32,branches:1000},&cancel);
+            condition(request,&info,&mut budget,|a,z,b|{
+                b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+            })
+        };
+        let legacy=run(&q)?;
+        let mut overview=q.clone();overview["fullSamplePrecision"]=json!(true);
+        let mut scaled=q.clone();scaled["mode"]=json!("scaled-source-tile");scaled["origin"]=json!([2,0]);scaled["outputCanvas"]=json!([4,2]);
+        let mut exact=q.clone();exact["mode"]=json!("native-source-window");exact["origin"]=json!([0,0]);
+        for historical in [&scaled,&exact]{
+            let output=run(historical)?;
+            assert!(output["native"]["conditioning"].get("sampleEncoding").is_none());
+        }
+        scaled["fullSamplePrecision"]=json!(true);exact["fullSamplePrecision"]=json!(true);
+        for output in [run(&overview)?,run(&scaled)?,run(&exact)?]{
+            assert_eq!(output["sourceSha256"],info["sha256"]);
+            assert_eq!(output["pixels"]["shape"],json!([1,4,1,2]));
+            assert_eq!(output["native"]["conditioning"]["sampleEncoding"],"signed-unit-f32-from-original-code-precision");
+            for (k,code) in rgba.into_iter().enumerate(){
+                let v=f64::from(code)/65535.*2.-1.;
+                for i in [k*2,k*2+1]{assert!((output["pixels"]["values"][i].as_f64().unwrap()-v).abs()<1e-6);}
+                assert!((legacy["pixels"]["values"][k*2].as_f64().unwrap()-v).abs()>1e-6);
+            }
         }
         Ok(())
     }

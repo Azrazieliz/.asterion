@@ -419,7 +419,8 @@ impl NativeSession{
                 "predecessorAbsent":state["successor"]["predecessorAbsent"],"seedExecutableAbsent":state["successor"]["seedExecutableAbsent"],
                 "actualNewDerivativeConstruction":state["successor"]["actualNewDerivativeConstruction"],
                 "trials":trials.iter().map(|(id,trial)|(id,json!({"produced":trial["produced"],"independentReview":trial["independentReview"],
-                    "productionTrace":trial["productionTrace"]}))).collect::<BTreeMap<_,_>>()});
+                    "productionTrace":trial["productionTrace"],"actualRegisteredSources":trial["actualRegisteredSources"],
+                    "heldOutOriginalRootClosure":trial["heldOutOriginalRootClosure"]}))).collect::<BTreeMap<_,_>>()});
             b.output(&report)?;report["budget"]=b.receipt();return Ok(report);
         }
         if operation=="inspect"{
@@ -544,6 +545,10 @@ impl NativeSession{
             b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         use sha2::{Digest as HashDigest,Sha256};
         const READ:&str="character.surface.read-retained-reconstructed-semantics";
+        const CREATOR_READ:&str="character.surface.read-unaccepted-clinical-morphology";
+        const CREATOR_SCHEMA:&str="asterion.creator-unaccepted-clinical-morphology/1";
+        const CREATOR_STATE:&str="original-bound-editable-semantics-unaccepted";
+        const CREATOR_DOMAIN:&str="K01-creator-unaccepted-clinical-observation/v1";
         const RECONCILE:&str="character.surface.reconcile-reconstructed-semantics";
         const SEMANTICS:&str="asterion.character-retained-reconstructed-semantics/1";
         let grant=&configuration["privateClinicalProducer"];
@@ -589,14 +594,16 @@ impl NativeSession{
         let chain=policy["leases"].as_array().filter(|entries|!entries.is_empty()&&entries.len()<=8)
             .ok_or("E_RESOURCE: bounded signed private clinical lease chain")?;
         let active=chain.iter().filter(|entry|entry["lease"]["id"]==policy["activeLease"]).collect::<Vec<_>>();
-        let bindings=policy["bindings"].as_object().filter(|rows|rows.len()==1&&rows.contains_key(READ))
-            .ok_or("E_PERMISSION: private clinical clip may bind only the original-bound read")?;
+        let bindings=policy["bindings"].as_object().filter(|rows|rows.len()==1)
+            .ok_or("E_PERMISSION: private clinical clip may bind only one original-bound read")?;
+        let creator_observation=bindings.contains_key(CREATOR_READ);
+        let read=if creator_observation{CREATOR_READ}else{READ};
         if active.len()!=1||active[0]["lease"]["operations"]!=json!(["invoke"])||
             active[0]["lease"]["effects"].as_array().is_none_or(|effects|!effects.is_empty())||
             active[0]["lease"]["delegate"]!=false||active[0]["lease"]["caller"]!=producer_ns{
             return Err("E_PERMISSION: active clinical clip may invoke only for the exact nondelegating E01".into());
         }
-        let binding=bindings.get(READ).ok_or("E_INVARIANT: clinical binding")?;
+        let binding=bindings.get(read).ok_or("E_PERMISSION: private clinical clip must bind an exact original-bound K01 read")?;
         let verifier_ns=operative::field(binding,"evaluatorNamespace")?;
         let verifier_revision=operative::field(&binding["witness"],"evaluator_revision")?;
         if [ns,producer_ns,self.source.namespace()].contains(&verifier_ns)||
@@ -630,20 +637,52 @@ impl NativeSession{
         }
         let profile_id=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: private K01 profile")?.object.to_string();
         let data=source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: actual K01 clinical source profile")?;
-        let semantics=&data["payload"]["data"]["retainedReconstructedSemantics"];
-        if semantics["schema"]!=SEMANTICS||semantics["read"]!=READ||!source.reader.manifest().manifest.exports.contains_key(READ)||
-            data["payload"]["data"]["mandatoryReconciliation"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==RECONCILE)){
-            return Err("E_UNAVAILABLE: private K01 lacks the enrolled original-bound reconciliation provider".into());
-        }
-        let record=source.record("objects",operative::field(semantics,"record")?,b)?
-            .ok_or("E_UNAVAILABLE: private K01 clinical semantic record is missing")?;
-        let retained=&record["payload"]["correspondence"];
-        if retained["schema"]!=SEMANTICS||retained["state"]!="retained-original-bound-correspondence"||
-            retained["body"]["geometry"]["role"]!="original-bound-editable-native-body-geometry"{
-            return Err("E_UNAVAILABLE: private K01 has no actual owner-reconciled original-bound morphology".into());
-        }
-        let semantic_digest=operative::field(retained,"digest")?;
-        Digest::from_str(semantic_digest)?;
+        let semantic_digest=if creator_observation{
+            let scope=&data["payload"]["data"]["creatorClinicalObservation"];
+            let preview=&data["payload"]["data"]["creatorEditableBodyPreview"];
+            let actual=&state["fitting"]["fittedKnowledge"]["character.measuredMetricSurface"]["value"]["editableSemanticObservation"];
+            if scope["schema"]!=CREATOR_SCHEMA||scope["operation"]!=read||scope["state"]!=CREATOR_STATE||
+                scope["officialCharacterRepresentation"]!=false||scope["empiricalAcceptance"]!=false||
+                actual["state"]!=CREATOR_STATE||actual["retainedCanonicalSemantics"]!=false||
+                actual["empiricalAcceptance"]!=false||actual["editableBodyDigest"]!=preview["editableBodyDigest"]||
+                !source.reader.manifest().manifest.exports.contains_key(read){
+                return Err("E_EVIDENCE: exact unaccepted Creator observation and distinct private clinical read are required".into());
+            }
+            let object=operative::field(scope,"object")?;
+            if SemanticId::from_str(object)?.namespace.to_string()!=ns{
+                return Err("E_AUTHORITY: private clinical observation record belongs to a different file".into());
+            }
+            let available=b.limits.memory_bytes.min(child.available_memory()?);
+            let held=crate::native_program::value_bytes(&data,available,0)?;
+            let remaining=available.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: exact private clinical profile and observation")?;
+            let record=b.with_memory_cap(remaining,|b|source.record("objects",object,b))?
+                .ok_or("E_UNAVAILABLE: actual original-bound private clinical observation record")?;
+            let (live,encoded)=crate::native_program::canonical_extent(&record["payload"],remaining,0)?;
+            if live.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>remaining){
+                return Err("E_RESOURCE_EXHAUSTED: exact private clinical observation digest scratch".into());
+            }
+            b.charge(encoded.checked_mul(4).ok_or("E_LIMIT: exact private clinical observation digest")?,0)?;
+            if record["type"]!="character:unaccepted-original-semantic-observation"||record["payload"]!=actual["report"]||
+                scope["digest"]!=operative::digest(CREATOR_DOMAIN,&record["payload"])?{
+                return Err("E_INTEGRITY: reopened clinical semantics differ from the actual measured Creator fit".into());
+            }
+            operative::field(scope,"digest")?.to_owned()
+        }else{
+            let semantics=&data["payload"]["data"]["retainedReconstructedSemantics"];
+            if semantics["schema"]!=SEMANTICS||semantics["read"]!=READ||!source.reader.manifest().manifest.exports.contains_key(READ)||
+                data["payload"]["data"]["mandatoryReconciliation"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==RECONCILE)){
+                return Err("E_UNAVAILABLE: private K01 lacks the enrolled original-bound reconciliation provider".into());
+            }
+            let record=source.record("objects",operative::field(semantics,"record")?,b)?
+                .ok_or("E_UNAVAILABLE: private K01 clinical semantic record is missing")?;
+            let retained=&record["payload"]["correspondence"];
+            if retained["schema"]!=SEMANTICS||retained["state"]!="retained-original-bound-correspondence"||
+                retained["body"]["geometry"]["role"]!="original-bound-editable-native-body-geometry"{
+                return Err("E_UNAVAILABLE: private K01 has no actual owner-reconciled original-bound morphology".into());
+            }
+            operative::field(retained,"digest")?.to_owned()
+        };
+        Digest::from_str(&semantic_digest)?;
         let policy_bytes=crate::native_program::value_bytes(policy,b.limits.memory_bytes,0)?;
         b.charge(policy_bytes.checked_mul(128).and_then(|n|n.checked_add(6_400_000u64*chain.len()as u64))
             .ok_or("E_LIMIT: private clinical signed policy verification")?,0)?;
@@ -660,7 +699,7 @@ impl NativeSession{
             "nativeDrawing":null,"drawingConstraints":[],"editableParameters":null,"protectedFeatures":[],
             "styleSource":null,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":null,
             "clinicalMorphology":null,"clinicalMorphologyAuto":true,"clinicalMorphologySource":{
-                "namespace":ns,"revision":revision,"operation":READ,"lease":attached["lease"],
+                "namespace":ns,"revision":revision,"operation":read,"lease":attached["lease"],
                 "lease_epoch":attached["lease_epoch"],"generation":attached["generation"]}}});
         let mut actual=self.creator_call(&child,&request,configuration,b,cancel)?;
         child.check_output_retention(&actual["dependencies"],"local",cancel)?;
@@ -676,9 +715,10 @@ impl NativeSession{
         let evidence=&payload["clinicalMorphologyEvidence"];
         let decoder=&payload["clinicalDecoderBinding"];
         if result["state"]!="unaccepted-candidate"||matches.len()!=1||
-            evidence["source"]!=json!({"namespace":ns,"revision":revision,"operation":READ})||
+            evidence["source"]!=json!({"namespace":ns,"revision":revision,"operation":read})||
             evidence["actualMorphology"]["semanticDigest"]!=semantic_digest||
-            evidence["selectionAuthority"]!="exact-retained-K01-eligible-original-roster"||
+            evidence["selectionAuthority"]!=(if creator_observation{"exact-unaccepted-creator-original-observation"}
+                else{"exact-retained-K01-eligible-original-roster"})||
             evidence["independentlyOriginatedArtworkVerified"]!=false||
             decoder["namespace"]!=producer_ns||decoder["revision"]!=producer_revision||
             payload["independentAnatomyAppearanceAcceptance"]!="pending"{

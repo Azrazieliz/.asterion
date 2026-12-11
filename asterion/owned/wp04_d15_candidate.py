@@ -173,7 +173,8 @@ def observe_prepared_d15(native,fit,motion_source,enrollment,budget):
         _fail("D15 independent forward replay did not reopen the exact native E09 fit installed into this K06")
     return {"actualCreatorSessionRetired":True,"actualCreatorRequiredByReceivers":False,
             "actualCandidateManifest":signed["signedManifestChunk"],"actualCandidateClosure":signed["closureDigest"],
-            "actualFitEnvelopeDigest":enrollment["fitEnvelopeDigest"],"actualCreatorRevision":source["revision"]}
+            "actualFitEnvelopeDigest":enrollment["fitEnvelopeDigest"],"actualCreatorNamespace":source["namespace"],
+            "actualCreatorRevision":source["revision"]}
 
 
 def observe_independent_receiver_state(step,pointer,identity,receiver,budget):

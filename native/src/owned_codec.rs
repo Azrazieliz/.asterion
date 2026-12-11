@@ -1600,6 +1600,10 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
     let paint_count=byte_extent(&[ps[1],n])?;
     let values=paint["values"].as_array().filter(|v|v.len()==paint_count).ok_or("E_TYPE: complete correction candidate")?;
     let mask=input["editable"].as_array().filter(|v|v.len()==n).ok_or("E_TYPE: exact native binary edit mask")?;
+    let preserve_alpha=match input.get("preserveSourceAlpha"){
+        None=>false,Some(value)=>value.as_bool().ok_or("E_TYPE: fixed correction preserveSourceAlpha must be boolean")?,
+    };
+    let fixes_alpha=preserve_alpha||ps[1]==3;
     let digest=input["sourceSha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_TYPE: actual source digest")?;
     let intent=if metadata["srgbIntent"].is_null(){None}else{
         let v=u8::try_from(integer(metadata,"srgbIntent")?)?;if v>3{return Err("E_TYPE: actual sRGB intent".into());}Some(v)
@@ -1632,20 +1636,19 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
         b.reserve(grant)?;
         let mut compressor=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::new(6));
         let mut scanline=Vec::new();scanline.try_reserve_exact(row+1)?;
-        let mut preserved=0usize;let mut selected=0usize;
+        let mut preserved=0usize;let mut selected=0usize;let mut alpha_changed=0usize;
         for y in 0..h{
             scanline.clear();scanline.push(0);
             for x in 0..w{
-                let p=y*w+x;b.charge(32,c)?;
+                let p=y*w+x;b.charge(40,c)?;
                 let requested=mask[p].as_bool().ok_or("E_TYPE: exact Boolean edit mask")?;
                 let source_code=|channel:usize|->Result<u16>{
                     Ok(u16::try_from(codes[channel*n+p].as_u64().ok_or("E_TYPE: exact original unsigned sample")?)?)
                 };
-                // A three-channel learned graph has no authority to invent
-                // opacity. Fully hidden original RGB is also not visible
-                // paint to be replaced when that alpha cannot change.
-                let source_alpha=if ps[1]==3{Some(source_code(3)?)}else{None};
-                let editable=requested&&source_alpha!=Some(0);
+                // RGB cannot invent opacity. RGBA also preserves the exact
+                // original alpha and hidden RGB under the signed choice.
+                let original_alpha=source_code(3)?;
+                let editable=requested&&(!fixes_alpha||original_alpha!=0);
                 let mut out=[0u16;4];
                 if editable{
                     selected+=1;
@@ -1657,14 +1660,15 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
                         rgba[..3].copy_from_slice(&rgb);
                     }
                     out=rgba.map(|v|(v.clamp(0.,1.)*65535.).round()as u16);
-                    if let Some(alpha)=source_alpha{out[3]=alpha;}
+                    if fixes_alpha{out[3]=original_alpha;}
                 }else{
                     preserved+=1;
                     for k in 0..4{out[k]=source_code(k)?;}
                 }
+                if out[3]!=original_alpha{alpha_changed+=1;}
                 for (channel,v) in out.into_iter().enumerate(){
                     if depth==8{
-                        if (!editable||channel==3&&source_alpha.is_some())&&v%257!=0{return Err("E_PRECISION: source sample is not exactly representable in PNG8".into());}
+                        if (!editable||channel==3&&fixes_alpha)&&v%257!=0{return Err("E_PRECISION: source sample is not exactly representable in PNG8".into());}
                         scanline.push(((u32::from(v)+128)/257)as u8);
                     }else{scanline.extend_from_slice(&v.to_be_bytes());}
                 }
@@ -1687,11 +1691,17 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
         png_chunk(&mut bytes,b"IEND",&[])?;
         if bytes.len()>output_cap{return Err("E_RESOURCE_EXHAUSTED: actual fixed correction output extent".into());}
         let hash=format!("{:x}",Sha256::digest(&bytes));
-        Ok(json!({"bytes":{"nativeBytes":bytes},"mime":"image/png","sha256":hash,"format":"png",
+        let mut result=json!({"bytes":{"nativeBytes":bytes},"mime":"image/png","sha256":hash,"format":"png",
             "metadata":{"sourceSha256":digest,"extent":[w,h],"bitDepth":depth,"sourceBitDepth":source_depth,
                 "srgbIntent":intent,"iccProfileSha256":metadata["iccProfileSha256"],"pngColorSha256":metadata["pngColorSha256"],"protectedSourceCodesWrittenDirectly":true,
                 "protectedOrUnaffectedPixels":preserved,"selectedPixels":selected,"candidateChannels":ps[1],
-                "sourceAlphaPreservedForRgbOnlyCandidate":ps[1]==3,"independentOriginalComparison":"pending"}}))
+                "sourceAlphaPreservedForRgbOnlyCandidate":ps[1]==3,"independentOriginalComparison":"pending"}});
+        if input.get("preserveSourceAlpha").is_some(){
+            result["metadata"]["preserveSourceAlphaRequested"]=json!(preserve_alpha);
+            result["metadata"]["preservesSourceAlpha"]=json!(alpha_changed==0);
+            result["metadata"]["changedAlphaPixels"]=json!(alpha_changed);
+        }
+        Ok(result)
     })();
     // The returned portable output remains admitted by the enclosing kernel.
     if result.is_err(){b.release(b.live_bytes.checked_sub(before).ok_or("E_INVARIANT: fixed correction budget")?);}
@@ -2411,6 +2421,44 @@ mod future_exact_still_correction_tests{
         assert_eq!(result["metadata"]["selectedPixels"],1);
         Ok(())
     }
+    #[test]
+    fn fixed_rgba_correction_enforces_the_requested_exact_source_alpha()->Result<()>{
+        let mut input=json!({"sourcePixels":{"shape":[1,4,1,3],"sampleFormat":"uint16-expanded-rgba",
+                "values":[1001,5000,514,43210,1200,771,42,65535,1028,0,32001,32896]},
+            "pixels":{"shape":[1,4,1,3],"values":[1.,1.,1.,-1.,-1.,-1.,0.,0.,0.,1.,-1.,-1.]},
+            "sourceMetadata":{"width":3,"height":1,"presentationOrientationApplied":true,"otherColorMetadata":false,
+                "sourceBitDepth":16,"srgbIntent":null},
+            "sourceSha256":"a".repeat(64),"editable":[true,true,false],"preserveSourceAlpha":true});
+        let cancel=AtomicBool::new(false);
+        let codec=|value:&Value|->Result<_>{
+            let mut budget=Budget::new(64<<20,1<<30);
+            let result=exact_still_correction(&json!({"maximumPixels":3}),value,&mut budget,&cancel)?;
+            let bytes=result["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+            let decoded=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+            Ok((result,decoded))
+        };
+        let (retained,image)=codec(&input)?;
+        assert_eq!(image.get_pixel(0,0).0,[1001,43210,42,0]);
+        assert_eq!(image.get_pixel(1,0).0,[65535,0,32768,32001]);
+        assert_eq!(image.get_pixel(2,0).0,[514,771,1028,32896]);
+        assert_eq!(retained["metadata"]["changedAlphaPixels"],0);
+        assert_eq!(retained["metadata"]["preservesSourceAlpha"],true);
+        assert_eq!(retained["metadata"]["preserveSourceAlphaRequested"],true);
+        input["preserveSourceAlpha"]=json!(false);
+        let (free,image)=codec(&input)?;
+        assert_eq!(image.get_pixel(0,0).0[3],65535);
+        assert_eq!(image.get_pixel(1,0).0[3],0);
+        assert_eq!(image.get_pixel(2,0).0,[514,771,1028,32896]);
+        assert_eq!(free["metadata"]["changedAlphaPixels"],2);
+        input.as_object_mut().unwrap().remove("preserveSourceAlpha");
+        let (legacy,_)=codec(&input)?;
+        assert_eq!(legacy["sha256"],free["sha256"]);
+        assert!(legacy["metadata"].get("preserveSourceAlphaRequested").is_none());
+        input["preserveSourceAlpha"]=json!("true");
+        assert!(codec(&input).is_err());
+        Ok(())
+    }
+
     #[test]
     fn fixed_extent_correction_preserves_sixteen_bit_protected_transparent_codes_and_color()->Result<()>{
         let color=crate::owned_video::image_color::PngColor{gamma:50000,chromaticities:[31270,32900,68000,32000,26500,69000,15000,6000]};

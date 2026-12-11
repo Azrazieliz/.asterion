@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .contracts import OwnedFault, digest
+from . import d18_cache_enrollment as enrollment
 from .d18_projector_trial import OPERATION, UNSAFE, _inputs, _measure, _number
 
 
@@ -36,7 +37,7 @@ def steps(binding):
 def route(experiments, frozen, truth, budget):
     binding = truth.get(KEY) if isinstance(truth, dict) else None
     if "D18" not in frozen.get("fixtures", ()):
-        if binding is not None:
+        if binding is not None or isinstance(truth, dict) and enrollment.KEY in truth:
             fail("An unrelated trial cannot borrow the frozen D18 release and rollback")
         return None
     if (frozen["profile"] != "E09" or not isinstance(binding, dict) or set(binding) != FIELDS
@@ -50,18 +51,21 @@ def route(experiments, frozen, truth, budget):
            or rule["revision"] in {binding[key] for key in ("revision", "baseline", "candidate", "adverseRevision")}
            for rule in frozen["instruments"].values()):
         fail("The operative D18 file cannot supply its own independent CompleteProduct instrument")
+    warm = enrollment.binding(truth.get(enrollment.KEY))
+    terminal = enrollment.receipt_steps(binding["role"], warm) + steps(binding)
     candidate = experiments["candidate"]
     roster = candidate.get("steps") if isinstance(candidate, dict) else None
-    if (not isinstance(roster, list) or roster[-2:] != steps(binding)
+    if (not isinstance(roster, list) or roster[-len(terminal):] != terminal
             or not {binding["role"], binding["adverseRole"]} <= set(candidate.get("immutableReceivers", ()))
             or candidate.get("executionScope") is not None or candidate.get("recovery") is not None
             or candidate.get("publicationRecovery") is not None):
         fail("Normal D18 needs the exact ordinary unsafe reproduction and signed rollback replay under frozen read-only authority")
-    for step in roster[:-2]:
+    terminal_ids = {step["id"] for step in terminal}
+    for step in roster[:-len(terminal)]:
         budget.charge(work=1)
-        if not isinstance(step, dict) or step.get("id") in {"near-unsafe", "d18-signed-rollback-replay"}:
-            fail("D18 cannot replace the exact terminal native cutover observations")
-    return dict(binding)
+        if not isinstance(step, dict) or step.get("id") in terminal_ids:
+            fail("D18 cannot replace protected warm task readback or exact terminal native cutover observations")
+    return {**binding, "cacheEnrollment": warm}
 
 
 def admit(host, binding):
@@ -81,6 +85,7 @@ def admit(host, binding):
             or (capability.method, capability.operation) != (METHOD, REPLAY)
             or options.get("taskRuntime", {}).get("evolution", {}).get("workedD18RollbackReplayAuthorized") is not True):
         fail("D18 cutover observation requires a separate exact read-only rollback replay capability")
+    enrollment.admit(host, role, binding["cacheEnrollment"])
 
 
 def observe_projection_transitions(result, binding, budget):
@@ -198,7 +203,9 @@ def observe(outcome, binding, budget):
     if not isinstance(near, list) or len(near) != 2 or any(abs(_number(v) - .1) > 1e-4 for v in near):
         fail("D18 actual repaired near-singular value did not meet the independent position limit")
     cache_transitions = observe_projection_transitions(result, binding, budget)
+    enrollments = enrollment.observe(native, binding, binding["cacheEnrollment"], result["projectionCacheTransitions"], budget)
     return {"schema": "asterion.d18-independent-projector-cutover/1", "adverse": adverse, "replays": replays,
+            "actualProtectedWarmTaskEnrollmentObserved": enrollments,
             "selectiveLiveProjectionEvictionObserved": True, "physicallyEvictedRows": cache_transitions,
             "near_singular_solution_metres": list(near), "rank_drop_position_error_metres": [abs(v) for v in adverse["independentReference"]],
             "reviewDigest": result["reviewDigest"], "adverseReviewDigest": result["adverseReviewDigest"],

@@ -78,8 +78,10 @@ def tiled_physical_task(namespace,plan,entries,functions,prepared,request,*,inve
         R(retained=At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"journal-authenticated-exact-physical-tile"),C(0)))),"tile")
     evidence=R(inverse=G(state,"/fit/result"),calibration=C(plan.get("radiometric_calibration")),
         sources=Map(G(state,"/prepared/observations"),R(source=G(V("item"),"/source"),sha256=G(V("item"),"/sourceSha256"),partition=G(V("item"),"/partition"),
-            camera=G(V("item"),"/camera"),exposure=G(V("item"),"/exposure"))),sourceCalibration=G(state,"/prepared/calibrationDocument")) if inverse else R(
-        reference=R(source=G(state,"/prepared/reference/source"),sha256=G(state,"/prepared/reference/sourceSha256")))
+            camera=G(V("item"),"/camera"),exposure=G(V("item"),"/exposure"),
+            observedSource=G(V("item"),"/sourceMetadata",C(None)))),sourceCalibration=G(state,"/prepared/calibrationDocument")) if inverse else R(
+        reference=R(source=G(state,"/prepared/reference/source"),sha256=G(state,"/prepared/reference/sourceSha256"),
+            observedSource=G(state,"/prepared/reference/observedSource",C(None))))
     construction=R(physical=G(state,"/physical"),evidence=evidence,nativeConstruction=G(state,"/prepared/nativeConstruction"),knowledgeCooperation=G(state,"/prepared/knowledgeCooperation",C(None)),tiles=G(state,"/tiles"),
         fullExtent=List(G(state,"/width"),G(state,"/height")),tileExtent=C([width,height]),overlap=C(overlap),
         display=R(exposure=G(request,"/exposure"),toneMapping=G(request,"/toneMapping"),encoding=C("sRGB"),conventionalRangeClipping=C(True)),

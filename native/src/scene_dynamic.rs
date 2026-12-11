@@ -912,7 +912,7 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
     let mut result=asset.clone();result.rig=None;
     if let Some((clip,track))=animation.and_then(|clip|clip.material.as_ref().map(|track|(clip,track))){
         admit(u64::try_from(material_scratch)?.div_ceil(8))?;
-        track.apply(animation_time(clip,view),&mut result.materials,&admit)?;
+        track.apply(animation_time(clip,view),view.exact_material_step_time,&mut result.materials,&admit)?;
     }
     if let Some((clip,track))=animation.and_then(|clip|clip.portable_material.as_ref().map(|track|(clip,track))){
         admit(u64::try_from(material_scratch)?.div_ceil(8))?;

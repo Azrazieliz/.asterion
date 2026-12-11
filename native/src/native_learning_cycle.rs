@@ -10,7 +10,7 @@ use std::{fs::{File,OpenOptions},io::{BufWriter,Read,Seek,SeekFrom,Write}};
 #[path="native_learning_projector.rs"]mod learned_projector;
 #[path="native_learning_rollback.rs"]mod publication_rollback;
 #[path="native_nexus_index_history.rs"]mod nexus_history;
-pub(super) use nexus_history::Roster as NexusIndexRoster;
+pub(super) use nexus_history::{Roster as NexusIndexRoster,Traversal as NexusIndexTraversal};
 #[path="native_learning_d18_read.rs"]mod worked_d18;
 #[path="native_learning_observation.rs"]mod observation;
 #[path="native_learning_candidate.rs"]mod candidate;
@@ -204,6 +204,29 @@ impl Work{
     pub(super) fn load_nexus_index(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<(Value,Option<NexusIndexRoster>)>>{
         if nexus_history::work_id(self).is_none(){return Err("E_PERMISSION: exact Nexus index journal identity".into());}
         self.current_pin(b)?.map(|pin|self.load_pin_with_roster(&pin,owner,trust,b)).transpose()
+    }
+    /// Current read-only Nexus traversal authenticates the same logical
+    /// checkpoint and owner statement without retaining its array of pins.
+    /// Legacy envelopes retain strict precedence just as in normal reopen.
+    pub(super) fn load_nexus_traversal(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)
+        ->Result<Option<(Value,Option<(NexusIndexTraversal,String)>)>>{
+        if nexus_history::work_id(self).is_none(){return Err("E_PERMISSION: exact Nexus index journal identity".into());}
+        let Some(pin)=self.current_pin(b)?else{return Ok(None)};
+        let legacy=self.root.join(format!("state-{pin}.json"));
+        match std::fs::symlink_metadata(&legacy){
+            Ok(metadata)if metadata.file_type().is_file()=>{
+                let mut envelope=operative::transactions::read_pinned_json_bounded(&legacy,self.maximum,"learning-cycle-envelope",&pin,b)?;
+                if envelope["body"]["owner"]!=owner{return Err("E_INTEGRITY: learning checkpoint owner changed".into());}
+                verify_work_body(trust,owner,&envelope,0,b)?;
+                Ok(Some((envelope["body"].take(),None)))
+            }
+            Ok(_)=>Err("E_PERMISSION: historic Nexus state must be its regular immutable file".into()),
+            Err(error)if error.kind()==std::io::ErrorKind::NotFound=>{
+                let (body,roster,digest)=nexus_history::read_traversal(self,&pin,owner,trust,b)?;
+                Ok(Some((body,Some((roster,digest)))))
+            }
+            Err(error)=>Err(error.into()),
+        }
     }
     fn load_pin(&self,pin:&str,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
         self.load_pin_with_roster(pin,owner,trust,b).map(|(body,_)|body)
@@ -885,12 +908,15 @@ mod numerical_rollback_fixture{
         trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
         let mut state=json!({"schema":"asterion.nexus-acquisition-index-state/1","id":id,"owner":owner,
             "sequence":0,"count":130,"pageSize":1,"nextOrdinal":127,"complete":false,
+            "identity":{"source":{"path":"canonical-index-fixture/é and \"pages\":null"}},
             "pages":(0..127).map(|i|format!("{i:064x}")).collect::<Vec<_>>()});
         work.save(&mut state,&key,&configuration,&mut b)?;
         let legacy=work.current_pin(&mut b)?.ok_or("fixture legacy CURRENT")?;
         let legacy_bytes=std::fs::read(work.root.join(format!("state-{legacy}.json")))?;
         let (mut state,none)=work.load_nexus_index(&owner,&trust,&mut b)?.ok_or("fixture signed legacy index")?;
         assert!(none.is_none());
+        let (legacy_projection,none)=work.load_nexus_traversal(&owner,&trust,&mut b)?.ok_or("fixture legacy read-only view")?;
+        assert_eq!(legacy_projection,state);assert!(none.is_none());
         let push=|state:&mut Value,next:u64|{
             state["pages"].as_array_mut().unwrap().push(json!(format!("{:064x}",next-1)));
             state["nextOrdinal"]=json!(next);
@@ -905,6 +931,18 @@ mod numerical_rollback_fixture{
         work.save_nexus_index(&mut state,&key,None,previous.as_ref(),&mut b)?;
         let second=work.current_pin(&mut b)?.ok_or("fixture second compact CURRENT")?;
         assert_eq!(work.load_pin(&second,&owner,&trust,&mut b)?,state);
+        let (projected,view)=work.load_nexus_traversal(&owner,&trust,&mut b)?.ok_or("fixture compact read-only view")?;
+        let (view,observed)=view.ok_or("fixture actually uses compact blocks")?;
+        let expected=operative::digest("native-nexus-corpus-index",&json!({
+            "schema":"asterion.nexus-acquisition-index/1","claimsCanonicalTruth":false,
+            "identity":state["identity"],"count":state["count"],"pageSize":state["pageSize"],
+            "complete":state["complete"],"pages":state["pages"]
+        }))?;
+        assert_eq!(observed,expected);
+        let mut scalar=state.clone();scalar["pages"]=Value::Null;assert_eq!(projected,scalar);
+        for at in [0,127,128]{assert_eq!(view.page_pin(&work,at,&mut b)?,state["pages"][at].as_str().unwrap());}
+        assert!(view.page_pin(&work,129,&mut b).is_err());
+        assert!(view.memory()?<crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?);
         assert_eq!(work.load_pin(&first,&owner,&trust,&mut b)?,first_body);
         assert_eq!(std::fs::read(work.root.join(format!("state-{legacy}.json")))?,legacy_bytes);
         let legacy_envelope:Value=serde_json::from_slice(&legacy_bytes)?;
@@ -928,6 +966,8 @@ mod numerical_rollback_fixture{
         let path=work.root.join(format!("index-roster-{root}.json"));
         let mut damaged=std::fs::read(&path)?;damaged[0]^=1;std::fs::write(&path,damaged)?;
         assert!(work.load_pin(&second,&owner,&trust,&mut b).is_err());
+        assert!(work.load_nexus_traversal(&owner,&trust,&mut b).is_err());
+        assert!(view.page_pin(&work,128,&mut b).is_err());
         std::fs::remove_file(&path)?;std::fs::create_dir(&path)?;
         let error=work.load_pin(&second,&owner,&trust,&mut b).unwrap_err();
         assert!(error.to_string().contains("regular immutable file"));

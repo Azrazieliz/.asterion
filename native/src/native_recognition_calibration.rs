@@ -55,6 +55,44 @@ fn assessment(rows:&[Row<'_>],scores:&[f64],partition:&str,threshold:f64,positiv
         "correlatedRowsCountedOnce":true,"unitPolicy":"connected components of original evidence roots, source groups and works",
         "confidenceNormalQuantile":z}))
 }
+fn select_disjoint_thresholds(rows:&[Row<'_>],scores:&[f64],z:f64,risk:f64,minimum:usize,b:&mut Budget,c:&AtomicBool)
+    ->Result<std::result::Result<[Value;2],Value>>{
+    let mut thresholds=rows.iter().zip(scores).filter(|(row,_)|row.partition=="selection").map(|(_,p)|*p).collect::<Vec<_>>();
+    let extent=thresholds.len()as u64;
+    b.charge(extent.saturating_mul(u64::from(u64::BITS-extent.leading_zeros()).max(1)),c)?;
+    thresholds.sort_by(f64::total_cmp);thresholds.dedup();
+    let mut best_negative:Option<(usize,Value)>=None;
+    let mut have_positive=false;let mut best_pair:Option<((usize,usize),[Value;2])>=None;
+    for threshold in thresholds{
+        let positive=assessment(rows,scores,"selection",threshold,true,z,b,c)?;
+        let p=count(&positive["acceptedIndependentUnits"])?;
+        if p>=minimum&&real(&positive["independentUnitErrorUpperBound"])?<=risk{
+            have_positive=true;
+            // Only strictly smaller negatives are enrolled so this pair
+            // leaves an honest reject/uncertain gap. For a fixed positive
+            // threshold the maximal prior negative support is sufficient.
+            if let Some((n,negative))=&best_negative{
+                let combined=n.checked_add(p).ok_or("E_LIMIT: calibration selective tail support")?;
+                let rank=(combined,(*n).min(p));
+                if best_pair.as_ref().is_none_or(|(current,_)|rank>*current){
+                    best_pair=Some((rank,[negative.clone(),positive]));
+                }
+            }
+        }
+        let negative=assessment(rows,scores,"selection",threshold,false,z,b,c)?;
+        let n=count(&negative["acceptedIndependentUnits"])?;
+        if n>=minimum&&real(&negative["independentUnitErrorUpperBound"])?<=risk&&
+            best_negative.as_ref().is_none_or(|(current,_)|n>*current){
+            best_negative=Some((n,negative));
+        }
+    }
+    if let Some((_,pair))=best_pair{return Ok(Ok(pair));}
+    if best_negative.is_none()||!have_positive{
+        return Ok(Err(json!({"state":"unresolved","reason":"no-source-work-supported-selective-threshold",
+            "positive":best_negative.is_some(),"independent":false})));
+    }
+    Ok(Err(json!({"state":"unresolved","reason":"selective-thresholds-overlap","independent":false})))
+}
 pub fn fit(observations:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let input=array(observations)?;let maximum=count(&policy["maximumObservations"])?;let dimensions=count(&policy["dimensions"])?;
     let iterations=count(&policy["maximumIterations"])?;let line_steps=count(&policy["maximumLineSearch"])?;
@@ -151,16 +189,10 @@ pub fn fit(observations:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let scores=rows.iter().map(|row|sigmoid(row.x.iter().zip(&coefficients).map(|(x,w)|x*w).sum())).collect::<Vec<_>>();
     let z=real(&policy["confidenceNormalQuantile"])?;let risk=real(&policy["maximumAcceptedWorkError"])?;let minimum=count(&policy["minimumAcceptedWorks"])?;
     if z<=0.||!(0. ..1.).contains(&risk)||minimum==0{return Err("E_RANGE: independently specified selective calibration risk".into());}
-    let mut thresholds=rows.iter().zip(&scores).filter(|(row,_)|row.partition=="selection").map(|(_,p)|*p).collect::<Vec<_>>();thresholds.sort_by(f64::total_cmp);thresholds.dedup();
-    let mut selected=Vec::new();
-    for positive in [false,true]{let mut best=None;let mut coverage=0;
-        for threshold in &thresholds{let assessed=assessment(&rows,&scores,"selection",*threshold,positive,z,b,c)?;let accepted=count(&assessed["acceptedIndependentUnits"])?;
-            if accepted>=minimum&&real(&assessed["workErrorUpperBound"])?<=risk&&accepted>coverage{coverage=accepted;best=Some(assessed);}}
-        let Some(chosen)=best else{return Ok(json!({"state":"unresolved","reason":"no-source-work-supported-selective-threshold","positive":positive,"independent":false}));};
-        selected.push(chosen);
-    }
+    let selected=match select_disjoint_thresholds(&rows,&scores,z,risk,minimum,b,c)?{
+        Ok(pair)=>pair,Err(unresolved)=>return Ok(unresolved),
+    };
     let negative=real(&selected[0]["threshold"])?;let positive=real(&selected[1]["threshold"])?;
-    if negative>=positive{return Ok(json!({"state":"unresolved","reason":"selective-thresholds-overlap","independent":false}));}
     let mut evaluations=Vec::new();let mut passed=true;
     for(index,threshold)in [negative,positive].iter().enumerate(){let actual=assessment(&rows,&scores,"evaluation",*threshold,index==1,z,b,c)?;
         passed&=count(&actual["acceptedIndependentUnits"])? >=minimum&&real(&actual["independentUnitErrorUpperBound"])?<=risk;evaluations.push(actual);}
@@ -181,6 +213,28 @@ mod future_calibration_tests{
     #[test]fn exact_probability_bound_retains_small_sample_uncertainty(){assert!(wilson(0,2,1.96)>0.5);assert!(wilson(0,1000,1.96)<0.004);assert_eq!(wilson(0,0,1.96),1.);}
     #[test]fn stable_logistic_extremes_remain_finite(){for x in [-10000.,-700.,0.,700.,10000.]{assert!(softplus(x).is_finite());assert!((0. ..=1.).contains(&sigmoid(x)));}}
     #[test]fn rank_failure_cannot_create_confidence(){let cancel=AtomicBool::new(false);let mut budget=Budget::new(1_000_000,1<<20);assert!(solve(vec![1.,1.,1.,1.],vec![1.,1.],2,1e-10,&mut budget,&cancel).unwrap().is_none());}
+    #[test]fn feasible_disjoint_calibration_tails_survive_overlapping_individual_optima(){
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(8<<20,1<<20);
+        let rows=["a","b","c","d","held-out"].into_iter().enumerate().map(|(i,work)|Row{
+            x:vec![],y:if i%2==0{0.}else{1.},weight:1.,work,partition:if i<4{"selection"}else{"evaluation"},unit:i,
+        }).collect::<Vec<_>>();
+        let scores=[0.1,0.3,0.6,0.9,0.99];
+        let negative_alone=assessment(&rows,&scores,"selection",0.9,false,0.1,&mut budget,&cancel).unwrap();
+        let positive_alone=assessment(&rows,&scores,"selection",0.1,true,0.1,&mut budget,&cancel).unwrap();
+        for overlapping in [negative_alone,positive_alone]{
+            assert_eq!(overlapping["acceptedIndependentUnits"],4);
+            assert!(overlapping["independentUnitErrorUpperBound"].as_f64().unwrap()<=0.9);
+        }
+        let paired=select_disjoint_thresholds(&rows,&scores,0.1,0.9,1,&mut budget,&cancel).unwrap().unwrap();
+        assert_eq!(paired[0]["threshold"],0.3);
+        assert_eq!(paired[1]["threshold"],0.6);
+        assert_eq!(paired[0]["acceptedIndependentUnits"],2);
+        assert_eq!(paired[1]["acceptedIndependentUnits"],2);
+        let without_holdout=select_disjoint_thresholds(&rows[..4],&scores[..4],0.1,0.9,1,&mut budget,&cancel).unwrap().unwrap();
+        assert_eq!(paired,without_holdout);
+        let tied=select_disjoint_thresholds(&rows,&[0.5;5],0.1,0.9,1,&mut budget,&cancel).unwrap().unwrap_err();
+        assert_eq!(tied["reason"],"selective-thresholds-overlap");
+    }
     #[test]fn repeated_correlated_sources_do_not_artificially_increase_independent_support(){
         let cancel=AtomicBool::new(false);let mut budget=Budget::new(8<<20,1<<20);
         let rows=(0..1000).map(|_|Row{x:vec![1.,1.],y:1.,weight:1.,work:"one-recording",partition:"evaluation",unit:7}).collect::<Vec<_>>();

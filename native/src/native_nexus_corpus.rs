@@ -36,13 +36,17 @@ fn declaration<'a>(configuration:&'a Value,name:&str)->Result<&'a Value>{let val
 fn observed_selection_seed()->String{
     use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(b"ASTERION/observed-selection/1"))
 }
-fn observed_selection_step(previous:&str,asset:&Value)->Result<String>{
+fn observed_selection_step(previous:&str,asset:&Value,b:&mut Budget<'_>)->Result<String>{
     use sha2::{Digest,Sha256};
     decode_hex::<32>(previous)?;
     for key in ["assetRevision","metadataRevision","originalSha256"]{decode_hex::<32>(operative::field(asset,key)?)?;}
-    let input=format!("ASTERION/observed-selection/1:{}:{}:{}:{}:{}",previous,asset["assetRevision"].as_str().ok_or("E_SCHEMA")?,
-        asset["metadataRevision"].as_str().ok_or("E_SCHEMA")?,asset["originalSha256"].as_str().ok_or("E_SCHEMA")?,operative::field(asset,"assetId")?);
-    Ok(format!("{:x}",Sha256::digest(input.as_bytes())))
+    let mut hash=Sha256::new();hash.update(b"ASTERION/observed-selection/1");
+    for value in [previous,operative::field(asset,"assetRevision")?,operative::field(asset,"metadataRevision")?,
+        operative::field(asset,"originalSha256")?,operative::field(asset,"assetId")?]{
+        hash.update(b":");
+        for block in value.as_bytes().chunks(8192){b.charge((block.len()as u64).div_ceil(16)+1,0)?;hash.update(block);}
+    }
+    Ok(format!("{:x}",hash.finalize()))
 }
 fn index_identity(value:&Value)->Result<Value>{
     let mut identity=json!({"source":value["source"],"count":value["count"],"pageSize":value["pageSize"],
@@ -159,17 +163,26 @@ fn persist_index_page<'work>(work:&'work Work,page:&Value,maximum:u64,b:&mut Bud
     Ok((digest,census))
 }
 
-fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value,String)>{let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
-    let mut state=work.load(session.source.namespace(),&session.trust,b)?.ok_or("E_PENDING: actual Nexus metadata index not enumerated")?;
+type CompactTraversal=super::super::learning_cycle::NexusIndexTraversal;
+fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value,String,Option<CompactTraversal>)>{
+    let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
+    let open_memory=session.available_memory()?.min(b.limits.memory_bytes);
+    let(mut state,traversal)=b.with_memory_cap(open_memory,|b|
+        work.load_nexus_traversal(session.source.namespace(),&session.trust,b))?
+        .ok_or("E_PENDING: actual Nexus metadata index not enumerated")?;
     if state["schema"]!="asterion.nexus-acquisition-index-state/1"||state["baseline"]!=session.source.revision()||state["identity"]!=index_identity(declared)?{return Err("E_REBASE_REQUIRED: Nexus index source, preparation recipe or owner revision changed".into());}
     if state["complete"]!=true||state["nextOrdinal"]!=declared["count"]{return Err("E_PENDING: exact Nexus metadata index is incomplete".into());}
     if let Some(selected)=declared["source"].get("observedSelection"){
         if state["observedSelectionChain"]!=selected["digest"]{return Err("E_INTEGRITY: signed native observed selection differs from the admitted population".into());}
     }
-    let digest=index_digest(session,&mut state,b)?;
-    if declared.get("indexDigest").is_some_and(|expected|expected!=&digest){return Err("E_STALE: authorized Nexus corpus index digest differs".into());}Ok((work,state,digest))
+    let(digest,traversal)=match traversal{
+        Some((roster,digest))=>(digest,Some(roster)),
+        None=>(index_digest(session,&mut state,b)?,None)
+    };
+    if declared.get("indexDigest").is_some_and(|expected|expected!=&digest){return Err("E_STALE: authorized Nexus corpus index digest differs".into());}
+    Ok((work,state,digest,traversal))
 }
-pub(super) fn info(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<Value>{let(_work,state,digest)=open_index(session,configuration,name,b)?;
+pub(super) fn info(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<Value>{let(_work,state,digest,_traversal)=open_index(session,configuration,name,b)?;
     Ok(json!({"kind":"nexus-snapshot","source":state["identity"]["source"],"count":state["count"],"indexDigest":digest,"pageSize":state["pageSize"],"claimsCanonicalTruth":false}))
 }
 /// Scoped to one authorized work call. Keep only the current authenticated
@@ -177,7 +190,7 @@ pub(super) fn info(session:&NativeSession,configuration:&Value,name:&str,b:&mut 
 #[derive(Default)]
 pub(super) struct IndexRead{current:Option<IndexCursor>}
 struct IndexCursor{
-    name:String,work:Work,state:Value,digest:String,bytes:u64,_held:memory::Reservation,
+    name:String,work:Work,state:Value,digest:String,traversal:Option<CompactTraversal>,bytes:u64,_held:memory::Reservation,
     page:Option<(u64,Value,u64,memory::Reservation)>,
 }
 fn read_index_page(root:&std::path::Path,pin:&str,maximum:u64,index:&Value,first:u64,count:u64,size:u64,b:&mut Budget<'_>)
@@ -205,10 +218,12 @@ impl IndexRead{
         b.check()?;
         if self.current.as_ref().is_none_or(|cursor|cursor.name!=name){
             self.current=None;
-            let(work,state,digest)=open_index(session,configuration,name,b)?;
-            let bytes=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+            let(work,state,digest,traversal)=open_index(session,configuration,name,b)?;
+            let roster=traversal.as_ref().map(CompactTraversal::memory).transpose()?.unwrap_or(0);
+            let bytes=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_add(roster)
+                .filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: exact Nexus traversal cursor")?;
             let held=session.reserve_external(bytes)?;
-            self.current=Some(IndexCursor{name:name.to_owned(),work,state,digest,bytes,_held:held,page:None});
+            self.current=Some(IndexCursor{name:name.to_owned(),work,state,digest,traversal,bytes,_held:held,page:None});
         }
         let cursor=self.current.as_mut().ok_or("E_INTERNAL: actual Nexus read cursor")?;
         let count=cursor.state["count"].as_u64().ok_or("E_INTEGRITY: Nexus index count")?;
@@ -217,13 +232,18 @@ impl IndexRead{
         let first=ordinal/size*size;
         if cursor.page.as_ref().is_none_or(|(cached,_,_,_)|*cached!=first){
             cursor.page=None;
-            let pin=cursor.state["pages"].get(usize::try_from(ordinal/size)?).and_then(Value::as_str)
-                .ok_or("E_INTEGRITY: exact signed Nexus page roster")?;
+            let page=usize::try_from(ordinal/size)?;
             let available=b.limits.memory_bytes.checked_sub(cursor.bytes)
                 .ok_or("E_RESOURCE_EXHAUSTED: signed Nexus index and metadata page")?;
             let maximum=configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: exact metadata page grant")?;
-            let(value,bytes)=b.with_memory_cap(available,|b|
-                read_index_page(&cursor.work.root,pin,maximum,&cursor.state["id"],first,count,size,b))?;
+            let(value,bytes)=b.with_memory_cap(available,|b|{
+                let pin=match &cursor.traversal{
+                    Some(traversal)=>std::borrow::Cow::Owned(traversal.page_pin(&cursor.work,page,b)?),
+                    None=>std::borrow::Cow::Borrowed(cursor.state["pages"].get(page).and_then(Value::as_str)
+                        .ok_or("E_INTEGRITY: exact signed Nexus page roster")?),
+                };
+                read_index_page(&cursor.work.root,&pin,maximum,&cursor.state["id"],first,count,size,b)
+            })?;
             let held=session.reserve_external(bytes)?;
             cursor.page=Some((first,value,bytes,held));
         }
@@ -244,36 +264,113 @@ impl IndexRead{
             "ordinal":ordinal,"sample":row,"sampleDigest":operative::digest("native-corpus-sample",row)?,"claimsCanonicalTruth":false}))
     }
 }
+const NEXUS_SOURCE_PIN_FIELDS:[&str;5]=["providerPackage","providerSigner","snapshotId","snapshotRevision","taxonomyRevision"];
+const NEXUS_ASSET_PIN_FIELDS:[&str;11]=["assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime","metadata",
+    "canonicalAssociations","observations","ratings","corrections"];
+const NEXUS_OPTIONAL_PIN_FIELDS:[&str;3]=["provenance","groups","memoryRights"];
 fn asset_receipt(source:&Value,asset:&Value)->Result<Value>{
     for field in ["assetId","assetRevision","metadataRevision","mime"]{if operative::field(asset,field)?.is_empty(){return Err("E_TYPE: original Nexus asset identity".into());}}
     decode_hex::<32>(operative::field(asset,"originalSha256")?)?;if asset["originalBytes"].as_u64().is_none(){return Err("E_TYPE: actual Nexus original byte extent".into());}
     if !asset["metadata"].is_object()||asset["generatedCanonicalTruth"]==true||asset["sourceGroups"].as_array().is_none_or(Vec::is_empty){return Err("E_EVIDENCE: attributed original Nexus metadata".into());}
     let mut result=json!({"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false});
-    for key in ["providerPackage","providerSigner","snapshotId","snapshotRevision","taxonomyRevision"]{result[key]=source[key].clone();}
-    for key in ["assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime","metadata","canonicalAssociations","observations","ratings","corrections","sourceGroups"]{
+    for key in NEXUS_SOURCE_PIN_FIELDS{result[key]=source[key].clone();}
+    for key in NEXUS_ASSET_PIN_FIELDS.into_iter().chain(["sourceGroups"]){
         if matches!(key,"canonicalAssociations"|"observations"|"ratings"|"corrections"|"sourceGroups")&&!asset[key].is_array(){return Err("E_TYPE: canonical source associations and observations remain distinct arrays".into());}result[key]=asset[key].clone();
     }
-    for key in ["provenance","groups","memoryRights"]{if let Some(value)=asset.get(key){
+    for key in NEXUS_OPTIONAL_PIN_FIELDS{if let Some(value)=asset.get(key){
         if (key=="groups"&&!value.is_array())||(key!="groups"&&!value.is_object()){return Err("E_TYPE: exact optional Nexus experience provenance and rights".into());}
         result[key]=value.clone();
     }}Ok(result)
 }
-fn source_key(pin:&Value,identity:&Value)->Result<String>{operative::digest("native-nexus-original-identity",&json!({"pin":pin,"nativeIdentity":identity}))}
-fn row(declared:&Value,asset:&Value,ordinal:u64)->Result<Value>{let pin=asset_receipt(&declared["source"],asset)?;
+fn add_projection_amount(left:u64,right:u64,cap:u64)->Result<u64>{
+    left.checked_add(right).filter(|n|*n<=cap).ok_or_else(||"E_RESOURCE_EXHAUSTED: exact Nexus page metadata projection".into())
+}
+/// Admit the inevitable, authority-bearing copies before making them. The
+/// row keeps provenance itself and per-source copies for its original and,
+/// when declared, paired metadata. Irrelevant request fields do not expand
+/// the output plan. The fixed allowances cover the finite wrapper maps.
+fn row_projection_extent(declared:&Value,asset:&Value,cap:u64,b:&mut Budget<'_>)->Result<(u64,u64)>{
+    let extent=|value:&Value|crate::native_program::value_bytes(value,cap,0);
+    let route=preparations_for_mime(declared,operative::field(asset,"mime")?)?;
+    let recipes=route.as_array().ok_or("E_TYPE: declared preparation recipes")?;
+    let copies=if recipes.iter().any(|recipe|recipe["source"]=="metadata"){2}else{1};
+    let fields=NEXUS_SOURCE_PIN_FIELDS.into_iter().map(|key|&declared["source"][key])
+        .chain(NEXUS_ASSET_PIN_FIELDS.into_iter().chain(["sourceGroups"]).map(|key|&asset[key]))
+        .chain(NEXUS_OPTIONAL_PIN_FIELDS.into_iter().filter_map(|key|asset.get(key)));
+    let mut pin=8192u64;let mut key_child_scratch=0u64;let mut field_work=0u64;
+    for value in fields{
+        b.check()?;let bytes=extent(value)?;
+        pin=add_projection_amount(pin,bytes,cap)?;
+        field_work=add_projection_amount(field_work,bytes,cap)?;
+        key_child_scratch=key_child_scratch.max(operative::canonical_scratch(value,&mut |w|b.charge(w.div_ceil(16)+1,0))?);
+    }
+    b.charge(field_work.div_ceil(16)+1,0)?;
+    let provenance=add_projection_amount(add_projection_amount(pin,extent(&asset["provenance"])?,cap)?,2048,cap)?;
+    let groups=extent(asset.get("groups").unwrap_or(&asset["sourceGroups"]))?;
+    let rights=extent(&asset["memoryRights"])?;
+    let mut source=8192u64;
+    for width in [pin,provenance,groups,rights,extent(&asset["originalSha256"])?,extent(&asset["originalBytes"])?,
+        extent(&asset["mime"])?,extent(&asset["assetId"])?]{
+        source=add_projection_amount(source,width,cap)?;
+    }
+    let mut retained=8192u64;
+    for width in [source.checked_mul(copies).ok_or("E_LIMIT: exact Nexus producer source copies")?,provenance,
+        groups,rights,extent(route)?,extent(&declared["rightsReceipt"])?]{
+        retained=add_projection_amount(retained,width,cap)?;
+    }
+    // The pinned source key temporarily owns the pin and only a small
+    // native identity; canonical strings/maps still need measured scratch.
+    let key=add_projection_amount(pin,add_projection_amount(key_child_scratch,24576,cap)?,cap)?;
+    let peak=add_projection_amount(retained,pin,cap)?.max(key);
+    Ok((retained,peak))
+}
+fn page_projection_extent(declared:&Value,assets:&[Value],cap:u64,b:&mut Budget<'_>)->Result<u64>{
+    // Output vector slots and duplicate-id tree are admitted before either
+    // allocation. The latter borrows keys from the measured input tree.
+    let mut used=u64::try_from(assets.len())?.checked_mul(192).and_then(|n|n.checked_add(8192))
+        .filter(|n|*n<=cap).ok_or("E_RESOURCE_EXHAUSTED: Nexus metadata page slots")?;
+    let mut peak=used;
+    for asset in assets{
+        let remaining=cap.checked_sub(used).ok_or("E_RESOURCE_EXHAUSTED: Nexus metadata page projection")?;
+        let (retained,row_peak)=row_projection_extent(declared,asset,remaining,b)?;
+        peak=peak.max(add_projection_amount(used,row_peak,cap)?);
+        used=add_projection_amount(used,retained,cap)?;
+    }
+    Ok(peak)
+}
+fn source_key(pin:&mut Value,identity:&Value,b:&mut Budget<'_>)->Result<String>{
+    let mut input=json!({"nativeIdentity":identity});input["pin"]=pin.take();
+    let result=operative::digest_metered("native-nexus-original-identity",&input,&mut |w|b.charge(w.div_ceil(16)+1,0));
+    *pin=input["pin"].take();result
+}
+#[cfg(test)]
+fn row(declared:&Value,asset:&Value,ordinal:u64)->Result<Value>{
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    build_row(declared,asset,ordinal,&mut b)
+}
+fn build_row(declared:&Value,asset:&Value,ordinal:u64,b:&mut Budget<'_>)->Result<Value>{
+    let mut pin=asset_receipt(&declared["source"],asset)?;
     let route=preparations_for_mime(declared,operative::field(&pin,"mime")?)?;
     let recipes=route.as_array().ok_or("E_TYPE: declared preparation recipes")?;
     let namespace=NamespaceId::mint()?;let original=SemanticId::mint(namespace)?;let metadata=SemanticId::mint(namespace)?;
     let identity=json!({"namespace":namespace.to_string(),"object":original.to_string(),"metadata":metadata.to_string(),"chunkBytes":declared["sourceChunkBytes"]});
+    let key=source_key(&mut pin,&identity,b)?;
+    let mut provenance=pin.get("provenance").cloned().unwrap_or_else(||json!({}));
+    provenance["nexusOriginal"]=pin.clone();
     let groups=pin.get("groups").unwrap_or(&pin["sourceGroups"]);
-    let mut provenance=pin.get("provenance").cloned().unwrap_or_else(||json!({}));provenance["nexusOriginal"]=pin.clone();
-    let mut source=json!({"pin":pin,"key":source_key(&pin,&identity)?,"nativeIdentity":identity,"sha256":pin["originalSha256"],"bytes":pin["originalBytes"],"mime":pin["mime"],"canonicalAssetId":pin["assetId"],"provenance":provenance,"groups":groups});
+    let mut source=json!({"key":key,"nativeIdentity":identity,"sha256":pin["originalSha256"],"bytes":pin["originalBytes"],
+        "mime":pin["mime"],"canonicalAssetId":pin["assetId"],"provenance":provenance,"groups":groups});
     if let Some(rights)=pin.get("memoryRights"){source["memoryRights"]=rights.clone();}
-    let mut sources=serde_json::Map::new();let mut original=source.clone();original["kind"]=json!("nexus-original");sources.insert("original".into(),original);
-    if recipes.iter().any(|recipe|recipe["source"]=="metadata"){
-        let mut metadata=source;metadata["kind"]=json!("nexus-metadata");sources.insert("metadata".into(),metadata);}
     for preparation in recipes{if preparation["source"]!="original"&&preparation["source"]!="metadata"{return Err("E_TYPE: Nexus recipe must consume its actual original or actual paired metadata".into());}}
-    let mut row=json!({"ordinal":ordinal,"partition":"construction","rightsReceipt":declared["rightsReceipt"],"groups":groups,"provenance":provenance,"sources":sources,"preparations":route});
-    if let Some(rights)=pin.get("memoryRights"){row["memoryRights"]=rights.clone();}Ok(row)
+    let mut row=json!({"ordinal":ordinal,"partition":"construction","rightsReceipt":declared["rightsReceipt"],"groups":groups,"preparations":route});
+    if let Some(rights)=pin.get("memoryRights"){row["memoryRights"]=rights.clone();}
+    source["pin"]=pin;row["provenance"]=provenance;
+    let mut sources=serde_json::Map::new();
+    if recipes.iter().any(|recipe|recipe["source"]=="metadata"){
+        let mut metadata=source.clone();metadata["kind"]=json!("nexus-metadata");sources.insert("metadata".into(),metadata);
+    }
+    source["kind"]=json!("nexus-original");sources.insert("original".into(),source);
+    row["sources"]=Value::Object(sources);Ok(row)
 }
 pub(super) fn resolved_sample(row:&Value,configuration:&Value)->Result<Value>{let mut actual=row.clone();let sources=actual["sources"].as_object_mut().ok_or("E_TYPE: Nexus original-source declarations")?;
     for source in sources.values_mut(){if !matches!(source["kind"].as_str(),Some("nexus-original"|"nexus-metadata")){continue;}
@@ -540,11 +637,29 @@ fn curriculum_bank_counts(recipe:&Value,mut bank:impl FnMut(&str,&mut Budget<'_>
     Ok((counts,corpora))
 }
 
+fn index_status_receipt(name:&str,declared:&Value,state:&Value,digest:Option<String>)->Value{
+    json!({"protocol":"asterion.nexus-acquisition-index/1","corpus":name,"source":declared["source"],
+        "nextOrdinal":state["nextOrdinal"],"count":state["count"],"pageSize":state["pageSize"],
+        "complete":state["complete"],"indexDigest":digest,"canonicalWrite":false,"originalMediaCopied":false})
+}
 impl NativeSession{
     pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
         let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
-        let (current,roster)=match work.load_nexus_index(self.source.namespace(),&self.trust,b)?{
-            Some((state,roster))=>(Some(state),roster),None=>(None,None),
+        // Status and an already-existing start never edit the roster.
+        // Authenticate the compact owner transcript, not the historical Vec.
+        // A first start still holds the exclusive lock and creates the same
+        // initial exact signed state through the existing writer.
+        let (current,roster,projected_digest)=if matches!(operation,"index-status"|"index-start"){
+            let memory=self.available_memory()?.min(b.limits.memory_bytes);
+            match b.with_memory_cap(memory,|b|work.load_nexus_traversal(self.source.namespace(),&self.trust,b))?{
+                Some((state,projection))=>(Some(state),None,projection.map(|(_,digest)|digest)),
+                None=>(None,None,None),
+            }
+        }else{
+            match work.load_nexus_index(self.source.namespace(),&self.trust,b)?{
+                Some((state,roster))=>(Some(state),roster,None),
+                None=>(None,None,None),
+            }
         };
         let existed=current.is_some();
         if operation=="index-start"&&!existed{validate_mime_preparations(declared,b)?;}
@@ -558,26 +673,32 @@ impl NativeSession{
             if first!=state["nextOrdinal"]||first>=count||assets.len()as u64!=(count-first).min(size){return Err("E_CONFLICT: exact metadata cursor or page extent changed".into());}
             let selected=declared["source"].get("observedSelection").is_some();
             let mut chain=if selected&&first!=0{operative::field(&state,"observedSelectionChain")?.to_owned()}else{observed_selection_seed()};
-            let mut rows=Vec::new();let mut seen=BTreeSet::new();for(index,asset)in assets.iter().enumerate(){
+            let state_bytes=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+            let request_bytes=crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?;
+            let projection_cap=b.limits.memory_bytes.checked_sub(state_bytes).and_then(|n|n.checked_sub(request_bytes))
+                .ok_or("E_RESOURCE_EXHAUSTED: exact Nexus metadata page input and signed state")?
+                .min(self.available_memory()?.saturating_sub(state_bytes));
+            let projection=page_projection_extent(declared,assets,projection_cap,b)?;
+            let _retained=self.reserve_external(projection)?;
+            let mut rows=Vec::new();rows.try_reserve_exact(assets.len())?;
+            let mut seen=BTreeSet::new();for(index,asset)in assets.iter().enumerate(){
                 b.branch()?;if !seen.insert(operative::field(asset,"assetId")?){return Err("E_IDENTITY: duplicate actual asset within snapshot page".into());}
-                if selected{chain=observed_selection_step(&chain,asset)?;}
-                rows.push(row(declared,asset,first+index as u64)?);
+                if selected{chain=observed_selection_step(&chain,asset,b)?;}
+                rows.push(build_row(declared,asset,first+index as u64,b)?);
             }
+            drop(seen);
             if selected{state["observedSelectionChain"]=json!(chain);}
             let mut page=json!({"schema":"asterion.nexus-acquisition-page/1","index":id,"first":first});
             page["rows"]=Value::Array(rows);
-            let page_bytes=crate::native_program::value_bytes(&page,b.limits.memory_bytes,0)?;
-            let state_bytes=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
-            let request_bytes=crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?;
+            let page_bytes=crate::native_program::value_bytes(&page,projection,0)?;
             let scratch=operative::canonical_scratch(&page,&mut |work|b.charge(work.div_ceil(16),0))?;
             let held=page_bytes.checked_add(scratch).and_then(|n|n.checked_add(32768))
-                .filter(|n|n.checked_add(state_bytes).and_then(|n|n.checked_add(request_bytes)).is_some_and(|n|n<=b.limits.memory_bytes))
-                .ok_or("E_RESOURCE_EXHAUSTED: exact Nexus page and canonical staging workspace")?;
-            let _retained=self.reserve_external(held)?;
+                .filter(|n|*n<=projection_cap).ok_or("E_RESOURCE_EXHAUSTED: exact Nexus page and canonical staging workspace")?;
+            let _staging=self.reserve_external(held.saturating_sub(projection))?;
             let maximum=configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: source metadata page storage")?;
             let (digest,census)=persist_index_page(&work,&page,maximum,b)?;
             growth=Some(census);
-            drop(page);drop(_retained);
+            drop(page);drop(_staging);drop(_retained);
             state["pages"].as_array_mut().ok_or("E_INTEGRITY: metadata index page list")?.push(json!(digest));state["nextOrdinal"]=json!(first+assets.len()as u64);
         }else if operation=="index-seal"{
             if state["nextOrdinal"]!=state["count"]{return Err("E_INCOMPLETE: source enumeration has not covered the exact immutable snapshot or selection".into());}
@@ -590,8 +711,10 @@ impl NativeSession{
         if operation=="index-page"||operation=="index-seal"||operation=="index-start"&&!existed{
             work.save_nexus_index(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: actual metadata index owner")?,growth,roster.as_ref(),b)?;
         }
-        let digest=if state["complete"]==true{Some(index_digest(self,&mut state,b)?)}else{None};
-        let result=json!({"protocol":"asterion.nexus-acquisition-index/1","corpus":name,"source":declared["source"],"nextOrdinal":state["nextOrdinal"],"count":state["count"],"pageSize":state["pageSize"],"complete":state["complete"],"indexDigest":digest,"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
+        let digest=if state["complete"]==true{
+            Some(match projected_digest{Some(digest)=>digest,None=>index_digest(self,&mut state,b)?})
+        }else{None};
+        let result=index_status_receipt(name,declared,&state,digest);b.output(&result)?;Ok(result)
     }
 
     fn nexus_needed(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let profile=self.corpus_profile(b)?;let mut selected=BTreeSet::new();
@@ -809,6 +932,20 @@ impl NativeSession{
 mod future_source_and_recovery_cases{
     use super::*;
 
+    #[test]fn signed_index_status_does_not_depend_on_retaining_the_page_array()->Result<()>{
+        let declared=json!({"source":{"snapshotRevision":"status-fixture"}});
+        let mut state=json!({"schema":"asterion.nexus-acquisition-index-state/1",
+            "identity":{"source":declared["source"]},"count":130,"pageSize":1,"nextOrdinal":130,"complete":true,
+            "pages":(0..130).map(|value|format!("{value:064x}")).collect::<Vec<_>>()});
+        let digest=with_index_payload(&mut state,|value|operative::digest("native-nexus-corpus-index",value))?;
+        let expected=index_status_receipt("fixture",&declared,&state,Some(digest.clone()));
+        state["pages"]=Value::Null;
+        let actual=index_status_receipt("fixture",&declared,&state,Some(digest));
+        assert_eq!(actual,expected);
+        assert!(actual.get("pages").is_none());
+        Ok(())
+    }
+
     #[test]fn sealed_index_projection_keeps_the_same_digest_and_restores_the_original_roster()->Result<()>{
         let pages=(0..1024).map(|i|format!("{i:064x}")).collect::<Vec<_>>();
         let mut state=json!({"schema":"asterion.nexus-acquisition-index-state/1",
@@ -1024,6 +1161,39 @@ mod future_source_and_recovery_cases{
         "count":1,"pageSize":1,"sourceChunkBytes":4096,"rightsReceipt":"independent-fixture-rights","purposes":["train_owned_candidate"],"preparations":[{"source":"original","operation":"owned-fixture-preparation","selection":{},"fields":{"value":"/value"}},{"source":"metadata","operation":"owned-fixture-record","selection":{},"fields":{"metadata":"/native"}}]})}
     fn asset()->Value{json!({"assetId":"actual-fixture-asset","assetRevision":"actual-fixture-media-revision","metadataRevision":"actual-fixture-metadata-revision","originalSha256":"2222222222222222222222222222222222222222222222222222222222222222","originalBytes":17,"mime":"image/png","metadata":{"native_name":"fixture"},
         "canonicalAssociations":[{"canonicalNamespace":"CH","canonicalId":"CH000017"},{"canonicalNamespace":"SE","canonicalId":"SE0017"}],"observations":[{"scope":"image","visible":true}],"ratings":[],"corrections":[],"sourceGroups":["fixture-source-group"]})}
+    #[test]fn admitted_native_metadata_projection_keeps_exact_authority_and_bounds_copies()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000_000,memory_bytes:16<<20,..Limits::default()},&cancel);
+        let declared=declared();let mut source=asset();
+        source["metadata"]["long"]=json!("é".repeat(12_000));
+        source["provenance"]=json!({"note":"other evidence"});
+        source["memoryRights"]=json!({"allowed":["read"]});
+        let cap=b.limits.memory_bytes;
+        let (retained,_)=row_projection_extent(&declared,&source,cap,&mut b)?;
+        let projection=page_projection_extent(&declared,std::slice::from_ref(&source),cap,&mut b)?;
+        assert!(projection>retained);
+        assert!(page_projection_extent(&declared,std::slice::from_ref(&source),projection-1,&mut b).is_err());
+        let sample=build_row(&declared,&source,0,&mut b)?;
+        assert!(crate::native_program::value_bytes(&sample,retained,0)?<=retained);
+        let native=&sample["sources"]["original"];
+        assert_eq!(native["pin"]["metadata"],source["metadata"]);
+        assert_eq!(native["key"],operative::digest("native-nexus-original-identity",
+            &json!({"nativeIdentity":native["nativeIdentity"],"pin":native["pin"]}))?);
+        assert_eq!(sample["sources"]["metadata"]["pin"],native["pin"]);
+        assert_eq!(sample["provenance"]["nexusOriginal"],native["pin"]);
+        let previous=observed_selection_seed();
+        let original_format=format!("ASTERION/observed-selection/1:{}:{}:{}:{}:{}",previous,
+            source["assetRevision"].as_str().unwrap(),source["metadataRevision"].as_str().unwrap(),
+            source["originalSha256"].as_str().unwrap(),source["assetId"].as_str().unwrap());
+        source["assetRevision"]=json!("1".repeat(64));source["metadataRevision"]=json!("3".repeat(64));
+        use sha2::{Digest,Sha256};
+        let expected=format!("ASTERION/observed-selection/1:{}:{}:{}:{}:{}",previous,
+            source["assetRevision"].as_str().unwrap(),source["metadataRevision"].as_str().unwrap(),
+            source["originalSha256"].as_str().unwrap(),source["assetId"].as_str().unwrap());
+        assert_ne!(expected,original_format);
+        assert_eq!(observed_selection_step(&previous,&source,&mut b)?,format!("{:x}",Sha256::digest(expected.as_bytes())));
+        Ok(())
+    }
     #[test]fn mixed_snapshot_indexes_each_exact_original_with_only_its_pinned_recipe(){
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);

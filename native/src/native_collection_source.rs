@@ -66,6 +66,15 @@ fn linked_grant_candidate<'a>(configuration:&'a Value,root:&str)->Option<&'a Val
         else{&configuration["researchConstructionRenewal"]["body"]};
     Some(&chosen["originalSources"][root])
 }
+fn live_linked_handle(handle:&Value,generation:u64,revoked:bool)->bool{
+    !revoked&&handle["generation"].as_u64()==Some(generation)&&
+        handle["lease"].as_str().is_some_and(|id|!id.is_empty())&&handle["lease_epoch"].as_u64().is_some()
+}
+fn missing_approved_renewal(configuration:&Value,root:&str,approved:Option<&Value>)->bool{
+    approved.is_none()&&!configuration["researchConstructionRenewal"].is_null()&&
+        configuration["approvedResearch"]["body"]["sourceBindings"].get(root).is_some_and(Value::is_object)&&
+        configuration["evidenceHandoff"].get(root).is_none()
+}
 fn safe_private_path(path:&Path)->Result<()>{
     if let Ok(metadata)=std::fs::symlink_metadata(path){if !metadata.file_type().is_file(){return Err("E_PATH: actual collection key must be an ordinary private file".into());}
         #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;if metadata.permissions().mode()&0o077!=0{return Err("E_PERMISSION: private collection signing capability has public permissions".into());}}
@@ -102,6 +111,15 @@ impl NativeSession{
         let Some((owner,revision))=handle["namespace"].as_str().zip(handle["revision"].as_str())else{return Ok(false);};
         if self.source_at(owner,revision).is_err(){return Ok(false);}
         if owner==self.source.namespace(){return Ok(true);}
+        {
+            let book=self.leases.lock().map_err(|_|"E_INTERNAL: original source lease registry")?;
+            let revoked=handle["lease"].as_str().is_some_and(|id|
+                book.usage(id).is_ok_and(|report|report["revoked"]==true));
+            // An unrelated clip removal fences existing handles through the
+            // real native router even when the source and lease ID survive.
+            // A lazily unqueried grant is not itself a revoked one.
+            if !live_linked_handle(handle,book.generation(),revoked){return Ok(false);}
+        }
         let clips=self.clips.lock().map_err(|_|"E_INTERNAL: original source clip scope")?;
         Ok(clips.get(&(self.source.namespace().into(),self.source.revision().into(),owner.into(),revision.into()))
             .is_some_and(|policy|handle["lease"].as_str().is_some()&&policy["activeLease"]==handle["lease"]))
@@ -259,6 +277,11 @@ impl NativeSession{
         for root in &roots{
             let mut retained=journal.collection_evidence(self.source.namespace(),root,b)?;
             let approved=self.approved_research_evidence(configuration,root,b)?;
+            if missing_approved_renewal(configuration,root,approved.as_ref()){
+                // The exact signed current renewal supersedes the older
+                // queue. Journal retention is history, not fallback rights.
+                return Err("E_UNAVAILABLE: exact reviewed original still needs authorized construction renewal".into());
+            }
             if let Some(granted)=configuration["evidenceHandoff"].get(root).or(approved.as_ref()){
                 if retained.as_ref().is_none_or(|old|old["body"]["source"]!=*granted){
                     self.collection_handoff(configuration,journal,&json!({"keys":[root]}),b,cancel)?;
@@ -270,6 +293,9 @@ impl NativeSession{
             if actual["owner"]!=self.source.namespace()||actual["root"]!=*root||actual["claimsCanonicalTruth"]!=false{return Err("E_INTEGRITY: exact indexed original evidence source authority".into());}
             let source=&actual["source"];approved_source_binding(configuration,root,source)?;
             if source["expires"].as_u64().is_none_or(|time|time<=now)||source["notBefore"].as_u64().is_none_or(|time|time>now){return Err("E_REVOKED: original source handoff requires current permission renewal".into());}
+            if linked_grant_candidate(configuration,root).is_some()&&!self.live_linked_source_hint(source,now)?{
+                return Err("E_UNAVAILABLE: restore the exact reviewed original before resuming collection construction".into());
+            }
             evidence.insert(root.clone(),source.clone());evidence_scope.push(json!({"root":root,"digest":actual["sourceDigest"],"source":stable_descriptor(source)}));handoffs.push(actual);
         }
         let mut trust=self.trust.as_ref().clone();let namespace=NamespaceId::from_str(operative::field(&target,"namespace")?)?;
@@ -387,6 +413,24 @@ impl NativeSession{
 #[cfg(test)]
 mod approved_reconstruction_evidence_tests{
     use super::*;
+    #[test]fn renewed_sources_need_current_handles_and_cannot_fall_back_to_omitted_old_roots(){
+        let mut book=operative::leases::LeaseBook::default();
+        let mut handle=json!({"lease":"unchanged-lease-id","lease_epoch":0,"generation":0});
+        assert!(live_linked_handle(&handle,book.generation(),false));
+        book.invalidate_handles().unwrap();
+        assert!(!live_linked_handle(&handle,book.generation(),false));
+        handle["generation"]=json!(book.generation());
+        assert!(live_linked_handle(&handle,book.generation(),false));
+        assert!(!live_linked_handle(&handle,book.generation(),true));
+        let current=json!({"kind":"original-media"});
+        let mut configuration=json!({"approvedResearch":{"body":{"sourceBindings":{"root":{"sha256":"exact"}}}},
+            "researchConstructionRenewal":{"body":{"originalSources":{}}}});
+        assert!(missing_approved_renewal(&configuration,"root",None));
+        assert!(!missing_approved_renewal(&configuration,"unrelated",None));
+        assert!(!missing_approved_renewal(&configuration,"root",Some(&current)));
+        configuration["evidenceHandoff"]=json!({"root":current});
+        assert!(!missing_approved_renewal(&configuration,"root",None));
+    }
     #[test]fn linked_research_prefers_current_explicit_or_exact_bound_research_grants(){
         let mut configuration=json!({"linkedResearchRenewal":true,"evidenceHandoffGrant":true,
             "approvedResearch":{"body":{"sourceBindings":{"chosen":{"sha256":"contains-original"}},"originalSources":{"chosen":{"expires":50}}}}});

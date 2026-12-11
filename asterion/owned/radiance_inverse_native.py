@@ -242,7 +242,11 @@ def inverse_program(namespace,plan,operations):
         ("held_out",Q("eq",G(V("view"),"/partition"),C("held-out"))),
         ("measured",Require(Either({"op":"not","value":V("held_out")},Both(Q("ne",G(V("view"),"/camera",C(None)),C(None)),Q("ne",G(V("view"),"/exposure",C(None)),C(None)))),C(True),
             "held-out-originals-need-independent-camera-and-exposure-calibration")),
-        ("probe",T(V("held_out"),bounded_image_projection(V("handle"),plan,extent=[1,1]),bounded_image_projection(V("handle"),plan))),
+        # Only fit originals contribute learned scene/material features.
+        # Their PNG reference tensor retains native sample precision; exact
+        # measurement windows below still carry raw codes independently.
+        ("probe",T(V("held_out"),bounded_image_projection(V("handle"),plan,extent=[1,1]),
+            bounded_image_projection(V("handle"),plan,full_sample_precision=True))),
         ("fullExtent",Require(Q("eq",G(V("probe"),"/sourceSha256"),G(V("view"),"/sourceSha256")),
             List(G(V("probe"),"/native/width"),G(V("probe"),"/native/height")),"authenticated-original-oriented-sensor-extent")),
         ("extentAdmission",Require(Either(Q("eq",G(V("view"),"/sourceExtent",C(None)),C(None)),Q("eq",G(V("view"),"/sourceExtent"),full)),

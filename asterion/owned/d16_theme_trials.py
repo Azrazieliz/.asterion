@@ -369,6 +369,7 @@ def observe_trial(outcome,records,binding,budget):
         original=payload.get("source")
         provenance=row.get("provenance")
         artwork_receipt=provenance.get("invocation") if isinstance(provenance,dict) else None
+        artwork_binding=provenance.get("nativeBinding") if isinstance(provenance,dict) else None
         copied=byid.get(shown.get("construction"),{})
         copied_body=copied.get("payload")
         if (not isinstance(original,dict) or original.get("namespace")!=theme["namespace"]
@@ -377,7 +378,11 @@ def observe_trial(outcome,records,binding,budget):
                 or provenance.get("source")!=producer or shown.get("originalProduction")!=provenance
                 or copied.get("type")!="owned:K03-study-construction" or not isinstance(copied_body,dict)
                 or copied_body.get("originalProduction")!=provenance or not isinstance(copied_body.get("actual"),dict)
-                or not isinstance(artwork_receipt,dict) or any(artwork_receipt.get(key)!=art[key] for key in ("namespace","revision","mechanism"))
+                or not isinstance(artwork_binding,dict) or set(artwork_binding)!={"namespace","revision","mechanism"}
+                or any(artwork_binding[key]!=art[key] for key in artwork_binding)
+                or not isinstance(artwork_receipt,dict) or artwork_receipt.get("abi")!="asterion.native/1"
+                or not _pin(artwork_receipt.get("body")) or any(type(artwork_receipt.get(key)) is not int or artwork_receipt[key]<0
+                       for key in ("fuel","hostWork"))
                 or provenance.get("sha256")!=artifact.get("sha256") or shown.get("resource")!=artifact["id"]
                 or artifact.get("construction")!=shown.get("construction")
                 or row.get("renderedArtifact")!={"id":artifact["id"],"sha256":artifact.get("sha256")}):

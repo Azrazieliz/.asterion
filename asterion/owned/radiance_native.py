@@ -108,13 +108,16 @@ def radiance_program(namespace,plan,operations):
     native_count=plan["context_shape"][1]+plan["construction_profile"]["nodes"]
     actual_source=bind([
         ("handle",require(compare("eq",length(var("source_handles")),const(1)),at(var("source_handles"),const(0)),"one-calibrated-source-image")),
-        ("image",bounded_image_projection(var("handle"),plan)),
+        # Preserve native PNG precision before the actual E02 material /
+        # illumination proposal encoder. The display PNG is not its input.
+        ("image",bounded_image_projection(var("handle"),plan,full_sample_precision=True)),
         ("fields",get(native_invocation(namespace,entries["physical_source"],record(media=get(var("image"),"/pixels"))),"/result/outputs/context")),
-    ],record(context=var("fields"),mask=const([1.0]*source_count),source=var("handle"),sourceSha256=get(var("image"),"/sourceSha256")))
+    ],record(context=var("fields"),mask=const([1.0]*source_count),source=var("handle"),sourceSha256=get(var("image"),"/sourceSha256"),
+        observedSource=get(var("image"),"/native")))
     # Masked zero fields mean no supplied reference. They are never presented
     # as acquired content or a substitute for any materialized parameter.
     no_source=record(context=const({"shape":[1,source_count,plan["context_width"]],"values":[0.0]*(source_count*plan["context_width"])}),
-        mask=const([0.0]*source_count),source=const(None),sourceSha256=const(None))
+        mask=const([0.0]*source_count),source=const(None),sourceSha256=const(None),observedSource=const(None))
     inference=bind([
         ("proposals",get(native_invocation(namespace,entries["physical_scene"],record(
             context_tensor=record(shape=const([1,native_count+source_count,plan["context_width"]]),

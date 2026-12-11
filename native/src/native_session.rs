@@ -2614,8 +2614,11 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 "retention":lease.retention,"consistency":"historically_verified"});
             drop(book);
             if let Some(head)=&live_projection{receipt["liveProjectionHead"]=head.observation();}
-            if projected_kernel.as_ref().is_some_and(|kernel|kernel.retained_kernel_used()){
-                receipt["liveProjectionHead"]["retainedSymbolicResult"]=json!(true);
+            if let Some(kernel)=&projected_kernel{
+                if let Some(warm)=kernel.warm_witness(&mut b)?{
+                    receipt["liveProjectionHead"]["retainedSymbolicResult"]=json!(true);
+                    receipt["liveProjectionHead"]["retainedProjection"]=warm;
+                }
             }
             let key=operative::digest("native-consumption",&receipt)?;
             let mut log=self.consumption.lock().map_err(|_|"E_INTERNAL: native consumption receipt")?;

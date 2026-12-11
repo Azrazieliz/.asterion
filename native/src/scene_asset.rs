@@ -1349,11 +1349,12 @@ pub struct NativeView{
     directional_shadow:Option<directional_shadow::Policy>,
     observer_disabled_normal_map:Option<usize>,
     authored_camera_node:Option<usize>,
+    exact_material_step_time:Option<[u64;2]>,
 }
 impl Default for NativeView{
     fn default()->Self{Self{yaw:0.35,pitch:0.15,zoom:1.,mode:NativeMode::Surface,uv_set:0,
         section_axis:1,section_position:0.5,selected:None,isolation:vec![],time:0.,animation:None,loop_animation:true,legacy:false,
-        camera:None,lighting:NativeLighting::default(),background:None,lighting_explicit:false,directional_shadow:None,observer_disabled_normal_map:None,authored_camera_node:None}}
+        camera:None,lighting:NativeLighting::default(),background:None,lighting_explicit:false,directional_shadow:None,observer_disabled_normal_map:None,authored_camera_node:None,exact_material_step_time:None}}
 }
 impl NativeView{
     pub fn from_value(v:&Value)->Result<Self>{
@@ -2639,6 +2640,23 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
     };
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
     let mut view=NativeView::from_value(settings)?;
+    // E04's direct and staged producers already wire the exact retained
+    // rational source instant here for fixed-basis camera and light tracks.
+    // Bind that same instant only for an explicitly sampled native STEP
+    // material, preserving ordinary floating interactive/portable playback.
+    let mut material_clock_work=0u64;
+    if view.animation==Some(0)&&!view.loop_animation&&!settings["cameraSourceTime"].is_null(){
+        for row in native["timeline"]["materialChannels"]["channels"].as_array().into_iter().flatten(){
+            check(cancel)?;
+            material_clock_work=material_clock_work.checked_add(32).filter(|used|*used<=budget.fragment_work)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact material source clock discovery")?;
+            *observed=material_clock_work;
+            if row["property"]=="surface-visibility"{
+                view.exact_material_step_time=Some(material_timeline::retained_step_sample(&settings["cameraSourceTime"],view.time)?);
+                break;
+            }
+        }
+    }
     if let Some(slot)=normal_control{view=view.without_observed_normal_map(slot);}
     let mut camera_work=0u64;
     let mut camera_observation=Value::Null;
@@ -2647,11 +2665,12 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
         let count=crate::scene_camera_dolly::Dolly::count(authored)?;
         let scratch=count.checked_mul(192).ok_or("E_LIMIT: actual native moving camera workspace")?;
         camera_work=u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: actual native moving camera work")?;
-        if camera_work>budget.fragment_work||scratch>budget.decoded_bytes{
+        let prior=camera_work.checked_add(material_clock_work).ok_or("E_LIMIT: retained camera and material clock work")?;
+        if prior>budget.fragment_work||scratch>budget.decoded_bytes{
             return Err("E_RESOURCE_EXHAUSTED: bounded native camera curve parsing".into());
         }
         check(cancel)?;
-        *observed=camera_work;
+        *observed=prior;
         let dolly=crate::scene_camera_dolly::Dolly::read(authored,cancel)?;
         let times=native["timeline"]["times"].as_array().filter(|v|v.len()>=2)
             .ok_or("E_BINDING: moving camera requires an actual retained native scene clock")?;
@@ -2689,7 +2708,8 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
     let mut light_bytes=0usize;
     let light_work=u64::try_from(light_keys)?.checked_mul(128).ok_or("E_LIMIT: native timed light sampling work")?;
     if light_keys>0{
-        let prior=camera_work.checked_add(light_work).ok_or("E_LIMIT: concurrent native camera and light sampling work")?;
+        let prior=camera_work.checked_add(light_work).and_then(|n|n.checked_add(material_clock_work))
+            .ok_or("E_LIMIT: concurrent native camera, light and material source clock work")?;
         light_bytes=view.lighting.directional.len().checked_mul(1024).and_then(|n|n.checked_add(2048))
             .ok_or("E_LIMIT: retained light and ambient observation memory")?;
         if view.animation!=Some(0)||view.loop_animation{return Err("E_SCOPE: timed lights need actual nonlooping explicit clip playback".into());}
@@ -2702,7 +2722,7 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
         return Err("E_BINDING: a collision-bound render must sample the retained native mechanics timeline".into());
     }
     let fixed=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(8)).and_then(|n|n.checked_add(32768))
-        .and_then(|n|n.checked_add(camera_work)).and_then(|n|n.checked_add(light_work))
+        .and_then(|n|n.checked_add(camera_work)).and_then(|n|n.checked_add(light_work)).and_then(|n|n.checked_add(material_clock_work))
         .ok_or("E_LIMIT: independent scene work extent")?;
     let per_fragment=512u64.checked_add((view.lighting.directional.len()as u64).checked_mul(128).ok_or("E_LIMIT: scene light work")?).ok_or("E_LIMIT: scene fragment work")?;
     let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?;
@@ -3180,6 +3200,32 @@ mod tests{
                     {"component":"acted","material":0,"property":"base-color-linear-rgb","interpolation":"smooth-c1","values":[[1.,0.,0.],[0.,0.,1.],[1.,0.,0.]]},
                     {"component":"acted","material":0,"property":"blend-opacity","interpolation":"linear","values":[[1.],[0.5],[1.]]},
                     {"component":"acted","material":0,"property":"emissive-linear-rgb","interpolation":"smooth-c1","values":[[0.,0.,0.],[0.,0.,0.25],[0.,0.,0.]]}]}}})
+    }
+    #[test]
+    fn actual_material_visibility_keeps_the_exact_left_side_of_a_rounded_clock_cutoff()->Result<()>{
+        let c=AtomicBool::new(false);
+        let mut mesh=authored_material_fixture();
+        mesh["materials"][0]["alphaMode"]=json!("MASK");
+        mesh["materials"][0]["alphaCutoff"]=json!(0.5);
+        mesh["timeline"]["materialChannels"]["channels"]=json!([{"component":"acted","material":0,
+            "property":"surface-visibility","interpolation":"step","values":[[1.],[1.],[0.]]}]);
+        let mut view=explicit_fixture_view();view["mode"]=json!("surface");
+        view["animation"]=json!(0);view["loopAnimation"]=json!(false);view["time"]=json!(1.);
+        let near=json!({"numerator":(1u64<<54)-1,"denominator":1u64<<54});
+        view["cameraSourceTime"]=near.clone();
+        let budget=RenderBudget::default();
+        let resolve=|_:&str,_:usize,_:&AtomicBool|Err("no fixture resources".into());
+        let mut work=0;
+        let before=rasterize_native_scene_observed(&mesh,&view,48,48,&budget,&resolve,&c,&mut work)?;
+        view["cameraSourceTime"]=json!({"numerator":1,"denominator":1});
+        let at=rasterize_native_scene_observed(&mesh,&view,48,48,&budget,&resolve,&c,&mut work)?;
+        let observed=&before.metadata["sampledMaterialObservation"]["channels"][0];
+        assert_eq!(observed["exactVisibilitySourceClock"],near);
+        assert_eq!(observed["discreteMaskVisibility"],true);
+        assert_eq!(at.metadata["sampledMaterialObservation"]["channels"][0]["discreteMaskVisibility"],false);
+        assert!(before.face_ids.contains(&0)&&!at.face_ids.contains(&0));
+        assert!(before.face_ids.contains(&1)&&at.face_ids.contains(&1));
+        Ok(())
     }
     #[test]
     fn actual_cpu_scene_cache_eviction_rebuilds_every_raster_plane()->Result<()>{

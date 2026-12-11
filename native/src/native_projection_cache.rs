@@ -16,7 +16,7 @@ fn build_identity(b:&mut Budget<'_>)->Result<String>{
     let value=format!("{:x}",hash.finalize());let _=LIVE.set(value.clone());Ok(value)
 }
 
-fn exact_affine_body(adaptive:bool)->Value{
+pub(super) fn exact_affine_body(adaptive:bool)->Value{
     let constant=|v:Value|json!({"op":"const","value":v});
     let input=|path:&str|json!({"op":"input","path":path});
     let none=constant(Value::Null);
@@ -112,7 +112,13 @@ impl Execution{
         if let Some(value)=seen.cold.take(){self.task.retain_live_projection(&self.scope,&self.operands,&value,b)?;}
         Ok(())
     }
-    pub(super) fn retained_kernel_used(&self)->bool{self.seen.lock().is_ok_and(|seen|seen.hit)}
+    pub(super) fn warm_witness(&self,b:&mut Budget<'_>)->Result<Option<Value>>{
+        if !self.seen.lock().map_err(|_|"E_INTERNAL: live projector cache observation")?.hit{return Ok(None);}
+        b.charge(512,0)?;
+        let key=operative::digest("native-live-affine-task-projection/v1",
+            &json!({"scope":self.scope,"input":self.operands}))?;
+        Ok(Some(json!({"cacheKey":key,"targetKey":self.scope["target"],"operandsDigest":self.operands})))
+    }
 }
 
 pub(super) fn transition_enabled(configuration:&Value)->bool{configuration["projectionCacheTransitionAuthorized"]==true}

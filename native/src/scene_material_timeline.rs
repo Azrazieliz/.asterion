@@ -151,7 +151,7 @@ struct Dye{clear:[f64;3],full:[f64;3],amounts:Vec<[f64;2]>}
 pub(crate) const CONSERVED_DYE_INTERPOLATION:&str="conserved-volume-linear";
 const CONSERVED_DYE:&str="asterion.conserved-liquid-material-projection/1";
 #[derive(Clone)]
-pub(super) struct Track{times:Vec<f64>,channels:Vec<Channel>}
+pub(super) struct Track{times:Vec<f64>,step_times:Vec<(u128,u128)>,channels:Vec<Channel>}
 fn keys(value:&Value,expected:&[&str])->bool{
     value.as_object().is_some_and(|o|o.len()==expected.len()&&expected.iter().all(|k|o.contains_key(*k)))
 }
@@ -249,6 +249,14 @@ impl Track{
         *bytes=bytes.checked_add(retained).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: complete material timeline allocation")?;
         admit((times.len()as u64).checked_mul(8).ok_or("E_LIMIT: material clock copy work")?)?;
         let mut clock=Vec::new();clock.try_reserve_exact(times.len())?;clock.extend_from_slice(times);
+        let mut step_times=Vec::new();
+        admit(u64::try_from(definitions.len())?.checked_mul(16).ok_or("E_LIMIT: exact visibility channel discovery")?)?;
+        if definitions.iter().any(|row|row["property"]=="surface-visibility"){
+            let memory=timeline.len().checked_mul(std::mem::size_of::<(u128,u128)>()).ok_or("E_LIMIT: exact visibility clock extent")?;
+            *bytes=bytes.checked_add(memory).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: exact retained material visibility clock")?;
+            step_times.try_reserve_exact(timeline.len())?;
+            for key in timeline{admit(64)?;step_times.push(ratio(key)?);}
+        }
         let mut channels=Vec::new();channels.try_reserve_exact(definitions.len())?;
         let mut uses=BTreeSet::new();
         for row in definitions{
@@ -301,25 +309,34 @@ impl Track{
             }else{None};
             channels.push(Channel{material,property,smooth,values:decoded,harmonic,dye});
         }
-        Ok(Self{times:clock,channels})
+        Ok(Self{times:clock,step_times,channels})
     }
     pub(super) fn len(&self)->usize{self.channels.len()}
     pub(super) fn resident(&self,memory:&mut RetainedScene)->Result<()>{
-        memory.vec(&self.times)?;memory.vec(&self.channels)?;
+        memory.vec(&self.times)?;memory.vec(&self.step_times)?;memory.vec(&self.channels)?;
         for channel in &self.channels{
             memory.vec(&channel.values)?;
             if let Some(dye)=&channel.dye{memory.vec(&dye.amounts)?;}
             if let Some((law,_))=&channel.harmonic{law.resident(memory)?;}
         }Ok(())
     }
-    pub(super) fn apply(&self,time:f64,material:&mut [Material],admit:&dyn Fn(u64)->Result<()>)->Result<()>{
+    pub(super) fn apply(&self,time:f64,exact_step:Option<[u64;2]>,material:&mut [Material],admit:&dyn Fn(u64)->Result<()>)->Result<()>{
         admit(u64::from(usize::BITS-self.times.len().leading_zeros())*16)?;
         let index=self.times.partition_point(|key|*key<=time).saturating_sub(1);
+        let step_index=if let Some([n,d])=exact_step.filter(|_|!self.step_times.is_empty()){
+            admit(u64::from(usize::BITS-self.step_times.len().leading_zeros())*32)?;
+            self.step_times.partition_point(|&(a,z)|a*u128::from(d)<=u128::from(n)*z).saturating_sub(1)
+        }else{index};
         let later=(index+1).min(self.times.len()-1);
         let u=if later==index{0.}else{((time-self.times[index])/(self.times[later]-self.times[index])).clamp(0.,1.)};
         for ch in &self.channels{
             admit(128)?;
             let slot=material.get_mut(ch.material).ok_or("E_BINDING: sampled material slot")?;
+            if ch.property==Property::Visibility{
+                let key=ch.values.get(step_index).ok_or("E_CLOCK: exact native visibility key is absent")?;
+                ch.property.write(slot,0,key[0] as f32)?;
+                continue;
+            }
             if let Some((law,closed))=&ch.harmonic{
                 let terminal=*closed&&self.times.last().copied()==Some(time);
                 let actual=law.evaluate(time,terminal,admit)?;
@@ -341,7 +358,7 @@ impl Track{
             let from=if ch.smooth{v*v*(3.-2.*v)}else{v};
             for k in 0..ch.property.width(){
                 let a=ch.values[index][k];let z=ch.values[later][k];
-                let value=if ch.property==Property::Visibility||u==0.{a}else if u==1.{z}else{(from*a+to*z).clamp(a.min(z),a.max(z))};
+                let value=if u==0.{a}else if u==1.{z}else{(from*a+to*z).clamp(a.min(z),a.max(z))};
                 ch.property.write(slot,k,value as f32)?;
             }
         }
@@ -354,6 +371,11 @@ fn ratio(value:&Value)->Result<(u128,u128)>{
     let n=value["numerator"].as_u64().ok_or("E_CLOCK: raw material timeline numerator")?;
     let d=value["denominator"].as_u64().filter(|d|*d>0).ok_or("E_CLOCK: raw material timeline denominator")?;
     Ok((u128::from(n),u128::from(d)))
+}
+pub(super) fn retained_step_sample(value:&Value,display:f64)->Result<[u64;2]>{
+    let (n,d)=ratio(value)?;
+    if n as f64/d as f64!=display{return Err("E_CLOCK: native material visibility clock differs from the original render sample".into());}
+    Ok([u64::try_from(n)?,u64::try_from(d)?])
 }
 fn seconds(value:&Value)->Result<f64>{
     let (n,d)=ratio(value)?;Ok(n as f64/d as f64)
@@ -378,6 +400,21 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         if seconds(&times[mid])?<=time{cell=mid;}else{hi=mid;}
     }
     let end=(cell+1).min(times.len()-1);
+    // Reread the signed rational knots independently of the prepared
+    // renderer track. Binary64 time alone does not distinguish an exact
+    // left-side sample whose rounded display time equals the cutoff.
+    let mut step_cell=cell;
+    if let Some([n,d])=view.exact_material_step_time{
+        let(mut first,mut upper)=(0,times.len());
+        while first<upper{
+            let mid=first+(upper-first)/2;b.charge(96,c)?;
+            let (n_key,d_key)=ratio(&authored[mid])?;
+            let (n_base,d_base)=ratio(&times[mid])?;
+            if n_key*d_base!=n_base*d_key{return Err("E_CLOCK: exact observed visibility key lost its retained clock".into());}
+            if n_key*u128::from(d)<=u128::from(n)*d_key{first=mid+1;}else{upper=mid;}
+        }
+        step_cell=first.saturating_sub(1);
+    }
     for i in [0,cell,end,times.len()-1]{
         let (a,b)=ratio(&authored[i])?;let (n,d)=ratio(&times[i])?;
         if a*d!=b*n{return Err("E_CLOCK: material observation lost its exact authored clock".into());}
@@ -455,7 +492,8 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             (a,z,expected,closed,None)
         }else{
             let last=values.len()-1;
-            let (a,z)=(parsed(&values[cell],property)?,parsed(&values[end],property)?);
+            let (a,z)=(parsed(&values[if property==Property::Visibility{step_cell}else{cell}],property)?,
+                parsed(&values[end],property)?);
             let (initial,terminal)=(parsed(&values[0],property)?,parsed(&values[last],property)?);
             // Cubics have repeated endpoint controls. For linear clips this
             // narrow independent C1 proof requires actual zero edge tangents.
@@ -511,6 +549,7 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         result.push(json!({"component":name,"sourceMaterial":source,"property":raw["property"],"rendererPath":property.renderer_path(),
             "sampledActual":&actual[..property.width()],
             "discreteMaskVisibility":(property==Property::Visibility).then_some(a[0]==1.),
+            "exactVisibilitySourceClock":if property==Property::Visibility{view.exact_material_step_time.map(|[n,d]|json!({"numerator":n,"denominator":d}))}else{None},
             "posedFaces":matched,"closedValueAndDerivative":closed,"actualHarmonicSourceLaw":harmonic,
             "actualConservedTracerProjection":extensive}));
     }

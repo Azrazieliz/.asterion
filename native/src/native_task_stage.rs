@@ -207,8 +207,13 @@ impl NativeSession{
         let direct=super::direct_experience::is_direct(&call.spec);
         let seed=match super::direct_experience::operation_seed(call)?{Some(seed)=>seed,None=>call.operation_seed(stream)?};
         let mut calls=self.router(cancel.clone());calls.restrict(limits.clone());calls.reads=stage_reads;
-        calls.active_projection_source=projection_head::ActiveProjectionSource::for_task(self,host)?;
-        calls.projection_cache_enabled=host["activeProjectionCache"]==true&&calls.active_projection_source.is_some();
+        // G06 uses the direct nativeTask request/controller. Cache authority
+        // belongs only to the independently attached opening host, and only
+        // the exact selected Task Journal may receive/reuse its live rows.
+        if let Some(runtime)=self.task_runtime.as_ref().filter(|host_scope|host_scope["journal"]==host["journal"]){
+            calls.active_projection_source=projection_head::ActiveProjectionSource::for_task(self,runtime)?;
+            calls.projection_cache_enabled=runtime["activeProjectionCache"]==true&&calls.active_projection_source.is_some();
+        }
         let mut restored_input_work=0;
         // Original media selected in the current host may be transient. The
         // authorized action submission captured its complete immutable bytes

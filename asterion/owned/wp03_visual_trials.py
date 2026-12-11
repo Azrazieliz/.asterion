@@ -438,8 +438,12 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
             or any(not isinstance(v, str) or not v for v in system_objects.values())
             or not controlled_paths):
         fail("D27 requires actual complete version studies, independently registered regions and selected systems")
+    if not isinstance(render_producer,dict) or any(not isinstance(render_producer.get(key),str) or not render_producer[key]
+            for key in ("namespace","revision","operation")):
+        fail("D27 requires the actual pinned visual realization producer")
     truth = {"worked": {"D27": numerical_references("D27")},
              "D27Versions": {"a": version_a, "b": version_b}, "D27Systems": deepcopy(system_objects),
+             "D27Renderer": {key:render_producer[key] for key in ("namespace","revision","operation")},
              "D27FailureCode": failure_code}
     policies = {}
     def studies(phase, role, a_context, b_context):
@@ -585,15 +589,29 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
                 if side not in expected:
                     fail("D27 origin truth must separately bind both complete versions")
                 origins.append(eq(root + path, expected[side]))
-            image = "/images/" + phase + "-" + side
-            image_checks.extend([eq(image + "/extent", list(render_extent)), eq(image + "/mediaType", "image/png")])
+            image = "/independentVisual/images/" + phase + "-" + side
+            index = 0 if side == "a" else 1
+            study = result_path("study-" + phase)
+            realized = study + f"/realizations/{index}"
+            artifact = study + f"/artifacts/{index}"
+            image_checks.extend([eq(image + "/extent", list(render_extent)), eq(image + "/mediaType", "image/png"),
+                truth_check(realized + "/selection/version", "/D27Versions/" + side),
+                truth_check(realized + "/themeSource/version", "/D27Versions/" + side),
+                relative_equal(realized + "/themeSource/namespace", study + "/namespace"),
+                relative_equal(realized + "/themeSource/revision", study + "/revision"),
+                truth_check(realized + "/provenance/nativeBinding/namespace", "/D27Renderer/namespace"),
+                truth_check(realized + "/provenance/nativeBinding/revision", "/D27Renderer/revision"),
+                truth_check(realized + "/provenance/source/operation", "/D27Renderer/operation"),
+                relative_equal(realized + "/renderedArtifact/id", artifact + "/id"),
+                relative_equal(realized + "/renderedArtifact/sha256", artifact + "/sha256"),
+                relative_equal(image + "/sourceSha256", artifact + "/sha256")])
             for region in render_regions[phase][side]:
                 image_checks.append(eq(image + "/regions/" + name(region).replace("~", "~0").replace("/", "~1") +
                     "/paletteCriterionMet", True))
     result.extend([
         exact_measure("D27/two_complete_resolved_versions", "/native_state/steps", complete, **args),
         exact_measure("D27/actual_system_inspection", "/native_state/steps", selected_systems + origins, **args),
-        exact_measure("D27/affected_version_imagery", "/independentVisual", image_checks, **args)])
+        exact_measure("D27/affected_version_imagery", "", image_checks, **args)])
     worked = compile_worked_fixture("D27",
         selectors={"initial_local_light_ratios": [component("values", result_path("initial-a", "/result"+ratio_path)),
                                                   component("values", result_path("initial-b", "/result"+ratio_path))],

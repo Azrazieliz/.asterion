@@ -121,7 +121,8 @@ def bounded_image_codec(mime):
     return result
 
 
-def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximum_pixels=None, window=None, exact_origin=None, linear_source=False):
+def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximum_pixels=None, window=None, exact_origin=None, linear_source=False,
+                             full_sample_precision=False):
     """Generic source projection through the existing immutable resource grant.
 
     This constructs a portable native-program expression, not a host-side
@@ -142,7 +143,9 @@ def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximu
     ],request("conditionImage",codec=var("bounded_image_codec"),maximumSourceBytes=const(plan["maximum_source_bytes"]),
         maximumPixels=const(maximum_pixels),conditioningExtent=extent if isinstance(extent,dict) else const(extent),
         conditioningChannels=const(channels),window=const(None) if window is None else window,
-        **({"mode":const("exact-source-tile"),"origin":exact_origin,"linearSourcePixels":const(linear_source)} if exact_origin is not None else {})))
+        **({"mode":const("exact-source-tile"),"origin":exact_origin,"linearSourcePixels":const(linear_source)} if exact_origin is not None else {}),
+        **({"fullSamplePrecision":const(True) if exact_origin is not None else compare("eq",var("bounded_image_codec"),const("png"))}
+           if full_sample_precision else {})))
 
 
 def bounded_artwork_original(handle, plan):
@@ -530,8 +533,8 @@ def visual_program(profile, namespace, plan, operations):
         ("source_state", branch(compare("gt", {"op": "length", "value": var("source")}, const(0)), bind([
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
             *(([("decoded",branch(var("selective"),
-                    bounded_image_projection(var("selected"),plan,exact_origin=const([0,0])),
-                    bounded_image_projection(var("selected"),plan))),
+                    bounded_image_projection(var("selected"),plan,exact_origin=const([0,0]),full_sample_precision=True),
+                    bounded_image_projection(var("selected"),plan,full_sample_precision=True))),
                 ("source_admission",require(or_({"op":"not","value":var("selective")},
                     and_(compare("eq",get(var("decoded"),"/native/width"),const(width)),
                         compare("eq",get(var("decoded"),"/native/height"),const(height)),
@@ -685,7 +688,8 @@ def visual_program(profile, namespace, plan, operations):
         if profile in ("E01","E02"):
             encoded_output=branch(var("selective"),get(native_invocation(namespace,entries["exact_edit_export"],record(media=record(
                 pixels=var("media"),sourcePixels=get(var("source_state"),"/sourcePixels"),sourceMetadata=get(var("source_state"),"/sourceMetadata"),
-                sourceSha256=get(var("source_state"),"/sourceSha256"),editable=get(var("source_state"),"/locality/editable")))),"/result"),encoded_output)
+                sourceSha256=get(var("source_state"),"/sourceSha256"),editable=get(var("source_state"),"/locality/editable"),
+                preserveSourceAlpha=get(inputs,"/nativeProtection/preserveSourceAlpha",False)))),"/result"),encoded_output)
     values.extend([
         ("encoded_output", encoded_output),
         ("identity_scope", record(operation=const(plan["operation"]), revision=get(inputs, "/revision"),

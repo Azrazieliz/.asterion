@@ -13,6 +13,16 @@ PREPARE="character.surface.prepare-reconstructed-semantics"
 READ="character.surface.read-retained-reconstructed-semantics"
 SCHEMA="asterion.character-retained-reconstructed-semantics/1"
 DOMAIN="K01-retained-reconstructed-semantic-correspondence/v1"
+GENESIS_CLINICAL_READ="character.surface.read-unaccepted-clinical-morphology"
+GENESIS_CLINICAL_SCHEMA="asterion.creator-unaccepted-clinical-morphology/1"
+GENESIS_CLINICAL_HASH="K01-creator-unaccepted-clinical-observation/v1"
+GENESIS_CLINICAL_STATE="original-bound-editable-semantics-unaccepted"
+
+
+def creator_clinical_contract():
+    return ordinary_contract("character","surface-read-unaccepted-clinical-morphology",["request"],
+        ["state","matches","correspondence","nativeGeometry","source","receiverTrainingRequired","canonicalMutation"],
+        nullable=["correspondence","nativeGeometry","source"])
 
 
 def _read_current(object_id):
@@ -105,6 +115,45 @@ def _clinical_morphology(entry, report, request, *, automatic=False):
             exactLandmarkPointAsserted=C(False),canonicalMutation=C(False))),
         "pinned-clinical-Character-pose-and-bare-configuration")
     return L([("eligible",roster)],verified) if automatic else verified
+
+
+def creator_clinical_port_program():
+    # Keep an original-bound observation separate from the owner-reconciled
+    # semantic slot. This narrow port serves only the automatic clinical
+    # conditioning; it never exposes source pixels or canonical geometry.
+    request=I("/request")
+    def read(target,pointer):
+        return L([("page",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
+            id=target,pointer=C(pointer))})],G(At(Require(Both(G(V("page"),"/complete"),Q("eq",Len(G(V("page"),"/records")),C(1))),
+            G(V("page"),"/records"),"actual-creator-clinical-local-source"),C(0)),"/value"))
+    profile=C({"nativeRef":"$profile"})
+    registry=V("registry");registry_mesh=V("registryMesh");report=V("report");mesh=V("mesh")
+    digest=lambda domain,value:{"op":"digest","domain":domain,"value":value}
+    return Program(L([
+        ("registry",read(profile,"/payload/data/creatorClinicalObservation")),
+        ("registryMesh",read(profile,"/payload/data/creatorEditableBodyPreview")),
+        ("report",read(G(registry,"/object"),"/payload")),
+        ("mesh",read(G(registry_mesh,"/object"),"/payload")),
+        ("entry",Require(Both(Q("eq",G(request,"/mode"),C("clinical-morphology-auto")),
+            Q("eq",G(registry,"/schema"),C(GENESIS_CLINICAL_SCHEMA)),
+            Q("eq",G(registry,"/operation"),C(GENESIS_CLINICAL_READ)),
+            Q("eq",G(registry,"/state"),C(GENESIS_CLINICAL_STATE)),
+            Q("eq",G(registry,"/officialCharacterRepresentation"),C(False)),
+            Q("eq",G(registry,"/empiricalAcceptance"),C(False)),
+            Q("eq",G(registry_mesh,"/editableBodyDigest"),G(report,"/source/editableBodyDigest")),
+            Q("eq",G(registry_mesh,"/measuredCompositionDigest"),G(report,"/source/measuredCompositionDigest")),
+            Q("eq",G(registry_mesh,"/bindingGeometryDigest"),G(report,"/scope/bindingGeometryDigest")),
+            Q("eq",G(registry_mesh,"/attachmentCorrespondenceDigest"),G(report,"/scope/attachmentCorrespondenceDigest")),
+            Q("eq",G(registry,"/digest"),digest(GENESIS_CLINICAL_HASH,report)),
+            Q("eq",G(registry_mesh,"/meshDigest"),digest("K01-creator-private-editable-preview/v1",mesh)),
+            Q("eq",G(report,"/state"),C("registered-reconstructed-character-feature-correspondence")),
+            Q("eq",G(report,"/canonicalMutation"),C(False)),Q("eq",G(report,"/receiverTrainingRequired"),C(False))),
+            R(digest=G(registry,"/digest"),body=R(geometry=_portable_geometry(R(asset=mesh)))),
+            "exact-unaccepted-creator-semantic-source-and-native-body")),
+    ],R(state=C(GENESIS_CLINICAL_STATE),matches=_clinical_morphology(V("entry"),report,request,automatic=True),
+            correspondence=C(None),nativeGeometry=C(None),
+            source=R(record=G(registry,"/object"),digest=G(registry,"/digest")),
+            receiverTrainingRequired=C(False),canonicalMutation=C(False))))
 
 
 def _prepare_observation(assembly, layer, witnesses, revision):

@@ -122,19 +122,21 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
     def condition(codec,window):
         return resource("conditionImage",codec=codec,maximumSourceBytes=C(plan["maximum_source_bytes"]),
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]),
-            conditioningChannels=C(plan["source_conditioning_channels"]),window=window)
+            conditioningChannels=C(plan["source_conditioning_channels"]),window=window,
+            fullSamplePrecision=Q("eq",codec,C("png")))
     def exact_tile(codec,origin,extent=None):
         return resource("conditionImage",codec=codec,mode=C("exact-source-tile"),
             maximumSourceBytes=C(plan["maximum_source_bytes"]),maximumPixels=C(p["maximumPixels"]),
             conditioningExtent=C([width,height]) if extent is None else extent,conditioningChannels=C(plan["source_conditioning_channels"]),
-            window=C(None),origin=origin)
+            window=C(None),origin=origin,fullSamplePrecision=C(True))
     # Never silently fall through to complete original decoding. The admitted
     # native source codecs have actual bounded resource implementations.
     codec_for=bounded_image_codec
     def scaled_tile(codec,origin,canvas,extent=None):
         return resource("conditionImage",codec=codec,mode=C("scaled-source-tile"),maximumSourceBytes=C(plan["maximum_source_bytes"]),
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]) if extent is None else extent,conditioningChannels=C(plan["source_conditioning_channels"]),
-            window=C(None),origin=origin,outputCanvas=canvas)
+            window=C(None),origin=origin,outputCanvas=canvas,
+            fullSamplePrecision=Q("eq",codec,C("png")))
 
     incoming=V("captured")
     defaults={name:T(Q("eq",G(incoming,"/"+name,C(None)),C(None)),C(value),G(incoming,"/"+name)) for name,value in plan["request_defaults"].items()}

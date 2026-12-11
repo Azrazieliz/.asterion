@@ -25,7 +25,7 @@ def image_window_functions(plan):
         return query("conditionImage", codec=bounded_image_codec(get(info, "/mime")),
             mode=const("native-source-window"), origin=origin, conditioningExtent=const(extent),
             conditioningChannels=const(channels), maximumPixels=const(maximum),
-            maximumSourceBytes=const(plan["maximum_source_bytes"]), window=const(None))
+            maximumSourceBytes=const(plan["maximum_source_bytes"]), window=const(None),fullSamplePrecision=const(True))
     info = var("info")
     mime = get(info, "/mime")
     header_codec = bounded_image_codec(mime)
@@ -75,10 +75,12 @@ def image_window_functions(plan):
             and_(compare("eq",role,const("conditioning-original")),compare("lt",source_w,target_w),compare("lt",source_h,target_h),
                 compare("eq",integer("mul",source_w,target_h),integer("mul",source_h,target_w))))),
         integer("mul",target_columns,target_rows),"authenticated-compatible-grid-for-original-reconstruction-pair")
-    scaled=query("conditionImage",codec=bounded_image_codec(get(description,"/metadata/mime")),
+    pair_codec=bounded_image_codec(get(description,"/metadata/mime"))
+    scaled=query("conditionImage",codec=pair_codec,
         mode=const("scaled-source-tile"),origin=var("paired_origin"),outputCanvas=target_canvas,
         conditioningExtent=const([width,height]),conditioningChannels=const(channels),maximumPixels=const(maximum),
-        maximumSourceBytes=const(plan["maximum_source_bytes"]),window=const(None))
+        maximumSourceBytes=const(plan["maximum_source_bytes"]),window=const(None),
+        fullSamplePrecision=compare("eq",pair_codec,const("png")))
     low=bind([("paired_origin",paired_origin),("projected",scaled)],require(and_(
         compare("eq",get(var("projected"),"/sourceSha256"),source_digest),
         compare("eq",get(var("projected"),"/native/width"),source_w),

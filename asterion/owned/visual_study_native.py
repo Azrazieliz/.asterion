@@ -46,6 +46,7 @@ def retain_visual_study_function(profile,namespace):
         ("construction",identity("construction",G(V("sourceConstruction"),"/id"))),
         ("provenance",R(source=V("source"),sourceObject=G(source_object,"/id"),sourceConstruction=G(V("sourceConstruction"),"/id"),
             sourceArtifact=G(artifact,"/id"),sha256=G(artifact,"/sha256"),
+            nativeBinding=R(namespace=G(reply,"/namespace"),revision=G(reply,"/revision"),mechanism=G(reply,"/mechanism")),
             invocation=G(reply,"/receipt"),dependencies=G(reply,"/dependencies",C([]))))],
         R(id=V("object"),artifact=R(id=V("resource"),bytes=G(artifact,"/bytes"),mime=C("image/png"),sha256=G(artifact,"/sha256"),
             filename=C("visual-study.png"),construction=V("construction")),

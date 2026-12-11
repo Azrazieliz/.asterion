@@ -452,9 +452,26 @@ impl NativeSession{
             Ok(json!({"namespace":session.source.namespace(),"revision":session.source.revision(),
                 "exportClosure":contract["closure"],"receiptDigest":operative::digest("native-successor-behavior-receipt",&actual["receipt"])?,"value":value}))
         };
-        Ok(json!({"complete":true,"creator":candidate_binding(candidate),"scopeDigest":operative::digest("native-successor-behavior-probe",probe)?,
+        let mut observed=json!({"complete":true,"creator":candidate_binding(candidate),"scopeDigest":operative::digest("native-successor-behavior-probe",probe)?,
             "operations":{"predecessor":prior_operation,"successor":next_operation},"pointer":pointer,
-            "predecessor":observe(self,&prior_contract,&prior)?,"successor":observe(child,&next_contract,&next)?}))
+            "predecessor":observe(self,&prior_contract,&prior)?,"successor":observe(child,&next_contract,&next)?});
+        if next_operation=="creator.contact.project-affine-rows"{
+            let export=child.source.reader.manifest().manifest.exports.get(next_operation)
+                .ok_or("E_INCOMPLETE: signed successor affine projector")?;
+            let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?
+                .ok_or("E_INCOMPLETE: signed successor affine mechanism")?;
+            let program=operative::field(&mechanism["payload"],"program")?;
+            let owned=SemanticId::from_str(program)?;
+            if owned.namespace.to_string()!=child.source.namespace(){
+                return Err("E_AUTHORITY: successor affine program is not owned by the exact new E09".into());
+            }
+            let body=child.source.record("objects",program,b)?.ok_or("E_INCOMPLETE: successor affine body")?;
+            if body["type"]=="owned:native-program"&&body["payload"]==super::super::projection_execution::exact_affine_body(true){
+                observed["workedProjector"]=json!({"operation":next_operation,"guard":"adaptive-schur-rank-aware",
+                    "exportClosure":export.closure.to_string(),"program":program});
+            }
+        }
+        Ok(observed)
     }
     fn successor_catalog(&self,child:&NativeSession,b:&mut Budget<'_>)->Result<Value>{
         if child.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9)){return Err("E_EVALUATION: actual successor is not E09".into());}

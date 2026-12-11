@@ -72,6 +72,23 @@ def test_shared_experiment_uses_same_actual_authority_check_for_live_and_process
             verify_trial_runtime_independence(bindings, {"candidate": file})
 
 
+def test_d28_instrument_distinguishes_decoded_pixels_and_replays_same_raster():
+    from asterion.owned.wp09_shared_trials import d28_creative_trial
+
+    declared = d28_creative_trial(
+        character={"namespace": "4c4c4c4c-4c4c-4c4c-8c4c-4c4c4c4c4c4c", "revision": "a" * 64},
+        equipment="shared-equipment", authorizations=[{"task_id": "first", "seed": [1] * 32},
+                                                       {"task_id": "second", "seed": [2] * 32}],
+        locale="en", units={"length": "m"}, limits={"maximumStages": 4, "runBudget": {"work": 1}, "resultBudget": {"work": 1}},
+        extent=(18, 30), maximum_bytes=8192, artifact_pointer="/outputs/0", export_policy={},
+        max_input_bytes=1 << 20, maximum_elements=1024)
+    check = declared["instruments"]["creative_replay"]["specification"]["checks"]
+    path = lambda name: "/conventional/" + name + "/decoded/frames/0/rgbaSha256"
+    assert {"actual": path("study-0-0"), "otherActual": path("study-0-1"), "relation": "different"} in check
+    assert {"actual": path("study-0-0"), "otherActual": path("study-0-0-replay"), "relation": "equal"} in check
+    assert {"actual": "/conventional/study-1-3/decoded/frames/0/width", "literal": 18, "relation": "equal"} in check
+
+
 def test_shared_evaluator_authoring_does_not_copy_protected_truth_into_the_file():
     native = {"content": {}, "data": {}, "operations": {}, "records": {}, "namespace": "observer"}
     metric = descriptor()
