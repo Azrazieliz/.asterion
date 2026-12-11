@@ -711,6 +711,8 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     let mut state=Value::Null;let mut measurement=Value::Null;
     let output=if operation=="mix"{mix(inputs,budget,cancel)?}else if operation=="graph"{
         let(output,receipt)=signal_graph(inputs,program,budget,cancel)?;measurement=receipt;output
+    }else if operation=="event-excitation"{
+        let(signal,measure)=acoustics::excite(program,inputs,budget,cancel)?;measurement=measure;signal
     }else if operation=="modal"{
         let(output,memory,measure)=acoustics::modal(program,inputs,budget,cancel)?;state=memory;measurement=measure;output
     }else if operation=="room-impulse"{

@@ -1622,7 +1622,7 @@ class ExecutableNativeConstructor:
                     if physical_acoustics["maximumSamples"]<profile["maximum_output_samples"]:
                         raise OwnedFault("invalid_resource_profile","Physical source and retained tail need their complete admitted native sample extent")
                     native_entries["structure"]=decoder(prefix+"structure",structure_schema(**{**assets["sound_structure_limits"],
-                        "physical_acoustics":physical_acoustics,**({"causal_graph":profile["causal_graph"]} if profile.get("causal_graph") is not None else {})}),"structure",profile,native_capacity)
+                        "physical_acoustics":physical_acoustics,"event_excitation":True,**({"causal_graph":profile["causal_graph"]} if profile.get("causal_graph") is not None else {})}),"structure",profile,native_capacity)
                     native_entries["structure_context"]=tensor(prefix+"score-context","sound.context",{"tokens":[1,profile["token_capacity"]],"native":[1,native_capacity,spec.context_width],"native_mask":[1,1,1,native_capacity]},outputs=["context","mask"])
                     native_entries["flow"]=flow(prefix+"flow",profile,native_capacity+profile["token_capacity"],root=root)
                     native_entries["source_codec"]=tensor(prefix+"source-audio-context","codec.encode",
@@ -1638,6 +1638,9 @@ class ExecutableNativeConstructor:
                         "token_capacity":profile["token_capacity"],"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
                         "contract":contract(native_entries["score_tokens"],["captured"],["tokens","mask","tokenCount"])})
                     native_entries["mix"]=signal(prefix+"mix","mix",["stems","sampleRate","samples","channels"])
+                    native_entries["event_excitation"]=signal(prefix+"source-excitation","event-excitation",
+                        ["signal","sampleRate","events","law"],maximumEvents=assets["sound_structure_limits"]["maximum_events"],
+                        maximumSamples=physical_acoustics["maximumSamples"],maximumChannels=physical_acoustics["maximumChannels"])
                     native_entries["modal_source"]=signal(prefix+"physical-modal-source","modal",["signal","modes","sampleRate","sampleOffset","state","outputUnit"],nullable=("state",),**physical_acoustics)
                     native_entries["room_impulse"]=signal(prefix+"physical-room-response","room-impulse",["room","sampleRate"],**physical_acoustics)
                     native_entries["acoustic_convolution"]=signal(prefix+"physical-propagation","convolve-block",["signal","impulse","sampleRate","sampleOffset","state"],nullable=("state",),**physical_acoustics)

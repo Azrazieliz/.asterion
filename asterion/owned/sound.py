@@ -54,7 +54,7 @@ def signal_graph_schema(*, maximum_nodes, maximum_edges, text_bytes=4096):
 
 
 def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_bytes=4096,
-                     maximum_graph_nodes=None, maximum_graph_edges=None,causal_graph=None,physical_acoustics=None):
+                     maximum_graph_nodes=None, maximum_graph_edges=None,causal_graph=None,physical_acoustics=None,event_excitation=False):
     label = {"type": "string", "minLength": 1, "maxLength": text_bytes}
     number = {"type": "number", "maxDigits": 20}
     positive = {**number, "minimum": 0}
@@ -69,6 +69,14 @@ def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_
     if physical_acoustics is not None:
         from .acoustics_native import acoustic_schema
         source["properties"]["acoustic"]={"oneOf":[{"type":"null"},acoustic_schema(physical_acoustics,text_bytes)]}
+    if event_excitation:
+        # A one-shot event law belongs to this score's actual source, not a
+        # host prompt or recorded exemplar. Existing source grammars remain valid.
+        source["properties"]["excitation"] = {"oneOf": [{"type":"null"},
+            object_schema({"kind":{"const":"fractional-pluck"},
+                "retention":{**number,"exclusiveMinimum":0,"exclusiveMaximum":1}}),
+            object_schema({"kind":{"const":"damped-strike"}, "frequencyHz":{**number,"exclusiveMinimum":0},
+                "decaySeconds":{**number,"exclusiveMinimum":0}, "phaseRadians":number})]}
     # Event identity remains extensible. The established "note" kind retains
     # its actual pitch invariant; a physical/nonmusical event need not pretend
     # to be a member of a fixed creative taxonomy.

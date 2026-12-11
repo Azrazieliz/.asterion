@@ -45,6 +45,14 @@ def request(sound, revision):
 
 
 def _time(value):
+    # Direct E05 decoded score fields are decimal numbers; an Artist score
+    # supplies the exact rational record. Do not quantize either to milliseconds.
+    if type(value) in (int, float):
+        try:
+            native = Fraction(str(value))
+        except (ValueError, OverflowError):
+            _fail("Native score timing is not a finite decimal")
+        value = {"numerator": native.numerator, "denominator": native.denominator}
     if not isinstance(value,dict):
         _fail("Native score timing is not an exact rational")
     n,d=value.get("numerator"),value.get("denominator")

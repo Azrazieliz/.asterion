@@ -220,17 +220,31 @@ def sound_program(namespace,plan,operations):
         ("latent",field),
         ("signal",call("sound.crop",get(native_invocation(namespace,entries["codec"],record(latent=var("latent"))),"/result/outputs/media"),call("score_samples",var("score")))),
     ],record(signal=var("signal"),latent=var("latent"),tokens=var("tokens"),sourceBinding=const(None)))
+    original = get(var("realized"),"/signal")
+    excitation = get(var("source"),"/excitation",None)
+    response = const(None)
+    if "event_excitation" in entries and plan.get("kind") != "native-long-sound-task":
+        # A bound Artist, Voice or independently selected recording already
+        # owns its source. Only an original unbound E05 source selects this law.
+        active = {"op":"and","items":[compare("eq",var("binding"),const(None)),
+            compare("eq",var("continuation"),const(None)),compare("ne",excitation,const(None))]}
+        notes = filter_(get(var("score"),"/events"),"strike",
+            compare("eq",get(var("strike"),"/source"),get(var("source"),"/id")))
+        response = branch(active,get(native_invocation(namespace,entries["event_excitation"],record(
+            signal=original,sampleRate=const(plan["sample_rate"]),events=notes,law=excitation)),"/result"),const(None))
+    driven = branch(compare("eq",var("excitation"),const(None)),original,get(var("excitation"),"/signal"))
     functions["render_source"]=function(["source","score","context","mask","seed","processing","native_score","source_bindings","continuation"],bind([
         ("binding",branch(compare("in",get(var("source"),"/id"),keys(var("source_bindings"))),at(var("source_bindings"),get(var("source"),"/id")),const(None))),
         ("realized",branch(compare("eq",var("binding"),const(None)),generated,call("artist.source",var("binding"),var("native_score"),var("score"),var("source"),var("seed")))),
+        ("excitation",response),
         ("acoustic",get(var("source"),"/acoustic",None)),
         ("physical",branch({"op":"or","items":[compare("eq",var("acoustic"),const(None)),get(var("continuation"),"/deferPhysical",False)]},
-            record(signal=get(var("realized"),"/signal"),state=const(None),measurement=const(None)),
-            call("acoustic.realize",call("acoustic.extend",call("acoustic.force-window",get(var("realized"),"/signal"),const(0),
+            record(signal=driven,state=const(None),measurement=const(None)),
+            call("acoustic.realize",call("acoustic.extend",call("acoustic.force-window",driven,const(0),
                 branch(compare("eq",get(var("score"),"/renderExtent",None),const(None)),call("score_samples",var("score")),get(var("score"),"/renderExtent/formSamples"))),
                 branch(compare("gt",get(var("acoustic"),"/tailSamples"),get(var("score"),"/renderExtent/tailSamples",0)),
                     integer("sub",get(var("acoustic"),"/tailSamples"),get(var("score"),"/renderExtent/tailSamples",0)),const(0))),var("acoustic"),const(None),const(0)))),
-        ("realized",merge(var("realized"),record(physicalConstruction=var("acoustic"),physicalState=get(var("physical"),"/state"),physicalMeasurement=get(var("physical"),"/measurement")))),
+        ("realized",merge(var("realized"),record(excitation=var("excitation"),physicalConstruction=var("acoustic"),physicalState=get(var("physical"),"/state"),physicalMeasurement=get(var("physical"),"/measurement")))),
         ("signal",get(var("physical"),"/signal")),
         ("effects",branch(compare("in",get(var("source"),"/id"),keys(var("processing"))),at(var("processing"),get(var("source"),"/id")),const([]))),
         ("processed",{"op":"fold","value":var("effects"),"itemName":"effect","initial":record(signal=var("signal"),state=const(None),measurement=const(None),history=const([])),

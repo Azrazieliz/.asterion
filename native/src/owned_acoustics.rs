@@ -12,6 +12,112 @@ fn digest(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
 }
 fn vector3(v:&Value)->Result<[f64;3]>{let row=v.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: acoustic spatial coordinate")?;Ok([number(&row[0])?,number(&row[1])?,number(&row[2])?])}
 
+/// A finite event-controlled resonator. All event choices, units, tuning,
+/// damping and the independently owned attack signal are supplied by the file.
+/// No source waveform is fetched here. Overlapping events have separate delay
+/// memory and are summed only after solving their individual recurrences.
+pub(super) fn excite(program:&Value, inputs:&Value, b:&mut Budget, c:&AtomicBool)->Result<(Signal,Value)> {
+    let rate=size(&inputs["sampleRate"])?;
+    let events=inputs["events"].as_array().ok_or("E_TYPE: excitation event sequence")?;
+    let source=Signal::read(&inputs["signal"],b,c)?;
+    if rate==0 || source.samples>size(&program["maximumSamples"])? ||
+        source.channels>size(&program["maximumChannels"])? || events.is_empty() ||
+        events.len()>size(&program["maximumEvents"])? {
+        return Err("E_LIMIT: admitted excitation clock, event or channel extent".into());
+    }
+    let law=&inputs["law"];
+    let kind=law["kind"].as_str().ok_or("E_TYPE: owned excitation law")?;
+    let mut output=Signal::zeros(source.channels,source.samples,b)?;
+    b.reserve(amount(events.len(),2048)?)?;
+    let mut observed=Vec::with_capacity(events.len());
+    let hz=rate as f64;
+    for (ordinal,event) in events.iter().enumerate() {
+        b.charge(64,c)?;
+        if event["kind"]=="rest" { continue; }
+        let start=super::time(&event["start"])?;
+        let duration=super::time(&event["duration"])?;
+        let first=(start*hz).round();
+        let end=((start+duration)*hz).round();
+        let amplitude=number(&event["amplitude"])?;
+        if start<0. || duration<=0. || !end.is_finite() || first>=end || end>source.samples as f64 || amplitude<0. {
+            return Err("E_RANGE: excitation must fit the actual source clock".into());
+        }
+        let onset=first as usize;
+        let count=(end as usize).checked_sub(onset).filter(|n|*n>0).ok_or("E_RANGE: event sample extent")?;
+        let law_state=match kind {
+            "fractional-pluck"=>{
+                let frequency=number(&event["frequency_hz"])?;
+                let retention=number(&law["retention"])?;
+                if !(0.0 < frequency && frequency < hz/2.0 && 0.0 < retention && retention < 1.0) {
+                    return Err("E_RANGE: positive sub-Nyquist pitch and passive loop".into());
+                }
+                // The two-tap loss filter contributes exactly half a sample.
+                // Choose the all-pass coefficient by phase at the fundamental,
+                // not by rounding the total delay or using DC group delay.
+                let target=hz/frequency-0.5;
+                if !target.is_finite() || target>=count as f64 {
+                    return Err("E_RANGE: event too short for one delay traversal".into());
+                }
+                let integer=target.floor() as usize;
+                let fraction=target-integer as f64;
+                let half=std::f64::consts::PI*frequency/hz;
+                let t=libm::tan(half);
+                let correction=libm::tan(fraction*half);
+                let coefficient=(t-correction)/(t+correction);
+                if integer==0 || !coefficient.is_finite() || (fraction>0. && coefficient.abs()>=1.) {
+                    return Err("E_NUMERIC: finite stable delayed source phase".into());
+                }
+                let memory=amount(count,8)?;
+                b.reserve(memory)?;
+                let mut wave=vec![0.0_f64;count];
+                for ch in 0..source.channels {
+                    let mut prior_input=0.;
+                    let mut prior_output=0.;
+                    for n in 0..count {
+                        b.charge(14,c)?;
+                        let value=if n<integer {
+                            amplitude*source.value(ch,onset+n)
+                        } else {
+                            let index=n-integer;
+                            let low=0.5*(wave[index]+(if index>0 {wave[index-1]} else {0.0}));
+                            let corrected=if fraction==0. {low} else {coefficient*(low-prior_output)+prior_input};
+                            prior_input=low;
+                            prior_output=corrected;
+                            retention*corrected
+                        };
+                        wave[n]=value;
+                        output.values[ch*source.samples+onset+n]+=value;
+                    }
+                }
+                drop(wave);
+                b.release(memory);
+                json!({"integerDelay":integer,"averagingPhaseSamples":0.5,"allpass":coefficient,
+                       "allpassBypassed":fraction==0.0,"retention":retention})
+            },
+            "damped-strike"=>{
+                let frequency=number(&law["frequencyHz"])?;
+                let decay=number(&law["decaySeconds"])?;
+                let phase=number(&law["phaseRadians"])?;
+                if !(frequency>0. && frequency<hz/2. && decay>0.) {
+                    return Err("E_RANGE: finite underdamped source mode".into());
+                }
+                for n in 0..count {
+                    b.charge(16+u64::try_from(source.channels)?,c)?;
+                    let t=n as f64/hz;
+                    let value=amplitude*libm::exp(-t/decay)*libm::sin(std::f64::consts::TAU*frequency*t+phase);
+                    for ch in 0..source.channels {output.values[ch*source.samples+onset+n]+=value;}
+                }
+                json!({"frequencyHz":frequency,"decaySeconds":decay,"phaseRadians":phase})
+            },
+            _=>return Err("E_UNSUPPORTED: owned excitation law".into()),
+        };
+        observed.push(json!({"eventIndex":ordinal,"onsetSample":onset,"sampleCount":count,"law":law_state}));
+    }
+    if observed.is_empty() {return Err("E_TYPE: no active source events".into());}
+    source.release(b);
+    Ok((output,json!({"schema":"asterion.event-excitation/1","kind":kind,"events":observed})))
+}
+
 pub(super) fn modal(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Signal,Value,Value)>{
     let source=Signal::read(&inputs["signal"],b,c)?;let rate=size(&inputs["sampleRate"])?;
     let modes=inputs["modes"].as_array().filter(|r|!r.is_empty()).ok_or("E_TYPE: actual material eigenmodes")?;
