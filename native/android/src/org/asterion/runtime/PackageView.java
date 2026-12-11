@@ -1164,8 +1164,10 @@ public final class PackageView extends View implements AutoCloseable {
     }
     private final class CreatorPanel{
         final String id,sourceNamespace,sourceRevision;final JSONObject promotion;final android.widget.TextView status;final AlertDialog dialog;
-        final android.widget.Button proceed,pause,cancel,inspect;
+        final android.widget.Button proceed,pause,cancel,inspect,studies;
         final CreatorRunControl control=new CreatorRunControl();
+        String lastStudyPin="";
+        boolean inspectStudies;
         JSONObject latest;String error;long visibleGeneration;
         CreatorPanel(JSONObject value)throws Exception{
             id=value.getString("job");sourceNamespace=value.getString("producerNamespace");sourceRevision=value.getString("producerRevision");
@@ -1175,6 +1177,13 @@ public final class PackageView extends View implements AutoCloseable {
             status=conversationText("");status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             layout.addView(status);proceed=control("Continue",layout);pause=control("Pause",layout);
             cancel=control("Cancel construction",layout);inspect=control("Open created file",layout);
+            studies=control("Inspect private anatomical studies",layout);
+            studies.setVisibility(View.GONE);
+            studies.setOnClickListener(v->{
+                if(!control.visible||control.outstanding()||control.driving||promotion!=null||
+                    !latest.optBoolean("privateClinicalInspectionGranted"))return;
+                error=null;inspectStudies=true;control.preview=true;dispatch();
+            });
             android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(layout);
             dialog=new AlertDialog.Builder(getContext()).setTitle("File construction").setView(scroll).setNegativeButton("Close panel",null).create();
             dialog.setOnDismissListener(d->{if(!dialog.isShowing()){control.dismiss();dispatch();}});
@@ -1197,8 +1206,12 @@ public final class PackageView extends View implements AutoCloseable {
                 &&sourceNamespace.equals(value.optString("producerNamespace"))&&sourceRevision.equals(value.optString("producerRevision"))
                 &&samePromotion(value);
         }
-        JSONObject request(String operation)throws Exception{
+        JSONObject request(String operation,String afterPin)throws Exception{
             JSONObject q=new JSONObject().put("method","nativeCreator").put("operation",operation).put("job",id).put("consumerRevision",sourceRevision);
+            if(afterPin!=null){
+                if(!"preview".equals(operation)||promotion!=null)throw new IOException("E_PERMISSION: private clinical inspection requires the owning Creator.");
+                q.put("clinicalPanel",new JSONObject().put("retainedAfter",afterPin));
+            }
             if(promotion!=null){
                 JSONObject selection=promotion.getJSONObject("selection");
                 q=new JSONObject().put("method","nativeOriginalCharacter").put("operation",operation).put("namespace",selection.getString("namespace"))
@@ -1214,7 +1227,11 @@ public final class PackageView extends View implements AutoCloseable {
             if(!control.visible)return;
             JSONObject value=latest;
             String phase=value.optString("phase","pending"),message=phase.replace('_',' ')+" · "+value.optString("derivative")+" · checkpoint "+value.optLong("sequence");
-            if(value.has("pending")&&!value.isNull("pending"))message+="\n"+String.valueOf(value.opt("pending"));
+            if(value.has("pending")&&!value.isNull("pending")){
+                JSONObject pending=value.optJSONObject("pending");
+                String explanation=pending==null?"":pending.optString("reason","");
+                message+="\n"+(explanation.isEmpty()?String.valueOf(value.opt("pending")):explanation);
+            }
             if(value.optBoolean("published"))message+="\nThe independently reviewed file has been published.";if(promotion!=null)message+="\nOriginal design preserved as source evidence. Canonical registration is separate.";
             if(control.cancellation)message+="\nWaiting for the current checkpoint before cancelling.";
             else if("cancel".equals(control.inFlight))message+="\nCancelling the retained construction.";
@@ -1231,6 +1248,11 @@ public final class PackageView extends View implements AutoCloseable {
             boolean published=value.optBoolean("published")&&value.optJSONObject("targetFile")!=null;
             inspect.setText(published?"Open created file":"Inspect unpublished candidate");
             inspect.setEnabled(!busy&&!control.driving&&(published||value.optBoolean("previewAvailable")));
+            boolean clinical=promotion==null&&!published&&value.optBoolean("privateClinicalInspectionGranted");
+            studies.setVisibility(clinical?View.VISIBLE:View.GONE);
+            studies.setEnabled(clinical&&!busy&&!control.driving);
+            studies.setText(lastStudyPin.isEmpty()?"Inspect private anatomical studies":"Next retained anatomical pair");
+            if(clinical&&!lastStudyPin.isEmpty())status.append("\nLast private pair: "+lastStudyPin.substring(0,Math.min(lastStudyPin.length(),12))+" · not an acceptance decision");
             JSONObject verification=value.optJSONObject("verification"),witnesses=verification==null?null:verification.optJSONObject("witnesses");
             if(witnesses!=null){StringBuilder verdicts=new StringBuilder("\nIndependent review\nVerifier: "+verification.optString("verifierNamespace")+" @ "+verification.optString("verifierRevision")+"\nCandidate: "+verification.optString("candidateRevision")+" · "+verification.optString("candidateSha256")+"\nIndependent: "+verification.optBoolean("independent")+" · Actual execution: "+verification.optBoolean("actualExecution"));java.util.Iterator<String> names=witnesses.keys();
                 while(names.hasNext()){String name=names.next();JSONObject witness=witnesses.optJSONObject(name);if(witness!=null)verdicts.append("\n").append(name.replace('_',' ')).append(": ").append(witness.optString("verdict","unknown"));}
@@ -1245,7 +1267,7 @@ public final class PackageView extends View implements AutoCloseable {
         void inspectCreated(){
             JSONObject target=latest.optJSONObject("targetFile");
             if(target!=null&&latest.optBoolean("published"))showFile(target);
-            else if(latest.optBoolean("previewAvailable")){control.preview=true;dispatch();}
+            else if(latest.optBoolean("previewAvailable")){inspectStudies=false;control.preview=true;dispatch();}
         }
         void showFile(JSONObject target){
             long generation=visibleGeneration;
@@ -1267,13 +1289,25 @@ public final class PackageView extends View implements AutoCloseable {
             update();
             if(operation==null)return;
             String candidateNamespace=latest.optString("namespace"),candidateRevision=latest.optString("revision");
+            final String afterPin="preview".equals(operation)&&inspectStudies?lastStudyPin:null;
+            inspectStudies=false;
             long checkpoint=latest.optLong("sequence",-1),generation=visibleGeneration;
             worker.execute(()->{
                 try{
-                    JSONObject value=request(operation);
+                    JSONObject value=request(operation,afterPin);
                     if("preview".equals(operation)){
+                        if(afterPin!=null){
+                            JSONObject descriptor=value.getJSONObject("preview");
+                            if(!descriptor.getString("panelPin").matches("[a-f0-9]{64}")||
+                                !value.getString("privateClinicalPanel").equals(descriptor.getString("object"))||
+                                !value.getString("revision").equals(descriptor.getString("revision"))||
+                                candidateRevision.equals(value.getString("revision"))||
+                                !"K01".equals(value.getString("profile"))||value.optBoolean("canonicalMutation",true)||
+                                value.optBoolean("empiricalAcceptance",true))
+                                throw new IOException("E_INTEGRITY: invalid private anatomical pair.");
+                        }
                         if(!candidateNamespace.equals(value.optString("namespace"))
-                            ||!candidateRevision.equals(value.optString("revision"))||!value.optBoolean("privateCandidate")
+                            ||!candidateRevision.equals(value.optString(afterPin==null?"revision":"clinicalParent"))||!value.optBoolean("privateCandidate")
                             ||!value.optBoolean("readOnly")||value.optBoolean("published"))
                             throw new IOException("E_STALE: the unpublished candidate changed. Inspect the retained job again.");
                     }else{
@@ -1297,7 +1331,11 @@ public final class PackageView extends View implements AutoCloseable {
             }
             error=null;
             if("preview".equals(operation)){
-                if(control.visible&&visibleGeneration==generation&&!control.cancellation)showFile(value);
+                if(control.visible&&visibleGeneration==generation&&!control.cancellation){
+                    if(value.has("privateClinicalPanel")&&value.optJSONObject("preview")!=null)
+                        lastStudyPin=value.optJSONObject("preview").optString("panelPin","");
+                    showFile(value);
+                }
             }else{
                 latest=value;
                 if(control.visible&&visibleGeneration==generation&&control.driving&&!control.cancellation&&value.optBoolean("published")&&"complete".equals(value.optString("phase")))
@@ -1308,6 +1346,9 @@ public final class PackageView extends View implements AutoCloseable {
     }
     private void openCreatedFile(JSONObject target,java.util.function.BooleanSupplier visible){
         if(closed||target==null||!lifetime.retain())return;
+        // Small landscapes keep the scrollable ordinary atlas. Where a
+        // full pair fits, open both signed views immediately in that atlas.
+        final boolean focusPair=target.has("privateClinicalPanel")&&getHeight()>=900&&getWidth()>=340;
         try{
             worker.execute(()->{
                 NativePackage created=null;boolean handedOff=false;
@@ -1323,6 +1364,14 @@ public final class PackageView extends View implements AutoCloseable {
                     // Use the native-authorized options without inheriting any writer or research grant.
                     created=file.hasEmbeddedLibrary()?NativePackage.openEmbedded(childPath,options,file.nexusLibrary()):
                         new NativePackage(childPath,options);
+                    if(focusPair){
+                        if(!capability.optBoolean("privateCandidate")||!capability.optBoolean("readOnly")
+                            ||!target.getString("revision").equals(capability.getString("revision"))
+                            ||!target.getString("namespace").equals(capability.getString("namespace")))
+                            throw new IOException("E_STALE: private study inspection changed.");
+                        created.request(new JSONObject().put("method","viewSelect").put("pane","representation")
+                            .put("expected",target.getString("revision")).put("object",target.getString("privateClinicalPanel")).toString());
+                    }
                     final NativePackage independent=created;
                     handedOff=main.post(()->{
                         if(!closed&&visible.getAsBoolean())showCreatedFile(capability,independent);

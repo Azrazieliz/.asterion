@@ -14,6 +14,7 @@ from asterion.owned.retained_trial import RetainedTrialStore, RetainedTrial
 from asterion.owned.visual_observation import selection_rows
 from asterion.owned.wp03_visual_trials import (
     d03_theme_trial, d24_ribbon_edit, d26_learned_visual_trial, d27_theme_edits, d27_instruments,
+    d27_focal_proof, d27_measurements, _d27_target, _d27_subjects,
     factorial_visual_cells, matched_visual_study, visual_source_scope,
 )
 
@@ -138,15 +139,29 @@ class FrozenVisualRecipes(unittest.TestCase):
         self.assertEqual(trial["truth"]["D03Versions"], {"a": "a", "b": "b"})
 
     def test_d27_initial_local_shared_and_historical_studies_are_all_frozen(self):
-        patch = {"namespace": "theme", "expected_revision": "a" * 64, "targets": ["rule"],
-                 "preconditions": [], "protected": [], "reconciliation": {}, "effects": [],
-                 "retention": {}, "interpreted_intent": "edit"}
+        namespace = "02020202-0202-4202-8202-020202020202"
+        def make(pointer, before, after):
+            return {"namespace":namespace, "expected_revision":"a"*64, "targets":[{"kind":"objects",
+                "id":"profile", "pointer":"/payload/data/theme/"+pointer,"expected":before,"replacement":after,
+                "authority":namespace, "evidence":["independent signed change"]}],"preconditions":[], "protected":{},
+                "reconciliation":["knowledge.reconcile"],"effects":[],"retention":"retain","interpreted_intent":"edit"}
+        local=make("versions/b/delta/refinements/light/parameters/ratio",3.5,3.0)
+        shared=make("shared/rules/light/variation/parameters/ratio/maximum",4.0,3.0)
+        with self.assertRaises(OwnedFault):
+            _d27_target(namespace,"b",local,shared,local)
+        with self.assertRaises(OwnedFault):
+            _d27_target(namespace,"a",local,shared,shared)
+        with self.assertRaises(OwnedFault):
+            _d27_subjects({"a":{"lead":["1"]},"b":{"lead":["1","1"]}})
         phases = ("initial", "local", "shared", "historical")
-        trial = d27_theme_edits(namespace="theme", initial_revision="a" * 64, version_a="a", version_b="b",
-            local_patch=patch, shared_patch=patch, failing_patch=patch, failure_code="invalid_theme",
-            initial_a_context={}, initial_b_context={}, local_b_context={}, seed=1,
+        trial = d27_theme_edits(namespace=namespace, initial_revision="a" * 64, version_a="a", version_b="b",
+            local_patch=local, shared_patch=shared, failing_patch=shared, failure_code="E_CONFLICT",
+            initial_a_context={"same":"room","varied":1}, initial_b_context={"same":"room","varied":2},
+            local_b_context={"same":"room","varied":2}, seed="1"*64,
             search={"maximumBranches": 2, "maximumSolutions": 2, "maximumFrontierStates": 4},
-            render_producer={"namespace": "renderer", "revision": "b" * 64, "operation": "produce/image"},
+            render_producer={"namespace":"renderer","revision":"b"*64,"operation":"produce/image",
+                             "inputs":{},"constructionRole":"scene"},
+            subject_bindings={"a":{"lead":["1"]},"b":{"lead":["1","2"]}},focal_rule_id="focal",
             render_extent=[4, 4], render_maximum_bytes=4096,
             render_regions={p: {"a": {"mark": {}}, "b": {"mark": {}}} for p in phases},
             controlled_paths=["/same"], changed_paths=["/varied"],
@@ -155,15 +170,30 @@ class FrozenVisualRecipes(unittest.TestCase):
         self.assertEqual([s["id"] for s in steps if s["id"].startswith("study-")],
                          ["study-" + p for p in phases])
         self.assertEqual(len(trial["request"]["visualImageObservations"]["candidate"]), 8)
-        self.assertEqual(trial["truth"]["D27FailureCode"], "invalid_theme")
+        self.assertEqual(trial["truth"]["D27FailureCode"],"E_CONFLICT")
+        for method in ("derivativeDescribe","derivativeSelect"):
+            self.assertEqual(sum(row.get("request",{}).get("method")==method for row in steps),8)
+        self.assertEqual(sum(row.get("request",{}).get("operation")=="theme.construct" for row in steps),8)
+        self.assertIn("reopen-failure-final", [step["id"] for step in steps])
         self.assertEqual(trial["truth"]["D27Renderer"], {"namespace": "renderer", "revision": "b" * 64,
                                                         "operation": "produce/image"})
-        measured = d27_instruments(ratio_path="/rules/ratio", interval_path="/rules/limits",
-            focal_path="/rules/focal", stable_paths=["/rules/held"], focal_rule="must-be-visible",
-            origin_paths={"/origins/shared": {"a": "shared", "b": "shared"}},
-            render_extent=[4, 4], render_regions={p: {"a": ["mark"], "b": ["mark"]} for p in phases},
-            export_policy={}, max_input_bytes=1 << 20, maximum_elements=4096, maximum_checks=128)
-        imagery = next(row["specification"] for row in measured if row["specification"]["metric"] == "D27/affected_version_imagery")
+        roles=[phase+"-"+side for phase in phases for side in ("a","b")]
+        policy={"requireNativeInspection":False,"blinded":False,"reviewerRole":"owner","requiredArtifactIds":roles,
+                "criteria":[{"id":"visible","kind":"approval"}],"d27FocalProof":d27_focal_proof(trial),
+                "task":"d27","evidence":"held","independentGroup":"sealed","metric":"D27/complete_versions"}
+        review={key:policy[key] for key in ("task","evidence","independentGroup","metric")}
+        review.update(reviewPolicy=policy,policyDigest="b"*64)
+        allocated=dict(focal_rule={"obligation":"mandatory","authority":"owner","verification":"visible"},
+            review=review, reviewer_namespace="04040404-0404-4404-8404-040404040404", reviewer_keys=["f"*64],
+            review_criterion="visible",export_policy={},max_input_bytes=1<<20,maximum_elements=4096,maximum_checks=1024)
+        measured = d27_measurements(trial,**allocated)
+        self.assertEqual(len(measured),8)
+        ranges=next(row["specification"] for row in measured if row["specification"]["metric"]=="D27/shared_ratio_interval")
+        self.assertEqual([row["pointers"][0].split("/")[-1] for row in ranges["actualComponents"]],["minimum","maximum"])
+        roles.pop()
+        with self.assertRaises(OwnedFault):
+            d27_measurements(trial,**allocated)
+        imagery = next(row["specification"] for row in measured if row["specification"]["metric"]=="D27/local_theme_rules")
         self.assertIn({"actual": "/independentVisual/images/historical-b/sourceSha256",
                        "otherActual": "/native_state/steps/study-historical/result/artifacts/1/sha256",
                        "relation": "equal"}, imagery["checks"])

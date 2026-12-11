@@ -29,6 +29,42 @@ a route or by freezing its expected observations.
   observations. Protected decision, device performance and owner review are
   not inferred from selective eviction.
 
+## D27 signed Theme revisions, display and failure replay
+
+Use `wp03_visual_trials.d27_theme_edits` with the original K03 namespace
+and revision, exact internal version names, immutable E01 construction role,
+input map and renderer pin, one 32-byte seed, the same selected solution
+indices, fixed context per version, actual owner-registered subject role → ID
+lists (one and two distinct subjects), focal rule, system object IDs and
+independently allotted image regions. Shared/local patches must target the
+same signed profile. V_B's refinement changes `parameters/ratio` from 3.5
+to 3.0; the shared rule's `variation/parameters/ratio/maximum` changes
+4 to 3, with a matching outer bound when applicable. Only an explicitly
+linked same-authority preferred light objective can late-bind its target.
+Mandatory rules and the remaining construction grammar remain protected.
+
+Allocate four roles: `theme` is the writable standalone disposable K03
+primary (stage and commit, `theme_publication_capability()`), `historical`
+is the initial read-only revision in that same physical file, `theme-failure`
+a separate exact initial copy with stage only, and `visual` the read-only
+E01. Only the exact unresolved-version E_CONFLICT from the same authorized
+narrowing counts as refusal. Signed physical heads, native history, full
+views and selected-system context, actual hydrated identities, live solver
+bindings, asserted owner scope and independently decoded PNGs must agree.
+Allocate at least the number of recipe steps plus two restaging calls and
+retain recovery checkpoints. No journal, arbitrary process trial or
+replacement receiver can substitute for this case.
+
+Freeze the actual owner review policy with `d27_focal_proof(trial)`,
+metric `D27/complete_versions`, the focal approval criterion and all
+initial/local/shared/historical A/B output roles. Compile `d27_measurements`
+with that frozen policy and its digest, exact mandatory rule, reviewer trust,
+criterion, and explicit evaluator limits. Supply the actual reopened signed
+evaluators through `bind_trial_instruments(..., review_source=...)` and
+`seal_d27`. A protected human judgment and presentation of every actual PNG
+remain mandatory. These contracts do not authorize any execution and are
+not empirical evidence.
+
 ## Authoring inputs and immutable comparison
 
 - Independent acquisition is not first-file assembly. Before staging, supply

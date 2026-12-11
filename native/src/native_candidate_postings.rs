@@ -391,13 +391,17 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         let row=snapshot.record("objects",object,b)?.ok_or("E_UNAVAILABLE: actual candidate page object")?;
         let p=&row["payload"];
         if row["type"]!="taxonomy:candidate"||p["lifecycle"]=="retired"||
-            ["identity","revision","character","attributes"].into_iter().any(|key|p[key]!=candidate[key]){
+            ["identity","revision","character","associationStatus","attributes"].into_iter().any(|key|p[key]!=candidate[key]){
             return Err("E_INTEGRITY: posting input differs from signed canonical candidate".into());}
         let id=operative::field(p,"identity")?.to_owned();
         if !seen.insert(id.clone()){return Err("E_IDENTITY: duplicate candidate in page".into());}
         let size=crate::native_program::value_bytes(&p["attributes"],cap,0)?;
         add_bytes(&mut held,size.checked_mul(2).and_then(|v|v.checked_add(id.len()as u64+1024)).ok_or("E_LIMIT: exact candidate attribute page")?,cap/2)?;
-        actual.push((id,p["attributes"].clone()));
+        // A retained pointer is not a resolved CH → K01 association. Both
+        // indexed and exhaustive routes must preserve unresolved candidates.
+        actual.push((id,if p["associationStatus"]=="associated"&&p["character"].is_object(){
+            p["attributes"].clone()
+        }else{Value::Null}));
     }
     let count=actual.len();let words=count.div_ceil(64);
     let mut live=vec![true;count];let mut excluded=Vec::new();let mut audit=Vec::new();let mut output_held=held;

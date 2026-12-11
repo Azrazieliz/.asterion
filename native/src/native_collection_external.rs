@@ -42,9 +42,6 @@ fn current_value<'a>(row:&'a Value,external:bool)->&'a Value{
 pub(super) fn associated_target(row:&Value)->&Value{
     if row["sourceRecord"]["payload"]["character"].is_object(){&row["sourceRecord"]["payload"]["character"]}else{&row["character"]}
 }
-pub(super) fn associated_maintenance(row:&Value)->&Value{
-    if row["sourceRecord"]["payload"]["character"].is_object(){&row["sourceRecord"]["payload"]["maintenance"]}else{&row["maintenance"]}
-}
 fn read(work:&Work,name:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
     let path=work.root.join(name);
     if !path.exists(){return Ok(None);}

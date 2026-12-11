@@ -184,7 +184,7 @@ def _verify_native_contents(reader,expected,fingerprint,profile_id,budget):
         report["signedManifestChunk"],mechanism,contract.hex(),program_digest,body_hash)
 
 
-def _bind_instruments(compiled,context,profile,*,path,trust,candidates,budget,read_bytes,attribute,schema_prefix):
+def _bind_instruments(compiled,context,profile,*,path,trust,candidates,budget,read_bytes,attribute,schema_prefix,review_source=None):
     """Independently reopen the exact bytes used by actual native instrument calls."""
     if ("independent_evaluation" not in context.grants or type(read_bytes) is not int or read_bytes<=0
             or not isinstance(trust,dict) or not trust.get("trustedKeys") or trust.get("inspectUntrusted")):
@@ -207,9 +207,13 @@ def _bind_instruments(compiled,context,profile,*,path,trust,candidates,budget,re
             _fail("actual independent evaluator profile differs from its packed signed native export")
         values={}
         expected=_compilations((compiled,),budget,retained,schema_prefix=schema_prefix)
-        for metric,(_,prepared,fingerprint) in expected.items():
+        for metric,(descriptor,prepared,fingerprint) in expected.items():
             verified=_verify_native_contents(reader,prepared,fingerprint,profile.object_id,budget)
-            live=NativeIndependentInstrument.from_native_file(context,profile,metric=metric,candidates=candidates)
+            # Presentations and judgments stay in the separately granted
+            # protected source. Ordinary metrics never receive those records.
+            review = review_source if descriptor["specification"]["measure"] == "owner-review" else None
+            live=NativeIndependentInstrument.from_native_file(context,profile,metric=metric,
+                candidates=candidates,review_source=review)
             if live.offer.mechanism!=verified.mechanism or live.owner!=verified.namespace or live.revision!=verified.revision:
                 _fail("live native instrument export differs from its independently reopened signed implementation")
             setattr(live,attribute,verified)

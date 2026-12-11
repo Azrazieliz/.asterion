@@ -43,15 +43,22 @@ pub(super) fn derive_character_attributes(character:&Value,taxonomy:&Value,refer
             Some("subject")=>{},
             _=>return Err("E_SCOPE: signed K07 term has no admitted taxonomy family scope".into()),
         }
-        if term["lifecycle"]=="retired"{continue;}
+        if term["lifecycle"]=="retired"||item["lifecycle"]=="retired"||
+            item.get("status").is_some_and(|s|!matches!(s.as_str(),Some("known"|"active"|"accepted")))||
+            item.get("applicability").is_some_and(|a|a!="applicable"){continue;}
         let group=by_family.entry(family.to_owned()).or_default();
         group.insert(id.to_owned());
         if group.len()>128{return Err("E_RESOURCE: bounded K01 identity terms per family".into());}
     }
     let proof=operative::digest("k01-derived-recognition-postings/v1",&json!({
         "character":reference,"identity":identity["canonicalForm"]}))?;
+    // A positive intrinsic ID in this signed K01 makes its subject family
+    // applicable to this Character, not visible in any particular picture.
+    // It supports calibrated cues; it does not prove a complete value set or
+    // license exact exclusions. Both D14 and E08 read this same projection.
     Ok(Value::Object(by_family.into_iter().map(|(family,values)|
-        (family,json!({"status":"known","values":values,"evidence":[proof]}))).collect()))
+        (family,json!({"status":"known","values":values,"evidence":[proof],
+            "applicability":"applicable","evidenceGrade":"signed-character-identity","complete":false}))).collect()))
 }
 
 impl NativeSession{
@@ -227,6 +234,12 @@ mod character_recognition_posting_fixtures{
         let postings=derive_character_attributes(&character,&taxonomy,&reference,&mut b).unwrap();
         assert_eq!(postings["HC"]["status"],"known");assert_eq!(postings["HC"]["values"],json!(["HC001"]));
         assert!(postings.get("EX").is_none());
+        assert_eq!(postings["HC"]["applicability"],"applicable");
+        assert_eq!(postings["HC"]["complete"],false);
+        assert_ne!(postings["HC"]["evidenceGrade"],"exact");
+        let disputed=json!({"identity":{"canonicalForm":"CH000001","taxonomyIds":[
+            {"id":"HC001","status":"conflicted"},{"id":"HC001","applicability":"inapplicable"}]}});
+        assert_eq!(derive_character_attributes(&disputed,&taxonomy,&reference,&mut b).unwrap(),json!({}));
         assert_eq!(derive_character_attributes(&json!({"identity":{"canonicalForm":"CH000001"}}),&taxonomy,&reference,&mut b).unwrap(),json!({}));
         let unknown=json!({"identity":{"taxonomyIds":["HC999"]}});
         assert!(derive_character_attributes(&unknown,&taxonomy,&reference,&mut b).is_err());

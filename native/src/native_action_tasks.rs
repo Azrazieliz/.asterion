@@ -125,7 +125,7 @@ fn methodology_choices(value:&Value, branches:bool, excluded:&BTreeSet<&str>, b:
                 }
                 option[key]=values;
             }
-        }else{option["eligible"]=json!(!excluded.contains(id)&&row["eligible"]!=false);}
+        }else{option["eligible"]=json!(!excluded.contains(id)&&row["eligible"]!=false&&row["selectable"]!=false&&row["canonical"]!=false);}
         b.charge(crate::native_program::value_bytes(&option,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
         if result.insert(id.into(),option).is_some(){return Err("E_IDENTITY: duplicate Methodology presentation identity".into());}
     }
@@ -134,6 +134,7 @@ fn methodology_choices(value:&Value, branches:bool, excluded:&BTreeSet<&str>, b:
 fn methodology_form(method:&Value,b:&mut Budget<'_>)->Result<Value>{
     let taxonomy=&method["taxonomy"];
     let excluded: BTreeSet<&str>=taxonomy["excludedLeaves"].as_array().into_iter().flatten()
+        .chain(method["selectionPolicy"]["excludedLeaves"].as_array().into_iter().flatten())
         .map(|row|row.as_str().ok_or_else(||"E_TYPE: excluded Methodology identity".into())).collect::<Result<_>>()?;
     let nodes=methodology_choices(&taxonomy["nodes"],true,&excluded,b)?;
     let entries=methodology_choices(&taxonomy["entries"],false,&excluded,b)?;
@@ -151,6 +152,7 @@ fn methodology_form(method:&Value,b:&mut Budget<'_>)->Result<Value>{
         if controls.insert(id.into(),control).is_some(){return Err("E_IDENTITY: duplicate Methodology control".into());}
     }
     Ok(json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,
+        "minimumTerms":if method["selectionPolicy"]["phaseOnePopulation"]==15{2}else{1},
         "fixedCount":method["selectionPolicy"]["phaseOnePopulation"].as_u64().filter(|n|*n==15)}))
 }
 
@@ -444,6 +446,112 @@ impl NativeSession{
             if reader.manifest().chunk_digest()?.to_string()!=pin.manifest{return Err("E_STALE: task source manifest changed".into());}}
         Ok(())
     }
+    // One immutable ordinal per related generation. The deterministic
+    // sibling key also serializes two races on an older visible result:
+    // submit_with_inputs rejects a different spec with that same ID.
+    // No user-supplied root, image selection or search cutoff is involved.
+    fn next_broad_generation(&self,journal:&Journal,source:&TaskSpec,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(String,Value)>{
+        let schema="asterion.character-broad-history/1";
+        let family=&source.context["populationFamily"];
+        let root=operative::field(family,"root")?;
+        let mut ordinal=family["ordinal"].as_u64().ok_or("E_INTEGRITY: population ordinal")?;
+        if family["schema"]!=schema||source.entry.operation!="methodology.produce-task"||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2))||
+            ordinal==0&&source.id!=root{
+            return Err("E_INTEGRITY: expected signed Character Laboratory population".into());
+        }
+        let limit=b.limits.memory_bytes.min(self.available_memory()?);
+        let mut latest=None;
+        let next=loop{
+            ordinal=ordinal.checked_add(1).ok_or("E_LIMIT: population generation extent")?;
+            let key=operative::digest("native-character-broad-generation/v1",&json!({"root":root,"ordinal":ordinal}))?;
+            let id=format!("action-population-{key}");
+            let Some(peer)=journal.lookup_specification(&id,b)?else{break id;};
+            self.action_task_scope(&peer)?;
+            let bytes=peer.resident_bytes()?;
+            if bytes>limit/6{return Err("E_RESOURCE_EXHAUSTED: exact related generation".into());}
+            b.charge(bytes.div_ceil(16)+1,0)?;
+            let request=source.request.as_object().ok_or("E_TYPE: captured population request")?;
+            let same=peer.request.as_object().is_some_and(|other|other.len()==request.len()&&
+                request.iter().all(|(name,value)|name=="seed"||other.get(name)==Some(value)));
+            if !same||peer.entry!=source.entry||peer.pins!=source.pins||peer.rebase.is_some()||
+                peer.context["populationFamily"]["schema"]!=schema||peer.context["populationFamily"]["root"]!=root||
+                peer.context["populationFamily"]["ordinal"]!=ordinal||
+                ["clips","inputFiles","transientInputs","learning"].iter().any(|key|peer.context[*key]!=source.context[*key]){
+                return Err("E_INTEGRITY: related generation differs from its pinned source".into());
+            }
+            latest=Some(peer);
+        };
+        let tip=latest.as_ref().unwrap_or(source);
+        let mut family=tip.context["populationFamily"].clone();
+        let state=journal.state(&tip.id,b)?;
+        let task=&state["task"];let cp=&state["checkpoint"];
+        let extent=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+        if extent>limit/3{return Err("E_RESOURCE_EXHAUSTED: retained population checkpoint".into());}
+        b.charge(extent.div_ceil(16)+1,0)?;
+        if task["spec"]!=cp["task_spec"]||task["stage"]!=cp["stage"]||task["id"]!=tip.id{
+            return Err("E_INTEGRITY: generation checkpoint changed".into());
+        }
+        match task["status"].as_str(){
+            Some("completed"|"failed"|"cancelled")=>{},
+            Some("invalidated")=>return Err("E_REVOKED: related generation invalidated".into()),
+            _=>return Err("E_PENDING: finish the related population before another variation".into()),
+        }
+        let stage=cp["stage"].as_u64().ok_or("E_TYPE: captured generation stage")?;
+        let state=&cp["native_state"];
+        // The checkpoint pin preserves the original rows, source resolutions,
+        // retries and unselected results even for a failed or cancelled run.
+        // Never feed failed state back as accepted identity or candidate.
+        let origin=json!({"task":tip.id,"spec":task["spec"],"checkpoint":task["checkpoint"],
+            "stage":stage,"status":task["status"],"result":state["state"]});
+        let attempts=family["attempts"].as_array_mut().ok_or("E_INTEGRITY: population attempts")?;
+        if attempts.len()as u64!=ordinal-1{return Err("E_INTEGRITY: missing generation evidence".into());}
+        attempts.push(origin.clone());
+        if task["status"]=="completed"&&state["state"]=="constructed-native-population"{
+            let witnessed=journal.receipt(&tip.id,Some(stage),None,b)?;
+            let actual=&witnessed["receipt"]["actual"];
+            if cp["execution_status"]!="completed"||witnessed["receipt"]["spec"]!=task["spec"]||
+                actual["namespace"]!=tip.entry.namespace||actual["revision"]!=tip.entry.revision||
+                actual["mechanism"]!=tip.entry.mechanism||actual["taskBinding"]["task"]!=tip.id||
+                actual["taskBinding"]["stage"]!=stage||state["validation"]["state"]!="native-predicates-satisfied"{
+                return Err("E_INTEGRITY: previous design measurements lack matching execution".into());
+            }
+            self.check_output_retention(&actual["dependencies"],"local",cancel)?;
+            let prior=family["points"].as_array_mut().ok_or("E_INTEGRITY: prior native points")?;
+            let old=prior.len();
+            let population=state["population"].as_array().filter(|rows|rows.len()==15).ok_or("E_INTEGRITY: previous native candidates")?;
+            let outputs=state["outputs"].as_array().filter(|rows|rows.len()==15).ok_or("E_INTEGRITY: previous native productions")?;
+            for row in outputs{self.check_output_retention(&row["production"]["dependencies"],"local",cancel)?;}
+            let dimensions=state["validation"]["dimensions"].as_array().ok_or("E_INTEGRITY: previous measurements")?;
+            let expected=u64::try_from(old)?.checked_mul(15).ok_or("E_LIMIT: prior comparison count")?;
+            if !dimensions.iter().any(|row|row["descriptor"]=="phase-one-related-history"&&
+                row["observations"]==expected&&row["count"]==expected&&row["currentPairs"]==105){
+                return Err("E_INTEGRITY: incomplete related population comparison".into());
+            }
+            for matrix in dimensions.iter().filter(|row|row["descriptor"]=="phase-one-five-way-matrix"){
+                for point in matrix["rows"].as_array().filter(|rows|rows.len()==5).ok_or("E_INTEGRITY: actual five-point matrix")?{
+                    let i=prior.len()-old;
+                    let original=population.get(i).ok_or("E_INTEGRITY: surplus population point")?;
+                    let bindings=original["bindings"].as_array().ok_or("E_INTEGRITY: original slot resolutions")?;
+                    if point["candidate"].as_u64()!=Some(i as u64)||original["index"]!=point["candidate"]||
+                        point["slots"].as_u64()!=Some(bindings.len()as u64)||point["effects"]!=point["slots"]||
+                        original["native"].is_null()||!point["values"].is_object()||point["nativeStateDigest"].is_null(){
+                        return Err("E_INTEGRITY: native fingerprint / construction correspondence".into());
+                    }
+                    let mut retained=point.clone();
+                    retained["origin"]=origin.clone();
+                    retained["origin"]["candidate"]=json!(i);
+                    prior.push(retained);
+                }
+            }
+            if prior.len()-old!=15{return Err("E_INTEGRITY: incomplete generation fingerprint set".into());}
+        }
+        family["ordinal"]=json!(ordinal);
+        let bytes=crate::native_program::value_bytes(&family,b.limits.memory_bytes,0)?;
+        if bytes>limit/6{return Err("E_RESOURCE_EXHAUSTED: full related population history".into());}
+        b.charge(bytes.div_ceil(16)+1,0)?;
+        Ok((next,family))
+    }
     // A variation is a new creative operation with its own immutable task
     // identity and seed stream. It is not a resume, mutation or promotion of
     // the previous result, and does not inherit withdrawn source authority.
@@ -511,6 +619,9 @@ impl NativeSession{
             files.push(SourceFile{name:current.name.clone(),role:current.role.clone(),media_type:current.media_type.clone(),
                 path:current.path.clone(),bytes:current.bytes,receipt:current.receipt.clone()});
         }
+        let family=if payload["populationHistory"]=="asterion.character-broad-history/1"{
+            Some(self.next_broad_generation(journal,&spec,b,cancel)?)
+        }else{None};
         let prior=journal.state(&spec.id,b)?;
         let old_id=spec.id.clone();
         let seed=if let Some(instruction)=reinspect{
@@ -534,6 +645,10 @@ impl NativeSession{
         // generated state or continuation is submitted as the new initial state.
         let mut unique=[0u8;16];getrandom::fill(&mut unique).map_err(|error|format!("E_ENTROPY: {error}"))?;
         spec.id=format!("action-{}",hex(&unique));
+        if let Some((id,next))=family{
+            spec.id=id;
+            spec.context["populationFamily"]=next;
+        }
         spec.context["variationOf"]=json!({"task":old_id,"spec":prior["task"]["spec"],"checkpoint":prior["task"]["checkpoint"],
             "scope":if reinspect.is_some(){"same-native-evidence-reinspection"}else{"same-native-request-fresh-seed"},
             "protectedInputsUnchanged":reinspect.is_none(),"originalEvidenceAndKnowledgePinsUnchanged":true,
@@ -853,6 +968,14 @@ impl NativeSession{
                 let mut unique=[0u8;16];getrandom::fill(&mut unique).map_err(|e|format!("E_ENTROPY: {e}"))?;
                 format!("action-{}",hex(&unique))
             };
+            if payload["populationHistory"]=="asterion.character-broad-history/1"{
+                if entry.operation!="methodology.produce-task"||source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2))||
+                    request["count"]!=15||request["selections"].as_array().is_none_or(|rows|rows.len()<2){
+                    return Err("E_SCOPE: Character Creation needs fifteen candidates and at least two explicit primary slots".into());
+                }
+                context["populationFamily"]=json!({"schema":"asterion.character-broad-history/1","root":id,
+                    "ordinal":0,"points":[],"attempts":[]});
+            }
             let spec=TaskSpec{protocol:"asterion.task/1".into(),id:id.clone(),entry,request,context,pins,
                 streams:BTreeMap::from([("entry".into(),SeedStream{seed:operative::digest("native-action-task-stream",&seed)?,counter:0})]),
                 numeric_policy:payload["contract"]["numeric_policy"].clone(),dependencies:Vec::new(),priority:0,resources,

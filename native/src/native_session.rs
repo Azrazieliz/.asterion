@@ -1419,6 +1419,14 @@ impl NativeSession {
                 let mut request=json!({"operation":"methodology.population","inputs":{}});
                 request["inputs"]["candidates"]=q["candidates"].take();
                 request["inputs"]["requested"]=q["requested"].take();
+                // This diagnostic starts an independent comparison. Only a
+                // trusted Laboratory variation can extend a retained family.
+                let export=&self.source.reader.manifest().manifest.exports["methodology.population"];
+                let record=self.source.record("mechanisms",&export.object.to_string(),&mut b)?
+                    .ok_or("E_INTEGRITY: population mechanism")?;
+                if record["payload"]["contract"]["inputs"].get("comparisonHistory").is_some(){
+                    request["inputs"]["comparisonHistory"]=json!([]);
+                }
                 let mut invocation=self.invoke_metered(&request,&mut b,cancel.clone())?;
                 let mut result=invocation["result"].take();
                 if !result.is_object()||!result["dimensions"].is_array(){return Err("E_EVIDENCE: owned population measurement".into());}

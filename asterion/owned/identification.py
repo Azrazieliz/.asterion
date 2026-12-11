@@ -211,7 +211,10 @@ def compare_collection(context, subject, taxonomy, request, assets):
                     profile = context.query(character, {"operation": "get", "kind": "objects", "id": character.object_id, "pointer": ""})
                     if profile.get("complete") is not True or len(profile.get("records", ())) != 1:
                         raise OwnedFault("unavailable_dependency", "Pinned Character profile is not fully available through this clip")
-                    mechanism = profile["records"][0]["payload"]["operations"].get("character.graph-match")
+                    payload = profile["records"][0]["payload"]
+                    if payload.get("data", {}).get("character", {}).get("identity", {}).get("canonicalForm") != candidate["identity"]:
+                        raise OwnedFault("invalid_query", "Pinned Character graph has a different canonical identity")
+                    mechanism = payload["operations"].get("character.graph-match")
                     if mechanism is None:
                         match = context.query(character, {"operation": "characterGraphMatch", **native_inputs})
                     else:

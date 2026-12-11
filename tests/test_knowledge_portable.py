@@ -1141,6 +1141,14 @@ class PortableKnowledgeTests(unittest.TestCase):
             conflict = self.invoke(program, inputs, outputs)
             self.assertEqual(conflict["state"], "clarification-required")
             self.assertEqual(conflict["candidates"], [])
+        method["selectionPolicy"] = {"phaseOnePopulation": 15}
+        broad = compile_selection(method)
+        inputs = {"selections": [{"kind": "wildcard"}], "count": 15, "seed": 71}
+        with self.assertRaisesRegex(Exception, "source-phase-one-fifteen-candidates-two-or-more-explicit-primaries"):
+            self.invoke(broad, inputs, outputs)
+        inputs["selections"] = [{"kind": "fixed", "value": "A"}] * 5
+        selected = self.invoke(broad, inputs, outputs)
+        self.assertEqual([x["identity"] for x in selected["candidates"][0]["bindings"]], ["A"] * 5)
 
     def test_broad_specialist_local_floors_clusters_and_cross_sheet_reflection(self):
         from asterion.knowledge_methodology_phase_one import ROLES
@@ -1157,14 +1165,39 @@ class PortableKnowledgeTests(unittest.TestCase):
                  "integrationEvidence": {"valid": True, "effects": [{"concept": role} for role in "ABC"]}}
                 for i in range(15)]
         program = compile_methodology_population(method)
-        def run():
-            return self.invoke(program, {"candidates": rows, "requested": 15},
+        def run(history=()):
+            return self.invoke(program, {"candidates": rows, "requested": 15, "comparisonHistory": list(history)},
                 ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"])
         result = run()
         self.assertEqual(result["state"], "native-predicates-satisfied")
         self.assertFalse(result["accepted"])
         self.assertEqual(sum(pair["phaseOne"]["withinSheet"] for pair in result["pairs"]), 30)
         self.assertEqual([x["count"] for x in result["dimensions"][-3:]], [10, 10, 10])
+        # Reuse the actual first two five-way matrix sets. The third
+        # generation pays 450 new plus 105 current pairs; its previous
+        # 435 remain bound, not silently resampled by a nearest-k pass.
+        history = []
+        for generation in (1, 2):
+            for sheet in result["dimensions"][-3:]:
+                history.extend({**point, "origin": {"generation": generation, "candidate": point["candidate"]}}
+                               for point in sheet["rows"])
+            for index, row in enumerate(rows):
+                row["native"]["shape"] = body(generation * 15 + index)
+            result = run(history)
+            self.assertEqual(result["state"], "native-predicates-satisfied")
+        proof = result["dimensions"][-4]
+        self.assertEqual([proof[k] for k in ("observations", "currentPairs", "retainedPairs", "totalRequiredPairs")],
+                         [450, 105, 435, 990])
+        # Far-away oldest point still collides despite other differences:
+        # only two of six causal axes changed (material and substrate count
+        # once). Repair the new member, never mutate the old checkpoint.
+        for key in ("primaryLocus", "appendageRoots", "wholeInteraction", "concentration"):
+            rows[14]["native"]["shape"][key] = body(0)[key]
+        failed = run(history)["failures"]
+        self.assertTrue(any(f.get("candidate") == 14 and f.get("historical") == {"generation": 1, "candidate": 0}
+                            and f["witness"]["phaseOne"]["fusionCoreDifferences"] == 2 for f in failed))
+        for index, row in enumerate(rows):
+            row["native"]["shape"] = body(index)
         # Cosmetic/other variation cannot compensate for only two changed
         # central systems. A second sheet repeats one dominant strategy.
         for key in ("shoulders", "torso", "waist", "hips"):

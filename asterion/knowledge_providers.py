@@ -1577,7 +1577,8 @@ def compile_selection(methodology):
         R(state=C("clarification-required"), candidates=C([]), seed=I("/seed"), replacementAcrossCandidates=C(True),
           taxonomyUnchanged=C(True), producedArtwork=C(False), selections=V("resolved"))))
     if broad:
-        main = Require(Q("eq", I("/count"), C(15)), main, "source-phase-one-fifteen-candidates")
+        main = Require(Both(Q("eq", I("/count"), C(15)), Q("ge", Len(I("/selections")), C(2))),
+                       main, "source-phase-one-fifteen-candidates-two-or-more-explicit-primaries")
     if "maximumTerms" in policy:
         if type(policy["maximumTerms"]) is not int or policy["maximumTerms"] < 1:
             fail("invalid_selection_limit", "A declared local concept multiplicity must be a positive integer")
@@ -1672,18 +1673,25 @@ def compile_methodology_population(methodology):
             "value": G(V("candidate"), "/native", C(None))},
         invariantValidation=evidence("/validation"), integrationEvidence=evidence("/integrationEvidence")), "candidate")
     if broad:
-        from .knowledge_methodology_phase_one import phase_one_pair, phase_one_groups
+        from .knowledge_methodology_phase_one import phase_one_pair, phase_one_groups, phase_one_history
     floor = T(Q("eq", Z("div", V("i"), C(5)), Z("div", V("j"), C(5))), C(minimum), C(0.0)) if broad else C(minimum)
     pair = R(pair=List(V("i"), V("j")), values=V("distances"), distance=V("distance"), minimum=floor,
         state=T(V("observed"), T(Both(
             Q("ne", G(V("left"), "/nativeStateDigest"), G(V("right"), "/nativeStateDigest")),
             Q("gt", V("distance"), C(0.0)), Q("ge", V("distance"), floor)),
             C("distinct-under-native-metric"), C("native-population-collision")), C("unobserved-native-diversity")))
-    pairs = Fold(Range(C(0), Len(V("measured"))), C([]), Concat(V("acc"), Map(Range(Z("add", V("i"), C(1)), Len(V("measured"))),
-        L([("left", At(V("measured"), V("i"))), ("right", At(V("measured"), V("j"))), ("distances", R(**distances)),
+    distance_body = L([("distances", R(**distances)),
             ("observed", Q("eq", Len(Filter(Entries(V("distances")), Q("ne", At(V("item"), C(1)), C(None)))), C(len(descriptors)))),
             ("distance", T(V("observed"), A("div", A("add", *[A("mul", C(weight), At(V("distances"), C(identity))) for identity, weight in weights.items()]), C(total_weight)), C(None)))],
-            phase_one_pair(descriptors, pair) if broad else pair), "j")), "i")
+            phase_one_pair(descriptors, pair) if broad else pair)
+    functions = {}
+    if broad:
+        functions["methodology.phase-one-distance"] = {"parameters": ["i", "j", "left", "right"], "body": distance_body}
+        compare = Call("methodology.phase-one-distance", V("i"), V("j"), At(V("measured"), V("i")), At(V("measured"), V("j")))
+    else:
+        compare = L([("left", At(V("measured"), V("i"))), ("right", At(V("measured"), V("j")))], distance_body)
+    pairs = Fold(Range(C(0), Len(V("measured"))), C([]), Concat(V("acc"), Map(
+        Range(Z("add", V("i"), C(1)), Len(V("measured"))), compare, "j")), "i")
     dimensions = List(*[L([("values", Map(V("measured"), At(G(V("item"), "/values"), C(identity))))],
         R(descriptor=C(identity), count=Len({"op": "unique", "value": Filter(V("values"), Q("ne", V("item"), C(None)))}),
           required=C(descriptor.get("minimumDistinct", 1)), observations=Len(Filter(V("values"), Q("ne", V("item"), C(None)))),
@@ -1700,12 +1708,12 @@ def compile_methodology_population(methodology):
         T(Q("eq", Len(V("measured")), I("/requested")), C([]), List(R(code=C("incomplete-population"), requested=I("/requested"), available=Len(V("measured"))))))
     checks = [("measured", measured), ("pairs", pairs), ("dimensions", dimensions), ("failures", failures)]
     if broad:
-        checks.extend([("review", phase_one_groups()),
-            ("dimensions", Concat(V("dimensions"), G(V("review"), "/dimensions"))),
-            ("failures", Concat(V("failures"), G(V("review"), "/failures")))])
+        checks.extend([("review", phase_one_groups()), ("related", phase_one_history()),
+            ("dimensions", Concat(V("dimensions"), G(V("related"), "/dimensions"), G(V("review"), "/dimensions"))),
+            ("failures", Concat(V("failures"), G(V("review"), "/failures"), G(V("related"), "/failures")))])
     return Program(L(checks,
         R(state=T(Q("eq", Len(V("failures")), C(0)), C("native-predicates-satisfied"), C("incomplete")), pairs=V("pairs"), dimensions=V("dimensions"), failures=V("failures"),
-          accepted=C(False), artisticDifferentiation=C("requires-independent-comparison"))))
+          accepted=C(False), artisticDifferentiation=C("requires-independent-comparison"))), functions)
 
 
 def compile_methodology_validation(methodology):
@@ -1975,6 +1983,10 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
     into a prompt, receiver adaptation or a transient substitute knowledge file.
     """
     def invoke(operation, inputs):
+        # A standalone construction starts its own population. Only the
+        # retained Laboratory can extend a signed, related task family.
+        if operation == "methodology.population" and methodology["selectionPolicy"].get("phaseOnePopulation") == 15:
+            inputs = Merge(inputs, R(comparisonHistory=C([])))
         return {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=inputs,
             seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
                 "value": R(operation=C(operation_ids[operation]), seed=G(inputs, "/state/seed", G(inputs, "/seed", I("/seed"))))})}
@@ -2958,7 +2970,7 @@ def taxonomy_order(taxonomy, *, scenery=False):
         return [[n] for n in primary] + [sorted(n for n, f in families.items()
             if f["scope"] == "image" and n not in primary)]
     fixed_subject = set(SUBJECT_ORDER) | {"EA"}
-    fixed_image = set(IMAGE_ORDER) | set(SCENERY_ORDER)
+    fixed_image = set(IMAGE_ORDER) | set(SCENERY_ORDER) | {"EY", "MO", "EX"}
     for name, family in families.items():
         scope = family.get("scope")
         if scope not in ("subject", "image") or (name in fixed_subject and scope != "subject") or (name in fixed_image and scope != "image"):
@@ -3083,9 +3095,14 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
     families = [name for name in taxonomy_order(taxonomy) if family_records[name]["scope"] == "subject"]
     live = V("liveTaxonomy") if profile_id is not None else None
     family_ids = Filter(G(live, "/subjectOrder"), Q("eq", G(At(G(live, "/families"), V("item")), "/scope"), C("subject"))) if live is not None else C(families)
+    # A disputed or withdrawn association may retain its previous target
+    # for audit. Neither that graph nor its derived postings are evidence
+    # for this identity until the canonical authority resolves the link.
+    association = G(V("candidate"), "/associationStatus", C("unknown"))
+    linked = Both(Q("eq", association, C("associated")), Q("ne", G(V("candidate"), "/character", C(None)), C(None)))
     row = L([
         ("observed", T(Q("in", V("family"), {"op": "keys", "value": I("/observations")}), At(I("/observations"), V("family")), R(status=C("missing-evidence"),family=V("family"),subject=I("/subject"),values=C([])))),
-        ("canonical", T(Q("in", V("family"), {"op": "keys", "value": G(V("candidate"), "/attributes", C({}))}),
+        ("canonical", T(Both(linked, Q("in", V("family"), {"op": "keys", "value": G(V("candidate"), "/attributes", C({}))})),
                         At(G(V("candidate"), "/attributes"), V("family")), C({"status": "unknown"})))],
         Require(_taxonomy_observation_guard(family_records, terms, V("family"), V("observed"), I("/subject"), live=live),
             R(family=V("family"), observed=V("observed"), canonical=V("canonical"),
@@ -3121,7 +3138,8 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
           Len({"op": "keys", "value": I("/observations")}))),
         R(subject=I("/subject"), candidates=Map(I("/candidates"),
           L([("evidence", Map(family_ids, row, "family"))],
-            R(identity=G(V("candidate"), "/identity"), character=G(V("candidate"), "/character", C(None)),
+            R(identity=G(V("candidate"), "/identity"), associationStatus=association,
+                character=T(linked, G(V("candidate"), "/character"), C(None)),
                 evidence=V("evidence"), preGraphCuePriority=priority, state=C("possible"), graphComparisonRequired=C(True))), "candidate"),
           eliminated=C([]), identity=C(None), completion=C("page-comparison"),
           unknownKnowledgeDoesNotEliminate=C(True)), "canonical-subject-comparison-scope")
@@ -3208,6 +3226,7 @@ def compile_taxonomy_reconciliation(taxonomy, namespace, authority, profile_id=N
                      Q("eq", G(V("newRecord"), "/type"), C("taxonomy:candidate")),
                      Q("eq", G(V("newRecord"), "/authority"), C(authority)),
                      Q("eq", G(V("before"), "/identity"), G(V("after"), "/identity")),
+                     Q("in", G(V("after"), "/associationStatus"), C(["unassociated", "associated", "conflicted", "unknown"])),
                      Q("eq", G(V("after"), "/revision"), {"op": "digest", "domain": "taxonomy-entry/v1", "value": without_revision})),
             R(object=V("identity"), attributes=Map({"op": "entries", "value": G(V("after"), "/attributes", C({}))}, check_attribute, "attributePair"),
               association=check_character, complete=C(True), valid=C(True)), "immutable-taxonomy-identity-and-guarded-entry-revision"))
@@ -4298,7 +4317,9 @@ class KnowledgeProvider:
             ordinary_contract("methodology", "discover-variables", ["counterfactuals", "requiredConcepts", "cursor"],
                 ["schema", "latticeDigest", "variables", "unmeasuredCandidates", "examinedPaths", "nextAfter", "complete",
                  "independentAcceptance", "canonicalMutation", "meaning"], nullable=["cursor"]))
-        assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", ["candidates", "requested"],
+        broad = method["selectionPolicy"].get("phaseOnePopulation") == 15
+        comparison_roles = ["candidates", "requested"] + (["comparisonHistory"] if broad else [])
+        assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", comparison_roles,
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
         operation_ids = {name: assembly.operation(name) for name in ("methodology.construct", "methodology.literal", "methodology.controls", "methodology.select",
             "methodology.validate", "methodology.integration", "methodology.discover-variables", "methodology.population")}
@@ -4329,6 +4350,8 @@ class KnowledgeProvider:
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"])
         assembly.records["mechanisms"][laboratory_task]["payload"].update(continuationProtocol="asterion.continuation/1",
             requestDefaults=defaults, requestContract=request_contract)
+        if broad:
+            assembly.records["mechanisms"][laboratory_task]["payload"]["populationHistory"] = "asterion.character-broad-history/1"
         task_action = {"operation": "methodology.produce", "taskOperation": "methodology.produce-task",
             "continuationProtocol": "asterion.continuation/1", "mode": "creative", "requestDefaults": defaults,
             "requestContract": request_contract, "destination": "laboratory"}
@@ -5047,7 +5070,11 @@ class KnowledgeProvider:
             if candidate.get("identity", name) != name:
                 fail("invalid_candidate_identity", "Taxonomy candidate identity changed")
             association = candidate.get("character")
-            if association is not None and any(not association.get(key) for key in ("namespace", "revision", "object")):
+            status = candidate.get("associationStatus", "unassociated" if association is None else "associated")
+            if status not in ("unassociated", "associated", "conflicted", "unknown") or (status == "associated" and association is None):
+                fail("invalid_character_association", "A resolved canonical association requires an independent Character target")
+            if association is not None and (not isinstance(association, dict) or
+                    any(not association.get(key) for key in ("namespace", "revision", "object"))):
                 fail("unversioned_character_association", "Character association must pin an independent actual file revision")
             if candidate.get("comparisonSource") == "sheet":
                 fail("discontinued_authority", "Recognition comparison authority must be a Character file")
@@ -5061,7 +5088,7 @@ class KnowledgeProvider:
                 if any(value not in terms or terms[value]["family"] != family for value in attribute.get("values", ())):
                     fail("unknown_canonical_term", "Candidate attribute uses a term outside its canonical family", family=family)
             entry_state = {**candidate, "identity": name,
-                "associationStatus": candidate.get("associationStatus", "unassociated")}
+                "associationStatus": status}
             entry_state.pop("revision", None)
             # This is the canonical entry's own content revision, not an invented
             # revision of its independently authoritative Character file.

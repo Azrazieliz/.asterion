@@ -30,7 +30,10 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
     realization. An interrupted native operation is retried from its preceding
     durable boundary with the same seed. No partial operation becomes a result.
     """
+    broad = methodology["selectionPolicy"].get("phaseOnePopulation") == 15
     def invoke(operation, inputs):
+        if broad and operation == "methodology.population":
+            inputs = Merge(inputs, R(comparisonHistory=Call("methodology.related-history")))
         # The portable ABI's random stream and the native construction seed
         # refer to the same frozen experiment. A new task stage or a different
         # subset must not silently change the constructor's random stream.
@@ -316,8 +319,21 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
                 retainedArtifacts=Map(G(V("taskContext"), "/artifacts/artifacts"), G(V("item"), "/artifact")))),
         "Methodology-experiment-request-work-grant")
     program = task_inputs(Program(ordinary, functions))
+    family_bound = C(True)
+    if broad:
+        # Bind the *outer* scheduler context after rebinding request inputs.
+        # Neither an ordinary context nor a resumed frontier can supply or
+        # erase sibling comparisons, including in archive subset selection.
+        key = "methodology.related-history"
+        if key in program["functions"]:
+            from .knowledge_providers import fail
+            fail("native_function_collision", "Cannot shadow the authenticated population history")
+        program["functions"][key] = {"parameters": [], "body": G(I("/context"), "/populationFamily/points", C([]))}
+        family_bound = Both(Q("eq", G(V("taskContext"), "/context"), I("/context")),
+            Either(Q("eq", G(I("/context"), "/variationOf", C(None)), C(None)),
+                   Q("eq", G(I("/context"), "/populationFamily/schema", C(None)), C("asterion.character-broad-history/1"))))
     program["body"] = L([("taskContext", {"op": "native.query", "request": C({"operation": "taskContext"})})],
         Require(Both(Q("eq", G(V("taskContext"), "/protocol"), C("asterion.task-context/1")),
             Q("eq", G(V("taskContext"), "/authenticated"), C(True)), Q("eq", G(V("taskContext"), "/entry/mechanism"), C(task_operation)),
-            Q("eq", G(V("taskContext"), "/request"), I("/request"))), program["body"], "live-host-authenticated-Methodology-Laboratory"))
+            Q("eq", G(V("taskContext"), "/request"), I("/request")), family_bound), program["body"], "live-host-authenticated-Methodology-Laboratory"))
     return program

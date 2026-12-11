@@ -1344,7 +1344,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     if identity.canonical_namespace!="CH"{return Err("E_INTEGRITY: recognition posting has a non-Character owner".into());}
                     let(hash,row)=catalog.entry(&store,&identity)?.ok_or("E_INTEGRITY: unbound Character posting")?;
                     let p=&row["payload"];let attribute=&p["attributes"][family];
-                    if !active(&row)||p["character"].is_null()||attribute["status"]!="known"{continue;}
+                    if !active(&row)||p["associationStatus"]!="associated"||p["character"].is_null()||attribute["status"]!="known"{continue;}
                     if !attribute["values"].as_array().is_some_and(|values|values.iter().any(|value|value==term)){
                         return Err("E_INTEGRITY: Character posting disagrees with the signed candidate".into());
                     }

@@ -67,6 +67,18 @@ object frame for that panel displays the same two views. Neither private
 study fills an absent character.clinical role, displaces an existing card,
 or authorizes publication. Corrections require a new candidate.
 
+The Android Creator panel separately offers “Inspect private anatomical
+studies” when this exact job has both inspection prerequisites. It never
+starts an E01 run. For reopened sessions the same preview operation
+accepts clinicalPanel = {"retainedAfter": ""}, then the previous panelPin
+in place of the empty string to cycle by deterministic pin order. This
+is a cursor, not an authority grant. It considers only signed atlas
+children of this job’s exact source; unindexed historical copies remain
+untouched. An empty set reports pending. Returned preview includes the
+six exact pins for reopening and clinicalParent binds the original
+candidate. The original source remains separately inspectable. Neither
+an observed frame nor a listing authorizes a new clinical judgment.
+
 For a protected observePrivateClinicalPair step, optional atlasArtifact is
 a unique output identity, not a path or supplied image. It requires the
 existing host capture grant. Only after independent paired registrations,

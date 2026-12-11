@@ -395,11 +395,62 @@ def numerical_instruments(identity, *, selectors, tolerances, export_policy,
         maximum_elements=maximum_elements, maximum_checks=maximum_checks)["independent_measurements"]
 
 
+def _d27_target(namespace, version_b, local, shared, rejected):
+    """The failed operation must be the same authorized narrowing, not a bad guard."""
+    required = {"namespace", "expected_revision", "targets", "preconditions", "protected",
+                "reconciliation", "effects", "retention", "interpreted_intent"}
+    fields = {"kind", "id", "pointer", "expected", "replacement", "authority", "evidence"}
+    for proposal in (local, shared, rejected):
+        if (not isinstance(proposal, dict) or set(proposal) != required or proposal["namespace"] != namespace
+                or not isinstance(proposal["targets"], list) or not proposal["targets"]
+                or not isinstance(proposal["protected"], dict)
+                or any(not isinstance(proposal[key], list) for key in ("preconditions", "effects", "reconciliation"))
+                or any(not isinstance(proposal[key], str) or not proposal[key] for key in ("retention","interpreted_intent"))):
+            fail("D27 needs complete independently authorized native patches")
+        for change in proposal["targets"]:
+            if (not isinstance(change, dict) or set(change) != fields or change["kind"] != "objects"
+                    or change["authority"] != namespace or not isinstance(change["evidence"], list)
+                    or not isinstance(change["pointer"], str) or not isinstance(change["id"], str)
+                    or not change["id"] or type(change["expected"]) not in (int,float)
+                    or type(change["replacement"]) not in (int,float)):
+                fail("D27 edits must identify the actual signed Theme profile and guarded scalar")
+    if len(local["targets"]) != 1 or any(shared[key] != rejected[key] for key in required - {"expected_revision"}):
+        fail("D27 rejection must replay exactly the same interval edit against the earlier head")
+    token = lambda value: value.replace("~", "~0").replace("/", "~1")
+    change = local["targets"][0]
+    prefix = "/payload/data/theme/versions/" + token(version_b) + "/delta/refinements/"
+    match = re.fullmatch(re.escape(prefix) + r"((?:[^~/]|~[01])+)/parameters/ratio", change["pointer"])
+    if match is None or change["expected"] != 3.5 or change["replacement"] != 3.0:
+        fail("D27 version-local edit must change the second actual light specialization from 3.5 to 3")
+    policy = "/payload/data/theme/shared/rules/" + match.group(1) + "/variation"
+    field = policy + "/parameters/ratio/maximum"
+    fields = {item["pointer"] for item in shared["targets"]}
+    if (len(fields) != len(shared["targets"]) or fields not in ({field}, {field, policy + "/maximum"})
+            or any(item["id"] != change["id"] or item["expected"] != 4 or item["replacement"] != 3
+                   for item in shared["targets"])):
+        fail("D27 must narrow the same shared signed light rule from [2,4] to [2,3]")
+    return match.group(1).replace("~1", "/").replace("~0", "~")
+
+
+def _d27_subjects(subjects):
+    if not isinstance(subjects,dict) or set(subjects) != {"a","b"}:
+        fail("D27 requires independently registered native subject roles")
+    for side, expected in (("a",1),("b",2)):
+        roles = subjects[side]
+        if (not isinstance(roles,dict) or not roles or any(not isinstance(key,str) or not key or
+                not isinstance(values,list) or not values or any(not isinstance(identity,str) or not identity
+                for identity in values) for key,values in roles.items())):
+            fail("D27 subjects need their actual nonempty native role allocations")
+        ids = [identity for values in roles.values() for identity in values]
+        if len(ids) != expected or len(set(ids)) != expected:
+            fail("D27 requires one and two distinct subjects respectively")
+
+
 def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
                     local_patch, shared_patch, failing_patch, failure_code,
                     initial_a_context, initial_b_context, local_b_context, seed, search,
                     render_producer, render_extent, render_maximum_bytes, render_regions,
-                    controlled_paths, changed_paths, solution_indices, system_objects):
+                    controlled_paths, changed_paths, solution_indices, system_objects, subject_bindings, focal_rule_id):
     """Actual local, shared, rejected and historical Theme publication sequence.
 
     All patches are independently authored against the real signed file.
@@ -411,22 +462,26 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
         name(value)
     if version_a == version_b:
         fail("D27 requires two complete distinct internal versions")
+    ratio_rule = _d27_target(namespace, version_b, local_patch, shared_patch, failing_patch)
+    _d27_subjects(subject_bindings)
+    if (failure_code != "E_CONFLICT" or ratio_rule == name(focal_rule_id)
+            or not re.fullmatch(r"[a-f0-9]{64}", initial_revision)
+            or not ((isinstance(seed,str) and re.fullmatch(r"[a-f0-9]{64}",seed))
+                    or (isinstance(seed,list) and len(seed)==32 and all(type(n) is int and 0<=n<=255 for n in seed)))
+            or initial_b_context != local_b_context):
+        fail("D27 must isolate the signed ratio edit under one seed/context and reject a version conflict")
     def patch(value, revision):
-        required = {"namespace", "expected_revision", "targets", "preconditions", "protected",
-                    "reconciliation", "effects", "retention", "interpreted_intent"}
-        if not isinstance(value, dict) or set(value) != required or value["namespace"] != namespace or not value["targets"]:
-            fail("D27 needs exact independently allocated native patch records")
         return {**deepcopy(value), "expected_revision": revision}
-    if not isinstance(failure_code, str) or not failure_code or failure_code in {"cancelled", "resource_exhausted", "E_CANCELLED"}:
-        fail("D27 conflict must have its exact typed semantic rejection")
     def resolve(identity, role, version):
         return invoke(identity, role, "theme.resolve", {"version": version})
     def stage_patch(identity, role, value):
         return step(identity, role, "nativeStagePatch", patch=value)
     def commit(identity, role, staged):
         return step(identity, role, "nativeCommitPatch", hostBinding="publish", patchId=ref(staged, "/patchId"))
-    def construct(identity, version, context):
-        return theme_construct_step(identity, version, context, seed, search)
+    def construct(identity, role, version, context):
+        actual = theme_construct_step(identity, version, context, seed, search)
+        actual["file"] = role
+        return actual
     phases = ("initial", "local", "shared", "historical")
     if (not isinstance(render_regions, dict) or set(render_regions) != set(phases)
             or any(not isinstance(regions, dict) or set(regions) != {"a", "b"}
@@ -434,17 +489,26 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
             or not isinstance(solution_indices, dict) or set(solution_indices) != set(phases)
             or any(not isinstance(indices, list) or len(indices) != 2 or any(type(i) is not int or i < 0 for i in indices)
                    for indices in solution_indices.values())
+            or any(pair != solution_indices["initial"] for pair in solution_indices.values())
             or not isinstance(system_objects, dict) or set(system_objects) != {"a", "b"}
             or any(not isinstance(v, str) or not v for v in system_objects.values())
             or not controlled_paths):
         fail("D27 requires actual complete version studies, independently registered regions and selected systems")
-    if not isinstance(render_producer,dict) or any(not isinstance(render_producer.get(key),str) or not render_producer[key]
-            for key in ("namespace","revision","operation")):
+    if (not isinstance(render_producer,dict) or not isinstance(render_producer.get("inputs"),dict)
+            or any(not isinstance(render_producer.get(key),str) or not render_producer[key]
+                   for key in ("namespace","revision","operation","constructionRole"))
+            or not re.fullmatch(r"[a-f0-9]{64}",render_producer["revision"])
+            or render_producer["namespace"] == namespace):
         fail("D27 requires the actual pinned visual realization producer")
     truth = {"worked": {"D27": numerical_references("D27")},
              "D27Versions": {"a": version_a, "b": version_b}, "D27Systems": deepcopy(system_objects),
+             "D27DisplayedVersions":{"a":[version_a],"b":[version_b]},
              "D27Renderer": {key:render_producer[key] for key in ("namespace","revision","operation")},
-             "D27FailureCode": failure_code}
+             "D27FailureCode": failure_code,
+             "D27FailureMessage": "E_CONFLICT: signed Theme candidate has an unresolved version: " + version_b,
+             "D27Pin": {"namespace":namespace, "revision":initial_revision},
+             "D27RatioRule": ratio_rule, "D27FocalRule": focal_rule_id,
+             "D27Subjects":deepcopy(subject_bindings)}
     policies = {}
     def studies(phase, role, a_context, b_context):
         sides = [{"version": v, "context": deepcopy(c), "solutionIndex": i}
@@ -455,37 +519,42 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
             key = "D27-" + identity
             truth[key] = {"extent": list(render_extent), "regions": deepcopy(render_regions[phase][side])}
             policies[identity] = {"artifact": identity, "reader": reader(render_extent, render_maximum_bytes), "truthKey": key}
-        return [step("study-" + phase, role, "derivativeInvoke", operation="theme.study",
+        views = []
+        for side, version, context in (("a",version_a,a_context), ("b",version_b,b_context)):
+            views.extend([step("view-" + phase + "-" + side, role, "derivativeDescribe", version=version),
+                          step("select-" + phase + "-" + side, role, "derivativeSelect",
+                               version=version, object=system_objects[side]),
+                          query("system-" + phase + "-" + side, role, system_objects[side]),
+                          construct(phase + "-scene-" + side, role, version, context)])
+        return [*views, step("study-" + phase, role, "derivativeInvoke", operation="theme.study",
             inputs={"title": "D27 " + phase + " complete version realization", "sides": sides,
                 "controlledPaths": deepcopy(controlled_paths), "changedPaths": deepcopy(changed_paths),
                 "seed": seed, "maximumBranches": positive(search["maximumBranches"]),
                 "maximumSolutions": positive(search["maximumSolutions"]),
                 "maximumFrontierStates": positive(search["maximumFrontierStates"]),
                 "instruction": "Realize both actual resolved Theme versions", "producer": deepcopy(render_producer)},
-            artifacts=outputs),
-            query("system-" + phase + "-a", role, system_objects["a"]),
-            query("system-" + phase + "-b", role, system_objects["b"])]
-    steps = [resolve("initial-a", "theme", version_a), resolve("initial-b", "theme", version_b),
-             construct("initial-scene-a", version_a, initial_a_context),
-             construct("initial-scene-b", version_b, initial_b_context),
+            artifacts=outputs)]
+    steps = [{"id":"reopen-initial","kind":"reopen","file":"theme"},
+             resolve("initial-a", "theme", version_a), resolve("initial-b", "theme", version_b),
              *studies("initial", "theme", initial_a_context, initial_b_context),
              stage_patch("stage-local", "theme", patch(local_patch, initial_revision)),
              commit("publish-local", "theme", "stage-local"),
              {"id": "reopen-local", "kind": "reopen", "file": "theme"},
              resolve("local-a", "theme", version_a), resolve("local-b", "theme", version_b),
-             construct("local-scene-b", version_b, local_b_context),
              *studies("local", "theme", initial_a_context, local_b_context),
              stage_patch("stage-shared", "theme", patch(shared_patch, ref("publish-local", "/revision"))),
              commit("publish-shared", "theme", "stage-shared"),
              {"id": "reopen-shared", "kind": "reopen", "file": "theme"},
              resolve("shared-a", "theme", version_a), resolve("shared-b", "theme", version_b),
              *studies("shared", "theme", initial_a_context, local_b_context),
-             step("history", "theme", "history"),
+             step("history", "theme", "history", limit=3),
+             {"id":"reopen-failure-initial","kind":"reopen","file":"theme-failure"},
              resolve("failure-initial-a", "theme-failure", version_a),
              resolve("failure-initial-b", "theme-failure", version_b)]
     rejected = stage_patch("reject-shared", "theme-failure", patch(failing_patch, initial_revision))
     rejected["expectedError"] = failure_code
-    steps.extend([rejected, resolve("failure-final-a", "theme-failure", version_a),
+    steps.extend([rejected, {"id":"reopen-failure-final","kind":"reopen","file":"theme-failure"},
+                  resolve("failure-final-a", "theme-failure", version_a),
                   resolve("failure-final-b", "theme-failure", version_b),
                   {"id": "reopen-old", "kind": "reopen", "file": "historical"},
                   resolve("historic-a", "historical", version_a), resolve("historic-b", "historical", version_b),
@@ -549,27 +618,58 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
             fail("D27 independent selectors must address actual resolved semantic content")
     if not stable_paths or ratio_path in stable_paths:
         fail("D27 needs exact independently frozen unaffected sibling selectors")
-    p = lambda identity, field="": "/" + identity + "/result/result" + field
+    ratio_match = re.fullmatch(r"/rules/((?:[^~/]|~[01])+)/parameters/ratio", ratio_path)
+    focal_match = re.fullmatch(r"/rules/((?:[^~/]|~[01])+)", focal_path)
+    if (not ratio_match or not focal_match or ratio_match.group(1)==focal_match.group(1)
+            or interval_path != "/rules/"+ratio_match.group(1)+"/variation/parameters/ratio"
+            or not isinstance(focal_rule,dict) or focal_rule.get("obligation")!="mandatory"
+            or not focal_rule.get("verification") or not focal_rule.get("authority")):
+        fail("D27 needs one independently pinned mandatory focal rule and the actual parameter range object")
+    light_key, focal_key = ratio_match.group(1), focal_match.group(1)
+    p = lambda identity, field="": result_path(identity, "/result"+field)
+    obs = lambda identity: "/native_state/steps/" + identity + "/observation"
+    def numeric(path, value):
+        # The signed native representation distinguishes integers and floats.
+        # The mathematical endpoint 3 and 3.0 must nevertheless agree.
+        return [{"actual":path, "literal":value, "relation":constraint}
+                for constraint in ("less-or-equal","greater-or-equal")]
     args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
     unchanged = [relative_equal(p("initial-a", path), p("local-a", path)) for path in stable_paths]
-    focal = [eq(p(identity, focal_path), focal_rule) for identity in
-             ("initial-a", "initial-b", "local-a", "local-b", "shared-a", "shared-b", "failure-final-a", "failure-final-b")]
-    result = [
-        exact_measure("D27/local_theme_rules", "/native_state/steps", [
-            eq(p("initial-b", ratio_path), 3.5), eq(p("local-b", ratio_path), 3),
-            eq(p("initial-a", ratio_path), 2.5), eq(p("local-a", ratio_path), 2.5), *unchanged], **args),
-        exact_measure("D27/shared_theme_rules", "/native_state/steps", [
-            eq(p("shared-a", interval_path), [2,3]), eq(p("shared-b", interval_path), [2,3]), *focal], **args),
-        exact_measure("D27/atomic_propagation", "/native_state/steps", [
-            eq("/publish-shared/result/status", "committed"), eq("/publish-shared/result/published", True),
-            relative_different("/publish-local/result/revision", "/publish-shared/result/revision"),
-            eq(p("shared-a", ratio_path), 2.5), eq(p("shared-b", ratio_path), 3), *focal], **args),
-        exact_measure("D27/rollback", "/native_state/steps", [
-            truth_check("/reject-shared/result/actualError", "/D27FailureCode"),
-            relative_equal(p("failure-initial-a"), p("failure-final-a")),
-            relative_equal(p("failure-initial-b"), p("failure-final-b"))], **args),
-        exact_measure("D27/historical_versions", "/native_state/steps", [
-            relative_equal(p("initial-a"), p("historic-a")), relative_equal(p("initial-b"), p("historic-b"))], **args)]
+    unchanged.extend([relative_equal(p("initial-a", "/"+key),p("local-a", "/"+key))
+                      for key in ("identity","content","objects","rules","origins","order","systems","relations")])
+    unchanged.extend([relative_equal("/independentVisual/images/initial-a/rgba16Digest",
+                                      "/independentVisual/images/local-a/rgba16Digest"),
+                      relative_different("/independentVisual/images/initial-b/rgba16Digest",
+                                         "/independentVisual/images/local-b/rgba16Digest")])
+    propagation = []
+    for phase, parent in (("local","initial"),("shared","local")):
+        stage, commit = result_path("stage-"+phase), result_path("publish-"+phase)
+        admission = stage + "/snapshot/stagedBehaviorAdmission"
+        reopened = result_path("reopen-"+phase)
+        before = result_path("reopen-"+parent, "/revision")
+        physical = obs("reopen-"+phase)+"/physicalHead"
+        propagation.extend([eq(stage+"/status","staged"),eq(stage+"/published",False),
+            eq(admission+"/protocol","asterion.staged-coherence/1"),eq(admission+"/localCoherence", True),
+            relative_equal(admission+"/baseline",before),relative_equal(stage+"/patch/expected_revision",before),
+            relative_equal(stage+"/patchId",commit+"/patchId"),relative_equal(admission+"/candidate",commit+"/revision"),
+            eq(commit+"/status","committed"),eq(commit+"/published",True),
+            relative_different(commit+"/revision",before),relative_equal(commit+"/revision",reopened+"/revision"),
+            eq(obs("reopen-"+phase)+"/actualSessionReplaced",True),eq(physical+"/authority","authorized-for-observation"),
+            relative_equal(physical+"/revision",commit+"/revision"),relative_equal(physical+"/parents/0",before)])
+    refused=obs("reject-shared")
+    rollback=[truth_check(result_path("reject-shared","/actualError"),"/D27FailureCode"),
+        truth_check(result_path("reject-shared","/message"),"/D27FailureMessage"),
+        eq(refused+"/actualNativeDispatch",True),eq(refused+"/expectedFailureObserved",True),
+        eq(refused+"/nativeRequestMethod","nativeStagePatch"),truth_check(refused+"/sourceRevision","/D27Pin/revision"),
+        truth_check(refused+"/sourceNamespace","/D27Pin/namespace"),
+        relative_equal(obs("reopen-failure-initial")+"/physicalHead",obs("reopen-failure-final")+"/physicalHead"),
+        relative_equal(obs("reopen-initial")+"/physicalHead",obs("reopen-failure-final")+"/physicalHead")]
+    for side in ("a","b"):
+        rollback.extend([relative_equal(p("initial-"+side),p("failure-initial-"+side)),
+                         relative_equal(p("initial-"+side),p("failure-final-"+side))])
+        propagation.extend([relative_equal(p("initial-"+side),p("historic-"+side)),
+            relative_equal("/independentVisual/images/initial-"+side+"/rgba16Digest",
+                           "/independentVisual/images/historical-"+side+"/rgba16Digest")])
     phases = ("initial", "local", "shared", "historical")
     if set(render_regions) != set(phases) or not origin_paths:
         fail("D27 needs exact actual rendered versions and distinct rule origins")
@@ -577,12 +677,39 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
     for phase in phases:
         stem = "historic" if phase == "historical" else phase
         for side in ("a", "b"):
+            key = phase + "-" + side
             root = p(stem + "-" + side)
-            complete.extend([eq(root + "/state", "resolved"),
-                truth_check(root + "/version", "/D27Versions/" + side)])
-            selected_systems.extend([
-                truth_check("/system-" + phase + "-" + side + "/result/records/0/id", "/D27Systems/" + side),
-                eq("/system-" + phase + "-" + side + "/result/records/0/type", "theme:system")])
+            view, selected, raw = result_path("view-"+key), result_path("select-"+key), result_path("system-"+key,"/records/0")
+            display = view+"/resolvedTheme"
+            revision = result_path("reopen-"+("old" if phase=="historical" else phase),"/revision")
+            expected = 2.5 if side=="a" else 3.5 if phase in ("initial","historical") else 3
+            complete.extend([eq(root + "/state", "resolved"), truth_check(root + "/version", "/D27Versions/" + side),
+                eq(view+"/state","content-bound"),eq(view+"/missing",[]),eq(display+"/state","resolved"),
+                truth_check(view+"/selectedVersion","/D27Versions/"+side),
+                truth_check(view+"/projection/theme/versions","/D27DisplayedVersions/"+side),
+                eq(view+"/projection/theme/sharedComplete",True),
+                truth_check(display+"/pin/namespace","/D27Pin/namespace"),relative_equal(display+"/pin/revision",revision),
+                relative_equal(display+"/rules",root+"/rules"),relative_equal(display+"/content",root+"/content"),
+                relative_equal(result_path("study-"+phase,"/revision"),revision),
+                relative_equal(result_path(phase+"-scene-"+side,"/revision"),revision)])
+            selected_systems.extend([truth_check(raw+"/id","/D27Systems/"+side),eq(raw+"/type","theme:system"),
+                eq(selected+"/content/role","theme.systems"),relative_equal(selected+"/selection/object",raw+"/id"),
+                relative_equal(selected+"/context/native",raw+"/payload"),relative_equal(selected+"/selection/revision",revision),
+                truth_check(selected+"/selection/version","/D27Versions/"+side),
+                truth_check(selected+"/selection/namespace","/D27Pin/namespace"),
+                truth_check(selected+"/projection/theme/versions","/D27DisplayedVersions/"+side),
+                relative_equal(selected+"/context/resolvedTheme/rules",display+"/rules"),
+                relative_equal(selected+"/context/resolvedTheme/origins",display+"/origins"),
+                relative_equal(selected+"/context/resolvedTheme/pin",display+"/pin"),
+                eq(display+"/origins/"+light_key+"/origin","shared-specialization"),
+                truth_check(display+"/origins/"+light_key+"/version","/D27Versions/"+side),
+                truth_check(display+"/origins/"+light_key+"/sharedRule","/D27RatioRule"),
+                eq(display+"/origins/"+focal_key+"/origin","shared"),
+                truth_check(display+"/origins/"+focal_key+"/sharedRule","/D27FocalRule"),
+                eq(root+focal_path,focal_rule),eq(root+"/rules/"+light_key+"/obligation","preferred"),
+                eq(root+interval_path+"/mode","range"),*numeric(root+interval_path+"/minimum",2),
+                *numeric(root+interval_path+"/maximum",3 if phase=="shared" else 4),
+                *numeric(root+ratio_path,expected)])
             for path, expected in origin_paths.items():
                 if not isinstance(path, str) or not path.startswith("/origins/"):
                     fail("D27 must inspect distinct actual shared/local origin records")
@@ -594,7 +721,8 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
             study = result_path("study-" + phase)
             realized = study + f"/realizations/{index}"
             artifact = study + f"/artifacts/{index}"
-            image_checks.extend([eq(image + "/extent", list(render_extent)), eq(image + "/mediaType", "image/png"),
+            image_checks.extend([*numeric(realized+"/lightTargets/"+light_key,expected),
+                eq(image + "/extent", list(render_extent)), eq(image + "/mediaType", "image/png"),
                 truth_check(realized + "/selection/version", "/D27Versions/" + side),
                 truth_check(realized + "/themeSource/version", "/D27Versions/" + side),
                 relative_equal(realized + "/themeSource/namespace", study + "/namespace"),
@@ -608,20 +736,258 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
             for region in render_regions[phase][side]:
                 image_checks.append(eq(image + "/regions/" + name(region).replace("~", "~0").replace("/", "~1") +
                     "/paletteCriterionMet", True))
-    result.extend([
-        exact_measure("D27/two_complete_resolved_versions", "/native_state/steps", complete, **args),
-        exact_measure("D27/actual_system_inspection", "/native_state/steps", selected_systems + origins, **args),
-        exact_measure("D27/affected_version_imagery", "", image_checks, **args)])
+        image_checks.append(relative_different("/independentVisual/images/"+phase+"-a/rgba16Digest",
+                                               "/independentVisual/images/"+phase+"-b/rgba16Digest"))
+    # One exact concrete signed instrument per actual G15 slot. The fifth
+    # (complete_versions) is the separately protected owner focal review.
+    result = [exact_measure("D27/local_theme_rules","",unchanged+image_checks,**args),
+              exact_measure("D27/shared_theme_rules","",selected_systems+origins,**args),
+              exact_measure("D27/atomic_propagation","",propagation+complete,**args),
+              exact_measure("D27/rollback","",rollback,**args)]
     worked = compile_worked_fixture("D27",
         selectors={"initial_local_light_ratios": [component("values", result_path("initial-a", "/result"+ratio_path)),
                                                   component("values", result_path("initial-b", "/result"+ratio_path))],
                    "locally_updated_light_ratios": [component("values", result_path("local-a", "/result"+ratio_path)),
                                                     component("values", result_path("local-b", "/result"+ratio_path))],
-                   "shared_ratio_interval": result_path("shared-b", "/result"+interval_path)},
+                   "shared_ratio_interval": [component("values",p("shared-b",interval_path+"/"+key))
+                                             for key in ("minimum","maximum")]},
         tolerances={"initial_local_light_ratios": 0, "locally_updated_light_ratios": 0, "shared_ratio_interval": 0},
         export_policy=export_policy, max_input_bytes=max_input_bytes, maximum_elements=maximum_elements,
         maximum_checks=maximum_checks)["independent_measurements"]
     return result + worked
+
+
+D27_WORKED = {
+    "two_complete_resolved_versions":"atomic_propagation", "independent_local_edit":"local_theme_rules",
+    "shared_impact_closure":"shared_theme_rules", "mandatory_visibility":"complete_versions",
+    "atomic_propagation":"atomic_propagation", "failed_candidate_retains_head":"rollback",
+    "historical_versions":"atomic_propagation", "actual_system_inspection":"shared_theme_rules"}
+D27_PHASES = ("initial", "local", "shared", "historical")
+
+
+def d27_focal_proof(trial):
+    """Fixed pre-execution scope; owner approval must cover all eight actual PNG roles."""
+    held = trial["truth"]
+    return {"studyStep":"study-initial", "rule":held["D27FocalRule"],
+            "themeNamespace":held["D27Pin"]["namespace"], "themeRevision":held["D27Pin"]["revision"],
+            "versions":[{"version":held["D27Versions"][side],"artifact":"initial-"+side} for side in ("a","b")]}
+
+
+def d27_measurements(trial, *, focal_rule, review, reviewer_namespace, reviewer_keys, review_criterion,
+                     export_policy, max_input_bytes, maximum_elements, maximum_checks):
+    """Allocate the existing G15 instruments; issue no review or signature."""
+    truth = trial["truth"]
+    policy = review["reviewPolicy"]
+    proof = d27_focal_proof(trial)
+    roles = [phase+"-"+side for phase in D27_PHASES for side in ("a","b")]
+    if (policy.get("d27FocalProof") != proof or sorted(policy.get("requiredArtifactIds",())) != sorted(roles)
+            or policy.get("requireNativeInspection") is not False or type(policy.get("blinded")) is not bool
+            or not any(row.get("id")==review_criterion and row.get("kind")=="approval"
+                       for row in policy.get("criteria",()))
+            or reviewer_namespace in {proof["themeNamespace"], truth["D27Renderer"]["namespace"]}
+            or review.get("metric")!="D27/complete_versions" or not review.get("policyDigest")
+            or any(review.get(key)!=policy.get(key) or not review.get(key)
+                   for key in ("task","evidence","metric","independentGroup"))):
+        fail("D27 requires a frozen independent focal review of all exact initial, edited and historical images")
+    token = lambda value: value.replace("~","~0").replace("/","~1")
+    light, focal = token(truth["D27RatioRule"]), token(truth["D27FocalRule"])
+    origin = {"/origins/"+light+"/origin":{"a":"shared-with-permitted-refinement","b":"shared-with-permitted-refinement"},
+              "/origins/"+focal+"/origin":{"a":"shared","b":"shared"}}
+    measured = d27_instruments(ratio_path="/rules/"+light+"/parameters/ratio",
+        interval_path="/rules/"+light+"/variation/parameters/ratio", focal_path="/rules/"+focal,
+        stable_paths=["/rules/"+focal], focal_rule=focal_rule, origin_paths=origin,
+        render_extent=truth["D27-initial-a"]["extent"],
+        render_regions={phase:{side:list(truth["D27-"+phase+"-"+side]["regions"]) for side in ("a","b")}
+                        for phase in D27_PHASES},
+        export_policy=export_policy, max_input_bytes=max_input_bytes,
+        maximum_elements=maximum_elements, maximum_checks=maximum_checks)
+    if maximum_elements < len(roles) or any(row["specification"]["maximumChecks"] > maximum_checks for row in measured):
+        fail("D27 independent allocation cannot truncate a mandatory check or reviewed image")
+    descriptor={"operation":"evaluation.measure/D27/complete_versions","export_policy":deepcopy(export_policy),
+        "max_input_bytes":max_input_bytes, "specification":{"schema":"asterion.independent-measurement/1",
+            "metric":"D27/complete_versions", "measure":"owner-review", "kind":"exact","actual":"","truth":"/D27Review",
+            "maximumElements":maximum_elements,"maximumChecks":maximum_checks,"maximumLoss":0,
+            "reviewerNamespace":reviewer_namespace,"reviewerKeys":deepcopy(reviewer_keys),
+            "reviewCriterion":review_criterion,"reviewerRole":policy["reviewerRole"],
+            "requireBlinded":policy["blinded"],"requireNativeInspection":False,"d27FocalProof":proof,
+            "observationScope":"D27 actual signed focal visibility judgment of both versions across all four image pairs"}}
+    compile_instrument(descriptor)
+    measured.append(descriptor)
+    return measured
+
+
+def seal_d27(trial, *, allocation, instruments, stratum, annex_clauses, budget):
+    from .wp04_instrument_enrollment import seal_trial_request
+    descriptors = d27_measurements(trial, **allocation)
+    review = allocation["review"]
+    equations = sorted("D27/"+key for key in numerical_references("D27"))
+    assignments = {**{key:"D27/"+key for key in D27_WORKED.values()}, **{key:key for key in equations}}
+    if (set(instruments) != set(assignments.values())
+            or getattr(instruments["D27/complete_versions"],"review_source",None) is None):
+        fail("D27 needs its exact signed independent measurement authorities and protected review source")
+    bindings = {key:{"identity":metric,"owner":instruments[metric].owner,"revision":instruments[metric].revision,
+                     "kind":"exact"} for key,metric in assignments.items()}
+    request = seal_trial_request(trial["request"], descriptors, instruments=instruments, bindings=bindings, budget=budget)
+    truth = {**trial["truth"], "D27Review":deepcopy(review),
+             "D27Independent":{key:deepcopy(value) for key,value in allocation.items() if key!="review"}}
+    result = freeze_visual_task({"fixture":"D27","request":request,"truth":truth}, identity=review["task"],
+        profile="K03", gate="G15", evidence=review["evidence"], independent_group=review["independentGroup"],
+        stratum=stratum, instrument_pins=bindings, worked_observations=D27_WORKED, worked_equations=equations,
+        annex_clauses=annex_clauses, budget=budget)
+    freeze_d27(request,result["frozenTask"],truth,budget)
+    return result
+
+
+def freeze_d27(request, frozen, truth, budget):
+    from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+    from .native_evaluation import observed_fingerprint
+    from .conformance import reserved
+    from .ownership import inventory
+    if not (frozen.get("workedObservations",{}).get("D27") or "D27Pin" in truth
+            or any(label.startswith("D27/") for label in frozen.get("workedEquations",()))):
+        return None
+    review = truth.get("D27Review",{})
+    equations = {"D27/"+key for key in numerical_references("D27")}
+    if (frozen.get("profile")!="K03" or frozen.get("gate")!="G15" or "D27" not in frozen.get("fixtures",())
+            or frozen.get("workedObservations",{}).get("D27")!=D27_WORKED
+            or not equations<=set(frozen.get("workedEquations",())) or request.get("processTrials")
+            or not isinstance(request.get(TRIAL_ENROLLMENT_KEY),dict)
+            or (review.get("task"),review.get("evidence"),review.get("independentGroup"))!=(
+                frozen["identity"],frozen["evidence"],frozen["independent_group"])):
+        fail("D27 needs its exact independently allocated K03/G15 execution and review")
+    for slot in set(D27_WORKED.values()) | equations:
+        binding = frozen.get("instruments",{}).get(slot,{})
+        if binding.get("kind")!="exact" or binding.get("identity")!=(slot if slot in equations else "D27/"+slot):
+            fail("D27 obligations cannot be reassigned to generic gate labels")
+    with reserved(budget, 8*sum(inventory((request,truth)).values()) + (2<<20)):
+        try:
+            steps = request["experiments"]["candidate"]["steps"]
+            by_id = {row["id"]:row.get("request",{}) for row in steps}
+            study = by_id["study-initial"]["inputs"]
+            pin, versions = truth["D27Pin"], truth["D27Versions"]
+            policies = request["visualImageObservations"]["candidate"]
+            generated = d27_theme_edits(namespace=pin["namespace"],initial_revision=pin["revision"],
+                version_a=versions["a"], version_b=versions["b"], local_patch=by_id["stage-local"]["patch"],
+                shared_patch=by_id["stage-shared"]["patch"], failing_patch=by_id["reject-shared"]["patch"],
+                failure_code=truth["D27FailureCode"], initial_a_context=study["sides"][0]["context"],
+                initial_b_context=study["sides"][1]["context"], local_b_context=by_id["study-local"]["inputs"]["sides"][1]["context"],
+                seed=study["seed"],search=study,render_producer=study["producer"],
+                render_extent=truth["D27-initial-a"]["extent"],render_maximum_bytes=policies["initial-a"]["reader"]["maximumBytes"],
+                render_regions={phase:{side:truth["D27-"+phase+"-"+side]["regions"] for side in ("a","b")} for phase in D27_PHASES},
+                controlled_paths=study["controlledPaths"],changed_paths=study["changedPaths"],
+                solution_indices={phase:[side["solutionIndex"] for side in by_id["study-"+phase]["inputs"]["sides"]]
+                                  for phase in D27_PHASES},system_objects=truth["D27Systems"],
+                subject_bindings=truth["D27Subjects"],focal_rule_id=truth["D27FocalRule"])
+            descriptors = d27_measurements(generated,review=review,**truth["D27Independent"])
+        except (KeyError,IndexError,AttributeError,TypeError):
+            fail("D27 operative request, actual renderer or held independent allocation is incomplete")
+        if (any(request.get(key)!=value for key,value in generated["request"].items())
+                or any(truth.get(key)!=value for key,value in generated["truth"].items())):
+            fail("D27 ordinary resolution, actual selected system, replay or authorized edit was substituted")
+        for descriptor in descriptors:
+            pinning = request[TRIAL_ENROLLMENT_KEY].get(descriptor["specification"]["metric"],{})
+            if pinning.get("descriptorSha256")!=observed_fingerprint(descriptor,budget):
+                fail("D27 signed instrument differs from the exact required predicate")
+    return {"steps":steps, "truth":truth}
+
+
+def validate_d27_session(session, binding):
+    truth = binding["truth"]
+    if (session.primary!="theme" or set(session.files)!={"theme","theme-failure","historical","visual"}
+            or not session.paths["theme"].samefile(session.paths["historical"])
+            or session.paths["theme"].samefile(session.paths["theme-failure"])):
+        fail("D27 historical replay must use the exact same physical file and a separate rejection copy")
+    for role, file in session.files.items():
+        pin = truth["D27Renderer" if role=="visual" else "D27Pin"]
+        effects = {"nativeStagePatch","nativeCommitPatch"} if role=="theme" else (
+                  {"nativeStagePatch"} if role=="theme-failure" else set())
+        if ((file.namespace,file.revision,file.profile)!=(pin["namespace"],pin["revision"],"E01" if role=="visual" else "K03")
+                or file.allowed_effects!=effects or file.created_package_targets
+                or file.operation_capabilities!=(theme_publication_capability() if role=="theme" else {})
+                or session.options[role].get("publication") is not None
+                or not effects and session.options[role].get("edit")):
+            fail("D27 host source, owner effect or read-only replay scope changed")
+
+
+def observe_d27(outcome, binding, budget):
+    """Re-measure variable rosters and the same-file replay, not an asserted success label."""
+    from .native_evaluation import observed_fingerprint
+    from .native_experiments import resolve_observed
+    from .conformance import reserved
+    from .ownership import inventory
+    truth, steps = binding["truth"], outcome.native_state["steps"]
+    if set(steps)!={row["id"] for row in binding["steps"]} or outcome.profile!="K03":
+        fail("D27 restored experiment has an incomplete or substituted step roster")
+    for step_record in binding["steps"]:
+        identity=step_record["id"]
+        result, record = steps[identity]["result"], steps[identity]["observation"]
+        if "request" not in step_record:
+            if record.get("actualSessionReplaced") is not True:
+                fail("D27 requires an actual reopened native session")
+            continue
+        request = resolve_observed(step_record["request"],steps,budget)
+        if (record.get("requestDigest")!=observed_fingerprint(request,budget)
+                or identity!="reject-shared" and record.get("resultDigest")!=observed_fingerprint(result,budget)):
+            fail("D27 retained native call or actual response differs from the dispatched operation")
+        if request["method"] in {"nativeInvoke","derivativeInvoke"}:
+            if (record.get("actualNativeDispatch") is not True or record.get("nativeRequestMethod")!=request["method"]
+                    or record.get("nativeOperation")!=request["operation"] or record.get("sourceNamespace")!=truth["D27Pin"]["namespace"]
+                    or record.get("sourceRevision")!=result.get("revision") or result.get("namespace")!=record["sourceNamespace"]):
+                fail("D27 result was not an actual pinned Theme invocation")
+    read = lambda key: steps[key]["result"]
+    first = truth["D27Pin"]["revision"]
+    history = read("history")["revisions"]
+    chain = [read("reopen-"+key)["revision"] for key in ("shared","local","initial")]
+    if ([row["revision"] for row in history]!=chain or len(set(chain))!=3
+            or any(history[i]["parents"]!=[chain[i+1]] for i in range(2))):
+        fail("D27 native history did not retain both actual parent revisions")
+    if any(read("reopen-"+key)["revision"]!=first for key in ("initial","old","failure-initial","failure-final")):
+        fail("D27 replay or rejection used another signed revision")
+    for phase, parent in (("local",first),("shared",read("reopen-local")["revision"])):
+        if steps["reopen-"+phase]["observation"]["physicalHead"]["parents"]!=[parent]:
+            fail("D27 signed physical publication does not have the one pre-admitted parent")
+    for phase in D27_PHASES:
+        stem = "historic" if phase=="historical" else phase
+        study = read("study-"+phase)
+        if len(study["realizations"])!=2 or len(study["artifacts"])!=2:
+            fail("D27 requires a real pair at every phase")
+        for i,(side,other) in enumerate((("a","b"),("b","a"))):
+            key = phase+"-"+side
+            view,selection = read("view-"+key), read("select-"+key)
+            direct, sibling = read(stem+"-"+side), read(stem+"-"+other)
+            plates = direct["result"]["content"]["theme.representations"]
+            forbidden = sibling["result"]["content"]["theme.representations"]
+            realized = study["realizations"][i]
+            with reserved(budget, 4*sum(inventory((plates,forbidden,realized["bindingIDs"])).values())+4096):
+                budget.charge(work=64+len(plates)+len(forbidden))
+                if not plates or not forbidden or set(plates)&set(forbidden):
+                    fail("D27 needs separate complete representations for both actual versions")
+                for display in (view,selection):
+                    hydrated = display["projection"]["theme"]["hydrated"]
+                    budget.charge(work=len(hydrated))
+                    if (not isinstance(hydrated,list) or not hydrated or not set(forbidden).isdisjoint(hydrated)
+                            or display is view and not set(plates).issubset(hydrated)):
+                        fail("D27 view did not hydrate its own complete plates or touched the other version")
+            if (direct["revision"]!=study["revision"] or realized["themeSource"]["revision"]!=study["revision"]
+                    or truth["D27FocalRule"] not in realized["themeSource"]["mandatoryRules"]
+                    or any(selection["context"].get(field) is None for field in
+                           ("requirements","dependencies","variation","interaction","verification"))):
+                fail("D27 selected authority, mandatory focal rule or actual interaction witness missing")
+            scene = read(phase+"-scene-"+side)["result"]
+            index = realized["selection"]["solutionIndex"]
+            if type(index) is not int or not 0<=index<len(scene["solutions"]):
+                fail("D27 study selected an absent native construction")
+            solution = scene["solutions"][index]
+            selected = truth["D27Subjects"][side]
+            if (scene["version"]!=truth["D27Versions"][side] or solution.get("lightTargets")!=realized["lightTargets"]
+                    or solution["lightTargets"].get(truth["D27RatioRule"])!=direct["result"]["rules"][truth["D27RatioRule"]]["parameters"]["ratio"]):
+                fail("D27 actual light objective differs from the currently resolved specialization")
+            for role, expected in selected.items():
+                actual = solution["bindings"].get(role,[])
+                budget.charge(work=len(actual)+len(expected))
+                if (len(actual)!=len(expected) or [row["candidate"]["id"] for row in actual]!=expected
+                        or realized["bindingIDs"].get(role)!=expected):
+                    fail("D27 ordinary construction and resulting study do not bind the actual one/two subject roster")
 
 
 def freeze_visual_task(trial, *, identity, profile, gate, evidence, independent_group, stratum,

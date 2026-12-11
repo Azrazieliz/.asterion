@@ -1642,6 +1642,15 @@ class NativeExperimentSession:
                         self._close_file(role)
                         result = self._open(role)
                         observation = {"operation": "reopen", "actualSessionReplaced": True, "cacheScope": "native session-owned disposable caches"}
+                        if publication is not None and role in (publication["role"], "theme-failure"):
+                            # A pinned session can still reopen the old revision
+                            # after an unintended head change. Read the actual
+                            # physical head independently, including on refusal.
+                            head = self._actual_publication_head(role)
+                            if head["revision"] != self.revisions[role]:
+                                fail("invalid_publication", "Reopened Theme does not match the physical current head")
+                            observation["physicalHead"] = {key:head[key] for key in
+                                ("namespace","revision","parents","authority","signedManifestChunk")}
                     elif kind == "closure":
                         result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
                         observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}

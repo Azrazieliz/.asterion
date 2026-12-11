@@ -1041,6 +1041,16 @@ pub fn validate_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'
                     Err(_) => { failure(&mut p, &mut failures, &[("object", object_id), ("code", "E_MISSING_OBJECT")])?; continue; },
                 };
                 let native = body(object);
+                // Repacking an unaccepted drawing into a fresh unmarked K01
+                // is not independent clinical admission. Review records live
+                // outside content; their visible pigment keys prove no role.
+                if id == "K01" && matches!(object["type"].as_str(), Some(
+                    "character:unaccepted-native-clinical-view" | "character:unaccepted-native-clinical-panel" |
+                    "character:unaccepted-original-semantic-observation")) {
+                    failure(&mut p, &mut failures, &[("object", object_id), ("role", slot.id),
+                        ("code", "E_PRIVATE_CLINICAL_CONTENT")])?;
+                    continue;
+                }
                 if !native_content(&view, native, slot.media, &mut p)? {
                     failure(&mut p, &mut failures, &[("object", object_id), ("code", "E_MISSING_NATIVE_CONTENT")])?;
                 }

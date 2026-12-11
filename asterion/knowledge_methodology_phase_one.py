@@ -9,7 +9,7 @@ from itertools import combinations
 
 from .knowledge_providers import (
     C, V, I, G, A, Z, Q, R, L, T, At, List, Map, Filter, Fold, Len,
-    Merge, Concat, Both, Either, Range, Entries, fail, finite,
+    Merge, Concat, Both, Either, Range, Entries, Call, fail, finite,
 )
 
 
@@ -27,7 +27,7 @@ IDENTITY = ("head", "face", "eyes", "hair", "bodyRegime", "primaryLocus", "domin
 MAJOR = tuple(dict.fromkeys((*CENTRAL, *REGIME, "legProportions", "coreSilhouette",
     *FUSION, "appendageForm", "cavity", "dominantStrategy", "fusionArchitecture")))
 ROLES = tuple(dict.fromkeys((*MAJOR, *IDENTITY, "chassis", "pairInteractions",
-    "materialArchitecture", "colourArchitecture", "identityFinish", "silhouette")))
+    "materialArchitecture", "colourArchitecture", "skinArchitecture", "identityFinish", "silhouette")))
 
 
 def _mapping(descriptors):
@@ -74,7 +74,7 @@ def _count(conditions):
 
 
 def phase_one_pair(descriptors, ordinary):
-    """Add exact sheet-local floors and population-wide severe collision tests."""
+    """Character v3 §5.11 + owner F02: local proof and all-history floors."""
     names, thresholds, chassis = _mapping(descriptors)
     read = lambda side, role: At(G(V(side), "/values"), C(names[role]))
     changed = lambda role: At(V("changed"), C(role))
@@ -94,10 +94,17 @@ def phase_one_pair(descriptors, ordinary):
     interaction_changes = Len(Filter(Range(C(0), V("slots")),
         Q("ne", At(V("leftPairs"), V("item")), At(V("rightPairs"), V("item")))))
     local = Q("eq", Z("div", V("i"), C(5)), Z("div", V("j"), C(5)))
-    # Cross-sheet comparisons are severe-reuse checks, not another 75 formal
-    # intra-sheet proofs. Repeated leaves and design directions are legal.
+    # Owner F02 extends the 4/10 and 3/6 visual floors across the full
+    # related history, not the formal five-way sheet or its triple proofs.
+    # Substrate/material state is ONE axis. Appendage roots and a change
+    # of concentration cannot replace the central construction difference.
+    causal = (changed("primaryLocus"), any_of(("substrate", "materialState")),
+              changed("topology"), changed("appendageRoots"), changed("wholeInteraction"), changed("concentration"))
     severe = Both(changed("chassis"), Q("ge", V("mirrorDistance"), C(thresholds["chassis"])),
-        any_of(CENTRAL), changed("fusionArchitecture"), any_of(IDENTITY))
+        any_of(CENTRAL), changed("fusionArchitecture"), Q("ge", V("macro"), C(4)),
+        Q("ge", V("causal"), C(3)), Either(*causal[:3], causal[4]),
+        changed("face"), changed("hair"), changed("skinArchitecture"),
+        changed("materialArchitecture"), changed("colourArchitecture"))
     within = Both(Q("ge", V("core"), C(3)), any_of(REGIME),
         Q("ge", V("macro"), C(4)), any_of(CENTRAL),
         Q("ge", Z("mul", V("fusion"), C(2)), Z("add", C(len(FUSION)), V("slots"))),
@@ -107,14 +114,14 @@ def phase_one_pair(descriptors, ordinary):
     observed = L([
         ("changed", outcomes), ("mirrorDistance", mirror), ("local", local),
         ("core", number(CENTRAL)), ("macro", _count(any_of(axis) for axis in MACRO)),
-        ("major", number(MAJOR)), ("fusion", Z("add", number(FUSION), interaction_changes)),
+        ("causal", _count(causal)), ("major", number(MAJOR)), ("fusion", Z("add", number(FUSION), interaction_changes)),
         ("severeClear", severe), ("localClear", T(V("local"), within, C(None)))],
         Merge(V("ordinary"), R(
             state=T(Both(V("severeClear"), Either({"op": "not", "value": V("local")}, V("localClear"))),
                 G(V("ordinary"), "/state"),
                 T(V("severeClear"), C("phase-one-sheet-divergence"), C("phase-one-severe-reuse"))),
             phaseOne=R(withinSheet=V("local"), macroDifferences=V("macro"), centralDifferences=V("core"),
-                fusionDifferences=V("fusion"), fusionColumns=Z("add", C(len(FUSION)), V("slots")),
+                fusionCoreDifferences=V("causal"), fusionDifferences=V("fusion"), fusionColumns=Z("add", C(len(FUSION)), V("slots")),
                 majorDifferences=V("major"), mirrorDistance=V("mirrorDistance"),
                 changed=V("changed"), severeReuseClear=V("severeClear"), sheetFloorClear=V("localClear")))))
     # An unobserved native result never supplies implicit zeroes, nor does it
@@ -126,7 +133,7 @@ def phase_one_pair(descriptors, ordinary):
         ("leftPairs", read("left", "pairInteractions")), ("rightPairs", read("right", "pairInteractions")),
         ("arity", arity("left")), ("slots", T(Q("gt", V("arity"), C(1)),
             Z("div", Z("mul", V("arity"), Z("sub", V("arity"), C(1))), C(2)), C(0)))],
-        T(Both(Q("gt", V("arity"), C(0)), Q("eq", V("arity"), arity("right")),
+        T(Both(Q("ge", V("arity"), C(2)), Q("eq", V("arity"), arity("right")),
             Q("eq", V("arity"), G(V("left"), "/effects")), Q("eq", V("arity"), G(V("right"), "/effects")),
             Q("eq", Len(V("source")), C(len(order))), Q("eq", Len(V("target")), C(len(order))),
             valid_pairs("leftPairs"), valid_pairs("rightPairs")), observed,
@@ -159,8 +166,11 @@ def phase_one_groups():
         Q("ne", G(pair, "/phaseOne", C(None)), C(None)), "edge")), C(3))
     clusters = Filter(G(V("sheet"), "/triples"), Both(measured, Either(same_strategy, repeated_fusion,
         Q("gt", Z("mul", Len(common_axes), C(2)), C(len(MAJOR))))), "triple")
-    matrix = Map(G(V("sheet"), "/members"), R(candidate=V("slot"),
-        values=G(At(V("measured"), V("slot")), "/values")), "slot")
+    # The compact native measurements, not the screenshot or selected
+    # winner, are the immutable input to the next related generation.
+    matrix = Map(G(V("sheet"), "/members"), L([("point", At(V("measured"), V("slot")))],
+        R(candidate=V("slot"), values=G(V("point"), "/values"), slots=G(V("point"), "/slots"),
+          effects=G(V("point"), "/effects"), nativeStateDigest=G(V("point"), "/nativeStateDigest"))), "slot")
     groups = Map(C(sheets), L([("clusters", clusters), ("rows", matrix),
         ("distinct", Len(Filter(G(V("sheet"), "/pairs"),
             Q("eq", G(pair, "/state"), C("distinct-under-native-metric")), "edge")))],
@@ -177,3 +187,39 @@ def phase_one_groups():
                   Q("eq", Len(V("pairs")), C(105))),
         L([("groups", groups)], R(dimensions=V("groups"), failures=failures)),
         R(dimensions=C([]), failures=List(R(code=C("phase-one-fifteen-required"), available=Len(V("measured"))))))
+
+
+def phase_one_history():
+    """Compare every new point to every authenticated prior point exactly once.
+
+    No all-vs-all retrieval cut-off, nearest-neighbour approximation or
+    cross-project exclusion. Older pairs have already been checked and
+    retained with the owning checkpoints. Only current slots are repairable.
+    """
+    prior = G(I(""), "/comparisonHistory", C([]))
+    event = L([("edge", Call("methodology.phase-one-distance", V("i"), Z("add", V("h"), C(15)),
+                         At(V("measured"), V("i")), V("priorPoint")))],
+        R(candidate=V("i"), previous=G(V("priorPoint"), "/origin"),
+          state=G(V("edge"), "/state"), distance=G(V("edge"), "/distance"),
+          witness=T(Q("eq", G(V("edge"), "/state"), C("distinct-under-native-metric")), C(None), V("edge"))))
+    # Keep one compact digest per current slot over its entire ordered cross
+    # row. Preserve actual measurements on failure for bounded repair.
+    row = L([("edges", Map(V("history"), L([("h", V("index"))], event), "priorPoint")),
+             ("failed", Filter(V("edges"), Q("ne", G(V("item"), "/witness"), C(None))))],
+        R(candidate=V("i"), observations=Len(V("edges")),
+          digest={"op": "digest", "domain": "Methodology-related-population-row/1", "value": V("edges")},
+          failures=Map(V("failed"), R(code=G(V("item"), "/state"), candidate=V("i"),
+              historical=G(V("item"), "/previous"), witness=G(V("item"), "/witness")))))
+    triangle = lambda n: T(Q("lt", n, C(2)), C(0), Z("div", Z("mul", n, Z("sub", n, C(1))), C(2)))
+    return L([("history", prior), ("priorCount", Len(V("history"))),
+              ("rows", Map(Range(C(0), Len(V("measured"))), row, "i")),
+              ("observations", Fold(V("rows"), C(0), Z("add", V("acc"), G(V("item"), "/observations")))),
+              ("failed", Fold(V("rows"), C([]), Concat(V("acc"), G(V("item"), "/failures")))),
+              ("count", Z("add", V("priorCount"), Len(V("measured"))))],
+        R(dimensions=List(R(descriptor=C("phase-one-related-history"),
+            priorCandidates=V("priorCount"), candidates=V("count"), observations=V("observations"),
+            required=Z("mul", V("priorCount"), Len(V("measured"))),
+            count=Z("sub", V("observations"), Len(V("failed"))), retainedPairs=triangle(V("priorCount")),
+            currentPairs=Len(V("pairs")), totalRequiredPairs=triangle(V("count")), rows=V("rows"),
+            state=T(Q("eq", Len(V("failed")), C(0)), C("native-coverage-satisfied"), C("insufficient-native-coverage")))),
+          failures=V("failed")))

@@ -2,6 +2,26 @@
 //! current-obligation reuse, actual K07 association CAS and final native sweep.
 use super::*;
 
+// A completed job is historical evidence, not continuing authority. A
+// withdrawn or disputed association can retain its old pointer, maintenance
+// and K01 bytes. Check the actual owner row, without falling back from an
+// external withdrawal to the local mirror's earlier retained target.
+fn current_association(row:&Value,external:bool,target:&Value,maintenance:&Value)->bool{
+    let source=if external{&row["sourceRecord"]["payload"]}else{row};
+    row.get("lifecycle").is_none_or(|v|v=="active")&&source.get("lifecycle").is_none_or(|v|v=="active")&&
+        source["associationStatus"]=="associated"&&target.is_object()&&source["character"]==*target&&
+        maintenance.is_object()&&source["maintenance"]==*maintenance
+}
+fn current_result(run:&str,item:&Value,result:&Value,target:&Value,record:&Value,taxonomy:&Value)->bool{
+    let row=&record["payload"];
+    result["run"]==run&&result["identity"]==item["identity"]&&result["sourceDigest"]==item["sourceDigest"]&&
+        result["status"]==item["status"]&&result["phase"]=="associated"&&result["entry"]==item["source"]["object"]&&
+        result["taxonomyNamespace"]==*taxonomy&&target["taxonomy"]==*taxonomy&&target["independentAuthority"]==true&&
+        target["canonicalIdentity"]==item["identity"]&&target["namespace"]==result["character"]["namespace"]&&
+        record["type"]=="taxonomy:candidate"&&record["id"]==result["entry"]&&row["identity"]==item["identity"]&&
+        current_association(row,result["externalAuthority"]==true,&result["character"],&result["maintenance"])
+}
+
 struct CollectionAdmission{owner:String,revision:String,path:PathBuf,scope:String,run:String,trust:TrustedKeys,now:u64}
 impl CollectionAdmission{
     fn new(session:&NativeSession,run:&Value)->Result<Self>{Ok(Self{owner:session.source.namespace().into(),revision:session.source.revision().into(),path:session.path.clone(),
@@ -315,6 +335,7 @@ impl NativeSession{
         let mut registration=trust_value(&worker.trust);for field in ["namespace","revision","object","manifestChunk"]{registration[field]=target[field].clone();}
         registration["path"]=context["targetAuthority"]["path"].clone();registration["signingKeyFile"]=context["targetAuthority"]["signingKeyFile"].clone();
         registration["edit"]=json!(true);registration["construct"]=json!(true);registration["registrationGrant"]=json!(true);registration["title"]=context["identity"].clone();
+        registration["expectedCharacterIdentity"]=context["identity"].clone();
         let registered=taxonomy.register_constructed(&registration,b,cancel.clone())?;
         if registered["namespace"]!=target["namespace"]||registered["revision"]!=target["revision"]||registered["object"]!=target["object"]{return Err("E_STALE: actual native K01 registration differs from the independently admitted publication".into());}
         let actual=taxonomy.source_at(operative::field(&target,"namespace")?,operative::field(&target,"revision")?)?;
@@ -333,7 +354,8 @@ impl NativeSession{
             "empiricalReleaseVerified":false});
         let mut external_receipt=Value::Null;
         let mut external_entry_revision=Value::Null;
-        let recovered=!external&&current["payload"]["character"]==target&&current["payload"]["maintenance"]==maintenance&&current["payload"]["attributes"]==attributes;
+        let recovered=!external&&current_association(&current["payload"],false,&target,&maintenance)&&
+            current["payload"]["attributes"]==attributes&&construction_facts(&current["payload"])?==construction_facts(entry)?;
         let revision=if external{
             let result=self.collection_external_association(configuration,call,&mut taxonomy,authority,snapshot_pending,&current,&target,&maintenance,b)?;
             if result["state"]!="associated"{return Ok(result);}
@@ -360,7 +382,10 @@ impl NativeSession{
             operative::field(&committed,"revision")?.to_owned()
         };
         let after=taxonomy.source.record("objects",id,b)?.ok_or("E_INCOMPLETE: actual post-publication canonical association")?;
-        if !external&&(after["payload"]["character"]!=target||after["payload"]["maintenance"]!=maintenance||after["payload"]["attributes"]!=attributes){return Err("E_INTEGRITY: actual canonical association differs from its independently admitted target and source record".into());}
+        if !current_association(&after["payload"],external,&target,&maintenance)||
+            (!external&&(after["payload"]["attributes"]!=attributes||construction_facts(&after["payload"])?!=construction_facts(entry)?)){
+            return Err("E_INTEGRITY: actual canonical association differs from its independently admitted target and source record".into());
+        }
         let body=json!({"run":context["run"],"identity":context["identity"],"sourceDigest":context["sourceDigest"],"requestDigest":context["requestDigest"],"status":status,"phase":"associated",
             "taxonomyNamespace":configuration["taxonomy"]["namespace"],"taxonomyRevision":revision,"entry":id,"entryRevision":after["payload"]["revision"],"character":target,
             "candidateSha256":state["candidate"]["candidateSha256"],"candidateBytes":state["candidate"]["candidateBytes"],"verification":state["review"],"verificationReceipt":state["reviewReceipt"],
@@ -558,8 +583,8 @@ impl NativeSession{
         let target=verify(&signed,self.source.namespace(),"native-collection-target",&self.trust,b)?;
         let(taxonomy,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
         let current=taxonomy.source.record("objects",operative::field(&result,"entry")?,b)?.ok_or("E_UNAVAILABLE: actual current canonical association")?;
-        if current["type"]!="taxonomy:candidate"||current["payload"]["identity"]!=identity||(if result["externalAuthority"]==true{super::external::associated_target(&current["payload"])}else{&current["payload"]["character"]})!=&result["character"]||
-            target["canonicalIdentity"]!=identity||target["namespace"]!=result["character"]["namespace"]{
+        if !current_result(id,&item,&result,&target,&current,&configuration["taxonomy"]["namespace"])||
+            construction_facts(&current["payload"])?!=construction_facts(&item["source"])?{
             return Err("E_STALE: this retained collection result no longer matches the current canonical association".into());
         }
         drop(taxonomy);drop(_memory);
@@ -569,6 +594,7 @@ impl NativeSession{
         for field in ["namespace","revision","object","manifestChunk"]{registration[field]=result["character"][field].clone();}
         registration["path"]=target["path"].clone();registration["signingKeyFile"]=target["signingKeyFile"].clone();
         registration["edit"]=json!(true);registration["construct"]=json!(true);registration["registrationGrant"]=json!(true);registration["title"]=json!(identity);
+        registration["expectedCharacterIdentity"]=json!(identity);
         let actual=self.register_constructed(&registration,b,cancel.clone())?;
         let mut response=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"identity":identity,
             "targetFile":actual,
@@ -635,12 +661,13 @@ impl NativeSession{
                 let result=verify(&item["result"],self.source.namespace(),"native-collection-result",&self.trust,b)?;
                 let signed=journal.collection_target(operative::field(&configuration["taxonomy"],"namespace")?,operative::field(item,"identity")?,b)?.ok_or("E_INCOMPLETE: retained actual canonical target authority")?;
                 let target=verify(&signed,self.source.namespace(),"native-collection-target",&self.trust,b)?;
+                if !current_result(id,item,&result,&target,&record,&configuration["taxonomy"]["namespace"]){return Ok(false);}
                 let mut trust=self.trust.as_ref().clone();let owner=NamespaceId::from_str(operative::field(&target,"namespace")?)?;let key=decode_hex::<32>(operative::field(&target,"publicKey")?)?;
                 if trust.revoked.contains(&key){return Err("E_REVOKED: final collection target owner".into());}trust.keys.entry(owner).or_default().insert(key);
                 let reader=memory::open_reader(Path::new(operative::field(&target,"path")?),None,false,&trust,0,b)?;
                 let(hash,size)=creator::store::digest_file(Path::new(operative::field(&target,"path")?),integer(&configuration["creator"],"maximumCandidateBytes")?,b)?;
-                result["obligationsComplete"]==true&&record["payload"]["identity"]==item["identity"]&&(if result["externalAuthority"]==true{super::external::associated_target(&record["payload"])}else{&record["payload"]["character"]})==&result["character"]&&
-                    (if result["externalAuthority"]==true{super::external::associated_maintenance(&record["payload"])}else{&record["payload"]["maintenance"]})==&result["maintenance"]&&
+                result["obligationsComplete"]==true&&result["requiredCompletenessObligation"]==configuration["completeObligation"]&&
+                    reader.manifest().manifest.exports.get("asterion.profile").is_some_and(|e|result["character"]["object"]==e.object.to_string())&&
                     reader.manifest().manifest.profile==Some(Profile::Knowledge(1))&&reader.manifest().manifest.namespace==owner&&reader.revision().to_string()==result["character"]["revision"]&&
                     reader.manifest().chunk_digest()?.to_string()==result["character"]["manifestChunk"]&&result["candidateSha256"]==hash&&result["candidateBytes"]==size
             }else{false};Ok(verified)})();
@@ -658,5 +685,26 @@ impl NativeSession{
             "sweep":{"revision":revision,"after":run["sweepAfter"],"traversed":traversed,"current":current,"verified":verified,"expected":entries},"counts":journal.collection_counts(id,b)?,
             "scope":"actual current canonical associations and independently admitted mandatory Character completeness witnesses","empiricalReleaseVerified":false});
         result["census"]=census;result["maintenanceRequired"]=json!(traversed&&current&&!complete);b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod current_association_tests{
+    use super::*;
+    #[test]fn historical_pointer_cannot_witness_a_disputed_retired_or_withdrawn_association(){
+        let target=json!({"namespace":"owner","revision":"exact","object":"profile"});
+        let maintenance=json!({"workDigest":"reviewed"});
+        let local=json!({"lifecycle":"active","associationStatus":"associated","character":target,"maintenance":maintenance});
+        assert!(current_association(&local,false,&target,&maintenance));
+        for state in ["conflicted","unknown","unassociated"]{
+            let mut disputed=local.clone();disputed["associationStatus"]=json!(state);
+            assert!(!current_association(&disputed,false,&target,&maintenance));
+        }
+        let mut retired=local.clone();retired["lifecycle"]=json!("retired");
+        assert!(!current_association(&retired,false,&target,&maintenance));
+        let mut mirror=local.clone();mirror["sourceRecord"]=json!({"payload":local});
+        assert!(current_association(&mirror,true,&target,&maintenance));
+        mirror["sourceRecord"]["payload"]["character"]=Value::Null;
+        assert!(!current_association(&mirror,true,&target,&maintenance));
     }
 }

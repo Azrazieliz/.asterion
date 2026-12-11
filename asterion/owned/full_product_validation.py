@@ -268,6 +268,8 @@ class FullProductValidation:
                 from .d16_theme_trials import (OUTPUT as D16_OUTPUT, freeze_route as d16_route,
                                                observe_trial as observe_d16, validate_session as validate_d16_session)
                 d16_theme = d16_route(request, frozen, task["truth"], budget)
+                from .wp03_visual_trials import freeze_d27, validate_d27_session, observe_d27
+                d27_theme = freeze_d27(request, frozen, task["truth"], budget)
                 from .d14_identification_trials import verify_d14_request
                 d14_attribution=verify_d14_request(request,frozen,task["truth"],budget)
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
@@ -428,7 +430,7 @@ class FullProductValidation:
                                     wp04_scenario, wp04_g02_geometry, wp04_occluded_character, wp04_short_layer, wp04_g02_retained,
                                     wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
-                                    wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme,
+                                    wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme, d27_theme,
                                     d17_released, d18_cutover, d18_portable, d23_theme_scope,
                                 )))
                             if needs_admitted_host and side in process_trials:
@@ -485,6 +487,8 @@ class FullProductValidation:
                                         validate_d11_session(session, d11_sound)
                                     if side == "candidate" and d16_theme is not None:
                                         validate_d16_session(session, d16_theme)
+                                    if side == "candidate" and d27_theme is not None:
+                                        validate_d27_session(session, d27_theme)
                                     if side == "candidate" and d06_drawing is not None:
                                         validate_d06_session(session, d06_drawing)
                                     if side == "candidate" and d02_drawing is not None:
@@ -915,6 +919,10 @@ class FullProductValidation:
                                       "sets": observe_visual_sets(result, request.get("visualSetObservations", {}).get(side, {}), task["truth"], budget),
                                       "radiometry": observe_radiometry(result, request.get("radiometricObservations", {}).get(side, {}), task["truth"], budget)}
                             retained.claim(visual)
+                            if side == "candidate" and d27_theme is not None:
+                                if primary != "theme":
+                                    fail("invalid_observation", "D27 requires its actual signed K03 publication owner")
+                                observe_d27(result, d27_theme, budget)
                             if created_witness is not None:
                                 if G11_OUTPUT in decoded.records:
                                     fail("invalid_observation", "An actual artifact cannot impersonate the independent G11 physical witness")

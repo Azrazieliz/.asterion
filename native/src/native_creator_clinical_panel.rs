@@ -61,24 +61,74 @@ fn has_atlas_marker(read:&Reader,marker:&Value)->Result<bool>{
 }
 
 impl NativeSession{
+    // Mobile hosts may re-open a retained pair after the authoring session
+    // ended. Cycle by exact signed pin; neither directory order nor mtime
+    // grants authority. A cursor only changes ordering. Hold one selection.
+    fn retained_clinical_panel(&self,work:&Work,owner:&str,parent:&str,after:&str,maximum:u64,
+            b:&mut Budget<'_>)->Result<Value>{
+        if !after.is_empty()&&(after.len()!=64||Digest::from_str(after)?.to_string()!=after){
+            return Err("E_TYPE: private study cursor must be an exact panel pin".into());
+        }
+        let mut selected:Option<(String,Value)>=None;
+        let mut entries=0u64;
+        let lift=b.limits.memory_bytes.min(self.available_memory()?).checked_sub(65536)
+            .ok_or("E_RESOURCE_EXHAUSTED: private atlas lookup")?;
+        for entry in std::fs::read_dir(&work.root)?{
+            b.check()?;b.charge(1024,0)?;entries+=1;
+            if entries>100_000{return Err("E_RESOURCE_EXHAUSTED: private Creator job frontier".into());}
+            let entry=entry?;
+            let name=entry.file_name();
+            let Some(pin)=name.to_str().and_then(|v|v.strip_prefix("clinical-panel-"))
+                    .and_then(|v|v.strip_suffix(".asterion")) else{continue};
+            if pin.len()!=64||!pin.bytes().all(|v|v.is_ascii_hexdigit()&&!v.is_ascii_uppercase()){continue;}
+            if selected.as_ref().is_some_and(|(old,_)|(old.as_str()<=after,old.as_str())<=(pin<=after,pin)){continue;}
+            if !entry.file_type()?.is_file()||entry.metadata()?.len()>maximum{
+                return Err("E_PERMISSION: private clinical child must be an ordinary bounded file".into());
+            }
+            let read=b.with_memory_cap(lift,|b|memory::open_reader(&entry.path(),None,false,&self.trust,0,b))?;
+            let manifest=&read.manifest().manifest;
+            // Keep historical pre-atlas revisions intact, never project
+            // them under the newer two-view presentation contract.
+            if crate::native_construct::clinical_draft(manifest).is_none()||
+                manifest.parents!=vec![Digest::from_str(parent)?]{continue;}
+            let id=study_id(owner,pin,"panel")?;
+            if read.authority()!=AuthorityState::Authorized||manifest.namespace.to_string()!=owner||
+                !has_atlas_marker(&read,&atlas_marker(&id,pin,parent))?{
+                return Err("E_INTEGRITY: private clinical atlas locator and parent differ".into());
+            }
+            selected=Some((pin.to_owned(),json!({"panelPin":pin,"object":id,
+                "revision":read.revision().to_string(),"manifestChunk":read.manifest().chunk_digest()?.to_string(),
+                "candidateBytes":read.commit().committed_end})));
+        }
+        selected.map(|(_,v)|v).ok_or_else(||"E_PENDING: no signed private pair has been retained for this Character yet.".into())
+    }
+
     // Reopen exactly the child under its frozen job. This is inspection,
     // not enrollment. No request path, independent verdict or write key.
     pub(super) fn preview_clinical_panel(&mut self,work:&Work,configuration:&Value,state:&Value,q:&Value,
             b:&mut Budget<'_>)->Result<Value>{
-        let pinning=&q["clinicalPanel"];
+        let requested=&q["clinicalPanel"];
+        let cursor=requested.get("retainedAfter");
         let candidate=&state["candidate"];
         let owner=operative::field(candidate,"namespace")?;
         let parent=operative::field(candidate,"revision")?;
         let root=Path::new(operative::field(candidate,"candidateFile")?);
         if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
-                "method"|"operation"|"job"|"clinicalPanel"|"budget"|"maximumReplyBytes")))||
-            pinning.as_object().is_none_or(|fields|fields.len()!=6)||
+                "method"|"operation"|"job"|"clinicalPanel"|"consumerRevision"|"budget"|"maximumReplyBytes")))||
+            requested.as_object().is_none_or(|fields|fields.len()!=if cursor.is_some(){1}else{6})||
             configuration["privateClinicalPanelStageGrant"]!=true||configuration["privateClinicalStudyGrant"]!=true||
             state["publication"]["published"]==true||candidate["state"]!="private_unpublished_candidate"||
             candidate["profile"]!="K01"||root.parent()!=Some(work.root.as_path())||
             target(configuration,&state["request"])?["namespace"]!=owner||owner==self.source.namespace(){
             return Err("E_PERMISSION: private clinical preview requires the unchanged unpublished owner job".into());
         }
+        let maximum=configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: signed clinical preview extent")?;
+        let located;
+        let pinning=if let Some(after)=cursor{
+            located=self.retained_clinical_panel(work,owner,parent,
+                after.as_str().ok_or("E_TYPE: private atlas cursor")?,maximum,b)?;
+            &located
+        }else{requested};
         let pin=operative::field(pinning,"panelPin")?;
         let revision=operative::field(pinning,"revision")?;
         if Digest::from_str(pin)?.to_string()!=pin||Digest::from_str(revision)?.to_string()!=revision{
@@ -90,9 +140,8 @@ impl NativeSession{
             Path::new(operative::field(target(configuration,&state["request"])?,"path")?)==path.as_path(){
             return Err("E_AUTHORITY: private clinical preview must remain in this job".into());
         }
-        let maximum=configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: signed clinical preview extent")?;
         let (hash,size)=store::digest_file(&path,maximum,b)?;
-        if pinning["candidateSha256"]!=hash||pinning["candidateBytes"]!=size{
+        if (cursor.is_none()&&pinning["candidateSha256"]!=hash)||pinning["candidateBytes"]!=size{
             return Err("E_STALE: private clinical preview bytes changed".into());
         }
         self.candidate_preview=None;
@@ -115,7 +164,9 @@ impl NativeSession{
         }
         let result=json!({"namespace":owner,"revision":revision,"object":candidate["object"],"profile":"K01",
             "hostView":true,"privateCandidate":true,"readOnly":true,"published":false,
-            "privateClinicalPanel":id,"canonicalMutation":false,"empiricalAcceptance":false});
+            "privateClinicalPanel":id,"clinicalParent":parent,"canonicalMutation":false,"empiricalAcceptance":false,
+            "preview":{"object":id,"panelPin":pin,"candidateSha256":hash,"candidateBytes":size,
+                "revision":revision,"manifestChunk":pinning["manifestChunk"]}});
         b.output(&result)?;b.check()?;
         drop(reservation);self.candidate_preview=Some(Box::new(child));Ok(result)
     }

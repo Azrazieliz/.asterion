@@ -1233,6 +1233,22 @@ fn image_pick(snapshot:&Value,q:&Value,grant:&media::Grant<'_>,state:&mut Value,
             "point":point,"coordinateSpace":"parent-image-pixels","projection":q["studyProjection"]});
         return Ok(json!({"selection":state["selected"],"state":"actual-native-pass-point","feature":Value::Null}));
     }
+    if snapshot["objects"][id]["type"]=="character:unaccepted-native-clinical-view"{
+        // Neither the E01 paint role nor a generated region's proposed
+        // feature is an enrolled K01 landmark. Still permit full native
+        // point inspection in both imagePick and object-frame resultPick.
+        if native["width"].as_f64()!=Some(extent[0])||native["height"].as_f64()!=Some(extent[1]){
+            return Err("E_STALE: clinical pixel selection requires the actual retained canvas".into());
+        }
+        if state["selected"]["object"]!=id{
+            state["palettePage"]=json!(0);state["legendPage"]=json!(0);state["detailPane"]=json!("representation");
+            state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);state["imageZoom"]=json!(1.);
+        }
+        state["selected"]=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],
+            "point":point,"coordinateSpace":native["frame"],"feature":null});
+        return Ok(json!({"selection":state["selected"],"state":"unaccepted-clinical-study-point",
+            "canonicalMutation":false,"matches":[]}));
+    }
     let bindings=image_bindings(snapshot,id,native,grant)?;
     let binding_bytes=bindings.iter().try_fold((bindings.capacity()as u64)*std::mem::size_of::<Value>()as u64,|sum,value|->Result<u64>{sum.checked_add(value_memory(&[value])?).ok_or_else(||"E_LIMIT: image binding retention".into())})?;
     let _bindings=grant.hold(binding_bytes.checked_mul(2).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: image pick projection memory")?)?;
@@ -1463,10 +1479,6 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
         "imagePick"=>{
             let child=q["object"].as_str().ok_or("E_TYPE: illustration object")?;
             let pair=paired_asset(snapshot,q,child,"illustration",grant)?;
-            if object(snapshot,child)?["type"]=="character:unaccepted-native-clinical-view"&&state["selected"]["object"]!=child{
-                state["palettePage"]=json!(0);state["legendPage"]=json!(0);state["detailPane"]=json!("representation");
-                state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);state["imageZoom"]=json!(1.);
-            }
             let mut result=image_pick(snapshot,q,grant,state,c)?;
             if let Some(pair)=pair.filter(|_|result["selection"].is_object()){
                 result["pairedAsset"]=json!(pair);

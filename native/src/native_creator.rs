@@ -232,10 +232,15 @@ fn summary(state:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
             "completedMechanisms":state["mechanismSearch"]["entries"].as_object().map(|rows|rows.values().filter(|row|row["checkpoint"]["state"]=="ready").count()).unwrap_or(0),
             "latestReceipt":state["discoveryReceipt"]},
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
+    if !published&&state["candidate"]["state"]=="private_unpublished_candidate"&&state["candidate"]["profile"]=="K01"&&
+        configuration["privateClinicalPanelStageGrant"]==true&&configuration["privateClinicalStudyGrant"]==true{
+        result["privateClinicalInspectionGranted"]=json!(true);
+    }
     if !published&&state["candidate"]["privateClinicalDraft"]==true{
         let source=&state["candidate"];
         result["privateClinicalSource"]=json!({"namespace":source["namespace"],"revision":source["revision"],
-            "manifestChunk":source["manifestChunk"],"object":source["object"],"nativeProfileValid":false,"published":false});
+            "manifestChunk":source["manifestChunk"],"object":source["object"],"nativeProfileValid":false,"published":false,
+            "candidateSha256":source["candidateSha256"],"candidateBytes":source["candidateBytes"]});
     }
     if !draining&&state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
     if let Some(evidence)=direct_e08_evidence_receipt(state,configuration,b)?{result["directConstructionLineage"]=evidence;}
