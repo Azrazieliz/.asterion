@@ -15,7 +15,8 @@ pub(super) struct Frames{
     next_sample:u64,next_ordinal:u64,strategy:Option<bool>,fixed_size:Option<usize>,
     packet_limit:usize,total_limit:u64,
 }
-pub(super) struct Span{pub(super) offset:usize,pub(super) bytes:usize,pub(super) sample:u64,pub(super) frames:usize}
+pub(super) struct Span{pub(super) offset:usize,pub(super) bytes:usize,pub(super) sample:u64,pub(super) frames:usize,
+    subframes_at:usize,assignment:u8,pre_subframe_crc:u16,frame_crc:u16}
 
 impl Frames{
     pub(super) fn open(source:&mut impl ImageByteSource,profile:Profile,b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -55,6 +56,10 @@ impl Frames{
             next_sample:0,next_ordinal:0,strategy:None,fixed_size:None,packet_limit:profile.packet_bytes,total_limit})
     }
     pub(super) fn clock(&self)->(u32,Option<u64>){(self.rate,self.samples)}
+    pub(super) fn wide_stereo(&self)->Option<(u32,[u8;16],Option<u64>)>{
+        (self.precision==32&&self.channel_count==2).then(||
+            (self.rate,self.stream_info[18..34].try_into().expect("fixed STREAMINFO MD5"),self.samples))
+    }
     pub(super) fn next(&mut self,source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Span>>{
         if source.len()!=self.length{return Err("E_INTEGRITY: raw FLAC resource extent changed".into());}
         if self.cursor==self.length{
@@ -65,7 +70,7 @@ impl Frames{
         }
         let start=self.cursor;
         let limit=start.saturating_add(self.packet_limit).min(self.length);
-        let (end,variable,frames)=b.with_live_scope(|b|{
+        let (end,variable,frames,subframes_at,assignment,pre_subframe_crc,frame_crc)=b.with_live_scope(|b|{
             b.reserve(u64::try_from(QUANTUM)?+512)?;
             let mut reader=Walker{source,b,c,pos:start,limit,buf:[0;QUANTUM],buf_start:start,buf_len:0,
                 curr:0,waiting:0,crc8:0,crc16:0};
@@ -95,8 +100,8 @@ impl Frames{
                 14=>u32::try_from(reader.take(16)?)?*10,_=>return Err("E_MEDIA: reserved raw FLAC sample rate".into())
             };
             let bits=match (description>>1)&7{
-                0=>self.precision,1=>8,2=>12,4=>16,5=>20,6=>24,
-                _=>return Err("E_CAPABILITY: raw FLAC sample precision unsupported by pinned decoder".into())
+                0=>self.precision,1=>8,2=>12,4=>16,5=>20,6=>24,7 if self.wide_stereo().is_some()=>32,
+                _=>return Err("E_CAPABILITY: raw FLAC sample precision unsupported by admitted decoder".into())
             };
             let assignment=(description>>4)&15;
             let channels=match assignment{0..=7=>usize::try_from(assignment)?+1,8..=10=>2,
@@ -104,24 +109,18 @@ impl Frames{
             if frames>self.max_block||rate!=self.rate||bits!=self.precision||channels!=self.channel_count{
                 return Err("E_INTEGRITY: raw FLAC frame conflicts with admitted stream geometry".into());
             }
-            // The pinned implementation decorrelates in i32; 32-bit
-            // stereo can need a 33-bit side sample and wider mid/side
-            // intermediates. Leave that independent decoder obligation
-            // open rather than invoking a narrowing or overflowing path.
-            if bits==32&&assignment>=8{
-                return Err("E_CAPABILITY: exact raw FLAC 32-bit stereo decorrelation is not admitted".into());
-            }
             let crc=reader.crc8;
             if reader.take(8)?!=u64::from(crc){return Err("E_INTEGRITY: raw FLAC frame header CRC".into());}
+            let subframes_at=reader.pos;let pre_subframe_crc=reader.crc16;
             for channel in 0..channels{
                 let side=(assignment==8||assignment==10)&&channel==1||assignment==9&&channel==0;
-                subframe(&mut reader,frames,bits+usize::from(side))?;
+                subframe(&mut reader,frames,bits+usize::from(side),None)?;
             }
             let padding=reader.waiting;
             if reader.take(usize::from(padding))?!=0{return Err("E_INTEGRITY: raw FLAC frame padding".into());}
             let crc=reader.crc16;
             if reader.take(16)?!=u64::from(crc){return Err("E_INTEGRITY: raw FLAC frame footer CRC".into());}
-            Ok((reader.pos,variable,frames))
+            Ok((reader.pos,variable,frames,subframes_at,u8::try_from(assignment)?,pre_subframe_crc,crc))
         })?;
         let last=end==self.length;
         if !last&&frames<self.min_block{return Err("E_CLOCK: short nonfinal raw FLAC frame".into());}
@@ -135,7 +134,7 @@ impl Frames{
             .ok_or("E_BUDGET: raw FLAC full decoded sample clock")?;
         self.next_ordinal=self.next_ordinal.checked_add(1).ok_or("E_LIMIT: raw FLAC frame ordinal")?;
         self.cursor=end;self.strategy=Some(variable);
-        Ok(Some(Span{offset:start,bytes:end-start,sample,frames}))
+        Ok(Some(Span{offset:start,bytes:end-start,sample,frames,subframes_at,assignment,pre_subframe_crc,frame_crc}))
     }
 }
 
@@ -194,38 +193,135 @@ fn sequence(r:&mut Walker<'_, '_, '_,impl ImageByteSource>)->Result<u64>{
     let minimum=[0,0,1<<7,1<<11,1<<16,1<<21,1<<26,1<<31][n as usize];
     if value<minimum{return Err("E_MEDIA: raw FLAC ordinal is not shortest form".into());}Ok(value)
 }
-fn subframe(r:&mut Walker<'_, '_, '_,impl ImageByteSource>,frames:usize,width:usize)->Result<()>{
+fn signed(r:&mut Walker<'_, '_, '_,impl ImageByteSource>,width:usize)->Result<i64>{
+    if width==0{return Ok(0);}
+    let bits=r.take(width)?;
+    let v=i64::try_from(bits)?;
+    Ok(if bits&(1u64<<(width-1))!=0{v-(1i64<<width)}else{v})
+}
+fn fit_signed(value:i64,precision:usize)->Result<i64>{
+    let half=1i64<<(precision-1);
+    if value < -half||value>=half{return Err("E_INTEGRITY: raw FLAC reconstructed sample exceeds actual precision".into());}
+    Ok(value)
+}
+fn subframe(r:&mut Walker<'_, '_, '_,impl ImageByteSource>,frames:usize,width:usize,mut out:Option<&mut [i64]>)->Result<()>{
     if r.take(1)?!=0{return Err("E_MEDIA: raw FLAC subframe padding".into());}
     let ty=r.take(6)?;
     let wasted=if r.take(1)?!=0{usize::try_from(r.unary(u64::try_from(width.saturating_sub(2))?)?)?+1}else{0};
-    let width=width.checked_sub(wasted).filter(|n|(1..=32).contains(n))
+    let width=width.checked_sub(wasted).filter(|n|(1..=33).contains(n))
         .ok_or("E_CAPABILITY: raw FLAC signed subframe precision")?;
     let mul=|a:usize,z:usize|a.checked_mul(z).ok_or("E_LIMIT: raw FLAC subframe extent");
     let order=match ty{
-        0=>return r.skip(width),1=>return r.skip(mul(frames,width)?),
+        0=>{let sample=signed(r,width)?;if let Some(values)=out{values.fill(sample*(1i64<<wasted));}return Ok(());},
+        1=>{if let Some(values)=out{
+            for value in values{*value=signed(r,width)?*(1i64<<wasted);}
+        }else{r.skip(mul(frames,width)?)?;}return Ok(());},
         n@8..=12=>usize::try_from(n-8)?,
         n@32..=63=>usize::try_from(n-31)?,
         _=>return Err("E_MEDIA: reserved raw FLAC subframe type".into())
     };
     if order>frames{return Err("E_MEDIA: raw FLAC predictor exceeds actual block sample count".into());}
-    r.skip(mul(order,width)?)?;
+    if let Some(values)=out.as_deref_mut(){
+        for value in &mut values[..order]{*value=signed(r,width)?;}
+    }else{r.skip(mul(order,width)?)?;}
+    let mut coefficients=[0i64;32];
+    let mut shift=0u32;
     if ty>=32{
         let coeff=usize::try_from(r.take(4)?)?+1;
         if coeff==16{return Err("E_MEDIA: raw FLAC LPC coefficient precision".into());}
-        if r.take(5)?&16!=0{return Err("E_CAPABILITY: pinned FLAC decoder does not admit negative LPC shift".into());}
-        r.skip(mul(coeff,order)?)?;
+        let shift_code=r.take(5)?;
+        if shift_code&16!=0{return Err("E_CAPABILITY: admitted FLAC decoder does not accept negative LPC shift".into());}
+        shift=u32::try_from(shift_code)?;
+        if out.is_some(){
+            for value in &mut coefficients[..order]{*value=signed(r,coeff)?;}
+        }else{r.skip(mul(coeff,order)?)?;}
+    }else if out.is_some(){
+        let fixed:&[i64]=match order{0=>&[],1=>&[1],2=>&[2,-1],3=>&[3,-3,1],4=>&[4,-6,4,-1],
+            _=>return Err("E_INVARIANT: admitted fixed FLAC predictor".into())};
+        coefficients[..order].copy_from_slice(fixed);
     }
     let rice=match r.take(2)?{0=>4,1=>5,_=>return Err("E_MEDIA: reserved raw FLAC residual mode".into())};
     let partitions=1usize<<r.take(4)?;
     let count=frames/partitions;
     if count==0||count*partitions!=frames||order>count{return Err("E_MEDIA: raw FLAC residual partitions".into());}
+    let mut at=order;
     for i in 0..partitions{
         let n=if i==0{count-order}else{count};let k=r.take(rice)?;
         if k==(1u64<<rice)-1{
-            let escape=usize::try_from(r.take(5)?)?;r.skip(mul(n,escape)?)?;
+            let escape=usize::try_from(r.take(5)?)?;
+            if let Some(values)=out.as_deref_mut(){
+                for value in &mut values[at..at+n]{*value=signed(r,escape)?;}
+            }else{r.skip(mul(n,escape)?)?;}
         }else{
-            for _ in 0..n{r.unary(u64::from(u32::MAX)>>k)?;r.skip(usize::try_from(k)?)?;}
+            for j in 0..n{
+                let q=r.unary(u64::from(u32::MAX)>>k)?;
+                let low=r.take(usize::try_from(k)?)?;
+                let folded=(q<<k)|low;
+                if folded==u64::from(u32::MAX){return Err("E_INTEGRITY: raw FLAC residual excludes i32 minimum".into());}
+                if let Some(values)=out.as_deref_mut(){
+                    values[at+j]=i64::try_from(folded>>1)? ^ -i64::try_from(folded&1)?;
+                }
+            }
         }
+        at+=n;
+    }
+    if let Some(values)=out{
+        for i in order..frames{
+            let mut prediction=0i64;
+            for j in 0..order{
+                prediction=prediction.checked_add(values[i-j-1].checked_mul(coefficients[j])
+                    .ok_or("E_LIMIT: wide FLAC predictor product")?).ok_or("E_LIMIT: wide FLAC predictor sum")?;
+            }
+            let sample=(prediction>>shift).checked_add(values[i]).ok_or("E_LIMIT: wide FLAC predicted sample")?;
+            values[i]=fit_signed(sample,width)?;
+        }
+        for value in values{*value*=1i64<<wasted;}
     }
     Ok(())
+}
+
+/// Reconstruct only proved 32-bit stereo frames. The existing pinned
+/// decoder keeps every other admitted shape. Stereo intermediates stay
+/// in i64 through the final independent signed i32 conversion.
+pub(super) fn wide_frame(source:&mut impl ImageByteSource,span:&Span,rate:u32,b:&mut Budget,c:&AtomicBool)
+    ->Result<(symphonia::core::audio::AudioBuffer<i32>,u64)>{
+    use symphonia::core::audio::{AudioBuffer,Channels,Signal,SignalSpec};
+    let reservation=u64::try_from(span.frames)?.checked_mul(24).and_then(|n|n.checked_add(1024))
+        .ok_or("E_LIMIT: admitted wide FLAC planar storage")?;
+    b.reserve(reservation)?;
+    b.charge(u64::try_from(span.frames)?.checked_mul(144).ok_or("E_LIMIT: wide FLAC reconstruction work")?,c)?;
+    let mut left=Vec::new();let mut right=Vec::new();
+    left.try_reserve_exact(span.frames)?;left.resize(span.frames,0i64);
+    right.try_reserve_exact(span.frames)?;right.resize(span.frames,0i64);
+    let finish=span.offset.checked_add(span.bytes).ok_or("E_LIMIT: proved FLAC span")?;
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(QUANTUM)?+512)?;
+        let mut reader=Walker{source,b,c,pos:span.subframes_at,limit:finish,buf:[0;QUANTUM],
+            buf_start:span.subframes_at,buf_len:0,curr:0,waiting:0,crc8:0,crc16:span.pre_subframe_crc};
+        subframe(&mut reader,span.frames,if span.assignment==9{33}else{32},Some(&mut left))?;
+        subframe(&mut reader,span.frames,if matches!(span.assignment,8|10){33}else{32},Some(&mut right))?;
+        let padding=reader.waiting;
+        if reader.take(usize::from(padding))?!=0||reader.pos.checked_add(2)!=Some(finish){
+            return Err("E_INTEGRITY: wide FLAC decoding differs from proved frame boundary".into());
+        }
+        if reader.crc16!=span.frame_crc||reader.take(16)?!=u64::from(span.frame_crc){
+            return Err("E_INTEGRITY: wide FLAC changed after its bounded frame proof".into());
+        }
+        Ok(())
+    })?;
+    let mut decoded=AudioBuffer::<i32>::new(u64::try_from(span.frames)?,
+        SignalSpec::new(rate,Channels::FRONT_LEFT|Channels::FRONT_RIGHT));
+    decoded.render_reserved(Some(span.frames));
+    let (a,z)=decoded.chan_pair_mut(0,1);
+    for (i,(x,y)) in left.into_iter().zip(right).enumerate(){
+        if i%1024==0{b.charge(0,c)?;}
+        let (l,r)=match span.assignment{
+            1=>(x,y),8=>(x,x-y),9=>(x+y,y),
+            10=>{let mid=(x<<1)|(y&1);((mid+y)>>1,(mid-y)>>1)},
+            _=>return Err("E_INTEGRITY: proved wide FLAC is not stereo".into()),
+        };
+        a[i]=i32::try_from(l).map_err(|_|"E_INTEGRITY: wide FLAC left sample overflow")?;
+        z[i]=i32::try_from(r).map_err(|_|"E_INTEGRITY: wide FLAC right sample overflow")?;
+    }
+    Ok((decoded,reservation))
 }

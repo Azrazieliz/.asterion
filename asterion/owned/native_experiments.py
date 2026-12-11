@@ -1591,11 +1591,14 @@ class NativeExperimentSession:
                         observation={"operation":"independent_signed_equipment_objects",
                                      "implementation":"asterion.independent-python-reader/1"}
                     elif kind == "d19SignedReplacement":
-                        if set(step)!={"id","kind","file","operation"} or role!="animation" or self.primary!=role:
+                        fields={"id","kind","file","operation"}
+                        historical=step.get("historicalRole")
+                        if (set(step) not in (fields,fields|{"historicalRole"}) or role!="animation" or self.primary!=role
+                                or ("historicalRole" in step and (historical!="historical-reopen" or historical not in fixed))):
                             fail("invalid_experiment", "D19 signed read cannot substitute another host file or authority")
                         from .wp04_d19_signed_replacement import observe_signed_replacement
                         result=observe_signed_replacement(self.paths,self.revisions,self.files,step["operation"],
-                            self.budget,self.grant.read_bytes,deadline)
+                            self.budget,self.grant.read_bytes,deadline,historical_role=historical)
                         observation={"operation":"independent_signed_export_replacement",
                                      "implementation":"asterion.independent-python-reader/1"}
                     elif kind == "threeReaders":

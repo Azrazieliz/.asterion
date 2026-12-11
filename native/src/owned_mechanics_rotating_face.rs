@@ -42,6 +42,21 @@ fn parts<'a>(point:[&'a Value;3],b:&mut Budget,c:&AtomicBool)->Result<Parts<'a>>
     }
     Ok((matrix,translation,local))
 }
+/// For automatic nomination, determine eligibility from the actual original
+/// material offset, not the current world point (which could lie on a
+/// different axis after the common carrier moves).
+pub(super) fn off_axis_original_rotor_corner(point:[&Value;3],axis:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if axis>=3{return Err("E_BINDING: actual original local rotor axis".into());}
+    let (_,_,local)=parts(point,b,c)?;
+    let (_,_,offset)=parts(local,b,c)?;
+    let mut off_axis=false;
+    for (i,term) in offset.into_iter().enumerate(){
+        b.charge(16,c)?;
+        let value=if term["op"]=="constant"{super::real(&term["value"])?}else{super::real(term)?};
+        off_axis|=i!=axis&&value!=0.;
+    }
+    Ok(off_axis)
+}
 fn prescribed(e:&Value,depth:usize,limits:[usize;2],count:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     b.charge(8,c)?;
     *count=count.checked_add(1).ok_or("E_LIMIT: rotating carrier angle source extent")?;
@@ -92,26 +107,48 @@ pub(super) fn focal_world_target<'a>(shift:[&'a Value;3],anchor:[&Value;3])->Res
     }
     Ok(target)
 }
-fn verify_anchor_recenter(body:[[&Value;3];3],shift:[&Value;3],anchor:[&Value;3],b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
+/// Reopen the exact original anchor compensation. A different material
+/// corner can use the same world pose but cannot claim the compensated
+/// pivot just because its sampled projection is close.
+fn exact_recenter<'a>(body:[[&Value;3];3],shift:[&'a Value;3],anchor:[&Value;3],b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<([f64;3],[&'a Value;3])>>{
     let mut original=[0.;3];
     for (i,value) in anchor.into_iter().enumerate(){
         original[i]=if value["op"]=="constant"{super::real(&value["value"])?}else{super::real(value)?};
     }
-    if original==[0.;3]{return Ok(original);}
+    if original==[0.;3]{return Ok(Some((original,shift)));}
+    let mut target=shift;
     for i in 0..3{
-        let parent=super::collision::transform_args(shift[i],"sub",2).ok_or("E_BINDING: actual body-origin recenter equation")?;
-        let terms=super::collision::transform_args(&parent[1],"add",3).ok_or("E_BINDING: actual rotated material anchor sum")?;
+        let Some(parent)=super::collision::transform_args(shift[i],"sub",2)else{return Ok(None);};
+        let Some(terms)=super::collision::transform_args(&parent[1],"add",3)else{return Ok(None);};
         for k in 0..3{
-            let pair=super::collision::transform_args(&terms[k],"mul",2).ok_or("E_BINDING: actual rotated material anchor factor")?;
+            let Some(pair)=super::collision::transform_args(&terms[k],"mul",2)else{return Ok(None);};
             let extent=super::held(&terms[k],b,c)?.checked_add(super::held(body[i][k],b,c)?)
                 .and_then(|v|v.checked_add(32)).ok_or("E_LIMIT: actual original material anchor binding")?;
             b.charge(extent,c)?;
-            if &pair[0]!=body[i][k]||&pair[1]!=anchor[k]{
-                return Err("E_BINDING: actual body compensation must apply the same rotation to exactly its original signed contact vertex".into());
-            }
+            if &pair[0]!=body[i][k]||&pair[1]!=anchor[k]{return Ok(None);}
+        }
+        target[i]=&parent[0];
+    }
+    Ok(Some((original,target)))
+}
+fn verify_anchor_recenter(body:[[&Value;3];3],shift:[&Value;3],anchor:[&Value;3],b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
+    exact_recenter(body,shift,anchor,b,c)?.map(|(offset,_)|offset)
+        .ok_or_else(||"E_BINDING: actual body compensation must apply the same rotation to exactly its original signed contact vertex".into())
+}
+pub(super) fn independently_recentered_original_corner(points:[[&Value;3];6],b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    let (support,origin,_)=parts(points[3],b,c)?;
+    let mut result=None;
+    for (corner,point) in points[..3].iter().copied().enumerate(){
+        let (body,shift,offset)=parts(point,b,c)?;
+        let Some((_,target))=exact_recenter(body,shift,offset,b,c)?else{continue;};
+        if target.iter().any(|value|super::collision::transform_args(value,"add",4).is_none()){continue;}
+        let (pivot,delta,_)=parts(target,b,c)?;
+        if equal_frame(support,origin,pivot,delta,b,c)?&&result.replace(corner).is_some(){
+            return Ok(None); // ambiguity is not an authoritative focal choice
         }
     }
-    Ok(original)
+    Ok(result)
 }
 impl<'a> Carrier<'a>{
     pub fn read(points:[[&'a Value;3];6],chart:Chart,point_side:usize,focal:usize,program:&Value,

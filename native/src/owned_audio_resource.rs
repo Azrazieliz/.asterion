@@ -8,8 +8,8 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::io::{self,Read,Seek,SeekFrom};
 use std::sync::{atomic::AtomicBool,mpsc};
-use symphonia::core::{audio::{AudioBuffer,AudioBufferRef,Signal},conv::IntoSample,sample::Sample,codecs::{CodecParameters,Decoder,DecoderOptions,CODEC_TYPE_FLAC,CODEC_TYPE_NULL},errors::Error,
-    formats::{FormatOptions,Packet},io::{MediaSource,MediaSourceStream},meta::{Limit,MetadataOptions},
+use symphonia::core::{audio::{AsAudioBufferRef,AudioBuffer,AudioBufferRef,Channels,Signal},conv::IntoSample,sample::Sample,codecs::{CodecParameters,Decoder,DecoderOptions,CODEC_TYPE_FLAC,CODEC_TYPE_NULL},errors::Error,
+    formats::{FormatOptions,Packet},io::{MediaSource,MediaSourceStream,Monitor},checksum::Md5,meta::{Limit,MetadataOptions},
     probe::{Hint,Probe},units::TimeBase};
 
 fn positive(v:&Value,key:&str)->Result<u64>{v[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: explicit bounded audio {key}").into())}
@@ -289,7 +289,7 @@ fn visit_decoded_packet(decoded:AudioBufferRef<'_>,c:&AtomicBool,
     }
 }
 
-struct ProjectedPacket{packet:Packet,reservation:u64,frames:Option<usize>}
+struct ProjectedPacket{packet:Packet,reservation:u64,frames:Option<usize>,wide_pcm:Option<AudioBuffer<i32>>}
 struct ProjectionClock{
     id:u32,declared_frames:Option<u64>,time_base:Option<TimeBase>,start_timestamp:u64,channel_mask:Option<u32>,
     delay:Option<u32>,padding:Option<u32>,implementation:&'static str,
@@ -330,12 +330,12 @@ fn decode_compressed(source:RangeSource,media_start:u64,mime:&str,profile:Profil
     let clock=admitted_projection(selected.id,&selected.codec_params,profile,"authenticated-range-symphonia-packet-window")?;
     let mut options=DecoderOptions::default();options.verify=true;
     let decoder=symphonia::default::get_codecs().make(&selected.codec_params,&options)?;
-    project_audio(decoder,clock,profile,window,sha,b,c,|_,_|{
+    project_audio(Some(decoder),None,clock,profile,window,sha,b,c,|_,_|{
         let packet=match format.next_packet(){Ok(v)=>v,
             Err(Error::IoError(e)) if e.kind()==io::ErrorKind::UnexpectedEof=>return Ok(None),
             Err(e)=>return Err(format!("E_MEDIA: original audio packet {e}").into())};
         format.metadata().skip_to_latest();
-        Ok(Some(ProjectedPacket{packet,reservation:0,frames:None}))
+        Ok(Some(ProjectedPacket{packet,reservation:0,frames:None,wide_pcm:None}))
     })
 }
 
@@ -344,6 +344,19 @@ fn decode_raw_flac(source:&mut impl ImageByteSource,profile:Profile,window:Optio
     use symphonia::default::codecs::FlacDecoder;
     if track.is_some_and(|n|n!=0){return Err("E_NOT_FOUND: actual raw FLAC track".into());}
     let mut framed=raw_flac::Frames::open(source,profile,b,c)?;
+    if let Some((rate,md5,declared_frames))=framed.wide_stereo(){
+        let clock=ProjectionClock{id:0,declared_frames,time_base:Some(TimeBase::new(1,rate)),start_timestamp:0,
+            channel_mask:Some((Channels::FRONT_LEFT|Channels::FRONT_RIGHT).bits()),delay:None,padding:None,
+            implementation:"authenticated-range-native-flac-wide-stereo-proof"};
+        return project_audio(None,Some(md5),clock,profile,window,sha,b,c,|b,c|{
+            let Some(span)=framed.next(source,b,c)?else{return Ok(None);};
+            let (decoded,reservation)=raw_flac::wide_frame(source,&span,rate,b,c)?;
+            // No encoded packet allocation or pinned i32 stereo
+            // arithmetic is needed in this admitted reconstruction.
+            let packet=Packet::new_from_boxed_slice(0,span.sample,u64::try_from(span.frames)?,Box::new([]));
+            Ok(Some(ProjectedPacket{packet,reservation,frames:Some(span.frames),wide_pcm:Some(decoded)}))
+        });
+    }
     let blocks=u64::from(u16::from_be_bytes(framed.stream_info[2..4].try_into()?));
     let channels=u64::from((framed.stream_info[12]>>1)&7)+1;
     // Include the decoder's declared planar capacity and possible
@@ -359,7 +372,7 @@ fn decode_raw_flac(source:&mut impl ImageByteSource,profile:Profile,window:Optio
     let mut options=DecoderOptions::default();options.verify=true;
     let decoder=Box::new(FlacDecoder::try_new(&params,&options)?);
     let clock=admitted_projection(0,decoder.codec_params(),profile,"authenticated-range-native-flac-frame-proof")?;
-    project_audio(decoder,clock,profile,window,sha,b,c,|b,c|{
+    project_audio(Some(decoder),None,clock,profile,window,sha,b,c,|b,c|{
         let Some(span)=framed.next(source,b,c)?else{return Ok(None);};
         // The entire frame grammar, boundary, CRC and clock have already
         // been checked without building a Vec. Admit exact bytes before
@@ -372,24 +385,38 @@ fn decode_raw_flac(source:&mut impl ImageByteSource,profile:Profile,window:Optio
             .ok_or("E_LIMIT: raw FLAC reconstruction work")?,c)?;
         source.read_at(span.offset,&mut encoded)?;
         let packet=Packet::new_from_boxed_slice(0,span.sample,u64::try_from(span.frames)?,encoded.into_boxed_slice());
-        Ok(Some(ProjectedPacket{packet,reservation,frames:Some(span.frames)}))
+        Ok(Some(ProjectedPacket{packet,reservation,frames:Some(span.frames),wide_pcm:None}))
     })
 }
 
-fn project_audio(mut decoder:Box<dyn Decoder>,clock:ProjectionClock,profile:Profile,mut window:Option<Window>,sha:&str,
+fn project_audio(mut decoder:Option<Box<dyn Decoder>>,wide_expected:Option<[u8;16]>,clock:ProjectionClock,
+    profile:Profile,mut window:Option<Window>,sha:&str,
     b:&mut owned_inference::Budget,c:&AtomicBool,
     mut next:impl FnMut(&mut owned_inference::Budget,&AtomicBool)->Result<Option<ProjectedPacket>>)->Result<Value>{
     let ProjectionClock{id,declared_frames,time_base,start_timestamp,channel_mask,delay,padding,implementation}=clock;
+    let mut md5=wide_expected.map(|_|Md5::default());
     let mut values=Vec::new();let mut complete_packets=Vec::new();
     let mut channels=0usize;let mut rate=0u32;let mut frames=0usize;let mut packets=0u64;let mut discontinuities=0u64;let mut previous_end=None;
     let mut selected_clock=Vec::new();let mut hash=Sha256::new();hash.update(b"ASTERION/audio-packet-clock/v1");
     loop{
         b.charge(1,c)?;
-        let Some(ProjectedPacket{packet,reservation,frames:proved_frames})=next(b,c)?else{break;};
+        let Some(ProjectedPacket{packet,reservation,frames:proved_frames,wide_pcm})=next(b,c)?else{break;};
         if packet.buf().len()>profile.packet_bytes{return Err("E_BUDGET: actual compressed audio packet extent".into());}
         b.charge(packet.buf().len() as u64,c)?;
         if packet.track_id()!=id{drop(packet);b.release(reservation);continue;}
-        let decoded=decoder.decode(&packet)?;let spec=*decoded.spec();let count=decoded.frames();let capacity=decoded.capacity();let ch=spec.channels.count();
+        let decoded=if let Some(pcm)=wide_pcm.as_ref(){
+            let hash=md5.as_mut().ok_or("E_INVARIANT: wide FLAC packet admission")?;
+            b.charge(u64::try_from(pcm.frames())?.checked_mul(8).ok_or("E_LIMIT: FLAC PCM digest work")?,c)?;
+            for(i,(&left,&right))in pcm.chan(0).iter().zip(pcm.chan(1)).enumerate(){
+                if i%1024==0{b.charge(0,c)?;}
+                let mut codes=[0u8;8];codes[..4].copy_from_slice(&left.to_le_bytes());codes[4..].copy_from_slice(&right.to_le_bytes());
+                hash.process_buf_bytes(&codes);
+            }
+            pcm.as_audio_buffer_ref()
+        }else{
+            decoder.as_mut().ok_or("E_INVARIANT: audio packet has no admitted decoder")?.decode(&packet)?
+        };
+        let spec=*decoded.spec();let count=decoded.frames();let capacity=decoded.capacity();let ch=spec.channels.count();
         if proved_frames.is_some_and(|expected|expected!=count){return Err("E_INTEGRITY: decoded FLAC count differs from proved frame".into());}
         if capacity>profile.packet_frames||ch==0||ch>profile.channels||spec.rate==0{return Err("E_BUDGET: actual decoded audio packet extent".into());}
         if channels==0{
@@ -435,9 +462,14 @@ fn project_audio(mut decoder:Box<dyn Decoder>,clock:ProjectionClock,profile:Prof
             selected_clock.push(json!({"timestamp":ts,"duration":dur,"trimStart":packet.trim_start(),"trimEnd":packet.trim_end(),"firstSample":frames,"decodedSamples":count}));
         }
         frames=end;
-        drop(packet);b.release(reservation);
+        drop(wide_pcm);drop(packet);b.release(reservation);
     }
-    let verified=decoder.finalize().verify_ok;
+    let verified=if let Some(expected)=wide_expected{
+        let hash=md5.ok_or("E_INVARIANT: wide FLAC validation state")?;
+        if expected==[0;16]{None}else{Some(hash.md5()==expected)}
+    }else{
+        decoder.as_mut().ok_or("E_INVARIANT: audio validation decoder")?.finalize().verify_ok
+    };
     if verified==Some(false){return Err("E_HASH: actual decoded audio checksum mismatch".into());}
     if frames==0{return Err("E_MEDIA: original audio has no decoded samples".into());}
     if let(Some(expected),Some(clock))=(declared_frames,time_base){
@@ -848,6 +880,58 @@ mod future_tests{
             let mut budget=owned_inference::Budget::new(1<<20,1<<20);
             assert!(admitted_metadata(&mut source,"audio/mp4",1<<20,largest-1,&mut budget,&c)
                 .unwrap_err().to_string().contains("packet extent"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_raw_flac_wide_stereo_accepts_33_bit_side_samples_in_every_stereo_assignment()->Result<()>{
+        use symphonia::core::checksum::{Crc8Ccitt,Crc16Ansi};
+        fn bits(out:&mut Vec<u8>,position:&mut usize,value:u64,width:usize){
+            for i in (0..width).rev(){
+                if *position%8==0{out.push(0);}
+                let n=out.len()-1;
+                out[n]|=(((value>>i)&1)as u8)<<(7-*position%8);
+                *position+=1;
+            }
+        }
+        let cancel=AtomicBool::new(false);
+        let mut md5=Md5::default();
+        for _ in 0..16{md5.process_buf_bytes(&i32::MAX.to_le_bytes());md5.process_buf_bytes(&i32::MIN.to_le_bytes());}
+        let mut stream=[0u8;34];
+        stream[..2].copy_from_slice(&16u16.to_be_bytes());stream[2..4].copy_from_slice(&16u16.to_be_bytes());
+        let properties=(8000u64<<44)|(1<<41)|(31<<36)|16;
+        stream[10..18].copy_from_slice(&properties.to_be_bytes());stream[18..34].copy_from_slice(&md5.md5());
+        for assignment in [1u8,8,9,10]{
+            let mut frame=vec![0xff,0xf8,0x60,assignment<<4|0x0e,0,15];
+            // Explicit frame precision code 7 is 32 bits. The decoder
+            // must keep a 33-bit side sample when the channels straddle
+            // signed PCM32 extrema.
+            let mut header=Crc8Ccitt::new(0);header.process_buf_bytes(&frame);frame.push(header.crc());
+            let left=i64::from(i32::MAX);let right=i64::from(i32::MIN);let side=left-right;
+            let fields=match assignment{
+                1=>[(left,32),(right,32)],8=>[(left,32),(side,33)],9=>[(side,33),(right,32)],
+                10=>[((left+right)>>1,32),(side,33)],_=>unreachable!(),
+            };
+            let mut payload=Vec::new();let mut position=0usize;
+            for (value,width) in fields{bits(&mut payload,&mut position,0,8);bits(&mut payload,&mut position,value as u64,width);}
+            frame.extend(payload);
+            let mut footer=Crc16Ansi::new(0);footer.process_buf_bytes(&frame);frame.extend(footer.crc().to_be_bytes());
+            let mut raw=b"fLaC\x80\x00\x00\x22".to_vec();raw.extend(stream);raw.extend(frame);
+            let info=json!({"size":raw.len(),"sha256":format!("{:x}",Sha256::digest(&raw)),"mime":"audio/flac"});
+            let mut b=Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:16<<20,..Default::default()},&cancel);
+            let mut q=json!({"mode":"complete","track":0,"maximumSourceBytes":65536,
+                "maximumFrames":16,"maximumChannels":2,"maximumPacketFrames":16});
+            let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{b.charge(1,z-a)?;Ok(raw[a as usize..z as usize].to_vec())};
+            let output=condition(&q,&info,&mut b,read)?;
+            assert_eq!(output["audio"]["shape"],json!([1,2,16]));
+            assert_eq!(output["audio"]["values"],json!([[1.0;16],[-1.0;16]].concat()));
+            assert_eq!(output["native"]["checksumVerified"],true);
+            assert_eq!(output["native"]["implementation"],"authenticated-range-native-flac-wide-stereo-proof");
+            q["mode"]=json!("exact-window");q["origin"]=json!([1,7]);q["conditioningExtent"]=json!([1,2]);
+            let tile=condition(&q,&info,&mut b,read)?;
+            assert_eq!(tile["audio"]["values"],json!([-1.0,-1.0]));
+            assert_eq!(tile["native"]["packetClockDigest"],output["native"]["packetClockDigest"]);
         }
         Ok(())
     }

@@ -13,110 +13,34 @@ import shutil
 import tempfile
 import time
 
-from asterion.knowledge_motion import _rational
-from asterion.knowledge_providers import (C,V,I,G,A,Q,R,L,At,List,Len,Require,Program,Both,
-                                           ordinary_contract)
 from asterion.native_host import NativeLibrary, Fault
 from asterion.owned.contracts import Budget, OwnedFault
-from asterion.owned.package import native_dispatch_body, construct_digest
-from asterion.owned.production_native import scoped_request
+from asterion.owned.wp04_d19_producer import OPERATION, d19_publication_request
 from asterion.owned.wp04_d19_signed_replacement import observe_signed_replacement
 from asterion.owned.wp04_replacement_observation import observe_motion_replacement
 
 
-OPERATION="animation.d19-hinge-transform"
+def test_d19_source_authoring_builds_the_exact_enrolled_stable_export(tmp_path):
+    import pytest
 
-
-def _sum(*values):
-    return A("add",*values)
-
-
-def _mul(*values):
-    return A("mul",*values)
-
-
-def _vector(value):
-    return [At(value,C(i)) for i in range(3)]
-
-
-def _dot(left,right):
-    return _sum(*(_mul(a,b) for a,b in zip(left,right,strict=True)))
-
-
-def _cross(a,b):
-    return [A("sub",_mul(a[j],b[k]),_mul(a[k],b[j])) for j,k in ((1,2),(2,0),(0,1))]
-
-
-def _rotate(axis,point,variant):
-    c,s,d=V("cos"),V("sin"),V("oneMinusCos")
-    if variant=="matrix":
-        x,y,z=axis
-        skew=((C(0.),A("neg",z),y),(z,C(0.),A("neg",x)),(A("neg",y),x,C(0.)))
-        matrix=List(*(List(*(_sum(_mul(c,C(float(i==j))),_mul(d,axis[i],axis[j]),_mul(s,skew[i][j]))
-                            for j in range(3))) for i in range(3)))
-        return L([("matrix",matrix)],List(*(_dot(_vector(At(V("matrix"),C(i))),point) for i in range(3))))
-    assert variant=="rodrigues"
-    return L([("cross",List(*_cross(axis,point))),("dot",_dot(axis,point))],
-             List(*(_sum(_mul(c,point[i]),_mul(s,At(V("cross"),C(i))),_mul(d,axis[i],V("dot"))) for i in range(3))))
-
-
-def owned_program(variant):
-    motion=I("/motion")
-    present_time=_rational(I("/time"))
-    phase_time=_rational(I("/phase"),scale=R(numerator=C(2),denominator=C(1)))
-    invocation={"op":"native.invoke","request":scoped_request(motion,operation=G(motion,"/operation"),
-        id=G(motion,"/object"),inputs=R(times=List(present_time),start=C(0),end=C(2),receiver=C(None),
-         correspondence=C(None),receiverState=C(None),correspondenceState=C(None),
-         drivers=List(I("/driver")),periods=C(None)))}
-    k,p,t=map(_vector,(I("/axis"),I("/point"),I("/translation")))
-    posed=_vector(V("rotated"))
-    apply=L([("rotated",_rotate(k,p,variant))],R(
-        source=R(namespace=G(motion,"/namespace"),revision=G(motion,"/revision"),
-                 object=G(motion,"/object"),lease=G(motion,"/lease")),
-        phase=I("/phase"),role=I("/role"),position=List(*(_sum(x,z) for x,z in zip(posed,t,strict=True))),
-        velocity=List(*(_mul(component,V("rate")) for component in _cross(k,posed)))))
-    validate=Both(*(Q("eq",Len(I("/"+field)),C(3)) for field in ("axis","point","translation")),
-                  Q("gt",I("/angleLimitRadians"),C(0.)),
-                  Q("eq",I("/role"),C("hinge")),Q("eq",present_time,phase_time))
-    table=G(V("call"),"/result/fields")
-    return Program(Require(validate,Require(Q("le",A("abs",A("sub",_dot(k,k),C(1.))),C(1e-12)),
-        L([("call",invocation),("field",Require(Both(Q("eq",Len(table),C(1)),
-            Q("eq",G(V("call"),"/result/state"),C("native-sampled-fields"))),At(table,C(0)),"D19-linked-K06-hinge")),
-            ("row",Require(Q("eq",Len(G(V("field"),"/samples")),C(1)),At(G(V("field"),"/samples"),C(0)),"D19-one-native-phase")),
-            ("angle",At(G(V("row"),"/value"),C(0))),("rate",At(G(V("row"),"/derivative"),C(0))),
-            ("cos",A("cos",V("angle"))),("sin",A("sin",V("angle"))),("oneMinusCos",A("sub",C(1.),V("cos")))],
-          Require(Both(Q("eq",G(V("field"),"/id"),I("/driver")),
-                       Q("eq",G(V("call"),"/result/source/namespace"),G(motion,"/namespace")),
-                       Q("eq",G(V("call"),"/result/source/revision"),G(motion,"/revision")),
-                       Q("eq",G(V("call"),"/result/source/object"),G(motion,"/object")),
-                       Q("eq",Len(G(V("row"),"/value")),C(1)),Q("eq",Len(G(V("row"),"/derivative")),C(1)),
-                       Q("le",A("abs",V("angle")),I("/angleLimitRadians"))),apply,"D19-compatible-hinge-contract")),
-        "D19-calibrated-unit-hinge-axis"),"D19-compatible-hinge-role-and-phase"))
-
-
-def _fixture_update(configuration, expected, target, variant):
-    namespace=configuration["namespace"]
-    mechanism=configuration["mechanismObject"]
-    program=configuration["programObject"]
-    assert mechanism.startswith(namespace+":") and program.startswith(namespace+":") and mechanism!=program
-    contract=ordinary_contract("animation","d19-hinge-transform",
-        ["motion","driver","time","phase","axis","point","translation","angleLimitRadians","role"],
-        ["source","phase","role","position","velocity"])
-    module=native_dispatch_body(program,max_input_bytes=65536,kernel="native.program")
-    body={"chunk":construct_digest(6,module),"kind":6,"bytes":len(module)}
-    record={"id":mechanism,"kind":"Mechanism","type":"owned:knowledge-closure",
-            "payload":{"contract":contract,"body":body,"program":program,"entry":"run","abi":"asterion.native/1",
-                       "imports":["length","read","allocate","write","request"],"mode":"deterministic",
-                       "origin":"asterion-developed","effects":[],"acquisitionState":"constructed-native-operator"}}
-    addressed={"id":program,"kind":"Object","type":"owned:native-program","payload":owned_program(variant)}
-    request=deepcopy(configuration["publication"])
-    request.update(path=str(target),namespace=namespace,profile="E04",expectedRevision=expected,
-        records={"objects":{program:addressed},"mechanisms":{mechanism:record}},
-        chunks=[{"kind":6,"bytes":list(module),"expectedSha256":sha256(module).hexdigest()}],
-        ownedRoots=[body["chunk"]],evidenceRoots=[],validationReceipts=[],
-        exports={OPERATION:{"object":mechanism,"contract":contract,"policy":deepcopy(configuration["exportPolicy"]),
-                            "closureRoots":[{"table":"objects","id":program}]}})
-    return request
+    namespace="e870fcb5-b0a2-4bfc-a5c4-afc9cbcec924"
+    config={"namespace":namespace,
+            "mechanismObject":namespace+":1f660bd3-a5d9-43a8-88ae-fd49ff3e470b",
+            "programObject":namespace+":fb3bd184-048f-459c-a680-003992f746fd",
+            "publication":{},"exportPolicy":{}}
+    target=tmp_path/"host-selected.asterion"
+    old=d19_publication_request(config,"a"*64,target,"matrix")
+    new=d19_publication_request(config,"b"*64,target,"rodrigues")
+    assert OPERATION=="animation.d19-hinge-transform/ordinary"
+    assert old["exports"]==new["exports"] and set(old["exports"])=={OPERATION}
+    assert old["exports"][OPERATION]["contract"]["fidelity"]=={
+        name:{"lower":{"numerator":0,"denominator":1},"upper":{"numerator":1,"denominator":denominator}}
+        for name,denominator in (("position_error_m",10**8),("velocity_error_m_per_s",10**7))}
+    assert old["chunks"]==new["chunks"]
+    assert old["records"]["objects"]!=new["records"]["objects"]
+    assert old["expectedRevision"]!=new["expectedRevision"] and not target.exists()
+    with pytest.raises(OwnedFault,match="distinct owned"):
+        d19_publication_request({**config,"programObject":config["mechanismObject"]},"a"*64,target,"matrix")
 
 
 def _pinned_digest(path, cap):
@@ -178,10 +102,10 @@ def test_d19_future_producer_replaces_the_actual_signed_receiver_program():
         root=Path(directory)
         active=root/"e04.asterion"
         shutil.copyfile(original,active)
-        old=library.construct(_fixture_update(case,case["existingE04Revision"],active,"matrix"))
+        old=library.construct(d19_publication_request(case,case["existingE04Revision"],active,"matrix"))
         predecessor=root/"retained-e04.asterion"
         shutil.copyfile(active,predecessor)
-        new=library.construct(_fixture_update(case,old["revision"],active,"rodrigues"))
+        new=library.construct(d19_publication_request(case,old["revision"],active,"rodrigues"))
         budget=Budget(**case["observationBudget"])
         paths={"animation":active,"predecessor":predecessor}
         revisions={"animation":new["revision"],"predecessor":old["revision"]}

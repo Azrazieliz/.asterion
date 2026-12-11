@@ -45,10 +45,13 @@ fn paired_source_inputs(declaration:&Value,case_id:&Value,public:Option<Value>,b
         Ok((key.clone(),bound))
     }).collect::<Result<_>>()?))
 }
-fn projection_path<'a>(root:&'a Value,scope:&Value,key:&str)->Result<&'a Value>{
+fn projection_selector<'a>(scope:&'a Value,key:&str)->Result<&'a str>{
     let value=operative::field(scope,key)?;
     if !value.starts_with('/')||value.len()>1024{return Err("E_EVIDENCE: exact projection binding".into());}
-    root.pointer(value).ok_or_else(||"E_EVIDENCE: exact projection input or measured output absent".into())
+    Ok(value)
+}
+fn projection_path<'a>(root:&'a Value,scope:&Value,key:&str)->Result<&'a Value>{
+    root.pointer(projection_selector(scope,key)?).ok_or_else(||"E_EVIDENCE: exact frozen projection input absent".into())
 }
 fn projection_vector(value:&Value)->Result<&Vec<Value>>{
     value.as_array().filter(|v|!v.is_empty()).ok_or_else(||"E_EVIDENCE: exact projection vector".into())
@@ -65,12 +68,11 @@ fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'
     let x=projection_vector(projection_path(input,scope,selectors[0])?)?;
     let w=projection_vector(projection_path(input,scope,selectors[1])?)?;
     let rhs=projection_vector(projection_path(input,scope,selectors[3])?)?;
-    let z=projection_vector(projection_path(actual,scope,selectors[4])?)?;
-    let lambda=projection_vector(projection_path(actual,scope,selectors[5])?)?;
+    let solution=projection_selector(scope,selectors[4])?;
+    let multipliers=projection_selector(scope,selectors[5])?;
     let n=x.len();let m=a.len();
-    if w.len()!=n||z.len()!=n||rhs.len()!=m||lambda.len()!=m||
-        a.iter().any(|row|row.as_array().is_none_or(|v|v.len()!=n)){
-        return Err("E_EVIDENCE: projection witness axes differ from actual task and solve".into());
+    if w.len()!=n||rhs.len()!=m||a.iter().any(|row|row.as_array().is_none_or(|v|v.len()!=n)){
+        return Err("E_EVIDENCE: frozen projection witness input axes disagree".into());
     }
     let work=u64::try_from(n)?.checked_mul(u64::try_from(m)?).and_then(|v|v.checked_mul(32))
         .ok_or("E_LIMIT: independent projection work")?;
@@ -78,6 +80,45 @@ fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'
     let feasibility=finite(&scope["maximumFeasibility"])?;
     let stationarity=finite(&scope["maximumStationarity"])?;
     if feasibility<0.||stationarity<0.{return Err("E_EVIDENCE: negative projection witness tolerance".into());}
+    for (j,weight) in w.iter().enumerate(){
+        if finite(weight)?<=0.{return Err("E_EVIDENCE: projection diagonal weights must be positive".into());}
+        finite(&x[j])?;
+    }
+    for (row,target) in a.iter().zip(rhs){
+        b.check()?; finite(target)?;
+        for v in row.as_array().ok_or("E_EVIDENCE: frozen relation row")?{finite(v)?;}
+    }
+    let absent=|reason:&str|json!({"state":reason,"independentlyOptimalUnderFrozenTolerance":false});
+    let Some(z)=actual.pointer(solution).and_then(Value::as_array).filter(|v|v.len()==n)else{
+        return Ok(absent("actual-solution-not-observed"));
+    };
+    if z.iter().any(|value|finite(value).is_err()){return Ok(absent("actual-solution-not-finite"));}
+    let reported=actual.pointer(multipliers);
+    let derived;
+    let lambda:&[Value]=if let Some(value)=reported{
+        let Some(v)=value.as_array().filter(|v|v.len()==m&&v.iter().all(|x|finite(x).is_ok()))else{
+            return Ok(absent("actual-multipliers-invalid"));
+        };
+        v.as_slice()
+    }else if m==1 {
+        // For one active affine equality, independently obtain the dual
+        // witness directly from frozen task data, not from either solver.
+        let mut numerator=-finite(&rhs[0])?;
+        let mut denominator=0.0f64;
+        for j in 0..n{
+            let coefficient=finite(&a[0][j])?;
+            numerator=coefficient.mul_add(finite(&x[j])?,numerator);
+            denominator=(coefficient/finite(&w[j])?).mul_add(coefficient,denominator);
+        }
+        let multiplier=numerator/denominator;
+        if denominator<=0.||!denominator.is_finite()||!multiplier.is_finite(){
+            return Ok(absent("no-independent-single-relation-dual-witness"));
+        }
+        derived=[json!(multiplier)];
+        &derived
+    }else{
+        return Ok(absent("actual-multi-relation-multipliers-not-observed"));
+    };
     let mut primal=0.0f64;let mut dual=0.0f64;let mut cost=0.0f64;
     for (i,row) in a.iter().enumerate(){
         b.check()?;
@@ -91,7 +132,6 @@ fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'
     for j in 0..n{
         b.check()?;
         let weight=finite(&w[j])?;
-        if weight<=0.{return Err("E_EVIDENCE: projection diagonal weights must be positive".into());}
         let shift=finite(&z[j])?-finite(&x[j])?;
         let mut residual=weight*shift;
         for i in 0..m{residual=finite(&a[i][j])?.mul_add(finite(&lambda[i])?,residual);}
@@ -99,8 +139,58 @@ fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'
         if !residual.is_finite()||!cost.is_finite(){return Err("E_NUMERIC: independent projection stationarity overflow".into());}
         dual=dual.max(residual.abs());
     }
-    Ok(json!({"maximumFeasibilityResidual":primal,"maximumStationarityResidual":dual,"weightedChangeCost":cost,
-        "projected":z,"independentlyOptimalUnderFrozenTolerance":primal<=feasibility&&dual<=stationarity}))
+    Ok(json!({"state":"measured","dualOrigin":if reported.is_some(){"actual-solve"}else{"independent-single-relation-elimination"},
+        "maximumFeasibilityResidual":primal,"maximumStationarityResidual":dual,"weightedChangeCost":cost,"projected":z,"independentlyOptimalUnderFrozenTolerance":primal<=feasibility&&dual<=stationarity}))
+}
+fn rank_boundary(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if scope.as_object().is_none_or(|fields|fields.len()!=10){
+        return Err("E_EVIDENCE: exact frozen independent rank-boundary scope".into());
+    }
+    let a=projection_path(input,scope,"matrix")?.as_array()
+        .filter(|v|v.len()==2&&v.iter().all(|row|row.as_array().is_some_and(|z|z.len()==2)))
+        .ok_or("E_EVIDENCE: rank-boundary instrument requires an exact square two-axis system")?;
+    let rhs=projection_vector(projection_path(input,scope,"rightHand")?)?;
+    if rhs.len()!=2{return Err("E_EVIDENCE: rank-boundary right-hand extent".into());}
+    let matrix=[[finite(&a[0][0])?,finite(&a[0][1])?],[finite(&a[1][0])?,finite(&a[1][1])?]];
+    let right=[finite(&rhs[0])?,finite(&rhs[1])?];
+    let outcome=projection_selector(scope,"outcome")?;
+    let branch=projection_selector(scope,"branch")?;
+    let solution=projection_selector(scope,"solution")?;
+    let accepted=operative::field(scope,"acceptedOutcome")?;
+    let rejected=operative::field(scope,"rejectedOutcome")?;
+    let required_branch=operative::field(scope,"requiredBranch")?;
+    let threshold=finite(&scope["relativeDeterminantBoundary"])?;
+    let tolerance=finite(&scope["maximumPositionError"])?;
+    if accepted.is_empty()||rejected.is_empty()||accepted==rejected||required_branch.is_empty()||
+        !(128.0*f64::EPSILON..=1.0).contains(&threshold)||tolerance<0.{
+        return Err("E_EVIDENCE: rank experiment has no frozen distinguishable outcomes and guard bands".into());
+    }
+    b.charge(256,0)?;
+    let scale=matrix.iter().flatten().map(|x|x.abs()).fold(0.,f64::max);
+    let status=actual.pointer(outcome).and_then(Value::as_str);
+    let used_branch=actual.pointer(branch).and_then(Value::as_str);
+    let actual_solution=actual.pointer(solution).filter(|v|!v.is_null());
+    let bound=128.0*f64::EPSILON;
+    let (a,d,reference)=if scale>0.{
+        let [[a,b],[c,d]]=matrix.map(|row|row.map(|x|x/scale));
+        let det=a.mul_add(d,-(b*c));
+        (det.abs(),det,[d.mul_add(right[0],-(b*right[1])),a.mul_add(right[1],-(c*right[0]))])
+    }else{(0.,0.,[0.,0.])};
+    // Uncertain values at the boundary attest neither rejection nor fallback.
+    // The rank decision uses actual frozen coefficients, not producer labels.
+    let branch_ok=used_branch==Some(required_branch);
+    let (decision,error,passed)=if a+bound<threshold || scale==0.{
+        ("below-frozen-rank-boundary",None,status==Some(rejected)&&branch_ok&&actual_solution.is_none())
+    }else if a>threshold+bound{
+        let result=actual_solution.and_then(Value::as_array).filter(|z|z.len()==2)
+            .and_then(|z|Some([finite(&z[0]).ok()?,finite(&z[1]).ok()?]));
+        let expected=reference.map(|x|x/scale/d);
+        let error=result.filter(|_|expected.iter().all(|x|x.is_finite()))
+            .map(|z|(z[0]-expected[0]).abs().max((z[1]-expected[1]).abs())).filter(|x|x.is_finite());
+        ("above-frozen-rank-boundary",error,status==Some(accepted)&&branch_ok&&error.is_some_and(|n|n<=tolerance))
+    }else{("unresolved-at-frozen-rank-boundary",None,false)};
+    Ok(json!({"classification":decision,"relativeDeterminant":a,"independentlyMeasuredPositionError":error,
+        "observedProducerOutcome":status,"observedProducerBranch":used_branch,"nativeRankBoundaryEstablished":passed}))
 }
 fn work(value:&Value)->Result<u64>{
     value["receipt"]["fuel"].as_u64().and_then(|fuel|fuel.checked_add(value["receipt"]["hostWork"].as_u64()?))
@@ -184,7 +274,7 @@ pub(super) fn batch(plan:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
     for(case,result)in cases.iter().zip(results){
         validate_retained_pair(plan,state,case,result,true,&partition,b)?;
         attempted+=1;if result["completed"]==true{completed+=1;}
-        for(key,passes)in &mut exact{*passes&=result["exactResults"][key]==true;}
+        for(key,passes)in &mut exact{*passes&=result["completed"]==true&&result["exactResults"][key]==true;}
         append_completed_pair(case,result,&mut observations)?;
     }
     Ok(json!({"candidate":state["candidate"]["revision"],"baseline":state["baseline"],"evaluator_revision":plan["releasePolicy"]["evaluator_revision"],
@@ -268,7 +358,11 @@ impl NativeSession{
             json!({"baseline":projection_optimality(&common,&left,scope,b)?,
                 "candidate":projection_optimality(&common,&right,scope,b)?})
         }else{Value::Null};
+        let boundary=if let Some(scope)=case.get("rankBoundary"){
+            json!({"baseline":rank_boundary(&common,&left,scope,b)?,"candidate":rank_boundary(&common,&right,scope,b)?})
+        }else{Value::Null};
         let mut context=json!({"baseline":left,"candidate":right,"case":case,"revision":scorer.source.revision()});
+        context["rankBoundary"]=boundary.clone();
         context["projectionOptimality"]=projection.clone();
         // The candidate has already finished and its session is closed before
         // protected scorer inputs are bound. Truth is never in its request.
@@ -285,12 +379,20 @@ impl NativeSession{
         metrics(case,&judged["observations"],true)?;
         let pair_scope=pair_scope(plan,state,case,sealed,b)?;
         let mut exact_results=judged["exactResults"].clone();
+        // These evidence keys are written only by their native observers.
+        // An independent scorer still cannot substitute a boolean for them.
+        let map=exact_results.as_object_mut().ok_or("E_EVIDENCE: exact matched learning instruments")?;
+        map.remove("native-weighted-projection-optimality");
+        map.remove("native-rank-boundary");
+        if !boundary.is_null(){
+            exact_results["native-rank-boundary"]=boundary["candidate"]["nativeRankBoundaryEstablished"].clone();
+        }
         if case.get("projectionOptimality").is_some(){
             exact_results["native-weighted-projection-optimality"]=projection["candidate"]["independentlyOptimalUnderFrozenTolerance"].clone();
         }
         let value=json!({"case":case["id"],"independentGroup":case["independentGroup"],"family":case["family"],"sealed":sealed,
             "pairScope":pair_scope,"completed":judged["completed"]==true,"exactResults":exact_results,
-            "projectionOptimality":projection,"observations":judged["observations"],
+            "projectionOptimality":projection,"rankBoundary":boundary,"observations":judged["observations"],
             "baselineWork":left["observedWork"],"candidateWork":right["observedWork"],"baselineTiming":left["timing"],"candidateTiming":right["timing"],
             "baselineResultDigest":operative::digest("learning-actual-invocation",&left)?,"candidateResultDigest":operative::digest("learning-actual-invocation",&right)?,
             "evidenceDigest":context["evidence"]["sourceDigest"],"equalInvocationBudget":fixed,
@@ -396,7 +498,29 @@ impl NativeSession{
         assert!((expected["weightedChangeCost"].as_f64().unwrap()-0.00004).abs()<1e-15);
         let feasible_but_not_minimal=projection_optimality(&input,&measured([0.027,0.017],0.007),&scope,&mut b).unwrap();
         assert_eq!(feasible_but_not_minimal["independentlyOptimalUnderFrozenTolerance"],false);
-        assert!(projection_optimality(&input,&json!({}),&scope,&mut b).is_err());
+        let observed_without_self_certificate=json!({"invocation":{"result":{"solution":[0.028,0.018]}}});
+        let independently_derived=projection_optimality(&input,&observed_without_self_certificate,&scope,&mut b).unwrap();
+        assert_eq!(independently_derived["dualOrigin"],"independent-single-relation-elimination");
+        assert_eq!(independently_derived["independentlyOptimalUnderFrozenTolerance"],true);
+        assert_eq!(projection_optimality(&input,&json!({}),&scope,&mut b).unwrap()["independentlyOptimalUnderFrozenTolerance"],false);
+    }
+    #[test]fn guarded_rank_boundary_observes_actual_rejection_or_independent_solution(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let scope=json!({"matrix":"/system","rightHand":"/right","solution":"/invocation/result/solution",
+            "outcome":"/invocation/result/state","branch":"/invocation/result/branch","acceptedOutcome":"accepted",
+            "rejectedOutcome":"rank-rejected","requiredBranch":"guarded-rank","relativeDeterminantBoundary":1e-10,"maximumPositionError":1e-6});
+        let near=json!({"system":[[1.,1.],[1.,1.00000001]],"right":[0.2,0.200000001]});
+        let dropped=json!({"system":[[1.,1.],[1.,1.]],"right":[0.2,0.200000001]});
+        let actual=|state,branch,solution|json!({"invocation":{"result":{"state":state,"branch":branch,"solution":solution}}});
+        let accurate=actual("accepted","guarded-rank",json!([0.1,0.1]));
+        let rejected=actual("rank-rejected","guarded-rank",Value::Null);
+        let fabricated=actual("accepted","guarded-rank",json!([0.2,0.]));
+        assert_eq!(rank_boundary(&near,&accurate,&scope,&mut b).unwrap()["nativeRankBoundaryEstablished"],true);
+        assert_eq!(rank_boundary(&near,&fabricated,&scope,&mut b).unwrap()["nativeRankBoundaryEstablished"],false);
+        assert_eq!(rank_boundary(&dropped,&accurate,&scope,&mut b).unwrap()["nativeRankBoundaryEstablished"],false);
+        assert_eq!(rank_boundary(&dropped,&rejected,&scope,&mut b).unwrap()["nativeRankBoundaryEstablished"],true);
+        assert_eq!(rank_boundary(&near,&rejected,&scope,&mut b).unwrap()["nativeRankBoundaryEstablished"],false);
     }
     #[test]fn omitted_or_repeated_metric_never_becomes_complete_coverage(){
         let case=json!({"metrics":[{"metric":"identity","stratum":"occluded"},{"metric":"structure","stratum":"all"}]});

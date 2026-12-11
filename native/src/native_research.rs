@@ -66,6 +66,40 @@ fn admitted_collection_envelopes(s:&Value,id:&str,owner:&str,revision:&str,expec
     }
     Ok((queue.clone(),s["admission"]["constructionGrantRenewal"].clone()))
 }
+fn portrait_transport_candidate(s:&Value,action:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
+    let candidates=array(&s["proposal"],"candidates",4096)?;
+    let goals=array(&s["proposal"],"goals",32768)?;
+    b.charge(u64::try_from(goals.len())?,0)?;
+    let goal=goals.iter().find(|goal|goal["key"]==action["goal"])
+        .filter(|goal|goal["role"]=="portrait"&&goal["kind"]=="image")
+        .ok_or("E_SCOPE: acquired portrait must answer the exact retained image goal")?;
+    if goal.get("candidateKey").is_some(){
+        let key=pin(goal,"candidateKey")?;
+        if action["candidateKey"]!=key{return Err("E_SCOPE: signed portrait action cannot retarget another candidate".into());}
+        let mut matched=0;
+        for candidate in candidates{
+            b.branch()?;
+            if candidate["key"]==key{matched+=1;}
+        }
+        if matched!=1{return Err("E_EVIDENCE: exact retained portrait candidate was not unique".into());}
+        return Ok(Some(key));
+    }
+    if action.get("candidateKey").is_some(){return Err("E_SCOPE: legacy portrait action cannot introduce a candidate binding".into());}
+    // An already-signed legacy action may be honoured only if the historical
+    // display label identifies exactly one retained candidate. An ambiguous
+    // acquired original remains in transport history and attaches to no one.
+    let mut matched=None;
+    let reference=label(&s["objective"],"reference",2048)?;
+    for candidate in candidates{
+        b.branch()?;
+        let name=label(candidate,"name",2048)?;
+        if goal["subject"]==format!("{reference} {name}"){
+            if matched.is_some(){return Ok(None);}
+            matched=Some(pin(candidate,"key")?);
+        }
+    }
+    Ok(matched)
+}
 fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"producer":s["owner"],"producerRevision":s["baseline"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
@@ -489,17 +523,9 @@ impl NativeSession{
                 }else if action["media"]=="image"{
                     // A portrait retrieval is deliberately unverified until
                     // native independent identity comparison establishes it.
-                    let candidates=array(&s["proposal"],"candidates",4096)?.clone();
-                    let goal=s["proposal"]["goals"].as_array().and_then(|a|a.iter().find(|g|g["key"]==action["goal"]));
-                    if let Some(goal)=goal{
-                        let subject=goal["subject"].as_str().unwrap_or("").to_owned();
-                        for candidate in candidates{
-                            if subject==format!("{} {}",s["objective"]["reference"].as_str().unwrap_or(""),candidate["name"].as_str().unwrap_or("")){
-                                let key=label(&candidate,"key",64)?;
-                                let list=object(s,"portraits")?.entry(key).or_insert_with(||json!([]));
-                                list.as_array_mut().ok_or("E_INTEGRITY: portrait alternatives")?.push(json!({"source":source,"receipt":digest,"identityVerified":false}));
-                            }
-                        }
+                    if let Some(key)=portrait_transport_candidate(s,action,b)?{
+                        let list=object(s,"portraits")?.entry(key).or_insert_with(||json!([]));
+                        list.as_array_mut().ok_or("E_INTEGRITY: portrait alternatives")?.push(json!({"source":source,"receipt":digest,"identityVerified":false}));
                     }
                 }else{return Err("E_TYPE: research acquisition modality".into());}
             }else{return Err("E_OPERATION: unknown pending discovery operation".into());}
@@ -669,6 +695,22 @@ mod future_research_effect_fixtures{
         state["constructionQueueRenewalRequired"]=json!(false);
         state["admission"]["constructionQueue"]["body"]["submission"]=json!("other-selection");
         assert!(check(&state).is_err());
+    }
+    #[test]fn same_name_portrait_handoff_keeps_the_exact_candidate(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let first="ab".repeat(32);let second="cd".repeat(32);
+        let mut state=json!({"objective":{"reference":"Series"},"proposal":{
+            "candidates":[{"name":"Same","key":first},{"name":"Same","key":second}],
+            "goals":[{"key":"signed-goal","kind":"image","role":"portrait","subject":"Series Same","candidateKey":first}]}});
+        let mut action=json!({"goal":"signed-goal","candidateKey":first});
+        assert_eq!(portrait_transport_candidate(&state,&action,&mut b).unwrap().as_deref(),Some(first.as_str()));
+        action["candidateKey"]=json!(second);
+        assert!(portrait_transport_candidate(&state,&action,&mut b).is_err());
+        action.as_object_mut().unwrap().remove("candidateKey");
+        state["proposal"]["goals"][0].as_object_mut().unwrap().remove("candidateKey");
+        assert!(portrait_transport_candidate(&state,&action,&mut b).unwrap().is_none());
+        state["proposal"]["candidates"].as_array_mut().unwrap().pop();
+        assert_eq!(portrait_transport_candidate(&state,&action,&mut b).unwrap().as_deref(),Some(first.as_str()));
     }
     #[test]fn acquisition_requires_exact_retained_hit_and_locator(){
         let pin="ab".repeat(32);

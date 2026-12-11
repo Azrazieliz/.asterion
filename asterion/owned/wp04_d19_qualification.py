@@ -22,8 +22,8 @@ WORKED={"new_executable_revision":"compatible_replacement","unchanged_motion_fil
 METRICS={key:"G01/D19/"+key for key in dict.fromkeys(WORKED.values())}
 EQUATIONS=("D19/retargeted_tip_metres","D19/retargeted_tip_velocity_metres_per_second")
 RAW_STAGES={"before":("predecessor","motion"),"after":("animation","motion"),"unfamiliar":("animation","unfamiliar"),
-            "adverse":("animation","motion"),"history":("predecessor","motion")}
-ATTACHMENTS=("before","after","unfamiliar","adverse")
+            "adverse":("animation","motion"),"history":("historical-reopen","motion")}
+ATTACHMENTS=("before","after","unfamiliar","adverse","history")
 _KNOWN_PHASE={"numerator":1,"denominator":8}
 _KNOWN_TIME={"numerator":1,"denominator":4}
 _PINS=("namespace","revision","signedManifestChunk","closureDigest")
@@ -105,7 +105,7 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
     stages={"clip":query("motion"),"other-clip":query("unfamiliar")}
     for stage,(_,role) in RAW_STAGES.items():
         actual="other-clip" if role=="unfamiliar" else "clip"
-        attach="d19-attach-"+("before" if stage=="history" else stage)
+        attach="d19-attach-"+stage
         scope=dict(operation=sources[role]["operation"],object=_ref(actual,"/records/0/id"),
                    **{key:_ref(attach,"/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")})
         inputs={**deepcopy(unfamiliar if role=="unfamiliar" else known),"motion":scope}
@@ -189,15 +189,18 @@ def observe_d19_enrollment(native,report,enrolled,budget):
             reopened=signed["active" if role=="animation" else "predecessor"]
             if any(reopened[key]!=pin[key] for key in ("namespace","revision","signedManifestChunk")):
                 _fail("actual invoked body has the wrong independently authenticated owner revision")
+    historical=native["receiversBefore"].get("historical-reopen",{})
+    if (historical.get("authority")!="authorized-for-observation" or historical.get("materialized") is not True
+            or any(historical.get(key)!=closure_pins["predecessor"][key] for key in _PINS)
+            or signed.get("historicalSamePhysicalReceiver") is not True):
+        _fail("historical dispatch must reopen the predecessor from the actual active physical publication")
     actual_sources={}
     rejected_role=None
     for stage,(role,clip) in RAW_STAGES.items():
         budget.charge(work=64)
-        source,receiver=sources[clip],sources[role]
-        if stage=="history":
-            attach=steps["d19-attach-before"]
-        else:
-            attach=steps["d19-attach-"+stage]
+        source=sources[clip]
+        receiver=sources["predecessor" if role=="historical-reopen" else role]
+        attach=steps["d19-attach-"+stage]
         admitted=attach["result"]
         if (attach["observation"].get("operation")!="clipAttach" or admitted.get("attached") is not True
                 or admitted.get("receiverUnchanged") is not True or admitted.get("lease")!=source["lease"]

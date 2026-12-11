@@ -178,5 +178,58 @@ def visual_knowledge_functions():
     return functions
 
 
+CLINICAL_READ = "character.surface.read-retained-reconstructed-semantics"
+
+
+def clinical_morphology_contract():
+    return ordinary_contract("character","surface-read-retained-reconstructed-semantics",["request"],
+        ["state","matches","correspondence","nativeGeometry","source","receiverTrainingRequired","canonicalMutation"],
+        nullable=["correspondence","nativeGeometry","source"])
+
+
+def clinical_morphology_slot():
+    return {"id":"clinicalMorphologySource","label":"Measured Character morphology for clinical drawing",
+        "semanticRole":clinical_morphology_contract()["inputs"]["request"]["semantic_id"],
+        "multiple":False,"required":False,"requiredProfile":"K01","requiredContract":clinical_morphology_contract()}
+
+
+def clinical_morphology_functions(namespace):
+    request=V("request");source=V("source");spec=V("spec");record=V("clinical")
+    selected=G(spec,"/features");pinned=G(spec,"/character")
+    lookup={"op":"native.invoke","request":scoped_request(source,operation=C(CLINICAL_READ),
+        expectedProfile=C("K01"),expectedRequiredContract=C(clinical_morphology_contract()),
+        inputs=R(request=R(mode=C("clinical-morphology"),purpose=G(spec,"/purpose"),semanticDigest=G(spec,"/semanticDigest"),
+            character=pinned,features=selected)))}
+    result=G(V("reply"),"/result")
+    keys=("characterForm","registeredPoseSha256","bareConfigurationSha256","frame")
+    bound=L([("admission",Require(Both(Q("ne",G(source,"/namespace"),C(namespace)),
+        Q("ne",G(source,"/revision"),C("self")),Q("eq",G(source,"/operation"),C(CLINICAL_READ)),
+        Q("eq",G(spec,"/schema"),C("asterion.native-clinical-morphology-selection/1")),
+        Q("eq",G(spec,"/purpose"),C("nonsexual-clinical-anatomical-study")),
+        Q("eq",Len(G(spec,"/semanticDigest")),C(64)),Q("eq",Len(G(pinned,"/bareConfigurationSha256")),C(64)),
+        Q("eq",Len(G(pinned,"/registeredPoseSha256")),C(64)),Q("ge",Len(selected),C(2)),Q("le",Len(selected),C(8))),
+        C(True),"actual-pinned-clinical-morphology-selection")),
+        ("reply",lookup),("clinical",At(Require(Both(
+            Q("eq",G(V("reply"),"/namespace"),G(source,"/namespace")),Q("eq",G(V("reply"),"/revision"),G(source,"/revision")),
+            Q("eq",G(result,"/state"),C("retained-original-bound-correspondence")),
+            Q("eq",G(result,"/receiverTrainingRequired"),C(False)),Q("eq",G(result,"/canonicalMutation"),C(False)),
+            Q("eq",G(result,"/source/digest"),G(spec,"/semanticDigest")),Q("eq",G(result,"/nativeGeometry"),C(None)),
+            Q("eq",Len(G(result,"/matches")),C(1))),G(result,"/matches"),"actual-read-only-K01-clinical-witness"),C(0))),
+    ],Require(Both(Q("eq",G(record,"/schema"),C("asterion.native-clinical-morphology-conditioning/1")),
+        Q("eq",G(record,"/units"),C("m")),Q("eq",G(record,"/frame"),G(pinned,"/frame")),
+        Q("eq",G(record,"/semanticDigest"),G(spec,"/semanticDigest")),
+        Q("eq",Map(G(record,"/landmarks"),G(V("item"),"/feature")),selected),
+        Q("eq",G(record,"/independentSourcePixelsIncluded"),C(False)),Q("eq",G(record,"/exactLandmarkPointAsserted"),C(False)),
+        *[Q("eq",G(record,"/character/"+key),G(pinned,"/"+key)) for key in keys]),
+        R(source=R(namespace=G(source,"/namespace"),revision=G(source,"/revision"),operation=G(source,"/operation")),
+          receipt=G(V("reply"),"/receipt"),actualMorphology=record,
+          conditioning=R(units=C("m"),frame=G(record,"/frame"),landmarks=G(record,"/landmarks")),
+          independentlyOriginatedArtworkVerified=C(False)), "K01-clinical-uncertain-landmarks-not-a-raster-or-a-mesh"))
+    body=L([("source",G(request,"/clinicalMorphologySource",C(None))),("spec",G(request,"/clinicalMorphology",C(None))),
+        ("pair",Require(Q("eq",Q("eq",source,C(None)),Q("eq",spec,C(None))),C(True),"complete-clinical-morphology-cooperation"))],
+        T(Q("eq",source,C(None)),C(None),bound))
+    return {"visual.clinical.morphology":{"parameters":["request"],"body":body}}
+
+
 def visual_knowledge_bindings(inputs):
     return [("visual_knowledge",Call("visual.knowledge",inputs))]

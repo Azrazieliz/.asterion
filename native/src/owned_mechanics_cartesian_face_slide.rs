@@ -1223,6 +1223,31 @@ mod future_sustained_friction{
         let material=geometry["pairs"].as_array().unwrap().iter().flat_map(|v|v["intervals"].as_array().unwrap())
             .find_map(|cell|cell["exactFiniteLoadSupport"]["actualCoRotatingMaterialFrame"].as_object()).unwrap();
         assert_eq!(material["actualIndependentBodyMaterialAnchorMetres"],json!([1.,-0.25,0.5]));
+        // Nomination must reopen the independently rotating pivot and world
+        // opening margins, not compare fake copies in the support chart.
+        let n=inputs["state"]["coordinates"].as_array().ok_or("actual original phase")?.len();
+        let q0=super::super::vector(&inputs["state"]["coordinates"],n,&mut budget)?;
+        let v0=super::super::vector(&inputs["state"]["velocity"],n,&mut budget)?;
+        let q1=super::super::vector(&direct["state"]["coordinates"],n,&mut budget)?;
+        let v1=super::super::vector(&direct["state"]["velocity"],n,&mut budget)?;
+        let path=super::super::continuous::Path{previous:&q0,previous_velocity:&v0,
+            current:&q1,current_velocity:&v1,dt:real(&inputs["dt"])?,
+            cubic:inputs["trajectory"]["interpolation"]=="cubic-hermite"};
+        for constraint in inputs["constraints"].as_array().ok_or("actual independent world pivot roster")?{
+            let friction=&constraint["friction"];
+            let local=chart(friction)?.ok_or("actual independent world chart")?;
+            let originals=super::super::affine_impact::original_signed_finite_corners(
+                &inputs["collisionGeometry"],&friction["geometryBinding"],&mut budget,&cancel)?;
+            let corners=std::array::from_fn(|i|std::array::from_fn(|axis|&originals[i/3][i%3][axis]));
+            let Some((corner,receipt))=super::super::collision::nominate_swept_source_focal(
+                corners,local,&path,real(&inputs["time"])?,[512,12],&program,&mut budget,&cancel)?else{
+                return Err("independent actual world pivot did not supply its original material nomination".into());
+            };
+            assert_eq!(corner,0);
+            assert_eq!(receipt["originalIndependentWorldPivotCorner"],0);
+            assert_eq!(receipt["independentWorldNonfocalMarginsUsed"],true);
+            assert_eq!(receipt["completeContinuousCoverage"],true);
+        }
         program["operation"]=json!("constrained-step-stage");
         let stage=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
         assert_eq!(stage["state"],"completed");
@@ -1259,6 +1284,30 @@ mod future_sustained_friction{
         for frame in witness{
             assert_eq!(frame["actualRotorAnchorFromAxisOriginMetres"],json!([0.,0.,0.25]));
             assert!(frame["actualRotorTangentMaterialVelocityMetresPerSecond"][0][0].as_f64().is_some_and(|v|v>0.09));
+        }
+        // Reach the same original off-axis corner via the actual
+        // whole-clock automatic nomination on the solved reference path.
+        let n=inputs["state"]["coordinates"].as_array().ok_or("actual original phase")?.len();
+        let q0=super::super::vector(&inputs["state"]["coordinates"],n,&mut b)?;
+        let v0=super::super::vector(&inputs["state"]["velocity"],n,&mut b)?;
+        let q1=super::super::vector(&direct["state"]["coordinates"],n,&mut b)?;
+        let v1=super::super::vector(&direct["state"]["velocity"],n,&mut b)?;
+        let path=super::super::continuous::Path{previous:&q0,previous_velocity:&v0,
+            current:&q1,current_velocity:&v1,dt:real(&inputs["dt"])?,
+            cubic:inputs["trajectory"]["interpolation"]=="cubic-hermite"};
+        for constraint in inputs["constraints"].as_array().ok_or("actual original rotor seat roster")?{
+            let friction=&constraint["friction"];
+            let local=chart(friction)?.ok_or("actual original local rotor chart")?;
+            let originals=super::super::affine_impact::original_signed_finite_corners(
+                &inputs["collisionGeometry"],&friction["geometryBinding"],&mut b,&c)?;
+            let corners=std::array::from_fn(|i|std::array::from_fn(|axis|&originals[i/3][i%3][axis]));
+            let Some((corner,receipt))=super::super::collision::nominate_swept_source_focal(
+                corners,local,&path,real(&inputs["time"])?,[512,12],&program,&mut b,&c)?else{
+                return Err("actual finite local rotor did not supply its original material nomination".into());
+            };
+            assert_eq!(corner,0);
+            assert_eq!(receipt["originalOffAxisRotorCorner"],json!({"localAxis":1,"corner":0}));
+            assert_eq!(receipt["completeContinuousCoverage"],true);
         }
         program["operation"]=json!("constrained-step-stage");
         let staged=super::super::execute(&program,&inputs,&mut b,&c)?;

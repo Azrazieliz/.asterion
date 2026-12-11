@@ -213,7 +213,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         from .wp04_d19_qualification import ATTACHMENTS
         if fixture!="D19" or replacement_export is None or not isinstance(d19_attachments,dict) or set(d19_attachments)!=set(ATTACHMENTS):
             fail("D19 signed replacement needs the exact ordinary old/new and unfamiliar Motion clip sequence")
-        recipe=tuple((stage,role,methods,(*deps,"d19-attach-"+stage) if stage in ATTACHMENTS else deps)
+        recipe=tuple((stage,"historical-reopen" if stage=="history" else role,methods,
+                      (*deps,"d19-attach-"+stage) if stage in ATTACHMENTS else deps)
                      for stage,role,methods,deps in recipe)
     if d10_attachments is not None:
         if fixture!="D10" or not isinstance(d10_attachments,dict) or set(d10_attachments)!={"breathing","wind","art-style"}:
@@ -256,6 +257,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
     fixed = set(_FIXED[fixture]) | set(immutable_receivers)
     if d24_native is not None:
         fixed.add("conformance")
+    if d19_attachments is not None:
+        fixed.add("historical-reopen")
     if d08_enrollment is not None:
         fixed.add("original")
     if _PRIMARY[fixture] in fixed and fixture == "D08":
@@ -266,7 +269,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if fixture!="D19" or not valid_export(replacement_export):
             fail("Signed replacement scope must select a valid D19 stable native export")
         steps.append({"id":"d19-signed-replacement","kind":"d19SignedReplacement","file":"animation",
-                      "operation":replacement_export})
+                      "operation":replacement_export,
+                      **({"historicalRole":"historical-reopen"} if d19_attachments is not None else {})})
     if admitted_motion is not None:
         from .wp04_d15_candidate import D15_CLEAN_SCOPE,validate_d15_enrollment,validate_d15_attachment
         if fixture!="D15":

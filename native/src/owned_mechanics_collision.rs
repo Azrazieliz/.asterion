@@ -1232,9 +1232,26 @@ struct AxialCrossedEdges<'a>{
 }
 pub(super) fn nominate_swept_source_focal(points:[[&Value;3];6],chart:super::cartesian_face_slide::Chart,path:&Path<'_>,
     time:f64,limits:[usize;2],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Value)>>{
-    if chart.independent_body()||chart.body_local_rotor_axis.is_some(){return Ok(None);}
+    let independent_corner=if chart.independent_body(){
+        if !chart.material_carrier()||chart.independent_axial_impact(){return Ok(None);}
+        let Some(corner)=super::rotating_face::independently_recentered_original_corner(points,b,c)?else{return Ok(None);};
+        Some(corner)
+    }else{None};
+    let mut eligible=[true;3];
+    let mut reference=independent_corner.unwrap_or(0);
+    if let Some(axis)=chart.body_local_rotor_axis{
+        if !chart.material_carrier(){return Ok(None);}
+        for (corner,valid) in eligible.iter_mut().enumerate(){
+            *valid=super::rotating_face::off_axis_original_rotor_corner(points[corner],axis,b,c)?;
+        }
+        let Some(chosen)=eligible.iter().position(|v|*v)else{return Ok(None);};
+        // The proper carrier exists over the entire original triangle. A
+        // valid reference lets it reobserve that shared source frame; the
+        // eventual chosen focal material point may be a different corner.
+        reference=chosen;
+    }
     let carrier=if chart.material_carrier(){
-        Some(super::rotating_face::Carrier::read(points,chart,0,0,program,b,c)?)
+        Some(super::rotating_face::Carrier::read(points,chart,0,reference,program,b,c)?)
     }else{None};
     let local=carrier.as_ref().map_or(points,|binding|binding.locals);
     let Some(source)=correlated_narrow::Source::read_bound_positions(local,size(&program["maximumExpressionDepth"])?,b,c)?else{return Ok(None);};
@@ -1253,17 +1270,28 @@ pub(super) fn nominate_swept_source_focal(points:[[&Value;3];6],chart:super::car
         let candidate=b.with_live_scope(|b|{
             let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
             let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
-            if let Some(frame)=&carrier{if frame.observe(chart,&state,b,c,program)?.is_none(){return Ok(None);}}
+            let frame_observation=if let Some(frame)=&carrier{
+                let Some(observed)=frame.observe(chart,&state,b,c,program)?else{return Ok(None);};
+                Some(observed)
+            }else{None};
             // Read every original world expression on this same cell; a
             // well-behaved local chart cannot hide undefined world motion.
             for world in points{
                 for expression in world{if !interval::evaluate(expression,&state,program,b,c)?.defined{return Ok(None);}}
             }
             let Some(cell)=source.enclose(&state,program,b,c)?else{return Ok(None);};
+            if let Some(corner)=independent_corner{
+                // Independent carrier locals intentionally retain only the
+                // real compensated focal point. The two other corners must
+                // use their actual independent world half-space margins.
+                let Some((_,_,Some((margins,_,_)),_))=frame_observation else{return Ok(None);};
+                let Some(weights)=cell.sliding_fixed_normal_barycentric(0,corner,chart.axis,chart.sign,b,c)?else{return Ok(None);};
+                return Ok(Some((corner,weights,margins[0].low.min(margins[1].low))));
+            }
             cell.unique_swept_focal(chart,b,c)
         })?;
         if let Some((corner,weights,minimum))=candidate{
-            if s.low!=cursor||selected.is_some_and(|previous|previous!=corner){return Ok(None);}
+            if s.low!=cursor||!eligible[corner]||selected.is_some_and(|previous|previous!=corner){return Ok(None);}
             cursor=s.high;selected=Some(corner);
             observed.push(json!({"sourcePhase":[s.low,s.high],"corner":corner,
                 "finiteProjectedFaceWeights":weights.map(|v|[v.low,v.high]),"nextCornerNormalClearanceLowerMetres":minimum}));
@@ -1277,7 +1305,9 @@ pub(super) fn nominate_swept_source_focal(points:[[&Value;3];6],chart:super::car
     }
     if cursor!=1.{return Ok(None);}
     Ok(selected.map(|corner|(corner,json!({"selectedOriginalCorner":corner,"testedCells":visited,
-        "completeContinuousCoverage":true,"intervals":observed,"switching":false}))))
+        "completeContinuousCoverage":true,"intervals":observed,"switching":false,
+        "originalOffAxisRotorCorner":chart.body_local_rotor_axis.map(|axis|json!({"localAxis":axis,"corner":corner})),
+        "originalIndependentWorldPivotCorner":independent_corner,"independentWorldNonfocalMarginsUsed":independent_corner.is_some()}))))
 }
 pub(super) fn admit_native_impact_carrier<'a>(points:[[&'a Value;3];6],chart:super::cartesian_face_slide::Chart,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<super::rotating_face::Carrier<'a>>{

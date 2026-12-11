@@ -64,6 +64,8 @@ def test_d21_unclipped_defaults_do_not_borrow_knowledge_or_pixel():
     assert experiment["immutableReceivers"] == ["visual"]
     assert "D21OfflineSample" not in trial["truth"]
     assert "characterSources" not in experiment["steps"][0]["request"]["inputs"]
+    visual=trial["truth"]["D21PackagePins"]["visual"]
+    assert trial["truth"]["D21CapturedSources"]==[{"namespace":visual["namespace"],"revision":visual["revision"],"profile":"E01"}]
     with pytest.raises(OwnedFault):
         clipped(pins=pins(["visual"]), knowledge=None)
 
@@ -126,6 +128,28 @@ def _frozen_case(trial):
            "workedObservations": {"D21": worked}, "workedEquations": equations,
            "instruments": {key: {"identity": metric, "kind": "exact"} for key, metric in expected.items()}}
     return request, row, budget
+
+
+def test_d21_process_witness_checks_exact_retained_producer_and_source_roster():
+    from asterion.owned.d21_portable_trials import d21_acceptance_definitions, verify_d21_frozen_route
+    for trial,key in ((clipped(), "clipped_effect"),
+                      (clipped(pins=pins(["visual"]),knowledge=None,pixel=None), "unclipped_generation")):
+        raw=trial["truth"]["D21CapturedSources"]
+        expected=set(PACKAGES.values()) if key=="clipped_effect" else {"E01"}
+        assert len(raw)==len(expected) and {row["profile"] for row in raw}==expected
+        assert raw==sorted(raw,key=lambda row:(row["namespace"],row["revision"]))
+        desc=next(row["specification"] for row in d21_acceptance_definitions(trial,instrument_policy=_instrument_policy())
+                  if row["specification"]["metric"]=="D21/"+key)
+        bindings={row["actual"]:row for row in desc["checks"]}
+        assert next(row for path,row in bindings.items() if path.endswith("/capturedSourceProfiles"))["truth"]=="/D21CapturedSources"
+        assert next(row for path,row in bindings.items() if path.endswith("/capturedEntry/revision"))["truth"]=="/D21PackagePins/visual/revision"
+        assert next(row for path,row in bindings.items() if path.endswith("/capturedInputScope/nativeInputRoles"))["literal"]==[]
+        assert next(row for path,row in bindings.items() if path.endswith("/capturedInputScope/spatialInputPresent"))["literal"] is False
+        request,row,budget=_frozen_case(trial)
+        with pytest.raises(OwnedFault,match="exact frozen portable packages"):
+            bad=deepcopy(trial["truth"])
+            bad["D21CapturedSources"]=[]
+            verify_d21_frozen_route(request,bad,row,budget)
 
 
 def test_d21_rebuild_rejects_replaced_native_step_or_same_label_predicate():

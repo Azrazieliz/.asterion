@@ -437,9 +437,11 @@ class ExecutableNativeConstructor:
                         if not any(candidate["operation"]==vector_source_operation for candidate in plans):
                             plans.append({**plan,"operation":vector_source_operation,"kind":"native-vector-source","entries":{},
                                 "mode":"deterministic","input_defaults":{"object":None},"contract":vector_source_contract()})
+                        from .visual_knowledge_native import clinical_morphology_slot
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
-                            "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":None}
+                            "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":None,
+                            "clinicalMorphologySource":None,"clinicalMorphology":None}
                         drawing_plan={**plan,"operation":drawing_operation,"kind":"native-analytic-drawing","drawing_profile":drawing,
                             "input_defaults":drawing_defaults,"acquisition":provenance,
                             "contract":contract(drawing_operation,["instruction","seed","revision",*drawing_defaults],
@@ -456,11 +458,15 @@ class ExecutableNativeConstructor:
                         assembly.object("production/drawing/"+label,"owned:production-interface",{
                             "title":"Anatomical and planar drawing","description":"Construct articulated anatomy, original planar curves, projective contours and material paint from the requested composition.",
                             "actions":{"produce":{"operation":drawing_operation,"taskOperation":drawing_task,"continuationProtocol":"asterion.continuation/1","mode":"creative"}},"actionLabels":{"produce":"Construct editable drawing"},
-                            "inputSlots":[],"cooperationSlots":[*visual_slots,{"id":"styleSource","label":"Apply Art Style to finished drawing","semanticRole":"asterion:style/native",
+                            "inputSlots":[],"cooperationSlots":[*visual_slots,clinical_morphology_slot(),{"id":"styleSource","label":"Apply Art Style to finished drawing","semanticRole":"asterion:style/native",
                                 "multiple":False,"required":False,"requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
                             "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True,
-                            "contextualOperations":{**visual_controls,"retainedDrawingCorrection":{"schema":"asterion.retained-drawing-correction/1","source":"retained-analytic-drawing","scope":"exclusive-feature-parameter-incidence","preserve":"all-other-native-state"}}},role="executable.production")
+                            "contextualOperations":{**visual_controls,"clinicalMorphology":{"input":"clinicalMorphology","sourceSlot":"clinicalMorphologySource",
+                                "schema":"asterion.native-clinical-morphology-selection/1","purpose":"nonsexual-clinical-anatomical-study",
+                                "scope":"original-bound-meter-landmarks-as-learned-proposal-conditioning","requiresPreexistingIllustration":False,
+                                "artisticAcceptance":"independent-pending"},
+                                "retainedDrawingCorrection":{"schema":"asterion.retained-drawing-correction/1","source":"retained-analytic-drawing","scope":"exclusive-feature-parameter-incidence","preserve":"all-other-native-state"}}},role="executable.production")
                     if item.derivative=="E04":
                         from .animation_exports import format_control, gif_policy, ugoira_clock_policy
                         plan["ugoira_clock"]=ugoira_clock_policy(profile.get("ugoira_clock","exact"))

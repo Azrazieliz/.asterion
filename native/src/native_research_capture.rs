@@ -57,20 +57,49 @@ fn construction_allowed(c:&Value,pin:&Value)->bool{
         row["id"]==pin["snapshotId"]&&row["revision"]==pin["snapshotRevision"]&&row["taxonomyRevision"]==pin["taxonomyRevision"]&&row["constructionAuthorized"]==true))
 }
 fn post_submission(s:&Value)->bool{matches!(s["phase"].as_str(),Some("submitted"|"approved"|"admitting"|"admitted"))}
-fn approved_original(s:&Value,hash:&Value)->bool{
-    if hash.as_str().is_none(){return false;}
-    if s["admission"]["constructionQueue"]["body"]["sourceBindings"].get(hash.as_str().unwrap()).is_some(){return true;}
-    s["submission"]["body"]["decisions"].as_array().is_some_and(|rows|rows.iter().any(|row|{
-        row["decision"]=="include"&&(
-            row["evidence"].as_array().is_some_and(|a|a.iter().any(|v|v==hash))||
-            row["candidate"]["evidence"].as_array().is_some_and(|a|a.iter().any(|v|v["sourceSha256"]==*hash&&v["contested"]!=true))||
-            row["identityChoice"]["portraitReview"]["sha256"]==*hash)
-    }))||s["admission"]["characters"].as_object().is_some_and(|rows|rows.values().any(|row|
-        row["evidence"].as_array().is_some_and(|a|a.contains(hash))))
+fn approved_original(s:&Value,plan:&Value)->bool{
+    let source=&plan["source"];let receipt=&plan["acceptedReceipt"];let media=&plan["action"]["media"];
+    let Some(hash)=source["sha256"].as_str()else{return false;};
+    if !post_submission(s)||receipt.as_str().is_none(){return false;}
+    let owner=&s["submission"]["body"];
+    if owner["ownerAuthorized"]!=true||owner["run"]!=s["id"]||owner["producer"]!=s["owner"]||
+        owner["revision"]!=s["baseline"]||owner["scope"]!=s["scope"]{
+        return false;
+    }
+    let queue=&s["admission"]["constructionQueue"]["body"];
+    if queue.is_object(){
+        let Some(binding)=queue["sourceBindings"].get(hash).filter(|binding|binding.is_object())else{return false;};
+        return binding["researchReceipt"]==*receipt&&binding["modality"]==*media&&
+            ["sha256","bytes","mime","groups"].iter().all(|field|binding[*field]==source[*field])&&
+            same_resource(binding,&source["resource"]);
+    }
+    let Some(decisions)=owner["decisions"].as_array()else{return false;};
+    if media=="image"{
+        return decisions.iter().any(|row|{
+            let portrait=&row["identityChoice"]["portraitReview"];
+            row["decision"]=="include"&&portrait["state"]=="native-identity-verified"&&
+                portrait["sha256"]==hash&&portrait["receipt"]==*receipt&&
+                same_resource(&portrait["ownerInspection"]["resource"],&source["resource"])
+        });
+    }
+    if media!="text"{return false;}
+    // Text assertions identify immutable contents, not a particular
+    // occurrence. An ambiguous same-byte original is not authorized by
+    // hash alone; this matches the eventual signed queue's unique binding.
+    let mut originals=s["acquired"].as_array().into_iter().flatten().filter(|row|row["source"]["sha256"]==hash);
+    if originals.next().is_none_or(|row|row["receipt"]!=*receipt||row["media"]!="text")||originals.next().is_some(){return false;}
+    decisions.iter().any(|row|row["decision"]=="include"&&row["candidate"]["evidence"].as_array().is_some_and(|claims|
+        claims.iter().any(|claim|claim["sourceSha256"]==hash&&claim["contested"]!=true)))
+}
+fn construction_authorized(c:&Value,s:&Value,plan:&Value)->bool{
+    // Discovering and retaining research evidence is not permission to
+    // retrieve it for K01 construction. The host's separate capability
+    // only becomes actionable for the existing exact owner-reviewed source.
+    approved_original(s,plan)&&construction_allowed(c,&plan["pin"])
 }
 fn restoring(s:&Value,plan:&Value)->bool{
     !plan["acceptedReceipt"].is_null()&&(matches!(s["phase"].as_str(),Some("investigating"|"review"|"awaiting-host"))||
-        (post_submission(s)&&approved_original(s,&plan["source"]["sha256"])))
+        approved_original(s,plan))
 }
 fn groups(pin:&Value)->Result<BTreeSet<String>>{
     fn lineage(v:&Value)->Result<String>{
@@ -318,7 +347,7 @@ impl NativeSession{
                 if !pending&&!restoring(s,plan){continue;}
                 let source=&plan["source"];let handle=&source["resource"];
                 let configuration=self.task_runtime.as_ref().and_then(|v|v.get("research"));
-                let construction_needed=configuration.is_some_and(|c|construction_allowed(c,&plan["pin"]))&&
+                let construction_needed=configuration.is_some_and(|c|construction_authorized(c,s,plan))&&
                     source["constructionGrantExpires"].as_u64().is_none_or(|n|n<=now);
                 let live=!construction_needed&&source["expires"].as_u64().is_some_and(|v|v>now)&&handle["namespace"].as_str().zip(handle["revision"].as_str())
                     .is_some_and(|(namespace,revision)|self.source_at(namespace,revision).is_ok());
@@ -335,7 +364,7 @@ impl NativeSession{
         let restoring=restoring(s,plan);
         if !pending&&!restoring{return Err("E_STATE: source retrieval is outside the live research frontier".into());}
         let _=capture_grant(c,&plan["pin"])?;
-        let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"captureKey":key,"pin":plan["pin"],"nativeIdentity":plan["identity"],"constructionAuthorized":construction_allowed(c,&plan["pin"])});
+        let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"captureKey":key,"pin":plan["pin"],"nativeIdentity":plan["identity"],"constructionAuthorized":construction_authorized(c,s,plan)});
         let digest=operative::digest("nexus-research-source-preflight",&body)?;
         let verified=if q["proof"].is_null(){false}else{
             b.charge(6_400_000,0)?;
@@ -369,7 +398,7 @@ impl NativeSession{
         }
         let construction=&q["constructionReceipt"];
         if !construction.is_null(){
-            if !construction_allowed(c,&plan["pin"])||construction["purpose"]!="construct_owned_file"||
+            if !construction_authorized(c,s,plan)||construction["purpose"]!="construct_owned_file"||
                 discovery_pin(construction)?!=plan["pin"]||construction["originalSha256"]!=receipt["originalSha256"]{
                 return Err("E_PERMISSION: separate provider construction grant must bind the same approved original".into());
             }
@@ -531,6 +560,41 @@ mod future_capture_fixtures{
         let actual=groups(&pin).unwrap();
         assert_eq!(actual.len(),2);assert!(actual.contains("work-1"));assert!(actual.contains("subject-1"));
         assert!(!actual.contains("collection"));assert!(!actual.contains("location"));
+    }
+    #[test]fn only_the_frozen_reviewed_occurrence_may_receive_a_construction_grant(){
+        let configuration=json!({"nexusOriginalCapture":{"snapshots":[{"id":"snapshot","revision":"source-revision",
+            "taxonomyRevision":"K07-pin","constructionAuthorized":true}]}});
+        let resource=json!({"namespace":"native","revision":"exact","object":"portrait","lease":"research-only"});
+        let mut plan=json!({"action":{"media":"image"},"pin":{"snapshotId":"snapshot","snapshotRevision":"source-revision","taxonomyRevision":"K07-pin"},
+            "acceptedReceipt":"one-exact-occurrence","source":{"sha256":"same-image-bytes","bytes":42,"mime":"image/png","groups":["original-work"],"resource":resource}});
+        let mut state=json!({"phase":"review","id":"research-child","owner":"creator","baseline":"E09-pin","scope":"scope",
+            "submission":{"body":{"ownerAuthorized":true,"run":"research-child","producer":"creator","revision":"E09-pin","scope":"scope",
+            "decisions":[{"decision":"include","identityChoice":{"portraitReview":{"state":"native-identity-verified","sha256":"same-image-bytes",
+            "receipt":"one-exact-occurrence","ownerInspection":{"resource":resource}}}}]}}});
+        assert!(restoring(&state,&plan));assert!(!construction_authorized(&configuration,&state,&plan));
+        state["phase"]=json!("approved");assert!(construction_authorized(&configuration,&state,&plan));
+        plan["acceptedReceipt"]=json!("different-same-byte-original");
+        assert!(!construction_authorized(&configuration,&state,&plan));
+        plan["acceptedReceipt"]=json!("one-exact-occurrence");plan["source"]["resource"]["lease"]=json!("renewed-research");
+        assert!(construction_authorized(&configuration,&state,&plan));
+        state["admission"]=json!({"constructionQueue":{"body":{"sourceBindings":{}}}});
+        assert!(!construction_authorized(&configuration,&state,&plan));
+        state["admission"]["constructionQueue"]["body"]["sourceBindings"]["same-image-bytes"]=json!({"researchReceipt":"one-exact-occurrence",
+            "modality":"image","sha256":"same-image-bytes","bytes":42,"mime":"image/png","groups":["original-work"],
+            "namespace":"native","revision":"exact","object":"portrait"});
+        assert!(construction_authorized(&configuration,&state,&plan));
+        plan["source"]["resource"]["object"]=json!("other-native-object");
+        assert!(!construction_authorized(&configuration,&state,&plan));
+    }
+    #[test]fn approved_factual_original_must_remain_one_exact_retained_occurrence(){
+        let plan=json!({"action":{"media":"text"},"acceptedReceipt":"exact-text","source":{"sha256":"factual-source"}});
+        let mut state=json!({"phase":"submitted","id":"research","owner":"creator","baseline":"E09-pin","scope":"scope",
+            "acquired":[{"receipt":"exact-text","media":"text","source":{"sha256":"factual-source"}}],
+            "submission":{"body":{"ownerAuthorized":true,"run":"research","producer":"creator","revision":"E09-pin","scope":"scope",
+            "decisions":[{"decision":"include","candidate":{"evidence":[{"sourceSha256":"factual-source","contested":false}]}}]}}});
+        assert!(approved_original(&state,&plan));
+        state["acquired"].as_array_mut().unwrap().push(json!({"receipt":"same-bytes-other","media":"text","source":{"sha256":"factual-source"}}));
+        assert!(!approved_original(&state,&plan));
     }
     #[test]fn lease_refresh_never_changes_original_identity(){
         let a=json!({"namespace":"n","revision":"r","object":"o","lease":"old"});

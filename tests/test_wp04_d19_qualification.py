@@ -56,11 +56,13 @@ def test_d19_exact_stable_export_actual_clips_and_same_adverse_native_path_are_b
     request=compiled["request"]
     assert validate_worked_request(request,{"profile":"E04","fixtures":["D19"]})["fixture"]=="D19"
     candidate=request["experiments"]["candidate"]
-    assert set(candidate["immutableReceivers"])==set(args["sources"])
+    assert set(candidate["immutableReceivers"])==set(args["sources"])|{"historical-reopen"}
     actual={row["id"]:row for row in candidate["steps"]}
     assert actual["d19-signed-replacement"]["operation"]==args["operation"]
     assert actual["d19-attach-unfamiliar"]["file"]=="animation"
-    assert actual["history"]["request"]["inputs"]["motion"]["lease"]["observedStep"]=="d19-attach-before"
+    assert actual["d19-signed-replacement"]["historicalRole"]=="historical-reopen"
+    assert actual["history"]["file"]==actual["d19-attach-history"]["file"]=="historical-reopen"
+    assert actual["history"]["request"]["inputs"]["motion"]["lease"]["observedStep"]=="d19-attach-history"
     assert actual["unfamiliar"]["request"]["inputs"]["motion"]["object"]["observedStep"]=="other-clip"
     assert actual["adverse"]["request"]["inputs"]["role"]!=actual["after"]["request"]["inputs"]["role"]
     assert actual["adverse"]["request"]["operation"]==actual["after"]["request"]["operation"]
@@ -68,6 +70,22 @@ def test_d19_exact_stable_export_actual_clips_and_same_adverse_native_path_are_b
     changed["attachments"]["after"]["policy"]["activeLease"]="unedited-lease-not-admitted"
     with pytest.raises(OwnedFault,match="actual.*authorization cannot change|owner-issued motion authorization cannot change"):
         build_d19_request(**changed)
+
+
+def test_d19_historical_session_is_not_a_second_predecessor_copy(tmp_path):
+    from types import SimpleNamespace
+    from asterion.owned.wp04_d19_signed_replacement import require_historical_host
+    active,previous=tmp_path/"active",tmp_path/"predecessor"
+    active.touch()
+    previous.touch()
+    paths={"animation":active,"predecessor":previous,"historical-reopen":active}
+    revisions={"animation":"new","predecessor":"old","historical-reopen":"old"}
+    files={role:SimpleNamespace(namespace="e04",profile="E04") for role in paths}
+    require_historical_host(paths,revisions,files,"historical-reopen")
+    with pytest.raises(OwnedFault,match="active physical file"):
+        require_historical_host({**paths,"historical-reopen":previous},revisions,files,"historical-reopen")
+    with pytest.raises(OwnedFault,match="old-revision session"):
+        require_historical_host(paths,{**revisions,"historical-reopen":"new"},files,"historical-reopen")
 
 
 def test_d19_independent_limit_can_never_exceed_actual_signed_contract():
@@ -120,6 +138,10 @@ def test_actual_d19_signed_normal_replacement_and_native_independent_instruments
                                       for clip in ("motion","unfamiliar")]
             files[role]=ExperimentFile(source,file["namespace"],file["revision"],profile,opts,writable_root=root if disposable else None,
                 allowed_effects=frozenset({"clipAttach"}) if disposable else frozenset())
+        active=files["animation"]
+        from dataclasses import replace
+        files["historical-reopen"]=replace(active,revision=files["predecessor"].revision,
+            options={**active.options,"revision":files["predecessor"].revision})
         backend=SessionBackend(inspection,expected_namespace=evaluator["namespace"],expected_revision=evaluator["revision"])
         offers=tuple(Offer(**{**row,"input_roles":tuple(row["input_roles"]),"output_roles":tuple(row["output_roles"]),
                              "effects":frozenset(row.get("effects",()))}) for row in evaluator["offers"])

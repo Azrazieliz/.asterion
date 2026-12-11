@@ -180,9 +180,14 @@ fn original_seat_coverage(result:&Value,id:&str,corner:usize,b:&mut Budget,c:&At
             if load["constraint"]!=id{continue;}
             let focal=&row["movingVertexFaceContact"];
             let [a,z]=[real(&row["parameter"][0])?,real(&row["parameter"][1])?];
+            let typed_rotating=matches!(load["kind"].as_str(),Some(
+                collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND|collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND));
             if a!=from||z<=a||!matches!(load["kind"].as_str(),
-                Some(collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|collision::FINITE_ROTATING_FACE_SLIDE_KIND))||
-                focal["admittedConstraint"]!=id||size(&focal["vertexCorner"])?!=corner{
+                Some(collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|
+                    collision::FINITE_ROTATING_FACE_SLIDE_KIND|collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND|
+                    collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND))||
+                focal["admittedConstraint"]!=id||size(&focal["vertexCorner"])?!=corner||
+                typed_rotating&&!collision::sliding_fixed_normal_face_receipt_matches_cell(load,row,pair,b,c)?{
                 return Ok(None);
             }
             from=z;covered=true;

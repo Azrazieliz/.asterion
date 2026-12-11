@@ -164,6 +164,11 @@ def d21_offline_trial(action_object, *, pins, policy, library_sha256, instructio
         experiment["steps"][1]["artifacts"][0]["id"] = OUTPUT
     request["processTrials"] = {"candidate": policy}
     trial["truth"]["D21PackagePins"] = deepcopy(pins)
+    # Native durable task admission captures its own producing closure as
+    # well as every actual mounted source, in namespace/revision order.
+    trial["truth"]["D21CapturedSources"] = sorted(
+        ({"namespace": pins[role]["namespace"], "revision": pins[role]["revision"], "profile": PACKAGES[role]}
+         for role in roles), key=lambda row: (row["namespace"], row["revision"]))
     trial["truth"]["processObservation"] = {"policy": deepcopy(policy), "experiment": digest(experiment),
                                             "librarySha256": library_sha256}
     return trial
@@ -447,7 +452,12 @@ def d21_offline_instruments(*, clipped, export_policy, max_input_bytes, maximum_
                   "observationScope": "D21 actual isolated CPU product operation and parent-observed limits"}}
     compile_instrument(process)
     checks = [eq("/native_state/receiverUnchanged", True),
-              eq(result_path("output", "/records/0/payload/native2D"), True)]
+              eq(result_path("output", "/records/0/payload/native2D"), True),
+              truth_check(result_path("start", "/capturedSourceProfiles"), "/D21CapturedSources"),
+              eq(result_path("start", "/capturedInputScope/nativeInputRoles"), []),
+              eq(result_path("start", "/capturedInputScope/spatialInputPresent"), False)]
+    checks.extend(truth_check(result_path("start", "/capturedEntry/" + field), "/D21PackagePins/visual/" + field)
+                  for field in ("namespace", "revision"))
     measurement = [process]
     if clipped:
         witness = "/conventional/d21-independent-pixel"
@@ -469,8 +479,7 @@ def d21_offline_instruments(*, clipped, export_policy, max_input_bytes, maximum_
             **args)["independent_measurements"])
     else:
         checks.extend([eq("/independentVisual/images/flat/extentMatches", True),
-                       eq("/independentVisual/images/flat/mediaType", "image/png"),
-                       eq(result_path("start", "/capturedSourceProfiles"), [])])
+                       eq("/independentVisual/images/flat/mediaType", "image/png")])
     measurement.append(exact_measure("D21/" + ("clipped_effect" if clipped else "unclipped_generation"),
                                      "", checks, **args))
     return measurement

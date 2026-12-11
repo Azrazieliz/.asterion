@@ -103,10 +103,22 @@ fn same_attributed_identity(member:&Edge<'_>,portrait:&Edge<'_>)->bool{
         portrait.left["kind"]=="local-source-mention"&&member.right["anchor"].is_object()&&member.right["anchor"]==portrait.left["anchor"]
 }
 fn add_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str,role:&str,kind:&str,policy:&Value,b:&mut Budget<'_>)->Result<()>{
+    add_scoped_goal(goals,seen,subject,role,kind,None,policy,b)
+}
+fn add_scoped_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str,role:&str,kind:&str,candidate:Option<&str>,policy:&Value,b:&mut Budget<'_>)->Result<()>{
     let phrases=policy["queryPhrases"].as_object().ok_or("E_TYPE: owned research query vocabulary")?;
     let phrase=label(phrases.get(role).ok_or("E_INCOMPLETE: no owned search strategy for required relation")?).ok_or("E_TYPE: owned search phrase")?;
-    let key=digest("research-goal",&json!({"subject":normalize(subject),"role":role,"kind":kind}),b)?;
-    if seen.insert(key.clone()){goals.push(json!({"key":key,"subject":subject,"role":role,"kind":kind,"query":format!("{subject} {phrase}")}));}
+    let mut identity=json!({"subject":normalize(subject),"role":role,"kind":kind});
+    if let Some(candidate)=candidate{
+        if role!="portrait"||kind!="image"||!exact_digest(candidate){return Err("E_TYPE: exact provisional Character portrait goal".into());}
+        identity["candidateKey"]=json!(candidate);
+    }
+    let key=digest("research-goal",&identity,b)?;
+    if seen.insert(key.clone()){
+        let mut goal=json!({"key":key,"subject":subject,"role":role,"kind":kind,"query":format!("{subject} {phrase}")});
+        if let Some(candidate)=candidate{goal["candidateKey"]=json!(candidate);}
+        goals.push(goal);
+    }
     Ok(())
 }
 fn features(candidate:&Value)->Vec<String>{
@@ -337,7 +349,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         if (portrait_attributions.is_empty()||!portrait_conflicts.is_empty())&&policy["queryPhrases"].get("portraitAttribution").is_some(){
             add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portraitAttribution","text",policy,b)?;
         }
-        add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portrait","image",policy,b)?;
+        add_scoped_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portrait","image",Some(&key),policy,b)?;
         let existing=catalog.get(&key).cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
         let identity_confidence=if pinned_ids.len()==1&&conflicts.is_empty()&&lineages.len()>=2{"supported-independent-pins"}else if source_pins.len()>1&&conflicts.is_empty(){"provisional-cross-source"}else{"unresolved"};
         let portraits=input["portraits"].get(&key).cloned().unwrap_or(json!([]));
@@ -413,7 +425,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             let subject=normalize(goal["subject"].as_str().unwrap_or(""));
             let subject_tokens=subject.split_whitespace().collect::<Vec<_>>();
             let exact_refs=candidates.iter().filter(|candidate|
-                goal["role"]=="portrait"&&goal["subject"]==format!("{reference} {}",candidate["name"].as_str().unwrap_or("")))
+                goal["role"]=="portrait"&&goal["kind"]=="image"&&goal["candidateKey"].is_string()&&goal["candidateKey"]==candidate["key"])
                 .flat_map(|candidate|candidate["portraitAttributions"].as_array().into_iter().flatten())
                 .filter_map(|row|row["exactReference"].as_str()).collect::<BTreeSet<_>>();
             let mut best:Option<((bool,usize,std::cmp::Reverse<usize>,std::cmp::Reverse<&str>),&Value,&Value)>=None;
@@ -457,6 +469,11 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     let related_matches=catalog.get("relatedSeries").cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
     let placement=json!({"names":names,"canonicalMatches":series_matches,"relatedCanonicalMatches":related_matches,"relations":related.into_values().collect::<Vec<_>>(),
         "state":"proposed-not-canonical","requiresOwnerResolution":true});
+    if next["media"]=="image"{
+        let selected=goals.iter().find(|goal|goal["key"]==next["goal"]).and_then(|goal|goal["candidateKey"].as_str())
+            .ok_or("E_INTEGRITY: actual portrait transport goal must bind one candidate")?;
+        next["candidateKey"]=json!(selected);
+    }
     let result=json!({"schema":"asterion.native-research-plan/1","placement":placement,"candidates":candidates,"goals":goals,"next":next,
         "sourceAssertions":series.into_values().collect::<Vec<_>>(),"unresolved":unresolved,
         "inferredConclusions":evidence["inferredConclusions"],"canonicalWrite":false,"ownerAuthorized":false});

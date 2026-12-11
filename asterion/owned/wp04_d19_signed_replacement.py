@@ -154,9 +154,21 @@ def _signed_export(reader, operation, budget):
             "body":body.hex(),"bodyBytes":size,"programPayloadSha256":program_digest,"closure":closure.hex(),"verifiedClosureDigest":verified["closureDigest"]}
 
 
-def observe_signed_replacement(paths, revisions, files, operation, budget, read_cap, deadline):
+def require_historical_host(paths, revisions, files, historical_role):
+    active, prior=paths["animation"],paths["predecessor"]
+    if (historical_role != "historical-reopen" or historical_role not in files
+            or not paths[historical_role].samefile(active) or prior.samefile(active)
+            or revisions[historical_role]!=revisions["predecessor"]
+            or files[historical_role].profile!="E04"
+            or files[historical_role].namespace!=files["animation"].namespace):
+        _fail("D19 historical replay needs an old-revision session on the active physical file and a separate predecessor copy")
+
+
+def observe_signed_replacement(paths, revisions, files, operation, budget, read_cap, deadline, *, historical_role=None):
     if not valid_export(operation) or not {"animation","predecessor"}<=set(files):
         _fail("D19 signed replacement requires the actual enrolled successor and predecessor")
+    if historical_role is not None:
+        require_historical_host(paths,revisions,files,historical_role)
     remaining_read=read_cap
     def reopen(role, revision):
         nonlocal remaining_read
@@ -182,14 +194,15 @@ def observe_signed_replacement(paths, revisions, files, operation, budget, read_
     if (predecessor["revision"] not in active["parents"] or active["namespace"]!=predecessor["namespace"]
             or active["genesis"]!=predecessor["genesis"]):
         _fail("D19 selected predecessor is not a direct signed parent in the actual active E04 lineage")
-    history=reopen("animation",predecessor["revision"])
+    history=reopen(historical_role or "animation",predecessor["revision"])
     if history!=predecessor:
         _fail("D19 actual active package does not preserve the signed historical predecessor")
     if any(active[k]!=predecessor[k] for k in ("contract","accessPolicySha256")):
         _fail("D19 actual signed replacement changed the stable contract or access policy")
     if all(active[k]==predecessor[k] for k in ("body","programPayloadSha256")):
         _fail("D19 different revision does not replace the independently reopened operative program")
-    return {"operation":operation,"active":active,"predecessor":predecessor,"history":history}
+    return {"operation":operation,"active":active,"predecessor":predecessor,"history":history,
+            **({"historicalSamePhysicalReceiver":True} if historical_role is not None else {})}
 
 
 def observe_dispatched_replacement(native, recorded, budget):
