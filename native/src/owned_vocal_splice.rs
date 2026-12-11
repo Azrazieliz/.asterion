@@ -151,7 +151,7 @@ fn digest_outside(signal:&Signal,start:usize,end:usize,b:&mut Budget,c:&AtomicBo
 
 pub(super) fn splice(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mode=text(&inputs["correctionKind"])?;
-    let expression=match mode{"pronunciation"=>false,"expression"=>true,_=>return Err("E_SCOPE: typed pronunciation or expression vocal edit".into())};
+    let expression=match mode{"pronunciation"|"timing"=>false,"expression"=>true,_=>return Err("E_SCOPE: typed pronunciation, timing or expression vocal edit".into())};
     let waveform=&inputs["signal"];let incoming=&inputs["candidateSignal"];
     let mut signal=Signal::read(waveform,b,c)?;
     let rate=size(&inputs["sampleRate"])?;let samples=signal.samples;
@@ -187,7 +187,28 @@ pub(super) fn splice(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
     }
     let same_phones=a.selected.len()==z.selected.len()&&a.selected.iter().zip(&z.selected).all(|(p,q)|
         ["phone","symbol","features","language"].into_iter().all(|field|p[field]==q[field]));
-    if !expression&&same_phones{return Err("E_SCOPE: pronunciation correction must actually select a different reading".into());}
+    if mode=="pronunciation"&&same_phones{return Err("E_SCOPE: pronunciation correction must actually select a different reading".into());}
+    if mode=="timing"{
+        // Keep vocabulary, order, literal support, timbre owner and score
+        // fixed. Only an internal shared phone boundary may move.
+        if !same_phones||a.selected.len()<2{return Err("E_SCOPE: timing edit needs the same adjacent phones".into());}
+        let mut shifted=false;
+        for (i,(old,new)) in a.selected.iter().zip(&z.selected).enumerate(){
+            b.charge(8,c)?;
+            if !same_except(old,new,&["startSample","endSample"]){
+                return Err("E_SCOPE: timing edit changed a protected phonetic binding".into());
+            }
+            if i>0&&old["startSample"]!=new["startSample"]{
+                if a.selected[i-1]["endSample"]!=old["startSample"]||z.selected[i-1]["endSample"]!=new["startSample"]{
+                    return Err("E_SCOPE: timing edit may not insert or remove a gap".into());
+                }
+                shifted=true;
+            }else if i>0&&a.selected[i-1]["endSample"]!=z.selected[i-1]["endSample"]{
+                return Err("E_SCOPE: timing edit must preserve unselected gaps".into());
+            }
+        }
+        if !shifted{return Err("E_SCOPE: timing correction did not change a shared boundary".into());}
+    }
     let max_track=size(&program["maximumControlPoints"])?;
     let mut performance=serde_json::Map::new();let mut controls_changed=false;
     for field in ["pitch","voicing","effort","register"]{

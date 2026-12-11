@@ -24,6 +24,35 @@ struct Allocation{
     partition_digest:String,namespace:String,candidate:String,baseline:String,scope:BTreeSet<String>,
     independent_groups:BTreeSet<String>,evidence_ids:BTreeSet<String>,state:String,
     batch_digest:Option<String>,review_digest:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none",rename="initialComparison")]
+    initial_comparison:Option<InitialComparison>,
+}
+
+// The signed evaluator record, not just the editable owner's work journal,
+// must distinguish a nonpromoting experiment from a release allocation.
+// Preserve the serialized form of existing ordinary allocations.
+#[derive(Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields,rename_all="camelCase")]
+pub(crate) struct InitialComparison{
+    request_digest:String,plan_digest:String,baseline_sha256:String,candidate_sha256:String,
+    promotion_prohibited:bool,
+}
+impl InitialComparison{
+    pub(crate) fn bind(request:&str,plan:&str,baseline:&str,candidate:&str)->Result<Self>{
+        for pin in [request,plan,baseline,candidate]{decode_hex::<32>(pin)?;}
+        if baseline==candidate{return Err("E_EVIDENCE: initial comparison must use two separate physical packages".into());}
+        Ok(Self{request_digest:request.into(),plan_digest:plan.into(),baseline_sha256:baseline.into(),
+            candidate_sha256:candidate.into(),promotion_prohibited:true})
+    }
+    fn target(target:&Value)->Result<Option<Self>>{
+        if target.get("initialRequestDigest").is_none()&&target.get("initialPlanDigest").is_none(){return Ok(None);}
+        Ok(Some(Self::bind(operative::field(target,"initialRequestDigest")?,operative::field(target,"initialPlanDigest")?,
+            operative::field(target,"baselineSha256")?,operative::field(target,"candidateSha256")?)?))
+    }
+}
+fn require_release_allocation(pair:Option<&InitialComparison>)->Result<()>{
+    if pair.is_some(){return Err("E_PERMISSION: an initial benchmark cannot issue a promotion witness".into());}
+    Ok(())
 }
 #[derive(Clone,Default,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +138,27 @@ impl Authority{
         if operative::digest("evaluator-record",&envelope)?!=digest{return Err("E_INTEGRITY: evaluator record content".into());}
         self.verify(&envelope,domain)?;Ok(envelope)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn evaluator_keeps_both_initial_packages_nonpromoting()->Result<()>{
+    let mut target=json!({"initialRequestDigest":"1".repeat(64),"initialPlanDigest":"2".repeat(64),
+        "baselineSha256":"3".repeat(64),"candidateSha256":"4".repeat(64)});
+    let pair=InitialComparison::target(&target)?.ok_or("missing exact measurement")?;
+    assert!(require_release_allocation(Some(&pair)).is_err());
+    assert!(require_release_allocation(InitialComparison::target(&json!({}))?.as_ref()).is_ok());
+    let record=serde_json::to_value(&pair)?;
+    assert_eq!(record["promotionProhibited"],true);
+    assert_eq!(record["baselineSha256"],target["baselineSha256"]);
+    assert_eq!(record["candidateSha256"],target["candidateSha256"]);
+    target["candidateSha256"]=json!("5".repeat(64));
+    assert!(InitialComparison::target(&target)?.as_ref()!=Some(&pair));
+    target["candidateSha256"]=json!("3".repeat(64));
+    assert!(InitialComparison::target(&target).is_err());
+    target["candidateSha256"]=Value::Null;
+    assert!(InitialComparison::target(&target).is_err());
+    Ok(())
 }
 
 fn validate_release(policy:&ReleasePolicy)->Result<()>{
@@ -249,6 +299,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 if partition.evaluator_revision!=policy.evaluator_revision||partition.policy_revision!=policy_digest{return Err("E_EVALUATION: frozen partition policy/evaluator changed".into());}
                 let partition_value=serde_json::to_value(&partition)?;
                 verify_statement(&authority.trust,&authority.namespace,"evidence-partition",&partition_value,&q["partitionProof"])?;
+                let initial_comparison=InitialComparison::target(&q["target"])?;
                 let(namespace,candidate,baseline)=target(q,&authority,budget)?;
                 frozen_sources(q,&authority,&policy,&namespace,budget)?;
                 let scope:BTreeSet<String>=serde_json::from_value(q["scope"].clone())?;
@@ -258,7 +309,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let(evidence_ids,independent_groups,keys)=evidence_groups(q,&partition,budget)?;
                 let(trial,weight)=state.sealed.allocate(&policy.id,&id,keys)?;
                 let allocation=Allocation{id:id.clone(),release:policy.id.clone(),trial,weight,policy,policy_digest,partition_digest:operative::digest("evidence-partition",&partition_value)?,
-                    namespace,candidate,baseline,scope,independent_groups,evidence_ids,state:"allocated".into(),batch_digest:None,review_digest:None};
+                    namespace,candidate,baseline,scope,independent_groups,evidence_ids,initial_comparison,state:"allocated".into(),batch_digest:None,review_digest:None};
                 let receipt=authority.envelope("sealed-allocation",&serde_json::to_value(&allocation)?)?;
                 state.allocations.insert(id,allocation);authority.store(&mut state,parent,budget)?;
                 // This boundary is granted only to the independent evaluator.
@@ -270,6 +321,9 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let mut allocation=state.allocations.get(&batch.allocation).cloned().ok_or("E_EVALUATION: unknown sealed allocation")?;
                 if batch.candidate!=allocation.candidate||batch.baseline!=allocation.baseline||batch.signed_by!=authority.namespace{
                     return Err("E_EVALUATION: independent candidate/baseline/evaluator binding".into());
+                }
+                if InitialComparison::target(&q["target"])?!=allocation.initial_comparison{
+                    return Err("E_INTEGRITY: evaluated package bytes or initial experiment differ from the sealed allocation".into());
                 }
                 let mut body=serde_json::to_value(&batch)?;body.as_object_mut().ok_or("E_TYPE: evaluation batch")?.remove("signature");
                 verify_statement(&authority.trust,&authority.namespace,"evaluation-batch",&body,&batch.signature)?;
@@ -283,6 +337,14 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let batch_digest=operative::digest("evaluation-batch",&body)?;
                 if allocation.batch_digest.as_ref().is_some_and(|digest|digest!=&batch_digest){return Err("E_EVALUATION: consumed allocation cannot accept another adaptive trial".into());}
                 if let Some(review)=&allocation.review_digest{return Ok(json!({"review":authority.retained_envelope(review,"independent-review",budget)?,"reviewDigest":review,"published":false}));}
+                if allocation.initial_comparison.is_some(){
+                    // A fresh signature must not attest replacements made
+                    // after the last paired case. Reopen both at the pins.
+                    let(owner,new,old)=target(q,&authority,budget)?;
+                    if owner!=allocation.namespace||new!=allocation.candidate||old!=allocation.baseline{
+                        return Err("E_INTEGRITY: initial benchmark owner or exact package revision changed".into());
+                    }
+                }
                 let next_parent=if allocation.state=="allocated"{
                     // Retire before admission. Crash/retry can finish exactly
                     // this signed batch, but never inspect a second candidate.
@@ -292,11 +354,12 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 }else{parent};
                 if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: evaluation allocation retired; exact batch can resume".into());}
                 let decision=evolution::admit_bounded(&allocation.policy,&batch,allocation.weight,&allocation.scope,budget,|_|Ok(()))?;
-                let review=json!({"namespace":allocation.namespace,"candidate":allocation.candidate,"baseline":allocation.baseline,
+                let mut review=json!({"namespace":allocation.namespace,"candidate":allocation.candidate,"baseline":allocation.baseline,
                     "scope":allocation.scope,"policyDigest":allocation.policy_digest,"partitionDigest":allocation.partition_digest,
                     "evaluatorRevision":allocation.policy.evaluator_revision,"truthRevision":allocation.policy.truth_revision,
                     "allocation":allocation.id,"trial":allocation.trial,"familyAlphaWeight":allocation.weight,"batchDigest":batch_digest,
                     "decision":decision,"published":false,"retiredToDevelopment":true});
+                if let Some(pair)=&allocation.initial_comparison{review["initialComparison"]=serde_json::to_value(pair)?;}
                 let(digest,envelope)=authority.record("independent-review",&review,budget)?;
                 allocation.review_digest=Some(digest.clone());allocation.state="reviewed".into();state.allocations.insert(allocation.id.clone(),allocation);
                 authority.store(&mut state,next_parent,budget)?;
@@ -334,6 +397,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
             }
             "promotionWitness"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;
+                require_release_allocation(allocation.initial_comparison.as_ref())?;
                 let digest=allocation.review_digest.as_ref().ok_or("E_PENDING: independent review required")?;
                 let review=authority.retained(digest,"independent-review",budget)?;
                 if review["decision"]["status"]!="eligible_for_authorized_atomic_promotion"{return Err("E_EVALUATION: retain previous operational revision".into());}

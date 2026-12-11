@@ -412,6 +412,19 @@ fn matched_baseline_revision(state:&Value)->&Value{
     if state["initialExperiment"].is_object(){&state["initialComparisonBaseline"]["revision"]}else{&state["baseline"]}
 }
 
+fn verify_initial_package_pair(state:&Value,record:&Value)->Result<()>{
+    let expected=if state["initialExperiment"].is_object(){
+        serde_json::to_value(crate::native_evolution::InitialComparison::bind(
+            operative::field(state,"requestDigest")?,operative::field(state,"planDigest")?,
+            operative::field(&state["initialComparisonBaseline"],"sha256")?,
+            operative::field(&state["candidate"],"candidateSha256")?)?)?
+    }else{Value::Null};
+    if record["initialComparison"]!=expected{
+        return Err("E_INTEGRITY: comparison belongs to a different request, plan, package pair or release purpose".into());
+    }
+    Ok(())
+}
+
 // A limited initial grant authorizes one retained comparison, not every
 // request that can name this evaluator. Check before opening a writable
 // journal: neither ordinary start nor a new cycle ID can reset the limits.
@@ -578,6 +591,7 @@ impl NativeSession{
         b.with_memory_cap(remaining,|b|{
             let plan=&state["plan"];let holder=&state["review"];let envelope=&holder["review"];
             let body=&envelope["body"];let decision=&body["decision"];
+            verify_initial_package_pair(&state,body)?;
             let baseline=matched_baseline_revision(&state).as_str().ok_or("E_EVIDENCE: exact matched baseline")?;
             let candidate=operative::field(&state["candidate"],"revision")?;
             let issuer=operative::field(&config["evaluator"],"namespace")?;
@@ -771,6 +785,8 @@ impl NativeSession{
         request["target"]=json!({"namespace":state["owner"],"candidate":state["candidate"]["revision"],"baseline":matched_baseline_revision(state),
             "candidateFile":state["candidate"]["candidateFile"],"baselineFile":self.cycle_comparison_baseline_path(configuration,state)?});
         if state["initialExperiment"].is_object(){
+            request["target"]["initialRequestDigest"]=state["requestDigest"].clone();
+            request["target"]["initialPlanDigest"]=state["planDigest"].clone();
             request["target"]["baselineSha256"]=state["initialComparisonBaseline"]["sha256"].clone();
             request["target"]["candidateSha256"]=state["candidate"]["candidateSha256"].clone();
         }
@@ -996,6 +1012,7 @@ impl NativeSession{
                 if existing["found"]==true{
                     if existing["allocation"]["candidate"]!=state["candidate"]["revision"]||&existing["allocation"]["baseline"]!=matched_baseline_revision(state){
                         return Err("E_EVALUATION: retained allocation belongs to another adaptive candidate".into());}
+                    verify_initial_package_pair(state,&existing["allocation"])?;
                     state["allocation"]=existing;
                 }else{
                     let mut groups=serde_json::Map::new();let mut ids=BTreeSet::new();
@@ -1003,7 +1020,9 @@ impl NativeSession{
                         let evidence=operative::field(case,"evidenceId")?;let group=operative::field(case,"independentGroup")?;
                         if groups.insert(evidence.into(),json!(group)).is_some_and(|old|old!=group){return Err("E_EVIDENCE: one protected source cannot be split into independent groups".into());}ids.insert(evidence);
                     }
-                    state["allocation"]=self.cycle_authority(configuration,plan,state,"allocate",b,json!({"evidenceIds":ids,"independentGroups":groups}))?;
+                    let allocated=self.cycle_authority(configuration,plan,state,"allocate",b,json!({"evidenceIds":ids,"independentGroups":groups}))?;
+                    verify_initial_package_pair(state,&allocated["body"])?;
+                    state["allocation"]=allocated;
                 }
                 state["phase"]=json!("protected-evaluation");
             }
@@ -1019,6 +1038,7 @@ impl NativeSession{
                 let signed=self.cycle_authority(configuration,plan,state,"signBatch",b,json!({"batch":batch}))?;
                 let mut batch=batch;batch["signature"]=signed["proof"].clone();
                 let review=self.cycle_authority(configuration,plan,state,"evaluate",b,json!({"batch":batch}))?;
+                verify_initial_package_pair(state,&review["review"]["body"])?;
                 let decision=&review["review"]["body"]["decision"];
                 let phase=if decision["status"]=="eligible_for_authorized_atomic_promotion"{"promotion"}
                     else if decision["status"]=="retain_previous_revision"&&
@@ -1197,6 +1217,23 @@ mod numerical_rollback_fixture{
         assert_eq!(initial_review_phase(&state,&eligible,"deferred-evidence").unwrap(),"deferred-evidence");
         assert!(initial_review_phase(&state,&json!({}),"promotion").is_err());
         assert_eq!(initial_review_phase(&json!({}),&eligible,"promotion").unwrap(),"promotion");
+    }
+    #[test]
+    fn same_revisions_do_not_authorize_a_different_benchmark_or_ordinary_release()->Result<()>{
+        let mut state=json!({"initialExperiment":{},"requestDigest":"1".repeat(64),"planDigest":"2".repeat(64),
+            "initialComparisonBaseline":{"sha256":"3".repeat(64)},"candidate":{"candidateSha256":"4".repeat(64)}});
+        let record=json!({"initialComparison":{"requestDigest":"1".repeat(64),"planDigest":"2".repeat(64),
+            "baselineSha256":"3".repeat(64),"candidateSha256":"4".repeat(64),"promotionProhibited":true}});
+        verify_initial_package_pair(&state,&record)?;
+        assert!(verify_initial_package_pair(&state,&json!({})).is_err());
+        assert!(verify_initial_package_pair(&json!({}),&record).is_err());
+        verify_initial_package_pair(&json!({}),&json!({}))?;
+        state["candidate"]["candidateSha256"]=json!("5".repeat(64));
+        assert!(verify_initial_package_pair(&state,&record).is_err());
+        state["candidate"]["candidateSha256"]=json!("4".repeat(64));
+        state["requestDigest"]=json!("6".repeat(64));
+        assert!(verify_initial_package_pair(&state,&record).is_err());
+        Ok(())
     }
     #[test]
     fn initial_experiment_requires_a_separate_baseline()->Result<()>{

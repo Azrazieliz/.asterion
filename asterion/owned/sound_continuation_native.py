@@ -62,7 +62,7 @@ def temporal_functions(functions,p,plan):
     scale=lambda a,b:{"op":"rational","value":a,"scale":b}
     maximum=lambda a,b:T(Q("gt",a,b),a,b)
     minimum=lambda a,b:T(Q("lt",a,b),a,b)
-    seconds=lambda n:rat(R(numerator=n,denominator=C(rate)))
+    seconds=lambda n:scale(n,C({"numerator":1,"denominator":rate}))
     define("sample-clock",["time"],L([("clock",scale(V("time"),C(rate)))],Require(Q("eq",G(V("clock"),"/denominator"),C(1)),G(V("clock"),"/numerator"),"exact-owned-global-audio-sample-clock")))
     define("event-end",["event"],add(G(V("event"),"/start"),G(V("event"),"/duration")))
     define("index",["rows"],Obj(Map(V("rows"),List(G(V("item"),"/id"),V("item")))))
@@ -179,7 +179,7 @@ def vocal_window_functions(namespace,plan,entries,functions,p):
     define=lambda name,args,body:functions.update({"long-sound."+name:{"parameters":args,"body":body}})
     invoke=lambda name,fields:G(native_invocation(namespace,entries[name],fields),"/result")
     rate=plan["sample_rate"]
-    seconds=lambda n:{"op":"rational","value":R(numerator=n,denominator=C(rate))}
+    seconds=lambda n:{"op":"rational","value":n,"scale":C({"numerator":1,"denominator":rate})}
     source=V("source");sid=G(source,"/id");score=V("score")
     src_events=V("sourceEvents")
     acoustic_edges=Fold(G(score,"/signalGraph/nodes"),C([]),Concat(V("acc"),G(V("item"),"/inputs")))

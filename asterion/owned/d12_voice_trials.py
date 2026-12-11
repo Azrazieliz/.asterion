@@ -148,6 +148,11 @@ def compile_route(*, route, enrolled, takes, tolerances, pitch_policy, export_po
     if (enrolled["phones"] != [{"index": 0, "symbol": "s"}, {"index": 1, "symbol": "iː"}]
             or any(take["inputs"]["transcript"] != "see the light" for take in takes.values())):
         fail("The worked branch requires the literal phrase and its initial s and iː, not two arbitrary phones")
+    edit = takes["singing"]["inputs"]["score"].get("releaseEdit")
+    if (not isinstance(edit, dict) or set(edit) != {"note", "proposedStartSample"}
+            or not _token(edit["note"]) or type(edit["proposedStartSample"]) is not int
+            or not 0 < edit["proposedStartSample"] < route["maximumFrames"]):
+        fail("D12 must freeze the actual too-late release proposal on the last scored note")
     exact = {"selected_phone_duration_seconds", "tract_reflection_coefficient"}
     pitch = {"speech_frequency_endpoints_hz": "speech", "singing_frequency_hz": "singing",
              "singing_period_samples": "singing"}
@@ -185,7 +190,8 @@ def compile_route(*, route, enrolled, takes, tolerances, pitch_policy, export_po
             compile_instrument(gate)
             instruments.append(gate)
     for observable, checks in (
-            ("phones", ("/actualVoiceModes/speech/phoneticAlignment", "/actualVoiceModes/singing/phoneticAlignment")),
+            ("phones", ("/actualVoiceModes/speech/phoneticAlignment", "/actualVoiceModes/singing/phoneticAlignment",
+                        "/actualVoiceModes/singing/localReleaseRecomputed")),
             ("character_identity_invoked", ("/actualReadOnlyCharacterInvocation",
              "/actualVoiceModes/speech/exactConventionalPlayback", "/actualVoiceModes/singing/exactConventionalPlayback")),
             ("receiver_unchanged", ("/actualReadOnlySourceClosure",))):
@@ -345,7 +351,44 @@ def _tract_reflection(realized, selector, budget, *, worked=False):
     return ((a / scale) - (b / scale)) / ((a / scale) + (b / scale))
 
 
-def _alignment(mode, con, perf, realized, enrolled, budget):
+def _local_release(timeline, held, terminal, score, budget):
+    # Independently solve the two-variable convex objective in closed form;
+    # the production solver instead allocates samples by marginal costs.
+    budget.charge(work=128)
+    repair = timeline.get("mapping", {}).get("alignment", {}).get("releaseRepair")
+    edit = score["releaseEdit"]
+    left, right = held[1], timeline["segments"][-1]
+    a, z = left["start_sample"], terminal["endSample"]
+    proposal = edit["proposedStartSample"]
+    if (not isinstance(repair, dict) or timeline.get("score") != score or not isinstance(right, dict)
+            or repair.get("note") != edit["note"] or left["note"] != edit["note"]
+            or right.get("note") != edit["note"] or right.get("phone_index") != 6
+            or right.get("start_sample") != terminal["startSample"] or right.get("end_sample") != z
+            or repair.get("startSample") != a or repair.get("endSample") != z
+            or repair.get("priorBoundary") != proposal or not a < proposal < z):
+        fail("D12 actual terminal sung release edit escaped the frozen second note")
+    p, q = repair.get("nucleus"), repair.get("coda")
+    for law in (p, q):
+        if (not isinstance(law, dict) or set(law) != {"minimum", "maximum", "preferred", "weight"}
+                or any(type(x) is not int or not 0 < x < 2**64 for x in law.values())
+                or not law["minimum"] <= law["maximum"] <= z - a):
+            fail("D12 actual local duration evidence is not bounded")
+    span = z - a
+    low = max(p["minimum"], span - q["maximum"])
+    high = min(p["maximum"], span - q["minimum"])
+    if low > high or z - proposal >= q["minimum"]:
+        fail("D12 needs an actual insufficient coda and a feasible local repair")
+    numerator = p["weight"] * p["preferred"] + q["weight"] * (span - q["preferred"])
+    denominator = p["weight"] + q["weight"]
+    # Ties in the exact discrete optimum allocate the extra sample to the first phone.
+    solved = a + max(low, min(high, (2 * numerator + denominator) // (2 * denominator)))
+    if (not solved < proposal or repair.get("correctedBoundary") != solved or solved != terminal["startSample"]
+            or solved != left["end_sample"]):
+        fail("D12 actual sung performance does not carry the independently computed local correction")
+    return {"localReleaseRecomputed": True, "priorBoundary": proposal, "correctedBoundary": solved}
+
+
+def _alignment(mode, con, perf, realized, enrolled, budget, score):
     """Bind literal spans, articulated gestures, acoustic windows and the actual score."""
     units = perf["units"]
     if mode == "singing":
@@ -380,10 +423,14 @@ def _alignment(mode, con, perf, realized, enrolled, budget):
         turbulence = False
         for frame in realized["vocalState"]["frames"]:
             budget.charge(work=1)
-            if (isinstance(frame, dict) and type(frame.get("sample")) is int
-                    and units[0]["startSample"] <= frame["sample"] < units[0]["endSample"]
-                    and isinstance(frame.get("noise"), dict) and _number(frame["noise"].get("amplitude"))
-                    and frame["noise"]["amplitude"] > 0):
+            if (not isinstance(frame, dict) or type(frame.get("sample")) is not int
+                    or not units[0]["startSample"] <= frame["sample"] < units[0]["endSample"]):
+                continue
+            sources = frame.get("noiseSources") or []
+            budget.charge(work=len(sources))
+            legacy = frame.get("noise", {}).get("amplitude")
+            if ((_number(legacy) and legacy > 0) or any(isinstance(source, dict) and source.get("kind") == "frication"
+                    and _number(source.get("amplitude")) and source["amplitude"] > 0 for source in sources)):
                 turbulence = True
                 break
         if not turbulence:
@@ -405,7 +452,8 @@ def _alignment(mode, con, perf, realized, enrolled, budget):
                     or type(note.get("start_sample")) is not int or type(note.get("end_sample")) is not int
                     or not note["start_sample"] <= window["startFrame"] < window["endFrame"] <= note["end_sample"]):
                 fail("D12 sung acoustic windows do not cover the actual A4 and C5 nucleus segments")
-    return {"phoneticAlignment": True, "units": units, "selectedPronunciationEvidence":
+    repair = _local_release(timeline, held, units[6], score, budget) if mode == "singing" else {}
+    return {**repair, "phoneticAlignment": True, "units": units, "selectedPronunciationEvidence":
             {key: value for key, value in selected.items() if key != "value"}}
 
 
@@ -505,7 +553,7 @@ def observe_trial(outcome, records, binding, budget):
         reports[mode] = {"sampleRate": RATE, "sampleCount": frames, "pcm24Sha256": pcm["wav"],
                          "characterOperation": identity, "exactConventionalPlayback": True}
         if binding.get("technical"):
-            reports[mode].update(_alignment(mode, con, perf, realized, enrolled, budget))
+            reports[mode].update(_alignment(mode, con, perf, realized, enrolled, budget, call["inputs"].get("score")))
     if "identityStep" in binding:
         from .d12_identity_trials import observe_identity
         return observe_identity(outcome, reports, binding, budget)

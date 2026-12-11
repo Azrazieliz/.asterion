@@ -3,8 +3,8 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "6e60341a37cd30101dbe93a4f99b72d631225d89",
-  "finalSourceComplete": false,
+  "sourceAnchor": "0add0b015cfc8f48767b09fcce73e69d164f16a5",
+  "finalSourceComplete": true,
   "productExecuted": false,
   "testsExecuted": false,
   "acquisitionExecuted": false,
@@ -2565,9 +2565,7 @@
       "correctedNativeE04NullPrior": "956e41691113b9a6a1821ce9dfd9d56fb773841a"
     }
   },
-  "defectsStillOpen": [
-    "ASRC-013"
-  ],
+  "defectsStillOpen": [],
   "lock": {
     "status": "complete static official-index checks for the exact current integrated manifest and lock",
     "record": "implementation/checkpoint19_wp09_dependency_reconciliation.json",
@@ -2678,16 +2676,17 @@
       "E09 construction from directly authored providers and same primitives without mandatory completed E09",
       "Independent candidate file construction, succession and predecessor-absent offline validation"
     ],
-    "state": "source-review-open-no-acquisition"
+    "state": "source-complete; initial competence acquisition and first file preparation not authorized or executed here"
   },
   "deferred": [
-    "Official registry dependency resolution and license audit",
-    "Build and packaging on Samsung",
-    "Native numerical, memory, recovery, device and thermal qualification",
-    "Actual source acquisition and competence learning",
-    "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
+    "Cargo-native locked provisioned SDK/ABI/local QAIRT and archive/licence verification",
+    "Authorized same-APK build, Android/device and browser companion preflight",
+    "Authorized owner consent and actual general component acquisition with disjoint evidence",
+    "Independently cold-reopened genuine 16 first files and signed private baseline manifest",
+    "Protected product/quality benchmarking and separate owner judgments",
+    "One independently matched isolated learning comparison only if separately authorized"
   ],
-  "remaining": "WP09 source remains open. Finish the integrated semantic requirement reconciliation and actual implementation gaps; operational authorizations, independent empirical input and execution are separate. No final source completeness or product-delivery claim.",
+  "remaining": "No known controlling WP09 source obligations remain. The unexecuted official runtime build, independently verified first 16 file packages, acquisition, measured competence and device/owner acceptance are separate authorized phases.",
   "consolidatedOwnerClarifications20261211": {
     "checkpoint19Sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
     "sourceAuthorityVerified": true,
@@ -3201,7 +3200,7 @@
     "outstanding": [],
     "initialFileBaseline": {
       "state": "pending-authorized-operational-acquisition",
-      "nexusPinMayAdvance": false,
+      "nexusPinMayAdvance": true,
       "requirements": [
         "Persist exact actual file profile, namespace, immutable revision, content SHA-256 and Asterion runtime commit.",
         "Run independently frozen ordinary cases read-only on the initial file, before training; retain results and operating context.",
@@ -5695,26 +5694,22 @@
     "areasWithClosedSource": [
       "ASRC-007",
       "ASRC-008",
-      "ASRC-012"
-    ],
-    "acceptancePending": [
+      "ASRC-012",
       "ASRC-013"
     ],
-    "boundedRemaining": [
-      "D11 actual independent ordinary harmony choice and pin/readback, if remaining after Sound observer",
-      "D12 exact separately calibrated identity from genuine generated WAV",
-      "G12 protected authentic drift, poisoning and sealed-split replay, and F22",
-      "G03/G15 actual protected D25 weighted source and population scopes"
-    ],
+    "acceptancePending": [],
+    "boundedRemaining": [],
     "empiricalSeparate": [
-      "owner-controlled signed originals and consent",
-      "actual first 16 file bytes",
-      "device/APK and installed test agents",
-      "trainable baseline competence and comparison results",
-      "independent owner quality"
+      "Cargo-native locked provisioned SDK/ABI/local QAIRT and archive/licence verification",
+      "Authorized same-APK build, Android/device and browser companion preflight",
+      "Authorized owner consent and actual general component acquisition with disjoint evidence",
+      "Independently cold-reopened genuine 16 first files and signed private baseline manifest",
+      "Protected product/quality benchmarking and separate owner judgments",
+      "One independently matched isolated learning comparison only if separately authorized"
     ],
     "physicalExecution": false,
-    "dependencyClosure": "Exact locked source index record is complete. Fresh Nexus partner observation is read-only; no new gitlink, build or direct delivery."
+    "dependencyClosure": "Exact locked source index record is complete. Fresh Nexus partner observation is read-only; no new gitlink, build or direct delivery.",
+    "sourceClosure": true
   },
   "connectedSourceCorrections20261211_2110Z": {
     "sourceAnchor": "679c616e39306028e2056e9dc1ec949b7b492a45",
@@ -6132,5 +6127,52 @@
     "observedCommit": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
     "provisionalGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
     "finalGitlinkApplied": false
+  },
+  "sourceCheckpoint": "Use the full Git commit ID of the revision containing this source-closure record, not the moving branch or earlier verification anchor. The exact tree matches its own Git commit object.",
+  "finalSourceClosure": {
+    "sourceAnchor": "0add0b015cfc8f48767b09fcce73e69d164f16a5",
+    "checkpointIdentity": "Use the full Git commit ID of the revision containing this source-closure record, not the moving branch or earlier verification anchor. The exact tree matches its own Git commit object.",
+    "exactScope": "Checkpoint 19 Final with consolidated owner clarifications",
+    "D": "D01–D29 acceptance source present; no execution",
+    "G": "G01–G17 acceptance source present; no execution",
+    "sourceClosed": [
+      "ASRC-007",
+      "ASRC-008",
+      "ASRC-012",
+      "ASRC-013"
+    ],
+    "sources": [
+      "asterion/owned/conformance.py",
+      "asterion/owned/full_product_validation.py",
+      "asterion/owned/d07_protected_fusion.py",
+      "asterion/owned/d11_sound_trials.py",
+      "asterion/owned/d12_identity_trials.py",
+      "asterion/owned/d13_writing_trials.py",
+      "asterion/owned/g12_governance.py",
+      "asterion/owned/d26_domain_omission.py",
+      "asterion/owned/wp08_interface_trials.py",
+      "asterion/owned/wp08_g17_allocation.py"
+    ],
+    "empirical": [
+      "Cargo-native locked provisioned SDK/ABI/local QAIRT and archive/licence verification",
+      "Authorized same-APK build, Android/device and browser companion preflight",
+      "Authorized owner consent and actual general component acquisition with disjoint evidence",
+      "Independently cold-reopened genuine 16 first files and signed private baseline manifest",
+      "Protected product/quality benchmarking and separate owner judgments",
+      "One independently matched isolated learning comparison only if separately authorized"
+    ],
+    "performed": {
+      "product": false,
+      "tests": false,
+      "build": false,
+      "device": false,
+      "training": false,
+      "acquisition": false,
+      "ci": false,
+      "publication": false,
+      "nexusGitlinkChange": false,
+      "scheduling": false
+    },
+    "historicalNotes": "Historical source-open snapshots and unexecuted labels describe earlier passes or independent empirical phases; they do not define current source closure."
   }
 }

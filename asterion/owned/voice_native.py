@@ -92,6 +92,9 @@ def singing_functions(plan):
         compare("lt", arithmetic("mul", center, arithmetic("pow", const(2), arithmetic("div", depth, const(1200)))), arithmetic("div", rate, const(2)))),
         record(vibratoRateHz=vibrato_rate, vibratoDepthCents=depth, legatoSamples=legato), "sung-pitch-control-domain")))
     functions["voice.validate-score"] = function(["score", "text"], bind([
+        ("release_scope", require(or_(compare("eq", get(score,"/releaseEdit",None),const(None)),
+            and_(const(bool(plan.get("singing_alignment_policy"))),compare("eq",get(score,"/kind"),const("singing")))),
+            const(True), "release-edit-needs-the-owned-sung-duration-solver")),
         ("ids", map_(notes, "note", get(var("note"), "/id"))),
         ("unique", require(compare("eq", length(var("ids")), length({"op": "unique", "value": var("ids")})), const(True), "unique-vocal-note-identities")),
         ("end", fold(notes, "note", const(0), bind([
@@ -420,7 +423,8 @@ def voice_program(namespace, plan, operations):
         admissible_proposals = branch(get(var("trained_mapping"),"/complete"),flat(map_(get(var("trained_mapping"),"/values"),
             "candidate",get(var("candidate"),"/value/segments"))),const([]))
         decoded_mapping = {"op":"text.align-singing","policy":const(alignment_policy),"request":record(
-            units=units,notes=actual_clock_notes,proposals=admissible_proposals)}
+            units=units,notes=actual_clock_notes,proposals=admissible_proposals,
+            releaseEdit=get(var("score"),"/releaseEdit",None))}
     sung = bind([
         ("schema", call("voice.singing-schema", var("score"), var("pronunciation"))),
         ("trained_mapping", get(native_invocation(namespace, entries["singing"], record(captured_context=record(

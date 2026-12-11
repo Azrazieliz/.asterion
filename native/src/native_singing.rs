@@ -91,6 +91,39 @@ fn add_path(target:&mut Vec<Path>,previous:&Path,steps:&[usize],begin:usize,note
     target.push(Path{cost,segments,bytes});Ok(())
 }
 
+// An explicitly supplied late release is a local edit of one existing
+// nucleus/coda pair. Do not retime any other segment or change the score.
+fn resolve_release(edit:&Value,segments:&mut [Segment],phones:&[Phone],notes:&[Note<'_>],
+                   lead:usize,coda:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let note_id=text(&edit["note"])?;
+    let proposal=size(&edit["proposedStartSample"])?;
+    let index=segments.iter().rposition(|s|notes[s.note].id==note_id)
+        .ok_or("E_SCOPE: release edit note absent")?;
+    b.charge(segments.len()as u64+32,c)?;
+    let prior=index.checked_sub(1).ok_or("E_SCOPE: release edit without preceding nucleus")?;
+    let left=segments[prior];let right=segments[index];
+    if left.note!=right.note||left.phone.checked_add(1)!=Some(right.phone)
+        ||phones[left.phone].role!=Role::Nucleus||phones[right.phone].role!=Role::Coda{
+        return Err("E_SCOPE: release edit must select a contiguous terminal nucleus and coda".into());
+    }
+    let end=notes[right.note].end;
+    let span=left.samples.checked_add(right.samples).ok_or("E_LIMIT: release window")?;
+    let start=end.checked_sub(span).ok_or("E_SCOPE: release window")?;
+    if proposal<=start||proposal>=end||end-proposal>=phones[right.phone].min{
+        return Err("E_SCOPE: proposed release must leave too little actual coda support".into());
+    }
+    let pair=&phones[left.phone..=right.phone];
+    b.reserve(6144)?;
+    let (_,solved)=allocation(pair,span,lead,coda,b,c)?.ok_or("E_SCOPE: no admissible local release correction")?;
+    let boundary=start.checked_add(solved[0]).ok_or("E_LIMIT: resolved support")?;
+    if boundary>=proposal||solved[1]!=end-boundary{return Err("E_INTEGRITY: late release was not corrected".into());}
+    segments[prior].samples=solved[0];segments[index].samples=solved[1];
+    let law=|p:Phone,cap:usize|json!({"minimum":p.min,"maximum":p.max.unwrap_or(span).min(cap).min(span),
+        "preferred":p.preferred,"weight":p.weight as u64});
+    Ok(json!({"note":note_id,"startSample":start,"endSample":end,"priorBoundary":proposal,
+        "correctedBoundary":boundary,"nucleus":law(pair[0],span),"coda":law(pair[1],coda)}))
+}
+
 pub fn align(policy:&Value,request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let revision=text(&policy["revision"])?;
     if policy["schema"]!="asterion.sung-phonetic-alignment/1"||list(&policy["evidence"])?.is_empty(){
@@ -187,10 +220,15 @@ pub fn align(policy:&Value,request:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
     let mut values=Vec::new();
     for path in best {
         b.reserve((path.segments.len()as u64).checked_mul(1792).ok_or("E_LIMIT: retained sung mapping")?)?;
-        let segments=path.segments.iter().map(|segment|json!({"phone_index":segment.phone,"note_id":notes[segment.note].id,
+        let mut scoped=path.segments.clone();
+        let mut alignment=json!({"method":"exact-monotone-duration-optimization","policyRevision":revision,
+            "exactBoundaries":true,"usedTrainedProposalPrior":!proposals.is_empty(),"exactCost":path.cost.to_string()});
+        if let Some(edit)=request.get("releaseEdit").filter(|v|!v.is_null()){
+            alignment["releaseRepair"]=resolve_release(edit,&mut scoped,&phones,&notes,max_lead,max_coda,b,c)?;
+        }
+        let segments=scoped.iter().map(|segment|json!({"phone_index":segment.phone,"note_id":notes[segment.note].id,
             "weight":segment.samples})).collect::<Vec<_>>();
-        values.push(json!({"value":{"segments":segments,"alignment":{"method":"exact-monotone-duration-optimization",
-            "policyRevision":revision,"exactBoundaries":true,"usedTrainedProposalPrior":!proposals.is_empty(),"exactCost":path.cost.to_string()}}}));
+        values.push(json!({"value":{"segments":segments,"alignment":alignment}}));
     }
     Ok(json!({"complete":true,"values":values,"state":if best.is_empty(){"no-admissible-scored-phonetic-alignment"}
         else if best.len()>1{"material-alignment-tie"}else{"grounded-scored-phonetic-alignment"},

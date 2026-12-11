@@ -1341,7 +1341,17 @@ def compile_artist_articulate(artist, profile_id):
         event_model = At(G(At(C(instruments), V("eventInstrument")), "/articulationModels"), G(V("event"), "/nativeArtistEvent/articulation"))
         events = Map(Filter(I("/performance/realization/events"), Q("eq", G(V("item"), "/source"), source_id)), L([
             ("eventInstrument", route), ("model", event_model), ("start", seconds(G(V("event"), "/start"))), ("duration", seconds(G(V("event"), "/duration"))),
-            ("frequency", A("mul", C(tuning["referenceFrequencyHz"]), A("pow", C(2.0), A("div", A("sub", G(V("event"), "/nativeArtistEvent/pitch"), C(tuning["referencePitch"])), C(tuning["semitonesPerOctave"]))))),
+            ("originalFrequency", A("mul", C(tuning["referenceFrequencyHz"]), A("pow", C(2.0), A("div", A("sub", G(V("event"), "/nativeArtistEvent/pitch"), C(tuning["referencePitch"])), C(tuning["semitonesPerOctave"]))))),
+            # A clipped E05 solver may select the support, never retune the
+            # original. Consume its actual decision rather than silently
+            # replacing the selected frequency with a second calculation.
+            ("frequency", T(Q("eq", G(V("event"), "/voicedPitch", C(None)), C(None)), V("originalFrequency"),
+                Require(Both(Q("eq", G(V("event"), "/voicedPitch"), G(V("event"), "/nativeArtistEvent/pitch")),
+                             Q("eq", G(V("model"), "/frequencyPolicy"), C("note-ratio")),
+                             Q("gt", G(V("event"), "/frequency_hz"), C(0)),
+                             Q("le", A("abs", A("sub", G(V("event"), "/frequency_hz"), V("originalFrequency"))),
+                               A("mul", V("originalFrequency"), C(1e-12)))),
+                        G(V("event"), "/frequency_hz"), "Artist-support-tuning-must-agree-with-E05-selection"))),
             ("gain", Call("artist.source-curve", G(V("model"), "/velocityCurve"), G(V("event"), "/nativeArtistEvent/velocity"), C("hold")))],
             R(event=V("event"), model=V("model"), start=V("start"), duration=V("duration"), frequency=V("frequency"), gain=V("gain"),
                 instrument=V("eventInstrument"))), "event")
@@ -1386,8 +1396,10 @@ def compile_artist_articulate(artist, profile_id):
                         source=R(artist=G(V("artist"), "/identity"), era=C(era_id), role=source_id,
                             **({"instruments": {"op": "unique", "value": Map(V("notes"), G(V("item"), "/instrument"))}}
                                if placed else {"instrument": G(V("voice"), "/instrument")})),
-                        construction=Map(V("notes"), R(event=G(V("item"), "/event/id"), sourceModel=G(V("item"), "/model"),
-                            **({"instrument": G(V("item"), "/instrument")} if placed else {}))),
+                         construction=Map(V("notes"), Merge(R(event=G(V("item"), "/event/id"), sourceModel=G(V("item"), "/model"),
+                             **({"instrument": G(V("item"), "/instrument")} if placed else {})),
+                             T(Q("eq", G(V("item"), "/event/voicedPitch", C(None)), C(None)), C({}),
+                               R(voicedPitch=G(V("item"), "/event/voicedPitch"), performedFrequencyHz=G(V("item"), "/frequency"))))),
                         uncertainty=Map(V("notes"), G(V("item"), "/model/uncertainty")),
                         activity=T(Q("eq", Len(V("notes")), C(0)), C("declared-inactive-role"), C("articulated-source")), canonicalMutation=C(False))),
                     "Artist-signal-window-would-truncate-source-tail-or-channel-layout")), "owned-Artist-acoustic-source-and-exact-clock"))

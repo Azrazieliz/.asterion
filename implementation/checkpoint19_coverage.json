@@ -4,7 +4,7 @@
   "base_commit": "256a939d239296bc294e79a74c3d1dd86810c1a9",
   "branch": "implementation/checkpoint19-wp09-integration",
   "phase": "code-only",
-  "overall": "integrated-completed-handoffs-source-implementation-still-incomplete",
+  "overall": "wp09-source-complete-unexecuted",
   "product_executed": false,
   "tests_executed": false,
   "trained_assets": "not acquired or trained in this phase",
@@ -3501,7 +3501,7 @@
       "id": "F28",
       "requirement": "Original 23 end-to-end computational demonstrations plus six reconciliation fixtures and definitive decision/handoff record",
       "source_line": 729,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/owned/checkpoint19_worked_fixtures.py",
         "asterion/owned/conformance.py",
@@ -3517,16 +3517,16 @@
         "tests/test_owned_contracts.py",
         "tests/test_owned_exports.py",
         "asterion/owned/d21_portable_trials.py",
-        "asterion/owned/wp09_shared_trials.py"
+        "asterion/owned/wp09_shared_trials.py",
+        "implementation/checkpoint19_wp09_source_reconciliation.json",
+        "implementation/checkpoint19_wp09_nexus_partner_dependencies.json"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
         "tests/test_native_experiment_accounting.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Numerical references do not establish complete acceptance machinery. Shared body-pinned enrollment and the connected D21 empirical recipe were authored; remaining end-to-end recipe/evaluator/recovery source coverage stays open, and actual execution remains deferred."
-      ],
+      "omissions": "All 29 worked fixtures and 17 independent gate mechanisms are now traced at source level. Actual fixtures, acquired evidence, artifact handoff receipt and owner acceptance remain separate authorized work.",
       "key": "F28@729",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -3534,10 +3534,15 @@
         "C19-RESUME-34"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "asterion/owned/checkpoint19_worked_fixtures.py::{numerical_references,compile_worked_fixture,require_complete_worked_observations}; asterion/owned/conformance.py::CompleteProductPlan; asterion/owned/full_product_validation.py::FullProductValidation",
-        "conclusion": "Numerical references do not establish complete acceptance machinery. Shared body-pinned enrollment and the connected D21 empirical recipe were authored; remaining end-to-end recipe/evaluator/recovery source coverage stays open, and actual execution remains deferred.",
-        "source_complete": false,
+        "method": "finite exact worked trace and gate inventory plus checked integration routes",
+        "entrypoints": [
+          "asterion/owned/d21_portable_trials.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "implementation/checkpoint19_wp09_source_reconciliation.json",
+          "implementation/checkpoint19_wp09_nexus_partner_dependencies.json"
+        ],
+        "conclusion": "All 29 worked fixtures and 17 independent gate mechanisms are now traced at source level. Actual fixtures, acquired evidence, artifact handoff receipt and owner acceptance remain separate authorized work.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -8186,7 +8191,7 @@
       "id": "D12",
       "requirement": "Speech and singing using Character vocal identity",
       "source_line": 593,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/knowledge_vocal_acquisition.py",
@@ -8241,7 +8246,7 @@
         "tests/test_native_vocal_fit.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": "Exact signed producer and separate calibrated novel identity reopen the same WAV and same E06/K01 identity. Last check: authorize the literal too-late /t/ case only via actual localized re-solve proof, not final timing alone.",
+      "omissions": "No further literal source omission. Actual scoped enrolled voice, calibrated corpus, rendered heard text and independent identity/quality judgment are unexecuted.",
       "key": "D12@593",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8254,17 +8259,15 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
-        "scope": "Character-owned vocal identity and actual voice",
+        "method": "exact signed ordinary pronunciation, speech/singing, localized repair, independent playback and calibrated identity",
         "entrypoints": [
           "asterion/owned/d12_voice_trials.py",
-          "asterion/owned/g11_clean_voice.py",
-          "asterion/owned/executable_providers.py",
-          "native/src/native_independent_audio.rs"
+          "asterion/owned/d12_identity_trials.py",
+          "asterion/owned/voice_identity_observer.py",
+          "native/src/owned_vocal_splice.rs"
         ],
-        "conclusion": "Actual file-owned Speech/Singing executes independently or consumes a signed explicitly invoked K01 vocal mechanism, with exact identity and language/score scope and unchanged receiver. Native playback is linked to actual phonemes, notes and corresponding observed periods, separately governed owner voice and intelligibility cases.",
-        "verification": "D12 exact ordinary speech/singing and distinct PCM/phones observations, held-out protected voice judgment, D26 actual owned voice graph and K01 body dependent source, D29 foreground controls. No trained expressive voice quality evidence.",
-        "source_complete": false,
+        "conclusion": "Binds objectively measured actual selected phones and pitch, sample periods and locally re-solved late final consonant to corresponding actual E06 output, signed K01 character and same retained WAV, without treating final timing alone as the repair or a generic likeness claim as calibrated identity.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -10783,44 +10786,13 @@
     "Historical signed parabolic coefficients not recovered; symmetric mapping is an explicit architecture decision."
   ],
   "resume": [
-    "Continue source implementation and static reconciliation against all of Checkpoint19 including Annex A.",
-    "Do not build, compile, execute, test, acquire corpora/models, train or generate operational files/media.",
-    "Workflow triggers are gated to prevent accidental execution when preserving commits."
+    "Use only the immutable Git source checkpoint containing this record for the Nexus handoff.",
+    "No compile/build/test/device/acquisition/learning/delivery has occurred. Proceed with exact separately authorized prerequisites only."
   ],
-  "implementation_state": "incomplete-source-work-in-progress",
+  "implementation_state": "source-complete-unexecuted",
   "training_or_acquisition_executed": false,
   "source_review": "Static source/contract inspection, source diffs and text reconciliation only. No product import, build, compilation, tests or execution. Remaining source gaps are explicitly retained.",
-  "outstanding_source_obligations": [
-    "Authenticated tasks and nested owned mechanism work now survive interruption through actual checkpoint receipts. Current source grants remain mandatory on every resume. Complete all multi-authority staged-edit/coordinator/revocation/common-vector rollback and historical recovery cases.",
-    "Shared collection work/output/memory/SQLite/page/worker accounting and native-call debit are connected. Complete aggregate host reads/branches, full registration/construction/parser/codec/FFI peak meters and applicable OS confinement source.",
-    "Typed semantic-index delta admission is connected across trusted revisions. Full closure traversal, retained locator/history costs and complete collection-scale verification/cache paths remain to reconcile.",
-    "Canonical multi-namespace conversational allocation and guarded publication are connected. Actual independent semantic conformance now constructs usable signed cooperation-slot bindings; complete other callback/producer enrollment and every revocation/staged-edit/common-vector recovery path.",
-    "Operational journals include preassigned derivative operations, exact seed/input replay, bounded result views and authenticated nested graph continuation. Phone-native parameter acquisition and metadata-only Nexus corpus indexing/source-window handoff are connected. Graph/continuous-fragment abstraction, broader mechanism induction and all cycle/rollback interactions remain.",
-    "Native E08 evidence inspection and ordinary/task Android forms now have connected source. Reconcile all exact hit predicates, scripts/fonts, derivative content selection, UI lifetimes and complete native/web behavior.",
-    "K01: Articulated perspective fitting, held-out occlusion reasoning, native independent primitive extraction with skin/shape/intrinsic/correspondence remapping, and proved historical vocal-closure reuse now have connected source. Mixed occluded pixels or primitives still require actual decomposition evidence; general intrinsic predicates over removed topology require independent reconstruction. Competence and acceptance remain unacquired.",
-    "K02: WP07-local joint concept intervention discovery, focused learned variables and aligned mutation, niche archive and full construction dispatch are integrated. Final cross-package artistic interaction, specialist mechanism enrollment and global source/independent acceptance audit remain; do not substitute taxonomy selection.",
-    "K03: Preserve established connected per-version laws, construction, propagation and native interaction. Complete applicable independent native fixture recipes and acceptance integration; acquired quality/device evidence remains future.",
-    "K04: Source-owned comparative/control/boundary studies, actual drawable pass encoding, protected-feature witnesses, native pass selection and independently checked landmark registration are connected by C19-FINAL-17. Artistic adequacy and independent acquired style acceptance remain unverified.",
-    "K05: Native source-grounded score/instrument/acoustic fitting and matched listening now include exact phrase/harmony/lyric/acoustic views and sample-based counterpart loops. General acoustic source mechanisms and independent expressive/identity acceptance remain.",
-    "K06: Actual interval storage/flux/event observation, E04 spatial/direct-2D wiring, inverse retarget equation binding, source-original/Ugoira-clock reread and all-nine closure fitting with evidenced applicability are connected in C19-FINAL-21. Independent geometric/contact scene completeness and actual physical/periodic acceptance remain separate.",
-    "K07: Versioned one-authority Nexus indexing/writeback and exact external canonical staging now guard session logical roots, profile-only baselines, immutable IDs, operational Character associations and namespace/relationship closure. Partner implementation and executed interoperability remain external/unverified.",
-    "E01: Owned image flow, overview/detail high-resolution tiles and analytic anatomy/constraint/visibility/contour/material stages now have authenticated continuation and actual conventional output paths. Arbitrary compressed-original streaming and independent identity/artistic acceptance remain.",
-    "E02: Actual source-calibrated inverse transport and forward spectral transport now have full-sensor tile continuation, globally indexed pilot/production samples and lossless radiometric checkpoints. Sensor/noise acquisition breadth, general direct Knowledge physical constraints and independent physical-quality comparison remain.",
-    "E03: Screened-Poisson/thin surface recovery, protected retopology/UV rebaking, camera/lens fitting, harmonic skin and held-out deformation checks now connect to editable GLB. Native face-label material edits preserve geometry, rig and untouched assignments, with independent decoded primitive/index verification. Complete broader continuous contact and rendered-surface verification and arbitrary scoped topology replacement.",
-    "E04: Direct artwork and native spatial routes couple multiple Motion sources and invoke source-owned closure verification. Long nonphysical Motion-bound planar corrections reopen exact prior latent windows, rerun typed targets and verify unchanged native samples. Long scoped inverse force and appearance-only corrections now have signed replay and exact off-scope gates. Phase-conditioned generation has a signed bounded-window source path. Complete physical regime and event/flux/closure acquisition, whole standalone wraparound and visible seam binding, broader output equivalence and general spatial contact.",
-    "E05: Long-form exact-clock composition, causal state, WAV/FLAC/stems, native matched listening and actual modal/room/convolution responses are connected. Broader feedback stability classes, general nonrectangular/diffuse acoustic inference and independent audible/novelty instruments remain.",
-    "E06: Actual speech/singing/Character voice production, native linguistic and vocal reconstruction, overlapping gesture target fitting and coarticulation trajectories are connected. Complete broad source linguistic/expression control, native views and independent output verification.",
-    "E07: Native grammar/morphology induction and long-source structural revision are connected through actual selected document actions, Unicode protected ranges, dependency invalidation and parse-back. Broad semantic/narrative construction, synchronized editorial comparison and independent long-form acceptance remain.",
-    "E08: Source-bound calibration and actual canonical/Character comparisons now resume with one active candidate page, exact ranking reductions, retained full evidence pages and depth-first partition artifacts. Native/web readers expose verified page content and source masks. Actual full-scale throughput and independent recognition acceptance remain future.",
-    "E09: WP07-local finite mechanism induction, seed-free independent successor suites, original-evidence construction, bounded source transport, separately authorized owner research/portrait review, exact canonical association and source-rights renewal are integrated. Final specialist cross-package enrollment, exact owner/partner/reviewer evidence, generalized source coverage and independent full-product acceptance remain. No acquired competence or runtime acceptance established.",
-    "Preserve and finish all 102 requirement rows, 93 architecture-decision rows (85 ARC/INT/NCA and eight alternatives), and 117 Annex A clauses, including both separately keyed R01-R06 sets. No row is declared complete solely from file existence or commit count.",
-    "Native experiment sequences admit exact host task/construction/evolution/conformance operations with independently captured paths, trust and grants. Concrete independent measurements and an Android view/device observation probe are now source-connected; finish all actual fixture recipes, protected evidence, device recovery and quality/owner instruments.",
-    "All D01-D29 worked numerical references have actual independent native instruments and every behavioral obligation is enforced. Complete frozen end-to-end scenario recipes and remaining domain/process/offline/device interactions. Protected artifact-bound owner review is implemented; actual ratings remain future observations.",
-    "Preserve implemented independent GLB/trajectory/codec observations. Complete independent geometric pair/solid enumeration, contact coverage and rendered-surface binding; input predicates do not prove complete scene collision.",
-    "All future tests/fixtures are source only. No product import, build, compile, test, validation, inference, training, acquisition, migration/conversion, demo creation, install, package, deployment or device operation has been run.",
-    "External dependency: Nexus must implement asterion.nexus-corpus/1 as specified by native/android/nexus-corpus-contract-v1.json. Asterion consumer source is not proof of existing partner endpoints, canonical authority integration or interoperability.",
-    "All owner clarifications remain binding, including phone-native initial acquisition and the strictly code-only phase. Source compilation, all tests, corpus preparation/acquisition, training, benchmarks, product/device execution and acceptance remain unauthorized."
-  ],
+  "outstanding_source_obligations": [],
   "assets_state": "No owned trained models/corpora acquired. Actual acquisition/training code is written but unexecuted; no fake weights or operational demonstration media constructed.",
   "changed_source_locations": [
     ".github/workflows",
@@ -11161,47 +11133,17 @@
     "native/src/owned_mechanics_fluid_bottom.rs",
     "native/src/owned_mechanics_fluid_grid.rs"
   ],
-  "source_status": "WP04 specialist intake reconciled for WP09; integrated source implementation and audit remain incomplete, and empirical qualification is deferred.",
+  "source_status": "Integrated Checkpoint 19 Final source closed; all empirical product and owner acceptance deferred.",
   "current_resumption": {
-    "native_shared": [
-      "Authenticated tasks and nested owned mechanism work now survive interruption through actual checkpoint receipts. Current source grants remain mandatory on every resume. Complete all multi-authority staged-edit/coordinator/revocation/common-vector rollback and historical recovery cases.",
-      "Shared collection work/output/memory/SQLite/page/worker accounting and native-call debit are connected. Complete aggregate host reads/branches, full registration/construction/parser/codec/FFI peak meters and applicable OS confinement source.",
-      "Typed semantic-index delta admission is connected across trusted revisions. Full closure traversal, retained locator/history costs and complete collection-scale verification/cache paths remain to reconcile.",
-      "Canonical multi-namespace conversational allocation and guarded publication are connected. Actual independent semantic conformance now constructs usable signed cooperation-slot bindings; complete other callback/producer enrollment and every revocation/staged-edit/common-vector recovery path.",
-      "Operational journals include preassigned derivative operations, exact seed/input replay, bounded result views and authenticated nested graph continuation. Phone-native parameter acquisition and metadata-only Nexus corpus indexing/source-window handoff are connected. Graph/continuous-fragment abstraction, broader mechanism induction and all cycle/rollback interactions remain.",
-      "Native E08 evidence inspection and ordinary/task Android forms now have connected source. Reconcile all exact hit predicates, scripts/fonts, derivative content selection, UI lifetimes and complete native/web behavior."
-    ],
-    "knowledge": [
-      "K01: Articulated perspective fitting, held-out occlusion reasoning, native independent primitive extraction with skin/shape/intrinsic/correspondence remapping, and proved historical vocal-closure reuse now have connected source. Mixed occluded pixels or primitives still require actual decomposition evidence; general intrinsic predicates over removed topology require independent reconstruction. Competence and acceptance remain unacquired.",
-      "K02: Actual leaf-specific construction dispatch, selected niche archive, all-subset exploration and port-preserving crossover are connected. Broad joint concept abstraction/induction, higher-order artistic interaction and full independent population acceptance remain source/evidence work; do not replace them with taxonomy selection.",
-      "K03: Preserve established connected per-version laws, construction, propagation and native interaction. Complete applicable independent native fixture recipes and acceptance integration; acquired quality/device evidence remains future.",
-      "K04: Source-owned comparative/control/boundary studies, actual drawable pass encoding, protected-feature witnesses, native pass selection and independently checked landmark registration are connected by C19-FINAL-17. Artistic adequacy and independent acquired style acceptance remain unverified.",
-      "K05: Exact retained observation selectors are checked in the Artist provider. It learns phrase transforms and variable-order semi-Markov form exits, and develops newly supplied motifs through native arrangements. E05 measures authorized raw original onsets, pulse/phase, tonal evidence and structural changes; uncertain labels remain unasserted. Measured variable-tempo pulse and independently anchored form/phrase/harmony candidates now enter the K05 reconstruction contract with recording/session partition checks. Autonomous recovery of the annotated musical functions where no verified labels exist and broader dynamically learned phrase, orchestration, performance and timbral production are not closed.",
-      "K06: Actual interval storage/flux/event observation, E04 spatial/direct-2D wiring, inverse retarget equation binding, source-original/Ugoira-clock reread and all-nine closure fitting with evidenced applicability are connected in C19-FINAL-21. Independent geometric/contact scene completeness and actual physical/periodic acceptance remain separate.",
-      "K07: Versioned one-authority Nexus indexing/writeback and exact external canonical staging now guard session logical roots, profile-only baselines, immutable IDs, operational Character associations and namespace/relationship closure. Partner implementation and executed interoperability remain external/unverified."
-    ],
-    "executables": [
-      "E01: Owned image flow, overview/detail high-resolution tiles and analytic anatomy/constraint/visibility/contour/material stages now have authenticated continuation and actual conventional output paths. Arbitrary compressed-original streaming and independent identity/artistic acceptance remain.",
-      "E02: Actual source-calibrated inverse transport and forward spectral transport now have full-sensor tile continuation, globally indexed pilot/production samples and lossless radiometric checkpoints. Sensor/noise acquisition breadth, general direct Knowledge physical constraints and independent physical-quality comparison remain.",
-      "E03: Screened-Poisson/thin surface recovery, protected retopology/UV rebaking, camera/lens fitting, harmonic skin and held-out deformation checks now connect to editable GLB. Native face-label material edits preserve geometry, rig and untouched assignments, with independent decoded primitive/index verification. Complete broader continuous contact and rendered-surface verification and arbitrary scoped topology replacement.",
-      "E04: Direct artwork and native spatial routes couple multiple Motion sources and invoke source-owned closure verification. Long nonphysical Motion-bound planar corrections reopen exact prior latent windows, rerun typed targets and verify unchanged native samples. Long scoped inverse force and appearance-only corrections now have signed replay and exact off-scope gates. Phase-conditioned generation has a signed bounded-window source path. Complete physical regime and event/flux/closure acquisition, whole standalone wraparound and visible seam binding, broader output equivalence and general spatial contact.",
-      "E05: Short and long E05 admit typed musical/nonmusical/hybrid score constraints. Local stem level correction reuses retained pre-master stems. Finite-facet opacity, material reflection/spectral FIRs, diffuse scattering, fit/selection on captured decay/specular projections, energy-calibrated independently certified passive multiband feedback and independent decoded PCM observations are connected. Connected exact retained score event correction rerenders only the affected source, and broadband acoustic inverse fits passive facet pressure against held-out captures. ASRC-009 is addressed in bounded source. Remaining E05 source work includes transformed near-match for untranscribed sound and restart within final long verification. Independent artistic, room, interface and Samsung qualification is deferred. Short Sound also consumes actual source-coded audio and checks exact project-owned waveform originality references.",
-      "E06: E06 binds exact K01 voice authority, overlapping contextual coarticulation, oral/nasal topology and attributed excitation routes; weighted per-locale pronunciation fitting, independent constrained singing alignment, learned continuous contour conditioning, decoded-WAV pitch measurements and selected-interval repair are connected, with exact phoneme and matched study clocks. Approved original audio and transcript can yield fit-side acoustic pronunciation evidence via native metered CTC. The K01 reconstruction accepts an independently measured oral/nasal inverse fit only in its verified gesture/performer scope. Broader targeted pronunciation/expression correction and independent G08 intelligibility, similarity and naturalness evidence are outstanding. Actual attributed probe/gesture model acquisition remains deferred.",
-      "E07: Native grammar/morphology induction and long-source structural revision are connected through actual selected document actions, Unicode protected ranges, dependency invalidation and parse-back. Broad semantic/narrative construction, synchronized editorial comparison and independent long-form acceptance remain.",
-      "E08: Source-bound calibration and actual canonical/Character comparisons now resume with one active candidate page, exact ranking reductions, retained full evidence pages and depth-first partition artifacts. Native/web readers expose verified page content and source masks. Actual full-scale throughput and independent recognition acceptance remain future.",
-      "E09: Native original-evidence fitting, provider construction, isolated succession, durable population sweep and bounded Nexus source-window acquisition are connected. Automatic Creator experience now captures actual safe phase observations through a separate memory publication path. Resource-interrupted capture recovery, child accounting/lease renewal, broader graph/continuous-fragment abstraction and complete autonomous mechanism evolution remain."
-    ],
-    "acceptance": [
-      "Preserve and finish all 102 requirement rows, 93 architecture-decision rows (85 ARC/INT/NCA and eight alternatives), and 117 Annex A clauses, including both separately keyed R01-R06 sets. No row is declared complete solely from file existence or commit count.",
-      "Native experiment sequences admit exact host task/construction/evolution/conformance operations with independently captured paths, trust and grants. Concrete independent measurements and an Android view/device observation probe are now source-connected; finish all actual fixture recipes, protected evidence, device recovery and quality/owner instruments.",
-      "All D01-D29 worked numerical references have actual independent native instruments and every behavioral obligation is enforced. Complete frozen end-to-end scenario recipes and remaining domain/process/offline/device interactions. Protected artifact-bound owner review is implemented; actual ratings remain future observations.",
-      "Preserve implemented independent GLB/trajectory/codec observations. Complete independent geometric pair/solid enumeration, contact coverage and rendered-surface binding; input predicates do not prove complete scene collision.",
-      "All future tests/fixtures are source only. No product import, build, compile, test, validation, inference, training, acquisition, migration/conversion, demo creation, install, package, deployment or device operation has been run."
-    ],
-    "later_phases": [
-      "No product build, compilation, tests, inference, training, acquisition, benchmark or deployment has been performed.",
-      "No acquired/trained weights, training corpus, completed operational demonstration files or empirical quality evidence were produced.",
-      "Dependency lock regeneration and all runtime/UX/performance/independence/scale evidence remain separately authorized subsequent phases."
+    "source_state": "closed",
+    "source_obligations": [],
+    "separately_authorized": [
+      "Cargo-native locked provisioned SDK/ABI/local QAIRT and archive/licence verification",
+      "Authorized same-APK build, Android/device and browser companion preflight",
+      "Authorized owner consent and actual general component acquisition with disjoint evidence",
+      "Independently cold-reopened genuine 16 first files and signed private baseline manifest",
+      "Protected product/quality benchmarking and separate owner judgments",
+      "One independently matched isolated learning comparison only if separately authorized"
     ]
   },
   "architecture_decisions": [
@@ -25481,7 +25423,7 @@
     },
     {
       "id": "G08",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "unseen_text",
         "phones",
@@ -25504,9 +25446,12 @@
         "native/src/native_independent_metrics.rs",
         "asterion/owned/d12_voice_trials.py",
         "asterion/owned/g11_clean_voice.py",
-        "asterion/owned/executable_providers.py"
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/d12_identity_trials.py",
+        "asterion/owned/voice_identity_observer.py",
+        "native/src/owned_vocal_splice.rs"
       ],
-      "remaining": "D12 exact ordinary speech/singing and distinct PCM/phones observations, held-out protected voice judgment, D26 actual owned voice graph and K01 body dependent source, D29 foreground controls. No trained expressive voice quality evidence. A remaining protected source enrollment is under active review.",
+      "remaining": "No further literal source omission. Actual scoped enrolled voice, calibrated corpus, rendered heard text and independent identity/quality judgment are unexecuted.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -26107,8 +26052,8 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "5afa59416ce9172a4c4ebaad6a66d0267bfefe7b",
-    "sourceComplete": false,
+    "reviewedSourceAnchor": "0add0b015cfc8f48767b09fcce73e69d164f16a5",
+    "sourceComplete": true,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
       "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
@@ -26157,9 +26102,9 @@
     },
     "wp04MergeCommit": "94957bb53f19b34fa2ac50697e3940c51ebf835c",
     "latestNarrowSourceReconciliation": {
-      "anchor": "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
-      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
-      "sourceComplete": false
+      "sourceComplete": true,
+      "scope": "current integrated source; static only",
+      "runtimeVerified": false
     },
     "corpusScaleContinuation20261211": {
       "sourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
@@ -27537,6 +27482,52 @@
       "F22": "Caller-owned bounds apply to selective native read, admitted memory/materialization, active stage and cancellation work. Capacity/fenced leases and immutable outputs survive interruption and resumable task recovery. Operation, history and collection calls bound actual aggregate grants, including adverse-phase checks.",
       "D27": "Actual selected-system requirements, dependencies, variation, interaction and verification must match raw native record, not merely display some populated fields.",
       "performed": false
+    },
+    "finalSourceClosure": {
+      "sourceAnchor": "0add0b015cfc8f48767b09fcce73e69d164f16a5",
+      "checkpointIdentity": "Use the full Git commit ID of the revision containing this source-closure record, not the moving branch or earlier verification anchor. The exact tree matches its own Git commit object.",
+      "exactScope": "Checkpoint 19 Final with consolidated owner clarifications",
+      "D": "D01–D29 acceptance source present; no execution",
+      "G": "G01–G17 acceptance source present; no execution",
+      "sourceClosed": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/full_product_validation.py",
+        "asterion/owned/d07_protected_fusion.py",
+        "asterion/owned/d11_sound_trials.py",
+        "asterion/owned/d12_identity_trials.py",
+        "asterion/owned/d13_writing_trials.py",
+        "asterion/owned/g12_governance.py",
+        "asterion/owned/d26_domain_omission.py",
+        "asterion/owned/wp08_interface_trials.py",
+        "asterion/owned/wp08_g17_allocation.py"
+      ],
+      "empirical": [
+        "Cargo-native locked provisioned SDK/ABI/local QAIRT and archive/licence verification",
+        "Authorized same-APK build, Android/device and browser companion preflight",
+        "Authorized owner consent and actual general component acquisition with disjoint evidence",
+        "Independently cold-reopened genuine 16 first files and signed private baseline manifest",
+        "Protected product/quality benchmarking and separate owner judgments",
+        "One independently matched isolated learning comparison only if separately authorized"
+      ],
+      "performed": {
+        "product": false,
+        "tests": false,
+        "build": false,
+        "device": false,
+        "training": false,
+        "acquisition": false,
+        "ci": false,
+        "publication": false,
+        "nexusGitlinkChange": false,
+        "scheduling": false
+      },
+      "historicalNotes": "Historical source-open snapshots and unexecuted labels describe earlier passes or independent empirical phases; they do not define current source closure."
     }
   },
   "wp04": {

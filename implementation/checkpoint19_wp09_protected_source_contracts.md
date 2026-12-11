@@ -113,7 +113,11 @@ not empirical evidence.
   spend the grant again on another ID, roll back or promote. Keep the
   original and editable copy physically separate. Retain the signed
   independent review of matched cases, including no improvement or
-  regression. Broader learning and later evolution require a separate
+  regression. Both the sealed allocation and signed review bind
+  `initialComparison` to the exact request and plan digests, the original
+  and trained package SHA-256s, and `promotionProhibited: true`. Neither
+  recovery nor a standalone publication-witness request can turn this
+  measurement into a release. Broader learning and later evolution require a separate
   opening without these initial-only grants, a new allocation, evidence,
   authorization and release decision.
 
@@ -274,3 +278,9 @@ Sign and retain the evaluator's immutable scorer revision first. Freeze and sign
 - E01–E08 stage actual independent first-file closures from their exact independently owned acquired inputs, before E09. D23's signed ordinary K06 witness must succeed before an E09 target exists and the independently acquired E09 constructor stages last. The complete sixteen-roster first-file authority is `asterion/owned/initial_seed.py`, with the chronology check in `asterion/owned/d23_ordered_bootstrap.py` and independent retained observation in `asterion/owned/d23_bootstrap_join.py`. Private preparation requires separate `private_fixture_construction`, `product_execution` and `independent_evaluation` grants.
 - Retain all exact signed first physical and logical revisions and path-free per-file checkpoints. Hash the sixteen-file baseline manifest and independently retain its pin plus chronology. A receiver supplies the observed paths and trust in `reopen_initial_baselines`. Reject a predecessor, substituted signer, swapped model registry/tokenizer or missing materialized closure. Preserve those bytes and the frozen blind benchmark before further learning.
 - A later separately authorized `startExperiment` uses an isolated working/candidate copy, exact initial reference and one bounded learning cycle. Opt-in matched Evolution review reads the exact signed comparative result and independent allocation; promotion and canonical mutation remain unavailable to this experiment. Production quality, improvement, owner acceptance and deployment cannot be inferred from source, a valid package or a training trace alone.
+
+## WP09 immutable source delivery
+
+The final WP09 checkpoint is the exact Git commit containing this completed source record and final ledgers. Use that commit's full Git ID and tree, not the branch name alone or an earlier provisional checkpoint. The four source defect groups are reconciled; the independent D01–D29 and G01–G17 qualification machinery is authored, not executed. The ordinary release route pins the verified exact snapshot and owner trust; it does not accept a substitute final runtime, preview bytes, manufactured fixture mode or a detached ledger.
+
+The Nexus specialist can use this source without waiting for the separate Nexus–Astra host consolidation. Adoption of the existing `vendor/asterion-format` gitlink, same APK build and installation, file production and acquisition, later limited learning, and acceptance all require their separate authorized phase. No Nexus change, build, test, device operation, acquisition, training, or product acceptance accompanied this commit.

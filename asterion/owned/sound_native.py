@@ -34,9 +34,12 @@ def sound_mode_functions():
 
 
 def structural_functions(plan):
-    end=branch(compare("eq",get(var("score"),"/renderExtent",None),const(None)),
-        const({"numerator":plan["samples"],"denominator":plan["sample_rate"]}),
-        rational(record(numerator=get(var("score"),"/renderExtent/formSamples"),denominator=const(plan["sample_rate"]))))
+    # The VM validates every rational input *before* reducing an affine
+    # expression. Supply the integer frame count and reduced reciprocal
+    # separately; 0/rate and 48000/48000 are not canonical inputs.
+    extent=branch(compare("eq",get(var("score"),"/renderExtent",None),const(None)),
+        const(plan["samples"]),get(var("score"),"/renderExtent/formSamples"))
+    end={"op":"rational","value":extent,"scale":const({"numerator":1,"denominator":plan["sample_rate"]})}
     zero=const({"numerator":0,"denominator":1})
     functions={}
     functions["score_clock"]=function(["score"],bind([
@@ -89,10 +92,12 @@ def artist_functions(namespace,plan):
     """
     functions={}
     native=var("native");score=get(native,"/score");clock=get(native,"/clock");pitch=get(native,"/pitch")
-    functions["artist.seconds"]=function(["ticks","clock"],{"op":"rational","value":var("ticks"),
-        "scale":{"op":"rational","value":const(60),"scale":record(
-            numerator=get(rational(get(var("clock"),"/tempoBeatsPerMinute")),"/denominator"),
-            denominator=integer("mul",get(rational(get(var("clock"),"/tempoBeatsPerMinute")),"/numerator"),get(var("clock"),"/ticksPerBeat")))}})
+    functions["artist.seconds"]=function(["ticks","clock"],bind([
+        ("tempo",rational(get(var("clock"),"/tempoBeatsPerMinute"))),
+        ("beats",{"op":"rational","value":var("ticks"),"scale":record(
+            numerator=const(1),denominator=get(var("clock"),"/ticksPerBeat"))}),
+    ],{"op":"rational","value":var("beats"),"scale":{"op":"rational","value":const(60),
+        "scale":record(numerator=get(var("tempo"),"/denominator"),denominator=get(var("tempo"),"/numerator"))}}))
     original_events=map_(get(score,"/events"),"event",record(
         id=call("identity",const(namespace),get(score,"/seed"),record(source=get(native,"/source"),event=var("event"),index=var("index"))),
         source=get(var("event"),"/role"),kind=const("note"),

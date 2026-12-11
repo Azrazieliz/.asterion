@@ -58,7 +58,7 @@ def source_functions(policy):
                 compare("le",{"op":"text.byte-length","value":var("locale")},const(128)))),
             kind_is(var("pronunciation_context"),"array"),compare("le",length(var("pronunciation_context")),const(policy["maximum_events"]))),
             const(True),"bounded-explicit-vocal-passage-locale-and-context")),
-        ("start",fold(var("selected"),"event",record(numerator=var("samples"),denominator=var("rate")),
+        ("start",fold(var("selected"),"event",{"op":"rational","value":var("samples"),"scale":record(numerator=const(1),denominator=var("rate"))},
             branch(compare("lt",clock(get(var("event"),"/start")),var("acc")),clock(get(var("event"),"/start")),var("acc")))),
         ("end",fold(var("selected"),"event",const({"numerator":0,"denominator":1}),bind([
             ("end",add(get(var("event"),"/start"),get(var("event"),"/duration"))),

@@ -5,12 +5,12 @@
   "partnerRepository": "Azrazieliz/AsterionNexus",
   "partnerBranch": "work/nexus-production-correction-20261206",
   "partnerObservedCommit": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
-  "status": "wp04-integrated-wp09-audit-open; partner-provisional-pin-and-qualification-open",
+  "status": "wp09-final-source-ready-for-nexus-handoff; partner-pin-not-applied; no operational qualification",
   "required": [
     {
       "id": "NXP-01",
       "owner": "Nexus",
-      "state": "provisional-partner-gitlink-final-pin-pending",
+      "state": "final-source-checkpoint-ready; authorized-partner-adoption-pending",
       "requirement": "Pin vendor/asterion-format to final verified WP09 source only after all specialist merges; package same-APK runtime, no second intelligence engine or external canonical delegation.",
       "source": [
         "scripts/build_asterion_runtime.sh",
@@ -26,7 +26,7 @@
         "implementation/checkpoint19_wp09_current_native_contract.json"
       ],
       "evidence": "Exact gitlink, merged AAR/manifest, installed build identity; all host openings use inherited full read-only Library with owner-authorized compute separately.",
-      "latestStaticObservation": "Verified Nexus branch work/nexus-production-correction-20261206 at 9f97f616a0fed59e751b0e8929d1b72db29c4f9a still pins pre-final vendor/asterion-format ebb84bf9d9830455f5f4ec3054606c775cc53f84. Branch untouched; no build or qualification. Source closure only plus separately authorized exact gitlink/build adoption.",
+      "latestStaticObservation": "The observed partner source still uses provisional vendor/asterion-format ebb84bf9d9830455f5f4ec3054606c775cc53f84. No Nexus repository change or build was made.",
       "protectedRuntimeReceiptContract": "The Asterion submodule reads the committed Nexus vendor/asterion-format gitlink and checks it against any ASTERION_EXPECTED_SOURCE_REVISION. Final handoff requires a separately verified final pin. Preserve the AAR receipt and all native/DSP bytes. For protected Samsung preflight use --require-d29-build-receipt and --runtime-receipt-sha256 with the independent receiptSha256 from nexus.native-runtime-handoff/1, not a value copied from the installed APK. No unbound export, fixture-mode build or store-only preflight qualifies."
     },
     {
@@ -207,7 +207,7 @@
       "AsterionFiles": "One portable neutral format and native runtime; per-derivative authority, computation, native UI and independent portability, loaded only when needed.",
       "Control": "Existing authorized shared browser/specialized tooling; remains separate. No browser duplication or Control-intelligence replacement."
     },
-    "evidenceAndExecution": "No host consolidation, provider activity, device operations, builds, training or operational qualification performed. Final WP09 pin is not yet available. Preserve Nexus's existing exact provisional gitlink until authorized handoff."
+    "evidenceAndExecution": "WP09 immutable source exists independently. Do not delay its handoff for separate host consolidation. No host changes, build, provider activity, device operation, acquisition, training, deployment or acceptance was done here."
   },
   "connectedSourceCorrections20261211_1227": {
     "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
@@ -384,6 +384,10 @@
       "--runtime-receipt-sha256"
     ],
     "mustNot": "No qualification fixtures, second engine, source-only substitute APK or separate host-consolidation prerequisite.",
-    "status": "Prepared as source contract; pin is not final while finalSourceComplete=false."
-  }
+    "status": "Read the Git commit containing this record as the immutable WP09 source checkpoint; no gitlink/build/device action applied."
+  },
+  "finalSourceComplete": true,
+  "sourceCheckpoint": "Use the full Git commit ID of the revision containing this source-closure record, not the moving branch or earlier verification anchor. The exact tree matches its own Git commit object.",
+  "mayAdvancePinWithSeparatePartnerAuthorization": true,
+  "finalGitlinkApplied": false
 }

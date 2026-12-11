@@ -737,6 +737,19 @@ def _observe_development(outcome, records, binding, budget):
             onsets, notes = _measure_return(realized, played_ids(first,head), closing, held["parts"], budget)
             _verify_voice_solution(realized,closing[0],held["parts"],budget)
             frames, _ = _decode(outcome, records, result, body, shown, profile, binding, budget)
+            # _decode has already checked each callback against its signed
+            # original, active instrument model and the reopened PCM24.
+            for stem in body["stems"]:
+                if stem["id"] not in (held["parts"]["low"],held["parts"]["suspension"]):
+                    continue
+                issued = _records(stem["nativeSource"]["ownedWaveform"]["construction"],"event")
+                for played in realized["events"]:
+                    if played["source"] == stem["id"] and "voicedPitch" in played:
+                        note = issued[played["id"]]
+                        if (note["voicedPitch"] != played["voicedPitch"]
+                                or note["performedFrequencyHz"] != played["frequency_hz"]
+                                or note["sourceModel"]["frequencyPolicy"] != "note-ratio"):
+                            fail("D11 original articulation bypassed the actual E05 support frequency")
             clock = score_clock(realized, RATE, frames, "music", budget)
         return {"motif_onsets_seconds":onsets, "inverted_midi_notes":notes, "observedClock":clock,
                 "originalDevelopment":True, "invertedIntervals":True, "doubledReturn":True,
