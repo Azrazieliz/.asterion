@@ -107,6 +107,50 @@ impl Seek for Resource<'_>{
     }
 }
 
+/// The neutral GIF view reads the same verified package resource as other
+/// media operations. Batch small GIF records into one bounded read cache
+/// instead of staging one Vec containing the entire original.
+struct GifOriginal<'a,'session>{grant:&'a Grant<'session>,id:&'a str,length:usize,block:usize,first:usize,bytes:Vec<u8>}
+impl crate::owned_video::ImageByteSource for GifOriginal<'_,'_>{
+    fn len(&self)->usize{self.length}
+    fn read_at(&mut self,mut at:usize,mut out:&mut[u8])->Result<()>{
+        if at.checked_add(out.len()).is_none_or(|end|end>self.length){return Err("E_RANGE: original GIF presentation source".into());}
+        while !out.is_empty(){
+            if self.bytes.is_empty()||at<self.first||at-self.first>=self.bytes.len(){
+                // Discard the previous block before admitting a second one.
+                self.bytes=Vec::new();
+                let first=at/self.block*self.block;
+                let end=first.saturating_add(self.block).min(self.length);
+                self.bytes=self.grant.read(self.id,u64::try_from(first)?,u64::try_from(end)?)?;
+                if self.bytes.len()!=end-first{return Err("E_INTEGRITY: exact original GIF presentation range".into());}
+                self.first=first;
+            }
+            let start=at-self.first;let n=out.len().min(self.bytes.len()-start);
+            self.grant.charge(u64::try_from(n)?.div_ceil(16)+1)?;
+            out[..n].copy_from_slice(&self.bytes[start..start+n]);at+=n;out=&mut out[n..];
+        }
+        Ok(())
+    }
+}
+fn gif_range_view<'a,'session,T>(grant:&'a Grant<'session>,id:&'a str,length:u64,
+    decode:impl FnOnce(&mut GifOriginal<'a,'session>,&mut crate::owned_inference::Budget)->Result<T>)->Result<T>{
+    if length==0||length>64<<20{return Err("E_LIMIT: representation source extent".into());}
+    let available=grant.memory();
+    let read_memory=(available/3).max((available/2).min(128<<10));
+    let numeric_memory=available-read_memory;
+    let block=usize::try_from((read_memory/8).min(128<<10))?;
+    if block==0||read_memory<16<<10{return Err("E_RESOURCE_EXHAUSTED: bounded GIF source range".into());}
+    let work=grant.work_remaining();let numeric_work=work/2;
+    let io=grant.work_cap(work-numeric_work)?;
+    let memory=grant.cap(read_memory)?;
+    let cached=grant.hold(u64::try_from(block)?.checked_add(4096).ok_or("E_LIMIT: GIF source cache")?)?;
+    let mut source=GifOriginal{grant,id,length:usize::try_from(length)?,block,first:0,bytes:Vec::new()};
+    let mut numeric=crate::owned_inference::Budget::new(numeric_memory,numeric_work);
+    let result=decode(&mut source,&mut numeric);
+    drop(source);drop(cached);drop(memory);drop(io);
+    grant.charge(numeric.work)?;result
+}
+
 pub(super) fn image(s:&NativeSession,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
     image_bounded(s,value,time_ms,c,s.available_memory()?,s.host_limits.work)
 }
@@ -178,11 +222,7 @@ fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<ima
     }
     let source=Resource::with_grant(grant,id)?;let length=source.size;
     if length>=6&&matches!(grant.read(id,0,6)?.as_slice(),b"GIF87a"|b"GIF89a"){
-        let raw=grant.all(id,64<<20,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
-        let mut decode=crate::owned_inference::Budget::new(grant.memory(),grant.work_remaining());
-        let result=crate::owned_video::gif_preview(&raw,time_ms,&mut decode,c);
-        grant.charge(decode.work)?;
-        return result;
+        return gif_range_view(grant,id,length,|source,decode|crate::owned_video::gif_preview_range(source,time_ms,decode,c));
     }
     if let Some(timeline)=png_timeline_read(source,length,grant.memory(),c,&|work|grant.charge(work))?{
         let _timeline=grant.hold(timeline.memory()?)?;
@@ -1075,10 +1115,9 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
             out["playable"]=json!(true);out["durationMs"]=timeline["durationMs"].clone();out["frames"]=timeline["frames"].clone();
             out["playCount"]=timeline["playCount"].clone();out["medium"]=json!("video");out["sourceClock"]=timeline["duration"].clone();
         }else if mime=="image/gif"{
-            let raw=grant.all(resource,64<<20,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
-            let mut decode=crate::owned_inference::Budget::new(grant.memory(),grant.work_remaining());
-            let timeline=crate::owned_video::gif_clock(&raw,&mut decode,c);
-            grant.charge(decode.work)?;let timeline=timeline?;let _clock=grant.hold(timeline.resident_bytes())?;
+            let length=info["size"].as_u64().ok_or("E_TYPE: GIF resource extent")?;
+            let timeline=gif_range_view(&grant,resource,length,|source,decode|crate::owned_video::gif_clock_range(source,decode,c))?;
+            let _clock=grant.hold(timeline.resident_bytes())?;
             out["playable"]=json!(timeline.duration_centiseconds>0);
             out["durationMs"]=json!(timeline.duration_centiseconds.checked_mul(10).ok_or("E_LIMIT: GIF presentation duration")?);
             out["frames"]=json!(timeline.frames());out["playCount"]=json!(timeline.plays);out["medium"]=json!("animation");

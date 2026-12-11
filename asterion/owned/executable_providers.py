@@ -3057,8 +3057,10 @@ class ExecutableNativeConstructor:
             "worked_fixtures":deepcopy(configuration.get("worked_fixtures",[])),
             "conformance_suites":deepcopy(configuration.get("conformance_suites",[])),
             "uncertainty":[{"scope":"empirical product quality","status":"unverified"}]}
-        if item.derivative in ("E05", "E09"):
-            result["profile_id"] = assembly.identity("asterion.profile")
+        # Every ordinary executable candidate needs the exact owned root at
+        # the private stage/readback boundary, not just profiles whose own
+        # programs already reference the profile object.
+        result["profile_id"] = assembly.identity("asterion.profile")
         if item.derivative == "E09":
             result["provider_models"] = deepcopy(configuration["provider_models"])
         return result

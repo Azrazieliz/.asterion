@@ -1012,7 +1012,19 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
                 }else{world[instance.node]};
                 geometry.positions[i]=position(matrix,p);
                 if let Some(n)=normal{geometry.normals.as_mut().ok_or("E_INTEGRITY: normal target")?[i]=transformed_normal(normal_matrix(matrix)?,n);}
-                if let Some(t)=tangent{let t=norm(direction(matrix,t));let target=&mut geometry.tangents.as_mut().ok_or("E_INTEGRITY: tangent target")?[i];target[..3].copy_from_slice(&t);}
+                if let Some(t)=tangent{
+                    // The authored tangent xyz and its orientation are one
+                    // material frame. Baking the actual world transform
+                    // into vertices resets instance.world to identity below;
+                    // retain its determinant sign in tangent.w exactly once.
+                    let orientation=affine_orientation(matrix);
+                    if !orientation.is_finite()||orientation.abs()<1e-20{
+                        return Err("E_MATERIALIZATION: singular posed tangent frame".into());
+                    }
+                    let t=norm(direction(matrix,t));
+                    let target=&mut geometry.tangents.as_mut().ok_or("E_INTEGRITY: tangent target")?[i];
+                    target[..3].copy_from_slice(&t);target[3]*=orientation.signum();
+                }
             }
             geometry.deformation=Deformation::default();instance.geometry=Arc::new(geometry);instance.world=IDENTITY;instance.normal=normal_matrix(IDENTITY)?;
         }
@@ -1037,6 +1049,27 @@ mod glb_rig_accounting {
         assert_eq!(track.sample(0,1,0.5,1.,0),[-0.25,0.,0.]);
         assert_eq!(track.sample(1,2,0.5,1.,0),[-0.5,0.,0.]);
         assert_eq!(track.sample(2,2,0.,0.,0),[0.;3]);
+    }
+
+    #[test]
+    fn native_posed_surface_keeps_the_owned_normal_map_handedness_after_world_bake()->Result<()>{
+        let cancel=AtomicBool::new(false);let budget=RenderBudget::default();
+        let authored=json!({"components":[{
+            "id":"surface","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],
+            "tangents":[[1.,0.,0.,1.],[1.,0.,0.,1.],[1.,0.,0.,1.]],
+            "uvs":[[0.,0.],[1.,0.],[0.,1.]],"material":0,
+            "nodeTransform":{"schema":"asterion.native-component-trs/1","scale":[-1.,1.,1.]},
+            "morphTargets":[{"positions":[[0.,0.,0.],[0.,0.,0.],[0.,0.,0.]]}],"morphWeights":[0.]
+        }],"materials":[{"doubleSided":true,"normalTexture":{"shape":[1,1,4],"values":[128,192,238,255]}}]});
+        let asset=NativeAsset::from_mesh(&authored,Value::Null,&budget,&cancel)?;
+        let frame=evaluate(&asset.asset,&NativeView::from_value(&json!({}))?,&budget,&cancel,&Cell::new(0))?;
+        let visible=&frame.instances[0];
+        assert_eq!(visible.world,IDENTITY);
+        assert!(frame.materials[visible.face_material(0)].normal_texture.is_some());
+        assert_eq!(visible.geometry.positions[1],[-1.,0.,0.]);
+        assert_eq!(visible.geometry.tangents.as_deref(),Some([[-1.,0.,0.,-1.];3].as_slice()));
+        Ok(())
     }
 
     #[test]

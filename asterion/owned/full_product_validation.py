@@ -128,7 +128,7 @@ class FullProductValidation:
     actual NativeExperimentSession backed by the existing C-ABI host.
     """
     def __init__(self, plan, *, task_reader, session_factory, instruments, journal,
-                 output_authorities=None, scratch_root=None, process_host=None, d19_cutovers=None):
+                 output_authorities=None, scratch_root=None, process_host=None, d19_cutovers=None, d18_portable_hosts=None):
         if not isinstance(plan, CompleteProductPlan):
             fail("incomplete_validation", "The complete checkpoint scope must be frozen before execution")
         self.plan, self.task_reader, self.session_factory = plan, task_reader, session_factory
@@ -139,6 +139,7 @@ class FullProductValidation:
             fail("incompatible_host", "Independent process observations require their actual protected process host")
         self.process_host = process_host
         self.d19_cutovers = {key:dict(value) for key,value in (d19_cutovers or {}).items()}
+        self.d18_portable_hosts = dict(d18_portable_hosts or {})
         # The independent journal's host-owned sibling is its durable
         # conventional evidence store, never a path supplied by a candidate.
         self.trial_store = RetainedTrialStore(self.journal)
@@ -327,6 +328,9 @@ class FullProductValidation:
                     d18_allocations[identity] = impact_requirements
                     retained.claim(d18_allocations)
                 d18_impact = d18_impact_selection(task["truth"], frozen, experiments, expected)
+                from .d18_portable_contact import (D18PortableHost, KEY as D18_PORTABLE_KEY, OUTPUT as D18_PORTABLE_OUTPUT,
+                    route as d18_portable_route, admit as admit_d18_portable, observe as observe_d18_portable)
+                d18_portable = d18_portable_route(experiments, task["truth"].get(D18_PORTABLE_KEY), d18_impact)
                 from .g11_created_trials import OUTPUT as G11_OUTPUT, frozen_route as g11_route, observe_created as observe_g11
                 g11_created = g11_route(request, frozen, truth=task["truth"])
                 from .g11_clean_writing import OUTPUT as G11_WRITING_OUTPUT, observe_retained as observe_clean_writing
@@ -398,7 +402,7 @@ class FullProductValidation:
                                     wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
                                     wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme,
-                                    d17_released, d18_cutover,
+                                    d17_released, d18_cutover, d18_portable,
                                 )))
                             if needs_admitted_host and side in process_trials:
                                 fail("incompatible_host", "Scoped trials require the actual host's distinct file admission, not an unbound process trial")
@@ -424,12 +428,24 @@ class FullProductValidation:
                                 result = self.trial_store.restore(evidence, experiment, budget, retained)
                             else:
                                 with ExitStack() as actual_execution:
+                                    transport = None
+                                    if side == "candidate" and d18_portable is not None:
+                                        donor = self.d18_portable_hosts.get(identity)
+                                        if not isinstance(donor, D18PortableHost):
+                                            fail("incompatible_host", "D18 portable contact requires the exact separately authorized materialization host")
+                                        transport, transport_evidence = donor.prepare(d18_portable, budget, frozenset(grants),
+                                            store=self.trial_store, prior=row.get("d18TransportEvidence"))
+                                        row["d18TransportEvidence"] = transport_evidence
+                                        retained.claim(state)
+                                        save_evaluation_record(self.journal, state, budget)
                                     session = self.session_factory(identity, side, budget, frozenset(grants))
                                     if not isinstance(session, NativeExperimentSession) or session.budget is not budget:
                                         if hasattr(session, "close"):
                                             session.close()
                                         fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
                                     actual_execution.enter_context(session)
+                                    if transport is not None:
+                                        admit_d18_portable(session, d18_portable, d18_impact, donor, transport, budget)
                                     if side == "candidate" and d17_released is not None:
                                         admit_d17(session, d17_released)
                                     if side == "candidate" and d18_cutover is not None:
@@ -513,6 +529,10 @@ class FullProductValidation:
                                         admission_owner = actual_execution.enter_context(MemoryOwner(budget))
                                         admission_owner.claim(admission)
                                         observed.native_state["wp04HostAdmission"] = admission
+                                    if transport is not None:
+                                        transport_owner = actual_execution.enter_context(MemoryOwner(budget))
+                                        transport_owner.claim(transport)
+                                        observed.native_state["d18PortableTransport"] = transport
                                     evidence = self.trial_store.capture(observed, experiment, budget)
                                     row["executionEvidence"][side] = evidence
                                     retained.claim(state)
@@ -611,6 +631,13 @@ class FullProductValidation:
                                 owner = lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[D17_OUTPUT] = witness
+                            if side == "candidate" and d18_portable is not None:
+                                if D18_PORTABLE_OUTPUT in decoded.records or primary != d18_impact["producer"]:
+                                    fail("invalid_observation", "An artifact or alternate file cannot substitute the actual D18 portable producer")
+                                witness = observe_d18_portable(result, d18_portable, d18_impact, budget)
+                                owner = lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[D18_PORTABLE_OUTPUT] = witness
                             if side == "candidate" and d18_impact is not None:
                                 if D18_IMPACT_OUTPUT in decoded.records:
                                     fail("invalid_observation", "An artifact cannot impersonate the D18 retained existing-gate witness")

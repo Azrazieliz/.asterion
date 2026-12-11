@@ -51,12 +51,22 @@ impl NativeSession{
             return Err("E_PERMISSION: open the exact authorized original Methodology before promoting a retained candidate".into());
         }
         if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|
-            "selection"|"route"|"identity"|"consumerRevision"|"budget"))){
+            "selection"|"route"|"identity"|"clinicalStudy"|"consumerRevision"|"budget"))){
             return Err("E_PERMISSION: original promotion accepts only the selected construction and authorized destination".into());
         }
         let operation=operative::field(q,"operation")?;
-        if !matches!(operation,"prepare"|"start"|"inspect"|"advance"|"cancel"|"preview"){
+        if !matches!(operation,"prepare"|"start"|"inspect"|"advance"|"cancel"|"preview"|"clinicalCandidateStudy"){
             return Err("E_OPERATION: original Character construction".into());
+        }
+        let clinical=operation=="clinicalCandidateStudy";
+        if clinical {
+            let study=q["clinicalStudy"].as_object().ok_or("E_PERMISSION: separately authorized private clinical study envelope")?;
+            if study.len()!=2||!study.get("attachment").is_some_and(Value::is_object)||
+                !study.get("seed").is_some_and(|seed|seed.as_i64().is_some()){
+                return Err("E_PERMISSION: private clinical study accepts only the private owner clip and an exact seed".into());
+            }
+        }else if q.get("clinicalStudy").is_some(){
+            return Err("E_PERMISSION: a private clinical cue cannot alter ordinary Character creation".into());
         }
         let selection=&q["selection"];
         if selection["namespace"]!=self.source.namespace()||selection["revision"]!=self.source.revision()||
@@ -101,13 +111,14 @@ impl NativeSession{
                 source["resource"]["revision"]!=self.source.revision()||source["sourceFile"]!=self.path.to_str().ok_or("E_PATH: exact source file")?||
                 target["expectedRevision"].is_null()==false||target["reuseCandidate"].is_null()==false||
                 target["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row=="K01"))||
-                target["publicationGrant"]!=true{
+                (if clinical{configuration["privateClinicalStudyGrant"]!=true}else{target["publicationGrant"]!=true}){
                 return Err("E_PERMISSION: original promotion route differs from its independent source or new target authority".into());
             }
             if !template{Digest::from_str(operative::field(route,"digest")?)?;}
             let identity=target["identity"].as_str().or_else(||target["canonicalIdentity"].as_str());
             available.push(json!({"route":key,"title":route["title"].as_str().unwrap_or(key),"identity":identity,
-                "identityFixed":identity.is_some(),"creatorNamespace":creator["namespace"],"creatorRevision":creator["revision"],"template":template}));
+                "identityFixed":identity.is_some(),"creatorNamespace":creator["namespace"],"creatorRevision":creator["revision"],"template":template,
+                "privateClinicalGrantEnrolled":configuration["privateClinicalStudyGrant"]==true}));
         }
         // Resolve the actual retained candidate before offering a route. A
         // template is not an evidence grant for arbitrary copied JSON, and
@@ -201,7 +212,22 @@ impl NativeSession{
                 if saved["request"]!=request||saved["requestDigest"]!=digest{return Err("E_STALE: selected original Character job differs from its frozen request".into());}
             }
             let mut envelope=json!({"operation":operation,"job":job});if operation=="start"{envelope["request"]=request;}
+            if clinical{
+                // Late read-only additions never alter the frozen Original
+                // request, evidence root, candidate namespace or plan digest.
+                envelope["attachment"]=q["clinicalStudy"]["attachment"].clone();
+                envelope["seed"]=q["clinicalStudy"]["seed"].clone();
+            }
             let mut result=child.creator(&envelope,&mut local,cancel.clone())?;
+            if clinical{
+                if result["schema"]!="asterion.native-creator-private-clinical-study/1"||result["job"]!=job||
+                    result["canonicalPublication"]!=false||result["candidateMutated"]!=false||
+                    result["sourceCandidate"]["namespace"]!=target["namespace"]{
+                    return Err("E_INTEGRITY: private clinical result escaped the exact retained Original Character route".into());
+                }
+                result["retainedOriginalSourceRoot"]=json!(retained_digest);
+                result["originalRequestDigest"]=json!(digest);
+            }
             let preview=operation=="preview";
             let retained_view=if preview{child.candidate_preview.take()}else if result["published"]==true&&result["targetFile"].is_object(){
                 let namespace=operative::field(&result["targetFile"],"namespace")?;

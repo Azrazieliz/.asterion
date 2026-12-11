@@ -53,6 +53,7 @@ def _validate_scope(item, materializer, maximum_signed_bytes, open_options, phas
         raise OwnedFault("execution_not_authorized", "Private initial seed materialization requires separate authorization")
     if (type(item) is not WorkItem or item.mode != "original" or item.expected_revision is not None
             or type(materializer) is not OwnedNeutralMaterializer or materializer.session is not None
+            or materializer.namespace != item.authority
             or materializer.registration is not None or materializer.checkpoint is not None
             or materializer.association_committer is not None or not materializer.publication.get("stagingPath")
             or type(maximum_signed_bytes) is not int or maximum_signed_bytes <= 0

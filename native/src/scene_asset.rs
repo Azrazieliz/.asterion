@@ -116,6 +116,8 @@ fn norm(a:V3)->V3{let n=a[0].hypot(a[1]).hypot(a[2]);if n>0.&&n.is_finite(){a.ma
 fn matmul(a:M4,b:M4)->M4{std::array::from_fn(|c|std::array::from_fn(|r|(0..4).map(|k|a[k][r]*b[c][k]).sum()))}
 fn position(m:M4,p:V3)->V3{std::array::from_fn(|r|m[0][r]*p[0]+m[1][r]*p[1]+m[2][r]*p[2]+m[3][r])}
 fn direction(m:M4,p:V3)->V3{std::array::from_fn(|r|m[0][r]*p[0]+m[1][r]*p[1]+m[2][r]*p[2])}
+fn affine_orientation(m:M4)->f32{dot([m[0][0],m[0][1],m[0][2]],
+    cross([m[1][0],m[1][1],m[1][2]],[m[2][0],m[2][1],m[2][2]]))}
 fn normal_matrix(m:M4)->Result<[V3;3]>{
     let a=[m[0][0],m[0][1],m[0][2]];let b=[m[1][0],m[1][1],m[1][2]];let c=[m[2][0],m[2][1],m[2][2]];
     let det=dot(a,cross(b,c));
@@ -1075,7 +1077,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         let (tangent,bitangent)=if let Some(tangents)=&triangle.geometry.tangents{
             let t=std::array::from_fn::<_,4,_>(|c|(0..3).map(|i|tangents[triangle.indices[i]][c]*original[i]).sum());
             let t3=direction(triangle.instance.world,[t[0],t[1],t[2]]);let tangent=norm(sub(t3,mul(normal,dot(normal,t3))));
-            let w=triangle.instance.world;let sign=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]])).signum();
+            let sign=affine_orientation(triangle.instance.world).signum();
             (tangent,mul(cross(normal,tangent),t[3].signum()*sign))
         }else{
             let uv=triangle.uv(texture.texcoord);
