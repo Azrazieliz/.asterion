@@ -303,8 +303,11 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
         ("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(V("artifact"),"/taskArtifactName")),
             Q("eq",G(V("item"),"/sha256"),G(V("tile"),"/sha256")),Q("eq",G(V("item"),"/bytes"),G(V("artifact"),"/size")))))],
         R(retained=At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"journal-authenticated-exact-generated-image-tile"),C(0)))),"tile")
-    final=native_result(profile,namespace,plan,payload=R(width=G(state,"/width"),height=G(state,"/height"),native2D=C(True),nativeTiles=G(state,"/tiles")),
-        construction=R(scope=V("scope"),overview=G(state,"/overview"),compositionSignature=G(state,"/compositionSignature",C(None)),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),sourceTraversal=C("bounded-horizontal-band-per-stage"),maximumSourceTilesPerStage=C(p["maximumSourceTilesPerStage"]),
+    raw_baseline=T(Q("eq",G(state,"/edit",C(None)),C(None)),C(None),
+        R(source=G(state,"/source/handle"),sha256=G(state,"/source/sha256"),replacement=C("not-authorized")))
+    final=native_result(profile,namespace,plan,payload=R(width=G(state,"/width"),height=G(state,"/height"),native2D=C(True),nativeTiles=G(state,"/tiles"),rawBaseline=raw_baseline),
+        construction=R(schema=C("asterion.retained-tiled-visual-construction/1"),profile=C(profile),revision=G(request,"/revision"),
+            scope=V("scope"),overview=G(state,"/overview"),compositionSignature=G(state,"/compositionSignature",C(None)),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),sourceTraversal=C("bounded-horizontal-band-per-stage"),maximumSourceTilesPerStage=C(p["maximumSourceTilesPerStage"]),
             overlap=C(overlap),referenceMode=G(state,"/referenceMode"),editSelection=G(state,"/edit",C(None)),editSourceMetadata=G(state,"/editSource",C(None)),globalNativeConditioning=G(state,"/condition/retained"),knowledgeCooperation=G(state,"/knowledge/retained"),exportVerification=G(V("png"),"/metadata"),
             acquisition=C(plan["acquisition"]),monolithicInferenceEquivalenceAsserted=C(False),independentHighResolutionIdentityAndArtisticAcceptance=C("pending")),
         encoded=V("png"),format_="png",medium="media:image")

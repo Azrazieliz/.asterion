@@ -3,6 +3,15 @@
 //! access or canonical effects; those remain the opening host's capabilities.
 use super::*;
 
+fn retained_visual_correction_base(construction:&Value)->&Value{
+    let path=if construction["schema"]=="asterion.retained-tiled-visual-construction/1"{
+        "/globalNativeConditioning/nativeConstruction/nativeConstruction"
+    }else{
+        "/nativeConstruction/nativeConstruction"
+    };
+    construction.pointer(path).unwrap_or(&Value::Null)
+}
+
 fn visual_benchmark_baseline(offer:&Value,namespace:&str,current:&str,producer:&Value)->bool{
     offer["namespace"]==namespace&&offer["operation"]==*producer&&
         offer["revision"].as_str().is_some_and(|revision|revision!=current)
@@ -1015,6 +1024,11 @@ impl NativeSession{
             self.retained_output_right(identity,payload,"local")?;
             self.check_output_retention(&payload["consumption"],"local",&cancel)?;
         }
+        let raw_digest=info["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit()))
+            .ok_or("E_BINDING: exact retained original raster digest")?;
+        let raw_baseline=json!({"object":id,"construction":construction,"resource":resource,
+            "namespace":self.source.namespace(),"revision":self.source.revision(),"sha256":raw_digest,
+            "replacement":"not-authorized"});
         let width=native["width"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result width")?;
         let height=native["height"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result height")?;
         let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual producer profile")?;
@@ -1038,7 +1052,7 @@ impl NativeSession{
                     let(_,_,signed,mechanism,_)=self.action_task_binding(&binding,b)?;
                     let request=mechanism["payload"].get("requestContract").or_else(||signed.get("requestContract")).ok_or("E_INCOMPLETE: actual high-resolution request contract")?;
                     let contract:operative::contracts::Contract=serde_json::from_value(request.clone())?;
-                    if !contract.effects.is_empty()||!["nativeInputs","nativeEdit","width","height","nativeReferenceMode","instruction","seed"].iter().all(|role|contract.inputs.contains_key(*role))||
+                    if !contract.effects.is_empty()||!["nativeInputs","nativeEdit","width","height","nativeReferenceMode","nativeProtection","nativeConstruction","instruction","seed"].iter().all(|role|contract.inputs.contains_key(*role))||
                         signed["inputs"].as_object().is_some_and(|fields|["nativeInputs","nativeEdit","width","height","nativeReferenceMode","nativeProtection","nativeConstruction","instruction","seed"].iter().any(|role|fields.contains_key(*role))){
                         continue;
                     }
@@ -1063,7 +1077,8 @@ impl NativeSession{
         }
         if q["operation"]=="prepare"{
             let result=json!({"available":!choices.is_empty(),"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),
-                "width":width,"height":height,"choices":choices,"scope":"spatial-raster-correction","nativeStructuralPreservation":"not-claimed"});
+                "width":width,"height":height,"choices":choices,"scope":"spatial-raster-correction",
+                "rawBaseline":raw_baseline,"nativeStructuralPreservation":"not-claimed"});
             b.output(&result)?;return Ok(result);
         }
         if q["operation"]!="invoke"{return Err("E_OPERATION: retained raster correction".into());}
@@ -1076,7 +1091,10 @@ impl NativeSession{
         let radius=q["radius"].as_f64().filter(|v|v.is_finite()&&*v>=1.&&*v<=width.max(height)as f64).ok_or("E_RANGE: native correction radius")?;
         let instruction=operative::field(q,"instruction")?.trim();
         if instruction.is_empty(){return Err("E_TYPE: specify the requested precise correction".into());}
-        let retained_input=retained.pointer("/nativeConstruction/nativeConstruction").unwrap_or(&Value::Null);
+        // Tiled construction keeps the already resolved, typed Knowledge
+        // contribution inside the actual global conditioning, not legacy
+        // single-frame metadata. Carry its base into the new candidate.
+        let retained_input=retained_visual_correction_base(retained);
         if choice["execution"]=="task"{
             // The same disk selection is represented as sorted disjoint
             // half-open scanline runs. Memory scales with its height, not
@@ -1116,7 +1134,8 @@ impl NativeSession{
                     "nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
                     "nativeEdit":edit,"nativeProtection":null,"nativeConstruction":retained_input}});
             let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
-                "selectionDigest":selection_digest,"scope":"native-sparse-image-region-correction","outsideRegion":"protected-exact-source-samples","canonicalPublication":false});
+                "selectionDigest":selection_digest,"scope":"native-sparse-image-region-correction","outsideRegion":"protected-exact-source-samples",
+                "rawBaseline":raw_baseline,"canonicalPublication":false});
             let mut result=self.action_task(&request,b,cancel)?;
             result["correction"]=provenance;b.output(&result)?;return Ok(result);
         }
@@ -1137,7 +1156,7 @@ impl NativeSession{
             "inputs":{"instruction":instruction,"nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
                 "nativeProtection":{"shape":[height,width],"values":values},"nativeConstruction":retained_input}});
         let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
-            "scope":"raster-samples","outsideRegion":"protected-decoded-source-samples","canonicalPublication":false});
+            "scope":"raster-samples","outsideRegion":"protected-decoded-source-samples","rawBaseline":raw_baseline,"canonicalPublication":false});
         let mut result=self.action_form(&request,b,cancel)?;
         result["correction"]=provenance;b.output(&result)?;Ok(result)
     }
@@ -1606,5 +1625,22 @@ impl NativeSession{
         result["hostInputBinding"]=json!({"contract":contract.id,"roles":contract.inputs.keys().collect::<Vec<_>>(),"namespace":namespace,"revision":revision,
             "seed":invocation["seed"],"inputsDigest":operative::digest("derivative-bound-native-input",&invocation["inputs"])? ,"accounting":binding_accounting});
         let mut retained=self.accept_production_metered(&result,b,&cancel)?;retained["inputBinding"]=result["hostInputBinding"].clone();Ok(retained)
+    }
+}
+
+#[cfg(test)]
+mod retained_raster_tests{
+    use super::*;
+
+    #[test]
+    fn retained_tiled_raster_uses_actual_prior_typed_conditioning(){
+        let legacy=json!({"nativeConstruction":{"nativeConstruction":{"style":"single-frame"}}});
+        let mut tiled=legacy.clone();
+        tiled["schema"]=json!("asterion.retained-tiled-visual-construction/1");
+        tiled["globalNativeConditioning"]=json!({"nativeConstruction":{"nativeConstruction":{"style":"tiled"}}});
+        assert_eq!(retained_visual_correction_base(&legacy),&json!({"style":"single-frame"}));
+        assert_eq!(retained_visual_correction_base(&tiled),&json!({"style":"tiled"}));
+        tiled["globalNativeConditioning"]=Value::Null;
+        assert!(retained_visual_correction_base(&tiled).is_null());
     }
 }
