@@ -535,11 +535,17 @@ pub(super) fn edit(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Re
         }
         if actual==0{return Err("E_UNRESOLVED: requested adjustment realizes no distinct position in this inferred region".into());}
         let mut normals=vec![[0.;3];base.len()];let mut changed_faces=Vec::new();
+        // These are derived area-weighted display normals, not retained
+        // original measurements (build computes them from this incidence).
+        // A vertex whose position is fixed can still have a tilted incident
+        // inferred facet; leave only unrelated derived normals untouched.
+        let mut incident_to_edit=vec![false;base.len()];
         for (f,face) in faces.iter().enumerate(){
             b.charge(64,c)?;
             let previous=face.map(|v|base[v]);let updated=face.map(|v|changed[v]);
             if face.iter().any(|&v|touched[v]){
                 changed_faces.push(f);
+                for &v in face{incident_to_edit[v]=true;}
                 if crate::native_geometry::exact_normal_alignment(previous,updated,b,c)?!=Ordering::Greater{
                     return Err("E_UNACCEPTED: adjusted anatomy degenerates or reverses its original oriented face".into());
                 }
@@ -553,8 +559,15 @@ pub(super) fn edit(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Re
         let geometry=&mut asset["components"][index];
         advance_rational_edit(geometry,&base,&changed,&touched,&faces,b,c)?;
         geometry["vertices"]=json!(changed);
-        for (i,adjusted) in touched.iter().copied().enumerate(){
-            if adjusted{geometry["normals"][i]=json!(normal(normals[i])?);}
+        let derived=geometry["normals"].as_array_mut().filter(|v|v.len()==base.len())
+            .ok_or("E_BINDING: exact derived editable display normal roster")?;
+        let mut normal_vertices=Vec::new();
+        for (i,affected) in incident_to_edit.into_iter().enumerate(){
+            b.charge(16,c)?;
+            if affected{
+                derived[i]=json!(normal(normals[i])?);
+                normal_vertices.push(i);
+            }
         }
         let mut global_points=Vec::<Point>::new();
         let mut incidence=Vec::<[usize;3]>::new();
@@ -589,7 +602,8 @@ pub(super) fn edit(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Re
             "sameMaterialCoordinates":true,"originalObservationsReverified":false,"canonicalMutation":false});
         Ok(json!({"state":"adjusted-inferred-native-body","asset":asset,"source":{"editableDigest":source["editableDigest"],
                 "bindingGeometryDigest":source["bindingGeometryDigest"],"attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"]},
-            "editReceipts":{"component":edit_component,"region":edit_region,"changedFaces":changed_faces,"originalMeasuredAtomsUnchanged":true},
+            "editReceipts":{"component":edit_component,"region":edit_region,"changedFaces":changed_faces,
+                "derivedDisplayNormalVerticesRecomputed":normal_vertices,"originalMeasuredAtomsUnchanged":true},
             "changedNativeVertices":actual,"independentGeometryChecks":{"actualPairs":tested,"intersection":false,"originalFaceOrientationRetained":true,
                 "directedRationalCoordinateBoundsUsed":directed},
             "appearanceClaim":"original-bound-material-coordinates-retained; adjusted geometry not reobservation",

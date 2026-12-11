@@ -495,6 +495,17 @@ mod future_portable_view_fixtures{
             "fadeDistanceMetres":0.25}),&json!({"candidateDigest":original}),&mut b,&c)?;
         let revised=&edited["asset"]["components"][0]["sourceAuthority"]["rationalRefinement"]["exactVertices"];
         assert_eq!(edited["changedNativeVertices"],1);
+        assert_eq!(edited["editReceipts"]["derivedDisplayNormalVerticesRecomputed"],json!([0,1,2,3,4]));
+        // The fixed source corner has not moved; its derived normal must
+        // still describe the actual neighboring edited faces, not the
+        // original flat square. Reconstruct the expected corner sum from
+        // the two reopened native incident facets: (-.125,-.125,1).
+        let adjacent=&edited["asset"]["components"][0];
+        assert_eq!(adjacent["vertices"][0],json!([0.,0.,1.]));
+        let corner=tuple::<3>(&adjacent["normals"][0])?;
+        let sum=[-0.125_f64,-0.125,1.];
+        let length=sum[0].hypot(sum[1]).hypot(sum[2]);
+        assert_eq!(corner,sum.map(|v|v/length));
         assert_eq!(edited["independentGeometryChecks"]["directedRationalCoordinateBoundsUsed"],true);
         assert_eq!(&revised.as_array().unwrap()[..4],&exact[..4]);
         assert_ne!(revised[4],exact[4]);
