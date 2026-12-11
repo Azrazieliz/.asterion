@@ -42,27 +42,87 @@ fn observed_selection_step(previous:&str,asset:&Value)->Result<String>{
 fn index_identity(value:&Value)->Result<Value>{Ok(json!({"source":value["source"],"count":value["count"],"pageSize":value["pageSize"],"sourceChunkBytes":value["sourceChunkBytes"],"preparations":value["preparations"],"rightsReceipt":value["rightsReceipt"],"purposes":value["purposes"]}))}
 fn index_job(value:&Value)->Result<String>{Ok(format!("nexus-{}",operative::digest("native-nexus-index-identity",&index_identity(value)?)?))}
 fn index_payload(state:&Value)->Value{json!({"schema":"asterion.nexus-acquisition-index/1","identity":state["identity"],"count":state["count"],"pageSize":state["pageSize"],"pages":state["pages"],"complete":state["complete"],"claimsCanonicalTruth":false})}
-fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value)>{let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
+fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value,String)>{let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
     let state=work.load(session.source.namespace(),&session.trust,b)?.ok_or("E_PENDING: actual Nexus metadata index not enumerated")?;
     if state["schema"]!="asterion.nexus-acquisition-index-state/1"||state["baseline"]!=session.source.revision()||state["identity"]!=index_identity(declared)?{return Err("E_REBASE_REQUIRED: Nexus index source, preparation recipe or owner revision changed".into());}
     if state["complete"]!=true||state["nextOrdinal"]!=declared["count"]{return Err("E_PENDING: exact Nexus metadata index is incomplete".into());}
     if let Some(selected)=declared["source"].get("observedSelection"){
         if state["observedSelectionChain"]!=selected["digest"]{return Err("E_INTEGRITY: signed native observed selection differs from the admitted population".into());}
     }
+    let extent=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+    b.charge(extent.div_ceil(16)+1,0)?;
     let digest=operative::digest("native-nexus-corpus-index",&index_payload(&state))?;
-    if declared.get("indexDigest").is_some_and(|expected|expected!=&digest){return Err("E_STALE: authorized Nexus corpus index digest differs".into());}Ok((work,state))
+    if declared.get("indexDigest").is_some_and(|expected|expected!=&digest){return Err("E_STALE: authorized Nexus corpus index digest differs".into());}Ok((work,state,digest))
 }
-pub(super) fn info(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<Value>{let(_work,state)=open_index(session,configuration,name,b)?;
-    Ok(json!({"kind":"nexus-snapshot","source":state["identity"]["source"],"count":state["count"],"indexDigest":operative::digest("native-nexus-corpus-index",&index_payload(&state))?,"pageSize":state["pageSize"],"claimsCanonicalTruth":false}))
+pub(super) fn info(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<Value>{let(_work,state,digest)=open_index(session,configuration,name,b)?;
+    Ok(json!({"kind":"nexus-snapshot","source":state["identity"]["source"],"count":state["count"],"indexDigest":digest,"pageSize":state["pageSize"],"claimsCanonicalTruth":false}))
 }
-pub(super) fn sample(session:&NativeSession,configuration:&Value,name:&str,ordinal:u64,b:&mut Budget<'_>)->Result<Value>{let(work,state)=open_index(session,configuration,name,b)?;
-    let count=state["count"].as_u64().ok_or("E_INTEGRITY: Nexus index count")?;let size=state["pageSize"].as_u64().filter(|v|*v>0).ok_or("E_INTEGRITY: Nexus page size")?;if ordinal>=count{return Err("E_RANGE: exact Nexus sample ordinal".into());}
-    let page=operative::field(&json!({"value":state["pages"][usize::try_from(ordinal/size)?]}),"value")?.to_owned();Digest::from_str(&page)?;
-    let value=operative::transactions::read_json_bounded(&work.root.join(format!("corpus-page-{page}.json")),configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: exact metadata page grant")?,b)?;
-    if operative::digest("native-nexus-corpus-page",&value)?!=page||value["index"]!=state["id"]||value["first"]!=ordinal/size*size{return Err("E_INTEGRITY: signed Nexus metadata page changed".into());}
-    let rows=value["rows"].as_array().ok_or("E_INTEGRITY: actual Nexus metadata rows")?;if rows.len()as u64!=(count-ordinal/size*size).min(size){return Err("E_INTEGRITY: exact Nexus page coverage".into());}
-    let row=rows.get(usize::try_from(ordinal%size)?).ok_or("E_INCOMPLETE: actual Nexus row")?;
-    Ok(json!({"kind":"nexus-snapshot","source":state["identity"]["source"],"indexDigest":operative::digest("native-nexus-corpus-index",&index_payload(&state))?,"ordinal":ordinal,"sample":row,"sampleDigest":operative::digest("native-corpus-sample",row)?,"claimsCanonicalTruth":false}))
+/// Scoped to one authorized work call. Keep only the current authenticated
+/// index and metadata page, not one page or parsed row per Library original.
+#[derive(Default)]
+pub(super) struct IndexRead{current:Option<IndexCursor>}
+struct IndexCursor{
+    name:String,work:Work,state:Value,digest:String,bytes:u64,_held:memory::Reservation,
+    page:Option<(u64,Value,u64,memory::Reservation)>,
+}
+fn checked_page(value:&Value,pin:&str,index:&Value,first:u64,count:u64,size:u64)->Result<()>{
+    if size==0||first>=count||value["schema"]!="asterion.nexus-acquisition-page/1"||value.get("index")!=Some(index)||value["first"]!=first||
+        operative::digest("native-nexus-corpus-page",value)?!=pin{
+        return Err("E_INTEGRITY: signed Nexus metadata page changed".into());
+    }
+    let rows=value["rows"].as_array().ok_or("E_INTEGRITY: actual Nexus metadata rows")?;
+    if rows.len()as u64!=(count-first).min(size){return Err("E_INTEGRITY: exact Nexus page coverage".into());}
+    Ok(())
+}
+impl IndexRead{
+    pub(super) fn sample(&mut self,session:&NativeSession,configuration:&Value,name:&str,ordinal:u64,b:&mut Budget<'_>)->Result<Value>{
+        b.check()?;
+        if self.current.as_ref().is_none_or(|cursor|cursor.name!=name){
+            self.current=None;
+            let(work,state,digest)=open_index(session,configuration,name,b)?;
+            let bytes=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+            let held=session.reserve_external(bytes)?;
+            self.current=Some(IndexCursor{name:name.to_owned(),work,state,digest,bytes,_held:held,page:None});
+        }
+        let cursor=self.current.as_mut().ok_or("E_INTERNAL: actual Nexus read cursor")?;
+        let count=cursor.state["count"].as_u64().ok_or("E_INTEGRITY: Nexus index count")?;
+        let size=cursor.state["pageSize"].as_u64().filter(|v|*v>0).ok_or("E_INTEGRITY: Nexus page size")?;
+        if ordinal>=count{return Err("E_RANGE: exact Nexus sample ordinal".into());}
+        let first=ordinal/size*size;
+        if cursor.page.as_ref().is_none_or(|(cached,_,_,_)|*cached!=first){
+            cursor.page=None;
+            let pin=cursor.state["pages"].get(usize::try_from(ordinal/size)?).and_then(Value::as_str)
+                .ok_or("E_INTEGRITY: exact signed Nexus page roster")?;
+            Digest::from_str(pin)?;
+            let available=b.limits.memory_bytes.checked_sub(cursor.bytes)
+                .ok_or("E_RESOURCE_EXHAUSTED: signed Nexus index and metadata page")?;
+            let(value,bytes)=b.with_memory_cap(available,|b|{
+                let value=operative::transactions::read_json_bounded(&cursor.work.root.join(format!("corpus-page-{pin}.json")),
+                    configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: exact metadata page grant")?,b)?;
+                let bytes=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;
+                b.charge(bytes.div_ceil(16)+1,0)?;
+                checked_page(&value,pin,&cursor.state["id"],first,count,size)?;
+                Ok((value,bytes))
+            })?;
+            let held=session.reserve_external(bytes)?;
+            cursor.page=Some((first,value,bytes,held));
+        }
+        let (_,value,page_bytes,_)=cursor.page.as_ref().ok_or("E_INTERNAL: actual authenticated Nexus page")?;
+        let row=value["rows"].get(usize::try_from(ordinal-first)?).ok_or("E_INCOMPLETE: actual Nexus row")?;
+        if row["ordinal"]!=ordinal{return Err("E_INTEGRITY: signed Nexus row ordinal does not match the page position".into());}
+        let resident=cursor.bytes.checked_add(*page_bytes).ok_or("E_LIMIT: exact Nexus metadata residency")?;
+        let remaining=b.limits.memory_bytes.checked_sub(resident)
+            .ok_or("E_RESOURCE_EXHAUSTED: signed Nexus index and page leave no projection workspace")?
+            .min(session.available_memory()?);
+        let extent=crate::native_program::value_bytes(row,remaining,0)?;
+        let source=crate::native_program::value_bytes(&cursor.state["identity"]["source"],remaining,0)?;
+        let temporary=extent.checked_mul(3).and_then(|bytes|bytes.checked_add(source)).and_then(|bytes|bytes.checked_add(4096))
+            .filter(|bytes|*bytes<=remaining).ok_or("E_RESOURCE_EXHAUSTED: copied Nexus metadata and digest workspace")?;
+        let _projection=session.reserve_external(temporary)?;
+        b.charge(temporary.div_ceil(16)+1,0)?;
+        Ok(json!({"kind":"nexus-snapshot","source":cursor.state["identity"]["source"],"indexDigest":cursor.digest,
+            "ordinal":ordinal,"sample":row,"sampleDigest":operative::digest("native-corpus-sample",row)?,"claimsCanonicalTruth":false}))
+    }
 }
 fn asset_receipt(source:&Value,asset:&Value)->Result<Value>{
     for field in ["assetId","assetRevision","metadataRevision","mime"]{if operative::field(asset,field)?.is_empty(){return Err("E_TYPE: original Nexus asset identity".into());}}
@@ -244,9 +304,11 @@ impl NativeSession{
             _=>return Ok(json!({})),
         }
         let mut result=serde_json::Map::new();let mut retained=0u64;
+        let mut index=IndexRead::default();
         for(corpus,ordinal)in selected{let declaration=&configuration["corpora"][&corpus];
-            if declaration["kind"]!="nexus-snapshot"{continue;}let row=sample(self,configuration,&corpus,ordinal,b)?;
+            if declaration["kind"]!="nexus-snapshot"{continue;}
             require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+            let row=index.sample(self,configuration,&corpus,ordinal,b)?;
             if state["phase"]=="proposal"{
                 let reference=state["request"]["evidence"].as_array().ok_or("E_TYPE: initial source selections")?.iter()
                     .find(|r|r["corpus"]==corpus&&r["ordinal"]==ordinal).ok_or("E_INTEGRITY: actual initial Nexus selection")?;
@@ -378,6 +440,15 @@ mod future_source_and_recovery_cases{
         stage_window_release(&mut state,"cancel").unwrap();
         assert_eq!(state["originalWindowRelease"],true);
         assert_eq!(state["capturedOriginals"].as_object().unwrap().len(),2);
+    }
+    #[test]fn cached_metadata_page_requires_exact_index_pin_first_and_extent(){
+        let mut page=json!({"schema":"asterion.nexus-acquisition-page/1","index":"pinned","first":4,"rows":[{"ordinal":4}]});
+        let digest=operative::digest("native-nexus-corpus-page",&page).unwrap();
+        assert!(checked_page(&page,&digest,&json!("pinned"),4,5,4).is_ok());
+        assert!(checked_page(&page,&digest,&json!("other"),4,5,4).is_err());
+        assert!(checked_page(&page,&digest,&json!("pinned"),4,6,4).is_err());
+        page["rows"][0]["ordinal"]=json!(7);
+        assert!(checked_page(&page,&digest,&json!("pinned"),4,5,4).is_err());
     }
     fn declared()->Value{json!({"kind":"nexus-snapshot","source":{"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false,
         "providerPackage":"org.asterion.test.nexus","providerSigner":"0000000000000000000000000000000000000000000000000000000000000000","snapshotId":"held-out-fixture","snapshotRevision":"fixture-revision","taxonomyRevision":"fixture-taxonomy","canonicalAuthority":"fixture-core","authorityEpoch":"fixture-epoch","queryDigest":"1111111111111111111111111111111111111111111111111111111111111111","assetCount":1},

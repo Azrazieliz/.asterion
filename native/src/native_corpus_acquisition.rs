@@ -464,14 +464,14 @@ impl NativeSession{
         }
         Ok(json!({"namespace":result["namespace"],"revision":result["revision"],"object":result["object"],"count":result["count"],"indexDigest":result["indexDigest"]}))
     }
-    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,mut cache:Option<&mut prepared_cache::Cache<'_>>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,character_identity:Option<&str>,metric_exclusion:&Value,mut cache:Option<&mut prepared_cache::Cache<'_>>,nexus_index:&mut nexus::IndexRead,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
         let metric=character_identity.is_some();
         let purpose=if metric{"construct_owned_file"}else{"train_owned_candidate"};
         require_corpus_right(declaration,purpose,current_corpus_time(self)?)?;
         let result=if declaration["kind"]=="nexus-snapshot"{
             if metric{return Err("E_PERMISSION: Nexus construction snapshots are not calibrated Character evidence banks".into());}
-            nexus::sample(self,configuration,corpus,ordinal,b)?
+            nexus_index.sample(self,configuration,corpus,ordinal,b)?
         }else{
             let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("sample");query["ordinal"]=json!(ordinal);
             if metric{self.query_metered_retained(&query,b,cancel.clone(),"export")?}else{self.query_metered(&query,b,cancel.clone())?}};
@@ -776,6 +776,7 @@ impl NativeSession{
             }
             indexes.insert(name.as_str());
         }
+        let mut nexus_index=nexus::IndexRead::default();
         for (reference,binding) in original.iter().zip(bindings){
             b.branch()?;
             if is_character_metric_reference(reference,derivative)?{continue;}
@@ -792,7 +793,7 @@ impl NativeSession{
                 return Err("E_STALE: learned and proposal corpus pins disagree".into());
             }
             let actual=if declaration["kind"]=="nexus-snapshot"{
-                nexus::sample(self,configuration,name,ordinal,b)?
+                nexus_index.sample(self,configuration,name,ordinal,b)?
             }else{
                 let mut query=scoped(&declaration["resource"],configuration)?;
                 query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");
@@ -1118,6 +1119,7 @@ impl NativeSession{
 
     fn advance_corpus(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()>{
         let profile=self.corpus_profile(b)?;let request=&state["request"];let derivative=operative::field(request,"derivative")?;
+        let mut nexus_index=nexus::IndexRead::default();
         match operative::field(state,"phase")?{
             "proposal"=>{
                 let operation=operative::field(request,"architectureOperation")?;
@@ -1146,7 +1148,7 @@ impl NativeSession{
                     if !metric&&metric_exclusion.is_null()&&!metric_roots.is_empty(){
                         metric_exclusion=json!({"groups":metric_groups,"evidence":metric_roots});
                     }
-                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,b,&cancel)?;
+                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),if metric{character_identity}else{None},&metric_exclusion,None,&mut nexus_index,b,&cancel)?;
                     initial_bindings.insert((corpus,ordinal),json!({"corpus":corpus,"ordinal":ordinal,"sampleDigest":sample["sampleDigest"],
                         "use":reference["use"],"requestedRoots":reference_roots(reference)?.map(|roots|roots.into_iter().collect::<Vec<_>>()),
                         "observedRoots":sample["evidence"]}));
@@ -1201,6 +1203,7 @@ impl NativeSession{
                     evidence_memory.push(self.reserve_external(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?)?);
                     if metric{metric_provenance.push(row);}else{evidence.push(row);}
                 }
+                drop(nexus_index);
                 let _evidence=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: source context and actual owned input")?)?;
                 let inputs=json!({"evidence":evidence,"objective":request["architectureObjective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true});
                 let outcome=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel)?;
@@ -1261,7 +1264,7 @@ impl NativeSession{
                     let actual=if let Some(row)=prepared.get(&(corpus,ordinal)){
                         Arc::clone(row)
                     }else{
-                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],Some(&mut preparation_cache),b,&cancel)?;
+                        let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],Some(&mut preparation_cache),&mut nexus_index,b,&cancel)?;
                         let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
                         if sample_bytes>maximum_sample_bytes{
                             return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
@@ -1276,7 +1279,7 @@ impl NativeSession{
                     };
                     rows.insert((name,ordinal),actual);
                 }
-                drop(prepared);
+                drop(prepared);drop(nexus_index);
                 held=held.checked_add(crate::native_program::value_bytes(&checked.program,b.limits.memory_bytes,0)?).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: complete owned acquisition context")?;
                 for graph in checked.graphs.values(){held=held.checked_add(crate::native_program::value_bytes(graph,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: complete owned graph context")?;}
                 let _context=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: actual acquisition context residency")?)?;
