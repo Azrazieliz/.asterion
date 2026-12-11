@@ -57,6 +57,49 @@ fn verify_d25_png_roster(spec:&Value,policy:&Value,artifacts:&serde_json::Map<St
     }
     Ok(Some(roles.len()))
 }
+fn verify_d27_focal_roster(actual:&Value,spec:&Value,policy:&Value,artifacts:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<Option<usize>>{
+    let Some(proof)=spec.get("d27FocalProof").or_else(||policy.get("d27FocalProof"))else{return Ok(None)};
+    if spec.get("d27FocalProof")!=Some(proof)||policy.get("d27FocalProof")!=Some(proof)||
+        spec["kind"]!="exact"||spec["requireNativeInspection"]!=false||policy["requireNativeInspection"]!=false{
+        return Err("E_EVIDENCE: D27 actual focal review scope differs from the frozen instrument".into());
+    }
+    let namespace=operative::field(proof,"themeNamespace")?;
+    let revision=operative::field(proof,"themeRevision")?;
+    NamespaceId::from_str(namespace)?;
+    decode_hex::<32>(revision)?;
+    let rule=operative::field(proof,"rule")?;
+    let step=operative::field(proof,"studyStep")?;
+    let expected=proof["versions"].as_array().filter(|rows|rows.len()==2).ok_or("E_EVIDENCE: two frozen D27 Theme versions")?;
+    if expected[0]["version"]==expected[1]["version"]||expected[0]["artifact"]==expected[1]["artifact"]{
+        return Err("E_EVIDENCE: distinct D27 versions and actual output roles required".into());
+    }
+    let observed=actual["native_state"]["steps"][step]["result"]["realizations"].as_array()
+        .filter(|rows|rows.len()==2).ok_or("E_EVIDENCE: D27 requires the actual executed and rendered Theme study, not a resolver plan")?;
+    let required=policy["requiredArtifactIds"].as_array().ok_or("E_EVIDENCE: frozen output roles")?;
+    for (frozen,render) in expected.iter().zip(observed){
+        let roles=render["themeSource"]["mandatoryRules"].as_array().ok_or("E_EVIDENCE: actual pinned Theme mandatory rules")?;
+        b.charge(u64::try_from(required.len().saturating_add(roles.len()))?.saturating_add(1),0)?;
+        let version=operative::field(frozen,"version")?;
+        let artifact_id=operative::field(frozen,"artifact")?;
+        if !required.contains(&frozen["artifact"])||render["selection"]["version"]!=version||
+            render["themeSource"]["namespace"]!=namespace||render["themeSource"]["revision"]!=revision||
+            render["themeSource"]["version"]!=version||!roles.iter().any(|entry|entry==rule){
+            return Err("E_EVIDENCE: D27 reviewed result is not the frozen mandatory-rule Theme realization".into());
+        }
+        // The review role is frozen before rendering; its exact generated
+        // resource identity is not known until execution. Compare the actual
+        // viewed and rendered digests, not the role to a derived UUID.
+        operative::field(&render["renderedArtifact"],"id")?;
+        let artifact=artifacts.get(artifact_id).ok_or("E_EVIDENCE: missing actual reviewed D27 realization")?;
+        let hash=operative::field(artifact,"sha256")?;
+        decode_hex::<32>(hash)?;
+        if artifact["mediaType"]!="image/png"||artifact["bytes"].as_u64().unwrap_or(0)==0||
+            render["renderedArtifact"]["sha256"]!=hash||render["provenance"]["sha256"]!=hash{
+            return Err("E_EVIDENCE: D27 output PNG is not the exact rendered Theme artifact".into());
+        }
+    }
+    Ok(Some(observed.len()))
+}
 fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let namespace=NamespaceId::from_str(operative::field(spec,"reviewerNamespace")?)?;
     let keys=spec["reviewerKeys"].as_array().filter(|v|!v.is_empty()&&v.len()<=16).ok_or("E_AUTHORITY: frozen independent review trust")?;
@@ -99,6 +142,7 @@ fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Bud
     let d25_count=verify_d25_png_roster(spec,&trial["policy"],artifacts,b)?;
     let presented=signed(&judgment["presentation"],"quality-review-presentation",spec,&trust,b)?;
     if presented["trial"]!=judgment["trial"]||presented["slot"]!=slot{return Err("E_EVIDENCE: judgment lacks its actual preceding presentation".into());}
+    let d27_count=verify_d27_focal_roster(actual,spec,&trial["policy"],artifacts,b)?;
     for presentation in [&presented["presentation"],&judgment["finalPresentation"]]{
         if presentation["schema"]!="asterion.actual-review-presentation/1"||presentation["slot"]!=slot||
             presentation["visibleNanoseconds"].as_u64().unwrap_or(0)==0||presentation["screen"]["bytes"].as_u64().unwrap_or(0)==0{
@@ -162,7 +206,8 @@ fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Bud
     };
     measured(loss,1,json!({"reviewer":spec["reviewerNamespace"],"role":spec["reviewerRole"],"policyDigest":digest,
         "judgmentDigest":review["judgment"]["digest"],"criterion":id,"blinded":judgment["blinded"],"d25DistinctExactPngRoles":d25_count,
-        "observation":"authenticated human judgment of exact independently observed outputs","objectiveQualityProof":false}))
+        "observation":"authenticated human judgment of exact independently observed outputs","objectiveQualityProof":false,
+        "d27FocalReviewedVersions":d27_count}))
 }
 
 #[cfg(test)]
@@ -212,6 +257,33 @@ mod tests{
     #[test]fn actual_judgment_requires_exact_independently_observed_artifact_bytes()->Result<()>{
         let(mut actual,truth,spec)=fixture()?;assert_eq!(observed(&actual,&truth,&spec)?.ok_or("missing actual judgment")?.loss,0.);
         actual["reviewArtifacts"]["output"]["sha256"]=json!("44".repeat(32));assert!(observed(&actual,&truth,&spec).is_err());Ok(())
+    }
+    #[test]fn d27_focal_proof_cannot_reuse_a_staged_resolver_or_another_versions_image()->Result<()>{
+        let(mut actual,_,mut spec)=fixture()?;
+        spec["requireNativeInspection"]=json!(false);
+        let revision="22".repeat(32);
+        let proof=json!({"studyStep":"render-theme","rule":"mandatory-focal","themeNamespace":SUBJECT,
+            "themeRevision":revision,"versions":[{"version":"one","artifact":"first"},{"version":"two","artifact":"second"}]});
+        spec["d27FocalProof"]=proof.clone();
+        let policy=json!({"d27FocalProof":proof,"requireNativeInspection":false,"requiredArtifactIds":["first","second"]});
+        let first=actual["reviewArtifacts"]["output"].clone();
+        let mut second=first.clone();second["sha256"]=json!("44".repeat(32));
+        let artifacts=json!({"first":first,"second":second});
+        let roster=artifacts.as_object().ok_or("test D27 artifact roster")?;
+        let source=|version|json!({"namespace":SUBJECT,"revision":revision,"version":version,"mandatoryRules":["mandatory-focal"]});
+        actual["native_state"]["steps"]=json!({"render-theme":{"result":{"state":"staged-for-native-reconciliation"}}});
+        let cancelled=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancelled);
+        assert!(verify_d27_focal_roster(&actual,&spec,&policy,roster,&mut b).is_err());
+        actual["native_state"]["steps"]["render-theme"]["result"]=json!({"realizations":[
+            {"selection":{"version":"one"},"themeSource":source("one"),
+             "renderedArtifact":{"id":"generated-resource-a","sha256":first["sha256"]},"provenance":{"sha256":first["sha256"]}},
+            {"selection":{"version":"two"},"themeSource":source("two"),
+             "renderedArtifact":{"id":"generated-resource-b","sha256":second["sha256"]},"provenance":{"sha256":second["sha256"]}}]});
+        assert_eq!(verify_d27_focal_roster(&actual,&spec,&policy,roster,&mut b)?,Some(2));
+        actual["native_state"]["steps"]["render-theme"]["result"]["realizations"][1]["renderedArtifact"]["sha256"]=first["sha256"].clone();
+        assert!(verify_d27_focal_roster(&actual,&spec,&policy,roster,&mut b).is_err());
+        Ok(())
     }
     #[test]fn changing_an_answer_or_reusing_it_for_another_task_is_rejected()->Result<()>{
         let(mut actual,mut truth,spec)=fixture()?;actual["protectedOwnerReview"]["judgment"]["body"]["answers"]["usable"]["value"]=json!(false);

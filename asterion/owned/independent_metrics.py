@@ -106,6 +106,24 @@ def validate(specification):
             fail("Use separate blinded output quality and native UX observations")
         if spec["kind"] == "empirical" and spec["lossNormalization"] != 1:
             fail("The frozen human rating range already normalizes its loss")
+    if "d27FocalProof" in spec:
+        proof = spec["d27FocalProof"]
+        text = lambda value: isinstance(value, str) and 0 < len(value) <= 1024
+        if (measure != "owner-review" or spec.get("kind") != "exact" or spec.get("requireNativeInspection") is not False
+                or maximum < 2 or not isinstance(proof, dict)
+                or set(proof) != {"studyStep", "rule", "themeNamespace", "themeRevision", "versions"}
+                or any(not text(proof[key]) for key in ("studyStep", "rule", "themeNamespace", "themeRevision"))
+                or not isinstance(proof["versions"], list) or len(proof["versions"]) != 2
+                or any(not isinstance(row, dict) or set(row) != {"version", "artifact"}
+                    or not text(row["version"]) or not text(row["artifact"]) for row in proof["versions"])
+                or any(proof["versions"][0][key] == proof["versions"][1][key] for key in ("version", "artifact"))):
+            fail("D27 needs a frozen native Theme study, mandatory rule, revision and two realized version artifact roles")
+        try:
+            UUID(proof["themeNamespace"])
+        except (ValueError, TypeError, AttributeError) as error:
+            raise OwnedFault("invalid_instrument", "D27 requires the exact Theme namespace") from error
+        if len(proof["themeRevision"]) != 64 or any(c not in "0123456789abcdef" for c in proof["themeRevision"]):
+            fail("D27 requires the exact Theme revision")
     if measure in {"numeric", "point-samples", "waveform", "acoustic-decay", "stem-additivity"}:
         positive(spec, "scale")
     if "actualComponents" in spec:

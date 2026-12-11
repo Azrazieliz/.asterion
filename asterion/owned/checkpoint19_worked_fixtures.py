@@ -249,6 +249,12 @@ def d25_blind_population_observed(row):
             and detail.get("d25DistinctExactPngRoles") == 3 and bool(detail.get("judgmentDigest")))
 
 
+def d27_focal_observed(row):
+    detail = row.get("measurementDetail")
+    return (row.get("kind") == "exact" and isinstance(detail, dict)
+            and detail.get("d27FocalReviewedVersions") == 2 and bool(detail.get("judgmentDigest")))
+
+
 def require_complete_worked_observations(identity, observations):
     """Admit actual separately governed observations, never a coverage label.
 
@@ -265,6 +271,8 @@ def require_complete_worked_observations(identity, observations):
             missing.append(name)
         elif identity == "D25" and name == "blinded_integration" and not d25_blind_population_observed(row):
             rejected.append({"observation": name, "verdict": "missing-exact-three-blinded-png-observations"})
+        elif identity == "D27" and name == "mandatory_visibility" and not d27_focal_observed(row):
+            rejected.append({"observation": name, "verdict": "missing-two-reviewed-theme-focal-realizations"})
         elif row.get("kind") == "exact":
             if row.get("verdict") != "true":
                 rejected.append({"observation": name, "verdict": row.get("verdict", "unknown")})

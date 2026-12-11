@@ -578,7 +578,9 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
             completeDiscreteSearch=complete, requestedSolutionsReached=Q("ge", Len(G(V("search"), "/solutions")), I("/maximumSolutions")),
             globalContinuousInfeasibilityProved=C(False),
             state=T(Q("gt", Len(G(V("search"), "/solutions")), C(0)), C("native-constructions-available"), C("unresolved-native-construction")),
-            source=R(profile=C(profile_id), version=C(version_id), revision=G(V("themePage"), "/revision")), receiverModified=C(False),
+            source=R(profile=C(profile_id), version=C(version_id), revision=G(V("themePage"), "/revision"),
+                mandatoryRules=C(sorted(name for name, rule in resolved_versions[version_id]["rules"].items()
+                    if rule.get("obligation") == "mandatory"))), receiverModified=C(False),
             resourceLimit=T(complete, C(None), T(G(V("search"), "/resourceBound"), C("frontier-capacity"), C("search-work-slice"))),
             continuation=T(complete, C(None), R(context=context_digest, search=V("search"),
                 coverage=C("authenticated-durable-task-state" if task_operation is not None else "requires-authorized-pinned-task-state"))),
@@ -623,7 +625,8 @@ def compile_theme_production(namespace, construct_operation):
     construct = {"op": "native.invoke", "request": R(operation=C(construct_operation), revision=C("self"), inputs=R(
         version=I("/version"), context=I("/context"), seed=I("/seed"), maximumBranches=I("/maximumBranches"),
         maximumSolutions=I("/maximumSolutions"), maximumFrontierStates=I("/maximumFrontierStates")))}
-    source = R(namespace=C(namespace), revision=G(V("construction"), "/source/revision"), version=I("/version"), operation=C(construct_operation))
+    source = R(namespace=C(namespace), revision=G(V("construction"), "/source/revision"), version=I("/version"), operation=C(construct_operation),
+        mandatoryRules=G(V("construction"), "/source/mandatoryRules"))
     native_state = R(native=G(V("solution"), "/native"), constraints=G(V("solution"), "/verification"),
         retainedBindings=G(V("solution"), "/bindings"), nativeInputs=G(V("solution"), "/nativeInputs", C({})),
         support=G(V("solution"), "/support"), authority=G(V("solution"), "/authority"), source=source)
@@ -691,6 +694,11 @@ def compile_theme_study(namespace, produce_operation):
           invocationReceipt=G(V("reply"),"/receipt"),
           source=G(V("result"),"/construction/source")))
     result=V("realizations")
+    realization_identity=R(selection=G(V("item"),"/selection"),
+        construction=G(V("item"),"/object/id"),artwork=G(V("item"),"/artwork/id"),
+        provenance=G(V("item"),"/artwork/provenance"),
+        renderedArtifact=R(id=G(V("item"),"/artwork/artifact/id"),sha256=G(V("item"),"/artwork/artifact/sha256")),
+        themeSource=G(V("item"),"/object/payload/source"))
     baseline=At(result,C(0))
     variation=At(result,C(1))
     study_id={"op":"identity","namespace":C(namespace),"seed":R(
@@ -717,13 +725,10 @@ def compile_theme_study(namespace, produce_operation):
                     after=G(G(right,"/context"),V("item")))),
                 referenceVerification=G(baseline,"/solution/verification"),
                 generatedVerification=G(variation,"/solution/verification"))),
-            realizations=Map(result,R(selection=G(V("item"),"/selection"),construction=G(V("item"),"/object/id"),
-                artwork=G(V("item"),"/artwork/id"),provenance=G(V("item"),"/artwork/provenance"),
-                constructionReceipt=G(V("item"),"/constructionReceipt"))),seed=I("/seed"),sourceIndependentAuthorityRetained=C(True),
+            realizations=Map(result,Merge(realization_identity,R(constructionReceipt=G(V("item"),"/constructionReceipt")))),
+            seed=I("/seed"),sourceIndependentAuthorityRetained=C(True),
             empiricalAcceptance=C("pending"),status=C("constructed-unaccepted")))],
         R(artifacts=Map(result,G(V("item"),"/artwork/artifact")),
           objects=Concat(Map(result,G(V("item"),"/object")),Fold(result,C([]),Concat(V("acc"),G(V("item"),"/artwork/objects"))),
             List(R(id=V("id"),kind=C("Object"),type=C("theme:constructed-study"),authority=C(namespace),payload=V("study")))),
-            outputs=List(V("id")),realizations=Map(result,R(selection=G(V("item"),"/selection"),
-              construction=G(V("item"),"/object/id"),artwork=G(V("item"),"/artwork/id"),
-              provenance=G(V("item"),"/artwork/provenance"))),scope=C("task-state"),receiverModified=C(False))),functions)
+            outputs=List(V("id")),realizations=Map(result,realization_identity),scope=C("task-state"),receiverModified=C(False))),functions)
