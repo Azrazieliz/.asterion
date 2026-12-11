@@ -8,6 +8,7 @@ use super::learning_cycle::Work;
 #[path="native_corpus_assets.rs"]mod assets;
 #[path="native_nexus_corpus.rs"]mod nexus;
 #[path="native_corpus_prepared_cache.rs"]mod prepared_cache;
+#[path="native_corpus_consumption.rs"]mod consumption;
 
 // A pause is a private journal decision, not a phase or an altered curriculum.
 fn acquisition_status(state:&Value)->Result<&'static str>{
@@ -1295,6 +1296,7 @@ impl NativeSession{
                 let context=Arc::new(AcquisitionContext{enrollment:operative::digest("native-acquisition-enrollment",&enrollment)?,program:checked.program,graphs:checked.graphs,
                     recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows}});
                 let inputs=json!({"recipe":checked.recipe,"samples":[],"checkpoint":checkpoint,"revision":self.source.revision()});
+                let receipt_context=(derivative=="E08").then(||context.clone());
                 let outcome=self.invoke_architecture_wire(&json!({"operation":request["acquisitionOperation"],"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),
                     &operation,storage.clone(),context,b,cancel.clone())?;
                 // A long numerical slice cannot publish a checkpoint under
@@ -1308,6 +1310,13 @@ impl NativeSession{
                 storage.verify_result(&outcome["result"],b)?;
                 if outcome["result"]["sourceRevision"]!=self.source.revision()||outcome["result"]["canonicalWrite"]!=false||outcome["result"]["sealedTruthConsumed"]!=false||outcome["result"]["acquisitionPerformed"]!=true{
                     return Err("E_INTEGRITY: actual numerical acquisition changed source or release authority".into());
+                }
+                // The exact numerical result, its consumed corpus root, and
+                // the window retirement roster share one signed CURRENT.
+                // A failed save cannot expose a prepared or orphaned page.
+                if let Some(context)=receipt_context{
+                    let consumed=consumption::stage(self,work,state,&context.recipe,&context.batch,&outcome["result"],b)?;
+                    state["consumedCorpus"]=consumed;
                 }
                 state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"sampleCursors":outcome["result"]["checkpoint"]["cursors"],"last":outcome["result"]["last"],"dispatch":outcome["result"]["dispatch"],"receipt":outcome["receipt"]});
                 state["corpora"]=json!(banks);
