@@ -53,6 +53,45 @@ def image_window_functions(plan):
         remaining = integer("sub", size, start)
         return branch(compare("lt", remaining, const(capacity)), remaining, const(capacity))
     expected_valid = array(clipped(source_w, x, width), clipped(source_h, y, height))
+    pair=var("pair")
+    target_canvas=get(pair,"/targetCanvas")
+    target_w,target_h=at(target_canvas,const(0)),at(target_canvas,const(1))
+    role=get(pair,"/role")
+    target=compare("eq",role,const("target-original"))
+    source_digest=get(description,"/sourceSha256")
+    target_columns,target_rows=ceildiv(target_w,width),ceildiv(target_h,height)
+    target_x=integer("mul",integer("rem",ordinal,target_columns),const(width))
+    target_y=integer("mul",integer("div",ordinal,target_columns),const(height))
+    paired_origin=array(target_x,target_y)
+    paired_valid=array(const(channels),clipped(target_h,target_y,height),clipped(target_w,target_x,width))
+    pair_admission=require(and_(compare("eq",get(pair,"/schema"),const("asterion.original-image-reconstruction-pair/1")),
+        compare("eq",get(pair,"/sourceSha256"),source_digest),compare("ne",get(pair,"/counterpartSha256"),source_digest),
+        compare("eq",{"op":"length","value":get(pair,"/counterpartSha256")},const(64)),
+        compare("eq",{"op":"length","value":target_canvas},const(2)),
+        compare("gt",target_w,const(0)),compare("gt",target_h,const(0)),
+        compare("le",target_w,const(maximum)),compare("le",target_h,const(maximum)),
+        compare("le",integer("mul",target_w,target_h),const(maximum)),
+        branch(target,and_(compare("eq",source_w,target_w),compare("eq",source_h,target_h)),
+            and_(compare("eq",role,const("conditioning-original")),compare("lt",source_w,target_w),compare("lt",source_h,target_h),
+                compare("eq",integer("mul",source_w,target_h),integer("mul",source_h,target_w))))),
+        integer("mul",target_columns,target_rows),"authenticated-compatible-grid-for-original-reconstruction-pair")
+    scaled=query("conditionImage",codec=bounded_image_codec(get(description,"/metadata/mime")),
+        mode=const("scaled-source-tile"),origin=var("paired_origin"),outputCanvas=target_canvas,
+        conditioningExtent=const([width,height]),conditioningChannels=const(channels),maximumPixels=const(maximum),
+        maximumSourceBytes=const(plan["maximum_source_bytes"]),window=const(None))
+    low=bind([("paired_origin",paired_origin),("projected",scaled)],require(and_(
+        compare("eq",get(var("projected"),"/sourceSha256"),source_digest),
+        compare("eq",get(var("projected"),"/native/width"),source_w),
+        compare("eq",get(var("projected"),"/native/height"),source_h),
+        compare("eq",get(var("projected"),"/native/conditioning/globalOutputGrid/origin"),var("paired_origin")),
+        compare("eq",get(var("projected"),"/native/conditioning/globalOutputGrid/canvas"),target_canvas),
+        compare("eq",get(var("projected"),"/pixels/shape"),const([1,channels,height,width]))),
+        record(tensor=merge_dtype(get(var("projected"),"/pixels")),
+            selection=record(start=array(const(0),target_y,target_x),validExtent=paired_valid,
+                viewExtent=const([channels,height,width]),outputShape=array(const(1),const(channels),target_h,target_w),
+                originalSourceShape=shape,paddingIsObserved=const(False),coordinateSystem=const("paired-target-oriented-pixel-index")),
+            sourceSha256=source_digest,native=get(var("projected"),"/native")),
+        "actual-low-original-projection-on-exact-paired-target-grid"))
     return {
         "image.describe": function(["handle"], bind([
             ("info", get(query("resourceInfo"), "/info")),
@@ -65,6 +104,10 @@ def image_window_functions(plan):
             record(metadata=info, sourceSha256=get(probe, "/sourceSha256"), native=native,
                 pixels=record(shape=array(const(1), const(channels), get(native, "/height"), get(native, "/width")),
                     dtype=const("f32"))), "authenticated-original-image-extent"))),
+        "image.reconstructionCount":function(["description","pair"],pair_admission),
+        "image.reconstructionWindow":function(["handle","description","ordinal","pair"],require(and_(
+            compare("ge",ordinal,const(0)),compare("lt",ordinal,call("image.reconstructionCount",description,pair))),
+            branch(target,call("image.window",handle,description,ordinal),low),"actual-reconstruction-window-on-paired-target-grid")),
         "image.window": function(["handle", "description", "ordinal"], bind([
             ("ordinal", require(and_(compare("ge", ordinal, const(0)),
                 compare("lt", ordinal, integer("mul", columns, rows))), ordinal, "actual-image-window-ordinal")),

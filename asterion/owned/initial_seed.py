@@ -61,21 +61,7 @@ def _validate_scope(item, materializer, maximum_signed_bytes, open_options, phas
         fail("Exact new ordinary file, private neutral writer and independently read-only authority required")
 
 
-def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed_bytes,
-                                open_options, budget, phase_grants):
-    """Use the neutral private writer and reopen the same actual signed bytes."""
-    _validate_scope(item, materializer, maximum_signed_bytes, open_options, phase_grants)
-    native = candidate.get("native") if isinstance(candidate, dict) else None
-    if not isinstance(native, dict) or not isinstance(native.get("profile_id"), str):
-        fail("The direct author must provide actual native profile content and operations")
-    prepared = materializer.prepare(item, candidate, budget)
-    signed = prepared["candidate"]
-    path = Path(signed["candidateFile"])
-    if (path.resolve(strict=True) != Path(materializer.publication["stagingPath"]).resolve(strict=True)
-            or signed.get("namespace") != item.authority or signed.get("object") != native["profile_id"]
-            or signed.get("published") is not False
-            or not all(pin(signed.get(k)) for k in ("revision", "manifestChunk", "candidateSha256"))):
-        fail("The private initial seed write did not retain the exact new owned candidate")
+def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget):
     with open_regular(path) as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= maximum_signed_bytes:
@@ -112,6 +98,25 @@ def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed
         and (row["namespace"], row["revision"]) != own}
     if "E09" in required_foreign_executables or item.derivative == "E09" and required_foreign_executables:
         fail("An initial seed cannot require a completed Creator or use foreign seed executables as its Creator competence")
+    return closure
+
+
+def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed_bytes,
+                                open_options, budget, phase_grants):
+    """Use the neutral private writer and reopen the same actual signed bytes."""
+    _validate_scope(item, materializer, maximum_signed_bytes, open_options, phase_grants)
+    native = candidate.get("native") if isinstance(candidate, dict) else None
+    if not isinstance(native, dict) or not isinstance(native.get("profile_id"), str):
+        fail("The direct author must provide actual native profile content and operations")
+    prepared = materializer.prepare(item, candidate, budget)
+    signed = prepared["candidate"]
+    path = Path(signed["candidateFile"])
+    if (path.resolve(strict=True) != Path(materializer.publication["stagingPath"]).resolve(strict=True)
+            or signed.get("namespace") != item.authority or signed.get("object") != native["profile_id"]
+            or signed.get("published") is not False
+            or not all(pin(signed.get(k)) for k in ("revision", "manifestChunk", "candidateSha256"))):
+        fail("The private initial seed write did not retain the exact new owned candidate")
+    closure = _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget)
     return PreparedInitialSeed(ExperimentFile(path, item.authority, signed["revision"], item.derivative, deepcopy(open_options)),
                                signed, prepared["candidateDigest"], closure)
 
@@ -167,10 +172,12 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
 INITIAL_SEED_ORDER = tuple(f"K{i:02}" for i in range(1, 8)) + tuple(f"E{i:02}" for i in range(1, 10))
 
 
-def _independent_initial_targets(plans):
+def _independent_initial_targets(plans, retained_profiles=frozenset()):
     """Check that the complete roster cannot overwrite or borrow a seed file."""
     if not isinstance(plans, dict) or set(plans) != set(INITIAL_SEED_ORDER):
         fail("The first-generation roster requires one independent path for every existing derivative")
+    if not set(retained_profiles) <= set(plans):
+        fail("The retained initial roster cannot name another derivative")
     owners, paths = set(), set()
     destinations = {plans[profile][2] for profile in INITIAL_SEED_ORDER}
     if len(destinations) != len(INITIAL_SEED_ORDER):
@@ -179,21 +186,43 @@ def _independent_initial_targets(plans):
         item, target, _ = plans[profile]
         if (type(item) is not WorkItem or item.derivative != profile or not isinstance(item.authority, str)
                 or not item.authority or item.authority in owners
-                or target in paths or target in destinations or target.exists() or target.is_symlink()):
+                or target in paths or target in destinations or target.is_symlink()
+                or target.exists() != (profile in retained_profiles)):
             fail("First-generation derivatives require distinct immutable owner and fresh private target identities")
         owners.add(item.authority)
         paths.add(target)
     return INITIAL_SEED_ORDER
 
 
-def prepare_initial_owned_roster(plans, *, budget, phase_grants):
+def _reopen_retained_initial_seed(item, retained, target, maximum_signed_bytes, open_options, budget):
+    if (type(retained) is not PreparedInitialSeed or type(retained.file) is not ExperimentFile
+            or not isinstance(retained.closure, dict) or not pin(retained.candidate_digest)
+            or (retained.file.namespace, retained.file.profile) != (item.authority, item.derivative)
+            or retained.file.path.resolve(strict=True) != target):
+        fail("Already materialized initial seed differs from the exact declared owner, profile or target")
+    signed = retained.candidate
+    if (not isinstance(signed, dict) or signed.get("namespace") != item.authority
+            or signed.get("revision") != retained.file.revision or signed.get("published") is not False
+            or not all(pin(signed.get(key)) for key in ("revision", "manifestChunk", "candidateSha256"))
+            or not isinstance(signed.get("candidateFile"), str)
+            or Path(signed["candidateFile"]).resolve(strict=True) != target):
+        fail("Retained initial seed has no exact initial private candidate binding")
+    closure = _inspect_initial_seed(target, item, signed, maximum_signed_bytes, open_options, budget)
+    if closure.get("closureDigest") != retained.closure.get("closureDigest"):
+        fail("Retained initial seed closure differs from the earlier immutable revision")
+    return PreparedInitialSeed(ExperimentFile(target, item.authority, signed["revision"], item.derivative,
+                                               deepcopy(open_options)),
+                               deepcopy(signed), retained.candidate_digest, closure)
+
+
+def prepare_initial_owned_roster(plans, *, budget, phase_grants, retained=None):
     """Stage all sixteen privately in bootstrap order under one explicit grant.
 
     This call does not fit, evaluate, publish or enable any file. Starting the
     Creator for automated work still requires independent operational evidence.
-    If materialization is interrupted, already staged bytes are not silently
-    overwritten; reopen those exact private files or select a fresh explicit
-    private roster.
+    If materialization is interrupted, supply exact previous prepared records
+    for the existing private files. Reobserve all of them before writing any
+    new package; never silently overwrite or replace an initial revision.
     """
     if not {"private_fixture_construction", "product_execution", "independent_evaluation"} <= set(phase_grants):
         raise OwnedFault("execution_not_authorized", "Private initial seed roster requires separate authorization")
@@ -201,6 +230,10 @@ def prepare_initial_owned_roster(plans, *, budget, phase_grants):
         fail("The first-generation roster requires all sixteen existing derivative authoring plans")
     from ..knowledge_providers import AcquiredModelResolver, FileEvidenceResolver
 
+    if retained is None:
+        retained = {}
+    if not isinstance(retained, dict) or not set(retained) <= set(plans):
+        fail("Existing private seeds require a declared exact retained profile roster")
     fields = {"item", "evidence", "materializer", "resolver", "maximum_signed_bytes", "open_options"}
     checked = {}
     for profile in INITIAL_SEED_ORDER:
@@ -220,9 +253,19 @@ def prepare_initial_owned_roster(plans, *, budget, phase_grants):
             fail("The direct seed writer requires an ordinary private staging and distinct publication target")
         checked[profile] = item, target.resolve(), Path(writer.publication["path"]).resolve()
 
+    order = _independent_initial_targets(checked, retained)
+    verified = {}
+    for profile in order:
+        if profile in retained:
+            item, target, _ = checked[profile]
+            plan = plans[profile]
+            verified[profile] = _reopen_retained_initial_seed(item, retained[profile], target,
+                    plan["maximum_signed_bytes"], plan["open_options"], budget)
     packages = {}
-    for profile in _independent_initial_targets(checked):
+    for profile in order:
         budget.charge(work=1)
-        plan = dict(plans[profile])
-        packages[profile] = prepare_initial_owned_seed(**plan, budget=budget, phase_grants=phase_grants)
+        if profile in verified:
+            packages[profile] = verified[profile]
+        else:
+            packages[profile] = prepare_initial_owned_seed(**plans[profile], budget=budget, phase_grants=phase_grants)
     return packages

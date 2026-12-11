@@ -78,12 +78,14 @@ impl NativeSession{
         }
         let creator=self.task_runtime.as_ref().and_then(|runtime|runtime.get("creator")).ok_or("E_PERMISSION: actual native Creator provider and frozen reviewer grant")?;
         if creator["executionAuthorized"]!=true||creator["constructionGrant"]!=true{return Err("E_PERMISSION: collection cannot grant its own Creator execution".into());}
-        let mut configuration=configuration.clone();configuration["creator"]=creator.clone();
+        let mut configuration=configuration.clone();
+        configuration.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove("linkedResearchRenewal");
+        configuration["creator"]=creator.clone();
         configuration["creator"]["targets"]=json!({});configuration["creator"]["evidence"]=json!({});configuration["creator"]["journal"]=configuration["workRoot"].clone();
         Ok(configuration)
     }
     fn collection_scope(&self,configuration:&Value)->Result<String>{
-        let mut stable=configuration.clone();for key in ["evidenceHandoff","targetHandoff","researchConstructionRenewal"]{stable.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove(key);}
+        let mut stable=configuration.clone();for key in ["evidenceHandoff","targetHandoff","researchConstructionRenewal","linkedResearchRenewal"]{stable.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove(key);}
         operative::digest("native-collection-scope",&json!({"producer":self.source.namespace(),"revision":self.source.revision(),"configuration":stable}))
     }
     pub(super) fn collection_taxonomy(&self,configuration:&Value,revision:Option<&str>,write:bool,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
@@ -155,6 +157,7 @@ impl NativeSession{
         // snapshot only through the ordinary exact-queue renewal verifier.
         if configuration["researchConstructionRenewal"].is_null(){
             configuration["researchConstructionRenewal"]=body["initialResearchRenewal"].clone();
+            configuration["linkedResearchRenewal"]=json!(true);
         }
         Ok(())
     }

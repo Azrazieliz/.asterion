@@ -296,9 +296,10 @@ final class NativeResearchPane implements AutoCloseable {
             if(state.optBoolean("recoveryRequiresReplan"))action("Restore original source evidence",()->send("advance",null));
         }else if("admitted".equals(phase)||"complete".equals(phase)){
             text(body,"Admission: "+state.opt("admission"));
-            if(state.optBoolean("constructionQueueRenewalRequired"))action("Renew original construction grants",()->send("advance",null));
-            else if("admitted".equals(phase)&&openApprovedCollection!=null&&
-                rows(obj(obj(obj(state,"admission"),"constructionQueue"),"body"),"identities").length()>0)
+            boolean hasQueue=rows(obj(obj(obj(state,"admission"),"constructionQueue"),"body"),"identities").length()>0;
+            if(state.optBoolean("constructionQueueRenewalRequired")||("admitted".equals(phase)&&hasQueue))
+                action("Restore or renew approved original grants",()->send("advance",null));
+            if(!state.optBoolean("constructionQueueRenewalRequired")&&"admitted".equals(phase)&&openApprovedCollection!=null&&hasQueue)
                 action("Prepare approved Character collection",()->confirm("Prepare approved collection",
                     "Open only this finalized roster using the separate current construction and canonical collection grants. This does not start construction or publication.",
                     this::prepareApprovedCollection));

@@ -47,6 +47,12 @@ class InitialSeedAuthorityTests(unittest.TestCase):
                 _independent_initial_targets({**plans, "E09": (item, plans["E01"][2], publication)})
             with self.assertRaises(OwnedFault):
                 _independent_initial_targets({**plans, "E09": (item, target, plans["E01"][2])})
+            with self.assertRaises(OwnedFault):
+                _independent_initial_targets(plans, {"K99"})
+            with self.assertRaises(OwnedFault):
+                _independent_initial_targets(plans, {"E09"})
             target.write_bytes(b"retain immutable private bytes")
             with self.assertRaises(OwnedFault):
                 _independent_initial_targets(plans)
+            self.assertEqual(_independent_initial_targets(plans, {"E09"}), INITIAL_SEED_ORDER)
+            self.assertEqual(target.read_bytes(), b"retain immutable private bytes")

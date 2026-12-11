@@ -142,6 +142,32 @@ def protected_image_acquisition(operation, source, *, window, source_sha256, pro
              "validityTopology":"image-protection-nchw","weight":weight})
 
 
+def learned_enlargement_preparations(operation, low_source, high_source, *, window,
+                                     low_sha256, high_sha256, target_canvas, field_prefix="enlargement"):
+    """Prepare distinct low and target originals on one declared target grid.
+
+    No target samples are used to synthesize or select the conditioning image.
+    The owned acquisition recipe selects actual codec/flow edges for the fields.
+    The declaration is not evidence that the underlying originals are registered.
+    """
+    exact_digest = lambda value: isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+    if (not all(isinstance(v,str) and v for v in (operation,low_source,high_source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/image/") or low_source==high_source
+            or not exact_digest(low_sha256) or not exact_digest(high_sha256) or low_sha256==high_sha256
+            or type(window) is not int or not 0<=window<2**64
+            or not isinstance(target_canvas,(list,tuple)) or len(target_canvas)!=2
+            or any(type(v) is not int or not 0<v<2**32 for v in target_canvas)):
+        raise OwnedFault("invalid_image_preparation", "Enlargement needs distinct original source/target pins and one exact oriented target window")
+    def prepare(source, sha, counterpart, role, fields):
+        return {"operation":operation,"source":source,"selection":{"window":window,
+            "reconstructionPair":{"schema":"asterion.original-image-reconstruction-pair/1",
+                "sourceSha256":sha,"counterpartSha256":counterpart,"role":role,"targetCanvas":list(target_canvas)}},
+            "fields":fields}
+    return [prepare(low_source,low_sha256,high_sha256,"conditioning-original",{field_prefix+".source":"/media"}),
+            prepare(high_source,high_sha256,low_sha256,"target-original",
+                {field_prefix+".target":"/media",field_prefix+".targetValid":"/valid"})]
+
+
 def source_program(namespace, plan, operations, *, tokenizer_operation=None, token_capacity=None, tokenizer=None):
     modality = plan["modality"]
     text_original = modality == "text" and plan.get("verified_original_text_mime") is True
@@ -172,11 +198,20 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         extent = plan["source_extent"]
         functions.update(window_functions(extent))
         field = {"image": "pixels", "audio": "audio", "video": "frames"}[modality]
-        prefix.extend([("source", get(var("decoded"), "/" + field)),
-            ("count", call("observation.window-count", var("source"))),
-            ("ordinal", get(selection, "/window", 0)),
+        ordinary = call(modality + ".window", handle, var("decoded"), var("ordinal"))
+        prefix.append(("source", get(var("decoded"), "/" + field)))
+        count = call("observation.window-count", var("source"))
+        reconstruction = get(selection, "/reconstructionPair", None)
+        paired = compare("ne", reconstruction, const(None))
+        if modality == "image":
+            prefix.append(("pairAdmission", require(branch(paired,
+                compare("eq",get(selection,"/imageProtection",None),const(None)),const(True)),const(True),
+                "candidate-independent-original-protection-cannot-share-a-scaled-pair-window")))
+            count = branch(paired, call("image.reconstructionCount", var("decoded"), reconstruction), count)
+            ordinary = branch(paired, call("image.reconstructionWindow", handle, var("decoded"), var("ordinal"), reconstruction), ordinary)
+        prefix.extend([("count", count), ("ordinal", get(selection, "/window", 0)),
             ("window", require(and_(compare("ge", var("ordinal"), const(0)), compare("lt", var("ordinal"), var("count"))),
-                call(modality + ".window", handle, var("decoded"), var("ordinal")), "actual-acquisition-window"))])
+                ordinary, "actual-acquisition-window"))])
         inside = []
         for axis, size in enumerate(extent):
             coordinate = integer("rem", integer("div", var("index"), product([const(n) for n in extent[axis + 1:]])), const(size))
@@ -202,6 +237,8 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 sampleRate=get(var("decoded"), "/sampleRate", None)))
         source = merge(source, record(window=get(var("window"), "/selection"), windows=var("count"),
             paddingIsObserved=const(False), clock=clock))
+        if modality == "image":
+            source = branch(paired,merge(source,record(reconstructionPair=reconstruction)),source)
     elif modality == "text":
         if tokenizer_operation is None or token_capacity is None or tokenizer is None:
             raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")

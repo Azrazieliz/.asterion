@@ -132,13 +132,18 @@ pub(super) fn finite_window_policy(program:&Value)->Result<Option<&Value>>{
 impl Viscous{
     pub(super) fn read(inputs:&Value,program:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let Some(row)=optional(inputs,"viscousMetric")else{return Ok(None);};
+        let manifold=optional(&program["continuous"],"forceBalance");
+        let supported_manifold=manifold.is_some_and(|policy|
+            policy["schema"]=="asterion.native-affine-manifold-force-balance-policy/1"&&
+            policy["requireFiniteLoadSupportWindows"]==true&&policy["allowMixedViscousFiniteManifold"]==true&&
+            optional(&program["forceSolve"],"independentViscousContinuousBalance").is_none());
         if row["schema"]!="asterion.native-mixed-inertial-viscous-metric/1"||row.as_object().is_none_or(|v|v.len()!=3)
             ||program["forceSolve"]["allowMixedInertialViscousMetric"]!=true
             ||optional(inputs,"inverseMass").is_some()||optional(inputs,"massMatrix").is_some()
             ||real(&inputs["damping"])?!=0.||inputs["signedBallisticFlight"]==true
             ||optional(inputs,"initialContactImpact").is_some()||optional(inputs,"discoverContactImpact").is_some()
-            ||optional(&program["continuous"],"forceBalance").is_some(){
-            return Err("E_SCOPE: signed mixed viscous metric cannot replace inertia, discrete damping, or established continuous/impact laws".into());
+            ||manifold.is_some()&&!supported_manifold{
+            return Err("E_SCOPE: mixed viscous metric has no separately signed finite continuous load law, or competes with inertia, damping, or impact authority".into());
         }
         for (field,unit) in [("coordinateUnits","m"),("forceUnits","N")]{
             let rows=inputs[field].as_array().filter(|v|v.len()==n)
@@ -155,6 +160,23 @@ impl Viscous{
         }
         if massless==0{return Err("E_SCOPE: mixed viscous metric must include an actual overdamped coordinate".into());}
         Ok(Some(Self{mass,drag,massless}))
+    }
+
+    /// Independent continuous generalized demand. Use the original admitted
+    /// mass and drag, never M+dtD, inverse effective mass, or solver multipliers.
+    pub(super) fn observed_demand(&self,acceleration:&[Range],state:&super::interval::State<'_>,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Range>>>{
+        if acceleration.len()!=self.mass.len(){return Err("E_BINDING: exact mixed viscous demand coordinate extent".into());}
+        b.reserve(bytes(acceleration.len(),std::mem::size_of::<Range>())?)?;
+        let mut demand=Vec::new();demand.try_reserve_exact(acceleration.len())?;
+        for (i,&a) in acceleration.iter().enumerate(){
+            b.charge(96,c)?;
+            let velocity=(state.velocity)(i)?;
+            let force=Range::exact(self.mass[i]).mul(a).add(Range::exact(self.drag[i]).mul(velocity));
+            if !force.defined{return Ok(None);}
+            demand.push(force);
+        }
+        Ok(Some(demand))
     }
 
     pub(super) fn effective(&self,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<metric::Metric>{

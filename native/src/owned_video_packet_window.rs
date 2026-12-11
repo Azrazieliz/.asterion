@@ -237,7 +237,7 @@ fn observe_motion_original(q:&Value,source:&mut impl ImageByteSource,sha:&str,b:
     let (clocks,metadata,_,_)=if &signature==b"GIF8"{
         super::animation_window::gif(source,q,super::animation_window::GifView::Full,b,c,&mut visit)?
     }else if signature==[0x89,b'P',b'N',b'G']{
-        super::animation_window::apng(source,q,b,c,&mut visit)?
+        super::animation_window::apng(source,q,super::animation_window::ApngView::Full,b,c,&mut visit)?
     }else if signature==[b'P',b'K',3,4]{
         super::animation_window::ugoira(source,q,q,None,b,c,&mut visit)?
     }else{
@@ -357,21 +357,24 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     let signature=exact::<4>(source,0,b,c)?;
     let archive=signature==[b'P',b'K',3,4];
     let gif=&signature==b"GIF8";
-    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||archive;
+    let apng=signature==[0x89,b'P',b'N',b'G'];
+    let animation=gif||apng||archive;
     if selection.is_some()&&animation{return Err("E_TYPE: signed capture requires actual packet-timed source".into());}
     if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
         return Err("E_NOT_FOUND: original animation has one actual display track".into());
     }
     let gif_view=window.map_or(super::animation_window::GifView::Describe,|(origin,extent)|
         super::animation_window::GifView::Window(origin,extent));
+    let apng_view=window.map_or(super::animation_window::ApngView::Describe,|(origin,extent)|
+        super::animation_window::ApngView::Window(origin,extent));
     let mut observe=|image:RgbaImage,frame:usize,b:&mut Budget,c:&AtomicBool|->Result<()>{
             let(w,h)=(image.width()as usize,image.height()as usize);
             if let Some((origin,extent))=window{
                 if frame>=origin[1]&&frame-origin[1]<extent[1]{
                     let channels=extent[0].min(4-origin[0]);
-                    // GIF windows are composed directly in their exact
+                    // GIF/APNG windows are composed directly in their
                     // viewport. Other codecs still emit full-frame rasters.
-                    let (spatial_y,spatial_x)=if gif{(0,0)}else{(origin[2],origin[3])};
+                    let (spatial_y,spatial_x)=if gif||apng{(0,0)}else{(origin[2],origin[3])};
                     let rows=extent[2].min(h.saturating_sub(spatial_y));
                     let columns=extent[3].min(w.saturating_sub(spatial_x));
                     for ch in 0..channels{for y in 0..rows{
@@ -395,8 +398,8 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     }else{None};
     let (clocks,mut metadata,total,(width,height))=if gif{
         super::animation_window::gif(source,program,gif_view,b,c,&mut observe)?
-    }else if signature==[0x89,b'P',b'N',b'G']{
-        super::animation_window::apng(source,program,b,c,&mut observe)?
+    }else if apng{
+        super::animation_window::apng(source,program,apng_view,b,c,&mut observe)?
     }else if archive{
         super::animation_window::ugoira(source,program,program,packet_window.as_ref(),b,c,&mut observe)?
     }else{
@@ -538,6 +541,70 @@ mod tests{
         assert_eq!(actual["native"]["frameClockDigest"],desc["native"]["frameClockDigest"]);
         assert_eq!(actual["positions"],json!([desc["positions"][1],desc["positions"][2]]));
         assert_eq!(actual["native"]["conditioning"]["validExtent"],json!([4,2,1,1]));
+        Ok(())
+    }
+
+    #[test]
+    fn oriented_apng_viewport_preserves_over_restore_and_validates_off_window_entropy()->Result<()>{
+        use crate::owned_codec::png;
+        fn chunk(out:&mut Vec<u8>,kind:&[u8;4],body:&[u8])->Result<()>{
+            out.extend_from_slice(&u32::try_from(body.len())?.to_be_bytes());
+            out.extend_from_slice(kind);out.extend_from_slice(body);
+            let mut crc=!0u32;
+            for &byte in kind.iter().chain(body){
+                crc^=u32::from(byte);for _ in 0..8{crc=(crc>>1)^(0xedb8_8320&0u32.wrapping_sub(crc&1));}
+            }
+            out.extend_from_slice(&(!crc).to_be_bytes());Ok(())
+        }
+        fn idat(still:&[u8])->Result<&[u8]>{
+            let at=still.windows(4).position(|raw|raw==b"IDAT").ok_or("fixture IDAT")?;
+            let n=usize::try_from(u32::from_be_bytes(still[at-4..at].try_into()?))?;
+            Ok(&still[at+4..at+4+n])
+        }
+        let(w,h)=(1024usize,128usize);
+        let fallback=png(&vec![0;w*h*4],w,h)?;
+        let fixture=|bad:bool|->Result<Vec<u8>>{
+            let mut out=fallback[..33].to_vec();
+            chunk(&mut out,b"eXIf",b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0")?;
+            chunk(&mut out,b"acTL",&[0,0,0,3,0,0,0,0])?;
+            chunk(&mut out,b"IDAT",idat(&fallback)?)?; // excluded fallback image
+            for (i,(x,y,dispose,blend,color)) in [
+                (4u32,1u32,0u8,0u8,[255,0,0,255]),(4,1,2,1,[0,0,255,128]),(0,0,0,0,[0,255,0,255]),
+            ].into_iter().enumerate(){
+                let sequence=u32::try_from(i*2)?;
+                let mut control=Vec::new();
+                for n in [sequence,1,1,x,y]{control.extend_from_slice(&n.to_be_bytes());}
+                control.extend_from_slice(&[0,1,0,10,dispose,blend]);chunk(&mut out,b"fcTL",&control)?;
+                let still=png(&color,1,1)?;
+                let mut data=(sequence+1).to_be_bytes().to_vec();data.extend_from_slice(idat(&still)?);
+                if bad&&i==2{data[4..6].copy_from_slice(&[0,0]);}
+                chunk(&mut out,b"fdAT",&data)?;
+            }
+            chunk(&mut out,b"IEND",&[])?;Ok(out)
+        };
+        let raw=fixture(false)?;let sha=format!("{:x}",Sha256::digest(&raw));
+        let c=AtomicBool::new(false);
+        let mut q=json!({"mode":"describe","track":0,"maximumFrames":3,"maximumPixels":w*h*3,
+            "maximumFramePixels":w*h,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":4096});
+        let mut b=Budget::new(1<<20,1<<25);
+        let desc=decode_packet_window(&q,&mut SliceSource(&raw),&sha,&mut b,&c)?;
+        assert_eq!(desc["frames"]["shape"],json!([1,4,3,h,w]));
+        assert_eq!(desc["native"]["source"]["defaultImageExcludedFromTimeline"],true);
+        assert!(desc["frames"].get("values").is_none());
+        q["mode"]=json!("window");q["origin"]=json!([0,1,4,126]);
+        q["conditioningExtent"]=json!([4,2,1,1]);q["clockWindowOnly"]=json!(true);
+        q["observedWindowSource"]=json!({"sourceSha256":sha,"frameCount":3,
+            "frameClockDigest":desc["native"]["frameClockDigest"]});
+        let mut b=Budget::new(1<<20,1<<25);
+        let actual=decode_packet_window(&q,&mut SliceSource(&raw),&sha,&mut b,&c)?;
+        assert_eq!(actual["frames"]["values"],json!([127.0f32/127.5-1.0,1.0,-1.0,-1.0,
+            128.0f32/127.5-1.0,-1.0,1.0,1.0]));
+        assert_eq!(actual["native"]["sourceShape"],desc["frames"]["shape"]);
+        assert_eq!(actual["native"]["frameClockDigest"],desc["native"]["frameClockDigest"]);
+        let bad=fixture(true)?;let bad_sha=format!("{:x}",Sha256::digest(&bad));
+        q["observedWindowSource"]["sourceSha256"]=json!(bad_sha);
+        let mut b=Budget::new(1<<20,1<<25);
+        assert!(decode_packet_window(&q,&mut SliceSource(&bad),&bad_sha,&mut b,&c).is_err());
         Ok(())
     }
 

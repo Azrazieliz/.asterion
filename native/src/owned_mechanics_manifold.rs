@@ -427,9 +427,16 @@ impl Inverse{
 }
 struct PositionLaw<'a>{expression:&'a Value,coordinates:Vec<usize>}
 struct MetricEntry<'a>{i:usize,j:usize,law:PositionLaw<'a>}
-enum Kinetic<'a>{Fixed(Inverse),Configuration(Vec<MetricEntry<'a>>)}
+enum Kinetic<'a>{Fixed(Inverse),Configuration(Vec<MetricEntry<'a>>),Mixed(super::super::viscous::Viscous)}
 impl<'a> Kinetic<'a>{
     fn read(inputs:&'a Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        if optional(inputs,"viscousMetric").is_some(){
+            let policy=&program["continuous"]["forceBalance"];
+            if policy["allowMixedViscousFiniteManifold"]!=true||policy["requireFiniteLoadSupportWindows"]!=true{
+                return Ok(None);
+            }
+            return Ok(super::super::viscous::Viscous::read(inputs,program,n,b,c)?.map(Self::Mixed));
+        }
         let Some(metric)=optional(inputs,"massMatrix")else{
             return Ok(Inverse::read(inputs,n,b,c)?.map(Self::Fixed));
         };
@@ -459,6 +466,7 @@ impl<'a> Kinetic<'a>{
     fn demand(&self,acceleration:&[Range],state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Range>>>{
         let Self::Configuration(entries)=self else{
             if let Self::Fixed(inverse)=self{return inverse.mathematical_mass(acceleration,b,c);}
+            if let Self::Mixed(metric)=self{return metric.observed_demand(acceleration,state,b,c);}
             return Err("E_INVARIANT: actual kinetic metric dispatch".into());
         };
         let n=acceleration.len();let bytes_force=bytes(n,std::mem::size_of::<Range>())?;
@@ -1327,6 +1335,9 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             Some(support)
         }else{None};
         let Some(metric)=Kinetic::read(inputs,n,program,b,c)?else{return unresolved("actual-kinetic-metric-needs-a-verified-symmetric-position-time-authority",b);};
+        if matches!(&metric,Kinetic::Mixed(_))&&(finite.is_none()||!all_cartesian||damping!=0.){
+            return unresolved("mixed-viscous-manifold-needs-finite-geometry-Cartesian-work-and-no-competing-damping",b);
+        }
         let potential=if let Some(expression)=declared_potential{
             let Some(coordinates)=position_support(expression,n,program,b,c)?else{
                 return unresolved("velocity-dependent-potential-requires-a-separate-generalized-force-law",b);
@@ -1631,8 +1642,12 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
         if edge!=1.{return Err("E_INVARIANT: actual full manifold clock partition".into());}
         let mut receipt=json!({"state":overall.text(),"coverageComplete":true,"constraintIds":identifiers,"certifiedExactActiveRows":problem.active,
               "intervals":rows,"prescribedTranslatingPlaneRows":translating_planes,"independentNonlinearRigidSources":nonlinear_rigid_laws,
-            "method":"directed Euler-Lagrange demand with independently recovered rigid duals and gap-derived compliant loads",
+            "method":if matches!(&problem.metric,Kinetic::Mixed(_)){
+                "directed original mixed inertia-plus-viscous demand with independently rebound finite normal and Coulomb duals"
+            }else{"directed Euler-Lagrange demand with independently recovered rigid duals and gap-derived compliant loads"},
             "coordinateTimeKineticMetricIndependentlyBound":overall==Status::Bound&&matches!(&problem.metric,Kinetic::Configuration(_)),
+            "mixedInertiaAndViscosityIndependentlyBound":overall==Status::Bound&&matches!(&problem.metric,Kinetic::Mixed(_)),
+            "effectiveStepMassUsedAsPhysicalInertia":false,
             "independentPotentialGradientBound":overall==Status::Bound&&problem.potential.is_some(),
             "absoluteToleranceNewtons":tolerance,"solverMultipliersUsed":false,"geometryAuthority":false,
             "finiteSupportClockConstrained":problem.finite.is_some(),
@@ -1863,6 +1878,45 @@ pub(in crate::owned_mechanics) mod tests{
         assert_eq!(outside["geometry"]["state"],"proved");
         assert_ne!(outside["continuousManifoldForceBalance"]["state"],"proved");
         assert_eq!(outside["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],false);
+    }
+
+    #[test]
+    fn actual_mixed_viscous_projection_independently_rebinds_finite_coulomb_seats()->Result<()>{
+        let (mut program,mut inputs)=finite_support_fixture(true);
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("constrained-step");
+        program["maximumIterations"]=json!(32);
+        program["residualTolerance"]=json!(1e-8);
+        program["forceSolve"]=json!({"allowMixedInertialViscousMetric":true,"maximumIterations":64,
+            "residualTolerance":1e-9,"relaxation":1.,"maximumForceIterationsPerStage":1});
+        program["continuous"]["forceBalance"]["allowMixedViscousFiniteManifold"]=json!(true);
+        program["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]=json!({"maximumSegments":2});
+        let key=|numerator,denominator|json!({"numerator":numerator,"denominator":denominator});
+        program["collision"]["contactLawWindows"]=json!([
+            {"constraint":"early-contact","startClock":key(0,1),"endClock":key(1,2)},
+            {"constraint":"late-contact","startClock":key(1,2),"endClock":key(1,1)}]);
+        inputs.as_object_mut().ok_or("actual mixed source inputs")?.remove("inverseMass");
+        inputs["viscousMetric"]=json!({"schema":"asterion.native-mixed-inertial-viscous-metric/1",
+            "diagonalMassKg":[0.,2.,2.],"diagonalDragKgPerSecond":[4.,0.,0.]});
+        inputs["state"]=json!({"coordinates":[0.,0.,0.],"velocity":[0.,0.,0.],"multipliers":[0.,0.],
+            "frictionMultipliers":[[0.,0.],[0.,0.]]});
+        inputs["clock"]=json!({"start":key(0,1),"end":key(1,1),"units":"s"});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let output=super::super::super::execute(&program,&inputs,&mut b,&c)?;
+        let children=output["segmentFrames"].as_array().ok_or("two actual mixed Coulomb children")?;
+        assert_eq!(children.len(),2);
+        for (index,child) in children.iter().enumerate(){
+            let law=["early-contact","late-contact"][index];
+            let proof=&child["continuousVerification"]["continuousManifoldForceBalance"];
+            assert_eq!(proof["state"],"proved");
+            assert_eq!(proof["mixedInertiaAndViscosityIndependentlyBound"],true);
+            assert_eq!(proof["loadedFiniteCoulombProved"],true);
+            assert_eq!(proof["solverMultipliersUsed"],false);
+            assert!(proof["intervals"].as_array().unwrap().iter().all(|cell|
+                cell["actualFiniteLoadSupport"].as_array().unwrap().iter().any(|row|row["constraint"]==law)));
+        }
+        Ok(())
     }
 
     fn sustained_sliding_edge_fixture(oblique:bool,deforming:bool,material:bool)->(Value,Value){

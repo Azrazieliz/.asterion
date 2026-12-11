@@ -322,7 +322,35 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,view:GifView,b
         "originalResourcePreserved":true,"colorProfiles":"original-resource-retained; no colorimetric calibration asserted"}),total,(width,height)))
 }
 
-pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,c:&AtomicBool,mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
+#[derive(Clone,Copy)]
+pub(super) enum ApngView{Full,Describe,Window([usize;4],[usize;4])}
+struct ApngViewport{image:RgbaImage,origin:[u32;2],raw:[u32;2],display:[u32;2],orientation:u16}
+impl ApngViewport{
+    fn new(raw:[u32;2],orientation:u16,view:ApngView,b:&mut Budget)->Result<Self>{
+        let display=if orientation>=5{[raw[1],raw[0]]}else{raw};
+        let(origin,extent)=match view{
+            ApngView::Full=>([0,0],display),
+            ApngView::Describe=>([0,0],[0,0]),
+            ApngView::Window(origin,extent)=>{
+                let x=u32::try_from(origin[3])?;let y=u32::try_from(origin[2])?;
+                if x>=display[0]||y>=display[1]{return Err("E_SCOPE: APNG window outside actual display canvas".into());}
+                ([x,y],[u32::try_from(extent[3])?.min(display[0]-x),u32::try_from(extent[2])?.min(display[1]-y)])
+            },
+        };
+        let bytes=amount(amount(usize::try_from(extent[0])?,usize::try_from(extent[1])?)?,4)?;
+        b.reserve(u64::try_from(bytes)?)?;
+        Ok(Self{image:RgbaImage::new(extent[0],extent[1]),origin,raw,display,orientation})
+    }
+    fn presented(&self,x:u32,y:u32)->Result<(u32,u32)>{
+        let(x,y)=super::png_conditioning::oriented_xy(
+            self.raw[0]as usize,self.raw[1]as usize,self.orientation,x as usize,y as usize);
+        Ok((u32::try_from(x)?,u32::try_from(y)?))
+    }
+}
+fn apng_logical_extent(header:&[u8;13])->Result<[u32;2]>{Ok([be32(header,0)?,be32(header,4)?])}
+
+pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,view:ApngView,b:&mut Budget,c:&AtomicBool,
+    mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
     let maximum=required(program,"maximumFrames")?;
     let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
@@ -332,7 +360,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
     b.reserve(65536)?;let mut scratch=vec![0u8;65536];
     let length=source.len();let mut at=8usize;
     let mut header=None::<[u8;13]>;
-    let mut canvas=None::<RgbaImage>;
+    let mut canvas=None::<ApngViewport>;
     let mut global=Vec::<ProjectedChunk>::new();
     
     let mut controls=Vec::<Control>::new();
@@ -344,34 +372,51 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
     let mut metadata_used=8192usize;
     if metadata_used>metadata_limit{return Err("E_BUDGET: actual APNG metadata grant".into());}
     b.reserve(metadata_used as u64)?;
-    let mut display_extent=None;
-    let mut finish=|source:&mut _,control:Control,data:&mut Vec<ProjectedChunk>,canvas:&mut RgbaImage,header:&[u8;13],
+    let mut finish=|source:&mut _,control:Control,data:&mut Vec<ProjectedChunk>,canvas:&mut Option<ApngViewport>,header:&[u8;13],
         global:&[ProjectedChunk],controls:&mut Vec<Control>,orientation:u16,b:&mut Budget|->Result<()>{
         if data.is_empty()||controls.len()>=maximum{return Err("E_TYPE: actual APNG frame data/count".into());}
-        let pixels=usize::try_from(u64::from(canvas.width())*u64::from(canvas.height()))?;
+        let raw=apng_logical_extent(header)?;
+        let pixels=usize::try_from(u64::from(raw[0])*u64::from(raw[1]))?;
         if controls.len().checked_add(1).and_then(|n|n.checked_mul(pixels)).is_none_or(|value|value>maximum_pixels){
             return Err("E_BUDGET: complete APNG canvas pixels".into());
         }
-        if control.width==0||control.height==0||control.x.checked_add(control.width).is_none_or(|n|n>canvas.width())
-            ||control.y.checked_add(control.height).is_none_or(|n|n>canvas.height())||control.dispose>2||control.blend>1{
+        if control.width==0||control.height==0||control.x.checked_add(control.width).is_none_or(|n|n>raw[0])
+            ||control.y.checked_add(control.height).is_none_or(|n|n>raw[1])||control.dispose>2||control.blend>1{
             return Err("E_TYPE: actual APNG frame rectangle/control".into());
         }
-        let canvas_bytes=amount(pixels,4)?;
+        if canvas.is_none(){*canvas=Some(ApngViewport::new(raw,orientation,view,b)?);}
+        let canvas=canvas.as_mut().ok_or("E_INVARIANT: APNG presentation viewport")?;
+        if canvas.raw!=raw||canvas.orientation!=orientation{return Err("E_CAPABILITY: changing animation display extent".into());}
+        let [cx,cy]=canvas.origin;
+        // The orientation is an exact axis permutation/reflection.
+        // Per-pixel Source/Over/disposal can be applied directly in the
+        // requested presentation rectangle without rotating a full canvas.
+        let (ax,ay)=canvas.presented(control.x,control.y)?;
+        let (zx,zy)=canvas.presented(control.x+control.width-1,control.y+control.height-1)?;
+        let xs=ax.min(zx).max(cx)..(ax.max(zx)+1).min(cx+canvas.image.width());
+        let ys=ay.min(zy).max(cy)..(ay.max(zy)+1).min(cy+canvas.image.height());
+        let w=xs.end.saturating_sub(xs.start);let h=ys.end.saturating_sub(ys.start);
+        let clipped=amount(usize::try_from(w)?,usize::try_from(h)?)?;
         let mut ihdr=*header;ihdr[..4].copy_from_slice(&control.width.to_be_bytes());ihdr[4..8].copy_from_slice(&control.height.to_be_bytes());
-        let previous=if control.dispose==2{
-            let width=usize::try_from(control.width)?;let height=usize::try_from(control.height)?;
-            let mut saved=vector(amount(width,height)?,b)?;
-            for y in 0..control.height{
-                b.charge(u64::from(control.width),c)?;
-                for x in 0..control.width{saved.push(*canvas.get_pixel(control.x+x,control.y+y));}
+        let previous=if control.dispose==2&&clipped!=0{
+            let mut saved=vector(clipped,b)?;
+            for y in ys.clone(){
+                b.charge(u64::from(w),c)?;
+                for x in xs.clone(){saved.push(*canvas.image.get_pixel(x-cx,y-cy));}
             }
             Some(saved)
         }else{None};
         b.with_live_scope(|b|{
             let mut frame=FramePng::new(source,&ihdr,global,data,metadata_limit,encoded_limit,b,c)?;
+            // Decode all actual frame pixels and entropy (including off
+            // window and unreturned times). Only composition is clipped.
             super::png_conditioning::visit_apng_frame_codes(&mut frame,maximum_frame,[control.width,control.height],b,c,|x,y,source,b,c|{
-                b.charge(16,c)?;
-                let target=canvas.get_pixel_mut(control.x+u32::try_from(x)?,control.y+u32::try_from(y)?);
+                if clipped==0{return Ok(());}
+                b.charge(4,c)?;
+                let(tx,ty)=canvas.presented(control.x+u32::try_from(x)?,control.y+u32::try_from(y)?)?;
+                if !xs.contains(&tx)||!ys.contains(&ty){return Ok(());}
+                b.charge(12,c)?;
+                let target=canvas.image.get_pixel_mut(tx-cx,ty-cy);
                 if control.blend==0{target.0=source;}
                 else{
                     let sa=u32::from(source[3]);let da=u32::from(target[3]);let alpha=sa*255+da*(255-sa);
@@ -384,27 +429,21 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
             })
         })?;
         reserve_items(controls,1,b)?;
-        let frame=if orientation==1{copy_display_canvas(canvas,b,c)?}else{
-            b.reserve(canvas_bytes as u64)?;
-            let(width,height)=canvas.dimensions();let(w,h)=if orientation>=5{(height,width)}else{(width,height)};
-            let mut display=RgbaImage::new(w,h);
-            for y in 0..height{b.charge(u64::from(width),c)?;for x in 0..width{
-                let(tx,ty)=match orientation{2=>(width-1-x,y),3=>(width-1-x,height-1-y),4=>(x,height-1-y),5=>(y,x),
-                    6=>(height-1-y,x),7=>(height-1-y,width-1-x),8=>(y,width-1-x),_=>unreachable!()};
-                display.put_pixel(tx,ty,*canvas.get_pixel(x,y));
-            }}display
+        let retain=match view{
+            ApngView::Full=>true,ApngView::Describe=>false,
+            ApngView::Window(origin,extent)=>controls.len().checked_sub(origin[1]).is_some_and(|offset|offset<extent[1]),
         };
-        if display_extent.is_some_and(|extent|extent!=frame.dimensions()){return Err("E_CAPABILITY: changing animation display extent".into());}
-        display_extent=Some(frame.dimensions());observe(frame,controls.len(),b,c)?;controls.push(control);
+        if retain{let frame=copy_display_canvas(&canvas.image,b,c)?;observe(frame,controls.len(),b,c)?;}
+        controls.push(control);
         if control.dispose==1{
-            for y in 0..control.height{b.charge(u64::from(control.width),c)?;for x in 0..control.width{
-                canvas.put_pixel(control.x+x,control.y+y,image::Rgba([0,0,0,0]));
+            for y in ys.clone(){b.charge(u64::from(w),c)?;for x in xs.clone(){
+                canvas.image.put_pixel(x-cx,y-cy,image::Rgba([0,0,0,0]));
             }}
         }else if let Some(previous)=previous{
             let mut at=0usize;
-            for y in 0..control.height{
-                b.charge(u64::from(control.width),c)?;
-                for x in 0..control.width{canvas.put_pixel(control.x+x,control.y+y,previous[at]);at+=1;}
+            for y in ys{
+                b.charge(u64::from(w),c)?;
+                for x in xs.clone(){canvas.image.put_pixel(x-cx,y-cy,previous[at]);at+=1;}
             }
             let bytes=held(&previous)?;drop(previous);b.release(bytes);
         }
@@ -428,14 +467,14 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                 let body=exact::<13>(source,body_start,b,c)?;let width=be32(&body,0)?;let height=be32(&body,4)?;
                 let pixels=usize::try_from(u64::from(width)*u64::from(height))?;
                 if pixels==0||pixels>maximum_frame||pixels>maximum_pixels{return Err("E_BUDGET: actual APNG canvas extent".into());}
-                b.reserve(amount(pixels,4)?as u64)?;canvas=Some(RgbaImage::new(width,height));header=Some(body);
+                header=Some(body);
             },
             b"acTL"=>{
                 if declared.is_some()||idat||body_len!=8{return Err("E_TYPE: actual APNG animation control".into());}
                 let body=exact::<8>(source,body_start,b,c)?;let count=usize::try_from(be32(&body,0)?)?;
                 if count==0||count>maximum{return Err("E_BUDGET: actual APNG declared frames".into());}
-                let canvas=canvas.as_ref().ok_or("E_TYPE: actual APNG canvas")?;
-                let pixels=usize::try_from(u64::from(canvas.width())*u64::from(canvas.height()))?;
+                let [width,height]=apng_logical_extent(header.as_ref().ok_or("E_TYPE: actual APNG canvas")?)?;
+                let pixels=usize::try_from(u64::from(width)*u64::from(height))?;
                 if count.checked_mul(pixels).is_none_or(|n|n>maximum_pixels){return Err("E_BUDGET: complete actual APNG pixel extent".into());}
                 let collection_bytes=amount(count,std::mem::size_of::<Control>())?;
                 metadata_used=metadata_used.checked_add(collection_bytes).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: actual APNG frame metadata")?;
@@ -448,7 +487,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
                 if be32(&body,0)?!=expected_sequence{return Err("E_TYPE: actual APNG frame sequence".into());}
                 expected_sequence=expected_sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;
                 if let Some(control)=current{
-                    finish(source,control,&mut data,canvas.as_mut().ok_or("E_TYPE: APNG canvas")?,header.as_ref().ok_or("E_TYPE: APNG header")?,
+                    finish(source,control,&mut data,&mut canvas,header.as_ref().ok_or("E_TYPE: APNG header")?,
                         &global,&mut controls,source_orientation.unwrap_or(1),b)?;
                 }else{default_excluded=idat;}
                 if controls.len()>=declared.ok_or("E_TYPE: APNG declared schedule")?{return Err("E_TYPE: excess actual APNG frame controls".into());}
@@ -459,8 +498,8 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
             b"IDAT"=>{
                 if idat_closed{return Err("E_TYPE: actual contiguous PNG default-image data".into());}idat=true;
                 if let Some(control)=current{
-                    let canvas=canvas.as_ref().ok_or("E_TYPE: actual APNG source canvas")?;
-                    if !controls.is_empty()||control.x!=0||control.y!=0||(control.width,control.height)!=canvas.dimensions(){
+                    let raw=apng_logical_extent(header.as_ref().ok_or("E_TYPE: actual APNG source canvas")?)?;
+                    if !controls.is_empty()||control.x!=0||control.y!=0||[control.width,control.height]!=raw{
                         return Err("E_TYPE: actual APNG default frame covers its PNG canvas".into());
                     }
                     if data.len()==data.capacity(){metadata_used=metadata_used.checked_add(std::mem::size_of::<ProjectedChunk>()).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: APNG data fragments")?;}
@@ -480,7 +519,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
             b"IEND"=>{
                 if body_len!=0{return Err("E_TYPE: PNG terminal chunk".into());}
                 if let Some(control)=current{
-                    finish(source,control,&mut data,canvas.as_mut().ok_or("E_TYPE: APNG canvas")?,header.as_ref().ok_or("E_TYPE: APNG header")?,
+                    finish(source,control,&mut data,&mut canvas,header.as_ref().ok_or("E_TYPE: APNG header")?,
                         &global,&mut controls,source_orientation.unwrap_or(1),b)?;
                 }
                 ended=true;break;
@@ -507,9 +546,11 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
     drop(finish);drop(scratch);b.release(65536);
     if !ended||at!=length||declared!=Some(controls.len()){return Err("E_TRUNCATED: complete APNG frame schedule".into());}
     let canvas=canvas.ok_or("E_TYPE: APNG canvas")?;
-    let(width,height)=canvas.dimensions();let pixels=usize::try_from(u64::from(width)*u64::from(height))?;
+    let [width,height]=canvas.raw;let pixels=usize::try_from(u64::from(width)*u64::from(height))?;
     let total=pixels.checked_mul(controls.len()).ok_or("E_LIMIT: APNG total pixels")?;
-    drop(canvas);b.release(amount(pixels,4)?as u64);
+    let [dw,dh]=canvas.display;
+    let live=u64::try_from(canvas.image.as_raw().len())?;
+    drop(canvas);b.release(live);
     let mut time=Time::new(0,1)?;let mut clocks=vector(controls.len(),b)?;
     for control in &controls{b.charge(1,c)?;clocks.push((time,Some(control.delay)));time=time.add(control.delay)?;}
     let allocations=held(&controls)?.checked_add(held(&global)?).and_then(|n|n.checked_add(held(&data).ok()?)).ok_or("E_LIMIT: APNG metadata release")?;
@@ -517,7 +558,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget
     Ok((clocks,json!({"container":"apng","codec":"png","plays":plays,"sourceCanvas":[width,height],"sourceOrientation":source_orientation,
         "orientationApplied":source_orientation.is_some_and(|value|value!=1),"defaultImageExcludedFromTimeline":default_excluded,
         "pixelSpace":"source-codec-raster-with-explicit-orientation","colorProfiles":"retained-in-original-resource; no colorimetric calibration asserted",
-        "zeroDelayMeaning":"source-declared-as-fast-as-possible"}),total,display_extent.ok_or("E_MEDIA: no actual APNG display frames")?))
+        "zeroDelayMeaning":"source-declared-as-fast-as-possible"}),total,(dw,dh)))
 }
 
 // ZipArchive receives a seekable authenticated byte source, not a copied

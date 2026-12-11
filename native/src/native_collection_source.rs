@@ -53,6 +53,19 @@ fn approved_source_binding(configuration:&Value,root:&str,source:&Value)->Result
     Ok(())
 }
 fn live_time(observed:u64)->Result<u64>{Ok(observed.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))}
+fn linked_grant_candidate<'a>(configuration:&'a Value,root:&str)->Option<&'a Value>{
+    if configuration["linkedResearchRenewal"]!=true||configuration["evidenceHandoffGrant"]!=true||
+        configuration["evidenceHandoff"].get(root).is_some(){
+        return None;
+    }
+    let queue=&configuration["approvedResearch"]["body"];
+    if !queue["sourceBindings"].get(root).is_some_and(Value::is_object){return None;}
+    // An omitted root in a newer renewal is not evidence that the old grant
+    // remains live. Trigger lookup of a current, exactly bound renewal.
+    let chosen=if configuration["researchConstructionRenewal"].is_null(){queue}
+        else{&configuration["researchConstructionRenewal"]["body"]};
+    Some(&chosen["originalSources"][root])
+}
 fn safe_private_path(path:&Path)->Result<()>{
     if let Ok(metadata)=std::fs::symlink_metadata(path){if !metadata.file_type().is_file(){return Err("E_PATH: actual collection key must be an ordinary private file".into());}
         #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;if metadata.permissions().mode()&0o077!=0{return Err("E_PERMISSION: private collection signing capability has public permissions".into());}}
@@ -83,6 +96,42 @@ fn allocation(configuration:&Value,taxonomy:&str,identity:&str,b:&mut Budget<'_>
 }
 
 impl NativeSession{
+    fn live_linked_source_hint(&self,source:&Value,now:u64)->Result<bool>{
+        if source["expires"].as_u64().is_none_or(|t|t<=now)||source["notBefore"].as_u64().is_none_or(|t|t>now){return Ok(false);}
+        let handle=&source["resource"];
+        let Some((owner,revision))=handle["namespace"].as_str().zip(handle["revision"].as_str())else{return Ok(false);};
+        if self.source_at(owner,revision).is_err(){return Ok(false);}
+        if owner==self.source.namespace(){return Ok(true);}
+        let clips=self.clips.lock().map_err(|_|"E_INTERNAL: original source clip scope")?;
+        Ok(clips.get(&(self.source.namespace().into(),self.source.revision().into(),owner.into(),revision.into()))
+            .is_some_and(|policy|handle["lease"].as_str().is_some()&&policy["activeLease"]==handle["lease"]))
+    }
+    fn linked_research_renewal(&self,configuration:&Value,roots:&[String],now:u64,b:&mut Budget<'_>)->Result<Option<(Value,memory::Reservation)>>{
+        let Some(run)=configuration["approvedResearchRun"].as_str()else{return Ok(None);};
+        let mut needs_renewal=false;
+        for root in roots{
+            b.branch()?;
+            if let Some(source)=linked_grant_candidate(configuration,root){
+                if !self.live_linked_source_hint(source,now)?{needs_renewal=true;break;}
+            }
+        }
+        if !needs_renewal{return Ok(None);}
+        // This only reads a signed retained research state. It cannot
+        // authorize any new acquisition, root, queue or same-source renewal.
+        let(queue,renewal)=self.retained_research_collection_envelopes(run,b)?;
+        if queue!=configuration["approvedResearch"]{
+            return Err("E_AUTHORITY: renewed research journal differs from the frozen collection roster".into());
+        }
+        if renewal.is_null(){return Ok(None);}
+        let bytes=crate::native_program::value_bytes(configuration,b.limits.memory_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(&renewal,b.limits.memory_bytes,0)?)
+            .and_then(|n|n.checked_add(4096)).filter(|n|*n<=b.limits.memory_bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact linked renewal configuration")?;
+        let hold=self.reserve_external(bytes)?;b.charge(bytes.div_ceil(16)+1,0)?;
+        let mut effective=configuration.clone();
+        effective["researchConstructionRenewal"]=renewal;
+        Ok(Some((effective,hold)))
+    }
     fn approved_research_evidence(&self,configuration:&Value,root:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
         let Some(queue)=configuration.get("approvedResearch").filter(|v|!v.is_null())else{return Ok(None);};
         let body=verify(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
@@ -201,7 +250,12 @@ impl NativeSession{
     pub(super) fn collection_prepare(&self,configuration:&Value,journal:&mut Journal,run:&Value,item:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<TaskSpec>{
         let entry=&item["source"];let identity=operative::field(entry,"identity")?;let target=self.collection_target(configuration,journal,entry,b)?;
         let association=target_association(configuration,entry);let now=live_time(self.now)?;
-        let roots=evidence_roots(configuration,entry)?;let mut evidence=serde_json::Map::new();let mut handoffs=Vec::new();let mut pins:Vec<tasks::Pin>=Vec::new();let mut evidence_scope=Vec::new();
+        let roots=evidence_roots(configuration,entry)?;
+        let renewed=self.linked_research_renewal(configuration,&roots,now,b)?;
+        // Both normal first preparation and an explicit predecessor renewal
+        // use the ordinary queue/signature/source binding checks below.
+        let configuration=renewed.as_ref().map(|(effective,_)|effective).unwrap_or(configuration);
+        let mut evidence=serde_json::Map::new();let mut handoffs=Vec::new();let mut pins:Vec<tasks::Pin>=Vec::new();let mut evidence_scope=Vec::new();
         for root in &roots{
             let mut retained=journal.collection_evidence(self.source.namespace(),root,b)?;
             let approved=self.approved_research_evidence(configuration,root,b)?;
@@ -333,6 +387,18 @@ impl NativeSession{
 #[cfg(test)]
 mod approved_reconstruction_evidence_tests{
     use super::*;
+    #[test]fn linked_research_prefers_current_explicit_or_exact_bound_research_grants(){
+        let mut configuration=json!({"linkedResearchRenewal":true,"evidenceHandoffGrant":true,
+            "approvedResearch":{"body":{"sourceBindings":{"chosen":{"sha256":"contains-original"}},"originalSources":{"chosen":{"expires":50}}}}});
+        assert_eq!(linked_grant_candidate(&configuration,"chosen").unwrap()["expires"],50);
+        assert!(linked_grant_candidate(&configuration,"not-in-queue").is_none());
+        configuration["researchConstructionRenewal"]=json!({"body":{"originalSources":{}}});
+        assert!(linked_grant_candidate(&configuration,"chosen").unwrap().is_null());
+        configuration["evidenceHandoff"]=json!({"chosen":{"explicit":true}});
+        assert!(linked_grant_candidate(&configuration,"chosen").is_none());
+        configuration["evidenceHandoff"]=Value::Null;configuration["linkedResearchRenewal"]=json!(false);
+        assert!(linked_grant_candidate(&configuration,"chosen").is_none());
+    }
     #[test]
     fn current_approved_evidence_for_existing_ch_is_distinct_from_legacy_citations(){
         let source=json!({"identity":"CH000042","evidence":["historical-unavailable"]});

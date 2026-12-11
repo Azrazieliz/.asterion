@@ -1,5 +1,5 @@
 """Future code-only regression fixtures for actual bounded native-image consumers."""
-from asterion.owned.preparation_native import protected_image_acquisition, source_program
+from asterion.owned.preparation_native import learned_enlargement_preparations, protected_image_acquisition, source_program
 from asterion.owned.observation_native import observation_program
 
 
@@ -27,6 +27,24 @@ def test_image_acquisition_binds_authenticated_native_window_and_no_full_source_
     assert "/native/conditioning/validExtent" in actual
     assert "/sourceSha256" in actual
     assert any(isinstance(v, dict) and v.get("op") == "image.protectedMask" for v in body)
+
+
+def test_paired_enlargement_uses_distinct_exact_originals_and_shared_target_grid():
+    low, high = learned_enlargement_preparations("acquire/prepare/observe/image/actual", "low", "registered target",
+        window=4, low_sha256="b"*64, high_sha256="c"*64, target_canvas=[128, 256])
+    assert low["selection"]["window"]==high["selection"]["window"]==4
+    a,b=(side["selection"]["reconstructionPair"] for side in (low,high))
+    assert a["sourceSha256"]==b["counterpartSha256"]=="b"*64
+    assert b["sourceSha256"]==a["counterpartSha256"]=="c"*64
+    assert a["targetCanvas"]==b["targetCanvas"]==[128,256]
+    assert low["fields"]=={"enlargement.source":"/media"}
+    assert high["fields"]=={"enlargement.target":"/media","enlargement.targetValid":"/valid"}
+    plan={"modality":"image","entries":{"decode":"decode"},"maximum_source_bytes":1<<30,
+          "maximum_source_pixels":40_000_000,"source_extent":[3,64,32]}
+    program=source_program("owner",plan,{"decode":"owner:decode"})
+    assert "scaled-source-tile" in list(walk(program["functions"]["image.reconstructionWindow"]))
+    assert "actual-low-original-projection-on-exact-paired-target-grid" in list(walk(program["functions"]["image.reconstructionWindow"]))
+    assert "authenticated-compatible-grid-for-original-reconstruction-pair" in list(walk(program["functions"]["image.reconstructionCount"]))
 
 
 def test_protected_original_preparation_binds_operational_l1_fields():

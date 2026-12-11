@@ -231,6 +231,9 @@ class FullProductValidation:
                 from .d06_drawing_trials import (OUTPUT as D06_OUTPUT, freeze_route as d06_route,
                                                  observe_trial as observe_d06, validate_session as validate_d06_session)
                 d06_drawing = d06_route(request, frozen, task["truth"], budget)
+                from .d16_theme_trials import (OUTPUT as D16_OUTPUT, freeze_route as d16_route,
+                                               observe_trial as observe_d16, validate_session as validate_d16_session)
+                d16_theme = d16_route(request, frozen, task["truth"], budget)
                 from .d14_identification_trials import verify_d14_request
                 d14_attribution=verify_d14_request(request,frozen,task["truth"],budget)
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
@@ -364,7 +367,7 @@ class FullProductValidation:
                                     wp04_scenario, wp04_g02_geometry, wp04_occluded_character, wp04_short_layer, wp04_g02_retained,
                                     wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
-                                    wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing,
+                                    wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme,
                                 )))
                             if needs_admitted_host and side in process_trials:
                                 fail("incompatible_host", "Scoped trials require the actual host's distinct file admission, not an unbound process trial")
@@ -400,6 +403,8 @@ class FullProductValidation:
                                         validate_d12_session(session, d12_voice)
                                     if side == "candidate" and d11_sound is not None:
                                         validate_d11_session(session, d11_sound)
+                                    if side == "candidate" and d16_theme is not None:
+                                        validate_d16_session(session, d16_theme)
                                     if side == "candidate" and d06_drawing is not None:
                                         validate_d06_session(session, d06_drawing)
                                     if side == "candidate" and d02_drawing is not None:
@@ -591,6 +596,13 @@ class FullProductValidation:
                                 observer_owner = lifetime.enter_context(MemoryOwner(budget))
                                 observer_owner.claim(witness)
                                 decoded.records[D06_OUTPUT] = witness
+                            if side == "candidate" and d16_theme is not None:
+                                if D16_OUTPUT in decoded.records or primary != d16_theme["route"]["roles"]["theme"]:
+                                    fail("invalid_observation", "D16 needs its actual independently admitted K03 primary and study observer")
+                                witness = observe_d16(result, decoded.records, d16_theme, budget)
+                                observer_owner = lifetime.enter_context(MemoryOwner(budget))
+                                observer_owner.claim(witness)
+                                decoded.records[D16_OUTPUT] = witness
                             if side == "candidate" and wp04_scenario is not None:
                                 if primary != wp04_scenario["primary"]:
                                     fail("incompatible_host", "Actual worked native primary differs from the frozen scenario")

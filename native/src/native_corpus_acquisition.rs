@@ -386,6 +386,42 @@ fn select(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Valu
 // Acquisition can pair observations across modalities, but a top-level row
 // cannot relabel a protected camera, work, identity or source cohort carried
 // by an actual original. Preserve the union as native sample provenance.
+fn require_enlargement_original_pair(receipts:&[Value],b:&mut Budget<'_>)->Result<()>{
+    let mut low=None;let mut high=None;
+    for receipt in receipts{
+        b.charge(1,0)?;
+        let observed=&receipt["sourceObservation"];
+        let requested=&observed["selection"]["reconstructionPair"];
+        let pair=&observed["reconstructionPair"];
+        if pair.is_null()&&requested.is_null(){continue;}
+        if pair!=requested||pair["schema"]!="asterion.original-image-reconstruction-pair/1"
+            ||pair["sourceSha256"]!=observed["sha256"]||observed["decodedSourceSha256"]!=observed["sha256"]{
+            return Err("E_INTEGRITY: prepared reconstruction pair does not bind the actual decoded original and declaration".into());
+        }
+        let fields=receipt["fields"].as_object().ok_or("E_EVIDENCE: exact reconstruction training field bindings")?;
+        if !fields.values().any(|pointer|pointer=="/media"){return Err("E_EVIDENCE: the actual reconstruction-side pixels must be retained".into());}
+        match pair["role"].as_str(){
+            Some("conditioning-original") if low.is_none()=>low=Some(receipt),
+            Some("target-original") if high.is_none()&&fields.values().any(|pointer|pointer=="/valid")=>high=Some(receipt),
+            _=>return Err("E_EVIDENCE: a reconstruction sample needs one qualifying source and one target with exact padding validity".into()),
+        }
+    }
+    let (low,high)=match (low,high){
+        (None,None)=>return Ok(()),
+        (Some(low),Some(high))=>(low,high),
+        _=>return Err("E_EVIDENCE: cannot prepare learned enlargement from one original or an unobserved counterpart".into()),
+    };
+    let a=&low["sourceObservation"];let z=&high["sourceObservation"];
+    let left=&a["reconstructionPair"];let right=&z["reconstructionPair"];
+    if low["source"]==high["source"]||a["sha256"]==z["sha256"]
+        ||left["counterpartSha256"]!=z["sha256"]||right["counterpartSha256"]!=a["sha256"]
+        ||left["targetCanvas"]!=right["targetCanvas"]||a["selection"]["window"]!=z["selection"]["window"]
+        ||["start","validExtent","viewExtent"].iter().any(|key|a["window"][*key].is_null()||a["window"][*key]!=z["window"][*key]){
+        return Err("E_BINDING: actual low and target originals do not share the exact reconstruction window and source cross-pins".into());
+    }
+    Ok(())
+}
+
 fn construction_groups(row:&Value,protected:&Value,b:&mut Budget<'_>)->Result<Value>{
     let declared=|v:&Value|v.as_array().is_some_and(|rows|!rows.is_empty());
     if !declared(&row["groups"]){return Err("E_EVIDENCE: actual source/identity/work evidence groups required".into());}
@@ -899,6 +935,7 @@ impl NativeSession{
                     "execution":operative::digest("native-acquisition-preparation-execution",&output["receipt"])?,"fields":preparation["fields"]}));
             }
             require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+            require_enlargement_original_pair(&receipts,b)?;
             if transferable&&used==sources.keys().cloned().collect(){
                 if let (Some(key),Some(bank))=(cache_key.as_deref(),cache.as_deref_mut()){
                     let held=receipts.iter().try_fold(0u64,|sum,row|->Result<u64>{
@@ -920,6 +957,7 @@ impl NativeSession{
         }
         require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
         if used!=sources.keys().cloned().collect(){return Err("E_EVIDENCE: claimed acquisition source was never actually consumed".into());}
+        require_enlargement_original_pair(&receipts,b)?;
         let mut sample=json!({"ordinal":ordinal,"evidence":evidence,"groups":groups,
              "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":partition,"mediaAssets":media});
         sample["fields"]=Value::Object(fields);
