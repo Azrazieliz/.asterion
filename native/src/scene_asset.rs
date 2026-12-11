@@ -48,7 +48,7 @@ pub(crate) fn reopen_editable_glb_document(raw:&[u8],json_bytes:&[u8],bin:&[u8],
     if typed.buffers().any(|buffer|!matches!(buffer.source(),gltf::buffer::Source::Bin)){
         return Err("E_UNAVAILABLE: explicit external geometry buffer".into());
     }
-    validate_buffers(&typed,bin)?;
+    validate_buffers(&typed,bin,|work|b.charge(work,c))?;
     let scene=if let Some(index)=selected_scene{
         let index=usize::try_from(index.as_u64().ok_or("E_TYPE: actual editable GLB scene index")?)?;
         Some(typed.scenes().nth(index).ok_or("E_BINDING: explicitly selected editable GLB scene is absent")?)
@@ -259,17 +259,20 @@ fn checked_end(offset:usize,stride:usize,count:usize,element:usize,length:usize)
     let end=if count==0{Some(offset)}else{count.checked_sub(1).and_then(|n|n.checked_mul(stride)).and_then(|n|n.checked_add(element)).and_then(|n|n.checked_add(offset))};
     if stride<element||end.is_none_or(|n|n>length){return Err("E_INTEGRITY: glTF accessor extent".into());}Ok(())
 }
-fn validate_buffers(doc:&gltf::Document,blob:&[u8])->Result<()> {
+fn validate_buffers(doc:&gltf::Document,blob:&[u8],mut charge:impl FnMut(u64)->Result<()>)->Result<()> {
     for buffer in doc.buffers(){
+        charge(1)?;
         if !matches!(buffer.source(),gltf::buffer::Source::Bin)||buffer.index()!=0{return Err("E_CAPABILITY: external glTF buffer URI".into());}
         if buffer.length()>blob.len(){return Err("E_INTEGRITY: GLB binary extent".into());}
     }
     for view in doc.views(){
+        charge(1)?;
         if view.offset().checked_add(view.length()).is_none_or(|n|n>view.buffer().length()||n>blob.len()){
             return Err("E_INTEGRITY: glTF buffer view".into());
         }
     }
     for a in doc.accessors(){
+        charge(1)?;
         if let Some(view)=a.view(){checked_end(a.offset(),view.stride().unwrap_or(a.size()),a.count(),a.size(),view.length())?;}
         if let Some(sparse)=a.sparse(){
             if sparse.count()>a.count(){return Err("E_INTEGRITY: sparse accessor count".into());}
@@ -277,7 +280,10 @@ fn validate_buffers(doc:&gltf::Document,blob:&[u8])->Result<()> {
             checked_end(indices.offset(),bytes,sparse.count(),bytes,indices.view().length())?;
             checked_end(sparse.values().offset(),a.size(),sparse.count(),a.size(),sparse.values().view().length())?;
             let start=indices.view().offset()+indices.offset();let mut prior=None;
-            for b in blob[start..start+sparse.count()*bytes].chunks_exact(bytes){
+            for (row,b) in blob[start..start+sparse.count()*bytes].chunks_exact(bytes).enumerate(){
+                // Sparse bounds syntax is tiny even when the binary index
+                // roster is huge or the same view is checked per accessor.
+                if row%1024==0{charge(u64::try_from((sparse.count()-row).min(1024)*bytes)?)?;}
                 let i=match bytes{1=>b[0]as u32,2=>u16::from_le_bytes(b.try_into()?)as u32,_=>u32::from_le_bytes(b.try_into()?)};
                 if i as usize>=a.count()||prior.is_some_and(|p|i<=p){return Err("E_INTEGRITY: sparse accessor indices".into());}prior=Some(i);
             }
@@ -595,9 +601,22 @@ impl Asset{
         let blob=split.bin.as_deref().unwrap_or(&[]);
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: scene nodes".into());}
         let mut unsupported=vec![];
+        let mut buffer_work=0u64;
         if doc.buffers().any(|b|matches!(b.source(),gltf::buffer::Source::Uri(_))){
             unsupported.push(json!({"kind":"external-buffer","reason":"no ambient URI resolution"}));
-        }else{validate_buffers(doc,blob)?;}
+        }else{
+            validate_buffers(doc,blob,|work|{
+                check(c)?;
+                buffer_work=buffer_work.checked_add(work).filter(|n|*n<=budget.fragment_work)
+                    .ok_or("E_RESOURCE_EXHAUSTED: original GLB buffer and sparse index validation work")?;
+                observed.set(observed.get().checked_add(work).ok_or("E_LIMIT: actual GLB buffer validation work")?);
+                Ok(())
+            })?;
+        }
+        let mut checked_buffers=budget.clone();
+        checked_buffers.fragment_work=checked_buffers.fragment_work.checked_sub(buffer_work)
+            .ok_or("E_RESOURCE_EXHAUSTED: native scene after original buffer validation")?;
+        let budget=&checked_buffers;
         let punctual=doc.extensions_used().any(|name|name=="KHR_lights_punctual");
         for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"|"KHR_lights_punctual"|CLEARCOAT){
             unsupported.push(json!({"kind":"extension","name":extension}));}}
@@ -2940,6 +2959,22 @@ pub fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
 
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn original_sparse_index_validation_charges_binary_work_before_observation()->super::Result<()>{
+        let document=super::read_material_document(br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":12}],"bufferViews":[{"buffer":0,"byteLength":2},{"buffer":0,"byteOffset":4,"byteLength":8}],"accessors":[{"componentType":5126,"count":3,"type":"SCALAR","sparse":{"count":2,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}}]}"#)?;
+        let mut original=[0u8;12];original[1]=2;
+        let mut spent=0u64;
+        let failed=super::validate_buffers(&document,&original,|cost|{
+            spent=spent.checked_add(cost).filter(|n|*n<=4).ok_or("test work grant")?;Ok(())
+        });
+        assert!(failed.unwrap_err().to_string().contains("test work grant"));
+        spent=0;
+        super::validate_buffers(&document,&original,|cost|{spent+=cost;Ok(())})?;
+        assert_eq!(spent,6); // buffer, views, accessor and two binary indices
+        original[1]=0;
+        assert!(super::validate_buffers(&document,&original,|_|Ok(())).is_err());
+        Ok(())
+    }
     use super::*;
     fn explicit_fixture_view()->Value{json!({"mode":"uv","camera":{"position":[0,0,3],"target":[0,0,0],"up":[0,1,0],
         "projection":"orthographic","height":3,"near":0.1,"far":10},"lighting":{"ambient":[1,1,1],"exposure":1,"toneMap":"linear","directional":[]},
