@@ -131,8 +131,8 @@ def freeze_route(request, frozen, truth, budget):
 def freeze_changed_clue(route, truth, original, steps, budget):
     enrolled = truth.get("changedClue")
     alternate = route.get("changedStep")
-    if (not isinstance(enrolled,dict) or set(enrolled) not in
-            ({"maximumAttempts"},{"maximumAttempts","clueAssertions"})
+    if (not isinstance(enrolled,dict) or "maximumAttempts" not in enrolled
+            or set(enrolled)-{"maximumAttempts","clueAssertions","availability"}
             or type(enrolled["maximumAttempts"]) is not int or not 1 <= enrolled["maximumAttempts"] <= 16384
             or not _token(alternate) or alternate == route["step"]):
         _fail("D13 changed-clue study needs its own bounded held-out native route")
@@ -158,6 +158,18 @@ def freeze_changed_clue(route, truth, original, steps, budget):
             or call.get("revision") != truth["revision"] or not isinstance(call.get("inputs"),dict)):
         _fail("D13 changed-clue study must actually invoke the matched native Writing frontier")
     baseline, altered = original["inputs"], call["inputs"]
+    if "availability" in enrolled:
+        availability = enrolled["availability"]
+        if (not isinstance(availability,dict) or set(availability) != {"assertion","entity","property","value"}
+                or not all(_token(availability[key]) for key in ("assertion","entity","property"))
+                or not (type(availability["value"]) is bool or _token(availability["value"]))
+                or availability["assertion"] == truth["bridge"]["closureAssertion"]):
+            _fail("D13 later ferry requires its own independently frozen availability proposition")
+        protected = baseline.get("protectedAssertions")
+        if (not isinstance(protected,list) or not 1 <= len(protected) <= truth["bridge"]["maximumAssertions"]
+                or availability["assertion"] not in protected):
+            _fail("D13 later-ferry authority must be protected in the actual Writer requests")
+        budget.charge(work=len(protected))
     from .ownership import inventory
     compare_size = sum(inventory((baseline,altered)).values())
     budget.charge(work=compare_size)
@@ -454,7 +466,7 @@ def native_bridge_attempt(body, truth, budget):
     return {"actualAttemptRejectionEstablished":True,"observedNativeCounterexample":witness}
 
 
-def changed_clue_witness(study, truth, limit, budget):
+def changed_clue_witness(study, truth, limit, budget, source=None):
     """Independently match the real, rejected 16:17 dependency branch."""
     if (not isinstance(study,dict) or study.get("state") not in
             ("unresolved-plan-frontier","one-distinct-feasible-plan","structurally-distinct-feasible-plans")
@@ -532,6 +544,7 @@ def changed_clue_witness(study, truth, limit, budget):
         _fail("D13 changed clue did not actually invalidate a native first-ferry proposal")
     # Reject a planner that also presents the known impossible branch as
     # feasible; never infer that any later ferry is available from the clock.
+    later = None
     for alternative in study["alternatives"]:
         budget.charge(work=1)
         plan = alternative.get("plan") if isinstance(alternative,dict) else None
@@ -543,10 +556,78 @@ def changed_clue_witness(study, truth, limit, budget):
         budget.charge(work=len(events))
         if not all(isinstance(event,dict) for event in events):
             _fail("D13 changed-clue feasible proposal contains a malformed event")
-        if any(event.get("id") == roles["ferry"] and _minutes(event.get("time")) == 16*60+17 for event in events):
-            _fail("D13 native frontier also admitted the known impossible first ferry")
-    return {"changedClueMinutes":16*60+18,"rejectedFirstFerryMinutes":16*60+17,
-            "unchangedDeadlineMinutes":16*60+35,"nativeCounterexample":observed,"laterDepartureEstablished":False}
+        if any(event.get("id") == roles["ferry"] for event in events):
+            if any(event.get("id") == roles["ferry"] and _minutes(event.get("time")) == 16*60+17 for event in events):
+                _fail("D13 native frontier also admitted the known impossible first ferry")
+            later,seen = _independent_later_ferry(plan,events,truth,source,truth["maximumEdges"]-traversed,budget)
+            traversed += seen
+    result = {"changedClueMinutes":16*60+18,"rejectedFirstFerryMinutes":16*60+17,
+              "unchangedDeadlineMinutes":16*60+35,"nativeCounterexample":observed,"laterDepartureEstablished":later is not None}
+    if later is not None:
+        result["laterDeparture"] = later
+    return result
+
+
+
+def _independent_later_ferry(plan,events,truth,source,remaining,budget):
+    roles = truth["events"]
+    by_role = []
+    for role in ("approach","ferry","retrieval"):
+        matches = [event for event in events if event.get("id") == roles[role]]
+        if len(matches) != 1:
+            _fail("D13 feasible later ferry lacks the exact enrolled branch events")
+        by_role.append(matches[0])
+    approach,ferry,retrieval = by_role
+    begins,departure,last = (_minutes(event.get("time")) for event in by_role)
+    travel,cross,collect = (_minutes(event.get("duration")) for event in by_role)
+    if (begins < 16*60+18 or travel != 4 or departure < begins+travel or cross != 7
+            or not 16*60+17 <= departure <= 16*60+30 or last < departure+cross or collect != 6
+            or last+collect > 16*60+35):
+        _fail("D13 native feasible later ferry misses the independently computed unchanged rescue deadline")
+    scope = truth.get("changedClue",{}).get("availability")
+    assertions = source.get("assertions") if isinstance(source,dict) else None
+    if (not isinstance(scope,dict) or not isinstance(assertions,dict)
+            or not 1 <= len(assertions) <= truth["bridge"]["maximumAssertions"]):
+        _fail("D13 cannot infer later ferry availability from schedule arithmetic alone")
+    known = ("accepted","observed")
+    def same(row):
+        return isinstance(row,dict) and row.get("entity") == scope["entity"] and row.get("property") == scope["property"]
+    def open_(row):
+        return type(row.get("value")) is type(scope["value"]) and row["value"] == scope["value"] and row.get("polarity","positive") == "positive"
+    actual = assertions.get(scope["assertion"])
+    if (not same(actual) or not open_(actual) or actual.get("status") not in known
+            or _minutes(actual.get("start")) != 16*60+17 or _minutes(actual.get("end")) != 16*60+30):
+        _fail("D13 actual source does not establish the protected later ferry availability window")
+    budget.charge(work=len(assertions)+len(events)*3)
+    for row in assertions.values():
+        if not same(row):
+            continue
+        if _minutes(row.get("start",0)) > departure or (row.get("end") is not None and _minutes(row["end"]) <= departure):
+            continue
+        if row.get("status") == "conflict" or (row.get("status") in known and not open_(row)):
+            _fail("D13 actual departure has contradictory ferry availability")
+    seen = 0
+    def bounded(rows):
+        nonlocal seen
+        if not isinstance(rows,list) or len(rows) > remaining-seen:
+            _fail("D13 later-ferry proof escaped its exact bounded causal scope")
+        seen += len(rows)
+        budget.charge(work=len(rows))
+        return rows
+    for event,prerequisite in zip(by_role,(roles["clue"],roles["approach"],roles["ferry"])):
+        if prerequisite not in bounded(event.get("causes")):
+            _fail("D13 later route has no actual clue-to-walk-to-ferry-to-retrieval dependency")
+    if not any(same(claim) and open_(claim) for claim in bounded(ferry.get("preconditions"))):
+        _fail("D13 native ferry does not actually use the original availability as a precondition")
+    for change in bounded(plan.get("changes")):
+        if (not isinstance(change,dict) or change.get("id") in (scope["assertion"],roles["clue"])
+                or (change.get("table") == "assertions" and (same(change.get("before")) or same(change.get("after"))))):
+            _fail("D13 later ferry cannot manufacture its own original availability or rewrite the clue")
+    for event in events:
+        if _minutes(event.get("time")) <= departure and any(same(effect) for effect in bounded(event.get("effects"))):
+            _fail("D13 later ferry would rewrite its protected availability before departure")
+    return {"departureMinutes":int(departure),"retrievalCompleteMinutes":int(last+collect),
+            "protectedAvailabilityAssertion":scope["assertion"],"actualNativeFeasibleAlternative":True},seen
 
 
 def observe_changed_clue(state, body, route, budget):
@@ -568,7 +649,7 @@ def observe_changed_clue(state, body, route, budget):
         if proof.get("resultDigest") != digest(result):
             _fail("D13 changed-clue study does not match the actual native dispatch")
     with reserved(budget,4096+truth["maximumEvents"]*512):
-        return changed_clue_witness(result.get("result"),truth,changed["maximumAttempts"],budget)
+        return changed_clue_witness(result.get("result"),truth,changed["maximumAttempts"],budget,body.get("sourceMemory"))
 
 
 

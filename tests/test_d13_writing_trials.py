@@ -369,3 +369,46 @@ def test_flashback_rejects_normal_story_order_or_clock_and_literal_substitution(
             closure["status"] = "nonasserted"
         with pytest.raises(OwnedFault):
             flashback_witness(actual,truth,_budget())
+
+
+def _later_ferry():
+    study,truth = _changed_frontier()
+    truth["changedClue"] = {"maximumAttempts":2,"availability":{
+        "assertion":"published-service","entity":"ferry","property":"departures-available","value":True}}
+    study["state"] = "one-distinct-feasible-plan"
+    approved = deepcopy(study["trace"][0]["rejected"][0]["value"])
+    study["alternatives"] = [{"plan":approved}]
+    for event,minute in zip(approved["events"],(978,982,989)):
+        event["time"] = minute
+        event["preconditions"],event["effects"] = [],[]
+    approved["events"][1]["preconditions"] = [{"entity":"ferry","property":"departures-available","value":True}]
+    source = {"assertions":{"published-service":{
+        "status":"observed","entity":"ferry","property":"departures-available","value":True,"start":977,"end":990}}}
+    return study,truth,source
+
+
+def test_changed_clue_later_ferry_requires_protected_actual_service_and_complete_deadline_route():
+    study,truth,source = _later_ferry()
+    observed = changed_clue_witness(study,truth,2,_budget(),source)
+    assert observed["laterDepartureEstablished"] is True
+    assert observed["laterDeparture"]["departureMinutes"] == 982
+    assert observed["laterDeparture"]["retrievalCompleteMinutes"] == 995
+    study["alternatives"][0]["plan"]["events"][1]["time"] = 983
+    with pytest.raises(OwnedFault,match="unchanged rescue deadline"):
+        changed_clue_witness(study,truth,2,_budget(),source)
+
+
+def test_later_ferry_does_not_infer_service_or_accept_a_plan_that_manufactures_it():
+    for discrepancy in ("unenrolled","contradiction","no-precondition","manufactured"):
+        study,truth,source = _later_ferry()
+        approval = study["alternatives"][0]["plan"]
+        if discrepancy == "unenrolled":
+            source = None
+        elif discrepancy == "contradiction":
+            source["assertions"]["cancelled"] = dict(source["assertions"]["published-service"],value=False)
+        elif discrepancy == "no-precondition":
+            approval["events"][1]["preconditions"] = []
+        else:
+            approval["events"][0]["effects"] = [{"entity":"ferry","property":"departures-available","value":True}]
+        with pytest.raises(OwnedFault):
+            changed_clue_witness(study,truth,2,_budget(),source)
