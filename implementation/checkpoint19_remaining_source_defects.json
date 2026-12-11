@@ -225,6 +225,16 @@
           "native/src/owned_webp_conditioning.rs",
           "tests/test_native_study_images.py"
         ]
+      },
+      "connectedSourceCorrections20261211_1422": {
+        "sourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+        "scope": "ASRC-007",
+        "outcome": "The actual acquisition and described specialist audio windows bind exact original SHA, track, size in frames/channels, rate, packet count and packet clock from their producer. Native rejects wrong original/track before the first range and independently recomputes clock/track before exposing PCM.",
+        "limit": "Existing complete native and one-pass reads unchanged. Complete external media and target corpus qualification still open; no acquire/run.",
+        "source": [
+          "native/src/owned_audio_resource.rs",
+          "asterion/owned/audio_window_native.py"
+        ]
       }
     },
     {
@@ -486,6 +496,18 @@
           "native/src/neutral_view/studies.rs",
           "native/src/neutral_view.rs",
           "tests/test_native_study_images.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1422": {
+        "sourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+        "scope": "ASRC-008",
+        "outcome": "The actual native E04/K06 Motion bridge now binds signed returned retargeting to the exact prepared receiver, correspondence and coordinate binding; source/receiver readback/immutability and prospective native transfer remain separate from canonical mutation. A read-only independent E01/E02 experiment can now dispatch the actual best-valid selector and verify signed alternatives and raw fallback without view edits.",
+        "limit": "No general cross-domain geometrical or artistic quality proof, full feature-switch/contact coverage, or independently measured product results.",
+        "source": [
+          "asterion/owned/artwork_motion_native.py",
+          "tests/test_wp04_planar_motion_placement.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/visual_observation.py"
         ]
       }
     },
@@ -781,6 +803,16 @@
           "native/src/native_session.rs",
           "native/src/native_learning_cycle.rs",
           "native/android/src/org/asterion/runtime/NativePackage.java"
+        ]
+      },
+      "connectedSourceCorrections20261211_1422": {
+        "sourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+        "scope": "ASRC-012",
+        "outcome": "The actual sixteen-profile initial seed path now emits a path-independent manifest of exact namespace/revision/manifest-chunk/whole-file/closure pins and reopens authorized portable copies on recipient-supplied paths through independent read-only signed materialization checks.",
+        "limit": "No asset copied, produced, delivered or trained. Exact per-derivative acquisition and independently measured downstream production remain distinct.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "tests/test_initial_seed_authority.py"
         ]
       }
     },
@@ -1095,6 +1127,19 @@
           "asterion/owned/wp04_d19_qualification.py",
           "asterion/owned/d19_numerical_certificate.py",
           "tests/test_d19_numerical_certificate.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1422": {
+        "sourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+        "scope": "ASRC-013",
+        "outcome": "D22 live recovery selects the exact anchored accepted transaction, verifies actual revoked coordinator authority under current native trust, and confirms the same durable acceptance on idempotent retry without claiming a new head. The existing observer dispatch reaches the previously disconnected real read-only visual comparison selection.",
+        "limit": "Other D22 worked obligations, D19 protected incompatible activation and D17 general learned mechanism closure remain tracked separately; no test/CI/device acceptance.",
+        "source": [
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/visual_observation.py",
+          "asterion/owned/d22_transaction_trials.py",
+          "native/src/native_transactions.rs",
+          "tests/test_d22_transaction_trials.py"
         ]
       }
     }
@@ -1509,7 +1554,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
+    "reviewedSourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -2353,6 +2398,16 @@
         ],
         "scope": "literal structural source only, unexecuted"
       },
+      "partial": {
+        "requirements": 85,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1422": {
+      "sourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+      "sourceComplete": false,
       "partial": {
         "requirements": 85,
         "architectureDecisions": 75,
