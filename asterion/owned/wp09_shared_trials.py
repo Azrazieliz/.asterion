@@ -105,7 +105,7 @@ def _query_field(row, *, effect=False):
     return deepcopy(row)
 
 
-def d28_context_trial(*, character, equipment, locale, units, material_answer, alloy_answer,
+def d28_context_trial(*, character, equipment, locale, units, material_answer, alloy_answer, answer_support,
                       changed_fields, protected_fields, correspondence_fields, patch_targets,
                       export_policy, max_input_bytes, maximum_elements, guard_error="E_STALE"):
     """D28: real selected question, cleared selection, confirmation and edit.
@@ -145,6 +145,26 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
         truth[label] = deepcopy(value)
     if truth["material"]["value"] != "metal":
         fail("D28 independently allocates the authoritative metal family")
+    material_path, alloy_path = (truth[key]["pointer"] for key in ("material", "alloy"))
+    if (material_path == alloy_path or material_path.startswith(alloy_path + "/")
+            or alloy_path.startswith(material_path + "/")
+            or truth["alloy"]["value"] not in (None, "unknown", "unresolved")):
+        fail("D28 needs a distinct typed unknown alloy, not an alias or inferred material")
+    # Freeze the actual supporting handle before the candidate runs. A
+    # separately stored assertion must substantively link back to the selected
+    # equipment, not merely have the same reading as another object's record.
+    if (not isinstance(answer_support, dict) or set(answer_support) != {"kind", "id", "pointer", "subjectPointer"}
+            or answer_support["kind"] not in {"objects", "assertions"}
+            or not isinstance(answer_support["pointer"], str)
+            or (answer_support["pointer"] and not answer_support["pointer"].startswith("/"))):
+        fail("D28 needs the independently allocated exact supporting native record")
+    support_id = name(answer_support["id"])
+    subject_pointer = answer_support["subjectPointer"]
+    if answer_support["kind"] == "objects":
+        if support_id != a or subject_pointer is not None:
+            fail("D28 direct grounding must read the actually selected object")
+    elif not isinstance(subject_pointer, str) or not subject_pointer.startswith("/"):
+        fail("D28 separate assertion must expose its exact native subject field")
     role = "character"
     q = lambda identity, method, **fields: step(identity, role, method, **character, **fields)
     selected = {"object": a, **character}
@@ -153,6 +173,8 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
         q("question", "conversationResolve", utterance="What material is this?",
           selection=selected, context=scope),
         q("question-warm", "conversationResolve", context=ref("question", "/record/context")),
+        q("answer-support", "nativeQuery", operation="get", kind=answer_support["kind"],
+          id=support_id, pointer=answer_support["pointer"]),
         {"id": "cold", "kind": "reopen", "file": role},
         q("question-cold", "conversationResolve", context=ref("question", "/record/context")),
         q("select-b", "viewSelect", object=b),
@@ -165,6 +187,9 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
         q("confirmed-repeat", "conversationResolve", context=ref("ambiguity", "/record/context"),
           clarification={"resolution": ref("choose", "/resolution"), "choice": ref("choose", "/choice")}),
     ]
+    if subject_pointer is not None:
+        steps.insert(4, q("assertion-subject", "nativeQuery", operation="get", kind="assertions",
+                          id=support_id, pointer=subject_pointer))
     # A true native query before and after the canonical publication observes
     # every allocated exact field. The independent expected value is not a
     # request input or the source of a synthesized candidate patch.
@@ -182,6 +207,13 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
             compare(result_path("question", "/record"), result_path("question-cold", "/record")),
             compare(result_path("question", "/answer"), result_path("question-cold", "/answer"))],
         "grounded_answer": [eq(result_path("question", "/record/operation/kind"), "query"),
+            eq(result_path("question", "/answer/result/namespace"), character["namespace"]),
+            eq(result_path("question", "/answer/result/revision"), character["revision"]),
+            eq(result_path("question", "/answer/result/complete"), True),
+            eq(result_path("question", "/record/operation/query/id"), support_id),
+            eq(result_path("question", "/record/operation/query/kind"), answer_support["kind"]),
+            eq(result_path("question", "/record/operation/query/pointer"), answer_support["pointer"]),
+            compare(result_path("question", "/answer/result/records"), result_path("answer-support", "/records")),
             expected(result_path("question", material_answer["pointer"]), "/material/value")],
         "uncertainty": [expected(result_path("question", alloy_answer["pointer"]), "/alloy/value")],
         "ambiguity": [eq(result_path("ambiguity", "/state"), "ambiguous"),
@@ -194,6 +226,11 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
             expected(result_path("confirmed", "/patch/targets"), "/patchTargets"),
             compare(result_path("confirmed", "/patch"), result_path("confirmed-repeat", "/patch"))],
     }
+    if subject_pointer is not None:
+        checks["grounded_answer"].extend([
+            eq(result_path("assertion-subject", "/records/0/present"), True),
+            eq(result_path("assertion-subject", "/records/0/value"), a),
+        ])
     for key in ("changed", "protected", "correspondence"):
         for i, row in enumerate(truth[key]):
             identity = f"{key}-{i}-before"
