@@ -688,30 +688,94 @@ async function audioView(card, expanded) {
   for (const item of audible) {
     const node = el("audio"); node.controls = true; node.preload = "metadata"; node.src = mediaURL(item, card); media.push(node);
     const wrap = el("div", null, "media"); wrap.append(node); if (item.attribution || item.label) wrap.append(el("p", item.attribution || item.label, "caption")); box.append(wrap);
-    const analysis = el("div", null, "audio-analysis"), wave = el("canvas"), spectrum = el("canvas"); wave.setAttribute("aria-label", "Actual waveform"); spectrum.setAttribute("aria-label", "Playing spectrum"); analysis.append(wave, spectrum); box.append(analysis);
-    let samples, analyser, source, raf = 0, disposed = false, decodedBytes = 0, wavePage = null, waveRequest = null, waveTicket = 0;
-    const controller = new AbortController(), windowLabel = el("p", null, "caption"); analysis.append(windowLabel);
-    const loadNativeWaveform = async () => {
-      if (disposed || !Number.isFinite(node.duration) || node.duration <= 0) return;
-      const position = Math.min(node.currentTime, Math.max(0, node.duration - 1e-6)), startSeconds = Math.floor(position / 30) * 30, endSeconds = Math.min(node.duration, startSeconds + 30);
-      if (wavePage?.start === startSeconds && wavePage.complete || waveRequest?.start === startSeconds) return;
-      waveRequest?.controller.abort(); const own = { start: startSeconds, controller: new AbortController() }, ticket = ++waveTicket; waveRequest = own;
-      const bins = Math.min(4096, Math.max(128, Math.round(wave.clientWidth * devicePixelRatio))), rows = []; let startBin = 0, totalBins = bins;
-      try { do { const page = await rpc("mediaWaveform", { ...nativePin(card), object: item.previewObject || card.id, startSeconds, endSeconds, bins, startBin }, own.controller.signal);
-          if (disposed || ticket !== waveTicket) return; rows.push(...page.bins); totalBins = page.totalBins;
-          wavePage = { start: startSeconds, end: endSeconds, rows: rows.slice(), total: totalBins, complete: page.nextBin == null }; wave.hidden = false;
-          nativeWaveform(wave, rows, totalBins, (node.currentTime - startSeconds) / (endSeconds - startSeconds));
-          startBin = page.nextBin;
-        } while (startBin != null);
-        windowLabel.textContent = `${timeLabel(startSeconds)}–${timeLabel(endSeconds)} · Source waveform`;
-      } finally { if (waveRequest === own) waveRequest = null; }
+    const analysis = el("div", null, "audio-analysis"), wave = el("canvas"), spectrum = el("canvas");
+    wave.setAttribute("aria-label", "Actual waveform"); spectrum.setAttribute("aria-label", "Playing spectrum"); analysis.append(wave, spectrum); box.append(analysis);
+    const pcm = ["audio/wav", "audio/x-wav", "audio/wave"].includes(item.mime),
+      pin = nativePin({ ...card.handle, ...item, namespace: item.namespace || item.package || card.handle?.namespace }),
+      sourceObject = item.previewObject || card.id;
+    let samples, analyser, source, raf = 0, disposed = false, decodedBytes = 0, wavePage = null, waveRequest = null, waveTicket = 0, inspectEnabled = false;
+    const controller = new AbortController(), windowLabel = el("p", null, "caption"), binLabel = el("label","Inspected waveform bin"), bin = el("input"), binStats = el("output");
+    windowLabel.setAttribute("role","status");binStats.setAttribute("aria-live","polite");bin.type="range";bin.min=0;bin.step=1;binLabel.append(bin);
+    const geometry = () => Number.isFinite(node.duration)&&node.duration>0;
+    const describeBin = () => {
+      const row=wavePage?.rows[Number(bin.value)];
+      if(!row){binStats.textContent="";return;}
+      const actual=row.channels.map((channel,i)=>"Channel "+(i+1)+": min "+channel.min+", max "+channel.max+", RMS "+channel.rms).join("; ");
+      binStats.textContent="Samples "+row.startFrame+"–"+(row.endFrame-1)+" at "+wavePage.rate+" Hz. "+actual;
+      bin.setAttribute("aria-valuetext",timeLabel(row.startFrame/wavePage.rate)+" · sample "+row.startFrame);
     };
+    const seekAt = seconds => {
+      if(!geometry())return;
+      node.pause();node.currentTime=Math.max(0,Math.min(node.duration,seconds));
+      state.selection={...card.handle,time:node.currentTime};selectionCaption();
+    };
+    const seekBin = index => {
+      const entry=wavePage?.rows[index];if(!entry)return;
+      bin.value=index;describeBin();seekAt(entry.startFrame/wavePage.rate);
+    };
+    const jump = button("Seek to inspected sample interval",()=>seekBin(Number(bin.value)));
+    const controls = el("div",null,"view-controls");
+    const enabled = () => {
+      const admitted=!!wavePage&&!waveRequest;
+      bin.disabled=jump.disabled=!admitted;binLabel.hidden=jump.hidden=!admitted;
+      readWave.disabled=!geometry();
+    };
+    bin.oninput=describeBin;
+    const loadNativeWaveform = async () => {
+      if(disposed||!geometry()||!pcm||!inspectEnabled)return;
+      const duration=node.duration,position=Math.min(node.currentTime,Math.max(0,duration-1e-6)),
+        startSeconds=Math.floor(position/30)*30,endSeconds=Math.min(duration,startSeconds+30);
+      if(wavePage?.requestedStart===startSeconds||waveRequest?.start===startSeconds)return;
+      waveRequest?.controller.abort(); const own={start:startSeconds,controller:new AbortController()},ticket=++waveTicket;waveRequest=own;
+      wavePage=null;wave.hidden=true;binStats.textContent="";windowLabel.textContent="Reading actual source PCM samples…";enabled();
+      const bins=Math.min(4096,Math.max(128,Math.round(analysis.clientWidth*devicePixelRatio/2))),rows=[];
+      let cursor=0,total=null,rate=null,channels=null,first=null,last=null,nextFrame=null;
+      try{
+        for(;;){
+          const page=await rpc("mediaWaveform",{...pin,object:sourceObject,startSeconds,...(endSeconds<duration?{endSeconds}:{}),bins,startBin:cursor},own.controller.signal);
+          if(disposed||ticket!==waveTicket)return;
+          const {sampleRate,range}=page;
+          if(page.revision!==pin.revision||page.object!==sourceObject||page.resource!==item.resource||
+             !Number.isSafeInteger(sampleRate)||sampleRate<8000||sampleRate>384000||
+             !Number.isSafeInteger(page.channels)||page.channels<1||page.channels>8||
+             !Number.isSafeInteger(page.totalBins)||page.totalBins<1||page.totalBins>bins||
+             !Number.isSafeInteger(range?.startFrame)||!Number.isSafeInteger(range?.endFrame)||
+             range.startFrame!==startSeconds*sampleRate||range.endFrame<=range.startFrame||
+             endSeconds<duration&&range.endFrame!==endSeconds*sampleRate||!Array.isArray(page.bins)||!page.bins.length||
+             page.bins.length>page.totalBins-cursor)throw Error("The native waveform did not match the retained source sample window.");
+          if(total===null){total=page.totalBins;rate=sampleRate;channels=page.channels;first=range.startFrame;last=range.endFrame;nextFrame=first;}
+          else if(total!==page.totalBins||rate!==sampleRate||channels!==page.channels||first!==range.startFrame||last!==range.endFrame)
+            throw Error("The pinned waveform changed between pages.");
+          for(const row of page.bins){
+            if(row.index!==rows.length||row.startFrame!==nextFrame||!Number.isSafeInteger(row.endFrame)||row.endFrame<=nextFrame||row.endFrame>last||
+               !Array.isArray(row.channels)||row.channels.length!==channels||
+               row.channels.some(c=>![c.min,c.max,c.rms].every(Number.isFinite)||c.min>c.max||c.rms<0))
+              throw Error("Invalid native waveform bin or sample statistics.");
+            rows.push(row);nextFrame=row.endFrame;
+          }
+          if(page.nextBin==null)break;
+          if(page.nextBin!==rows.length||page.nextBin<=cursor||page.nextBin>=total)throw Error("The waveform cursor did not advance exactly.");
+          cursor=page.nextBin;
+        }
+        if(rows.length!==total||nextFrame!==last)throw Error("The exact source waveform window is incomplete.");
+        const start=first/rate,end=last/rate;
+        wavePage={requestedStart:startSeconds,start,end,rows,total,rate};wave.hidden=false;
+        nativeWaveform(wave,rows,total,(node.currentTime-start)/(end-start));
+        bin.max=total-1;bin.value=Math.max(0,rows.findIndex(row=>node.currentTime*rate>=row.startFrame&&node.currentTime*rate<row.endFrame));
+        describeBin();windowLabel.textContent=`${timeLabel(start)}–${timeLabel(end)} · Source waveform`;
+      }catch(problem){
+        if(!disposed&&ticket===waveTicket&&problem.name!=="AbortError")windowLabel.textContent=problem.message;
+      }finally{if(waveRequest===own){waveRequest=null;if(!disposed)enabled();}}
+    };
+    const readWave=button("Read source waveform without playing",async()=>{inspectEnabled=true;await loadNativeWaveform();});
+    if(pcm){controls.append(readWave,binLabel,jump,binStats);analysis.append(controls);node.addEventListener("loadedmetadata",enabled);node.addEventListener("durationchange",enabled);enabled();}
+    analysis.append(windowLabel);
     const draw = () => { if (disposed || !analyser) return; const bins = new Uint8Array(analyser.frequencyBinCount); analyser.getByteFrequencyData(bins);
       const w = spectrum.width = Math.max(300, spectrum.clientWidth * devicePixelRatio), h = spectrum.height = 110 * devicePixelRatio, c = spectrum.getContext("2d"); c.clearRect(0, 0, w, h); c.fillStyle = "#8ab2b8";
       for (let x = 0; x < w; x += 3) { const bin = Math.min(bins.length - 1, Math.floor(Math.exp(x / w * Math.log(bins.length)) - 1)), a = bins[bin] / 255; c.fillRect(x, h * (1 - a), 2, h * a); } if (!node.paused) raf = requestAnimationFrame(draw); };
     node.addEventListener("play", async () => { try { audioContext ||= new (window.AudioContext || window.webkitAudioContext)(); await audioContext.resume(); if (disposed) return;
       if (!analyser) { analyser = audioContext.createAnalyser(); analyser.fftSize = 2048; source = audioContext.createMediaElementSource(node); source.connect(analyser); analyser.connect(audioContext.destination); }
-      if (["audio/wav", "audio/x-wav", "audio/wave"].includes(item.mime)) { await loadNativeWaveform(); }
+      if (pcm) { inspectEnabled=true;await loadNativeWaveform(); }
       else if (!samples && !decodedBytes) { const maximum = card.native.analysisByteBudget || 32 * 1024 * 1024, size = item.bytes || item.size;
         if (Number.isFinite(size) && size <= maximum) { const response = await fetch(node.src, { signal: controller.signal }); if (!response.ok) throw new Error("Audio samples are unavailable.");
           const declared = Number(response.headers.get("Content-Length")); if (!Number.isFinite(declared) || declared <= 0 || declared > maximum) throw new Error("The waveform projection exceeds this view's declared memory allowance.");
@@ -721,9 +785,19 @@ async function audioView(card, expanded) {
           decodedBytes = total; const buffer = await audioContext.decodeAudioData(bytes.buffer); if (!disposed) { samples = buffer.getChannelData(0); waveform(wave, samples); }
         } else { decodedBytes = -1; wave.hidden = true; }
       } draw(); } catch (reason) { if (reason.name !== "AbortError") error(reason); } });
-    node.addEventListener("timeupdate", () => { if (wavePage) { nativeWaveform(wave, wavePage.rows, wavePage.total, (node.currentTime - wavePage.start) / (wavePage.end - wavePage.start)); if (node.currentTime < wavePage.start || node.currentTime >= wavePage.end) loadNativeWaveform().catch(reason => { if (reason.name !== "AbortError") error(reason); }); }
-      else if (samples && node.duration) waveform(wave, samples, node.currentTime / node.duration); });
-    wave.onclick = e => { if (!node.duration) return; const r = wave.getBoundingClientRect(), fraction = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); node.currentTime = wavePage ? wavePage.start + fraction * (wavePage.end - wavePage.start) : fraction * node.duration; state.selection = { ...card.handle, time: node.currentTime }; selectionCaption(); };
+    node.addEventListener("timeupdate",()=>{
+      if(wavePage){
+        nativeWaveform(wave,wavePage.rows,wavePage.total,(node.currentTime-wavePage.start)/(wavePage.end-wavePage.start));
+        if(node.currentTime<wavePage.start||node.currentTime>=wavePage.end)loadNativeWaveform();
+      }else if(samples&&geometry())waveform(wave,samples,node.currentTime/node.duration);
+    });
+    wave.onclick=e=>{
+      if(!geometry())return;
+      const rect=wave.getBoundingClientRect();if(!rect.width)return;
+      const fraction=Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width));
+      if(wavePage)seekBin(Math.min(wavePage.total-1,Math.floor(fraction*wavePage.total)));
+      else if(!pcm&&samples)seekAt(fraction*node.duration);
+    };
     retain(() => { disposed = true; controller.abort(); waveRequest?.controller.abort(); cancelAnimationFrame(raf); node.pause(); source?.disconnect(); analyser?.disconnect(); samples = null; wavePage = null; }, expanded, card.viewScope);
   }
   if (!media.length) unavailable(box, "No playable audio is available in this revision.");
