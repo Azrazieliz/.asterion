@@ -687,7 +687,8 @@ mod tests{
             "frameClockDigest":original["native"]["frameClockDigest"]});
         let mut counted=CountedMovie{bytes:&bytes,packets:&packets,observed:vec![0;3]};
         let selected=decode_packet_window(&program,&mut counted,&sha,&mut Budget::new(1<<24,1<<24),&cancel)?;
-        assert_eq!(counted.observed,vec![8,8,packets[2].1]);
+        // Complete bounded container checks read each original span; only the chosen raster decodes.
+        assert_eq!(counted.observed,vec![packets[0].1,packets[1].1,packets[2].1]);
         for key in ["frames","positions","durations","sourceSha256"]{assert_eq!(selected[key],legacy[key]);}
         for key in ["source","sourceShape","frameClockDigest","conditioning","clockWindow"]{
             assert_eq!(selected["native"][key],legacy["native"][key]);
@@ -698,8 +699,27 @@ mod tests{
         assert!(decode(&wrong,&mut SliceSource(&bytes)).is_err());
         let mut wrong=program.clone();wrong["observedWindowSource"]["frameCount"]=json!(2);
         assert!(decode(&wrong,&mut SliceSource(&bytes)).is_err());
-        let mut wrong=program;wrong["maximumPixels"]=json!(1);
+        let mut wrong=program.clone();wrong["maximumPixels"]=json!(1);
         assert!(decode(&wrong,&mut SliceSource(&bytes)).is_err());
+
+        let mut forged=bytes.clone();
+        let skipped=packets[0].0;
+        forged[skipped+16..skipped+20].copy_from_slice(&2u32.to_be_bytes());
+        let crc=checksum(b"IHDR",&forged[skipped+16..skipped+29],&mut Budget::new(1<<24,1<<24),&cancel)?;
+        forged[skipped+29..skipped+33].copy_from_slice(&crc.to_be_bytes());
+        let forged_sha=format!("{:x}",Sha256::digest(&forged));
+        let mut wrong=program;
+        wrong["observedWindowSource"]["sourceSha256"]=json!(forged_sha);
+        let error=decode_packet_window(&wrong,&mut SliceSource(&forged),&forged_sha,
+            &mut Budget::new(1<<24,1<<24),&cancel).unwrap_err();
+        assert!(error.to_string().contains("coded picture differs"));
+
+        forged[skipped+29]^=1;
+        let forged_sha=format!("{:x}",Sha256::digest(&forged));
+        wrong["observedWindowSource"]["sourceSha256"]=json!(forged_sha);
+        let error=decode_packet_window(&wrong,&mut SliceSource(&forged),&forged_sha,
+            &mut Budget::new(1<<24,1<<24),&cancel).unwrap_err();
+        assert!(error.to_string().contains("actual PNG source checksum"));
         Ok(())
     }
 

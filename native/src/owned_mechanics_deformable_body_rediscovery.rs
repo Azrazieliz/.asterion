@@ -13,7 +13,7 @@ struct Candidate{fraction:f64,distance:f64,corner:usize,weight:Vector}
 pub(in super::super) fn enrolled(inputs:&Value)->bool{
     super::super::optional(&inputs["collisionGeometry"],SOURCE).is_some()
 }
-fn predict(inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<f64>,Vec<f64>,Vec<f64>,f64,f64)>{
+fn predict(inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<f64>,Vec<f64>,Vec<f64>,f64,f64,&'static str)>{
     let n=rows(&inputs["state"]["coordinates"],"E_SHAPE: actual incoming deformable-contact phase")?.len();
     let mut read=|field:&str|super::super::vector(&inputs["state"][field],n,b);
     let q=read("coordinates")?;let v=read("velocity")?;
@@ -21,18 +21,34 @@ fn predict(inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Ve
     if n==0||dt<=0.||!((time+dt).is_finite())||damping<0.||!((damping*dt).is_finite()){
         return Err("E_CLOCK: finite incoming actual garment/body step for swept rediscovery".into());
     }
-    let initial=expression::State{coordinates:&q,velocity:&v,time:Some(time)};
-    let drift=b.with_live_scope(|b|{
-        let metric=super::super::metric::Metric::parse(inputs,initial,program,b,c)?;
-        let force=super::super::metric::forces(inputs,initial,program,b,c)?;
-        metric.inverse(&force,b,c)
+    use super::super::{affine_time::ForceLaw,metric};
+    let (z,p,law)=b.with_live_scope(|b|->Result<(Vec<f64>,Vec<f64>,&'static str)>{
+        // Use the physical contact-free target that motivates this same
+        // XPBD step, not a second start-time inertia/force interpretation.
+        // The actual constrained solve and its geometry still decide.
+        let endpoint=expression::State{coordinates:&q,velocity:&v,time:Some(time+dt)};
+        let kinetic=metric::Metric::parse(inputs,endpoint,program,b,c)?;
+        b.reserve(bytes(n,16)?)?;
+        if let Some(affine)=ForceLaw::read(inputs,program,n,damping,b,c)?{
+            let initial=expression::State{coordinates:&q,velocity:&v,time:Some(time)};
+            let force=metric::forces(inputs,initial,program,b,c)?;
+            let start=kinetic.inverse(&force,b,c)?;let jerk=kinetic.inverse(&affine.slope,b,c)?;
+            let p=(0..n).map(|i|v[i]+dt*(start[i]+0.5*dt*jerk[i])).collect::<Vec<_>>();
+            let z=(0..n).map(|i|q[i]+dt*(v[i]+dt*(0.5*start[i]+dt/6.*jerk[i]))).collect::<Vec<_>>();
+            return Ok((z,p,"original-affine-time-unconstrained-cubic"));
+        }
+        let mut force=metric::forces(inputs,endpoint,program,b,c)?;
+        for (f,inertial) in force.iter_mut().zip(&kinetic.inertial){
+            b.charge(4,c)?;*f-=inertial;
+        }
+        let drift=kinetic.inverse(&force,b,c)?;
+        let factor=libm::exp(-damping*dt);
+        let p=v.iter().zip(&drift).map(|(&v,&a)|factor*v+dt*a).collect::<Vec<_>>();
+        let z=q.iter().zip(&p).map(|(&q,&v)|q+dt*v).collect::<Vec<_>>();
+        Ok((z,p,"original-kinetic-first-free-iterate"))
     })?;
-    b.reserve(bytes(n,24)?)?;
-    let factor=libm::exp(-damping*dt);
-    let p=v.iter().zip(&drift).map(|(&v,&a)|factor*v+dt*a).collect::<Vec<_>>();
-    let z=q.iter().zip(&p).map(|(&q,&v)|q+dt*v).collect::<Vec<_>>();
     if p.iter().chain(&z).any(|x|!x.is_finite()){return Err("E_NUMERIC: finite actual rest/drive swept predictor".into());}
-    b.release(bytes(n,8)?);Ok((q,v,z,p,time,dt))
+    b.reserve(bytes(n,16)?)?;Ok((q,v,z,p,time,dt,law))
 }
 fn at(u:f64,path:&Path<'_>,coordinate:&mut [f64],velocity:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
     b.charge(bytes(coordinate.len(),48)?,c)?;
@@ -161,7 +177,7 @@ pub(in super::super) fn prepare(inputs:&Value,program:&Value,b:&mut Budget,c:&At
         let limit=size(&authority["maximumConstraints"])?;
         if profiles.is_empty()||authored.is_empty()||authored.len()>limit{return Err("E_SCOPE: complete bounded original XPBD objective and swept contact enrollment".into());}
         let already=signed_pairs(authored,b,c)?;
-        let (q,v,z,p,time,dt)=predict(inputs,program,b,c)?;
+        let (q,v,z,p,time,dt,predictor_law)=predict(inputs,program,b,c)?;
         let cubic=match inputs["trajectory"]["interpolation"].as_str(){
             Some("cubic-hermite")=>true,Some("linear")=>false,_=>return Err("E_TYPE: actual swept material clock interpolation".into())};
         let path=Path{previous:&q,previous_velocity:&v,current:&z,current_velocity:&p,dt,cubic};
@@ -266,7 +282,7 @@ pub(in super::super) fn prepare(inputs:&Value,program:&Value,b:&mut Budget,c:&At
             if key!="constraints"{b.reserve(128)?;expanded.insert(key.clone(),copy(value,b,c)?);}
         }
         expanded.insert("constraints".into(),Value::Array(admitted));
-        let mut receipt=json!({"schema":"asterion.native-swept-garment-body-contact-result/1","wholePredictorClock":[0.,1.],
+        let mut receipt=json!({"schema":"asterion.native-swept-garment-body-contact-result/1","wholePredictorClock":[0.,1.],"predictorLaw":predictor_law,
             "scope":"original interval predictor union nominates finite constraints; actual XPBD path separately verified",
             "contactFrame":"actual source world body triangle","frictionComputed":false,"predictorCertifiedAsActualTrajectory":false});
         receipt.as_object_mut().ok_or("E_INVARIANT: actual moving garment contact receipt")?.insert("scopedNominations".into(),Value::Array(receipts));
@@ -279,6 +295,33 @@ pub(in super::super) fn prepare(inputs:&Value,program:&Value,b:&mut Budget,c:&At
 #[cfg(test)]
 mod future_migration {
     use super::*;
+    #[test]
+    fn original_configuration_inertia_moves_the_actual_swept_garment_candidate_envelope()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let program=json!({"maximumExpressionDepth":12,"maximumExpressionNodes":128});
+        let inputs=json!({"time":1.,"dt":1.,"damping":0.,"state":{"coordinates":[0.],"velocity":[1.]},
+            "forces":[5.],"massMatrix":{"entries":[[
+                {"op":"add","args":[{"op":"constant","value":2.},{"op":"time"}]}]]}});
+        let (q,v,z,p,time,dt,law)=predict(&inputs,&program,&mut b,&cancel)?;
+        // M(2)=4 and dM/dt * v = 1; the actual nominal free endpoint
+        // reaches x=2, not the old start-force/inertia endpoint 8/3.
+        assert_eq!((z[0],p[0],law),(2.,2.,"original-kinetic-first-free-iterate"));
+        let path=Path{previous:&q,previous_velocity:&v,current:&z,current_velocity:&p,dt,cubic:false};
+        let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world",
+            "vertices":[
+                {"id":0,"source":{"component":"cloth","vertex":0},"position":[{"op":"coordinate","index":0},0.,0.]},
+                {"id":1,"source":{"component":"cloth","vertex":1},"position":[0.,1.,0.]},
+                {"id":2,"source":{"component":"cloth","vertex":2},"position":[0.,0.,1.]}],
+            "triangles":[{"id":"cloth","source":{"component":"cloth","triangle":0},"vertices":[0,1,2],"thickness":0.}],
+            "surfacePhysics":{"cloth":{"domain":"surface","thickness":0.}}});
+        let geometry=Geometry::read(&geometry,&mut b,&cancel)?;
+        let poses=material_poses(&geometry,&BTreeSet::from(["cloth"]),&path,time,3,&program,&mut b,&cancel)?;
+        let observed=&poses[&("cloth",0)];
+        assert_eq!(observed.samples[2],[2.,0.,0.]);
+        assert!(observed.bounds.hi[0]>=2.&&observed.bounds.hi[0]<8./3.);
+        Ok(())
+    }
+
     fn migration_fixture()->Result<(Value,Value,Value,Value,Value,Value)>{
         let (mut scene,mut geometry,mut rest,mut materials,mut program,mut inputs)=super::super::future_workflow::fixture();
         let body=[[0.,0.,0.],[0.5,0.,0.],[0.,1.,0.],[0.8125,0.,0.],[1.8125,0.,0.],[0.8125,1.,0.]];

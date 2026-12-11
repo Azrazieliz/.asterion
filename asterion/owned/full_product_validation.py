@@ -128,7 +128,7 @@ class FullProductValidation:
     actual NativeExperimentSession backed by the existing C-ABI host.
     """
     def __init__(self, plan, *, task_reader, session_factory, instruments, journal,
-                 output_authorities=None, scratch_root=None, process_host=None):
+                 output_authorities=None, scratch_root=None, process_host=None, d19_cutovers=None):
         if not isinstance(plan, CompleteProductPlan):
             fail("incomplete_validation", "The complete checkpoint scope must be frozen before execution")
         self.plan, self.task_reader, self.session_factory = plan, task_reader, session_factory
@@ -138,6 +138,7 @@ class FullProductValidation:
         if process_host is not None and not isinstance(process_host, ProcessTrialHost):
             fail("incompatible_host", "Independent process observations require their actual protected process host")
         self.process_host = process_host
+        self.d19_cutovers = {key:dict(value) for key,value in (d19_cutovers or {}).items()}
         # The independent journal's host-owned sibling is its durable
         # conventional evidence store, never a path supplied by a candidate.
         self.trial_store = RetainedTrialStore(self.journal)
@@ -252,6 +253,13 @@ class FullProductValidation:
                             or ((binding is not None)!=(isinstance(enrolled,dict)))
                             or (binding is not None and any(binding[key]!=enrolled.get(key) for key in ("guard","sources")))):
                         fail("invalid_validation","Normal D08 requires the exact sealed original native authority and authorized edit guard")
+                d19_protected=None
+                if "D19" in frozen.get("fixtures",()):
+                    from .wp04_d19_qualification import SCHEMA as D19_QUALIFICATION
+                    from .d19_protected_gate_join import require_frozen_cutovers
+                    if request.get("wp04Qualification")!=D19_QUALIFICATION or identity not in self.d19_cutovers:
+                        fail("incomplete_validation","D19 normal acceptance needs both independently enrolled protected rejected forks")
+                    d19_protected=require_frozen_cutovers(task["truth"])
                 if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D19":
                     from .wp04_d19_qualification import SCHEMA as D19_SCHEMA
                     bound=request["wp04Scenario"].get("d19_attachments") is not None
@@ -625,6 +633,9 @@ class FullProductValidation:
                                     fail("invalid_observation", "An actual artifact cannot impersonate the independent worked observer")
                                 measured = observe_worked_scenario(wp04_scenario["fixture"], result.native_state, decoded.records, budget,
                                     truth=task["truth"],sources=result.sources)
+                                if d19_protected is not None:
+                                    from .d19_protected_gate_join import observe_join
+                                    measured["protectedCutover"]=observe_join(self.d19_cutovers[identity],d19_protected,measured,budget,grants)
                                 observer_owner = lifetime.enter_context(MemoryOwner(budget))
                                 observer_owner.claim(measured)
                                 decoded.records[observer_key] = measured

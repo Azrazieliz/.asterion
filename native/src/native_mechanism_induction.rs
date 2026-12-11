@@ -11,6 +11,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_abstraction.rs"]mod abstraction;
 #[path="native_mechanism_composition.rs"]mod composition;
 #[path="native_mechanism_row_laws.rs"]mod row_laws;
+#[path="native_mechanism_affine.rs"]mod affine;
 
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
@@ -450,6 +451,7 @@ fn switch_laws(ins:&[Field<'_>],samples:&[Sample<'_>],target:&[f64],base:&[(Valu
     Ok((result,searched))
 }
 fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
+    if let Some(actual)=affine::hypothesis(out,ins,samples,budget)?{return Ok(actual);}
     let target=samples.iter().map(|s|numeric(typed(s.output,out)?)).collect::<Result<Vec<_>>>()?;
     let varying=target.iter().zip(samples).filter(|(_,s)|!s.selection).map(|(v,_)|*v).collect::<Vec<_>>();
     let variable=varying.iter().any(|v|*v!=varying[0]);
@@ -1452,7 +1454,13 @@ fn check_discovered_term(value:&Value,budget:&mut Budget<'_>,depth:u32)->Result<
         Value::Object(fields)=>{
             if let Some(op)=fields.get("op").and_then(Value::as_str){
                 if op=="const"{return Ok(());}
-                if !matches!(op,"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
+                if op=="assert"&&(fields.len()!=4||value["code"]!=affine::GUARD){
+                    return Err("E_PERMISSION: retained induction can use only its admitted affine applicability guard".into());
+                }
+                if op=="linear.solve"&&(fields.len()!=4||value["pivotTolerance"]!=1e-10){
+                    return Err("E_PERMISSION: retained affine induction must use the exact guarded pure solve".into());
+                }
+                if !matches!(op,"linear.solve"|"assert"|"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
                     "arithmetic"|"map"|"filter"|"fold"|"concat"|"let"|"length"|"sort"|"unique"|"group"|"at"){
                     return Err("E_PERMISSION: retained induction expression is outside the native discovery grammar".into());
                 }
@@ -1720,10 +1728,20 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     for s in &samples{if !shape_matches(first,s.output,"",&laws,budget,0)?{
         return Err("E_UNIDENTIFIED: changing output topology lacks an observed structural law".into());
     }}
-    let mut used=BTreeSet::new();let body=assemble(first,"",&laws,&mut used,budget,0)?;
+    let mut used=BTreeSet::new();
+    let shared=affine::share(&outs,&laws,budget)?;
+    let joint=shared.is_some();
+    let body=if let Some((inner,mut shell))=shared{
+        let body=assemble(first,"",&inner,&mut used,budget,0)?;
+        *shell.pointer_mut("/body/value/body").ok_or("E_INTEGRITY: actual joint affine body")?=body;
+        shell
+    }else{assemble(first,"",&laws,&mut used,budget,0)?};
     if used.len()!=laws.len(){return Err("E_EVIDENCE: overlapping or unused measured output fields".into());}
     let original=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body});
-    let (compact,functions,mut abstractions)=abstraction::mine(&laws,&outs,&ins,budget)?;
+    let (compact,functions,mut abstractions)=if joint{
+        (BTreeMap::new(),json!({}),json!({"state":"typed-shared-affine-hypothesis",
+            "factorizationPerformedOncePerInvocation":true,"independentCostReviewRequired":true}))
+    }else{abstraction::mine(&laws,&outs,&ins,budget)?};
     let mut result=original.clone();
     if functions.as_object().is_some_and(|m|!m.is_empty()){
         let mut compact_used=BTreeSet::new();
@@ -1796,7 +1814,8 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
                     "outputDigest":operative::digest("induced-mechanism-replay",&value)?,"baselineOutputDigest":baseline,"outputChanged":operative::digest("induced-mechanism-replay",&value)?!=baseline}));}
                 else{interventions.push(json!({"inputPath":f.path,"state":"unresolved-output-constraint","anchor":anchor.id,"donor":donor.id}));}
             },
-            Err(error)if error.to_string().starts_with("E_NUMERIC")||error.to_string().starts_with("E_RANGE")=>
+            Err(error)if error.to_string().starts_with("E_NUMERIC")||error.to_string().starts_with("E_RANGE")||
+                joint&&super::owned_predicate_marker(error.as_ref())==Some(affine::GUARD)=>
                 interventions.push(json!({"inputPath":f.path,"state":"unresolved-numeric-domain","anchor":anchor.id,"donor":donor.id})),
             Err(error)=>return Err(error),
         }

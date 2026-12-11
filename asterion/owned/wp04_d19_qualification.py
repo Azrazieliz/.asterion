@@ -100,7 +100,7 @@ def _metric(observable,checks,policy,max_input_bytes):
 
 
 def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference,adverse_role,adverse_error,
-                       equation_tolerances,export_policy,max_input_bytes):
+                       equation_tolerances,export_policy,max_input_bytes,protected_cutovers=None):
     _scope(sources)
     if (not valid_export(operation) or not operation.startswith("animation.d19-hinge-transform/")
             or not isinstance(attachments,dict) or set(attachments)!=set(ATTACHMENTS)):
@@ -164,9 +164,13 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
               "adverseTemplate":deepcopy(stages["adverse"][0]["request"]),
               "angleCertificate":angle,
               "angleTemplates":{stage:deepcopy(stages[stage][0]["request"]) for stage in ANGLE_PAIRS},
+              "knownDriver":known["driver"],
               "knownBatchPoints":[list(row) for row in _KNOWN_BATCH],
               "positionTolerance":reference["maximumPositionError"],"velocityTolerance":reference["maximumVelocityError"],
               "equationTolerances":deepcopy(equation_tolerances)}
+    if protected_cutovers is not None:
+        from .d19_protected_gate_join import KEY,freeze_cutovers
+        enrolled[KEY]=freeze_cutovers(protected_cutovers,sources,known["driver"])
     checks={
         "compatible_replacement":[_assert("/actualSignedMechanismReplacement/actualNativeDispatchComparisons","equal",literal=4),
                                   _assert("/actualD19FixedNumericalCertificate","equal",literal=FIXED_CERTIFICATE),
@@ -190,6 +194,19 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
                    _assert("/actualNearLimitAccepted","equal",literal=2),
                    _assert("/actualOutOfRangeRejected","equal",literal=2),
                    _assert("/angleCasesPreservePredecessor","equal",literal=True)]}
+    # Full D19 sealing requires the appended protected effects predicates.
+    from .d19_protected_gate_join import KEY,MODES,SCHEMA as JOIN_SCHEMA
+    if protected_cutovers is not None:
+        checks["effects"].extend([_assert("/protectedCutover/schema","equal",literal=JOIN_SCHEMA),
+            _assert("/protectedCutover/role","equal",truth="/"+KEY+"/retainedRole")])
+        for mode in MODES:
+            base="/protectedCutover/forks/"+mode
+            truth="/"+KEY+"/forks/"+mode
+            checks["effects"].extend([_assert(base+"/reviewDigest","equal",truth=truth+"/reviewDigest"),
+                                      _assert(base+"/candidate","equal",truth=truth+"/candidate/revision"),
+                                      _assert(base+"/operationalRevision","equal",truth="/"+KEY+"/predecessor/revision")])
+        checks["effects"].append({"actual":"/protectedCutover/forks/role/actualPredecessorRoleDigest",
+                                      "otherActual":"/protectedCutover/forks/fidelity/actualPredecessorRoleDigest","relation":"equal"})
     instruments=[_metric(observable,rows,export_policy,max_input_bytes) for observable,rows in checks.items()]
     equations=compile_worked_fixture("D19",selectors={name:ROOT+"/"+name for name in
         ("retargeted_tip_metres","retargeted_tip_velocity_metres_per_second")},tolerances=equation_tolerances,
@@ -368,6 +385,8 @@ def observe_d19_enrollment(native,report,enrolled,budget):
 
 
 def seal_d19_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
+    from .d19_protected_gate_join import require_frozen_cutovers
+    require_frozen_cutovers(compiled["truth"])
     metrics=set(METRICS.values())|set(EQUATIONS)
     if (compiled.get("schema")!=SCHEMA or not evidence or
             not all(isinstance(value,str) and value for value in (identity,independent_group,stratum))
@@ -399,6 +418,8 @@ def d19_measurement_input(task,frozen,observed):
     report=observed.conventional.get(OUTPUT)
     if not isinstance(report,dict) or not report.get("actualNativeSignedScope") or not report.get("actualUnfamiliarSource"):
         _fail("independently observed exact old/new E04 and original/unfamiliar K06 actual compatibility is absent")
+    from .d19_protected_gate_join import require_frozen_cutovers, require_join
+    require_join(require_frozen_cutovers(task["truth"]),report.get("protectedCutover"))
     scoped={**task,"request":{"qualification":SCHEMA,"fullRequestDigest":frozen["requestDigest"],
                              "fullTruthDigest":frozen["truthDigest"]},
             "truth":{"worked":task["truth"]["worked"],

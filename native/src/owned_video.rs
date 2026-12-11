@@ -384,11 +384,14 @@ fn ivf_packets(bytes:&[u8],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(V
     Ok((packets,json!({"container":"ivf","codec":"vp8","rate":rate,"scale":scale,"sampleExtent":[width,height],"pixelSpace":"coded-square-pixel-raster"})))
 }
 
+fn png_crc_update(crc:&mut u32,bytes:&[u8]){
+    for &byte in bytes{*crc^=u32::from(byte);for _ in 0..8{*crc=(*crc>>1)^(0xedb8_8320u32.wrapping_mul(*crc&1));}}
+}
 fn checksum(kind:&[u8;4],data:&[u8],b:&mut Budget,c:&AtomicBool)->Result<u32>{
     let mut crc=0xffff_ffffu32;
     for section in std::iter::once(kind.as_slice()).chain(data.chunks(65536)){
         b.charge(u64::try_from(section.len())?.checked_mul(8).ok_or("E_LIMIT: actual PNG checksum work")?,c)?;
-        for byte in section{crc^=u32::from(*byte);for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32.wrapping_mul(crc&1));}}
+        png_crc_update(&mut crc,section);
     }Ok(!crc)
 }
 fn png_chunk(out:&mut Vec<u8>,kind:&[u8;4],data:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -400,18 +403,93 @@ fn sha256(bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<String>{
     let mut hash=Sha256::new();for chunk in bytes.chunks(65536){b.charge(chunk.len()as u64,c)?;hash.update(chunk);}Ok(format!("{:x}",hash.finalize()))
 }
 
+/// Keep each packet and nested metadata region inside its proved source span.
+struct VideoByteRange<'a,S>{source:&'a mut S,start:usize,length:usize}
+impl<'a,S:ImageByteSource> VideoByteRange<'a,S>{
+    fn new(source:&'a mut S,start:usize,length:usize)->Result<Self>{
+        if start.checked_add(length).is_none_or(|end|end>source.len()){return Err("E_TRUNCATED: original video subrange".into());}
+        Ok(Self{source,start,length})
+    }
+}
+impl<S:ImageByteSource> ImageByteSource for VideoByteRange<'_,S>{
+    fn len(&self)->usize{self.length}
+    fn read_at(&mut self,at:usize,out:&mut[u8])->Result<()>{
+        if at.checked_add(out.len()).is_none_or(|end|end>self.length){return Err("E_TRUNCATED: bounded original video subrange".into());}
+        self.source.read_at(self.start+at,out)
+    }
+}
+fn range_orientation(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<u16>{
+    let skip=if source.len()>=6&&packet_window::exact::<6>(source,0,b,c)?==*b"Exif\0\0"{6}else{0};
+    let header=packet_window::exact::<8>(source,skip,b,c)?;
+    let little=match &header[..2]{b"II"=>true,b"MM"=>false,_=>return Err("E_TYPE: actual EXIF byte order".into())};
+    let short=|bytes:[u8;2]|if little{u16::from_le_bytes(bytes)}else{u16::from_be_bytes(bytes)};
+    let long=|bytes:[u8;4]|if little{u32::from_le_bytes(bytes)}else{u32::from_be_bytes(bytes)};
+    if short(header[2..4].try_into()?)!=42{return Err("E_TYPE: actual EXIF TIFF identity".into());}
+    let start=skip.checked_add(usize::try_from(long(header[4..8].try_into()?))?).ok_or("E_LIMIT: EXIF entry start")?;
+    let count=usize::from(short(packet_window::exact::<2>(source,start,b,c)?));
+    let first=start.checked_add(2).ok_or("E_LIMIT: EXIF entry start")?;
+    let end=offset(first,count,12)?;
+    if end.checked_add(4).is_none_or(|end|end>source.len()){return Err("E_TRUNCATED: EXIF entries".into());}
+    let mut result=None;
+    for index in 0..count{
+        let row=packet_window::exact::<12>(source,offset(first,index,12)?,b,c)?;
+        if short(row[..2].try_into()?)==0x112{
+            if result.is_some()||short(row[2..4].try_into()?)!=3||long(row[4..8].try_into()?)!=1{return Err("E_TYPE: unique actual EXIF orientation".into());}
+            let value=short(row[8..10].try_into()?);
+            if !(1..=8).contains(&value){return Err("E_TYPE: actual EXIF orientation domain".into());}
+            result=Some(value);
+        }
+    }
+    Ok(result.unwrap_or(1))
+}
 fn orientation(raw:&[u8],b:&mut Budget,c:&AtomicBool)->Result<u16>{
-    let bytes=if raw.starts_with(b"Exif\0\0"){&raw[6..]}else{raw};
-    let little=match span(bytes,0,2)?{b"II"=>true,b"MM"=>false,_=>return Err("E_TYPE: actual EXIF byte order".into())};
-    let short=|start|->Result<u16>{Ok(if little{le16(bytes,start)?}else{u16::from_be_bytes(span(bytes,start,2)?.try_into()?)})};
-    let long=|start|->Result<u32>{if little{le32(bytes,start)}else{be32(bytes,start)}};
-    if short(2)?!=42{return Err("E_TYPE: actual EXIF TIFF identity".into());}
-    let start=usize::try_from(long(4)?)?;let count=usize::from(short(start)?);let end=offset(start.checked_add(2).ok_or("E_LIMIT: EXIF entry start")?,count,12)?;
-    span(bytes,end,4)?;let mut result=None;
-    for index in 0..count{b.charge(1,c)?;let row=offset(start+2,index,12)?;if short(row)?==0x112{
-        if result.is_some()||short(row+2)?!=3||long(row+4)?!=1{return Err("E_TYPE: unique actual EXIF orientation".into());}
-        let value=short(row+8)?;if !(1..=8).contains(&value){return Err("E_TYPE: actual EXIF orientation domain".into());}result=Some(value);
-    }}Ok(result.unwrap_or(1))
+    range_orientation(&mut SliceSource(raw),b,c)
+}
+/// Check the same complete PNG container and geometry as full decode, but
+/// never materialize compressed packet contents or interpret their entropy.
+fn png_frame_header(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<(u32,u32,u16)>{
+    b.with_live_scope(|b|{
+        const CHECKSUM_BLOCK:usize=8192;
+        b.reserve(CHECKSUM_BLOCK as u64)?;
+        if packet_window::exact::<8>(source,0,b,c)?!=*b"\x89PNG\r\n\x1a\n"{return Err("E_TYPE: actual PNG signature".into());}
+        let mut scratch=[0u8;CHECKSUM_BLOCK];
+        let mut at=8usize;let mut actual=None;let mut exif=None;
+        while at<source.len(){
+            let chunk=packet_window::exact::<8>(source,at,b,c)?;
+            let size=usize::try_from(be32(&chunk,0)?)?;let kind:[u8;4]=chunk[4..].try_into()?;
+            let start=at.checked_add(8).ok_or("E_LIMIT: PNG header offset")?;
+            let end=start.checked_add(size).ok_or("E_LIMIT: PNG payload extent")?;
+            at=end.checked_add(4).filter(|end|*end<=source.len()).ok_or("E_TRUNCATED: bounded PNG chunk extent")?;
+            let mut crc=0xffff_ffffu32;
+            b.charge(32,c)?;png_crc_update(&mut crc,&kind);
+            let mut pos=start;
+            while pos<end{
+                let n=scratch.len().min(end-pos);
+                b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: actual PNG checksum work")?,c)?;
+                source.read_at(pos,&mut scratch[..n])?;
+                png_crc_update(&mut crc,&scratch[..n]);pos+=n;
+            }
+            if (!crc)!=u32::from_be_bytes(packet_window::exact::<4>(source,end,b,c)?){return Err("E_INTEGRITY: actual PNG source checksum".into());}
+            match &kind{
+                b"IHDR"=>{
+                    if actual.is_some()||size!=13||start!=16{return Err("E_TYPE: unique first PNG image header".into());}
+                    actual=Some((be32(&scratch[..13],0)?,be32(&scratch[..13],4)?));
+                },
+                b"eXIf"=>{
+                    if exif.is_some(){return Err("E_CONFLICT: actual PNG orientation sources".into());}
+                    exif=Some(range_orientation(&mut VideoByteRange::new(source,start,size)?,b,c)?);
+                },
+                b"acTL"=>return Err("E_CAPABILITY: a scheduled frame cannot hide a separate animated PNG timeline".into()),
+                b"IEND"=>{
+                    if size!=0||at!=source.len(){return Err("E_TYPE: complete PNG terminal extent".into());}
+                    let(w,h)=actual.filter(|(w,h)|*w>0&&*h>0).ok_or("E_TYPE: actual coded image dimensions")?;
+                    return Ok((w,h,exif.unwrap_or(1)));
+                },
+                _=>{},
+            }
+        }
+        Err("E_TRUNCATED: complete PNG image".into())
+    })
 }
 
 /// Read only bounded container fields before a generic codec can allocate its
@@ -420,22 +498,7 @@ fn orientation(raw:&[u8],b:&mut Budget,c:&AtomicBool)->Result<u16>{
 fn image_header(raw:&[u8],format:image::ImageFormat,b:&mut Budget,c:&AtomicBool)->Result<(u32,u32,u16)>{
     let mut exif=None;let mut actual=None;
     match format{
-        image::ImageFormat::Png=>{
-            if span(raw,0,8)?!=b"\x89PNG\r\n\x1a\n"{return Err("E_TYPE: actual PNG signature".into());}
-            let mut at=8usize;let mut ended=false;while at<raw.len(){b.charge(1,c)?;
-                let size=usize::try_from(be32(raw,at)?)?;let body_start=at.checked_add(8).ok_or("E_LIMIT: PNG header offset")?;
-                let kind:[u8;4]=span(raw,at.checked_add(4).ok_or("E_LIMIT: PNG type offset")?,4)?.try_into()?;
-                let end=body_start.checked_add(size).ok_or("E_LIMIT: PNG payload extent")?;let body=span(raw,body_start,size)?;
-                if checksum(&kind,body,b,c)?!=be32(raw,end)?{return Err("E_INTEGRITY: actual PNG source checksum".into());}at=end.checked_add(4).ok_or("E_LIMIT: PNG chunk extent")?;
-                match &kind{
-                    b"IHDR"=>{if actual.is_some()||size!=13||body_start!=16{return Err("E_TYPE: unique first PNG image header".into());}actual=Some((be32(body,0)?,be32(body,4)?));},
-                    b"eXIf"=>{if exif.is_some(){return Err("E_CONFLICT: actual PNG orientation sources".into());}exif=Some(orientation(body,b,c)?);},
-                    b"acTL"=>return Err("E_CAPABILITY: a scheduled frame cannot hide a separate animated PNG timeline".into()),
-                    b"IEND"=>{if size!=0||at!=raw.len(){return Err("E_TYPE: complete PNG terminal extent".into());}ended=true;break;},
-                    _=>{},
-                }
-            }if !ended{return Err("E_TRUNCATED: complete PNG image".into());}
-        },
+        image::ImageFormat::Png=>return png_frame_header(&mut SliceSource(raw),b,c),
         image::ImageFormat::Jpeg=>{
             if span(raw,0,2)?!=b"\xff\xd8"{return Err("E_TYPE: actual JPEG signature".into());}let mut at=2usize;
             while at<raw.len(){b.charge(1,c)?;if *raw.get(at).ok_or("E_TRUNCATED: JPEG marker")?!=0xff{return Err("E_TYPE: actual JPEG header marker".into());}
@@ -1213,7 +1276,7 @@ fn visit_packet_frames(
     let mut decoder=vp8_decoder::Decoder::new();
     decoder.set_max_pixels(maximum_frame.try_into()?);
     let mut clocks=vector(packets.len(),b)?;
-    let mut dimensions=None;let mut decoded_pixels=0usize;
+    let mut dimensions=None;let mut decoded_pixels=0usize;let mut independent_extent=None;
     let(mut total,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0u64);
     for (packet_index,packet) in packets.iter().enumerate(){
         if packet.size==0||packet.size>encoded_limit{return Err("E_BUDGET: actual encoded movie packet".into());}
@@ -1227,8 +1290,13 @@ fn visit_packet_frames(
             continue;
         }
         if !vp8&&!keep{
-            if packet.size<8||packet_window::exact::<8>(source,packet.start,b,c)?!=*b"\x89PNG\r\n\x1a\n"{
-                return Err("E_INTEGRITY: actual independent video packet is not PNG".into());
+            let (width,height,orientation)=png_frame_header(&mut VideoByteRange::new(source,packet.start,packet.size)?,b,c)?;
+            if (width,height)!=(declared_width,declared_height){
+                return Err("E_INTEGRITY: coded picture differs from its actual container extent".into());
+            }
+            let extent=if orientation>=5{(height,width)}else{(width,height)};
+            if independent_extent.replace(extent).is_some_and(|prior|prior!=extent){
+                return Err("E_CAPABILITY: changing video display extent requires independent native segments".into());
             }
             clocks.push((packet.time,packet.duration));continue;
         }
@@ -1291,6 +1359,9 @@ fn visit_packet_frames(
         };
         let count=usize::try_from(u64::from(image.width())*u64::from(image.height()))?;
         total=total.checked_add(count).filter(|n|*n<=maximum_pixels).ok_or("E_BUDGET: complete source video pixels")?;
+        if !vp8&&independent_extent.replace(image.dimensions()).is_some_and(|prior|prior!=image.dimensions()){
+            return Err("E_CAPABILITY: changing video display extent requires independent native segments".into());
+        }
         if dimensions.is_some_and(|first|first!=image.dimensions()){
             return Err("E_CAPABILITY: changing video display extent requires independent native segments".into());
         }

@@ -110,7 +110,8 @@ def _dyadic(value,limit):
 
 
 def _validate_d08_heldout(heldout,fit_features):
-    if (not isinstance(heldout,dict) or set(heldout)!={"affinePixels","landmarks","marginPixels"}
+    core={"affinePixels","landmarks","marginPixels"}
+    if (not isinstance(heldout,dict) or set(heldout) not in (core,core|{"neutralComparisons"})
             or not isinstance(heldout["affinePixels"],list) or len(heldout["affinePixels"])!=2
             or any(not isinstance(row,list) or len(row)!=4 for row in heldout["affinePixels"])
             or not isinstance(heldout["landmarks"],list) or not 2<=len(heldout["landmarks"])<=8):
@@ -129,6 +130,39 @@ def _validate_d08_heldout(heldout,fit_features):
                 or row["opaqueRGBA"][3]!=255):
             _fail("held-out clinical landmark needs an unconditioned feature and its own editable/raster witness")
         seen.add(row["feature"])
+    if "neutralComparisons" in heldout:
+        _validate_d08_neutral_comparisons(heldout["neutralComparisons"],seen-set(fit_features))
+
+
+def _validate_d08_neutral_comparisons(neutral,features):
+    # The independent fixture chooses explicitly named identity-specific
+    # neutral pose and face relationships, never a generic visual label.
+    if not isinstance(neutral,dict) or set(neutral)!={"stance","expression"}:
+        _fail("neutral clinical evidence must cover independently enrolled stance and expression separately")
+    prior=set()
+    for role,rows in neutral.items():
+        if not isinstance(rows,list) or not 1<=len(rows)<=4:
+            _fail("neutral clinical evidence requires bounded concrete directed landmark relationships")
+        current=set()
+        seen=set()
+        for row in rows:
+            if (not isinstance(row,dict) or set(row)!={"from","to","axis","interval"}
+                    or not isinstance(row["from"],str) or not isinstance(row["to"],str)
+                    or row["from"] not in features or row["to"] not in features or row["from"]==row["to"]
+                    or row["axis"] not in ("horizontal","vertical")
+                    or not isinstance(row["interval"],list) or len(row["interval"])!=2):
+                _fail("neutral pose/expression can measure only distinct actual held-out clinical features")
+            key=(frozenset((row["from"],row["to"])),row["axis"])
+            if key in seen:
+                _fail("a repeated or reversed neutral feature relation cannot add independent scope")
+            seen.add(key)
+            current.update((row["from"],row["to"]))
+            lo,hi=(_dyadic(value,1) for value in row["interval"])
+            if not -1<=lo<=hi<=1 or hi-lo>Fraction(1,16):
+                _fail("a neutral relationship must constrain a directed normalized displacement, not the whole canvas")
+        if current&prior:
+            _fail("the same held-out landmarks cannot prove both bodily stance and facial expression")
+        prior.update(current)
 
 
 def _d08_clinical_original_read(selection,features):
@@ -243,6 +277,10 @@ def build_d08_request(*,sources,scope,owner_command,locale,guard,mirror,media,eq
     if clinical is not None and "heldout" in clinical:
         checks["correspondence"].append(_assert(
             "/actualLearnedClinicalArtwork/actualHeldOutAnatomy/observedScopedCorrespondence","equal",literal=True))
+    if clinical is not None and "neutralComparisons" in clinical.get("heldout",{}):
+        checks["orientation"].append(_assert(
+            "/actualLearnedClinicalArtwork/actualHeldOutAnatomy/actualNeutralRelations/observedScopedNeutralRelations",
+            "equal",literal=True))
     measures=[_metric(key,rows,export_policy,max_input_bytes) for key,rows in checks.items()]
     equations=compile_worked_fixture("D08",selectors={"corrected_chart_and_barycentric":ROOT+"/corrected_chart_and_barycentric",
         "clinical_anchor_pixels":ROOT+"/clinical_anchor_pixels"},tolerances=equation_tolerances,export_policy=export_policy,
@@ -567,6 +605,32 @@ def _d08_inside_projection(points,point,margin,budget):
     return False
 
 
+def _observe_d08_neutral_comparisons(neutral,loci,extent,budget):
+    measured={}
+    for role,rows in neutral.items():
+        values=[]
+        for row in rows:
+            budget.charge(work=64)
+            axis=0 if row["axis"]=="horizontal" else 1
+            size=extent[axis]
+            (a,a_domain),(b,b_domain)=(loci[row[key]] for key in ("from","to"))
+            lo,hi=(_dyadic(value,1) for value in row["interval"])
+            # No midpoint of an uncertain source may stand in for all
+            # feasible original poses. Cross the complete marginal extrema
+            # conservatively; unsupported correlation yields no positive
+            # result. The translation cancels between landmarks.
+            native_lo=(min(point[axis] for point in b_domain)-max(point[axis] for point in a_domain))/size
+            native_hi=(max(point[axis] for point in b_domain)-min(point[axis] for point in a_domain))/size
+            authored=(b[axis]-a[axis])/size
+            if not (lo<=native_lo<=native_hi<=hi and lo<=authored<=hi):
+                _fail("actual registered K01 and actual E01 artwork did not both satisfy an enrolled neutral "+role+" relationship")
+            values.append({"from":row["from"],"to":row["to"],"axis":row["axis"],
+                           "actualOriginalSpan":[str(native_lo),str(native_hi)],"actualDrawnDisplacement":str(authored)})
+        measured[role]=values
+    return {"observedScopedNeutralRelations":True,"relationships":measured,
+            "wholeBodyViewOrAestheticAcceptance":"pending"}
+
+
 def _observe_d08_heldout(native, construction, frame, clinical, budget):
     original,selection,heldout=(clinical[key] for key in ("original","selection","heldout"))
     step=native["steps"][CLINICAL_HELDOUT]
@@ -630,6 +694,7 @@ def _observe_d08_heldout(native, construction, frame, clinical, budget):
     rgba=frame["rgba"]
     width,height=frame["width"],frame["height"]
     observations=[]
+    loci={}
     for spec,landmark in zip(heldout["landmarks"],landmarks,strict=True):
         candidates=indexed[spec["feature"]]
         if len(candidates)!=1:
@@ -662,9 +727,12 @@ def _observe_d08_heldout(native, construction, frame, clinical, budget):
                     contrast=True
         if not observed or not contrast:
             _fail("actual independently decoded PNG does not show the enrolled opaque footprint and adjacent contrast")
+        loci[spec["feature"]]=(point,projected)
         observations.append({"feature":spec["feature"],"editablePath":identity,"observedPixels":observed})
-    return {"observedScopedCorrespondence":True,"landmarks":observations,
-            "fullBodyOrArtisticAcceptance":"pending"}
+    neutral=heldout.get("neutralComparisons")
+    return {"observedScopedCorrespondence":True,"landmarks":observations,"fullBodyOrArtisticAcceptance":"pending",
+            **({"actualNeutralRelations":_observe_d08_neutral_comparisons(neutral,loci,(width,height),budget)}
+               if neutral is not None else {})}
 
 
 def observe_d08_clinical_trial(native,records,clinical,budget):

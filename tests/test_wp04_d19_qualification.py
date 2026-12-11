@@ -118,6 +118,33 @@ def test_d19_angle_certificate_and_native_rejection_are_bound_to_both_signed_edi
         validate_worked_request(mutated,{"profile":"E04","fixtures":["D19"]})
 
 
+def test_d19_gate_fails_closed_without_both_native_protected_decisions():
+    from asterion.owned.d19_protected_gate_join import require_frozen_cutovers, require_join
+    args=_recipe()
+    partial=build_d19_request(**args)
+    with pytest.raises(OwnedFault,match="both separately signed"):
+        require_frozen_cutovers(partial["truth"])
+    evaluator={"namespace":"0a000000-1100-4000-8000-000000000005","revision":"9"*64}
+    old=args["sources"]["predecessor"]
+    declaration={"retainedRole":"owner-selected-legacy-frame","forks":{mode:{
+        "candidate":{**old,"revision":revision*64,"signedManifestChunk":revision*64},
+        "allocation":"signed-d19-"+mode,"reviewDigest":review*64,"evaluator":evaluator}
+        for mode,revision,review in (("role","5","7"),("fidelity","6","8"))}}
+    compiled=build_d19_request(**args,protected_cutovers=declaration)
+    scope=require_frozen_cutovers(compiled["truth"])
+    assert scope["predecessor"]==old
+    effects=next(row["specification"] for row in compiled["independent_measurements"]
+                 if row["specification"]["metric"]==METRICS["effects"])
+    assert {"/protectedCutover/forks/"+mode+"/reviewDigest" for mode in ("role","fidelity")} <= {
+        row["actual"] for row in effects["checks"]}
+    with pytest.raises(OwnedFault,match="both actually reopened"):
+        require_join(scope,{"predecessorActuallyServesRemovedRole":True,"published":False})
+    amended=deepcopy(declaration)
+    amended["forks"]["fidelity"]=deepcopy(amended["forks"]["role"])
+    with pytest.raises(OwnedFault,match="cannot share"):
+        build_d19_request(**args,protected_cutovers=amended)
+
+
 def test_d19_independent_limit_can_never_exceed_actual_signed_contract():
     zero={"numerator":0,"denominator":1}
     fidelity={name:{"lower":zero,"upper":{"numerator":1,"denominator":denominator}}
@@ -149,6 +176,9 @@ def test_actual_d19_signed_normal_replacement_and_native_independent_instruments
     library=NativeLibrary(case["nativeLibrary"])
     budget=Budget(**case["observationBudget"])
     compiled=build_d19_request(**case["recipe"])
+    from asterion.owned.d19_protected_gate_join import ProtectedFork, observe_join, require_frozen_cutovers
+    from asterion.owned.native_evaluation import NativeEvolutionAuthority
+    protected=require_frozen_cutovers(compiled["truth"])
     evaluator=case["instrumentFile"]
     original=case["files"]
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-d19-") as directory, library.open(
@@ -186,6 +216,17 @@ def test_actual_d19_signed_normal_replacement_and_native_independent_instruments
                                       budget=budget,phase_grants=grants) as runner:
             with runner.run(task["request"]["experiments"]["candidate"]) as executed:
                 report=observe_worked_scenario("D19",executed.native_state,{},budget,truth=task["truth"])
+                protected_hosts={}
+                for mode,host in case["protectedCutoverHosts"].items():
+                    def allocated(name,profile):
+                        pin=host[name]
+                        return ExperimentFile(Path(pin["path"]),pin["namespace"],pin["revision"],profile,pin["options"],
+                            writable_root=Path(host["privateRoot"]) if profile=="E04" else None,
+                            allowed_effects=frozenset({"clipAttach"}) if profile=="E04" else frozenset())
+                    protected_hosts[mode]=ProtectedFork(NativeEvolutionAuthority(library,host["authority"]),
+                        allocated("predecessor","E04"),allocated("candidate","E04"),allocated("motion","K06"),
+                        host["attachment"],ExperimentGrant(**host["grant"]))
+                report["protectedCutover"]=observe_join(protected_hosts,protected,report,budget,grants)
                 product=ObservedProduct(executed.profile,executed.native_state,executed.outputs,executed.receipts,{OUTPUT:report})
                 actual_task,actual_product=d19_measurement_input(task,row,product)
                 for key in row["instruments"]:

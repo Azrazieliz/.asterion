@@ -162,7 +162,7 @@ impl NativeSession{
         Ok(())
     }
     pub(super) fn collection(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"run"|"identity"|"after"|"limit"|"worker"|"keys"|"budget"|"expected"|"consumerRevision"|"task"|"proof"|"receipt"|"researchRun"))){
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"run"|"identity"|"after"|"limit"|"worker"|"keys"|"budget"|"expected"|"consumerRevision"|"task"|"proof"|"receipt"|"researchRun"|"expectedResearchSubmission"))){
             return Err("E_PERMISSION: native collection selects granted work, never host paths, keys, corpus endpoints or canonical facts".into());
         }
         let mut configuration=self.collection_configuration()?;let policy:Policy=serde_json::from_value(configuration["schedulerPolicy"].clone())?;
@@ -176,11 +176,18 @@ impl NativeSession{
         if operation=="handoffTargets"{return self.collection_handoff_targets(&configuration,&mut journal,q,b);}
         let id=operative::field(q,"run")?;
         let selected_research=if q.get("researchRun").is_some(){Some(operative::field(q,"researchRun")?)}else{None};
+        let expected_submission=if q.get("expectedResearchSubmission").is_some(){
+            if selected_research.is_none()||operation!="start"{return Err("E_PERMISSION: a submission pin selects one retained research roster at collection start only".into());}
+            let digest=operative::field(q,"expectedResearchSubmission")?;Digest::from_str(digest)?;Some(digest)
+        }else{None};
         let existing=if selected_research.is_some(){journal.collection_existing_run(id,b)?}else{None};
         let mut run=if let Some(existing)=existing{
             self.restore_research_collection_scope(&mut configuration,&existing,id,b)?;
             if configuration["approvedResearchRun"].as_str()!=selected_research{
                 return Err("E_CONFLICT: collection identity already names another authorized research roster".into());
+            }
+            if expected_submission.is_some_and(|pin|configuration["approvedResearch"]["body"]["submission"]!=pin){
+                return Err("E_CONFLICT: retained collection belongs to another approved submission".into());
             }
             existing
         }else if operation=="start"{
@@ -207,6 +214,9 @@ impl NativeSession{
                     return Err("E_PERMISSION: approved collection subset must bind exact E09 and current K07 authority".into());
                 }
                 let ids=body["identities"].as_array().filter(|v|v.len()as u64<=policy.max_tasks&&v.len()<=4096).ok_or("E_RESOURCE: approved roster extent")?;
+                if expected_submission.is_some_and(|pin|body["submission"]!=pin){
+                    return Err("E_CONFLICT: admitted roster differs from the selected approved submission".into());
+                }
                 if selected_research.is_some()&&ids.is_empty(){return Err("E_UNAVAILABLE: no approved Character in this research run".into());}
                 let mut unique=BTreeSet::new();for id in ids{let id=id.as_str().ok_or("E_IDENTITY: approved CH")?;if !unique.insert(id){return Err("E_IDENTITY: duplicate approved CH".into());}}
                 body

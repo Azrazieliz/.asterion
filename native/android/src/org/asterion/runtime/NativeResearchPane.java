@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -25,7 +26,7 @@ final class NativeResearchPane implements AutoCloseable {
     private final ExecutorService worker;
     private final Consumer<Exception> failure;
     private final ResearchRunPointers pointers;
-    private Consumer<JSONObject> openApprovedCollection;
+    private BiConsumer<JSONObject,Boolean> openApprovedCollection;
     private NativeResearchPopulationPane population;
     private final ArrayList<AlertDialog> reviewDialogs=new ArrayList<>();
     private AlertDialog dialog,launch;
@@ -44,7 +45,7 @@ final class NativeResearchPane implements AutoCloseable {
         this.view=view;this.file=file;this.worker=worker;this.failure=failure;
         pointers=new ResearchRunPointers(view.getContext());
     }
-    void bindApprovedCollection(Consumer<JSONObject> next){openApprovedCollection=next;}
+    void bindApprovedCollection(BiConsumer<JSONObject,Boolean> next){openApprovedCollection=next;}
     private Context context(){return view.getContext();}
     private LinearLayout column(){LinearLayout layout=new LinearLayout(context());layout.setOrientation(1);return layout;}
     private TextView text(LinearLayout layout,String value){TextView t=new TextView(context());t.setText(value);t.setTextIsSelectable(true);layout.addView(t);return t;}
@@ -299,10 +300,14 @@ final class NativeResearchPane implements AutoCloseable {
             boolean hasQueue=rows(obj(obj(obj(state,"admission"),"constructionQueue"),"body"),"identities").length()>0;
             if(state.optBoolean("constructionQueueRenewalRequired")||("admitted".equals(phase)&&hasQueue))
                 action("Restore or renew approved original grants",()->send("advance",null));
-            if(!state.optBoolean("constructionQueueRenewalRequired")&&"admitted".equals(phase)&&openApprovedCollection!=null&&hasQueue)
+            if(!state.optBoolean("constructionQueueRenewalRequired")&&"admitted".equals(phase)&&openApprovedCollection!=null&&hasQueue){
                 action("Prepare approved Character collection",()->confirm("Prepare approved collection",
                     "Open only this finalized roster using the separate current construction and canonical collection grants. This does not start construction or publication.",
-                    this::prepareApprovedCollection));
+                    ()->prepareApprovedCollection(false)));
+                action("Run approved Character collection",()->confirm("Run approved collection",
+                    "Use the current grants to construct, independently review, and publish only the Characters in this already approved submission. Work starts in the foreground.",
+                    ()->prepareApprovedCollection(true)));
+            }
         }else if("approved".equals(phase)||"admitting".equals(phase)){
             text(body,"Signed owner selection retained. Canonical admission is a separate authorized operation.");
             if(scope!=null&&scope.optBoolean("canonicalAdmission"))action("Continue canonical admission",()->send("admit",null));
@@ -314,7 +319,7 @@ final class NativeResearchPane implements AutoCloseable {
         }
         action("Refresh",()->send("inspect",null));
     }
-    private void prepareApprovedCollection(){
+    private void prepareApprovedCollection(boolean runNow){
         if(closed||busy||dialog==null||scope==null||state==null||!"admitted".equals(state.optString("phase"))||openApprovedCollection==null)return;
         final JSONObject checkpoint=state;final AlertDialog active=dialog;
         final String research=checkpoint.optString("run"),revision=scope.optString("revision"),namespace=scope.optString("namespace");
@@ -322,13 +327,16 @@ final class NativeResearchPane implements AutoCloseable {
         busy=true;render();
         worker.execute(()->{
             try{
+                String submission=checkpoint.getJSONObject("admission").getJSONObject("constructionQueue").getJSONObject("body").getString("submission");
                 JSONObject identity=new JSONObject().put("namespace",namespace).put("revision",revision).put("researchRun",research);
                 String collection="approved-"+NexusCorpusClient.sha256(identity).substring(0,40);
-                JSONObject actual=NativeCollection.request(file,revision,collection,"start",new JSONObject().put("researchRun",research));
-                if(!namespace.equals(actual.optString("producer"))||!research.equals(actual.optString("approvedResearchRun")))
+                JSONObject actual=NativeCollection.request(file,revision,collection,"start",new JSONObject().put("researchRun",research)
+                    .put("expectedResearchSubmission",submission));
+                if(!namespace.equals(actual.optString("producer"))||!revision.equals(actual.optString("producerRevision"))||
+                    !collection.equals(actual.optString("run"))||!research.equals(actual.optString("approvedResearchRun")))
                     throw new IOException("E_INTEGRITY: prepared collection does not match the reviewed research run");
                 view.post(()->{busy=false;if(closed||dialog!=active||!active.isShowing()||state!=checkpoint)return;
-                    active.dismiss();openApprovedCollection.accept(actual);});
+                    active.dismiss();openApprovedCollection.accept(actual,runNow);});
             }catch(Exception e){view.post(()->{busy=false;if(closed||dialog!=active||!active.isShowing())return;error(e);render();});}
         });
     }
