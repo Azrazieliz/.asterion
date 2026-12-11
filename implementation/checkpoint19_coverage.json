@@ -25401,7 +25401,7 @@
     },
     {
       "id": "G06",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "held_out_views",
         "thin_surfaces",
@@ -25418,9 +25418,15 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/wp04_depth_observation.py",
+        "asterion/owned/wp04_character_chart_bank_qualification.py",
+        "asterion/owned/wp04_g06_occluded_character_qualification.py",
+        "asterion/owned/wp04_d09_axis_trial.py",
+        "asterion/owned/wp04_d10_qualification.py",
+        "asterion/owned/full_product_validation.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "D09 actual retained raw depth and held-out signed rays, thin/open surfaces, topology, occlusion and editable GLB reimport; D15 actual rig motion; D10 independent clock/continuity/playback and authentic protected originals across manual restart. No empirical geometry, format performance, device or owner result.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -27487,6 +27493,12 @@
       "D12": "Native-aligned pronunciation, registered articulation/pitch, actual independent sample period. Separate speaker identity scope remains distinct.",
       "D13": "Actual documents and pinned independent ordinary semantic reread and changed-clue/rejected interpretation; protected source and reader resumption.",
       "G13": "Exact D26 lived multimodal source trials; native E03 and E04 unclipped independent companions; separately scoped real E09-created/trainable generation cohort and independently protected held-out quality. Actual acquired competence, approvals, reviewer judgments and all execution remain unverified.",
+      "performed": false
+    },
+    "connectedSourceCorrections20261211_g06G15Cycle": {
+      "G06": "D09 actual retained raw depth and held-out signed rays, thin/open surfaces, topology, occlusion and editable GLB reimport; D15 actual rig motion; D10 independent clock/continuity/playback and authentic protected originals across manual restart. No empirical geometry, format performance, device or owner result.",
+      "G15": "Exact independent D27 obligation_variability for actual selected system is separately enrolled; K02 protected cohort remains separate.",
+      "G12": "Seal and authenticate a fixed scorer revision first; read separately pinned signed protected plan from the later owner plan revision. Reject impossible cyclic self-hash enrollment, not a change to release eligibility.",
       "performed": false
     }
   },

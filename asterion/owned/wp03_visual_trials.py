@@ -738,10 +738,11 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
                     "/paletteCriterionMet", True))
         image_checks.append(relative_different("/independentVisual/images/"+phase+"-a/rgba16Digest",
                                                "/independentVisual/images/"+phase+"-b/rgba16Digest"))
-    # One exact concrete signed instrument per actual G15 slot. The fifth
+    # One exact concrete signed instrument per actual G15 slot. The sixth
     # (complete_versions) is the separately protected owner focal review.
     result = [exact_measure("D27/local_theme_rules","",unchanged+image_checks,**args),
-              exact_measure("D27/shared_theme_rules","",selected_systems+origins,**args),
+              exact_measure("D27/shared_theme_rules","",origins,**args),
+              exact_measure("D27/obligation_variability","",selected_systems,**args),
               exact_measure("D27/atomic_propagation","",propagation+complete,**args),
               exact_measure("D27/rollback","",rollback,**args)]
     worked = compile_worked_fixture("D27",
@@ -761,7 +762,7 @@ D27_WORKED = {
     "two_complete_resolved_versions":"atomic_propagation", "independent_local_edit":"local_theme_rules",
     "shared_impact_closure":"shared_theme_rules", "mandatory_visibility":"complete_versions",
     "atomic_propagation":"atomic_propagation", "failed_candidate_retains_head":"rollback",
-    "historical_versions":"atomic_propagation", "actual_system_inspection":"shared_theme_rules"}
+    "historical_versions":"atomic_propagation", "actual_system_inspection":"obligation_variability"}
 D27_PHASES = ("initial", "local", "shared", "historical")
 
 
@@ -843,13 +844,15 @@ def freeze_d27(request, frozen, truth, budget):
     from .native_evaluation import observed_fingerprint
     from .conformance import reserved
     from .ownership import inventory
-    if not (frozen.get("workedObservations",{}).get("D27") or "D27Pin" in truth
+    theme_slots = frozen.get("gate") == "G15" and set(frozen.get("observables", ())) & set(D27_WORKED.values())
+    if not (theme_slots or frozen.get("workedObservations",{}).get("D27") or "D27Pin" in truth
             or any(label.startswith("D27/") for label in frozen.get("workedEquations",()))):
         return None
     review = truth.get("D27Review",{})
     equations = {"D27/"+key for key in numerical_references("D27")}
     if (frozen.get("profile")!="K03" or frozen.get("gate")!="G15" or "D27" not in frozen.get("fixtures",())
             or frozen.get("workedObservations",{}).get("D27")!=D27_WORKED
+            or set(frozen.get("observables",()))!=set(D27_WORKED.values())
             or not equations<=set(frozen.get("workedEquations",())) or request.get("processTrials")
             or not isinstance(request.get(TRIAL_ENROLLMENT_KEY),dict)
             or (review.get("task"),review.get("evidence"),review.get("independentGroup"))!=(

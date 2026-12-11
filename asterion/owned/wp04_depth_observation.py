@@ -324,6 +324,87 @@ def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge,rol
     return shell,nearest
 
 
+def protected_depth_roster(scenario, truth, occlusion, charts, mixed):
+    """Only the exact original handles consumed by _original_capture."""
+    roster = {}
+    def add(name, role, resource, size, sha, limit):
+        value = (role, resource, size, sha)
+        if (type(size) is not int or type(limit) is not int or not 0 < size <= limit <= 2**31
+                or not isinstance(resource, str) or roster.setdefault(name, value) != value):
+            fail("G06 metric original is ambiguous or exceeds its signed read scope")
+    if scenario is not None and scenario["fixture"] == "D09":
+        depth = truth["wp04DepthReconstruction"]
+        bearing = truth.get("wp04D09BearingOriginals", {})
+        for rows,grant in ((depth["captures"], depth), (bearing.get("originals", {}).values(), bearing)):
+            for row in rows:
+                if "originalResource" in row:
+                    add(row["step"],"original",row["originalResource"],row["originalBytes"],
+                        row["sha256"],grant["maximumBytes"])
+    for scope, key, prefix, role in (
+            (occlusion, "withheld", "protected-depth-", "original"),
+            (charts, "originalDepth", "heldout-depth-", "original"),
+            (mixed, "constructionOriginals", "depth:acquisition-", "acquisition"),
+            (mixed, "heldOutOriginals", "depth:original-", "original")):
+        if scope is not None:
+            for i,row in enumerate(scope[key]):
+                add(prefix+str(i),role,row["resource"],row["bytes"],row["sha256"],scope["maximumOriginalBytes"])
+    return roster
+
+
+def _protected_depth_handles(outcome, experiment, roster, budget):
+    from .contracts import digest
+    steps = {row["id"]: row for row in experiment["steps"]}
+    native = outcome.native_state
+    handles = {}
+    for name,(role,resource,size,sha) in roster.items():
+        budget.charge(work=128)
+        source, step = native["files"][role], steps.get(name, {})
+        namespace, revision = source["namespace"], source["revision"]
+        request = step.get("request", {})
+        dispatch = native["steps"].get(name, {})
+        result, receipt = dispatch.get("result", {}), dispatch.get("observation", {})
+        info = result.get("info", {})
+        if (name in outcome.outputs or step.get("file") != role or request.get("method") != "nativeQuery"
+                or request.get("operation") != "resourceInfo" or request.get("id") != resource
+                or request.get("namespace",namespace) != namespace or request.get("revision") != revision
+                or not resource.startswith(namespace+":") or receipt.get("operation") != "nativeQuery"
+                or receipt.get("requestDigest") != digest(request) or receipt.get("resultDigest") != digest(result)
+                or (result.get("namespace"),result.get("revision")) != (namespace,revision)
+                or (info.get("mime"),info.get("size"),info.get("sha256")) != ("application/json",size,sha)):
+            fail("G06 requires the actual protected original query, exact role and signed content address")
+        handles[name] = Artifact(name,"application/json",sha,size,namespace,revision,resource=resource)
+    return handles
+
+
+def retain_protected_depth(session, outcome, experiment, roster, deadline, store, budget):
+    # Metadata-only resourceInfo is not a replayable original. Stream and
+    # authenticate the bytes while the granting sessions and clock are live.
+    from .conformance import ActualArtifacts
+    from .native_experiments import MeteredExperimentResources
+    from .retained_trial import RetainedTrial
+    handles = _protected_depth_handles(outcome, experiment, roster, budget)
+    readers = {(a.namespace,a.revision): MeteredExperimentResources(session,roster[k][0],deadline)
+               for k,a in handles.items()}
+    source = RetainedTrial(outcome.profile,{"experiment":outcome.native_state["experiment"]},
+                           handles,[],ActualArtifacts(sessions=readers))
+    return store.capture(source,experiment,budget)
+
+
+def reopen_protected_depth(outcome, experiment, roster, store, budget, owner):
+    from dataclasses import replace
+    from .retained_trial import CombinedSources
+    # Keep withheld originals out of the product artifact/reviewer roster.
+    saved = outcome.native_state.get("wp04DepthOriginals")
+    if not roster:
+        if saved is not None:
+            fail("Unenrolled protected depth cannot be supplied by a product trial")
+        return outcome
+    original = store.restore(saved,experiment,budget,owner)
+    if original.profile != outcome.profile or original.outputs != _protected_depth_handles(outcome,experiment,roster,budget):
+        fail("Retained G06 evidence is not the complete independently enrolled original roster")
+    return replace(outcome,sources=CombinedSources(original.sources,outcome.sources))
+
+
 @contextmanager
 def _original_capture(native, item, maximum, budget, sources, *, file_role="original"):
     step=native["steps"].get(item["step"])

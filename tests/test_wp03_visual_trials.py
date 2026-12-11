@@ -187,7 +187,8 @@ class FrozenVisualRecipes(unittest.TestCase):
             review=review, reviewer_namespace="04040404-0404-4404-8404-040404040404", reviewer_keys=["f"*64],
             review_criterion="visible",export_policy={},max_input_bytes=1<<20,maximum_elements=4096,maximum_checks=1024)
         measured = d27_measurements(trial,**allocated)
-        self.assertEqual(len(measured),8)
+        self.assertEqual(len(measured),9)
+        self.assertIn("D27/obligation_variability", {row["specification"]["metric"] for row in measured})
         ranges=next(row["specification"] for row in measured if row["specification"]["metric"]=="D27/shared_ratio_interval")
         self.assertEqual([row["pointers"][0].split("/")[-1] for row in ranges["actualComponents"]],["minimum","maximum"])
         roles.pop()

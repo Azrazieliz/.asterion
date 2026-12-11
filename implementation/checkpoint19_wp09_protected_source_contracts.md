@@ -261,3 +261,7 @@ search bounds. The E01 receives the study, not the held-out answer data.
   parameter fitting, deployment or owner acceptance is authorized by these
   source contracts. The independent host supplies real evidence, signed
   cases and hardware only under a separate execution grant.
+
+## Protected evolution plan ordering
+
+Sign and retain the evaluator's immutable scorer revision first. Freeze and sign the disjoint allocation and release policy for that scorer using the normal protected authorities, then append the complete evaluation plan at a later signed revision in the same evaluator package. In the independently authorized cycle request, bind both the scorer `evaluator.revision` and the later `evaluator.planRevision`, the exact `planObject` and `approvedPlanDigest`. Authorship, trust, hash and release-policy checks apply to their original scopes. Never ask an embedded plan to contain or sign its own as-yet unknowable package revision. This is a source contract; no plan was enrolled or executed here.

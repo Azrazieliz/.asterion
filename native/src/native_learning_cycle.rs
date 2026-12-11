@@ -694,7 +694,23 @@ impl NativeSession{
     }
     fn cycle_plan(&self,configuration:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
         let evaluator=&configuration["evaluator"];
-        let(session,_memory)=self.cycle_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b)?;
+        // The scorer is sealed first. An immutable plan which includes that
+        // revision and its signed policy cannot live inside its own digest.
+        // Append the signed plan under the same evaluator authority; reopen
+        // both pins, but execute and verify release policy only at revision.
+        let path=Path::new(operative::field(evaluator,"file")?);
+        let scorer_pin=operative::field(evaluator,"revision")?;
+        let plan_pin=match evaluator.get("planRevision"){
+            None=>scorer_pin,
+            Some(_)=>operative::field(evaluator,"planRevision")?,
+        };
+        if plan_pin!=scorer_pin{
+            let (scorer,_memory)=self.cycle_child(path,scorer_pin,configuration,b)?;
+            if scorer.source.namespace()!=operative::field(evaluator,"namespace")?||scorer.source.namespace()==self.source.namespace(){
+                return Err("E_EVALUATION: separately pinned scorer is not the independent plan authority".into());
+            }
+        }
+        let(session,_memory)=self.cycle_child(path,plan_pin,configuration,b)?;
         if session.source.namespace()==self.source.namespace()||session.source.namespace()!=operative::field(evaluator,"namespace")?{
             return Err("E_EVALUATION: learning plan must be independently owned".into());
         }

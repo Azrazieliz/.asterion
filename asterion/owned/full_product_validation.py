@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import os
 import stat
+from time import monotonic
 
 from .contracts import OwnedFault, digest
 from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved, validate_observation_binding
@@ -451,6 +452,10 @@ class FullProductValidation:
                             if side not in experiments:
                                 continue
                             experiment = experiments[side]
+                            from .wp04_depth_observation import (protected_depth_roster, retain_protected_depth,
+                                                                  reopen_protected_depth)
+                            depth_roster = protected_depth_roster(wp04_scenario,task["truth"],wp04_occluded_character,
+                                wp04_character_bank,wp04_mixed_scene) if side == "candidate" else {}
                             needs_admitted_host = request.get("wp04Qualification") is not None or (
                                 side == "candidate" and any(binding is not None and binding is not False for binding in (
                                     wp04_scenario, wp04_g02_geometry, wp04_occluded_character, wp04_short_layer, wp04_g02_retained,
@@ -569,6 +574,8 @@ class FullProductValidation:
                                     fresh_theme = d23_admit_theme(session, g11_created, budget) if side == "candidate" and d23_theme_scope else None
                                     dependency_witness = (d18_impact["step"] if side == "candidate" and d18_impact is not None
                                                           and d18_impact["kind"] == "g06Task" else None)
+                                    if depth_roster:
+                                        depth_deadline = monotonic() + session.grant.wall_seconds
                                     if experiment.get("recovery") is None and experiment.get("publicationRecovery") is None:
                                         observed = actual_execution.enter_context(session.run(experiment, d18_impact_step=dependency_witness,
                                             probe_trainability=bool(side == "candidate" and d26_domain and "creator" in d26_domain)))
@@ -607,6 +614,11 @@ class FullProductValidation:
                                         transport_owner = actual_execution.enter_context(MemoryOwner(budget))
                                         transport_owner.claim(transport)
                                         observed.native_state["d18PortableTransport"] = transport
+                                    if depth_roster:
+                                        originals = retain_protected_depth(session,observed,experiment,depth_roster,
+                                            depth_deadline,self.trial_store,budget)
+                                        actual_execution.enter_context(MemoryOwner(budget)).claim(originals)
+                                        observed.native_state["wp04DepthOriginals"] = originals
                                     evidence = self.trial_store.capture(observed, experiment, budget)
                                     row["executionEvidence"][side] = evidence
                                     retained.claim(state)
@@ -614,6 +626,7 @@ class FullProductValidation:
                                     # the side is admitted into the journal.
                                     save_evaluation_record(self.journal, state, budget)
                                 result = self.trial_store.restore(evidence, experiment, budget, retained)
+                            result = reopen_protected_depth(result,experiment,depth_roster,self.trial_store,budget,retained)
                             if side=="candidate" and (
                                     (d22_crash is None)!=(D22_CRASH_OUTPUT not in result.native_state)):
                                 fail("invalid_observation","D22 crash observation must come only from the actual frozen protected process route")
