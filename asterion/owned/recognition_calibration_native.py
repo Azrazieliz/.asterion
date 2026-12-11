@@ -212,35 +212,52 @@ def compile_recognition_calibration(namespace,plan,operations):
 
 
 
-def joint_identity_prediction_program(calibration_pin):
-    """Apply an owner-pinned fitted artifact to actual admitted signed slates."""
+def pinned_joint_fit(calibration_pin, handle):
+    """Read the exact separately authorized signed fitted artifact via native scope."""
     if (not isinstance(calibration_pin,dict) or set(calibration_pin)!={"namespace","revision","object","fitRevision"}
             or any(not isinstance(calibration_pin[field],str) or not calibration_pin[field] for field in calibration_pin)
             or any(len(calibration_pin[key])!=64 or any(symbol not in "0123456789abcdef" for symbol in calibration_pin[key])
                    for key in ("revision","fitRevision"))
             or not calibration_pin["object"].startswith(calibration_pin["namespace"]+":")):
         fail("invalid_calibration_policy","Joint posterior application requires the exact separately authorized signed fitted artifact")
-    def read(handle):
-        query={"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=C("objects"),
-                 id=G(handle,"/object"),pointer=C(""))}
-        return L([("page",query)],Require(Both(G(V("page"),"/complete"),Q("eq",Len(G(V("page"),"/records")),C(1))),
-            At(G(V("page"),"/records"),C(0)),"actual-pinned-joint-calibration-input"))
+    admitted_handle=Require(Both(*[Q("eq",G(handle,"/"+key),C(calibration_pin[key]))
+        for key in ("namespace","revision","object")]),handle,"authorized-exact-joint-fit-handle")
+    return L([("entry",joint_evidence_record(admitted_handle)),("fitted",G(V("entry"),"/payload")),
+              ("value",G(V("fitted"),"/value"))],Require(Both(
+        Q("eq",G(V("entry"),"/id"),C(calibration_pin["object"])),
+        Q("eq",G(V("fitted"),"/schema"),C("asterion.native-fitted-knowledge/1")),
+        Q("eq",G(V("fitted"),"/derivative"),C("E08")),
+        Q("eq",G(V("fitted"),"/target"),C("joint-identity")),
+        Q("eq",G(V("value"),"/revision"),C(calibration_pin["fitRevision"]))),V("value"),
+        "actual-owned-signed-joint-fit"))
+
+
+def joint_evidence_record(handle):
+    query={"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=C("objects"),
+             id=G(handle,"/object"),pointer=C(""))}
+    return L([("page",query)],Require(Both(G(V("page"),"/complete"),Q("eq",Len(G(V("page"),"/records")),C(1))),
+        At(G(V("page"),"/records"),C(0)),"actual-pinned-joint-calibration-input"))
+
+
+def joint_result(applied, *, include_coverage=True):
+    return R(state=G(applied,"/state"),posterior=G(applied,"/posterior"),calibration=G(applied,"/calibration"),
+        reason=G(applied,"/reason",None),scope=G(applied,"/scope",None),
+        canonicalWrite=G(applied,"/canonicalWrite"),
+        **({"candidateCoverageComplete":G(applied,"/candidateCoverageComplete",None)} if include_coverage else {}))
+
+
+def joint_identity_prediction_program(calibration_pin):
+    """Apply an owner-pinned fitted artifact to actual admitted signed slates."""
     return Program(L([
-        ("prediction",read(I("/slateSource"))),
-        ("fitted",read(I("/calibrationSource"))),
+        ("prediction",joint_evidence_record(I("/slateSource"))),
+        ("fitted",pinned_joint_fit(calibration_pin,I("/calibrationSource"))),
         ("authority",Require(Both(
-           *[Q("eq",G(I("/calibrationSource"),"/"+key),C(calibration_pin[key])) for key in ("namespace","revision","object")],
-           Q("eq",G(V("fitted"),"/payload/value/revision"),C(calibration_pin["fitRevision"])),
            Q("eq",G(V("prediction"),"/type"),C("recognition:identity-band-prediction")),
            Q("eq",G(V("prediction"),"/payload/slate/producer/namespace"),G(I("/slateSource"),"/namespace")),
            Q("eq",G(V("prediction"),"/payload/slate/producer/namespace"),G(V("prediction"),"/payload/retainedConstruction/namespace")),
            Q("eq",G(V("prediction"),"/payload/slate/producer/revision"),G(V("prediction"),"/payload/retainedConstruction/revision")),
-           Q("gt",Len(G(V("prediction"),"/payload/retainedPageDigests")),C(0)),
-           Q("eq",G(V("fitted"),"/payload/schema"),C("asterion.native-fitted-knowledge/1")),
-           Q("eq",G(V("fitted"),"/payload/derivative"),C("E08")),
-           Q("eq",G(V("fitted"),"/payload/target"),C("joint-identity"))),
+           Q("gt",Len(G(V("prediction"),"/payload/retainedPageDigests")),C(0))),
            C(True),"actual-owned-joint-calibration-and-signed-slate")),
         ("applied",{"op":"statistics.apply-joint-identity-calibration",
-                    "slate":G(V("prediction"),"/payload/slate"),"calibration":G(V("fitted"),"/payload/value")})],
-        R(state=G(V("applied"),"/state"),posterior=G(V("applied"),"/posterior"),calibration=G(V("applied"),"/calibration"),
-          reason=G(V("applied"),"/reason",None),scope=G(V("applied"),"/scope",None),canonicalWrite=G(V("applied"),"/canonicalWrite"))))
+                    "slate":G(V("prediction"),"/payload/slate"),"calibration":V("fitted")})],
+        joint_result(V("applied"), include_coverage=False)))

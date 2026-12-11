@@ -2315,6 +2315,17 @@ class ExecutableNativeConstructor:
                         joint_contract["inputs"][key].update(native_type="asterion:native-object-handle")
                     assembly.program(joint_operation,joint_identity_prediction_program(assets["joint_identity_calibration_pin"]),joint_contract)
                     native_entries["joint_identity_posterior"]=joint_operation
+                    calibrated_reading=prefix+"calibrate-retained-identification"
+                    reading_contract=contract(calibrated_reading,["constructionSource","subject","calibrationSource"],
+                        ["state","posterior","calibration","reason","scope","candidateCoverageComplete","canonicalWrite"],
+                        nullable=["posterior","reason","scope","candidateCoverageComplete"])
+                    for key in ("constructionSource","calibrationSource"):
+                        reading_contract["inputs"][key].update(native_type="asterion:native-object-handle")
+                    reading_contract["outputs"]["posterior"].update(semantic_id="asterion:recognition/joint-identity-posterior")
+                    assembly.program(calibrated_reading,identity_band_program(assembly.namespace,assembly.operation(band_json),maximum_input,
+                        calibration_pin=assets["joint_identity_calibration_pin"]),reading_contract,
+                        dependencies=[assembly.operation(band_json)])
+                    native_entries["calibrate_retained_identification"]=calibrated_reading
                 measurement_operation=prefix+"source-measurements"
                 assembly.program(measurement_operation,measurement_program(assets["measurement_policy"],maximum_source_bytes=maximum_input),
                     contract(measurement_operation,["pixels","masks","maskShape","landmarks","source"],
