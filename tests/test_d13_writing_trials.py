@@ -258,7 +258,7 @@ def _focalized():
     memory = deepcopy(before)
     memory["events"].update({
         "walk":{"id":"walk","time":972,"participants":["mara"],"intent":{"actor":"mara","goal":"rescue"}},
-        "visible-act":{"id":"visible-act","time":984,"participants":["ivo"],
+        "visible-act":{"id":"visible-act","time":984,"participants":["ivo"],"viewpoint":"mara",
                       "viewpoints":[{"observer":"mara","learnedAt":984}],"intent":{"actor":"ivo","goal":"keep-watch"}}})
     text = "Mara saw Ivo keep watch."
     span = {"start":0,"end":len(text),"text":text}
@@ -290,7 +290,7 @@ def test_focalization_compares_visible_actual_scene_to_separate_original_origins
 
 
 def test_focalization_rejects_laundered_belief_reused_goal_target_and_missing_literal_scene():
-    for discrepancy in ("early-belief","early-claim","same-goal","wrong-text","no-scene-witness","hidden-scene"):
+    for discrepancy in ("early-belief","early-claim","same-goal","wrong-text","no-scene-witness","hidden-scene","rival-plan-pov"):
         actual,truth = _focalized()
         memory = actual["narrativeMemory"]
         reading = actual["duplexSemantics"]["semantic"]["readings"][0]
@@ -308,8 +308,10 @@ def test_focalization_rejects_laundered_belief_reused_goal_target_and_missing_li
             reading["reading"]["clauses"][0]["span"]["text"] = "Another draft"
         elif discrepancy == "no-scene-witness":
             reading["check"]["witnesses"][0]["support"] = ["radio"]
-        else:
+        elif discrepancy == "hidden-scene":
             memory["events"]["visible-act"]["viewpoints"] = []
+        else:
+            actual["plan"]["events"][1]["viewpoint"] = "ivo"
         with pytest.raises(OwnedFault):
             focalization_witness(actual,truth,_budget())
 

@@ -705,8 +705,10 @@ def focalization_witness(body, truth, budget):
     if targets[0] == targets[1]:
         _fail("D13 rival goal must differ semantically rather than merely by ID")
     scene = final_events[evidence["scene"]]
-    if not sees(scene,evidence["engineer"],scene_time,include_participants=scene.get("viewpoints") is None):
-        _fail("D13 actual selected scene is unavailable to the engineer's authored scope")
+    selected_scene = next(item for item in planned if isinstance(item,dict) and item.get("id") == evidence["scene"])
+    if (scene.get("viewpoint") != evidence["engineer"] or selected_scene.get("viewpoint") != evidence["engineer"]
+            or not sees(scene,evidence["engineer"],scene_time,include_participants=scene.get("viewpoints") is None)):
+        _fail("D13 actual selected plan must choose an engineer-visible engineer viewpoint for this scene")
 
     # This is a comparator over the very final retained native parse and its
     # actual export, not an independent natural-language parsing oracle.
