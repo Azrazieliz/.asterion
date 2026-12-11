@@ -26,6 +26,10 @@ GATES = {name: "G07/D11/" + name for name in ("complete_form", "nonmusic_impulse
 WORKED = {"general_composition": "complete_form", "nonmusic_impulse": "nonmusic_impulses",
           "independent_acoustics": "nonmusic_impulses", "aligned_stems": "stems",
           "decoded_audio": "stems", "measured_true_peak": "true_peak"}
+DEVELOPMENT = "d11OriginalDevelopment"
+DEVELOPMENT_GATES = {"complete_form": "G07/D11/motif_development"}
+DEVELOPMENT_WORKED = {"motif_development": "complete_form"}
+DEVELOPMENT_EQUATIONS = ("motif_onsets_seconds", "inverted_midi_notes")
 DOMAIN = b"ASTERION/D11/independent-sound-pcm24/v1\0"
 ROOT = "/conventional/" + OUTPUT
 
@@ -84,7 +88,7 @@ def _validate(route, enrolled, evidence):
             or route["maximumChannels"] > 8):
         fail("D11 requires the actual E05 producer and bounded conventional Sound scope")
     if (not isinstance(enrolled, dict) or set(enrolled) !=
-            {"evidence", "source", "stems", "motif", "impulseStem", "truePeak", "arrivals"}
+            {"evidence", "source", "stems", "impulseStem", "truePeak", "arrivals"}
             or not _token(evidence) or enrolled["evidence"] != evidence):
         fail("D11 needs its independently frozen audible and score scope")
     source = enrolled["source"]
@@ -97,12 +101,6 @@ def _validate(route, enrolled, evidence):
                    or any(not _token(i) for i in rows) or len(set(rows)) != len(rows) for rows in stems.values())
             or len(stems["music"]) < 2 or enrolled["impulseStem"] not in stems["acoustic"]):
         fail("D11 independently enrolls all musical stems and a distinct actual nonmusic impulse stem")
-    motif = enrolled["motif"]
-    if (not isinstance(motif, dict) or set(motif) != {"source", "events"}
-            or motif["source"] not in stems["music"] or not isinstance(motif["events"], list)
-            or len(motif["events"]) != 3 or any(not _token(k) for k in motif["events"])
-            or len(set(motif["events"])) != len(motif["events"])):
-        fail("D11 must enroll the actual three independent motif incidences on a specific source")
     peak = enrolled["truePeak"]
     if (not isinstance(peak, dict) or set(peak) != {"phases", "ceiling"}
             or not _num(peak["ceiling"]) or not 0 < peak["ceiling"] <= 1
@@ -155,14 +153,14 @@ def _request(route, enrolled, takes):
 
 
 def compile_route(*, route, enrolled, takes, tolerances, arrival_policy, export_policy, max_input_bytes):
-    from .checkpoint19_worked_fixtures import compile_worked_fixture
     from .independent_metrics import compile_instrument
 
     _validate(route, enrolled, enrolled.get("evidence") if isinstance(enrolled, dict) else None)
     request = _request(route, enrolled, takes)
-    equations = ("motif_onsets_seconds", "inverted_midi_notes")
+    # The two melodic equations belong to distinct K05 phrases performed
+    # through E05, not to a single triple in an unrelated stand-alone take.
     fields = {"maximumLag", "lagScaleFrames", "levelScaleDb", "correlationScale", "minimumMeanSquare", "missingArrivalLoss"}
-    if (not isinstance(tolerances, dict) or set(tolerances) != {*equations, "arrivals"}
+    if (not isinstance(tolerances, dict) or set(tolerances) != {"arrivals"}
             or any(not _num(value) or value < 0 for value in tolerances.values())
             or not isinstance(arrival_policy, dict) or set(arrival_policy) != fields
             or not _num(arrival_policy["missingArrivalLoss"]) or arrival_policy["missingArrivalLoss"] <= tolerances["arrivals"]
@@ -173,10 +171,7 @@ def compile_route(*, route, enrolled, takes, tolerances, arrival_policy, export_
     if (direct["startFrame"] < lag or direct["endFrame"] + lag > reflected["startFrame"] - lag
             or reflected["endFrame"] + lag > route["maximumFrames"]):
         fail("D11 calibrated arrival search has overlapping or unbounded independent windows")
-    reference = compile_worked_fixture("D11", equations=equations,
-        selectors={key: ROOT + "/" + key for key in equations}, tolerances={key:tolerances[key] for key in equations},
-        export_policy=export_policy, max_input_bytes=max_input_bytes, maximum_elements=3, maximum_checks=3)
-    descriptors = reference["independent_measurements"]
+    descriptors = []
     for observable, checks in (
             ("complete_form", [{"actual": "/actualNativeScoreAndForm", "relation": "equal", "literal": True}]),
             ("stems", [{"actual": "/allActualStemsAndMastersMatch", "relation": "equal", "literal": True}]),
@@ -202,7 +197,7 @@ def compile_route(*, route, enrolled, takes, tolerances, arrival_policy, export_
             **arrival_policy}}
     compile_instrument(acoustic)
     descriptors.append(acoustic)
-    return {"request": request, "truth": {TRUTH: deepcopy(enrolled), **reference["protectedTruth"]},
+    return {"request": request, "truth": {TRUTH: deepcopy(enrolled)},
             "independent_measurements": descriptors}
 
 
@@ -213,8 +208,10 @@ def seal_task(compiled, *, identity, independent_group, stratum, annex_clauses, 
         fail("D11 seal needs its independently allocated task, cohort and stratum")
     descriptors = compiled["independent_measurements"]
     metrics = {row["specification"]["metric"] for row in descriptors}
-    equations = sorted(metrics - set(GATES.values()))
-    assignments = {**GATES, **{name:name for name in equations}}
+    development = DEVELOPMENT in compiled["request"]
+    gates, worked = (DEVELOPMENT_GATES, DEVELOPMENT_WORKED) if development else (GATES, WORKED)
+    equations = sorted(metrics - set(gates.values()))
+    assignments = {**gates, **{name:name for name in equations}}
     if not isinstance(instruments, dict) or set(instruments) != metrics or set(assignments.values()) != metrics:
         fail("D11 exact signed independent evaluator allocation is incomplete")
     bindings = {key: {"identity": name, "owner": instruments[name].owner,
@@ -223,8 +220,8 @@ def seal_task(compiled, *, identity, independent_group, stratum, annex_clauses, 
     truth = compiled["truth"]
     evidence = truth[TRUTH]["evidence"]
     frozen = {"identity": identity, "evidence": evidence, "independent_group": independent_group,
-              "stratum": stratum, "profile": "E05", "gate": "G07", "fixtures": ["D11"],
-              "observables": list(GATES), "workedObservations": {"D11": dict(WORKED)}, "workedEquations": equations,
+              "stratum": stratum, "profile": "K05" if development else "E05", "gate": "G07", "fixtures": ["D11"],
+              "observables": list(gates), "workedObservations": {"D11": dict(worked)}, "workedEquations": equations,
               "annexClauses": list(annex_clauses), "instruments": bindings,
               "requestDigest": observed_fingerprint(request, budget), "truthDigest": observed_fingerprint(truth, budget)}
     freeze_route(request, frozen, truth, budget)
@@ -236,12 +233,14 @@ def freeze_route(request, frozen, truth, budget):
     from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
     route, enrolled = request.get(REQUEST), truth.get(TRUTH)
     if "D11" not in frozen.get("fixtures", ()):
-        if route is not None or enrolled is not None:
+        if DEVELOPMENT in request or route is not None or enrolled is not None:
             fail("An unrelated trial cannot borrow a D11 independent Sound route")
         return None
+    if (DEVELOPMENT in request or "motif_development" in frozen.get("workedObservations", {}).get("D11", {})
+            or set(frozen.get("workedEquations", ())) & {"D11/" + k for k in DEVELOPMENT_EQUATIONS}):
+        return _freeze_development(request, frozen, truth, budget)
     if route is None and enrolled is None and not (
-            set(frozen.get("workedObservations", {}).get("D11", ())) & set(WORKED)
-            or set(frozen.get("workedEquations", ())) & {"D11/motif_onsets_seconds", "D11/inverted_midi_notes"}):
+            set(frozen.get("workedObservations", {}).get("D11", ())) & set(WORKED)):
         return None
     if (frozen.get("gate") != "G07" or frozen.get("profile") != "E05"
             or not isinstance(request.get(TRIAL_ENROLLMENT_KEY), dict)):
@@ -266,6 +265,9 @@ def freeze_route(request, frozen, truth, budget):
 
 
 def validate_session(session, binding):
+    if DEVELOPMENT in binding:
+        from .d04_artist_trials import validate_session as validate_audition
+        return validate_audition(session, binding)
     role, source = binding["route"]["producer"], binding["enrolled"]["source"]
     actor = session.files.get(role)
     if (session.primary != role or actor is None
@@ -323,6 +325,8 @@ def _actual_pcm(outcome, records, native_artifact, mode, extension, index, sourc
 
 
 def observe_trial(outcome, records, binding, budget):
+    if DEVELOPMENT in binding:
+        return _observe_development(outcome, records, binding, budget)
     route, enrolled, state = binding["route"], binding["enrolled"], outcome.native_state
     source, role = enrolled["source"], route["producer"]
     pin = {key:source[key] for key in ("namespace", "revision")}
@@ -335,7 +339,6 @@ def observe_trial(outcome, records, binding, budget):
             or not _pin(closure.get("closureDigest")) or not _pin(closure.get("signedManifestChunk"))):
         fail("D11 actual independently reopened Sound closure was changed or substituted")
     actual, peaks, acoustic = {}, {}, None
-    onsets = notes = None
     for step in binding["steps"]:
         mode, call = step["id"], step["request"]
         envelope = state.get("steps", {}).get(mode, {})
@@ -412,12 +415,200 @@ def observe_trial(outcome, records, binding, budget):
                         or (decoded.get("samplePeak") or 0) <= 0):
                     fail("D11 actual reopened impulse must originate in the selected native nonmusic construction")
                 acoustic = {"response": decoded}
-        if mode == "music":
-            onsets, notes = _logical_motif(score, enrolled["motif"], budget)
         actual[mode] = {"masterPcm24Sha256": master, "actualSameOriginStemCount": len(names), **clock}
     if acoustic is None:
         fail("D11 requires an independently reopened actual nonmusic impulse response")
     return {"schema": "asterion.d11-independent-sound/1", "actualNativeScoreAndForm": True,
             "allActualStemsAndMastersMatch": True, "actualModes": actual, "measuredTruePeak": peaks,
-            "motif_onsets_seconds": onsets, "inverted_midi_notes": notes, "acousticArrivalInput": acoustic,
+            "acousticArrivalInput": acoustic,
             "perceptualNoveltyOrQualityEstablished": False}
+
+
+def compile_development(*, route, enrolled, export_policy, max_input_bytes):
+    """The original K05 development inside D11, separately from standalone E05.
+
+    Reuse the signed original-audition transport and codec slots. No proposed
+    score, recording, instrument waveform or worked values enter either file.
+    """
+    import re
+    from .checkpoint19_worked_fixtures import compile_worked_fixture
+    from .d04_artist_trials import _request as audition_request
+    from .independent_metrics import compile_instrument
+
+    bounds = {"maximumEvents", "maximumFrames", "maximumChannels", "maximumAudioBytes", "bars", "ticksPerBeat"}
+    if (not isinstance(route, dict) or set(route) != {*bounds, "era", "seed"}
+            or any(type(route[k]) is not int or route[k] <= 0 for k in bounds)
+            or route["ticksPerBeat"] % 2 or route["maximumChannels"] > 8 or not _token(route["era"])
+            or not _pin(route["seed"]) or not isinstance(enrolled, dict)
+            or set(enrolled) != {"evidence", "sources", "instruments", "parts"}
+            or not _token(enrolled["evidence"]) or not isinstance(enrolled["sources"], dict)
+            or set(enrolled["sources"]) != {"artist", "sound"}):
+        fail("D11 development requires an independently pinned original Artist, Sound, seed and exact grid")
+    for role, fields in (("artist", {"profileObject","compose","audition","articulate"}),
+                         ("sound", {"operation","mechanism"})):
+        pin = enrolled["sources"][role]
+        if (not isinstance(pin,dict) or set(pin) != {"namespace","revision","manifestChunk","closureDigest",*fields}
+                or not all(_pin(pin[key]) for key in ("revision","manifestChunk","closureDigest"))
+                or not all(_token(pin[key]) for key in ("namespace",*fields))):
+            fail("D11 exact signed original and callback pins are required")
+    artist, sound = (enrolled["sources"][key] for key in ("artist","sound"))
+    roster, parts = enrolled["instruments"], enrolled["parts"]
+    if (artist["namespace"] == sound["namespace"] or len({artist[k] for k in ("compose","audition","articulate")}) != 3
+            or not re.fullmatch(r"produce/[A-Za-z0-9_.-]{1,160}", sound["operation"])
+            or not isinstance(roster,dict) or not 3 <= len(roster) <= 64 or not all(map(_token,[*roster,*roster.values()]))
+            or not isinstance(parts,dict) or set(parts) != {"plucked","low","suspension"}
+            or not all(_token(k) and k in roster for k in parts.values()) or len(set(parts.values())) != 3):
+        fail("D11 development needs distinct original melody, bass and suspended roles")
+    request = audition_request({**route, "producerInputs": {}}, enrolled)
+    request["experiments"]["candidate"]["steps"][-1]["request"]["inputs"].update(bars=route["bars"], tonic=60)
+    request[DEVELOPMENT] = {"route":deepcopy(route),"policy":deepcopy(export_policy),"bytes":max_input_bytes}
+    reference = compile_worked_fixture("D11", equations=DEVELOPMENT_EQUATIONS,
+        selectors={key: ROOT + "/" + key for key in DEVELOPMENT_EQUATIONS},
+        tolerances={"motif_onsets_seconds":0,"inverted_midi_notes":1e-9}, export_policy=export_policy,
+        max_input_bytes=max_input_bytes, maximum_elements=3, maximum_checks=3)
+    name = DEVELOPMENT_GATES["complete_form"]
+    checks = [{"actual":"/"+key,"relation":"equal","literal":True} for key in
+              ("originalDevelopment", "invertedIntervals", "doubledReturn", "performedSupport", "reopenedAudio")]
+    descriptor = {"operation":"evaluation.measure/"+name,"export_policy":deepcopy(export_policy),
+        "max_input_bytes":max_input_bytes,"specification":{"schema":"asterion.independent-measurement/1",
+        "metric":name,"measure":"assertions","kind":"exact","actual":ROOT,"truth":"/"+TRUTH,
+        "maximumChecks":len(checks),"maximumElements":128,"maximumLoss":0,"checks":checks,
+        "observationScope":"D11 original K05 source-to-return relation performed in E05 and independently decoded"}}
+    compile_instrument(descriptor)
+    return {"request":request, "truth":{TRUTH:deepcopy(enrolled), **reference["protectedTruth"]},
+            "independent_measurements":[*reference["independent_measurements"],descriptor]}
+
+
+def _freeze_development(request, frozen, truth, budget):
+    from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+    case, proofs = request.get(DEVELOPMENT), request.get(TRIAL_ENROLLMENT_KEY)
+    equations = {"D11/" + k for k in DEVELOPMENT_EQUATIONS}
+    bindings = {**DEVELOPMENT_GATES, **{k:k for k in equations}}
+    if (not isinstance(case, dict) or set(case) != {"route","policy","bytes"} or not isinstance(proofs,dict)
+            or frozen["profile"] != "K05" or frozen["gate"] != "G07" or frozen["fixtures"] != ["D11"]
+            or request.get("processTrials") or REQUEST in request
+            or frozen.get("workedObservations") != {"D11":DEVELOPMENT_WORKED}
+            or set(frozen.get("workedEquations",())) != equations or set(frozen["instruments"]) != set(bindings)
+            or set(proofs) != set(bindings.values())):
+        fail("D11 melodic equations require both independently performed phrases and their own signed instruments")
+    held = truth.get(TRUTH)
+    expected = compile_development(route=case["route"], enrolled=held, export_policy=case["policy"], max_input_bytes=case["bytes"])
+    owners = {p["namespace"] for p in held["sources"].values()}
+    if (frozen["evidence"] != held["evidence"] or truth != expected["truth"]
+            or any(request.get(k) != value for k,value in expected["request"].items())
+            or any(frozen["instruments"][k]["identity"] != v or frozen["instruments"][k]["owner"] in owners
+                   or frozen["instruments"][k]["kind"] != "exact" for k,v in bindings.items())
+            or any(proofs[d["specification"]["metric"]]["descriptorSha256"] != observed_fingerprint(d,budget)
+                   for d in expected["independent_measurements"])):
+        fail("D11 substituted the actual Artist audition, independent measurement, owner, truth or decoded outputs")
+    return {DEVELOPMENT:True, "route":case["route"], "held":held, "experiment":request["experiments"]["candidate"]}
+
+
+def _measure_return(realized, opening, closing, roles, budget):
+    """Read six different performed incidences. Never pair one triple with itself."""
+    ids = opening + closing
+    if len(opening) != 3 or len(closing) != 3 or len(set(ids)) != 6:
+        fail("D11 opening and return need six distinct performed events")
+    lookup = {e["id"]: e for e in realized["events"]}
+    phrases = [_logical_motif(realized, {"events":group,"source":roles["plucked"]}, budget)
+               for group in (opening,closing)]
+    (onsets, initial), (_, inverted) = phrases
+    if (any(abs(actual-expected) > 1e-9 for actual,expected in zip(initial,[60,62,65],strict=True))
+            or any(abs(after + before - 124) > 1e-9 for before,after in zip(initial,inverted,strict=True))):
+        fail("D11 E4 return must invert the opening directed intervals, not merely contain three pitches")
+    from .g11_clean_sound import _time
+    start = _time(lookup[closing[0]]["start"])
+    time = lambda e: _time(e["start"])
+    length = lambda e: _time(e["duration"])
+    for before, after in zip(opening,closing,strict=True):
+        a,b = lookup[before], lookup[after]
+        if (length(a) <= 0 or time(a)+length(a) > start or length(b) != 2*length(a)
+                or time(b)-start != 2*time(a)):
+            fail("D11 return must double each note duration and relative onset on its actual rational clock")
+    bass = [e for e in lookup.values() if e["source"] == roles["low"] and time(e) == start]
+    suspended = sorted((e for e in lookup.values() if e["source"] == roles["suspension"]),key=time)
+    if (len(bass) != 1 or not math.isclose(bass[0]["frequency_hz"],440 * 2**(-17/12),rel_tol=1e-12)
+            or not any(time(a) <= start < time(a)+length(a) == time(b)
+                       and bass[0]["frequency_hz"] < min(a["frequency_hz"], b["frequency_hz"])
+                       and any(math.isclose(abs(12*math.log2(b["frequency_hz"]/a["frequency_hz"])), step,
+                                            abs_tol=1e-9) for step in (1,2))
+                       for a,b in zip(suspended, suspended[1:]))):
+        fail("D11 requires the performed E3 support below a separately voiced, stepwise resolving suspension")
+    return onsets, inverted
+
+
+def _observe_development(outcome, records, binding, budget):
+    from .d04_artist_trials import _open, _records, _decode
+    from .g11_clean_sound import _time
+    from .conformance import reserved
+    route, held = binding["route"], binding["held"]
+    try:
+        profile, native, result = _open(outcome, binding, budget)
+        score, ticks = native["score"], route["ticksPerBeat"]
+        era = profile["eras"][route["era"]]
+        output, = result["outputs"]
+        objects = _records(result["objects"],"id")
+        construction, media = objects[result["construction"]], objects[output]
+        body, shown = construction["payload"], media["payload"]
+        realized = body["score"]
+        if (result["state"] != "unaccepted-candidate" or construction["type"] != "owned:E05-construction"
+                or media["type"] != "media:audio" or shown["sameTimeOrigin"] is not True
+                or body["schema"] != "asterion.retained-e05-stems/1" or body["soundMode"] != "music"
+                or shown["construction"] != result["construction"] or shown["score"] != realized
+                or not body["nativeScore"] == shown["nativeScore"] == realized["nativeArtistAuthority"] == native
+                or realized["receiverAdaptation"] is not False or body["mixEdit"] is not None or body["voiceProvider"] is not None
+                or score["era"] != route["era"] or not score["seed"] == route["seed"] == body["seed"]
+                or not score["ticksPerBeat"] == native["clock"]["ticksPerBeat"] == ticks
+                or native["clock"]["tempoBeatsPerMinute"] != 96 or native["pitch"] != era["pitch"]["tuning"]
+                or score["arrangement"]["source"] != era["arrangement"] or score["metre"] != era["metre"]
+                or score["signalChains"] != era["signalChains"] or not score["arrangement"]["wholeFormRepair"]["found"]
+                or sum(s["bars"] for s in score["sections"]) != route["bars"]
+                or not 9 <= len(score["events"]) == len(realized["events"]) <= route["maximumEvents"]):
+            fail("D11 missing original K05 composition or E05 realization authority")
+        budget.charge(work=64*len(score["events"]))
+        with reserved(budget, 65536 + 4096 * len(score["events"])):
+            bank = _records(score["arrangement"]["motifs"],"identity")
+            sections = score["sections"]
+            first, last = sections[0]["phrases"][0], sections[-1]["phrases"][-1]
+            head, back = bank[first["motif"]], bank[last["motif"]]
+            relation = back["relation"]
+            steps = relation["transformation"]["steps"]
+            if (head["relation"] is not None or first["startTick"] != 0 or last["startTick"] <= 0
+                    or relation["sourceKind"] != "constructed-motif" or relation["source"] != head["identity"]
+                    or relation["sourceEvents"] != head["events"] or not len(head["events"]) == len(back["events"]) == 3
+                    or relation["transformation"] not in last["native"]["material"]["transformations"]
+                    or not any(s["kind"] == "invert" for s in steps)
+                    or not any(s["kind"] == "augment" and s["numerator"] == 2*s["denominator"] > 0 for s in steps)
+                    or back["eventCorrespondence"] != [{"source":a["identity"],"target":b["identity"]}
+                        for a,b in zip(head["events"],back["events"],strict=True)]):
+                fail("D11 requires actual original introduction and native inversion/augmentation lineage")
+            events = {}
+            for original, played in zip(score["events"], realized["events"], strict=True):
+                if (original["identity"] in events or played["nativeArtistEvent"] != original or played["kind"] != "note"
+                        or original["role"] != played["source"] or original["articulation"] != played["articulation"]
+                        or _time(played["start"]) != Fraction(original["startTick"]*60,ticks*96)
+                        or _time(played["duration"]) != Fraction(original["durationTicks"]*60,ticks*96)
+                        or not math.isclose(played["frequency_hz"],440 * 2**((original["pitch"]-69)/12), rel_tol=1e-12)):
+                    fail("D11 source-to-performance note, articulation, clock or pitch changed")
+                events[original["identity"]] = played
+            def played_ids(phrase, motif):
+                answer = []
+                for note in motif["events"]:
+                    played = events[note["identity"]]
+                    actual = played["nativeArtistEvent"]
+                    if (actual["phrase"] != phrase["identity"] or actual["startTick"] != note["startTick"] + phrase["startTick"]
+                            or any(actual[k] != note[k] for k in ("pitch","degree","durationTicks","derivedFrom"))):
+                        fail("D11 score motif does not identify the performed event")
+                    answer.append(played["id"])
+                return answer
+            if any(a["derivedFrom"] is not None or b["derivedFrom"] != a["identity"]
+                   for a,b in zip(head["events"],back["events"],strict=True)):
+                fail("D11 severed the actual introduction-to-return note lineage")
+            onsets, notes = _measure_return(realized, played_ids(first,head), played_ids(last,back), held["parts"], budget)
+            frames, _ = _decode(outcome, records, result, body, shown, profile, binding, budget)
+            clock = score_clock(realized, RATE, frames, "music", budget)
+        return {"motif_onsets_seconds":onsets, "inverted_midi_notes":notes, "observedClock":clock,
+                "originalDevelopment":True, "invertedIntervals":True, "doubledReturn":True,
+                "performedSupport":True, "reopenedAudio":True, "perceptualNoveltyOrQualityEstablished":False}
+    except (LookupError, ValueError, ArithmeticError, AttributeError, TypeError) as error:
+        fail("Incomplete D11 actual K05/E05 development: " + type(error).__name__)

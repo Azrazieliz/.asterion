@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Future independently authorized D26 ordinary E01/E03/E04 private-fixture cache test.
+/** Future independently authorized D26 ordinary E01/E03/E04/E05/E06/E07 private-fixture cache test.
  * No acquisition, installer, production cache, or package mutation. */
 public final class D26LearnedColdCacheQualification {
     private static final String[] CACHE_BACKENDS={"vulkan","qnn-htp"};
@@ -68,12 +68,16 @@ public final class D26LearnedColdCacheQualification {
     }
     private static JSONObject conventional(JSONObject result,String profile,long limit)throws Exception{
         JSONArray artifacts=result.getJSONObject("result").getJSONArray("artifacts");
-        require(artifacts.length()>=1&&artifacts.length()<=16,"whole native ordinary production artifact population");
-        String mime="E01".equals(profile)?"image/png":"E03".equals(profile)?"model/gltf-binary":"image/apng";
+        boolean sound="E05".equals(profile),voice="E06".equals(profile),writing="E07".equals(profile);
+        require(artifacts.length()>=1&&artifacts.length()<=(sound?66:16),"whole native ordinary production artifact population");
+        String mime=(sound||voice)?"audio/wav":writing?"text/plain":
+            "E01".equals(profile)?"image/png":"E03".equals(profile)?"model/gltf-binary":"image/apng";
         JSONObject selected=null;
         for(int i=0;i<artifacts.length();i++){
             JSONObject item=artifacts.getJSONObject(i);
-            if(mime.equals(item.optString("mime"))){
+            // E05 always emits the complete master first, then FLAC and WAV stems.
+            // Never select a stem even when its type or duration matches the master.
+            if(mime.equals(item.optString("mime"))&&(!sound||i==0)){
                 require(selected==null,"unambiguous selected conventional production payload");
                 selected=item;
             }
@@ -94,6 +98,10 @@ public final class D26LearnedColdCacheQualification {
             for(int i=0;i<png.length;i++)require(octets.getInt(i)==png[i],"invalid PNG signature");
             require(octets.getInt(octets.length()-8)==73&&octets.getInt(octets.length()-7)==69
                     &&octets.getInt(octets.length()-6)==78&&octets.getInt(octets.length()-5)==68,"missing PNG end");
+        }
+        if(sound||voice){
+            int[] riff={82,73,70,70},wave={87,65,86,69};
+            for(int i=0;i<4;i++)require(octets.getInt(i)==riff[i]&&octets.getInt(8+i)==wave[i],"invalid WAV master");
         }
         String actual=hex(digest.digest());
         require(actual.equals(selected.getString("sha256")),"ordinary conventional output bytes do not match actual native identity");
@@ -187,13 +195,28 @@ public final class D26LearnedColdCacheQualification {
         JSONObject owner=plan.getJSONObject("source"),request=plan.getJSONObject("request"),
                 options=new JSONObject(plan.getJSONObject("openingOptions").toString());
         String profile=owner.getString("profile"),backend=plan.getString("backend");
-        require(("E01".equals(profile)||"E03".equals(profile)||"E04".equals(profile))&&("vulkan".equals(backend)||"qnn-htp".equals(backend)),
-                "independently enrolled ordinary Image/3D/Animation and phone accelerator");
+        require(("E01".equals(profile)||"E03".equals(profile)||"E04".equals(profile)
+                ||"E05".equals(profile)||"E06".equals(profile)||"E07".equals(profile))&&("vulkan".equals(backend)||"qnn-htp".equals(backend)),
+                "independently enrolled ordinary production and phone accelerator");
         require("nativeInvoke".equals(request.getString("method"))&&request.getString("operation").equals(owner.getString("operation"))
             &&request.getString("operation").matches("E04".equals(profile)?"produce/spatial/[a-zA-Z0-9._-]+":"produce/[a-zA-Z0-9._-]+")
             &&owner.getString("revision").equals(request.getJSONObject("inputs").getString("revision")),
             "exact original distinct ordinary native request and owner revision");
         JSONObject input=request.getJSONObject("inputs");
+        if("E05".equals(profile)){
+            require(("music".equals(input.optString("soundMode"))||"acoustic".equals(input.optString("soundMode")))
+                    &&input.isNull("nativeScore")&&input.isNull("producer")&&input.isNull("voiceProvider"),
+                    "standalone learned composition");
+        }
+        if("E06".equals(profile)){
+            require(("speech".equals(input.optString("deliveryMode"))||"singing".equals(input.optString("deliveryMode")))
+                    &&input.optJSONObject("voiceIdentity")!=null,"actual Character vocal identity");
+        }
+        if("E07".equals(profile)){
+            require("txt".equals(input.optString("outputFormat","txt"))&&"learned".equals(input.optString("realizationMode","learned"))
+                    &&input.isNull("originalText")&&input.isNull("documentSource")&&input.isNull("documentPlan"),
+                    "ordinary learned Writer, not a supplied document");
+        }
         for(String k:new String[]{"nativeScene","nativeDynamics","nativeSurfaceCorrection","nativeSpatialCorrection","nativeDepthReconstruction",
                 "nativeCharacterScene","nativeEditableCharacterScene","nativeConstruction","nativeEdit","motionSources","nativeInputs"}){
             Object value=input.opt(k);

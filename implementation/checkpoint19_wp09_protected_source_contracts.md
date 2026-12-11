@@ -207,3 +207,40 @@ search bounds. The E01 receives the study, not the held-out answer data.
   complete PNG digests before and after removing private disk and idle
   app-owned process caches. This is not a claim about opaque vendor caches.
   The fixture APK cannot supply D29's ordinary signed runtime evidence.
+
+## D26: nonvisual production and actual trainable construction
+
+- Before freezing the independent cohort, use `d26_domain_omission.bind_domain`
+  on the original signed instruments and sealed ordinary trial. Reuse D11
+  Sound (G07 complete_form and nonmusic_impulses), D12 Vocal (G08
+  character_identity_invoked and notes), D13 Writing (G09 long_document).
+  Each carries D26/all_general_domains. Retain the actual E05 WAV masters
+  (never a stem), E06 speech and singing with the same K01 identity, and
+  E07 newly realized learned TXT with the producer in immutableReceivers.
+  No reader, signed request, group, case or existing equation is replaced.
+- Each independent truth.D26Domain includes heldOutRoots (nonempty original
+  digest list) and takes keyed music/acoustic, speech/singing or document.
+  Each take is {weight, phone}; weight is a required acquired chunk address
+  on the active graph, and phone uses the independently signed cache case
+  above with a distinct nonce and request per take. Supply characterBody
+  (the required K01 dispatcher address) for E06, minimumTextBytes (the
+  cohort's lower bound, within the frozen artifact limit) for E07.
+  Give the producer its own closure_variants["d26-"+take] and the Character
+  closure_variants["d26-character"]. Each physical file is a private copy
+  lacking exactly the named locator. No damaged file is executed. Allocate
+  d26_cache_hosts[task_id][take] = {path, verificationKey}; the retained
+  built/warm/cold digest and length must equal the actual reopened master.
+- Independently bind D26/trainable_creator_output to G11 learned_closures
+  on a real all_sixteen_original or all_sixteen_reconstruction trial for
+  E05, E06 or E07 using only {heldOutRoots} as D26Domain. Include the
+  captured .asterion in outputObservations.candidate with readerLimits,
+  trusted owner keys and separate scratch storage. Recovery reopens its
+  signed program, the clean ordinary dispatch and its own enrolled
+  asterion.acquire.parameters export. The E09 constructor derives graph
+  and alias pointers from relocated objects and actual acquired assets;
+  an explicit provider is preserved. No flat digest match, empty trainer,
+  change to an inherited frozen parameter or stale lineage is sufficient.
+- No test, product execution, device qualification, corpus acquisition,
+  parameter fitting, deployment or owner acceptance is authorized by these
+  source contracts. The independent host supplies real evidence, signed
+  cases and hardware only under a separate execution grant.

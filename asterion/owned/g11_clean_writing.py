@@ -137,7 +137,7 @@ def _capture_text(native, writing, identity, runner, role, artifacts, source_pin
                       "sha256":fingerprint,"bytes":len(raw)}}
 
 
-def execute(runner, role, step, results, artifacts, deadline):
+def execute(runner, role, step, results, artifacts, deadline, *, probe_trainability=False):
     from .native_experiments import ExperimentFile, NativeExperimentSession
     from . import (g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual,
                    g11_clean_taxonomy, g11_clean_motion,
@@ -324,6 +324,13 @@ def execute(runner, role, step, results, artifacts, deadline):
                     "resultDigest":observation["resultDigest"],"actualNativeDispatch":True,
                     "nativeReceipt":observation["nativeReceipt"],"nativeBudget":observation["nativeBudget"],
                     "wallNanoseconds":observation["wallNanoseconds"]}
+                if probe_trainability and desired_profile in {"E05","E06","E07"}:
+                    # Retain the actual dispatch identity separately from the
+                    # transcribed media facts. Never grant training to the child.
+                    native=dispatched["result"]
+                    from .d26_domain_omission import selection
+                    result["learnedDispatch"]=selection(native,desired_profile,
+                        {"E05":"music","E06":"speech","E07":"document"}[desired_profile])
                 if clinical_proof is not None:
                     proof["clinicalInvocations"]=clinical_proof
                 return result,proof

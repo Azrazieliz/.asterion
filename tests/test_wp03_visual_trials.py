@@ -307,7 +307,7 @@ class FrozenVisualRecipes(unittest.TestCase):
             **{name: scope[name] for name in ("backend", "caseNonce", "requestSha256")}}
         raw = json.dumps(witness).encode()
         envelope = signer.sign(b"ASTERION/d26-phone-cache/v1\0" + raw) + raw
-        flow = {"producerKeys": [], "directOperation": "produce/visual", "directMechanism": "signed"}
+        flow = {"profile":"E01", "producerKeys": [], "directOperation": "produce/visual", "directMechanism": "signed"}
         result = SimpleNamespace(native_state={"steps": {
             "missing-weight": {"result": {"d26Omission": flow}},
             "missing-style-body": {"result": {"d26Omission": {"producerKeys": []}}},
@@ -322,6 +322,38 @@ class FrozenVisualRecipes(unittest.TestCase):
             path.write_bytes(envelope[:-1] + b" ")
             with self.assertRaises(OwnedFault):
                 observe_cache(result, scope, host, budget())
+
+    def test_d26_separate_ordinary_domains_and_callable_successor(self):
+        from asterion.owned.d26_domain_omission import DOMAIN, CREATED, validate_domains
+        from asterion.owned.d11_sound_trials import GATES as sound
+        from asterion.owned.d12_voice_trials import GATES as voice
+        def route(profile, gate, fixture, observable, metrics):
+            return {"profile":profile,"gate":gate,"fixtures":[fixture,"D26"],
+                    "observables":list(metrics),"workedObservations":{"D26":{
+                        CREATED if gate=="G11" else DOMAIN:observable}},
+                    "instruments":{k:{"kind":"exact","identity":v} for k,v in metrics.items()}}
+        rows = [route("E05","G07","D11","complete_form",sound),
+                route("E06","G08","D12","character_identity_invoked",voice),
+                route("E07","G09","D13","long_document",{"long_document":"long"}),
+                route("E07","G11","D16","learned_closures",
+                      {"all_sixteen_original":"create","learned_closures":"operate"})]
+        validate_domains(rows)
+        for i in range(len(rows)):
+            with self.assertRaises(OwnedFault):
+                validate_domains(rows[:i]+rows[i+1:])
+        rows[1]["instruments"]["notes"]["identity"]="unrelated"
+        with self.assertRaises(OwnedFault):
+            validate_domains(rows)
+
+    def test_d26_does_not_substitute_supplied_text_or_audio_for_learned_operation(self):
+        from asterion.owned.d26_domain_omission import selection
+        for profile,mode,payload in [
+                ("E07","document",{"tokens":[1],"sourceDocument":{"text":"edited"}}),
+                ("E05","music",{"scoreTokens":[1],"stems":[{"latent":1,"tokens":[1],
+                   "nativeSource":{"sourceBinding":"external"}}]})]:
+            with self.assertRaises(OwnedFault):
+                selection({"result":{"construction":"x","objects":[{"id":"x",
+                    "type":"owned:"+profile+"-construction","payload":payload}]}},profile,mode)
 
     def test_recovery_keeps_d20_parameter_selection(self):
         session = object.__new__(NativeExperimentSession)

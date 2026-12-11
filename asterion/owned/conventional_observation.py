@@ -154,7 +154,7 @@ def package_semantic_selectors(selectors):
     return selectors
 
 
-def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root=None, frame_projection=None):
+def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root=None, frame_projection=None, d26_created=None):
     """Read exact actual output bytes under independent, preregistered limits.
 
     ``requests`` is a mapping from actual output identity to the independent
@@ -225,6 +225,9 @@ def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root
                                 "closure": reader.closure(include_replay=True), "semanticTables": reader.verify_semantic_tables()}
                             if decoded["report"]["namespace"] != artifact.namespace:
                                 fail("stale_receipt", "Independently decoded successor has another actual namespace")
+                            if d26_created is not None and identity == d26_created["creator"]["artifact"]:
+                                from .d26_domain_omission import created_observation
+                                decoded["d26CallableTrainer"] = created_observation(reader, outcome, d26_created)
                             if "semanticRecords" in request:
                                 decoded["semanticRecords"] = {}
                                 for name, address in package_semantic_selectors(request["semanticRecords"]).items():

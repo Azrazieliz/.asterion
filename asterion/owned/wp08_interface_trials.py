@@ -115,10 +115,13 @@ def freeze_layout_trials(*, files, viewport, export_policy, max_input_bytes, max
                                exact(result(describe, f"/sections/{index}/id"), section),
                                exact(result(describe, f"/sections/{index}/loaded"), True)])
                 steps.append(req("open-" + section, profile, pins, "viewSection", section=section))
+                checks.append(exact(result("open-" + section, "/section"), section))
                 artifact = profile + "-" + section + "-frame"
                 steps.append({"id": "frame-" + section, "file": profile, "kind": "captureFrame",
                               "width": viewport[0], "height": viewport[1],
-                              "view": {"section": section}, "artifact": artifact})
+                              # Capture the actual selected section via ast_frame. A non-null
+                              # view routes to ast_object_frame, which requires an object ID.
+                              "view": None, "artifact": artifact})
                 artifacts.append(artifact)
         metric = "D29/fixed-layout/" + profile
         trials[profile] = {

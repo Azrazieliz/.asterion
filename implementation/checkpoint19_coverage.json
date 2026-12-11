@@ -6681,7 +6681,8 @@
         "conclusion": "Fixed layout and actual content/interaction/output paths exist. Complete every derivative clause, specialized study/comparison workspace and full actual acceptance scenario. Protected owner judgments are newly connected but undergoing static correction; no UX/quality has been executed.",
         "source_complete": false,
         "runtime_verified": false,
-        "distinct_source_key": "R06@767"
+        "distinct_source_key": "R06@767",
+        "exactInterfaceQualification": "D29/G17 native all-profile action/layout, conventional exports, exact same-APK Samsung and real browser Companion show authored. Separate clinical, art, substantive derivative content and actual owner judgments are not inferred from opening or layout."
       }
     },
     {
@@ -7079,7 +7080,8 @@
         "conclusion": "Fixed layout and actual content/interaction/output paths exist. Complete every derivative clause, specialized study/comparison workspace and full actual acceptance scenario. Protected owner judgments are newly connected but undergoing static correction; no UX/quality has been executed.",
         "source_complete": false,
         "runtime_verified": false,
-        "distinct_source_key": "R06@896"
+        "distinct_source_key": "R06@896",
+        "exactInterfaceQualification": "D29/G17 native all-profile action/layout, conventional exports, exact same-APK Samsung and real browser Companion show authored. Separate clinical, art, substantive derivative content and actual owner judgments are not inferred from opening or layout."
       }
     },
     {
@@ -7972,7 +7974,9 @@
         "native/src/owned_audio_stream.rs",
         "native/src/owned_codec.rs",
         "native/src/owned_signal.rs",
-        "native/src/owned_signal_graph.rs"
+        "native/src/owned_signal_graph.rs",
+        "asterion/owned/d11_sound_trials.py",
+        "asterion/owned/d04_artist_trials.py"
       ],
       "future_tests": [
         "native/tests/checkpoint19_tasks.rs",
@@ -7982,9 +7986,7 @@
         "tests/test_native_long_sound.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "The six-note actual retained and decoded opening/inverted return, at the original and doubled clocks, is now source-bound. Finish actual pluck/knock/reflected-path independent equation binding before marking full D11 complete.",
       "key": "D11@589",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -10056,7 +10058,7 @@
       "id": "D26",
       "requirement": "Substantial learned operator and unfamiliar compatible knowledge (R01)",
       "source_line": 663,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
@@ -10124,7 +10126,8 @@
         "asterion/owned/d26_visual_omission.py",
         "native/android/tests/org/asterion/runtime/D26LearnedColdCacheQualification.java",
         "native/acceleration/driver.cpp",
-        "native/acceleration/qnn.cpp"
+        "native/acceleration/qnn.cpp",
+        "asterion/owned/d26_domain_omission.py"
       ],
       "future_tests": [
         "tests/test_artwork_motion_native.py",
@@ -10136,9 +10139,7 @@
         "tests/test_owned_conformance.py",
         "tests/test_portable_acquisition.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "None in the literal scoped acceptance source. Real acquired competent files, typical and held-out work, actual performance and owner judgments remain unexecuted.",
       "key": "D26@663",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -10155,17 +10156,10 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
-        "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D26)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
-        ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "method": "protected actual learned and independent source route",
+        "conclusion": "Exact E01 global flow and unfamiliar K04/K01 use plus actual long learned Writing, Acoustic and Music, Character Speech/Singing and E09-created runnable trainable targets. Reopens and verifies actual reachable typed weight/body and training mechanisms, not caller architecture labels; separately authorized Android cache comparisons.",
+        "source_complete": true,
+        "runtime_verified": false
       },
       "connectedSourceCorrections20261211_2213Z": {
         "sourceAnchor": "6e60341a37cd30101dbe93a4f99b72d631225d89",
@@ -23914,7 +23908,7 @@
   "acceptance_gates": [
     {
       "id": "G01",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "three_independent_readers",
         "materialized_closure",
@@ -23929,9 +23923,11 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/d21_portable_trials.py",
+        "asterion/owned/package.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "Exact provisioned reference execution, verified transfer and native/independent physical readers, closure and unlawful replacement rejection; unfamiliar signed cooperation with unchanged receiver. Offline execution and custody are later independently exercised. Separate signed device, artifacts and independent/user judgments remain unexecuted.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -23985,7 +23981,7 @@
     },
     {
       "id": "G04",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "every_version",
         "unfamiliar_dimensions",
@@ -24000,9 +23996,12 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/d03_protected_theme.py",
+        "asterion/owned/d16_theme_trials.py",
+        "asterion/owned/wp03_visual_trials.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "Independent signed actual complete K03 versions, hard relationships, unfamiliar dimensions, and separate camera/light/environment interventions plus intended interaction; protected both local/shared physical theme state. Separate signed device, artifacts and independent/user judgments remain unexecuted.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -24145,7 +24144,7 @@
     },
     {
       "id": "G10",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "disjoint_identities",
         "transformations",
@@ -24162,9 +24161,12 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/d14_candidate_replay.py",
+        "asterion/owned/d14_identification_trials.py",
+        "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "Real held-out subject attribution, visible/unsupported features, exact graph and provenance, canonical order, indexed/exhaustive and calibrated open set checks, crop and original scope; authored independent physical scale. No recognition or device outcome. Separate signed device, artifacts and independent/user judgments remain unexecuted.",
       "runtime_verified": false,
       "tests_executed": false,
       "wp09CurrentSourceAdvances": [
@@ -24330,7 +24332,7 @@
     },
     {
       "id": "G16",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "complete_context",
         "strict_repetition",
@@ -24349,9 +24351,11 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/wp09_shared_trials.py",
+        "asterion/owned/full_product_validation.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "Signed protected actual native strict same-context fixture and independent render, cache and schedule intervention; explicit choice and stale revision; separately seeded creative action. Separate signed device, artifacts and independent/user judgments remain unexecuted.",
       "runtime_verified": false,
       "tests_executed": false,
       "wp09CurrentSourceAdvances": [
@@ -24360,7 +24364,7 @@
     },
     {
       "id": "G17",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "all_annex_roles",
         "all_annex_actions",
@@ -24383,9 +24387,13 @@
         "native/android/tests/org/asterion/runtime/OwnerQualityReview.java",
         "native/src/native_evolution_review.rs",
         "native/src/native_independent_metrics.rs",
-        "native/src/native_independent_review.rs"
+        "native/src/native_independent_review.rs",
+        "asterion/owned/wp08_interface_trials.py",
+        "asterion/owned/wp08_g17_allocation.py",
+        "tests/browser.py",
+        "native/qa/physical_device.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "All 16 authored exact arrangements and separately measured effects, actual independent conventional outputs, no layout for K07 machine path; explicit initial native section navigation, exact Samsung APK/manifest/runtime, browser companion and protected owner check. Separate signed device, artifacts and independent/user judgments remain unexecuted.",
       "runtime_verified": false,
       "tests_executed": false,
       "wp09CurrentSourceAdvances": [
@@ -25769,6 +25777,12 @@
       ],
       "D07": "Exact independent mathematical equations join actual K02 three-carrier and palette differential, E01 and E03 real physical readback and blinded owner review.",
       "D19": "Parser admits the two actual signed outside-angle predicate failures rather than dropping them before validation.",
+      "executed": false
+    },
+    "connectedSourceCorrections20261211_protectedMultidomain": {
+      "D26": "Connected the literal multimodal protected learned/independent target routes.",
+      "D11": "Actual separate opening and developed return, not reusing one group to satisfy both.",
+      "D10": "Signed brightness observes actual cycle coefficients and rejects constant equal endpoint.",
       "executed": false
     }
   },

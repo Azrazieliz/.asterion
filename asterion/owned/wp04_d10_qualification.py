@@ -171,7 +171,10 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
                                _assert(at+"/positive","equal",truth=f"/obstructions/{i}/1"),
                                _assert(at+"/actualCellsProved","greater-or-equal",literal=1)))
     loop_root="/actualNativePeriodicDynamics"
-    loop=[_assert(loop_root+"/actualCoupledMaximumScaledSeam","less-or-equal",truth="/seamTolerance")]
+    # Endpoint brightness and velocity alone also admit a flat .68 channel.
+    # Bind the actual selected three-second material law as well as its seam.
+    loop=[_assert(loop_root+"/actualCoupledMaximumScaledSeam","less-or-equal",truth="/seamTolerance"),
+          _assert("/actualNativeBrightnessMaterial/actualBrightnessCoefficients","equal",literal=[.60,0.,.08])]
     for model in ("Mode","Breathing"):
         for suffix,threshold in (("PositionMetres","modePositionTolerance"),("RateMetresPerSecond","modeRateTolerance")):
             loop.append(_assert(loop_root+"/actualContinuousCalibratedDynamics/maximum"+model+suffix,

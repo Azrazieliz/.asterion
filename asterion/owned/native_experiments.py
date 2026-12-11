@@ -1005,7 +1005,7 @@ class NativeExperimentSession:
             execution_role=step.get("executionFileRole"), owned_parameter=step.get("ownedParameter"), visual_action=action)
 
     def closure_variant_observation(self, role, name, omitted, *, execution_role=None, owned_parameter=None,
-                                    visual_action=None):
+                                    visual_action=None, domain_dispatch=None):
         """Read a separately allocated physical variant of the exact signed file.
 
         The independent owner prepares the deletion copy in the later test
@@ -1055,6 +1055,14 @@ class NativeExperimentSession:
                 if execution_role is not None or owned_parameter is not None or file.profile != d26:
                     fail("invalid_closure_variant", "D26 required deletions must use the exact learned producer and Style roles")
                 omission = observe(baseline, d26, omitted, kind, size, action=visual_action)
+            if domain_dispatch is not None:
+                # Internal only: the host derives the role and actual body
+                # from ordinary dispatch, never from a trial's variant step.
+                from .d26_domain_omission import observe_signed
+                if (omission is not None or owned_parameter is not None or execution_role is not None
+                        or not name.startswith("d26-") or domain_dispatch["profile"]!=file.profile):
+                    fail("invalid_closure_variant", "An unrelated producer cannot select a D26 omission")
+                omission=observe_signed(baseline,domain_dispatch,omitted,kind,size)
             parameter_proof=None
             if owned_parameter is not None:
                 from .d20_weight_observation import proof
@@ -1414,7 +1422,7 @@ class NativeExperimentSession:
         return {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile}
                 for role, file in self.files.items()}
 
-    def run(self, experiment, *, retained_store=None, submission_binding=None, d18_impact_step=None):
+    def run(self, experiment, *, retained_store=None, submission_binding=None, d18_impact_step=None, probe_trainability=False):
         if self._closed or experiment.get("schema") != "asterion.native-experiment/1":
             fail("invalid_experiment", "A live native session and frozen native experiment are required")
         steps = experiment.get("steps")
@@ -1932,7 +1940,7 @@ class NativeExperimentSession:
                         from .g11_clean_writing import execute
                         if index!=len(steps)-1 or fixed or recovery is not None or publication is not None:
                             fail("invalid_experiment", "Ordinary G11 clean use is the terminal independently scoped operation")
-                        result,observation=execute(self,role,step,results,artifacts,deadline)
+                        result,observation=execute(self,role,step,results,artifacts,deadline,probe_trainability=probe_trainability)
                         owner.claim(artifacts)
                     elif kind == "captureFrame":
                         width, height = step.get("width"), step.get("height")

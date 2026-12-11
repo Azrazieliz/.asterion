@@ -289,6 +289,15 @@ def verify_route(request, truth, frozen):
 
 def observe_cache(result, scope, host, budget):
     """Reopen the independent device's actual signed comparison on every replay."""
+    steps = result.native_state["steps"]
+    flow = steps["missing-weight"]["result"]["d26Omission"]
+    style = steps["missing-style-body"]["result"]["d26Omission"]
+    return verify_device(scope, host, budget, source=steps["owned-visual"]["result"], dispatch=flow,
+                         producer_keys=flow["producerKeys"] + style["producerKeys"], mime="image/png")
+
+
+def verify_device(scope, host, budget, *, source, dispatch, producer_keys, mime, actual=None):
+    """Reopen an independently signed built/warm/cold comparison, never a cache flag."""
     from .conformance import reserved, strict_json
     from .independent_package import verify_signature
     import os
@@ -298,10 +307,7 @@ def observe_cache(result, scope, host, budget):
             or host.get("verificationKey") != scope["verificationKey"]):
         fail("the independent device host did not allocate the pre-enrolled verification key")
     public = bytes.fromhex(scope["verificationKey"])
-    steps = result.native_state["steps"]
-    flow = steps["missing-weight"]["result"]["d26Omission"]
-    style = steps["missing-style-body"]["result"]["d26Omission"]
-    if any(sha256(public).hexdigest() in proof["producerKeys"] for proof in (flow, style)):
+    if sha256(public).hexdigest() in producer_keys:
         fail("the qualification key must not also sign the candidate or Style")
     with os.fdopen(os.open(host["path"], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
                            getattr(os, "O_NONBLOCK", 0)), "rb") as stream:
@@ -316,21 +322,21 @@ def observe_cache(result, scope, host, budget):
                 fail("the independent cache observation changed during readback")
             verify_signature(public, signed[:64], b"ASTERION/d26-phone-cache/v1\0" + signed[64:], budget)
             witness = strict_json(signed[64:], budget)
-            source = steps["owned-visual"]["result"]
             expected = {key: source[key] for key in ("namespace", "revision", "signedManifestChunk", "closureDigest")}
-            expected.update(profile="E01", operation=flow["directOperation"], mechanism=flow["directMechanism"])
+            expected.update(profile=dispatch["profile"], operation=dispatch["directOperation"], mechanism=dispatch["directMechanism"])
             if (witness.get("schema") != "asterion.wp04.d26-phone-cold-cache-observation/1"
                     or witness.get("signedSource") != expected or witness.get("processCachesDiscarded") is not True
                     or any(witness.get(key) != scope[key] for key in ("caseNonce", "requestSha256", "backend"))
                     or witness.get("persistentCacheRequired") is not False):
-                fail("the removed physical cache or comparison does not match the same selected E01 receiver")
+                fail("the removed physical cache or comparison does not match the same selected receiver")
             cache = witness["actualRemovedCache"]
             if not _digest(cache.get("sha256")) or type(cache.get("bytes")) is not int or not 0 < cache["bytes"] <= 64 << 20:
                 fail("empty or unbound accelerator cache")
             baseline = witness["built"]["actualOutput"]
-            if (baseline.get("mediaType") != "image/png" or not _digest(baseline.get("sha256"))
+            if (baseline.get("mediaType") != mime or not _digest(baseline.get("sha256"))
+                    or actual is not None and baseline != actual
                     or type(baseline.get("bytes")) is not int or not 20 < baseline["bytes"] <= 64 << 20):
-                fail("invalid complete device PNG identity")
+                fail("invalid complete device artifact identity")
             for phase in ("built", "warm", "cold"):
                 row = witness[phase]
                 if (row["sourceRevision"] != source["revision"] or row["actualOutput"] != baseline

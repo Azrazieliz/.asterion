@@ -19,6 +19,13 @@ class NativeInterfaceAllocation(unittest.TestCase):
         for p in set(PROFILES)-{"K07"}:
             self.assertTrue(trial["profiles"][p]["reviewArtifactIds"])
             self.assertTrue(any(s.get("kind")=="captureFrame" for s in trial["profiles"][p]["experiment"]["steps"]))
+            steps=trial["profiles"][p]["experiment"]["steps"]
+            for index,step in enumerate(steps):
+                if step.get("kind")=="captureFrame":
+                    self.assertIsNone(step.get("view"))
+                    request=steps[index-1]["request"]
+                    self.assertEqual(request["method"],"viewSection")
+                    self.assertEqual(step["id"],"frame-"+request["section"])
 
     def test_missing_and_duplicate_actual_files_fail(self):
         files=self.files()

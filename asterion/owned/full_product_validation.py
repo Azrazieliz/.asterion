@@ -374,6 +374,8 @@ class FullProductValidation:
                 d18_portable = d18_portable_route(experiments, task["truth"].get(D18_PORTABLE_KEY), d18_impact)
                 from .g11_created_trials import OUTPUT as G11_OUTPUT, frozen_route as g11_route, observe_created as observe_g11
                 g11_created = g11_route(request, frozen, truth=task["truth"])
+                from .d26_domain_omission import freeze as freeze_domains
+                d26_domain = freeze_domains(frozen, task["truth"], request, d11_sound, d12_voice, d13_writing, g11_created)
                 d23_theme_scope = bool(g11_created and g11_created.get("d16Continuation"))
                 d23_scope = d23_requirements(task["truth"], frozen, expected, g11_created)
                 if d23_scope is not None:
@@ -446,7 +448,7 @@ class FullProductValidation:
                             needs_admitted_host = request.get("wp04Qualification") is not None or (
                                 side == "candidate" and any(binding is not None and binding is not False for binding in (
                                     wp04_scenario, wp04_g02_geometry, wp04_occluded_character, wp04_short_layer, wp04_g02_retained,
-                                    wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
+                                    wp04_g13_learned, d26_domain, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
                                     wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d07_fusion, d16_theme, d27_theme,
                                     d17_released, d18_cutover, d18_portable, d23_theme_scope,
@@ -562,7 +564,8 @@ class FullProductValidation:
                                     dependency_witness = (d18_impact["step"] if side == "candidate" and d18_impact is not None
                                                           and d18_impact["kind"] == "g06Task" else None)
                                     if experiment.get("recovery") is None and experiment.get("publicationRecovery") is None:
-                                        observed = actual_execution.enter_context(session.run(experiment, d18_impact_step=dependency_witness))
+                                        observed = actual_execution.enter_context(session.run(experiment, d18_impact_step=dependency_witness,
+                                            probe_trainability=bool(side == "candidate" and d26_domain and "creator" in d26_domain)))
                                     else:
                                         submission = recovery_submission(experiment, self.plan.identity, identity, side)
                                         observed = actual_execution.enter_context(session.run(experiment, retained_store=self.trial_store,
@@ -584,6 +587,12 @@ class FullProductValidation:
                                         admission_owner = actual_execution.enter_context(MemoryOwner(budget))
                                         admission_owner.claim(admission)
                                         observed.native_state["wp04HostAdmission"] = admission
+                                    if side == "candidate" and d26_domain and "creator" not in d26_domain:
+                                        from .d26_domain_omission import capture as capture_domain
+                                        domain_witness = capture_domain(session, observed, d26_domain)
+                                        domain_owner = actual_execution.enter_context(MemoryOwner(budget))
+                                        domain_owner.claim(domain_witness)
+                                        observed.native_state["d26DomainOmissions"] = domain_witness
                                     if fresh_theme is not None:
                                         theme_owner = actual_execution.enter_context(MemoryOwner(budget))
                                         theme_owner.claim(fresh_theme)
@@ -669,7 +678,8 @@ class FullProductValidation:
                                 from .wp04_short_layer_qualification import frame_projection as short_layer_projection
                                 projector=short_layer_projection(wp04_short_layer,budget)
                             decoded = lifetime.enter_context(observe_outputs(result, reader_requests, budget,
-                                authorities=self.output_authorities, scratch_root=self.scratch_root, frame_projection=projector))
+                                authorities=self.output_authorities, scratch_root=self.scratch_root, frame_projection=projector,
+                                d26_created=d26_domain if side=="candidate" and d26_domain and "creator" in d26_domain else None))
                             if side == "candidate" and d21_experiment.get("executionScope") == D21_SCOPE:
                                 actual_scope = result.native_state.get("executionScope")
                                 if actual_scope != {"schema": D21_SCOPE, "portablePins": portable_pins}:
@@ -1023,6 +1033,15 @@ class FullProductValidation:
                                                                           g11_created["d16Continuation"],budget)
                                             evidence_owner.claim(linked)
                                             decoded.records[D16_OUTPUT] = linked
+                            if side == "candidate" and d26_domain is not None:
+                                from .d26_domain_omission import OUTPUT as DOMAIN_OUTPUT, observe as observe_domain
+                                if DOMAIN_OUTPUT in decoded.records or primary != d26_domain["role"]:
+                                    fail("invalid_observation", "Actual D26 observations cannot be replaced by candidate data")
+                                witness = observe_domain(result, decoded.records, d26_domain,
+                                                         self.d26_cache_hosts.get(identity), budget)
+                                domain_owner = lifetime.enter_context(MemoryOwner(budget))
+                                domain_owner.claim(witness)
+                                decoded.records[DOMAIN_OUTPUT] = witness
                             if side == "candidate" and d14_attribution is not None and "swappedCrops" in d14_attribution["binding"]:
                                 from .d14_swapped_crops import OUTPUT as D14_SWAP_OUTPUT, observe_swap
                                 if D14_SWAP_OUTPUT in decoded.records or "baseline" not in outputs:

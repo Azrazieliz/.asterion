@@ -1185,6 +1185,8 @@ class CompleteProductPlan:
         validate_d21_plan(tasks)
         from .d26_visual_omission import validate_d26_plan
         validate_d26_plan(tasks)
+        from .d26_domain_omission import validate_domains
+        validate_domains(tasks)
         validate_frozen_strata(tasks, applicable_strata, plan.get("stratumScope"))
         from .wp08_g17_allocation import validate_g17_plan_tasks
         validate_g17_plan_tasks(tasks, annex_clauses=annex_clauses)
