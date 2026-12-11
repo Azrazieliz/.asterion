@@ -1625,6 +1625,12 @@
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "finalSourceComplete": false,
       "scope": "Signed journal streaming, authenticated audio/video, E03 static placement, D13 original rescue clock, and Android run/input lifecycle."
+    },
+    "mixedCorpusAndConnectedAcceptance20261211_1023": {
+      "sourceAnchor": "7a09a8375f7d04d21ed58e9c8056618af7e7d711",
+      "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "finalSourceComplete": false,
+      "scope": "Exact mixed-MIME plans on one snapshot; constant-size committed Android inventory progress counts; bounded native GLB editable decode and renderer verification; independent E03 surface attributes and actual D13 original and changed-clue rejections; scoped Android Creator checkpoint controls."
     }
   },
   "wp04LatestParallelSource": {
