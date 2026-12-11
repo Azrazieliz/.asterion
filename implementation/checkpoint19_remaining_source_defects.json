@@ -525,6 +525,26 @@
             "verification": "Inspected the actual reconstructed camera, exact frozen native E01 dispatch and unaccepted producer result; repaired unbalanced staged call in camera conditioning. No study ran."
           }
         ]
+      },
+      "connectedSourceCorrections20261211_2110Z": {
+        "sourceAnchor": "679c616e39306028e2056e9dc1ec949b7b492a45",
+        "state": "partial",
+        "sourceComplete": false,
+        "runtimeVerified": false,
+        "entries": [
+          {
+            "scope": "ASRC-008",
+            "sourceComplete": false,
+            "outcome": "Actual private Creator panel staging now runs two independently conditioned owned E01 drawings, retains the actual projected editable paths/layers and original generated PNG chunks in a signed private child of the exact fitted K01, and exposes the two-view draft renderer layout and original receipt identities. A distinct independent reader reopens the signed local package, both native study records and both complete actual PNGs from authorized physical bytes, rejects equal decoded images, and exports post-authorship registration identities.",
+            "remaining": "Independent new study path registration against the shared fitted body and signed across-view palette/anatomical verification are not automatically produced or passed. The child remains unpublished and outside canonical clinical roles. No study, package stage, PNG decode, build or test ran.",
+            "source": [
+              "native/src/native_creator.rs",
+              "native/src/native_creator_clinical_panel.rs",
+              "asterion/owned/creator_clinical_panel_observation.py",
+              "implementation/checkpoint19_wp09_private_clinical_contract.md"
+            ]
+          }
+        ]
       }
     },
     {
@@ -2142,7 +2162,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "757fa2650caf9a3627751baf636e4950cf8bac7a",
+    "reviewedSourceAnchor": "679c616e39306028e2056e9dc1ec949b7b492a45",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -3718,6 +3738,46 @@
           "verification": "Exact signed descriptor, native mount/capability and post-unavailability current assertions traced. No fixtures or runtime ran."
         }
       ]
+    },
+    "connectedSourceCorrections20261211_2110Z": {
+      "sourceAnchor": "679c616e39306028e2056e9dc1ec949b7b492a45",
+      "baseline": "fe53d2281e2261f3a49c1cfde4dd53f730403c26",
+      "finalSourceComplete": false,
+      "productExecuted": false,
+      "testsExecuted": false,
+      "acquisitionExecuted": false,
+      "trainingExecuted": false,
+      "ciDispatched": false,
+      "entries": [
+        {
+          "scope": "ASRC-008",
+          "sourceComplete": false,
+          "outcome": "Actual private Creator panel staging now runs two independently conditioned owned E01 drawings, retains the actual projected editable paths/layers and original generated PNG chunks in a signed private child of the exact fitted K01, and exposes the two-view draft renderer layout and original receipt identities. A distinct independent reader reopens the signed local package, both native study records and both complete actual PNGs from authorized physical bytes, rejects equal decoded images, and exports post-authorship registration identities.",
+          "remaining": "Independent new study path registration against the shared fitted body and signed across-view palette/anatomical verification are not automatically produced or passed. The child remains unpublished and outside canonical clinical roles. No study, package stage, PNG decode, build or test ran.",
+          "source": [
+            "native/src/native_creator.rs",
+            "native/src/native_creator_clinical_panel.rs",
+            "asterion/owned/creator_clinical_panel_observation.py",
+            "implementation/checkpoint19_wp09_private_clinical_contract.md"
+          ]
+        },
+        {
+          "scope": "ASRC-012/013",
+          "sourceComplete": false,
+          "outcome": "The established native approved D14 pregraph fit carrier is source-reconciled, and the same-original E01/E02 best-valid comparison can independently evaluate a protected signed proportional enlargement without synthesizing or replacing a raw artifact.",
+          "remaining": "The full semantic ledger and all-domain protected acceptance remain open. No broader Toolbox/vendor performance claim.",
+          "source": [
+            "asterion/owned/d14_grouped_fit_observation.py",
+            "native/src/native_action_forms.rs",
+            "asterion/owned/visual_observation.py"
+          ]
+        }
+      ],
+      "partial": {
+        "requirements": 77,
+        "architectureDecisions": 72,
+        "annexA": 76
+      }
     }
   },
   "wp04LatestParallelSource": {
