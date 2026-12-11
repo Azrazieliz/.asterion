@@ -201,6 +201,12 @@ def execute(runner, role, step, results, artifacts, deadline):
             _fail("No frozen wall allowance remains for ordinary clean use")
         multi=extra.get(kind) if desired_profile in ["K02","K03"] else None
         if desired_profile=="E08":
+            origin=record.get("source")
+            finish=results.get(origin.get("observedStep"),{}) if isinstance(origin,dict) else {}
+            completed=finish.get("result")
+            g11_clean_identification.check_construction_partition(completed,operation,runner.budget)
+            if completed.get("revision")!=revision or completed.get("namespace")!=namespace or completed.get("job")!=observed.get("job"):
+                _fail("Clean Identification lineage is not for the actual captured publication")
             capability=creator.operation_capabilities.get(operation["hostBinding"])
             if capability is None:
                 _fail("Clean Identification requires an exact original read capability")

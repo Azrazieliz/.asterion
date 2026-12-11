@@ -51,8 +51,11 @@ def validate_step(step, capture, producer):
             or type(scope["maximumFamilies"]) is not int or not 1 <= scope["maximumFamilies"] <= 4096):
         _fail("Clean E08 requires a bounded ordinary learned operation and a frozen mask grid")
     source = scope["source"]
-    if (not isinstance(source, dict) or set(source) != {"filename", "size", "sha256", "extent", "maximumBytes", "maximumPixels"}
+    if (not isinstance(source, dict) or set(source) != {"filename", "size", "sha256", "extent", "maximumBytes", "maximumPixels", "workGroups"}
             or not _label(source["filename"]) or "/" in source["filename"] or not _sha(source["sha256"])
+            or not isinstance(source["workGroups"], list) or not 1 <= len(source["workGroups"]) <= 64
+            or any(not isinstance(group, str) or not 0 < len(group.encode("utf-8")) <= 1024
+                   for group in source["workGroups"]) or len(set(source["workGroups"])) != len(source["workGroups"])
             or not _extent(source["extent"]) or any(type(source[k]) is not int or source[k] <= 0
                 for k in ("size", "maximumBytes", "maximumPixels"))
             or source["size"] > source["maximumBytes"] or source["extent"][0] * source["extent"][1] > source["maximumPixels"]):
@@ -63,9 +66,10 @@ def validate_step(step, capture, producer):
 def validate_truth(truth, frozen, scope):
     sealed = truth.get(TRUTH) if isinstance(truth, dict) else None
     if (not isinstance(sealed, dict) or set(sealed) != {"evidence", "originalSha256", "constructionOriginals",
-                "subjects", "excludedImageSupport", "familyOrders", "minimumIoU"}
+                "subjects", "excludedImageSupport", "familyOrders", "minimumIoU", "heldOutWorkGroups"}
             or not frozen.get("evidence") or sealed["evidence"] != frozen["evidence"]
-            or sealed["originalSha256"] != scope["source"]["sha256"]):
+            or sealed["originalSha256"] != scope["source"]["sha256"]
+            or sealed["heldOutWorkGroups"] != scope["source"]["workGroups"]):
         _fail("Identification requires independent support tied to the exact held-out original")
     seen, subjects, orders, threshold = (sealed[key] for key in ("constructionOriginals", "subjects", "familyOrders", "minimumIoU"))
     if (not isinstance(seen, list) or not seen or len(seen) > 65536 or not all(_sha(value) for value in seen)
@@ -84,6 +88,40 @@ def validate_truth(truth, frozen, scope):
     for rows in [*subjects, sealed["excludedImageSupport"]]:
         _runs(rows, pixels)
     return sealed
+
+
+def check_construction_partition(finish, scope, budget, expected=None):
+    """Check actual signed job observations before native sees the holdout.
+
+    SHA identifies the observed bytes. Independently allocated protected work
+    and source groups are also mandatory so sibling renders and re-encodes
+    cannot qualify simply by changing the source SHA.
+    """
+    source = scope["source"]
+    receipt = finish.get("directConstructionLineage") if isinstance(finish, dict) else None
+    if (not isinstance(receipt, dict) or set(receipt) !=
+            {"schema", "job", "namespace", "revision", "roots", "groups", "protectedGroups"}
+            or receipt["schema"] != "asterion.e08-direct-construction-lineage/1"
+            or finish.get("protocol") != "asterion.native-creator/1"
+            or finish.get("phase") != "complete" or finish.get("derivative") != "E08"
+            or finish.get("status") != "independently_admitted_native_file" or finish.get("published") is not True
+            or any(receipt[key] != finish.get(key) for key in ("job", "namespace", "revision"))):
+        _fail("Clean E08 requires actual completed direct Creator lineage; an acquired cohort needs its own complete receipt")
+    def roster(key, maximum, valid):
+        values = receipt[key]
+        if (not isinstance(values, list) or not 0 < len(values) <= maximum
+                or not all(valid(value) for value in values) or len(set(values)) != len(values)):
+            _fail("Invalid actual E08 construction roster")
+        budget.charge(work=len(values))
+        return set(values)
+    roots = roster("roots", 1024, _sha)
+    token = lambda value: isinstance(value, str) and 0 < len(value.encode("utf-8")) <= 1024
+    groups, protected = roster("groups", 65536, token), roster("protectedGroups", 4096, token)
+    excluded = set(source["workGroups"]) | {"native-measurement-root:" + source["sha256"]}
+    if (source["sha256"] in roots or groups & protected or not excluded <= protected
+            or (expected is not None and roots != set(expected["constructionOriginals"]))):
+        _fail("Actual Creator roots or source-work groups contradict the independently frozen holdout")
+    return receipt
 
 
 def _import(scope):
@@ -234,6 +272,7 @@ def execute_identification(runner, child_file, scope, deadline, artifacts):
 def observe_retained(outcome, route, budget):
     scope, truth = route["identification"], route["identificationTruth"]
     steps = outcome.native_state.get("steps", {})
+    check_construction_partition(steps.get(route["finish"], {}).get("result"), scope, budget, expected=truth)
     row = steps.get(route["clean"], {})
     created = steps.get(route["capture"], {}).get("result", {})
     result, proof = row.get("result", {}), row.get("observation", {})

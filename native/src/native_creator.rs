@@ -93,7 +93,44 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
     if state["request"]["derivative"]=="E09"{successor::validate_successor_admission(state)?;}
     Ok(())
 }
-fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
+// Opt-in observation of the exact signed direct-construction frontier. Do not
+// project corpus proposal rows as if they were all samples used by training.
+fn direct_e08_evidence_receipt(state:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if configuration["constructionEvidenceReceiptGrant"]!=true||state["request"]["derivative"]!="E08"||
+        state["phase"]!="complete"||state["publication"]["published"]!=true||state["retainedCandidate"]==true||
+        state["request"]["acquisitionJob"].is_string(){return Ok(None);}
+    let rows=state["sourceEvidence"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
+        .ok_or("E_EVIDENCE: exact nonempty retained E08 direct evidence roster")?;
+    let withheld=configuration["protectedGroups"].as_array().filter(|v|v.len()<=4096)
+        .ok_or("E_EVIDENCE: bounded exact E08 protected work roster")?;
+    let mut roots=BTreeSet::<String>::new();let mut groups=BTreeSet::<String>::new();let mut protected=BTreeSet::<String>::new();
+    let mut memory=0u64;let cap=b.limits.memory_bytes/16;
+    let mut put=|set:&mut BTreeSet<String>,v:&Value,b:&mut Budget<'_>|->Result<()>{
+        let token=v.as_str().filter(|s|!s.is_empty()&&s.len()<=1024).ok_or("E_EVIDENCE: bounded E08 lineage member")?;
+        b.charge(u64::try_from(token.len())?.div_ceil(16)+1,0)?;
+        if !set.contains(token){
+            memory=memory.checked_add(u64::try_from(token.len())?+160).filter(|n|*n<=cap)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact E08 construction lineage")?;
+            set.insert(token.to_owned());
+        }
+        Ok(())
+    };
+    for token in withheld{put(&mut protected,token,b)?;}
+    for row in rows{
+        b.branch()?;
+        Digest::from_str(operative::field(row,"root")?)?;
+        put(&mut roots,&row["root"],b)?;
+        let lineage=row["groups"].as_array().filter(|v|!v.is_empty())
+            .ok_or("E_EVIDENCE: exact E08 consumed original groups")?;
+        for token in lineage{put(&mut groups,token,b)?;}
+    }
+    if !groups.is_disjoint(&protected){return Err("E_EVIDENCE: signed E08 construction overlaps a protected work".into());}
+    Ok(Some(json!({"schema":"asterion.e08-direct-construction-lineage/1","job":state["id"],
+        "namespace":state["publication"]["namespace"],"revision":state["publication"]["revision"],
+        "roots":roots,"groups":groups,"protectedGroups":protected})))
+}
+
+fn summary(state:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
     let published=state["publication"]["published"]==true;
     let pending=experience::pending(state)?;
     // The target may be published while an already checkpointed observation
@@ -114,6 +151,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
             "latestReceipt":state["discoveryReceipt"]},
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
     if !draining&&state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
+    if let Some(evidence)=direct_e08_evidence_receipt(state,configuration,b)?{result["directConstructionLineage"]=evidence;}
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
 
@@ -248,7 +286,7 @@ impl NativeSession{
             let mut observed=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;
             self.creator_recover_publication(&configuration,&mut observed,b)?;
             self.creator_restore_view(&configuration,&mut observed,b,&cancel)?;
-            return summary(&observed,b);
+            return summary(&observed,configuration,b);
         }
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: actual E09 journal owner")?.clone();
         let mut state=if operation=="start"{
@@ -282,7 +320,7 @@ impl NativeSession{
             if let Some(mut current)=current{
                 if current["requestDigest"]!=digest{return Err("E_CONFLICT: actual native Creator job was already assigned another request".into());}
                 self.creator_recover_publication(&configuration,&mut current,b)?;self.creator_restore_view(&configuration,&mut current,b,&cancel)?;
-                return summary(&current,b);
+                return summary(&current,configuration,b);
             }
             // The unsigned request digest identifies the invariant intent, not
             // the time a live lease happened to be available. The resolved
@@ -357,7 +395,7 @@ impl NativeSession{
             }
             self.creator_experience_enroll(work,configuration,&mut state,b,&cancel)?;
             work.save(&mut state,&key,&configuration,b)
-        })();b.limits.memory_bytes=saved;changed?;summary(&state,b)
+        })();b.limits.memory_bytes=saved;changed?;summary(&state,configuration,b)
     }
     fn advance_creator(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let(plan,digest)=self.creator_plan(configuration,&state["request"],b)?;
