@@ -784,6 +784,29 @@ mod tests{
         }
     }
     #[test]
+    fn bounded_vp8_stream_fails_before_encoded_body_when_admission_fails()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let program=json!({"maximumPixels":1024,"maximumFramePixels":1024,"maximumEncodedFrameBytes":400_000});
+        let make_packet=||->Result<Packet>{Ok(Packet{start:0,size:400_000,time:Time::new(0,1)?,duration:Some(Time::new(1,1)?)})};
+        let metadata=json!({"codec":"vp8","sampleExtent":[1,1024]});
+        for (memory,work,error) in [(500_000,20_000_000,"owned inference memory"),
+                (2_000_000,1_000_000,"owned inference work")]{
+            // Exact admitted coded tag; no encoded-body reads are permitted.
+            let mut source=HeadersOnly{size:400_000,headers:vec![(0,vec![0x10,0,0,0x9d,1,0x2a,1,0,0,4])]};
+            let mut budget=Budget::new(memory,work);let mut meta=metadata.clone();
+            let result=visit_packet_frames(&program,&mut source,vec![make_packet()?],&mut meta,None,None,
+                &mut budget,&cancel,|_,_,_,_|panic!("unadmitted packet reached the observer"));
+            assert!(result.unwrap_err().to_string().contains(error));
+        }
+        let mut source=HeadersOnly{size:400_000,headers:vec![(0,vec![0x11,0,0])]};
+        let mut budget=Budget::new(2_000_000,20_000_000);let mut meta=metadata;
+        let result=visit_packet_frames(&program,&mut source,vec![make_packet()?],&mut meta,None,None,
+            &mut budget,&cancel,|_,_,_,_|panic!("missing reference reached the observer"));
+        assert!(result.unwrap_err().to_string().contains("no actual initial keyframe"));
+        Ok(())
+    }
+
+    #[test]
     fn large_ivf_index_reads_only_original_packet_headers(){
         let mut header=vec![0u8;32];header[..4].copy_from_slice(b"DKIF");header[6..8].copy_from_slice(&32u16.to_le_bytes());header[8..12].copy_from_slice(b"VP80");
         header[12..14].copy_from_slice(&2u16.to_le_bytes());header[14..16].copy_from_slice(&2u16.to_le_bytes());

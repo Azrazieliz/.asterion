@@ -165,10 +165,84 @@ impl<'a> PaintPair<'a>{
 
 // Preserve the single-pair wire receipt for existing signed constructions.
 // The cohort form is a conjunctive roster, not a choice among witnesses.
-pub(super) struct PlaybackPaint<'a>{pairs:Vec<PaintPair<'a>>,cohort:bool}
+struct RevealedPixel<'a>{
+    id:&'a str,region:&'a str,occluder:&'a str,frame:usize,pixel:usize,original:[u8;4],native:[u8;4],limit:u8,
+    reopened:Option<[u8;4]>,
+}
+struct RevealedPaint<'a>{source:&'a str,witness:&'a str,canvas:(u32,u32),pixels:Vec<RevealedPixel<'a>>}
+impl<'a> RevealedPaint<'a>{
+    fn rows(value:&Value)->Result<&[Value]>{
+        value["probes"].as_array().filter(|v|!v.is_empty()&&v.len()<=64).map(Vec::as_slice)
+            .ok_or_else(||"E_LIMIT: exact original reappearance playback roster".into())
+    }
+    fn read(value:&'a Value,canvas:(u32,u32),frames:usize,b:&mut Budget<'_>)->Result<Self>{
+        if value["schema"]!="asterion.native-playback-original-reappearances/1"{
+            return Err("E_TYPE: actual original reappearance playback observation".into());
+        }
+        let source=label(&value["independentSourceSha256"])?;let witness=label(&value["witnessId"])?;
+        if source.len()!=64||!source.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')){
+            return Err("E_BINDING: exact independently observed reappearance original".into());
+        }
+        let rows=Self::rows(value)?;
+        let extent=(canvas.0 as usize).checked_mul(canvas.1 as usize).ok_or("E_LIMIT: exact reappearance canvas")?;
+        let mut pixels=Vec::new();pixels.try_reserve_exact(rows.len())?;
+        let mut ids=std::collections::BTreeSet::new();let mut positions=std::collections::BTreeSet::new();
+        for row in rows{
+            b.charge(96,0)?;
+            let id=label(&row["id"])?;let region=label(&row["region"])?;let occluder=label(&row["originalOccluder"])?;
+            let frame=count(&row["frame"])?;let pixel=count(&row["pixelIndex"])?;
+            let original=rgba(&row["independentVisibleRgba"])?;let native=rgba(&row["actualRgba"])?;
+            let limit=byte(&row["maximumAllowedRgbaError"])?;
+            if frame>=frames||pixel>=extent||!ids.insert(id)||!positions.insert((frame,pixel))||
+                region==occluder||original[3]!=255||native[3]!=255||limit>32||delta(original,native)>limit||
+                row["unseenMaterialRecovered"]!=false||row["canonicalAuthorityCreated"]!=false{
+                return Err("E_EVIDENCE: reappearance playback needs the actual committed opaque pixel and independently accepted original".into());
+            }
+            pixels.push(RevealedPixel{id,region,occluder,frame,pixel,original,native,limit,reopened:None});
+        }
+        Ok(Self{source,witness,canvas,pixels})
+    }
+    fn wants(&self,index:usize)->bool{self.pixels.iter().any(|p|p.frame==index)}
+    fn visit(&mut self,index:usize,raster:&image::RgbaImage,b:&mut Budget<'_>)->Result<()>{
+        b.charge(self.pixels.len()as u64,0)?;
+        let width=self.canvas.0 as usize;
+        for row in self.pixels.iter_mut().filter(|p|p.frame==index){
+            b.charge(80,0)?;
+            if raster.dimensions()!=self.canvas||row.reopened.is_some(){
+                return Err("E_EXPORT: exact non-repeated conventional reappearance raster".into());
+            }
+            let actual=raster.get_pixel(u32::try_from(row.pixel%width)?,u32::try_from(row.pixel/width)?).0;
+            if actual!=row.native||delta(actual,row.original)>row.limit{
+                return Err("E_UNACCEPTED: conventional playback did not preserve the independently accepted original reappearance".into());
+            }
+            row.reopened=Some(actual);
+        }
+        Ok(())
+    }
+    fn finish(&self,proof:&str,b:&mut Budget<'_>)->Result<Value>{
+        let mut actual=Vec::new();actual.try_reserve_exact(self.pixels.len())?;
+        for p in &self.pixels{
+            b.charge(160,0)?;
+            let rgba=p.reopened.ok_or("E_EXPORT: an enrolled original reappearance was not observed in the conventional timeline")?;
+            actual.push(json!({"id":p.id,"frame":p.frame,"pixelIndex":p.pixel,"region":p.region,
+                "originalOccluder":p.occluder,"reopenedRgba":rgba,"maximumRgbaErrorObserved":delta(rgba,p.original)}));
+        }
+        Ok(json!({"schema":"asterion.native-conventional-original-reappearance-observation/1",
+            "witnessId":self.witness,"independentSourceSha256":self.source,"actualPaintProbes":actual,"proof":proof,
+            "unseenMaterialRecovered":false,"canonicalAuthorityCreated":false}))
+    }
+}
+pub(super) struct PlaybackPaint<'a>{pairs:Vec<PaintPair<'a>>,cohort:bool,revealed:Option<RevealedPaint<'a>>}
 impl<'a> PlaybackPaint<'a>{
     pub(super) fn workspace(value:&Value)->Result<u64>{
         if value.is_null(){return Ok(0);}
+        if value["schema"]=="asterion.native-playback-paint-envelope/1"{
+            let temporal=&value["temporalPaint"];
+            if temporal["schema"]=="asterion.native-playback-paint-envelope/1"{return Err("E_TYPE: nested playback paint envelope".into());}
+            let sparse=(RevealedPaint::rows(&value["originalReappearances"])?.len()as u64)
+                .checked_mul(8192).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: independent playback reappearance workspace")?;
+            return Self::workspace(temporal)?.checked_add(sparse).ok_or_else(||"E_LIMIT: combined playback paint workspace".into());
+        }
         let count=if value["schema"]=="asterion.native-playback-temporal-paint-cohort/1"{
             value["witnesses"].as_array().filter(|v|!v.is_empty()&&v.len()<=64)
                 .ok_or("E_LIMIT: bounded independent playback paint cohort")?.len()
@@ -179,6 +253,12 @@ impl<'a> PlaybackPaint<'a>{
     pub(super) fn read(value:&'a Value,canvas:(u32,u32),frames:usize,b:&mut Budget<'_>)->Result<Option<Self>>{
         if value.is_null(){return Ok(None);}
         Self::workspace(value)?;
+        if value["schema"]=="asterion.native-playback-paint-envelope/1"{
+            let mut observer=Self::read(&value["temporalPaint"],canvas,frames,b)?
+                .unwrap_or_else(||Self{pairs:Vec::new(),cohort:false,revealed:None});
+            observer.revealed=Some(RevealedPaint::read(&value["originalReappearances"],canvas,frames,b)?);
+            return Ok(Some(observer));
+        }
         let cohort=value["schema"]=="asterion.native-playback-temporal-paint-cohort/1";
         let rows=if cohort{value["witnesses"].as_array().ok_or("E_TYPE: actual paint cohort")?.as_slice()}
             else{std::slice::from_ref(value)};
@@ -215,15 +295,23 @@ impl<'a> PlaybackPaint<'a>{
             }
             pairs.push(pair);
         }
-        Ok(Some(Self{pairs,cohort}))
+        Ok(Some(Self{pairs,cohort,revealed:None}))
     }
-    pub(super) fn wants(&self,index:usize)->bool{self.pairs.iter().any(|pair|pair.wants(index))}
+    pub(super) fn wants(&self,index:usize)->bool{
+        self.pairs.iter().any(|pair|pair.wants(index))||self.revealed.as_ref().is_some_and(|paint|paint.wants(index))
+    }
     pub(super) fn visit(&mut self,index:usize,raster:&image::RgbaImage,b:&mut Budget<'_>)->Result<()>{
         b.charge(self.pairs.len()as u64+1,0)?;
         for pair in &mut self.pairs{pair.visit(index,raster,b)?;}
+        if let Some(revealed)=&mut self.revealed{revealed.visit(index,raster,b)?;}
         Ok(())
     }
     pub(super) fn finish(&self,proof:&str,b:&mut Budget<'_>)->Result<Value>{
+        let mut result=if self.pairs.is_empty(){json!({})}else{self.finish_temporal(proof,b)?};
+        if let Some(revealed)=&self.revealed{result["originalReappearances"]=revealed.finish(proof,b)?;}
+        Ok(result)
+    }
+    fn finish_temporal(&self,proof:&str,b:&mut Budget<'_>)->Result<Value>{
         if !self.cohort{return self.pairs[0].finish(proof,b);}
         let mut witnesses=Vec::new();witnesses.try_reserve_exact(self.pairs.len())?;
         for pair in &self.pairs{witnesses.push(pair.finish(proof,b)?);}

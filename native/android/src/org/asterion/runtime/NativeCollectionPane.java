@@ -6,6 +6,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.Closeable;
+import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -35,7 +36,8 @@ final class NativeCollectionPane implements Closeable {
         return live&&!changingMode&&!ended&&token==current&&!token.get();
     }
     private final class Panel {
-        final String run,revision,namespace;
+        final String run,revision,namespace,approvedResearch;
+        boolean recordingResearchOutcome=false,recordedResearchOutcome=false;
         final AlertDialog dialog;
         final TextView status,detail;
         final LinearLayout entries;
@@ -49,6 +51,7 @@ final class NativeCollectionPane implements Closeable {
         JSONObject latest;
         Panel(JSONObject value)throws Exception{
             run=value.getString("run");revision=value.getString("producerRevision");namespace=value.getString("producer");latest=value;
+            approvedResearch=value.isNull("approvedResearchRun")?"":value.optString("approvedResearchRun");
             LinearLayout layout=new LinearLayout(view.getContext());layout.setOrientation(1);
             status=text(layout,"");detail=text(layout,"");proceed=button(layout,"Continue");pause=button(layout,"Pause");cancel=button(layout,"Cancel maintenance");
             Button inspect=button(layout,"Inspect entries"),refresh=button(layout,"Refresh");background=button(layout,"Continue in background");
@@ -76,6 +79,30 @@ final class NativeCollectionPane implements Closeable {
             if(value.has("identity"))message.append("\n").append(value.optString("identity")).append(" · ").append(value.optString("phase",value.optString("status")));
             status.setText(message);if(value.has("reason"))detail.setText(value.optString("reason"));
             updateControls();
+            if(completion==NativeCollection.Completion.APPROVED_SUBSET)retainResearchOutcome();
+        }
+        void retainResearchOutcome(){
+            if(!live()||recordingResearchOutcome||recordedResearchOutcome||!ResearchRunPointers.validRun(approvedResearch))return;
+            recordingResearchOutcome=true;
+            worker.execute(()->{
+                try{
+                    JSONObject base=new JSONObject().put("method","nativeResearch").put("run",approvedResearch)
+                        .put("namespace",namespace).put("consumerRevision",revision);
+                    JSONObject actual=new JSONObject(file.request(new JSONObject(base.toString()).put("operation","inspect").toString()));
+                    if(!"asterion.native-research/1".equals(actual.optString("protocol"))||!approvedResearch.equals(actual.optString("run"))||
+                        !namespace.equals(actual.optString("producer"))||!revision.equals(actual.optString("producerRevision")))
+                        throw new IOException("E_INTEGRITY: exact approved research completion origin");
+                    JSONObject accepted=new JSONObject(file.request(base.put("operation","incorporateCollection").put("collectionRun",run)
+                        .put("expectedSequence",actual.getLong("sequence")).toString()));
+                    JSONObject observed=accepted.getJSONObject("observedOperativeCollection");
+                    if(!approvedResearch.equals(accepted.optString("run"))||!run.equals(observed.optString("collectionRun"))||
+                        !observed.optBoolean("approvedSubsetCompleteAtObservation")||observed.optBoolean("populationComplete"))
+                        throw new IOException("E_INTEGRITY: the exact research run did not retain this approved subset");
+                    view.post(()->{recordingResearchOutcome=false;recordedResearchOutcome=true;
+                        if(live())detail.setText("The approved collection result is retained in its research record.");});
+                }catch(Exception error){view.post(()->{recordingResearchOutcome=false;
+                    if(live())detail.setText("The collection is complete. Refresh to retry linking it to the research record.");});}
+            });
         }
         boolean ended(){
             return "cancelled".equals(latest.optString("status"))||NativeCollection.completion(latest)!=NativeCollection.Completion.NONE;

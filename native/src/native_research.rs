@@ -106,6 +106,7 @@ fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
         "decisions":s["decisions"],"decisionBindings":s["decisionBindings"],"staleSelections":s["staleSelections"],"withdrawnSelections":s["withdrawnSelections"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
         "sourceRecovery":s["sourceRecovery"],"constructionQueueRenewalRequired":s["constructionQueueRenewalRequired"].as_bool().unwrap_or(false),"recoveryRequiresReplan":s["recoveryRequiresReplan"].as_bool().unwrap_or(false),
         "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"boundedStop":s["boundedStop"],"canonicalAuthority":"K07",
+        "observedOperativeCollection":s["observedOperativeCollection"],
         "canonicalWrite":s["admission"]["canonicalWrite"].as_bool().unwrap_or(false),"externalCanonicalWrite":s["admission"]["externalCanonicalWrite"].as_bool().unwrap_or(false),"knowledgeOperationallyAdmitted":false});
     b.output(&out)?;out["budget"]=b.receipt();Ok(out)
 }
@@ -685,6 +686,49 @@ impl NativeSession{
                     self.research_learn(&c,&s,b,&cancel)?;
                     s["phase"]=json!("approved");
                 }else{self.research_admit(&c,&work,&mut s,b,&cancel)?;}
+            },
+            "incorporateCollection"=>{
+                let collection=label(q,"collectionRun",128)?;
+                if s["phase"]!="admitted"||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true{
+                    return Err("E_PERMISSION: only the exact admitted research run may retain its collection outcome".into());
+                }
+                let submission=pin(&s["admission"],"submission")?;
+                let prior=&s["observedOperativeCollection"];
+                if !prior.is_null(){
+                    if prior["collectionRun"]!=collection||prior["submission"]!=submission{
+                        return Err("E_CONFLICT: this research run already retains a different collection completion".into());
+                    }
+                    return report(&s,b);
+                }
+                let queue=&s["admission"]["constructionQueue"];
+                let body=&queue["body"];
+                if body["submission"]!=submission||body["run"]!=id||body["ownerAuthorized"]!=true{
+                    return Err("E_AUTHORITY: retained construction roster differs from its admitted submission".into());
+                }
+                verify_statement(&self.trust,self.source.namespace(),"native-research-construction-queue",body,&queue["proof"])?;
+                let ids=array(body,"identities",4096)?;
+                if ids.is_empty(){return Err("E_EVIDENCE: exact nonempty approved Character roster required".into());}
+                let count=ids.len() as u64;
+                let identity_digest=operative::digest("native-research-construction-identities",&body["identities"])?;
+                // No effects or caller-supplied receipt. Reobserve the exact
+                // native journal; its readback validates the signed census
+                // against the final indexed sweep and actual current K07.
+                let actual=self.collection(&json!({"method":"nativeCollection","operation":"inspect","run":collection}),b,cancel.clone())?;
+                if actual["protocol"]!="asterion.native-collection/1"||actual["run"]!=collection||
+                    actual["producer"]!=s["owner"]||actual["producerRevision"]!=s["baseline"]||
+                    actual["approvedResearchRun"]!=id||actual["approvedResearchSubmission"]!=submission||
+                    actual["approvedResearchIdentities"]!=identity_digest||actual["status"]=="cancelled"||
+                    actual["populationComplete"]!=false||actual["approvedSubsetComplete"]!=true||
+                    actual["taxonomy"]["namespace"]!=body["taxonomy"]["namespace"]||
+                    actual["entries"]!=count||actual["census"]["frozenEntries"]!=count||
+                    actual["census"]["countMatches"]!=true||actual["census"]["revision"]!=actual["sweepRevision"]{
+                    return Err("E_PENDING: exact approved collection does not yet have independently verified operative completion".into());
+                }
+                let observed=json!({"protocol":"asterion.research-operative-collection/1","collectionRun":collection,"submission":submission,
+                    "identityDigest":identity_digest,"identities":count,"taxonomyNamespace":actual["taxonomy"]["namespace"],
+                    "sweepRevision":actual["sweepRevision"],"censusDigest":operative::digest("native-research-observed-collection-census",&actual["census"])?,
+                    "approvedSubsetCompleteAtObservation":true,"populationComplete":false,"historicalObservation":true});
+                s["observedOperativeCollection"]=observed;
             },
             "renewConstructionQueue"=>self.research_renew_construction_queue(&c,&mut s,b)?,
             "cancel"=>{if matches!(s["phase"].as_str(),Some("submitted"|"approved"|"admitting"|"admitted")){return Err("E_PERMISSION: submitted owner approval cannot be silently cancelled".into());}s["phase"]=json!("cancelled");},

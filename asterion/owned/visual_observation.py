@@ -227,6 +227,43 @@ def _require_restoration_pair(outcome, policy, budget):
     return {"step": step_id, "digest": dispatch["resultDigest"], "extent": pair.get("extent")}
 
 
+def _reopen_withheld_reference(outcome,identity,reader,objective,extent,raw,budget):
+    """Verify every enrolled sample against the independently held actual media."""
+    reference=outcome.outputs.get(identity)
+    if (not isinstance(objective,dict) or reference is None or not reference.resource or reference.namespace==raw.namespace
+            or reference.media_type not in {"image/png","image/jpeg","image/webp"}
+            or reference.sha256!=objective.get("referenceSha256")):
+        fail("stale_receipt","Withheld restoration evidence needs separate original-resource authority and the exact frozen digest")
+    width,height=extent
+    samples=objective.get("referenceSamples")
+    if not isinstance(samples,list) or not 1<=len(samples)<=width*height:
+        fail("invalid_observation","Withheld reference must contain bounded frozen original sample locators")
+    with observe_outputs(outcome,{identity:reader},budget) as observed:
+        record=observed.records[identity]
+        rows=record.get("decoded",{}).get("frames")
+        if (record.get("namespace")!=reference.namespace or record.get("revision")!=reference.revision
+                or record.get("sha256")!=reference.sha256 or not isinstance(rows,list) or len(rows)!=1):
+            fail("stale_receipt","Independent reference reader used different authorized bytes")
+        frame=rows[0]
+        codes=frame.get("rgba")
+        if (frame.get("sampleFormat")!="rgba16-expanded" or frame.get("bitDepth")!=16
+                or frame.get("colorAuthority") is None or [frame.get("width"),frame.get("height")]!=extent
+                or getattr(codes,"shape",None)!=(height,width,4)):
+            fail("invalid_observation","Withheld still does not occupy the same exact oriented sample lattice")
+        previous=(-1,-1)
+        for sample in samples:
+            budget.charge(work=12)
+            if (not isinstance(sample,list) or len(sample)!=6 or any(type(value) is not int for value in sample)
+                    or not (0<=sample[0]<height and 0<=sample[1]<width) or (sample[0],sample[1])<=previous):
+                fail("invalid_observation","Withheld reference sample locators must be sorted, unique and on the actual original")
+            y,x=sample[:2]
+            previous=(y,x)
+            if sample[2:]!=[int(channel) for channel in codes[y,x]]:
+                fail("stale_receipt","Independently reopened original does not reproduce the frozen reference samples")
+        return {"sha256":reference.sha256,"decodedRgbaSha256":frame["rgbaSha256"],
+                "sampleFormat":"rgba16-expanded","extent":extent,"sampleCount":len(samples)},frame["colorAuthority"]
+
+
 def observe_visual_edits(outcome, policies, truth, budget):
     """Derive compact actual evidence for exact, independently frozen edits."""
     if not isinstance(policies, dict) or not isinstance(truth, dict):
@@ -236,7 +273,7 @@ def observe_visual_edits(outcome, policies, truth, budget):
         budget.charge(work=1)
         policy_roles = {"original", "edited", "reader", "truthKey"}
         if (not isinstance(identity, str) or not identity or not isinstance(policy, dict)
-                or set(policy) not in (policy_roles, policy_roles | {"pairStep"})):
+                or set(policy) not in (policy_roles, policy_roles | {"pairStep"}, policy_roles | {"pairStep","reference"})):
             fail("invalid_observation", "A visual comparison requires exact registered original/output roles")
         original, edited = policy["original"], policy["edited"]
         if original == edited or not {original, edited} <= outcome.outputs.keys():
@@ -266,6 +303,13 @@ def observe_visual_edits(outcome, policies, truth, budget):
                 or reader.get("maximumFrames") != 1 or type(reader.get("maximumPixels")) is not int
                 or reader["maximumPixels"] < width * height):
             fail("invalid_observation", "Exact visual comparison requires a frozen still-image common code reader")
+        reference_readback=reference_color=None
+        if "reference" in policy:
+            reference=policy["reference"]
+            if not isinstance(reference,str) or not reference or reference in (original,edited):
+                fail("invalid_observation","The actual withheld reference may not be a raw/candidate comparison member")
+            reference_readback,reference_color=_reopen_withheld_reference(outcome,reference,reader,
+                frozen["restoration"],extent,outcome.outputs[original],budget)
         # Only the independently observed compact record survives this scope.
         # The complete originals remain in the authenticated retained store.
         with observe_outputs(outcome, {original: reader, edited: reader}, budget) as observed:
@@ -273,6 +317,8 @@ def observe_visual_edits(outcome, policies, truth, budget):
             frames_a, frames_b = source["decoded"]["frames"], target["decoded"]["frames"]
             if len(frames_a) != 1 or len(frames_b) != 1:
                 fail("incompatible_output", "Exact still-image correction cannot substitute a temporal result")
+            if reference_readback is not None and frames_a[0].get("colorAuthority")!=reference_color:
+                fail("invalid_observation","Withheld original and raw result do not share an exact decoded color authority")
             measured = compare_stills(frames_a[0], frames_b[0], frozen, budget)
             if "regions" in frozen and measured["extent"] == frozen["extent"] and measured["originalExtent"] == frozen["extent"]:
                 measured["originalRegions"] = observe_regions(frames_a[0], frozen["regions"], budget)
@@ -283,7 +329,8 @@ def observe_visual_edits(outcome, policies, truth, budget):
                 selected = source if restoration["selected"] == "raw" else target
                 measured["restoration"] = {**restoration, "selectedArtifact": selected["identity"],
                     "selectedSha256": selected["sha256"], "nativePairStep": pair["step"],
-                    "nativePairResultDigest": pair["digest"]}
+                    "nativePairResultDigest": pair["digest"],
+                    **({"referenceReadback":reference_readback} if reference_readback is not None else {})}
             records[identity] = {"scope": "actual independent original/edit RGBA code comparison",
                 "decoder": source["decoded"]["decoder"], "originalSha256": source["sha256"],
                 "editedSha256": target["sha256"], "originalMediaType": source["mediaType"],
@@ -355,6 +402,7 @@ def refinement_selection_request(outcome, policies, truth, identity, authorizati
             or policy["rawBaseline"]["sha256"] != measured["originalSha256"]
             or policy["extent"] != measured["originalExtent"]
             or policy["referenceSha256"] != restoration["referenceSha256"]
+            or not isinstance(restoration.get("referenceReadback"),dict)
             or policy["minimumCodeImprovement"] != restoration["minimumCodeImprovement"]):
         fail("stale_receipt", "Independent restoration observation differs from the authorized frozen baseline/objective")
     step = outcome.native_state["steps"][restoration["nativePairStep"]]["result"]
@@ -365,6 +413,7 @@ def refinement_selection_request(outcome, policies, truth, identity, authorizati
               "pairDigest": _refinement_statement_digest("retained-raster-refinement-pair", step),
               "truthDigest": measured["truthDigest"], "referenceSha256": restoration["referenceSha256"],
               "reviewerEpoch": policy["reviewerEpoch"], "measuredAt": measured_at,
+              "referenceReadback": restoration["referenceReadback"],
               "measurement": {
                   "exactColorAuthority": measured.get("colorAuthority") is not None,
                   "preservesProtected": measured["verdict"] == "true" and measured.get("changedProtectedPixels") == 0,

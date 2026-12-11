@@ -1307,6 +1307,34 @@ impl NativeSession {
             "compare"=>self.compare(&q,&mut b),
             "nativeExport"=>self.export(&q,cancel.clone(),&mut b),
             "verifyClosure"=>self.observe_neutral(&q,&mut b,&cancel),
+            "nativeMaterializePortable"=>{
+                let expected=operative::field(&q,"revision")?;
+                if q["materializationGrant"]!=true||self.output_only||self.foreign_request(&q)
+                    || expected!=self.source.revision(){
+                    return Err("E_PERMISSION: separately granted exact portable materialization source".into());
+                }
+                let target=Path::new(operative::field(&q,"path")?);
+                let root=Path::new(operative::field(&q,"materializationRoot")?);
+                let parent=target.parent().ok_or("E_PATH: portable target parent")?;
+                if !target.is_absolute()||!root.is_absolute()||root.canonicalize()?!=root
+                    ||parent.canonicalize()?!=parent||target==self.path.as_path()||!target.starts_with(root){
+                    return Err("E_PATH: portable output is not its independently granted separate disposable path".into());
+                }
+                let maximum=q["maximumPortableBytes"].as_u64().filter(|n|*n>0)
+                    .ok_or("E_LIMIT: exact authorized portable file extent")?;
+                let source_manifest=self.source.reader.manifest().chunk_digest()?;
+                let manifest=source_manifest.to_string();
+                let mut result=json!({"state":"native_portable_materialization","namespace":self.source.namespace(),
+                    "revision":expected,"manifestChunk":manifest,"bytes":maximum,"sourceUnchanged":true,
+                    "includedReplay":true,"includedOptional":false});
+                // Reserve the small receipt before any output is promoted.
+                b.output(&result)?;
+                let committed=crate::native_storage::materialize(&self.source.reader,target,&self.trust,&mut b,maximum)?;
+                if committed.manifest_digest!=source_manifest{ return Err("E_INTEGRITY: portable output changed the exact signed manifest".into()); }
+                result["bytes"]=json!(committed.committed_end);
+                result["budget"]=b.receipt();
+                Ok(result)
+            },
             _=>crate::knowledge_native::request(&self.snapshot(&cancel)?,&q),
         }
     }

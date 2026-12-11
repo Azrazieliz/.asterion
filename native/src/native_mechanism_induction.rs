@@ -1460,7 +1460,8 @@ fn check_discovered_term(value:&Value,budget:&mut Budget<'_>,depth:u32)->Result<
                 if op=="linear.solve"&&(fields.len()!=4||value["pivotTolerance"]!=1e-10){
                     return Err("E_PERMISSION: retained affine induction must use the exact guarded pure solve".into());
                 }
-                if op=="linear.rowProjection"&&(fields.len()!=5||value["rankTolerance"]!=1e-10||value["residualTolerance"]!=1e-12){
+                if op=="linear.rowProjection"&&(fields.len()!=(if fields.contains_key("weightMatrix"){6}else{5})||
+                    value["rankTolerance"]!=1e-10||value["residualTolerance"]!=1e-12){
                     return Err("E_PERMISSION: retained rank-aware affine term changed its guarded solver scope".into());
                 }
                 if !matches!(op,"linear.solve"|"linear.rowProjection"|"assert"|"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 const INITIAL:&str="asterion:affine-projection/initial";
 const WEIGHTS:&str="asterion:affine-projection/diagonal-weights";
+const DENSE_WEIGHTS:&str="asterion:affine-projection/weight-matrix";
 const RELATIONS:&str="asterion:affine-projection/relations";
 const RHS:&str="asterion:affine-projection/right-hand";
 const PROJECTED:&str="asterion:affine-projection/projected-coordinate";
@@ -35,21 +36,24 @@ fn row(name:&str,i:usize,n:usize)->Vec<Value>{
 }
 #[derive(Copy,Clone)]
 enum Form{Residual,Schur,RankAware}
-fn expression(paths:[&str;4],n:usize,m:usize,coordinate:usize,dual:bool,form:Form)->Value{
+fn expression(paths:[&str;4],n:usize,m:usize,coordinate:usize,dual:bool,form:Form,dense:bool)->Value{
     let weighted=!matches!(form,Form::Residual);
     let bindings=vec![binding("affineX",input(paths[0])),binding("affineW",input(paths[1])),
         binding("affineA",input(paths[2])),binding("affineB",input(paths[3]))];
     let mut guards=vec![length("affineX",n),length("affineW",n),length("affineA",m),length("affineB",m)];
     guards.extend((0..m).map(|i|compare("eq",json!({"op":"length","value":at("affineA",i)}),constant(json!(n)))));
-    guards.extend((0..n).map(|j|compare("gt",at("affineW",j),constant(json!(0.0)))));
+    if !dense{guards.extend((0..n).map(|j|compare("gt",at("affineW",j),constant(json!(0.0)))));}
+    else{guards.extend((0..n).map(|j|compare("eq",json!({"op":"length","value":at("affineW",j)}),constant(json!(n)))));}
     let residual=array((0..m).map(|i|binary("sub",
         dot(row("affineA",i,n),(0..n).map(|j|at("affineX",j)).collect()),at("affineB",i))).collect());
     let mut construction=vec![binding("affineResidual",residual)];
     if matches!(form,Form::RankAware){
-        let whitened=array((0..m).map(|i|array((0..n).map(|j|
-            binary("div",index(at("affineA",i),j),ar("sqrt",vec![at("affineW",j)]))).collect())).collect());
-        construction.push(binding("affineRank",json!({"op":"linear.rowProjection","rows":whitened,
-            "right":variable("affineResidual"),"rankTolerance":1e-10,"residualTolerance":1e-12})));
+        let rows=if dense{variable("affineA")}else{array((0..m).map(|i|array((0..n).map(|j|
+            binary("div",index(at("affineA",i),j),ar("sqrt",vec![at("affineW",j)]))).collect())).collect())};
+        let mut operation=json!({"op":"linear.rowProjection","rows":rows,
+            "right":variable("affineResidual"),"rankTolerance":1e-10,"residualTolerance":1e-12});
+        if dense{operation["weightMatrix"]=variable("affineW");}
+        construction.push(binding("affineRank",operation));
     }else if weighted{
         let schur=array((0..m).map(|i|array((0..m).map(|k|{
             let inverse_weighted=(0..n).map(|j|binary("div",index(at("affineA",k),j),at("affineW",j))).collect();
@@ -62,8 +66,9 @@ fn expression(paths:[&str;4],n:usize,m:usize,coordinate:usize,dual:bool,form:For
     let answer=if matches!(form,Form::RankAware){
         let select=|path:&str|json!({"op":"get","value":variable("affineRank"),"path":path});
         let z=if dual{index(select("/multipliers"),coordinate)}else{
-            binary("sub",at("affineX",coordinate),binary("div",index(select("/solution"),coordinate),
-                ar("sqrt",vec![at("affineW",coordinate)])))
+            let shift=index(select("/solution"),coordinate);
+            let original_units=if dense{shift}else{binary("div",shift,ar("sqrt",vec![at("affineW",coordinate)]))};
+            binary("sub",at("affineX",coordinate),original_units)
         };
         json!({"op":"assert","condition":compare("eq",select("/state"),constant(json!("solved"))),"code":RANK_GUARD,"value":z})
     }else if dual{at(solved,coordinate)}else{
@@ -103,7 +108,11 @@ fn guarded_prediction(program:&Value,sample:&Sample<'_>,budget:&mut Budget<'_>)-
 pub(super) fn hypothesis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<Option<(Value,Value,bool)>>{
     if !matches!(out.semantic,PROJECTED|MULTIPLIER){return Ok(None);}
     if out.kind!="number"||samples.is_empty(){return Err("E_EVIDENCE: bounded numerical affine output scope".into());}
-    let roles=[port(ins,INITIAL)?,port(ins,WEIGHTS)?,port(ins,RELATIONS)?,port(ins,RHS)?];
+    let dense=ins.iter().any(|field|field.semantic==DENSE_WEIGHTS);
+    if dense&&ins.iter().any(|field|field.semantic==WEIGHTS){
+        return Err("E_EVIDENCE: an affine measurement cannot mix diagonal and dense weight authority".into());
+    }
+    let roles=[port(ins,INITIAL)?,port(ins,if dense{DENSE_WEIGHTS}else{WEIGHTS})?,port(ins,RELATIONS)?,port(ins,RHS)?];
     let dual=out.semantic==MULTIPLIER;
     if roles[0].unit!=out.unit||roles[3].unit!=out.unit||roles[1].unit!=&json!("1")||roles[2].unit!=&json!("1"){
         return Err("E_EVIDENCE: measured affine coefficient and cost roles must be dimensionless with common physical position units".into());
@@ -120,12 +129,12 @@ pub(super) fn hypothesis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],b
     let construction=(extent as u64).checked_mul(8192).and_then(|v|v.checked_add(256<<10)).ok_or("E_LIMIT: affine search workspace")?;
     if construction>budget.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: three admitted coupled affine hypotheses".into());}
     budget.charge((extent as u64).checked_mul(128).ok_or("E_LIMIT: affine term construction")?,0)?;
-    let weighted=expression(paths,n,m,coordinate,dual,Form::Schur);
-    let rank_aware=expression(paths,n,m,coordinate,dual,Form::RankAware);
-    let weighted_program=program(&weighted);
+    let weighted=(!dense).then(||expression(paths,n,m,coordinate,dual,Form::Schur,false));
+    let rank_aware=expression(paths,n,m,coordinate,dual,Form::RankAware,dense);
+    let weighted_program=weighted.as_ref().map(program);
     let rank_program=program(&rank_aware);
-    let simple=program(&expression(paths,n,m,coordinate,dual,Form::Residual));
-    let mut schur_survives=true;
+    let simple=program(&expression(paths,n,m,coordinate,dual,Form::Residual,dense));
+    let mut schur_survives=!dense;
     let mut rank_survives=true;
     let mut withheld_rank_needed=false;
     let mut measured=Vec::new();
@@ -145,14 +154,15 @@ pub(super) fn hypothesis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],b
             return Err("E_EVIDENCE: affine dimensions changed between actual measured works".into());
         }
         let target=numeric(typed(sample.output,out)?)?;
-        let schur=guarded_prediction(&weighted_program,sample,budget)?.map(|x|(x-target).abs());
+        let schur=weighted_program.as_ref().map(|plan|guarded_prediction(plan,sample,budget)).transpose()?.flatten()
+            .map(|x|(x-target).abs());
         let rank=guarded_prediction(&rank_program,sample,budget)?.map(|x|(x-target).abs());
         let penalty=predict(&simple,sample,budget)?;
         schur_survives&=schur.is_some_and(|error|error<=out.tolerance);
         rank_survives&=rank.is_some_and(|error|error<=out.tolerance);
         if sample.selection{
             falsified_simple|=(penalty-target).abs()>out.tolerance;
-            withheld_rank_needed|=schur.is_none_or(|error|error>out.tolerance)&&rank.is_some_and(|error|error<=out.tolerance);
+            withheld_rank_needed|=!dense&&schur.is_none_or(|error|error>out.tolerance)&&rank.is_some_and(|error|error<=out.tolerance);
         }else{
             if let Some(prior)=fitted{varied|=prior!=target;}else{fitted=Some(target);}
             if let Some(prior)=first_weights{changed_weights|=prior!=weights;}else{first_weights=Some(weights);}
@@ -163,11 +173,14 @@ pub(super) fn hypothesis(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],b
     if !varied||!changed_weights||!falsified_simple{
         return Err("E_UNIDENTIFIED: observed affine works did not distinguish weighted coupling from the simpler penalty law".into());
     }
-    let (selected,body)=if schur_survives{("inverse-cost-coupled-schur",weighted)}
+    let (selected,body)=if dense&&rank_survives{("dense-inverse-cost-rank-aware-row-basis",rank_aware)}
+        else if schur_survives{("inverse-cost-coupled-schur",weighted.ok_or("E_INTEGRITY: exact measured Schur body")?)}
         else if rank_survives&&withheld_rank_needed{("inverse-cost-rank-aware-row-basis",rank_aware)}
         else{return Err("E_FALSIFIED: no guarded coupled affine law survives separated actual observations".into());};
     let witness=json!({"field":out.path,"role":out.semantic,"grammar":"weighted-affine-kkt",
-        "hypotheses":["unweighted-residual-step","inverse-cost-coupled-schur","inverse-cost-rank-aware-row-basis"],"selected":selected,
+        "hypotheses":if dense{vec!["unweighted-residual-step","dense-inverse-cost-rank-aware-row-basis"]}
+            else{vec!["unweighted-residual-step","inverse-cost-coupled-schur","inverse-cost-rank-aware-row-basis"]},
+        "selected":selected,"weightShape":if dense{"dense-symmetric"}else{"positive-diagonal"},
         "simpleHypothesisFalsifiedOnSelection":true,"rankAlternativeDistinguishedOnSelection":withheld_rank_needed,
         "independentOperativeAcceptanceRequired":true,"positionAxes":n,"relationAxes":m,"results":measured});
     super::super::value_bytes(&witness,budget.limits.memory_bytes/4,0)?;
@@ -204,10 +217,43 @@ mod tests{
     use std::sync::atomic::AtomicBool;
 
     #[test]
+    fn separated_rank_observations_select_one_shared_guarded_operator(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let ins_decl=json!([{"path":"/x","kind":"array","semanticType":INITIAL,"unit":"m"},
+            {"path":"/w","kind":"array","semanticType":WEIGHTS,"unit":"1"},
+            {"path":"/a","kind":"array","semanticType":RELATIONS,"unit":"1"},
+            {"path":"/b","kind":"array","semanticType":RHS,"unit":"m"}]);
+        let outs_decl=json!([{"path":"/z/0","kind":"number","semanticType":PROJECTED,"unit":"m","tolerance":1e-10},
+            {"path":"/z/1","kind":"number","semanticType":PROJECTED,"unit":"m","tolerance":1e-10}]);
+        let ins=super::super::fields(&ins_decl,false).unwrap();
+        let outs=super::super::fields(&outs_decl,true).unwrap();
+        let cases=[
+            (json!({"x":[0.0,0.0],"w":[4.,1.],"a":[[1.,0.],[0.,1.]],"b":[0.1,0.2]}),json!({"z":[0.1,0.2]}),"fit-one",false),
+            (json!({"x":[0.2,0.3],"w":[1.,2.],"a":[[1.,0.],[0.,1.]],"b":[0.4,0.6]}),json!({"z":[0.4,0.6]}),"fit-two",false),
+            (json!({"x":[0.4,0.0],"w":[2.,1.],"a":[[1.,0.],[0.,1.]],"b":[0.2,0.8]}),json!({"z":[0.2,0.8]}),"fit-three",false),
+            (json!({"x":[0.03,0.01],"w":[4.,1.],"a":[[1.,-1.],[2.,-2.]],"b":[0.01,0.02]}),json!({"z":[0.028,0.018]}),"selection-one",true),
+            (json!({"x":[0.05,0.02],"w":[1.,3.],"a":[[1.,-1.],[-1.,1.]],"b":[0.01,-0.01]}),json!({"z":[0.035,0.025]}),"selection-two",true),
+        ];
+        let samples=cases.iter().map(|(input,output,id,selection)|Sample{input,output,id:*id,root:*id,selection:*selection}).collect::<Vec<_>>();
+        let mut laws=BTreeMap::new();
+        for field in &outs{
+            let(body,witness,_)=hypothesis(field,&ins,&samples,&mut budget).unwrap().unwrap();
+            assert_eq!(witness["selected"],"inverse-cost-rank-aware-row-basis");
+            assert_eq!(witness["rankAlternativeDistinguishedOnSelection"],true);
+            laws.insert(field.path.to_owned(),body);
+        }
+        let (coordinates,joint)=share(&outs,&laws,&mut budget).unwrap().unwrap();
+        assert_eq!(coordinates.len(),2);
+        assert!(joint.pointer("/body/value/body").unwrap().is_null());
+        assert_eq!(joint.to_string().matches("linear.rowProjection").count(),1);
+    }
+
+    #[test]
     fn affine_hypothesis_is_pure_weighted_coupled_algebra_with_a_real_guard(){
         let cancel=AtomicBool::new(false);
         let mut budget=Budget::new(crate::operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
-        let weighted=program(&expression(["/x","/w","/axis","/right"],3,2,0,false,Form::Schur));
+        let weighted=program(&expression(["/x","/w","/axis","/right"],3,2,0,false,Form::Schur,false));
         let input=json!({"x":[0.,0.,0.],"w":[4.,1.,2.],"axis":[[1.,1.,0.],[0.,1.,1.]],"right":[2.,2.]});
         let run=|value:&Value,budget:&mut Budget<'_>|super::super::super::execute(&weighted,value,budget,
             &mut |_,_,_,_|Err("E_EFFECT: an affinely synthesized pure operation called a host".into()));

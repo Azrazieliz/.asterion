@@ -269,6 +269,10 @@ impl NativeSession{
         let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"status":run["status"],"enumerated":run["enumerated"],"entries":run["entries"],"expected":run["expected"],
             "counts":journal.collection_counts(id,b)?,"taxonomy":{"namespace":configuration["taxonomy"]["namespace"],"revision":configuration["taxonomy"]["revision"]},
             "approvedResearchRun":authority["approvedResearchRun"],
+            "approvedResearchSubmission":authority["approvedResearch"]["submission"],
+            "approvedResearchIdentities":if population_complete&&authority["approvedResearchRun"].is_string(){
+                Some(operative::digest("native-research-construction-identities",&authority["approvedResearch"]["identities"])?)
+            }else{None},
             "populationComplete":population_complete&&authority["approvedResearch"].is_null(),"approvedSubsetComplete":population_complete&&!authority["approvedResearch"].is_null(),"sweepRevision":run["sweepRevision"],"census":census,"completionRequires":"independent native admission, current canonical census, and an exact final indexed canonical-fact/association sweep","corpusAccess":"only actual owner-granted original/native evidence; missing Nexus collection interfaces remain pending"});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }

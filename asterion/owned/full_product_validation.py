@@ -56,7 +56,7 @@ def replay_content(result, decoded, visual=None):
         value = step["result"]
         operation = step["observation"].get("operation")
         if isinstance(value, dict) and operation in {"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeQuery", "query", "nativeResourceRead", "nativeVerify", "conversationResolve",
-            "nativeTask", "derivativeTask", "derivativeAction", "nativeStagePatch", "nativeCommitPatch", "conversationCommit", "nativeExperience", "nativeLearningCycle", "nativeConstruct", "nativeStageCandidate", "nativePublishCandidate", "nativeTransaction", "nativeEvolution", "nativeConformance"}:
+            "nativeTask", "derivativeTask", "derivativeAction", "nativeStagePatch", "nativeCommitPatch", "conversationCommit", "nativeExperience", "nativeLearningCycle", "nativeConstruct", "nativeStageCandidate", "nativePublishCandidate", "nativeMaterializePortable", "nativeTransaction", "nativeEvolution", "nativeConformance"}:
             value = {key: item for key, item in value.items() if key not in {"receipt", "budget"}}
         steps[identity] = {"operation": operation, "result": value}
     return {"profile": result.profile, "experiment": state["experiment"], "files": state["files"], "steps": steps,

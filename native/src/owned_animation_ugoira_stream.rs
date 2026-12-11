@@ -263,6 +263,20 @@ mod tests{
         let paint=PlaybackPaint::read(&temporal,(1,1),2,&mut b).unwrap();
         let observation=observe(&mut data,&expected,(1,1),1,4096,4096,paint,&mut b).unwrap();
         assert_eq!(observation["temporalPaint"]["actualPaintProbes"][1]["reopenedRgba"],json!([0,255,0,255]));
+        let mut single=row("return-at-last-frame",1,[0,255,0,255]);
+        single["originalOccluder"]=json!("cover");
+        single["unseenMaterialRecovered"]=json!(false);single["canonicalAuthorityCreated"]=json!(false);
+        let mut envelope=json!({"schema":"asterion.native-playback-paint-envelope/1","temporalPaint":temporal.clone(),
+            "originalReappearances":{"schema":"asterion.native-playback-original-reappearances/1","witnessId":"capture",
+                "independentSourceSha256":"a".repeat(64),"probes":[single]}});
+        let painted=PlaybackPaint::read(&envelope,(1,1),2,&mut b).unwrap();
+        let scoped=observe(&mut data,&expected,(1,1),1,4096,4096,painted,&mut b).unwrap();
+        assert_eq!(scoped["temporalPaint"]["schema"],"asterion.native-conventional-playback-paint-observation/1");
+        assert_eq!(scoped["temporalPaint"]["originalReappearances"]["actualPaintProbes"][0]["reopenedRgba"],json!([0,255,0,255]));
+        let sparse=&mut envelope["originalReappearances"]["probes"][0];
+        sparse["independentVisibleRgba"]=json!([0,0,255,255]);sparse["actualRgba"]=json!([0,0,255,255]);
+        let altered=PlaybackPaint::read(&envelope,(1,1),2,&mut b).unwrap();
+        assert!(observe(&mut data,&expected,(1,1),1,4096,4096,altered,&mut b).is_err());
         temporal["later"]=row("last",1,[0,0,255,255]);
         let wrong_pigment=PlaybackPaint::read(&temporal,(1,1),2,&mut b).unwrap();
         assert!(observe(&mut data,&expected,(1,1),1,4096,4096,wrong_pigment,&mut b).is_err());

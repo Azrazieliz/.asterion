@@ -24,6 +24,7 @@ HOST_METHODS = {
     "nativeConstruct": CONSTRUCTION,
     "nativeStageCandidate": CONSTRUCTION | {"/stagingPath", "/baseFile"},
     "nativePublishCandidate": TRUST | {"/path", "/candidateFile", "/namespace", "/construct", "/edit", "/publicationGrant", "/maximumCandidateBytes"},
+    "nativeMaterializePortable": frozenset({"/path", "/materializationRoot", "/materializationGrant", "/maximumPortableBytes"}),
     "nativeCommitPatch": frozenset({"/publicationGrant"}),
     "nativeTransaction": TRUST | {"/journal", "/coordinatorJournal", "/participant", "/files", "/participants",
         "/coordinators", "/independentEvaluators", "/transactionGrant", "/signingKeyFile", "/participantVoteAuthorities"},
@@ -50,7 +51,7 @@ OPERATIONS = {
     "projectionCache": {"state", "evict"},
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage",
         "submit", "pause", "cancel", "invalidate", "invalidateSource", "resume", "recover", "run", "cacheState", "evictCache"},
-    "nativeConstruct": {None}, "nativeStageCandidate": {None}, "nativePublishCandidate": {None},
+    "nativeConstruct": {None}, "nativeStageCandidate": {None}, "nativePublishCandidate": {None}, "nativeMaterializePortable": {None},
     "nativeTransaction": {"coherentState", "coherentHistorical", "state", "inspect", "proposalDigest", "prepared",
         "coordinatorDecision", "recordCoordinator", "completion", "coordinatorDelivery", "attestPrepareVote",
         "recordCoordinatorOutbox", "stageDecisionDelivery", "attestDecisionAcceptance", "initialize", "prepare", "decide", "recover",
@@ -91,7 +92,7 @@ READ_ONLY = {
 }
 SENSITIVE_FIELDS = (frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}) | {"submissionPrefixDigest", "projectionCache"}
 CHUNK_PATH = re.compile(r"/chunks/(0|[1-9][0-9]*)/path\Z")
-PATH_FIELDS = frozenset({"/path", "/stagingPath", "/baseFile", "/candidateFile", "/signingKeyFile", "/journal", "/coordinatorJournal",
+PATH_FIELDS = frozenset({"/path", "/materializationRoot", "/stagingPath", "/baseFile", "/candidateFile", "/signingKeyFile", "/journal", "/coordinatorJournal",
     "/ledger", "/evaluatorFile", "/truthFile", "/target/candidateFile", "/target/baselineFile", "/evaluator/signingKeyFile"})
 
 
@@ -164,6 +165,10 @@ class ExperimentCapability:
         root = None if writable_root is None else Path(writable_root).resolve(strict=True)
         if self.mutates and (root is None or not root.is_dir()):
             fail("Owner and durable task effects require a host-created disposable fixture directory")
+        if self.method=="nativeMaterializePortable" and (set(self.bindings)!=HOST_METHODS[self.method]
+                or self.bindings["/materializationRoot"]!=str(root) or self.bindings["/materializationGrant"] is not True
+                or type(self.bindings["/maximumPortableBytes"]) is not int or self.bindings["/maximumPortableBytes"]<=0):
+            fail("Portable materialization needs its own exact disposable path, byte extent and owner-authorized host grant")
         for pointer, value in self.bindings.items():
             chunk = self.method in {"nativeConstruct", "nativeStageCandidate"} and CHUNK_PATH.fullmatch(pointer)
             if pointer not in HOST_METHODS[self.method] and not chunk:

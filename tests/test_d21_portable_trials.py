@@ -15,6 +15,10 @@ def pins(roles):
             for role in roles}
 
 
+def transfers(roles):
+    return {role:{"sha256":digest("D21 portable physical bytes "+role),"size":4096} for role in roles}
+
+
 def limits():
     return {"maximumStages": 4, "maximumAttempts": 8, "runBudget": {"work": 1}, "resultBudget": {"work": 1},
             "recoveryBudget": {"work": 1}, "maximumEventPages": 4, "eventPageSize": 2}
@@ -188,12 +192,33 @@ def test_d21_rebuild_rejects_replaced_native_step_or_same_label_predicate():
         verify_d21_frozen_route(wrong, trial["truth"], row, budget)
 
 
+def test_d21_native_materialization_cannot_be_substituted_by_existing_package_inspection():
+    from asterion.owned.d21_portable_trials import d21_acceptance_definitions, verify_d21_frozen_route
+    trial=d21_package_trial(pins=pins(PACKAGES),essential_omissions={"visual":"d"*64},transfers=transfers(PACKAGES))
+    request,row,budget=_frozen_case(trial)
+    verify_d21_frozen_route(request,trial["truth"],row,budget)
+    steps=request["experiments"]["candidate"]["steps"]
+    for role in PACKAGES:
+        source=next(step for step in steps if step["id"]=="materialize-"+role)
+        reopened=next(step for step in steps if step["id"]=="readers-"+role)
+        assert source["request"]["method"]=="nativeMaterializePortable" and "path" not in source["request"]
+        assert reopened["portableMaterialization"]=={"step":source["id"],"bytes":transfers(PACKAGES)[role]}
+    independent=d21_acceptance_definitions(trial,instrument_policy=_instrument_policy())
+    checks=next(item["specification"]["checks"] for item in independent
+                if item["specification"]["metric"]=="D21/materialized_closure")
+    assert any(item.get("truth")=="/D21PortableTransfers/visual" for item in checks)
+    altered=deepcopy(request)
+    altered["experiments"]["candidate"]["steps"].pop(next(i for i,step in enumerate(steps) if step["id"]=="materialize-theme"))
+    with pytest.raises(OwnedFault,match="exact frozen portable packages"):
+        verify_d21_frozen_route(altered,trial["truth"],row,budget)
+
+
 def test_d21_plan_links_physical_package_pins_to_both_cpu_cases():
     from asterion.owned.d21_portable_trials import validate_d21_plan
-    package = d21_package_trial(pins=pins(PACKAGES), essential_omissions={"visual": "d" * 64})
+    package = d21_package_trial(pins=pins(PACKAGES), essential_omissions={"visual": "d" * 64},transfers=transfers(PACKAGES))
     _, package_row, _ = _frozen_case(package)
-    _, clipped_row, _ = _frozen_case(clipped())
-    _, default_row, _ = _frozen_case(clipped(pins=pins(["visual"]), knowledge=None, pixel=None))
+    _, clipped_row, _ = _frozen_case(clipped(transfers=transfers(PACKAGES)))
+    _, default_row, _ = _frozen_case(clipped(pins=pins(["visual"]), knowledge=None, pixel=None,transfers=transfers(["visual"])))
     validate_d21_plan([package_row, clipped_row, default_row])
     with pytest.raises(OwnedFault, match="separate package, clipped CPU and unclipped CPU"):
         validate_d21_plan([package_row, clipped_row])
@@ -202,6 +227,6 @@ def test_d21_plan_links_physical_package_pins_to_both_cpu_cases():
     with pytest.raises(OwnedFault, match="same enrolled producer"):
         validate_d21_plan([unrelated, clipped_row, default_row])
     unrelated = deepcopy(default_row)
-    unrelated["d21Case"]["referenceRuntimeSha256"] = "e" * 64
+    unrelated["d21Case"]["portableTransfers"]["visual"]["sha256"] = "e" * 64
     with pytest.raises(OwnedFault, match="same enrolled producer"):
         validate_d21_plan([package_row, clipped_row, unrelated])

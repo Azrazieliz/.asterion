@@ -46,9 +46,78 @@ def _pins(values, roles):
     return deepcopy(values)
 
 
-def d21_package_trial(*, pins, essential_omissions):
+def _transfers(transfers,roles):
+    if (not isinstance(transfers,dict) or set(transfers)!=set(roles) or any(
+            not isinstance(row,dict) or set(row)!={"sha256","size"} or not isinstance(row["sha256"],str)
+            or not HEX64.fullmatch(row["sha256"]) or type(row["size"]) is not int or row["size"]<=0
+            for row in transfers.values()) or len({row["sha256"] for row in transfers.values()})!=len(roles)):
+        fail("D21 portable transfers need exact independently frozen physical byte digests and sizes")
+    return deepcopy(transfers)
+
+
+def verify_transport_bytes(path,expected,budget,maximum):
+    from hashlib import sha256
+    import os
+    from .conformance import reserved
+
+    if expected["size"]>maximum:
+        fail("D21 portable transfer exceeds its independent read allowance")
+    fingerprint=sha256()
+    total=0
+    key=lambda stat:(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+    with path.open("rb") as stream,reserved(budget,65536):
+        before=key(os.fstat(stream.fileno()))
+        if before[2]!=expected["size"]:
+            fail("D21 transferred physical package extent differs from the native export")
+        while block:=stream.read(65536):
+            total+=len(block)
+            budget.charge(work=len(block))
+            if total>expected["size"]:
+                fail("D21 transferred portable file grew while independently reopening it")
+            fingerprint.update(block)
+        if key(os.fstat(stream.fileno()))!=before or key(path.stat())!=before:
+            fail("D21 transferred portable file changed during independent readback")
+    if total!=expected["size"] or fingerprint.hexdigest()!=expected["sha256"]:
+        fail("D21 actual CPU or reader input is not the exact physically materialized transport")
+    return {"size":total,"sha256":fingerprint.hexdigest()}
+
+
+def materialized_reader_target(runner,role,step,results):
+    from pathlib import Path
+    from .experiment_authority import ExperimentCapability
+
+    selection=step["portableMaterialization"]
+    identity="materialize-"+role
+    if (role not in PACKAGES or not isinstance(selection,dict) or set(selection)!={"step","bytes"}
+            or selection["step"]!=identity or identity not in results):
+        fail("D21 readers may select only their same-role actual native export")
+    expected=_transfers({role:selection["bytes"]},(role,))[role]
+    capability=runner.files[role].operation_capabilities.get(identity)
+    if (not isinstance(capability,ExperimentCapability) or capability.method!="nativeMaterializePortable"
+            or capability.operation is not None or capability.maximum_calls!=1):
+        fail("D21 portable copies must come from the actual independently granted materializer")
+    target=Path(capability.bindings["/path"]).resolve(strict=True)
+    if target.samefile(runner.paths[role]) or not target.is_file():
+        fail("D21 native materialization must produce a physically separate original-authority package")
+    row=results[identity]
+    native=row["result"]
+    original=results["owned-"+role]["result"]
+    if (row["observation"].get("operation")!="nativeMaterializePortable"
+            or row["observation"].get("hostBinding")!=identity
+            or native.get("state")!="native_portable_materialization" or native.get("sourceUnchanged") is not True
+            or native.get("includedReplay") is not True or native.get("includedOptional") is not False
+            or native.get("manifestChunk")!=original.get("signedManifestChunk")
+            or any(native.get(key)!=original.get(key) for key in ("namespace","revision"))
+            or native.get("bytes")!=expected["size"]):
+        fail("D21 current native materialization receipt does not identify this actual readback")
+    return target,{"state":native["state"],"transport":expected,"physicallySeparate":True,
+                   "revision":native["revision"],"manifestChunk":native["manifestChunk"]}
+
+
+def d21_package_trial(*, pins, essential_omissions, transfers=None):
     """Observe actual signed packages and actual separately granted omitted copies."""
     pins = _pins(pins, PACKAGES)
+    transfers=None if transfers is None else _transfers(transfers,PACKAGES)
     if not isinstance(essential_omissions, dict) or not essential_omissions:
         fail("D21 needs a real essential absence on an independently allocated physical copy")
     if len(essential_omissions) > len(PACKAGES):
@@ -58,21 +127,25 @@ def d21_package_trial(*, pins, essential_omissions):
             fail("D21 needs an actual independently selected essential chunk digest")
     steps = []
     for role in PACKAGES:
-        steps.extend([
-            {"id": "owned-" + role, "kind": "closure", "file": role, "includeReplay": True},
-            {"id": "readers-" + role, "kind": "threeReaders", "file": role,
-             "includeReplay": True, "includeOptional": False},
-        ])
+        steps.append({"id":"owned-"+role,"kind":"closure","file":role,"includeReplay":True})
+        readers={"id":"readers-"+role,"kind":"threeReaders","file":role,"includeReplay":True,"includeOptional":False}
+        if transfers is not None:
+            identity="materialize-"+role
+            steps.append({"id":identity,"file":role,"request":{"method":"nativeMaterializePortable",
+                          "hostBinding":identity,"revision":pins[role]["revision"]}})
+            readers["portableMaterialization"]={"step":identity,"bytes":transfers[role]}
+        steps.append(readers)
         if role in essential_omissions:
             steps.append({"id": "missing-" + role, "kind": "d21MalformedPortable", "file": role,
                           "variant": "d21-essential-" + role, "omittedDigest": essential_omissions[role]})
     return {"fixture": "D21",
             "request": {"experiments": {"candidate": {"schema": "asterion.native-experiment/1",
                 "steps": steps, "immutableReceivers": list(PACKAGES)}}},
-            "truth": {"D21PackagePins": pins, "D21Essential": deepcopy(essential_omissions)}}
+            "truth": {"D21PackagePins": pins, "D21Essential": deepcopy(essential_omissions),
+                      **({"D21PortableTransfers":deepcopy(transfers)} if transfers is not None else {})}}
 
 
-def d21_package_instruments(*, roles, export_policy, max_input_bytes, maximum_elements):
+def d21_package_instruments(*, roles, export_policy, max_input_bytes, maximum_elements, materializes=False):
     """Separate closure, three-reader agreement, and real physical omission oracles."""
     if not roles or not set(roles) <= set(PACKAGES) or len(set(roles)) != len(roles):
         fail("D21 must bind the exact preselected essential-omission roster")
@@ -84,6 +157,12 @@ def d21_package_instruments(*, roles, export_policy, max_input_bytes, maximum_el
         closure.extend([eq(root + "/materialized", True), eq(root + "/authority", "authorized-for-observation")])
         closure.extend(truth_check(root + "/" + key, "/D21PackagePins/" + role + "/" + key)
                        for key in sorted(PIN_FIELDS))
+        if materializes:
+            copied=result_path("readers-"+role,"/portableMaterialization")
+            closure.extend([eq(copied+"/state","native_portable_materialization"),eq(copied+"/physicallySeparate",True),
+                truth_check(copied+"/transport","/D21PortableTransfers/"+role),
+                truth_check(copied+"/revision","/D21PackagePins/"+role+"/revision"),
+                truth_check(copied+"/manifestChunk","/D21PackagePins/"+role+"/signedManifestChunk")])
         comp = result_path("readers-" + role, "/comparison")
         readers.append(eq(comp + "/verdict", "true"))
         for index in range(3):
@@ -181,7 +260,7 @@ def _cpu(policy):
 
 
 def d21_offline_trial(action_object, *, pins, policy, library_sha256, instruction, seed,
-                      extent, pixel, limits, maximum_bytes, knowledge=None, regions=None):
+                      extent, pixel, limits, maximum_bytes, knowledge=None, regions=None, transfers=None):
     """Freeze either the exact clipped compositing case or the separate default case.
 
     The PNG export is independently decoded outside the process. The source
@@ -233,6 +312,9 @@ def d21_offline_trial(action_object, *, pins, policy, library_sha256, instructio
         experiment["steps"][1]["artifacts"][0]["id"] = OUTPUT
     request["processTrials"] = {"candidate": policy}
     trial["truth"]["D21PackagePins"] = deepcopy(pins)
+    if transfers is not None:
+        experiment["d21PortableTransport"]=_transfers(transfers,roles)
+        trial["truth"]["D21PortableTransfers"]=deepcopy(experiment["d21PortableTransport"])
     # Native durable task admission captures its own producing closure as
     # well as every actual mounted source, in namespace/revision order.
     trial["truth"]["D21CapturedSources"] = sorted(
@@ -249,6 +331,11 @@ def admit_d21_host(session, experiment, fixed):
     pins = _pins(experiment.get("d21PortablePins"), roles)
     if session.primary != "visual" or set(session.files) != set(fixed) or set(fixed) != set(roles):
         fail("D21 execution must use all and only the allocated E01 and its exact portable Knowledge")
+    transport=experiment.get("d21PortableTransport")
+    if transport is not None:
+        transport=_transfers(transport,roles)
+        for role,expected in transport.items():
+            verify_transport_bytes(session.paths[role],expected,session.budget,session.grant.read_bytes)
     paths = [session.paths[role] for role in roles]
     for i, current in enumerate(paths):
         if any(current.samefile(other) for other in paths[:i]):
@@ -301,7 +388,8 @@ def _rebuild_trial(request,truth):
     stripped={key:value for key,value in request.items() if key not in {D21_REQUEST_KEY,TRIAL_ENROLLMENT_KEY}}
     try:
         if "processTrials" not in stripped:
-            authoritative=d21_package_trial(pins=truth["D21PackagePins"],essential_omissions=truth["D21Essential"])
+            authoritative=d21_package_trial(pins=truth["D21PackagePins"],essential_omissions=truth["D21Essential"],
+                                              transfers=truth.get("D21PortableTransfers"))
             kind="packages"
             runtime=None
         else:
@@ -330,21 +418,22 @@ def _rebuild_trial(request,truth):
             authoritative=d21_offline_trial(produced["object"],pins=truth["D21PackagePins"],
                 policy=stripped["processTrials"]["candidate"],library_sha256=runtime,instruction=inputs["instruction"],
                 seed=inputs["seed"],extent=extent,pixel=pixel,limits=limits,maximum_bytes=reader_request["maximumBytes"],
-                knowledge=knowledge,regions=regions)
+                knowledge=knowledge,regions=regions,transfers=truth.get("D21PortableTransfers"))
     except (AttributeError,IndexError,KeyError,TypeError,ValueError) as error:
         raise OwnedFault("incomplete_worked_fixture","D21 actual experiment recipe is incomplete") from error
     if authoritative["request"]!=stripped or authoritative["truth"]!=truth:
         fail("D21 recipe must reopen its exact frozen portable packages and run the actual independently allocated native steps")
     return {"schema":D21_CASE_SCHEMA,"kind":kind,"portablePins":deepcopy(truth["D21PackagePins"]),
-            "referenceRuntimeSha256":runtime}
+            "referenceRuntimeSha256":runtime,"portableTransfers":deepcopy(truth.get("D21PortableTransfers"))}
 
 
 def _allocations(case):
     kind=case["kind"]
     if kind=="packages":
         expected={"materialized_closure":"D21/materialized_closure","three_independent_readers":"D21/three_readers"}
-        worked={"actual_portable_materialization":"materialized_closure","three_readers":"three_independent_readers",
-                "essential_missing_rejection":"materialized_closure"}
+        worked={"three_readers":"three_independent_readers","essential_missing_rejection":"materialized_closure"}
+        if case["portableTransfers"] is not None:
+            worked["actual_portable_materialization"]="materialized_closure"
         equations=[]
     else:
         expected={"offline_cpu":"D21/offline_cpu"}
@@ -370,7 +459,8 @@ def d21_acceptance_definitions(trial,*,instrument_policy):
     expected,_,_=_allocations(case)
     if case["kind"]=="packages":
         args={key:value for key,value in policy.items() if key!="maximum_checks"}
-        descriptors=d21_package_instruments(roles=tuple(trial["truth"]["D21Essential"]),**args)
+        descriptors=d21_package_instruments(roles=tuple(trial["truth"]["D21Essential"]),
+                                            materializes=case["portableTransfers"] is not None,**args)
     else:
         descriptors=d21_offline_instruments(clipped=case["kind"]=="clipped-cpu",**policy)
     # The package release oracle also checks all mandatory essential-omission
@@ -438,14 +528,16 @@ def validate_d21_plan(tasks):
             if case is not None:
                 fail("A different worked scenario cannot claim D21 package or CPU authority")
             continue
-        if (not isinstance(case,dict) or set(case)!={"schema","kind","portablePins","referenceRuntimeSha256"}
+        if (not isinstance(case,dict) or set(case)!={"schema","kind","portablePins","referenceRuntimeSha256","portableTransfers"}
                 or case["schema"]!=D21_CASE_SCHEMA or case["kind"] not in {"packages","clipped-cpu","default-cpu"}):
             fail("D21 exact scenario stages must be independently frozen in the complete plan")
         runtime=case["referenceRuntimeSha256"]
         if (case["kind"]=="packages" and runtime is not None or case["kind"]!="packages"
                 and (not isinstance(runtime,str) or not HEX64.fullmatch(runtime))):
             fail("D21 CPU stages require an actual reference runtime pin")
-        _pins(case["portablePins"],("visual",) if case["kind"]=="default-cpu" else PACKAGES)
+        roles=("visual",) if case["kind"]=="default-cpu" else PACKAGES
+        _pins(case["portablePins"],roles)
+        _transfers(case["portableTransfers"],roles)
         expected,worked,equations=_allocations(case)
         if (row.get("profile")!="E01" or row.get("gate")!="G01" or set(row.get("instruments",{}))!=set(expected)
                 or row.get("workedObservations",{}).get("D21")!=worked or row.get("workedEquations",[])!=equations
@@ -458,10 +550,13 @@ def validate_d21_plan(tasks):
     defaults=[row for row in cases if row["kind"]=="default-cpu"]
     if not packages or not clipped or not defaults:
         fail("D21 requires separate package, clipped CPU and unclipped CPU trials")
-    package_pins={digest(row["portablePins"]) for row in packages}
-    clip_pins={digest(row["portablePins"]) for row in clipped}
+    def portable(row):
+        return digest({"closures":row["portablePins"],"bytes":row["portableTransfers"]})
+    package_pins={portable(row) for row in packages}
+    clip_pins={portable(row) for row in clipped}
     def machine(row):
-        return digest({"visual":row["portablePins"]["visual"],"library":row["referenceRuntimeSha256"]})
+        return digest({"visual":row["portablePins"]["visual"],"bytes":row["portableTransfers"]["visual"],
+                       "library":row["referenceRuntimeSha256"]})
     if package_pins!=clip_pins or {machine(row) for row in clipped}!={machine(row) for row in defaults}:
         fail("D21 package, clipped and default CPU trials must use the same enrolled producer and applicable Knowledge")
 

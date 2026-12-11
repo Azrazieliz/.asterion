@@ -531,6 +531,8 @@ class NativeExperimentSession:
             fail("invalid_experiment", "A frozen native sequence cannot create a new host capability", method=method)
         if method=="nativeResultCorrection":
             _admit_refinement_selection(request)
+        if method=="nativeMaterializePortable" and "portable_materialization" not in self.phase_grants:
+            fail("execution_not_authorized","D21 portable materialization requires its own separate later host grant")
         forbidden = HOST_FIELDS - {"dependencies"} if method in {"nativeConstruct", "nativeStageCandidate"} else HOST_FIELDS
         if set(request) & forbidden or set(request.get("params", {})) & forbidden:
             fail("permission_denied", "Trial input cannot replace host paths, sources or authority")
@@ -1684,13 +1686,22 @@ class NativeExperimentSession:
                         if set(configuration) - {"javascript_binary", "worker_path", "worker_digest", "reader_digest", "grants", "limits"}:
                             fail("invalid_experiment", "Independent reader host configuration contains another authority/input")
                         self.budget.charge(work=sum(value.work for value in grants.values()))
+                        path=self.paths[role]
+                        portable=None
+                        if "portableMaterialization" in step:
+                            from .d21_portable_trials import materialized_reader_target
+                            path,portable=materialized_reader_target(self,role,step,results)
                         with reserved(self.budget, sum(value.memory_bytes for value in grants.values())):
                             file = self.files[role]
-                            result = observe_three_readers(self.paths[role], native_library=self.library, **configuration,
+                            result = observe_three_readers(path, native_library=self.library, **configuration,
                                 phase_grants=self.phase_grants, revision=self.revisions[role], trusted_keys=file.options["trustedKeys"],
                                 revoked_keys=file.options.get("revokedKeys", ()), minimum_epoch=file.options.get("minimumEpochs", {}),
                                 include_replay=step.get("includeReplay", False), include_optional=step.get("includeOptional", False),
                                 cancelled=lambda: self.budget.cancelled() or time.monotonic() >= deadline)
+                            if portable is not None:
+                                from .d21_portable_trials import verify_transport_bytes
+                                verify_transport_bytes(path,step["portableMaterialization"]["bytes"],self.budget,self.grant.read_bytes)
+                                result["portableMaterialization"]=portable
                             owner.claim(result)
                         observation = {"operation": "actual_three_independent_readers", "executionEffectsObserved": False}
                     elif kind == "verifyContinuous":

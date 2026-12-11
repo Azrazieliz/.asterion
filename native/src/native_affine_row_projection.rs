@@ -117,10 +117,102 @@ pub(super) fn project(rows:&Value,right:&Value,rank_tol:f64,residual_tol:f64,s:&
         "absoluteResidualTolerance":bound,"rankTolerance":rank_tol}))
 }
 
+pub(super) fn dense_workspace(weights:&Value,s:&Scope)->Result<(u64,u64)>{
+    if weights.as_array().is_none_or(|rows|rows.len()!=s.axes||
+        rows.iter().any(|row|row.as_array().is_none_or(|v|v.len()!=s.axes))){
+        return Err("E_TYPE: exact dense projection weight axes".into());
+    }
+    let n=u64::try_from(s.axes)?;let r=u64::try_from(s.rows)?;
+    let memory=n.checked_mul(n+r).and_then(|v|v.checked_mul(96)).and_then(|v|v.checked_add(8192))
+        .ok_or("E_LIMIT: dense affine factorization memory")?;
+    let work=n.checked_mul(n).and_then(|v|v.checked_mul(n+r)).and_then(|v|v.checked_mul(96))
+        .ok_or("E_LIMIT: dense affine factorization work")?;
+    Ok((memory,work))
+}
+pub(super) fn project_weighted(rows:&Value,right:&Value,weights:&Value,rank_tol:f64,residual_tol:f64,
+    s:&Scope,b:&mut Budget<'_>)->Result<Value>{
+    use super::numeric as real;
+    dense_workspace(weights,s)?;
+    let n=s.axes;
+    let mut lower=vec![0.0f64;n*n];
+    let mut diagonal_scale=0.0f64;
+    for i in 0..n{b.check()?;diagonal_scale=diagonal_scale.max(real(&weights[i][i])?.abs());}
+    for i in 0..n{
+        b.check()?;
+        for j in 0..=i{
+            let mut coefficient=real(&weights[i][j])?;
+            if coefficient!=real(&weights[j][i])?{
+                return Ok(json!({"state":"unresolved-weight-not-symmetric","solution":null,"multipliers":null,
+                    "witness":{"row":i,"column":j,"numericalOnly":true}}));
+            }
+            for k in 0..j{coefficient=finite((-lower[i*n+k]).mul_add(lower[j*n+k],coefficient))?;}
+            if i==j{
+                if coefficient<=0.||coefficient<=diagonal_scale*1e-13{
+                    return Ok(json!({"state":"unresolved-positive-weight-pivot","solution":null,"multipliers":null,
+                        "witness":{"axis":i,"pivot":coefficient,"diagonalScale":diagonal_scale,"numericalOnly":true}}));
+                }
+                lower[i*n+j]=finite(coefficient.sqrt())?;
+            }else{lower[i*n+j]=finite(coefficient/lower[j*n+j])?;}
+        }
+    }
+    // W = L Lᵀ. The whitened row z satisfies L z = A_iᵀ,
+    // so the existing Euclidean row projection acts on A L⁻ᵀ.
+    let mut transformed=Vec::with_capacity(s.rows);
+    for i in 0..s.rows{
+        b.check()?;
+        let mut row=vec![0.0f64;n];
+        for j in 0..n{
+            let mut cell=real(&rows[i][j])?;
+            for k in 0..j{cell=(-lower[j*n+k]).mul_add(row[k],cell);}
+            row[j]=finite(cell/lower[j*n+j])?;
+        }
+        transformed.push(row);
+    }
+    let mut result=project(&json!(transformed),right,rank_tol,residual_tol,s,b)?;
+    if result["state"]!="solved"{return Ok(result);}
+    let mut correction=(0..n).map(|j|real(&result["solution"][j])).collect::<Result<Vec<_>>>()?;
+    for j in (0..n).rev(){
+        b.check()?;
+        let mut cell=correction[j];
+        for k in j+1..n{cell=(-lower[k*n+j]).mul_add(correction[k],cell);}
+        correction[j]=finite(cell/lower[j*n+j])?;
+    }
+    let mut maximum=0.0f64;
+    for i in 0..s.rows{
+        b.check()?;
+        let mut error=-real(&right[i])?;
+        for (j,&x) in correction.iter().enumerate(){error=real(&rows[i][j])?.mul_add(x,error);}
+        maximum=maximum.max(finite(error)?.abs());
+    }
+    let bound=real(&result["absoluteResidualTolerance"])?;
+    if maximum>bound{
+        return Ok(json!({"state":"unresolved-original-equation-residual","rank":result["rank"],
+            "solution":null,"multipliers":null,"witness":{"maximumResidual":maximum,"absoluteResidualTolerance":bound,"numericalOnly":true}}));
+    }
+    result["solution"]=json!(correction);
+    result["maximumResidual"]=json!(maximum);
+    result["weightMode"]=json!("dense-whitened-direct-rank");
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn correlated_weight_metric_changes_the_minimum_norm_correction(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(crate::operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let rows=json!([[1.0,-1.0]]);let rhs=json!([0.01]);let weights=json!([[4.,1.],[1.,2.]]);
+        let s=scope(&rows,&rhs,1e-10,1e-12).unwrap();
+        let measured=project_weighted(&rows,&rhs,&weights,1e-10,1e-12,&s,&mut budget).unwrap();
+        assert_eq!(measured["state"],"solved");
+        assert!((measured["solution"][0].as_f64().unwrap()-0.00375).abs()<1e-12);
+        assert!((measured["solution"][1].as_f64().unwrap()+0.00625).abs()<1e-12);
+        assert_eq!(project_weighted(&rows,&rhs,&json!([[1.,2.],[2.,1.]]),1e-10,1e-12,&s,&mut budget).unwrap()["state"],
+            "unresolved-positive-weight-pivot");
+    }
 
     #[test]
     fn exact_redundant_rows_reopen_and_conflicting_rows_are_not_fitted(){

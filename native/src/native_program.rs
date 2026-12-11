@@ -1036,8 +1036,17 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let rows=self.eval(&e["rows"],scope,depth+1)?;let right=self.eval(&e["right"],scope,depth+1)?;
                 let rank=numeric(&e["rankTolerance"])?;let residual=numeric(&e["residualTolerance"])?;
                 let shape=affine_row_projection::scope(&rows,&right,rank,residual)?;
-                self.memory.reserve(shape.memory)?;self.account_memory_work()?;self.budget.charge(shape.work,0)?;
-                affine_row_projection::project(&rows,&right,rank,residual,&shape,self.budget)?
+                if let Some(declaration)=e.get("weightMatrix"){
+                    let weights=self.eval(declaration,scope,depth+1)?;
+                    let (memory,work)=affine_row_projection::dense_workspace(&weights,&shape)?;
+                    self.memory.reserve(shape.memory.checked_add(memory).ok_or("E_LIMIT: joint rank and dense weight memory")?)?;
+                    self.account_memory_work()?;
+                    self.budget.charge(shape.work.checked_add(work).ok_or("E_LIMIT: joint rank and dense weight work")?,0)?;
+                    affine_row_projection::project_weighted(&rows,&right,&weights,rank,residual,&shape,self.budget)?
+                }else{
+                    self.memory.reserve(shape.memory)?;self.account_memory_work()?;self.budget.charge(shape.work,0)?;
+                    affine_row_projection::project(&rows,&right,rank,residual,&shape,self.budget)?
+                }
             }
             "linear.assign"=>{
                 let costs=self.eval(&e["costs"],scope,depth+1)?;

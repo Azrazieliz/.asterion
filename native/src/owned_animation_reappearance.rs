@@ -126,6 +126,7 @@ pub(super) fn observe(flow:Option<&Value>,request:&Value,proposal:&[Value],shape
         }
         let mut result=json!({"id":p.id,"frame":p.visible,"pixelIndex":p.target,"region":p.region,
             "originalOccluder":p.occluder,"actualRgba":out,"maximumRgbaErrorObserved":error,
+            "independentVisibleRgba":source,"maximumAllowedRgbaError":p.error,
             "unseenMaterialRecovered":false,"canonicalAuthorityCreated":false});
         if hit["temporalRestMaterial"]==true{
             let rest=hit["sourceCoordinate"].as_array().filter(|a|a.len()==2)
@@ -140,9 +141,7 @@ pub(super) fn observe(flow:Option<&Value>,request:&Value,proposal:&[Value],shape
                 center[axis]=pixel as usize;
             }
             result["temporalRestMaterial"]=json!(true);
-            result["independentVisibleRgba"]=json!(source);
             result["actualRestPixel"]=json!(center);
-            result["maximumAllowedRgbaError"]=json!(p.error);
         }
         verified.push(result);
     }

@@ -1298,9 +1298,10 @@ fn visit_packet_frames(
         if packet.size==0||packet.size>encoded_limit{return Err("E_BUDGET: actual encoded movie packet".into());}
         let keep=selection.is_none_or(|span|span.contains(&clocks.len()))&&
             wanted.is_none_or(|frames|frames.binary_search(&clocks.len()).is_ok());
+        let tag=if vp8{Some(packet_window::range_vp8_packet_tag(source,packet,(declared_width,declared_height),b,c)?)}else{None};
         if dependencies.as_ref().is_some_and(|span|!span.contains(&packet_index)){
             b.charge(32,c)?;
-            if packet_window::range_vp8_packet_tag(source,packet,(declared_width,declared_height),b,c)?.1{
+            if tag.ok_or("E_INVARIANT: proved VP8 dependency packet")?.1{
                 clocks.push((packet.time,packet.duration));
             }
             continue;
@@ -1316,16 +1317,13 @@ fn visit_packet_frames(
             }
             clocks.push((packet.time,packet.duration));continue;
         }
-        b.reserve(packet.size as u64)?;
-        let mut raw=vec![0u8;packet.size];
-        source.read_at(packet.start,&mut raw)?;
-        b.charge(raw.len()as u64,c)?;
-        let image=if vp8{
-            let (key,shown)=vp8_tag(&raw,(declared_width,declared_height))?;
+        // Reserve workspace and charge the actual coded-grid decode before
+        // allocating or asking the range reader for the compressed payload.
+        let vp8_preflight=if let Some((key,shown))=tag{
+            let (required,work)=decode_budget.ok_or("E_INVARIANT: actual VP8 decode budget")?;
             let mut replacing_storage=None;
             if key{
                 decoder_pixels=declared_pixels;
-                let required=decode_budget.ok_or("E_INVARIANT: actual VP8 decode budget")?.0;
                 if required>decoder_storage{b.reserve(required)?;replacing_storage=Some(decoder_storage);decoder_storage=required;}
             }
             if decoder_pixels==0{return Err("E_MEDIA: VP8 source has no actual initial keyframe".into());}
@@ -1333,9 +1331,18 @@ fn visit_packet_frames(
                 decoded_pixels=decoded_pixels.checked_add(decoder_pixels).filter(|n|*n<=maximum_pixels)
                     .ok_or("E_BUDGET: complete actual displayed VP8 pixels")?;
             }
-            let work=decode_budget.ok_or("E_INVARIANT: actual VP8 decode budget")?.1;
-            b.charge(work.checked_add((raw.len()as u64).checked_mul(16).ok_or("E_LIMIT: VP8 encoded frame work")?)
-                .ok_or("E_LIMIT: VP8 work")?,c)?;
+            let encoded_work=(packet.size as u64).checked_mul(16).ok_or("E_LIMIT: VP8 encoded frame work")?;
+            b.charge(work.checked_add(encoded_work).ok_or("E_LIMIT: VP8 work")?,c)?;
+            Some((key,shown,replacing_storage))
+        }else{None};
+        b.reserve(packet.size as u64)?;
+        let mut raw=Vec::new();raw.try_reserve_exact(packet.size)?;raw.resize(packet.size,0u8);
+        source.read_at(packet.start,&mut raw)?;
+        b.charge(raw.len()as u64,c)?;
+        let image=if let Some((key,shown,replacing_storage))=vp8_preflight{
+            if vp8_tag(&raw,(declared_width,declared_height))?!=(key,shown){
+                return Err("E_INTEGRITY: staged VP8 packet differs from its authenticated range tag".into());
+            }
             let picture=decoder.decode(&raw).map_err(|error|format!("E_MEDIA: actual VP8 decoding {error:?}"))?;
             b.charge(0,c)?;
             if let Some(old)=replacing_storage{b.release(old);}

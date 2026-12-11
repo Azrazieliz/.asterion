@@ -1155,7 +1155,21 @@ impl NativeSession{
         let assessment_digest = verify_statement(&self.trust, reviewer, REFINEMENT_REVIEW_DOMAIN, review, &review_envelope["proof"])?;
         let area = pair["extent"][0].as_u64().zip(pair["extent"][1].as_u64())
             .and_then(|(w,h)| w.checked_mul(h)).ok_or("E_LIMIT: retained restoration canvas area")?;
-        let wins = refinement_candidate_wins(measurement, area, minimum, pair["comparisonState"] == "exact-encoded-tie")?;
+        let readback=review.get("referenceReadback");
+        if let Some(readback)=readback{
+            if !readback.as_object().is_some_and(|fields|fields.len()==5)
+                || readback["sha256"]!=reference || readback["extent"]!=pair["extent"]
+                || readback["sampleFormat"]!="rgba16-expanded"
+                || !readback["sampleCount"].as_u64().is_some_and(|n|n>0&&n<=area)
+                || readback["sampleCount"]!=measurement["referenceSamples"] {
+                return Err("E_EVIDENCE: independent restoration review did not reopen its exact withheld reference samples".into());
+            }
+            decode_hex::<32>(operative::field(readback,"decodedRgbaSha256")?)?;
+        }
+        // Historical signed reviews remain readable, but a digest and
+        // detached enrollment codes alone cannot promote a refinement.
+        let wins = readback.is_some()
+            && refinement_candidate_wins(measurement, area, minimum, pair["comparisonState"] == "exact-encoded-tie")?;
         let member = if wins {&pair["candidate"]} else {&pair["rawBaseline"]};
         let selection = json!({"namespace":member["namespace"],"revision":member["revision"],"object":member["object"]});
         let answer = json!({"schema":"asterion.retained-raster-refinement-selection/1",
@@ -1192,6 +1206,7 @@ impl NativeSession{
         let mut seen = BTreeSet::new();
         let mut ranking = RefinementRanking::default();
         let mut baseline: Option<Value> = None;
+        let mut reference_raster: Option<&Value> = None;
         let mut alternatives = Vec::with_capacity(candidates.len());
         let policy = &q["refinementPolicy"];
         let policy_digest = operative::digest(REFINEMENT_POLICY_DOMAIN, &policy["body"])?;
@@ -1220,7 +1235,13 @@ impl NativeSession{
             }
             let admissible = verified["candidateSelected"] == true;
             if admissible {
-                ranking.observe(index, &item["refinementReview"]["body"]["measurement"])?;
+                let review=&item["refinementReview"]["body"];
+                let current=&review["referenceReadback"]["decodedRgbaSha256"];
+                if reference_raster.is_some_and(|expected|expected!=current){
+                    return Err("E_EVIDENCE: refined alternatives did not reopen the same withheld reference raster".into());
+                }
+                reference_raster=Some(current);
+                ranking.observe(index, &review["measurement"])?;
             }
             alternatives.push(json!({"candidate":verified["candidate"],"individuallyAdmissible":admissible,
                 "pairDigest":verified["pairDigest"],"reviewDigest":verified["reviewDigest"]}));
@@ -2083,6 +2104,8 @@ mod retained_raster_tests{
             "pairDigest":operative::digest(REFINEMENT_PAIR_DOMAIN,&pair)?,
             "truthDigest":policy["truthDigest"],"referenceSha256":policy["referenceSha256"],
             "reviewerEpoch":2,"measuredAt":30,
+            "referenceReadback":{"sha256":policy["referenceSha256"],"decodedRgbaSha256":"e".repeat(64),
+                "sampleFormat":"rgba16-expanded","extent":pair["extent"],"sampleCount":2},
             "measurement":{"exactColorAuthority":true,"preservesProtected":true,"preservesAlpha":true,
                 "editablePixels":2,"protectedPixels":1,"changedEditablePixels":2,"referenceSamples":2,
                 "referenceAlphaMatches":true,"rawError":450,"candidateError":0}});
@@ -2109,6 +2132,13 @@ mod retained_raster_tests{
             "refinementReview":envelope(REFINEMENT_REVIEW_DOMAIN, &review, &reviewer_key)?});
         assert_eq!(run(&mut session, &rejected, &pair)?["candidateSelected"], false);
         assert_eq!(session.view_state["selected"]["object"], "raw");
+
+        let mut legacy=admitted["refinementReview"]["body"].clone();
+        legacy.as_object_mut().unwrap().remove("referenceReadback");
+        let digest_only=json!({"refinementPolicy":authority,
+            "refinementReview":envelope(REFINEMENT_REVIEW_DOMAIN,&legacy,&reviewer_key)?});
+        assert_eq!(run(&mut session,&digest_only,&pair)?["candidateSelected"],false);
+        assert_eq!(session.view_state["selected"]["object"],"raw");
 
         let mut revoked = options.clone();
         revoked["revokedKeys"] = json!([hex(&reviewer_key.verifying_key().to_bytes())]);

@@ -338,6 +338,10 @@ final class NativeResearchPane implements AutoCloseable {
             if(state.optBoolean("recoveryRequiresReplan"))action("Restore original source evidence",()->send("advance",null));
         }else if("admitted".equals(phase)||"complete".equals(phase)){
             text(body,"Admission: "+state.opt("admission"));
+            JSONObject completed=state.optJSONObject("observedOperativeCollection");
+            if(completed!=null&&completed.optBoolean("approvedSubsetCompleteAtObservation"))
+                text(body,"Approved native collection verified at K07 revision "+completed.optString("sweepRevision")+
+                    " ("+completed.optLong("identities")+" Characters). This is a retained observation, not whole-population acceptance.");
             boolean hasQueue=rows(obj(obj(obj(state,"admission"),"constructionQueue"),"body"),"identities").length()>0;
             if(state.optBoolean("constructionQueueRenewalRequired")||("admitted".equals(phase)&&hasQueue))
                 action("Restore or renew approved original grants",()->send("advance",null));
