@@ -357,6 +357,14 @@
         "paths": [
           "native/src/neutral_view/media.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1933Z": {
+        "sourceAnchor": "f49c496f7bee7143667752738fd1ef6dfbea8e32",
+        "outcome": "The ordinary still path donates the single authenticated compressed JPEG buffer to the exact pinned image decoder. Ordinary and borrowed JPEG paths pre-admit bounded initial metadata workspace; borrowed paths also separately admit the compressed copy.",
+        "remaining": "True ordinary JPEG range streaming, progressive coefficient workspace and late-scan metadata/read-failure admission remain open.",
+        "paths": [
+          "native/src/neutral_view/media.rs"
+        ]
       }
     },
     {
@@ -752,6 +760,27 @@
         "paths": [
           "asterion/knowledge_character_semantic_publication.py",
           "tests/test_wp04_character_semantic_publication.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1933Z": {
+        "sourceAnchor": "f49c496f7bee7143667752738fd1ef6dfbea8e32",
+        "outcome": "The independent editable Character producer preserves the original oriented triangle map and immutable measured, measured-collar, and inferred chart roster. Native semantic OBSERVE checks that ancestry before binding a semantic observation. Inferred remains distinct. Android ordinary retained review admits verified fixed-canvas and sparse native correction receipts; original stays the default. Completed sparse tasks can reopen the exact authenticated original PNG and restore independent review pairing without new inference or wider rights. The ordinary E09 Creator metric-source export now admits two separately reopened bare/equipped observations and witnessed controlled original pairs into existing measured-body composition. It retains exact face-range coverage, source maps and candidate digest, or explicit unresolved authority. K01 read-reconstruction rebinds it to the retained fit.",
+        "remaining": "Does not create source measurements, broaden inferred anatomy into canonical evidence, validate artistic output, or connect general new Creator evidence to all required BODY/OBSERVE inputs. Two-result visual comparison does not imply full host multi-alternative display or qualitative artistic merit. Past tasks without signed retained provenance are not retroactively made eligible. The measured partial body is not full anatomy, hidden attachment, independently witnessed semantic BODY/OBSERVE or canonical approval. The fresh Creator handoff to those stages remains open.",
+        "paths": [
+          "asterion/knowledge_character_surface_completion.py",
+          "native/src/owned_character_editable_completion.rs",
+          "native/src/owned_character_reconstructed_semantics.rs",
+          "native/src/owned_character_independent_body.rs",
+          "native/android/src/org/asterion/runtime/NativeResultPane.java",
+          "native/android/src/org/asterion/runtime/PackageView.java",
+          "native/android/tests/org/asterion/runtime/ExactAnimationComparisonTest.java",
+          "native/src/native_action_tasks.rs",
+          "native/src/native_action_forms.rs",
+          "native/src/native_tasks.rs",
+          "asterion/owned/creator_character_elements.py",
+          "asterion/knowledge_character_metric_surface.py",
+          "asterion/owned/character_reconstruction_native.py",
+          "native/src/owned_character_equipment_membership.rs"
         ]
       }
     },
@@ -1179,6 +1208,16 @@
           "native/src/native_learning_cycle.rs",
           "native/src/native_learning_observation.rs",
           "native/src/native_evolution.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1933Z": {
+        "sourceAnchor": "f49c496f7bee7143667752738fd1ef6dfbea8e32",
+        "outcome": "The private executable seed path requires an explicit acquired model revision, actual lowered learned entries, and exact registered ordered tokenizer semantics for emitted sequence adapters. Its signed profile carries model-selection and tokenizer pins without revealing host paths or claiming accepted quality.",
+        "remaining": "Initial executable bytes or benchmarks have not been produced. Staging and independent later acquisition still require their existing separate inputs and grants.",
+        "paths": [
+          "asterion/knowledge_providers.py",
+          "asterion/owned/initial_seed.py",
+          "tests/test_initial_seed_authority.py"
         ]
       }
     },
@@ -1683,6 +1722,27 @@
           "asterion/owned/d18_paired_impact.py",
           "asterion/owned/d18_impact_gate.py"
         ]
+      },
+      "connectedSourceCorrections20261211_1933Z": {
+        "sourceAnchor": "f49c496f7bee7143667752738fd1ef6dfbea8e32",
+        "outcome": "The physical bitmap intervention preflights a bounded complete roster under the private lock. The independently frozen D20 recipe binds matching pre-deletion file and byte totals to actual eviction and immediately checks physical emptiness again after reopen, preserving the existing ordinary E08 graph replay. A frozen D17 cycle may retain its pure learned program verbatim while the ordinary same-owner wrapper delegates the exact shared row solve. Native D18 verifies that prior independent release and proposes only the guarded helper change; every operatively dependent signed export closure is retargeted to its exact new typed program bytes, with archive/history, scopes and unrelated closures unchanged. Ordinary direct E08 can use a separate host-granted disposable numeric search vector index only to order graph work; canonical candidates, all graph calls and output ordering stay authoritative. D20 freezes a distinct one-use deletion, independently hashes physical embedding and posting files, and checks rebuilt vector bytes and unchanged real graph replays.",
+        "remaining": "Separate search embedding intervention is now authored in the same source batch; complete D20 still requires any applicable renderer compilation evidence and independent execution. Actual dependent-only current-view cache admission and live invalidation through promotion and rollback remain open, distinct from selective signed export refresh. Neither D17 nor D18 has been run here. Direct bounded route only; it is not a posterior or an exclusion policy. Renderer compilation-cache coverage and all empirical D20 acceptance remain open.",
+        "paths": [
+          "native/src/native_candidate_postings.rs",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/d20_graph_replay.py",
+          "tests/test_d20_graph_replay.py",
+          "native/src/native_learning_projector.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_learning_candidate.rs",
+          "native/src/native_learning_d18_read.rs",
+          "native/src/native_learning_observation.rs",
+          "asterion/owned/d18_projector_trial.py",
+          "native/src/native_session.rs",
+          "asterion/owned/identification_native.py",
+          "asterion/owned/experiment_authority.py",
+          "asterion/owned/native_experiments.py"
+        ]
       }
     }
   ],
@@ -2096,7 +2156,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
+    "reviewedSourceAnchor": "f49c496f7bee7143667752738fd1ef6dfbea8e32",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -3122,6 +3182,124 @@
         "annexA": 76
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1933Z": {
+      "sourceAnchor": "f49c496f7bee7143667752738fd1ef6dfbea8e32",
+      "baseline": "756f5d38d82d58ee473fae2613f02ef0f37de4ae",
+      "finalSourceComplete": false,
+      "productExecuted": false,
+      "testsExecuted": false,
+      "acquisitionExecuted": false,
+      "trainingExecuted": false,
+      "ciDispatched": false,
+      "staticVerification": "Compared exact original file anchors and pinned library source contracts. Reopened the staged Git tree and confirmed source blobs and ancestry. Source regressions authored, not executed.",
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 72,
+        "annexA": 76
+      },
+      "entries": [
+        {
+          "scope": "ASRC-007",
+          "outcome": "The ordinary still path donates the single authenticated compressed JPEG buffer to the exact pinned image decoder. Ordinary and borrowed JPEG paths pre-admit bounded initial metadata workspace; borrowed paths also separately admit the compressed copy.",
+          "limit": "True ordinary JPEG range streaming, progressive coefficient workspace and late-scan metadata/read-failure admission remain open.",
+          "source": [
+            "native/src/neutral_view/media.rs"
+          ],
+          "verification": "Authored pixel parity, allocation transfer and metadata refusal cases; pinned decoder and marker source reviewed, tests unexecuted."
+        },
+        {
+          "scope": "ASRC-008",
+          "outcome": "The independent editable Character producer preserves the original oriented triangle map and immutable measured, measured-collar, and inferred chart roster. Native semantic OBSERVE checks that ancestry before binding a semantic observation. Inferred remains distinct.",
+          "limit": "Does not create source measurements, broaden inferred anatomy into canonical evidence, validate artistic output, or connect general new Creator evidence to all required BODY/OBSERVE inputs.",
+          "source": [
+            "asterion/knowledge_character_surface_completion.py",
+            "native/src/owned_character_editable_completion.rs",
+            "native/src/owned_character_reconstructed_semantics.rs",
+            "native/src/owned_character_independent_body.rs"
+          ],
+          "verification": "Static BODY/OBSERVE exact source and amended actual retessellated-body fixture, not run."
+        },
+        {
+          "scope": "ASRC-008",
+          "outcome": "Android ordinary retained review admits verified fixed-canvas and sparse native correction receipts; original stays the default. Completed sparse tasks can reopen the exact authenticated original PNG and restore independent review pairing without new inference or wider rights.",
+          "limit": "Two-result visual comparison does not imply full host multi-alternative display or qualitative artistic merit. Past tasks without signed retained provenance are not retroactively made eligible.",
+          "source": [
+            "native/android/src/org/asterion/runtime/NativeResultPane.java",
+            "native/android/src/org/asterion/runtime/PackageView.java",
+            "native/android/tests/org/asterion/runtime/ExactAnimationComparisonTest.java",
+            "native/src/native_action_tasks.rs",
+            "native/src/native_action_forms.rs",
+            "native/src/native_tasks.rs"
+          ],
+          "verification": "Authored Android scope/refusal regression; actual reopened routes reviewed statically, not executed."
+        },
+        {
+          "scope": "ASRC-012",
+          "outcome": "The private executable seed path requires an explicit acquired model revision, actual lowered learned entries, and exact registered ordered tokenizer semantics for emitted sequence adapters. Its signed profile carries model-selection and tokenizer pins without revealing host paths or claiming accepted quality.",
+          "limit": "Initial executable bytes or benchmarks have not been produced. Staging and independent later acquisition still require their existing separate inputs and grants.",
+          "source": [
+            "asterion/knowledge_providers.py",
+            "asterion/owned/initial_seed.py",
+            "tests/test_initial_seed_authority.py"
+          ],
+          "verification": "Authored exact ordered-merge mismatch rejection; no dataset assembly, learned files or benchmark."
+        },
+        {
+          "scope": "ASRC-013",
+          "outcome": "The physical bitmap intervention preflights a bounded complete roster under the private lock. The independently frozen D20 recipe binds matching pre-deletion file and byte totals to actual eviction and immediately checks physical emptiness again after reopen, preserving the existing ordinary E08 graph replay.",
+          "limit": "Separate search embedding intervention is now authored in the same source batch; complete D20 still requires any applicable renderer compilation evidence and independent execution.",
+          "source": [
+            "native/src/native_candidate_postings.rs",
+            "asterion/owned/wp09_shared_trials.py",
+            "asterion/owned/d20_graph_replay.py",
+            "tests/test_d20_graph_replay.py"
+          ],
+          "verification": "Authored physical roster preflight and independent exact before/after byte-count observer; no execution."
+        },
+        {
+          "scope": "ASRC-008",
+          "outcome": "The ordinary E09 Creator metric-source export now admits two separately reopened bare/equipped observations and witnessed controlled original pairs into existing measured-body composition. It retains exact face-range coverage, source maps and candidate digest, or explicit unresolved authority. K01 read-reconstruction rebinds it to the retained fit.",
+          "limit": "The measured partial body is not full anatomy, hidden attachment, independently witnessed semantic BODY/OBSERVE or canonical approval. The fresh Creator handoff to those stages remains open.",
+          "source": [
+            "asterion/owned/creator_character_elements.py",
+            "asterion/knowledge_character_metric_surface.py",
+            "asterion/owned/character_reconstruction_native.py",
+            "native/src/owned_character_equipment_membership.rs"
+          ],
+          "verification": "Traced actual signed provider enrollment through ordinary E09 reconstruct/native/K01 to existing controlled membership/independent body computation; no original inputs run."
+        },
+        {
+          "scope": "ASRC-013",
+          "outcome": "A frozen D17 cycle may retain its pure learned program verbatim while the ordinary same-owner wrapper delegates the exact shared row solve. Native D18 verifies that prior independent release and proposes only the guarded helper change; every operatively dependent signed export closure is retargeted to its exact new typed program bytes, with archive/history, scopes and unrelated closures unchanged.",
+          "limit": "Actual dependent-only current-view cache admission and live invalidation through promotion and rollback remain open, distinct from selective signed export refresh. Neither D17 nor D18 has been run here.",
+          "source": [
+            "native/src/native_learning_projector.rs",
+            "native/src/native_learning_cycle.rs",
+            "native/src/native_learning_candidate.rs",
+            "native/src/native_learning_d18_read.rs",
+            "native/src/native_learning_observation.rs",
+            "asterion/owned/d18_projector_trial.py"
+          ],
+          "verification": "Authored single learned-row and exact closure-edge preservation regressions; protected case source compares ordinary actual wrapper against the archived law; none executed."
+        },
+        {
+          "scope": "ASRC-013",
+          "outcome": "Ordinary direct E08 can use a separate host-granted disposable numeric search vector index only to order graph work; canonical candidates, all graph calls and output ordering stay authoritative. D20 freezes a distinct one-use deletion, independently hashes physical embedding and posting files, and checks rebuilt vector bytes and unchanged real graph replays.",
+          "limit": "Direct bounded route only; it is not a posterior or an exclusion policy. Renderer compilation-cache coverage and all empirical D20 acceptance remain open.",
+          "source": [
+            "native/src/native_candidate_postings.rs",
+            "native/src/native_session.rs",
+            "asterion/owned/identification_native.py",
+            "asterion/owned/experiment_authority.py",
+            "asterion/owned/native_experiments.py",
+            "asterion/owned/d20_graph_replay.py",
+            "asterion/owned/wp09_shared_trials.py",
+            "tests/test_d20_graph_replay.py"
+          ],
+          "verification": "Authored separate cache class scope, exact public trial compiler, forged bitmap substitution refusal and independent physical inventories; no test or trial executed."
+        }
+      ]
     }
   },
   "wp04LatestParallelSource": {
