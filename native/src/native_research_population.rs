@@ -21,6 +21,17 @@ fn review_pending(actual:&Value)->bool{
     actual["phase"]=="review"&&(actual["proposalDigest"].as_str().is_none()||actual["recoveryRequiresReplan"]==true)
 }
 
+fn transport_blocked(actual:&Value)->bool{
+    if actual["decisions"].as_object().is_some_and(|rows|rows.values().any(|decision|matches!(decision.as_str(),Some("include"|"exclude")))){
+        return false;
+    }
+    match actual["phase"].as_str(){
+        Some("awaiting-host")=>actual["pending"]["digest"].as_str().is_some_and(|digest|!digest.is_empty()),
+        Some("investigating")=>actual["sourceRecovery"].as_array().is_some_and(|rows|!rows.is_empty()),
+        _=>false,
+    }
+}
+
 // Only the signed parent's active exact child can be put aside. Keep a live
 // recovery reference, not an accepted roster or a statement of absent media.
 fn defer_child(state:&mut Value,actual:&Value,reason:&str,b:&mut Budget<'_>)->Result<()>{
@@ -112,10 +123,22 @@ impl NativeSession{
                 if q["expectedChildSequence"].as_u64().is_none()||q["expectedChildSequence"]!=actual["sequence"]{
                     return Err("E_CONFLICT: inspect the latest native child before deferral".into());
                 }
-                if !matches!(actual["phase"].as_str(),Some("investigating"|"awaiting-host"|"cancelled"))&&!review_pending(&actual){
-                    return Err("E_STATE: owner review or admission cannot be deferred as a transport failure".into());
-                }
-                defer_child(&mut state,&actual,"explicit-defer",b)?;
+                let reason=match q.get("deferReason"){
+                    None=>{
+                        if !matches!(actual["phase"].as_str(),Some("investigating"|"awaiting-host"|"cancelled"))&&!review_pending(&actual){
+                            return Err("E_STATE: owner review or admission cannot be deferred as a transport failure".into());
+                        }
+                        "explicit-defer"
+                    },
+                    Some(reason) if reason=="transport-blocked"=>{
+                        if state["phase"]!="active"||!transport_blocked(&actual){
+                            return Err("E_STATE: only an unreviewed exact blocked source may be set aside by the transport driver".into());
+                        }
+                        "transport-blocked"
+                    },
+                    _=>return Err("E_TYPE: exact population deferral reason".into()),
+                };
+                defer_child(&mut state,&actual,reason,b)?;
                 changed=true;
             },
             "populationRequeue"=>{
@@ -239,6 +262,16 @@ impl NativeSession{
 #[cfg(test)]
 mod future_population_disposition{
     use super::*;
+    #[test]fn automated_unavailability_does_not_defer_owner_review_or_unrelated_work(){
+        let pending=json!({"phase":"awaiting-host","pending":{"digest":"exact-source-effect"},"decisions":{}});
+        assert!(transport_blocked(&pending));
+        let recovery=json!({"phase":"investigating","sourceRecovery":["original-key"]});
+        assert!(transport_blocked(&recovery));
+        assert!(!transport_blocked(&json!({"phase":"investigating","sourceRecovery":[]})));
+        assert!(!transport_blocked(&json!({"phase":"review","sourceRecovery":["original-key"]})));
+        let mut reviewed=pending;reviewed["decisions"]=json!({"candidate":"include"});
+        assert!(!transport_blocked(&reviewed));
+    }
     #[test]fn unresolved_series_releases_the_active_slot_without_entering_review(){
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);

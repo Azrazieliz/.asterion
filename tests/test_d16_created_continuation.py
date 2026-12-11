@@ -7,7 +7,7 @@ from asterion.owned.contracts import OwnedFault
 from asterion.owned.d16_created_continuation import original_pin
 
 
-@pytest.mark.parametrize("defect",(None,"wrong-revision","wrong-role","historical"))
+@pytest.mark.parametrize("defect",(None,"wrong-revision","wrong-role","historical","alias-mechanism","alias-contract","foreign-owner"))
 def test_d16_dynamic_original_uses_only_actual_current_head_and_exact_optional_artwork_pin(defect):
     namespace=str(UUID(int=2))
     report={"profile":"K03","namespace":str(UUID(int=1)),"revision":"1"*64,"signedManifestChunk":"2"*64,
@@ -16,9 +16,12 @@ def test_d16_dynamic_original_uses_only_actual_current_head_and_exact_optional_a
     artwork={"namespace":namespace,"revision":"4"*64,"manifestChunk":"5"*64}
     observed_revision="6"*64 if defect=="wrong-revision" else artwork["revision"]
     identity=UUID(int=1).bytes+UUID(int=3).bytes
+    study=(UUID(int=4 if defect=="foreign-owner" else 1).bytes+UUID(int=5).bytes)
     info={"dependencies":[(UUID(namespace).bytes,bytes.fromhex(observed_revision),bytes.fromhex(artwork["manifestChunk"]),
                            0 if defect=="wrong-role" else 3)],
-          "exports":{"theme.resolve":(identity,None,None),"theme.study":(identity,None,None)}}
+          "exports":{"theme.resolve":(identity,b"a"*32,b"b"*32),
+                     "theme.study":(identity if defect=="alias-mechanism" else study,
+                                    b"a"*32 if defect=="alias-contract" else b"c"*32,b"d"*32)}}
     if defect:
         with pytest.raises(OwnedFault):
             original_pin(report,required,info,artwork)

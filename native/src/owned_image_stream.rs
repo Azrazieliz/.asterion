@@ -283,7 +283,12 @@ fn compress(compressor:&mut flate2::Compress,input:&[u8],finish:bool,writer:&mut
 }
 pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     let value=&inputs["media"];if value["schema"]!="asterion.image-tiles/1"||program["format"]!="png"||program["layout"]!="image-tiles"{return Err("E_TYPE: actual complete native image tile export".into());}
-    let mut source=Source::read(value,program,binding,b)?;let bitdepth=count(&program["bitDepth"])?;if !matches!(bitdepth,8|16){return Err("E_TYPE: actual PNG precision".into());}
+    let generated_bitdepth=count(&program["bitDepth"])?;
+    if !matches!(generated_bitdepth,8|16){return Err("E_TYPE: actual PNG precision".into());}
+    let preserve=match program.get("preserveExactSourceBitDepth"){
+        None=>false,Some(flag)=>flag.as_bool().ok_or("E_TYPE: exact correction precision capability")?};
+    let bitdepth=if preserve&&!value["edit"].is_null()&&count(&value["edit"]["sourceBitDepth"])?==16{16}else{generated_bitdepth};
+    let mut source=Source::read(value,program,binding,b)?;
     let edit=if value["edit"].is_null(){None}else{Some(EditSelection::parse(&value["edit"],source.extent,bitdepth,b)?)};
     if source.tiles.iter().any(|t|(t.scalar_bytes==2)!=edit.is_some()||
         edit.as_ref().is_some_and(|e|t.channels!=if e.feature{9}else{8})){
@@ -404,6 +409,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         "pngColorSha256":e.png_color.as_ref().map(|(v,_)|v.digest()),
         "localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,
         "explicitCandidateIncidenceChecked":explicit_incidence_checked,
+        "sourcePrecisionRaisedAboveOrdinaryOutput":bitdepth>generated_bitdepth,
         "protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,"protectedSourceCodesWrittenDirectly":true,
         "preserveSourceAlphaRequested":e.preserve_source_alpha,"changedRgbaPixels":affected,"changedAlphaPixels":alpha_changed,
         "changedHiddenRgbPixels":hidden_rgb_changed,"measurementScope":"actual-written-sample-codes",

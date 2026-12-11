@@ -560,7 +560,7 @@ impl NativeSession{
                 }else{state["phase"]=json!("independent-review");}
             }
             "independent-review"=>{
-                let batch=observation::batch(plan,state)?;
+                let batch=observation::batch(plan,state,b)?;
                 let signed=self.cycle_authority(configuration,plan,state,"signBatch",b,json!({"batch":batch}))?;
                 let mut batch=batch;batch["signature"]=signed["proof"].clone();
                 let review=self.cycle_authority(configuration,plan,state,"evaluate",b,json!({"batch":batch}))?;

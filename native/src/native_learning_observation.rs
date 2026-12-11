@@ -45,6 +45,63 @@ fn paired_source_inputs(declaration:&Value,case_id:&Value,public:Option<Value>,b
         Ok((key.clone(),bound))
     }).collect::<Result<_>>()?))
 }
+fn projection_path<'a>(root:&'a Value,scope:&Value,key:&str)->Result<&'a Value>{
+    let value=operative::field(scope,key)?;
+    if !value.starts_with('/')||value.len()>1024{return Err("E_EVIDENCE: exact projection binding".into());}
+    root.pointer(value).ok_or_else(||"E_EVIDENCE: exact projection input or measured output absent".into())
+}
+fn projection_vector(value:&Value)->Result<&Vec<Value>>{
+    value.as_array().filter(|v|!v.is_empty()).ok_or_else(||"E_EVIDENCE: exact projection vector".into())
+}
+fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'_>)->Result<Value>{
+    // Independently check the diagonal quadratically weighted affine
+    // problem. Neither the learner's loss nor its rank label is evidence.
+    let selectors=["initial","weights","relations","rightHand","solution","multipliers"];
+    if !scope.as_object().is_some_and(|fields|fields.len()==8){
+        return Err("E_EVIDENCE: exact frozen projection witness scope".into());
+    }
+    let a=projection_path(input,scope,selectors[2])?.as_array().filter(|v|!v.is_empty())
+        .ok_or("E_EVIDENCE: exact independent relation rows")?;
+    let x=projection_vector(projection_path(input,scope,selectors[0])?)?;
+    let w=projection_vector(projection_path(input,scope,selectors[1])?)?;
+    let rhs=projection_vector(projection_path(input,scope,selectors[3])?)?;
+    let z=projection_vector(projection_path(actual,scope,selectors[4])?)?;
+    let lambda=projection_vector(projection_path(actual,scope,selectors[5])?)?;
+    let n=x.len();let m=a.len();
+    if w.len()!=n||z.len()!=n||rhs.len()!=m||lambda.len()!=m||
+        a.iter().any(|row|row.as_array().is_none_or(|v|v.len()!=n)){
+        return Err("E_EVIDENCE: projection witness axes differ from actual task and solve".into());
+    }
+    let work=u64::try_from(n)?.checked_mul(u64::try_from(m)?).and_then(|v|v.checked_mul(32))
+        .ok_or("E_LIMIT: independent projection work")?;
+    b.charge(work,0)?;
+    let feasibility=finite(&scope["maximumFeasibility"])?;
+    let stationarity=finite(&scope["maximumStationarity"])?;
+    if feasibility<0.||stationarity<0.{return Err("E_EVIDENCE: negative projection witness tolerance".into());}
+    let mut primal=0.0f64;let mut dual=0.0f64;let mut cost=0.0f64;
+    for (i,row) in a.iter().enumerate(){
+        b.check()?;
+        let mut delta=-finite(&rhs[i])?;
+        for (j,coefficient) in row.as_array().unwrap().iter().enumerate(){
+            delta=finite(coefficient)?.mul_add(finite(&z[j])?,delta);
+        }
+        if !delta.is_finite(){return Err("E_NUMERIC: independent projection feasibility overflow".into());}
+        primal=primal.max(delta.abs());
+    }
+    for j in 0..n{
+        b.check()?;
+        let weight=finite(&w[j])?;
+        if weight<=0.{return Err("E_EVIDENCE: projection diagonal weights must be positive".into());}
+        let shift=finite(&z[j])?-finite(&x[j])?;
+        let mut residual=weight*shift;
+        for i in 0..m{residual=finite(&a[i][j])?.mul_add(finite(&lambda[i])?,residual);}
+        cost=(0.5*weight*shift).mul_add(shift,cost);
+        if !residual.is_finite()||!cost.is_finite(){return Err("E_NUMERIC: independent projection stationarity overflow".into());}
+        dual=dual.max(residual.abs());
+    }
+    Ok(json!({"maximumFeasibilityResidual":primal,"maximumStationarityResidual":dual,"weightedChangeCost":cost,
+        "projected":z,"independentlyOptimalUnderFrozenTolerance":primal<=feasibility&&dual<=stationarity}))
+}
 fn work(value:&Value)->Result<u64>{
     value["receipt"]["fuel"].as_u64().and_then(|fuel|fuel.checked_add(value["receipt"]["hostWork"].as_u64()?))
         .ok_or_else(||"E_EVIDENCE: actual execution work receipt".into())
@@ -71,7 +128,51 @@ fn description(reader:&Reader,operations:&Value,weights:&Value,b:&mut Budget<'_>
         "measurement":"actual materialized operative closure bytes","uniqueChunks":materialized.chunks.len()}))
 }
 
-pub(super) fn batch(plan:&Value,state:&Value)->Result<Value>{
+fn pair_scope(plan:&Value,state:&Value,case:&Value,sealed:bool,b:&mut Budget<'_>)->Result<Value>{
+    b.charge(crate::native_program::value_bytes(case,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
+    for pin in [&state["baseline"],&state["candidate"]["revision"],&state["planDigest"]]{
+        Digest::from_str(pin.as_str().ok_or("E_EVIDENCE: exact retained matched learning revision or plan")?)?;
+    }
+    if state["baseline"]==state["candidate"]["revision"]{
+        return Err("E_EVIDENCE: matched learning arms must retain distinct revisions".into());
+    }
+    Ok(json!({"schema":"asterion.learning-pair-scope/1","cycle":state["id"],
+        "owner":state["owner"],"plan":state["planDigest"],"baseline":state["baseline"],
+        "candidate":state["candidate"]["revision"],"caseDigest":operative::digest("learning-pair-case",case)?,
+        "evidenceId":case["evidenceId"],"sealed":sealed,"evaluator":plan["evaluatorNamespace"],
+        "evaluatorRevision":plan["releasePolicy"]["evaluator_revision"]}))
+}
+fn validate_retained_pair(plan:&Value,state:&Value,case:&Value,result:&Value,sealed:bool,
+    partition:&operative::evolution::Partition,b:&mut Budget<'_>)->Result<()>{
+    let key=operative::field(case,"evidenceId")?;
+    let exact=partition.evidence.get(key).ok_or("E_EVIDENCE: actual retained pair must bind enrolled evidence")?;
+    if result["pairScope"]!=pair_scope(plan,state,case,sealed,b)?||
+        result["case"]!=case["id"]||result["independentGroup"]!=case["independentGroup"]||
+        result["family"]!=case["family"]||result["sealed"]!=sealed||
+        result["evidenceDigest"]!=exact.source_digest||
+        result["scorer"]["namespace"]!=plan["evaluatorNamespace"]||
+        result["scorer"]["revision"]!=plan["releasePolicy"]["evaluator_revision"]||
+        !result["scorer"]["receipt"].is_object(){
+        return Err("E_EVIDENCE: retained matched observation belongs to another case, source, arm, or scorer".into());
+    }
+    for field in ["baselineResultDigest","candidateResultDigest"]{
+        Digest::from_str(operative::field(result,field)?)?;
+    }
+    Ok(())
+}
+fn append_completed_pair(case:&Value,result:&Value,observations:&mut Vec<Value>)->Result<()>{
+    // An interrupted or inconclusive case contributes to attempted
+    // coverage only. Its provisional scores cannot create independent
+    // groups or support a protected or improvement bound.
+    if result["completed"]!=true{return Ok(());}
+    metrics(case,&result["observations"],true)?;
+    for row in result["observations"].as_array().ok_or("E_TYPE: actual independently scored observations")?{
+        observations.push(json!({"metric":row["metric"],"stratum":row["stratum"],"independent_group":case["independentGroup"],
+            "baseline_loss":row["baseline_loss"],"candidate_loss":row["candidate_loss"]}));
+    }
+    Ok(())
+}
+pub(super) fn batch(plan:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut observations=Vec::new();let mut exact=BTreeMap::new();let mut attempted=0u64;let mut completed=0u64;
     for key in plan["releasePolicy"]["exact_checks"].as_array().ok_or("E_TYPE: frozen exact release predicates")?{
         exact.insert(key.as_str().ok_or("E_TYPE: exact release key")?.to_owned(),true);
@@ -79,17 +180,12 @@ pub(super) fn batch(plan:&Value,state:&Value)->Result<Value>{
     let cases=plan["sealed"]["cases"].as_array().ok_or("E_TYPE: protected frozen cases")?;
     let results=state["sealedResults"].as_array().ok_or("E_TYPE: observed protected cases")?;
     if cases.len()!=results.len(){return Err("E_PENDING: every allocated protected case needs its actual observation".into());}
+    let partition:operative::evolution::Partition=serde_json::from_value(plan["partition"].clone())?;
     for(case,result)in cases.iter().zip(results){
-        if result["case"]!=case["id"]||result["independentGroup"]!=case["independentGroup"]||result["sealed"]!=true{
-            return Err("E_EVIDENCE: protected result no longer matches its frozen case".into());
-        }
+        validate_retained_pair(plan,state,case,result,true,&partition,b)?;
         attempted+=1;if result["completed"]==true{completed+=1;}
-        metrics(case,&result["observations"],true)?;
         for(key,passes)in &mut exact{*passes&=result["exactResults"][key]==true;}
-        for row in result["observations"].as_array().ok_or("E_TYPE: actual independently scored observations")?{
-            observations.push(json!({"metric":row["metric"],"stratum":row["stratum"],"independent_group":case["independentGroup"],
-                "baseline_loss":row["baseline_loss"],"candidate_loss":row["candidate_loss"]}));
-        }
+        append_completed_pair(case,result,&mut observations)?;
     }
     Ok(json!({"candidate":state["candidate"]["revision"],"baseline":state["baseline"],"evaluator_revision":plan["releasePolicy"]["evaluator_revision"],
         "truth_revision":plan["releasePolicy"]["truth_revision"],"allocation":state["id"],"observations":observations,"exact_results":exact,
@@ -168,7 +264,12 @@ impl NativeSession{
         if scorer.source.namespace()==state["owner"]||scorer.source.namespace()!=operative::field(evaluator,"namespace")?{
             return Err("E_EVALUATION: actual score must be issued by the frozen independent owner".into());
         }
+        let projection=if let Some(scope)=case.get("projectionOptimality"){
+            json!({"baseline":projection_optimality(&common,&left,scope,b)?,
+                "candidate":projection_optimality(&common,&right,scope,b)?})
+        }else{Value::Null};
         let mut context=json!({"baseline":left,"candidate":right,"case":case,"revision":scorer.source.revision()});
+        context["projectionOptimality"]=projection.clone();
         // The candidate has already finished and its session is closed before
         // protected scorer inputs are bound. Truth is never in its request.
         context["truthRevision"]=plan["releasePolicy"]["truth_revision"].clone();
@@ -182,8 +283,14 @@ impl NativeSession{
             return Err("E_EVIDENCE: independent scorer omitted exact case/source/metric observations".into());
         }
         metrics(case,&judged["observations"],true)?;
+        let pair_scope=pair_scope(plan,state,case,sealed,b)?;
+        let mut exact_results=judged["exactResults"].clone();
+        if case.get("projectionOptimality").is_some(){
+            exact_results["native-weighted-projection-optimality"]=projection["candidate"]["independentlyOptimalUnderFrozenTolerance"].clone();
+        }
         let value=json!({"case":case["id"],"independentGroup":case["independentGroup"],"family":case["family"],"sealed":sealed,
-            "completed":judged["completed"]==true,"exactResults":judged["exactResults"],"observations":judged["observations"],
+            "pairScope":pair_scope,"completed":judged["completed"]==true,"exactResults":exact_results,
+            "projectionOptimality":projection,"observations":judged["observations"],
             "baselineWork":left["observedWork"],"candidateWork":right["observedWork"],"baselineTiming":left["timing"],"candidateTiming":right["timing"],
             "baselineResultDigest":operative::digest("learning-actual-invocation",&left)?,"candidateResultDigest":operative::digest("learning-actual-invocation",&right)?,
             "evidenceDigest":context["evidence"]["sourceDigest"],"equalInvocationBudget":fixed,
@@ -199,7 +306,7 @@ impl NativeSession{
         let mut base_loss=0.0;let mut candidate_loss=0.0;let mut base_work=0.0;let mut candidate_work=0.0;let mut observations=0u64;let mut exact=true;let mut untouched=false;
         for(case,result)in cases.iter().zip(results){
             b.charge(1,0)?;
-            if case["id"]!=result["case"]||result["sealed"]!=false{return Err("E_EVIDENCE: actual development case binding changed".into());}
+            validate_retained_pair(plan,state,case,result,false,&partition,b)?;
             exact&=result["completed"]==true;
             metrics(case,&result["observations"],true)?;
             for name in plan["releasePolicy"]["exact_checks"].as_array().ok_or("E_TYPE: protected exact predicates")?{exact&=result["exactResults"][name.as_str().ok_or("E_TYPE: exact predicate")?]==true;}
@@ -245,6 +352,51 @@ impl NativeSession{
             assert!(paired_source_inputs(&arguments,&case,Some(evidence.clone()),&mut b).is_err());
         }
         assert!(paired_source_inputs(&json!([]),&case,None,&mut b).is_err());
+    }
+    #[test]fn resumed_pair_rejects_another_plan_source_or_arm(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let state=json!({"id":"learning-case","owner":"owned-file","baseline":"1".repeat(64),
+            "candidate":{"revision":"2".repeat(64)},"planDigest":"3".repeat(64)});
+        let plan=json!({"evaluatorNamespace":"independent","releasePolicy":{"evaluator_revision":"4".repeat(64)}});
+        let case=json!({"id":"holdout","evidenceId":"original","independentGroup":"source-one","family":"contact"});
+        let prior=pair_scope(&plan,&state,&case,true,&mut b).unwrap();
+        let mut changed=state.clone();changed["candidate"]["revision"]=json!("5".repeat(64));
+        assert_ne!(pair_scope(&plan,&changed,&case,true,&mut b).unwrap(),prior);
+        changed=state.clone();changed["planDigest"]=json!("6".repeat(64));
+        assert_ne!(pair_scope(&plan,&changed,&case,true,&mut b).unwrap(),prior);
+        let mut other=case.clone();other["evidenceId"]=json!("substituted-original");
+        assert_ne!(pair_scope(&plan,&state,&other,true,&mut b).unwrap(),prior);
+        assert_ne!(pair_scope(&plan,&state,&case,false,&mut b).unwrap(),prior);
+        changed["candidate"]["revision"]=changed["baseline"].clone();
+        assert!(pair_scope(&plan,&changed,&case,true,&mut b).is_err());
+    }
+    #[test]fn partial_protected_scores_never_create_independent_promotion_groups(){
+        let case=json!({"independentGroup":"independent-work","metrics":[{"metric":"rank","stratum":"near-boundary"}]});
+        let mut result=json!({"completed":false,"observations":[{"metric":"rank","stratum":"near-boundary",
+            "baseline_loss":0.95,"candidate_loss":0.} ]});
+        let mut included=Vec::new();
+        append_completed_pair(&case,&result,&mut included).unwrap();
+        assert!(included.is_empty());
+        result["completed"]=json!(true);
+        append_completed_pair(&case,&result,&mut included).unwrap();
+        assert_eq!(included.len(),1);
+        assert_eq!(included[0]["independent_group"],"independent-work");
+    }
+    #[test]fn weighted_contact_requires_actual_primal_and_stationarity_not_small_rank_residual(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let input=json!({"initial":[0.03,0.01],"weights":[4.,1.],"A":[[1.,-1.]],"right":[0.01]});
+        let scope=json!({"initial":"/initial","weights":"/weights","relations":"/A","rightHand":"/right",
+            "solution":"/invocation/result/solution","multipliers":"/invocation/result/lambda",
+            "maximumFeasibility":1e-10,"maximumStationarity":1e-10});
+        let measured=|z,lambda|json!({"invocation":{"result":{"solution":z,"lambda":[lambda]}}});
+        let expected=projection_optimality(&input,&measured([0.028,0.018],0.008),&scope,&mut b).unwrap();
+        assert_eq!(expected["independentlyOptimalUnderFrozenTolerance"],true);
+        assert!((expected["weightedChangeCost"].as_f64().unwrap()-0.00004).abs()<1e-15);
+        let feasible_but_not_minimal=projection_optimality(&input,&measured([0.027,0.017],0.007),&scope,&mut b).unwrap();
+        assert_eq!(feasible_but_not_minimal["independentlyOptimalUnderFrozenTolerance"],false);
+        assert!(projection_optimality(&input,&json!({}),&scope,&mut b).is_err());
     }
     #[test]fn omitted_or_repeated_metric_never_becomes_complete_coverage(){
         let case=json!({"metrics":[{"metric":"identity","stratum":"occluded"},{"metric":"structure","stratum":"all"}]});

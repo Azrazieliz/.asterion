@@ -396,6 +396,42 @@ public final class NexusResearch {
         NexusCorpusClient.require(expires>now(),"E_REVOKED: discovery grant expired");
         return new JSONObject().put("status","ok").put("hits",hits).put("continuation",next).put("expires",expires);
     }
+    @FunctionalInterface private interface LiveSource<T>{T run()throws Exception;}
+    private static final class SourceTransportBlocked extends IOException {
+        SourceTransportBlocked(Exception cause){super(cause.getMessage(),cause);}
+    }
+    static boolean sourceTransportCanBeDeferred(Throwable error){
+        java.util.ArrayDeque<Throwable> pending=new java.util.ArrayDeque<>();
+        java.util.Set<Throwable> seen=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        pending.add(error);boolean recoverable=false;
+        while(!pending.isEmpty()){
+            Throwable item=pending.remove();
+            if(!seen.add(item))continue;
+            if(seen.size()>16||item instanceof SecurityException||item instanceof javax.net.ssl.SSLException||
+                item instanceof org.json.JSONException||item instanceof android.os.OperationCanceledException)return false;
+            String message=item.getMessage();
+            if(message!=null&&message.startsWith("E_")){
+                boolean allowed=message.startsWith("E_UNAVAILABLE:")||message.startsWith("E_PENDING:")||
+                    message.startsWith("E_EXPIRED:")||message.startsWith("E_REVOKED:");
+                if(!allowed)return false;
+                // A generic pending wrapper is not itself proof of a
+                // provider/original transport issue.
+                if(item.getCause()==null||!message.startsWith("E_PENDING:"))recoverable=true;
+            }
+            if(item instanceof java.net.ConnectException||item instanceof java.net.UnknownHostException||
+                item instanceof java.net.NoRouteToHostException||item instanceof java.net.SocketTimeoutException)recoverable=true;
+            if(item.getCause()!=null)pending.add(item.getCause());
+            for(Throwable alternative:item.getSuppressed())pending.add(alternative);
+        }
+        return recoverable;
+    }
+    private static <T> T liveSource(LiveSource<T> call)throws Exception{
+        try{return call.run();}
+        catch(Exception failure){
+            if(sourceTransportCanBeDeferred(failure))throw new SourceTransportBlocked(failure);
+            throw failure;
+        }
+    }
     private JSONObject recover(NativePackage runtime,String run,long sequence,JSONObject required,
             CancellationSignal signal,long token)throws Exception{
         String key=required.getString("key");
@@ -406,7 +442,7 @@ public final class NexusResearch {
         check(token,signal);
         if(WebResearch.CONTRACT.equals(frozen.optString("contract"))){
             NexusCorpusClient.require(web!=null,"E_PERMISSION: selected web original has no actual authorized transport");
-            try(WebResearch.Original original=web.acquire(frozen,body.getBoolean("constructionAuthorized"),signal)){
+            try(WebResearch.Original original=liveSource(()->web.acquire(frozen,body.getBoolean("constructionAuthorized"),signal))){
                 check(token,signal);
                 JSONObject capture=request("captureDigest",run,sequence).put("captureKey",key).put("sourceReceipt",original.receipt);
                 if(original.construction!=null)capture.put("constructionReceipt",original.construction);
@@ -421,11 +457,12 @@ public final class NexusResearch {
                 return captured;
             }
         }
-        JSONObject snapshot=live(approved(frozen.getString("snapshotId")));
-        JSONObject asset=store.asset(snapshot.getString("id"),frozen.getString("assetId"));
+        JSONObject snapshot=liveSource(()->live(approved(frozen.getString("snapshotId"))));
+        JSONObject asset=liveSource(()->store.asset(snapshot.getString("id"),frozen.getString("assetId")));
         NexusCorpusClient.require(same(frozen,pin(snapshot,asset)),"E_INTEGRITY: exact selected source pin changed");
-        try(NexusCorpusClient.Original original=client.original(snapshot,asset,"research",signal);
-            NexusCorpusClient.Original construction=body.getBoolean("constructionAuthorized")?client.original(snapshot,asset,"construct_owned_file",signal):null){
+        try(NexusCorpusClient.Original original=liveSource(()->client.original(snapshot,asset,"research",signal));
+            NexusCorpusClient.Original construction=body.getBoolean("constructionAuthorized")?
+                liveSource(()->client.original(snapshot,asset,"construct_owned_file",signal)):null){
             check(token,signal);original.checkLive();
             JSONObject capture=request("captureDigest",run,sequence).put("captureKey",key).put("sourceReceipt",original.receipt);
             if(construction!=null){construction.checkLive();capture.put("constructionReceipt",construction.receipt);}
@@ -503,7 +540,46 @@ public final class NexusResearch {
     /** Reuse one existing signed transport step for the exact pending
      * per-series child chosen by the native population journal. The parent
      * cannot invent provider URLs, labels or permissions. */
+    static boolean stillTransportBlocked(JSONObject actual){
+        JSONObject decisions=actual.optJSONObject("decisions");
+        if(decisions!=null)for(java.util.Iterator<String> it=decisions.keys();it.hasNext();){
+            String decision=decisions.optString(it.next());
+            if("include".equals(decision)||"exclude".equals(decision))return false;
+        }
+        String phase=actual.optString("phase");
+        if("awaiting-host".equals(phase)){
+            JSONObject pending=actual.optJSONObject("pending");return pending!=null&&!pending.optString("digest").isEmpty();
+        }
+        JSONArray recovery=actual.optJSONArray("sourceRecovery");
+        return "investigating".equals(phase)&&recovery!=null&&recovery.length()>0;
+    }
+    private JSONObject preserveBlockedPopulationChild(NativePackage runtime,JSONObject parent,JSONObject dispatched,
+            SourceTransportBlocked failure,long token)throws Exception{
+        CancellationSignal signal=new CancellationSignal();
+        check(token,signal);
+        String run=dispatched.getString("run");
+        JSONObject actual=invoke(runtime,request("inspect",run,dispatched.getLong("expectedSequence"))
+            .put("namespace",parent.getString("producer")).put("consumerRevision",parent.getString("producerRevision")));
+        check(token,signal);
+        JSONObject objective=actual.getJSONObject("objective"),selected=parent.getJSONObject("active");
+        NexusCorpusClient.require("asterion.native-research/1".equals(actual.getString("protocol"))&&run.equals(actual.getString("run"))&&
+            parent.getString("producer").equals(actual.getString("producer"))&&parent.getString("producerRevision").equals(actual.getString("producerRevision"))&&
+            "update-characters".equals(objective.getString("mode"))&&selected.getString("series").equals(objective.getString("seriesScope"))&&
+            actual.getLong("sequence")>=dispatched.getLong("expectedSequence"),"E_INTEGRITY: blocked transport child differs from the signed population selection");
+        if(!stillTransportBlocked(actual))throw failure;
+        check(token,signal);
+        JSONObject updated=invoke(runtime,request("populationDefer",parent.getString("run"),parent.getLong("sequence"))
+            .put("namespace",parent.getString("producer")).put("consumerRevision",parent.getString("producerRevision"))
+            .put("childRun",run).put("expectedChildSequence",actual.getLong("sequence")).put("deferReason","transport-blocked"));
+        NexusCorpusClient.require("asterion.native-research-population/1".equals(updated.getString("protocol"))&&
+            parent.getString("run").equals(updated.getString("run"))&&parent.getString("producer").equals(updated.getString("producer"))&&
+            parent.getString("producerRevision").equals(updated.getString("producerRevision"))&&updated.getLong("sequence")>parent.getLong("sequence")&&
+            updated.isNull("active")&&updated.getLong("deferredCount")==parent.getLong("deferredCount")+1,
+            "E_INTEGRITY: exact signed population deferral did not persist");
+        return updated;
+    }
     synchronized String advancePopulation(NativePackage runtime,String encoded)throws IOException{
+        long token=cancellations.get();
         try{
             JSONObject request=new JSONObject(encoded);
             JSONObject report=new JSONObject(runtime.requestDirect(encoded));
@@ -514,7 +590,13 @@ public final class NexusResearch {
             NexusCorpusClient.require("nativeResearch".equals(child.getString("method"))&&"advance".equals(child.getString("operation"))&&
                 child.getString("run").equals(report.getJSONObject("active").getString("run")),
                 "E_SCOPE: population transport is restricted to its active child");
-            JSONObject actual=new JSONObject(advance(runtime,child.toString()));
+            JSONObject actual;
+            try{actual=new JSONObject(advance(runtime,child.toString()));}
+            catch(SourceTransportBlocked unavailable){
+                // Only an actual provider failure can take this path. Native
+                // preview/admission/reconciliation errors cannot be deferred.
+                return preserveBlockedPopulationChild(runtime,report,child,unavailable,token).toString();
+            }
             NexusCorpusClient.require(child.getString("run").equals(actual.getString("run")),"E_INTEGRITY: population child's transport receipt");
             report.put("transportChild",new JSONObject().put("run",actual.getString("run"))
                 .put("sequence",actual.getLong("sequence")).put("phase",actual.getString("phase")));
@@ -542,7 +624,8 @@ public final class NexusResearch {
                 NexusCorpusClient.require(networkScope.equals(body.getString("networkScope"))&&pending.equals(body.getString("requestDigest")),
                     "E_SCOPE: pending effect is outside the opening Nexus research grant");
                 JSONObject action=verified.getJSONObject("request").getJSONObject("action");
-                if("discover".equals(action.getString("kind")))return handoff(runtime,run,sequence,pending,discover(action,signal,token),signal,token);
+                if("discover".equals(action.getString("kind")))return handoff(runtime,run,sequence,pending,
+                    liveSource(()->discover(action,signal,token)),signal,token);
                 NexusCorpusClient.require("acquire".equals(action.getString("kind")),"E_OPERATION: unsupported research transport effect");
                 JSONArray requirements=requirements(runtime,run,sequence);JSONObject selected=null;
                 for(int i=0;i<requirements.length();i++){

@@ -7,9 +7,29 @@ use super::{AtomicBool,BTreeMap,BTreeSet,json};
 const PRIVATE_DIGEST:&str="compiledOriginalFiniteFocalSelectionDigest";
 struct Choice<'a>{id:&'a str,chart:mechanics::cartesian_face_slide::Chart,points:[[&'a Value;3];6],corner:usize,preview:Value,impact_weights:Option<[f64;3]>}
 
-pub(super) struct Prepared<'a>{pub input:Value,choices:Vec<Choice<'a>>,limits:[usize;2],source_digest:String}
+pub(super) struct Prepared<'a>{pub input:Value,choices:Vec<Choice<'a>>,limits:[usize;2],source_digest:String,
+    free_preview_law:&'static str}
 pub(super) fn enrolled(program:&Value)->bool{
     !program["continuous"]["forceBalance"]["automaticFiniteFocalSelection"].is_null()
+}
+
+/// Reproduce the actual contact-free step predictor under the original
+/// physical metric. Its output proposes a finite focal row only; independent
+/// swept geometry and finite traction on the solved path still decide.
+fn free_preview_velocity(inputs:&Value,program:&Value,state:expression::State<'_>,dt:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,&'static str)>{
+    let n=state.coordinates.len();
+    let force=metric::forces(inputs,state,program,b,c)?;
+    if let Some(viscous)=mechanics::viscous::Viscous::read(inputs,program,n,b,c)?{
+        let effective=viscous.effective(dt,b,c)?;
+        let next=viscous.predict(&effective,state.velocity,&force,dt,b,c)?;
+        return Ok((next,"original-diagonal-inertia-and-viscous-free-step"));
+    }
+    let metric=metric::Metric::parse(inputs,state,program,b,c)?;
+    let a=metric.inverse(&force,b,c)?;
+    b.reserve(bytes(n,8)?)?;
+    let velocity=state.velocity.iter().zip(a).map(|(&v,a)|v+dt*a).collect::<Vec<_>>();
+    Ok((velocity,"original-fixed-inertial-free-step"))
 }
 
 pub(super) fn prepare<'a>(program:&Value,inputs:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Prepared<'a>>>{
@@ -38,12 +58,17 @@ pub(super) fn prepare<'a>(program:&Value,inputs:&'a Value,b:&mut Budget,c:&Atomi
         if admitted{active.insert(id);}
     }
     if active.is_empty(){return Ok(None);}
+    let mixed=mechanics::optional(inputs,"viscousMetric").is_some();
     if ["discoverContactImpact","forceExpressions","potentialExpression",
-        "viscousMetric","massMatrix","sweptBodyContacts"].into_iter().any(|key|mechanics::optional(inputs,key).is_some())||
-        program["warmStart"]==true||inputs["signedBallisticFlight"]==true||real(&inputs["damping"])?!=0.{
-        return Err("E_SCOPE: auto focal nomination is for an ordinary cold signed finite phase with fixed inertia and constant source forces; event handling is separate".into());
+        "massMatrix","sweptBodyContacts"].into_iter().any(|key|mechanics::optional(inputs,key).is_some())||
+        program["warmStart"]==true||inputs["signedBallisticFlight"]==true||real(&inputs["damping"])?!=0.||
+        mixed&&force_policy["allowMixedViscousFiniteManifold"]!=true{
+        return Err("E_SCOPE: auto focal nomination needs a cold signed finite phase with a verified physical step metric and constant source forces; event handling is separate".into());
     }
     let impact=mechanics::optional(inputs,"initialContactImpact");
+    if mixed&&impact.is_some(){
+        return Err("E_SCOPE: mixed viscous finite focal nomination may not authorize a seating impulse".into());
+    }
     if impact.is_some(){
         if !mechanics::cartesian_face_slide::admits_seating_impulse(program,inputs,&roster,b,c)?{
             return Err("E_SCOPE: nominated physical corner may receive only an authorized inelastic seat impulse at its exact signed boundary".into());
@@ -62,13 +87,11 @@ pub(super) fn prepare<'a>(program:&Value,inputs:&'a Value,b:&mut Budget,c:&Atomi
         Some("linear")=>false,Some("cubic-hermite")=>true,_=>return Err("E_SCOPE: actual retained native coordinate interpolation".into()),
     };
     let state=expression::State{coordinates:&q,velocity:&v,time:Some(time)};
-    let actual_metric=metric::Metric::parse(inputs,state,program,b,c)?;
-    let force=metric::forces(inputs,state,program,b,c)?;
-    let a=actual_metric.inverse(&force,b,c)?;
+    if dt<=0.{return Err("E_CLOCK: positive original finite focal child duration".into());}
+    let (v1,free_preview_law)=b.with_live_scope(|b|free_preview_velocity(inputs,program,state,dt,b,c))?;
     b.reserve(bytes(n,16)?)?;
-    // The ordinary XPBD free target is symplectic drift. This path makes
-    // no assertion that contact happened before the real solved replay.
-    let v1=(0..n).map(|i|v[i]+dt*a[i]).collect::<Vec<_>>();
+    // The ordinary XPBD free target is symplectic drift with the actual
+    // free velocity update. This path never supplies acceptance.
     let q1=(0..n).map(|i|q[i]+dt*v1[i]).collect::<Vec<_>>();
     if q1.iter().chain(&v1).any(|x|!x.is_finite()){return Err("E_NUMERIC: actual free focal nomination preview".into());}
     let preview=Path{previous:&q,previous_velocity:&v,current:&q1,current_velocity:&v1,dt,cubic};
@@ -121,7 +144,7 @@ pub(super) fn prepare<'a>(program:&Value,inputs:&'a Value,b:&mut Budget,c:&Atomi
     let source_digest=super::journal_digest(program,inputs,b,c)?;
     b.reserve(512)?;
     input[PRIVATE_DIGEST]=json!(&source_digest);
-    Ok(Some(Prepared{input,choices,limits:[maximum,depth],source_digest}))
+    Ok(Some(Prepared{input,choices,limits:[maximum,depth],source_digest,free_preview_law}))
 }
 
 fn reopen_instantaneous_material_point(points:[[&Value;3];6],corner:usize,state:expression::State<'_>,
@@ -225,6 +248,29 @@ impl Prepared<'_>{
                 "independentlyVerifiedResolvedSweep":witness}));
         }
         Ok(json!({"state":"proved","originalSourceDigest":self.source_digest,"completeActualCoverage":true,
+            "originalFreePreviewLaw":self.free_preview_law,"freePredictionUsedAsAcceptedContact":false,
             "closestFeatureSwitchingCertified":false,"selectedFiniteRelations":records}))
+    }
+}
+
+#[cfg(test)]
+mod mixed_free_prediction_source_tests{
+    use super::*;
+    #[test]
+    fn focal_preview_uses_original_finite_viscous_step_not_artificial_inertia()->Result<()>{
+        let program=json!({
+            "continuous":{"forceBalance":{"schema":"asterion.native-affine-manifold-force-balance-policy/1",
+                "requireFiniteLoadSupportWindows":true,"allowMixedViscousFiniteManifold":true}},
+            "forceSolve":{"allowMixedInertialViscousMetric":true}});
+        let inputs=json!({"coordinateUnits":["m","m"],"forceUnits":["N","N"],"damping":0.,"forces":[2.,3.],
+            "viscousMetric":{"schema":"asterion.native-mixed-inertial-viscous-metric/1",
+                "diagonalMassKg":[0.,2.],"diagonalDragKgPerSecond":[4.,0.]}});
+        let q=[0.,0.];let v=[123.,1.];
+        let state=expression::State{coordinates:&q,velocity:&v,time:Some(0.)};
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
+        let (actual,law)=free_preview_velocity(&inputs,&program,state,0.125,&mut b,&c)?;
+        assert_eq!(law,"original-diagonal-inertia-and-viscous-free-step");
+        assert_eq!(actual,[0.5,1.1875]);
+        Ok(())
     }
 }

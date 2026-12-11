@@ -360,14 +360,16 @@ class ExecutableNativeConstructor:
                         from .visual_tiling_native import tiling_policy
                         factor=2**len(spec.codec_widths)
                         high=tiling_policy(profile["high_resolution"],extent,factor)
-                        plan.update(maximum_source_bytes=profile["maximum_source_bytes"],maximum_source_pixels=high["maximumPixels"],source_conditioning_channels=spec.input_channels)
+                        plan.update(maximum_source_bytes=profile["maximum_source_bytes"],maximum_source_pixels=high["maximumPixels"],
+                            source_conditioning_channels=spec.input_channels,preserve_original_bit_depth=True)
                         native_entries["exact_edit_export"]=codec(prefix+"native-exact-correction","png",layout="native-exact-correction",maximumPixels=math.prod(extent))
                         provenance=assets["high_resolution_acquisition"]
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_high_resolution","Global overview, absolute-position detail and seam fidelity require actual owned multiscale acquisition evidence")
                         native_entries["tile_retain"]=codec(prefix+"retained-native-image-tile","asterion-image-tile",layout="native-image-tile",maximumTilePixels=math.prod(extent))
                         native_entries["edit_tile_retain"]=codec(prefix+"retained-exact-source-and-correction-tile","asterion-image-tile",layout="native-image-tile",sampleFormat="exact-source-and-candidate-rgba16",maximumTilePixels=math.prod(extent),editCalibration=assets["edit_calibration"])
-                        native_entries["tiles_export"]=codec(prefix+"complete-stream-image","png",layout="image-tiles",maximumTilePixels=math.prod(extent),**high)
+                        native_entries["tiles_export"]=codec(prefix+"complete-stream-image","png",layout="image-tiles",
+                            maximumTilePixels=math.prod(extent),preserveExactSourceBitDepth=True,**high)
                         native_entries["hires_source_decode"]=codec(prefix+"source-image-overview","image",kernel="media.decode",
                             conditioningChannels=spec.input_channels,conditioningExtent=[extent[1],extent[0]],maximumPixels=high["maximumPixels"])
                         image_task="produce/high-resolution-task/"+label
@@ -395,6 +397,7 @@ class ExecutableNativeConstructor:
                                  "maskRuns":"sorted disjoint [y,x,length,optional uint16 coverage] runs","protectedRuns":"sorted disjoint [y,x,length] runs; protection always wins",
                                  "localization":{"default":"explicit","choices":["explicit","acquired-feature"],"feature":"typed selected feature/role/anchor; required for acquired-feature","ambiguity":"block publication until resolved"},
                                  "sourceRole":"source","requiresOriginalExtent":True,"preserveSourceAlpha":True,
+                                 "preserveExactSourceBitDepth":True,
                                  "promptRequired":False}}},role="executable.production")
                     if item.derivative=="E01":
                         from .illustration_native import drawing_profile,drawing_schema

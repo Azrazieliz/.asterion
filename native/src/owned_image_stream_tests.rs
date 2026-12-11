@@ -179,6 +179,25 @@ fn original_tile_disagreement_or_reduced_source_precision_never_publishes()->Res
 
 
 #[test]
+fn signed_exact_correction_raises_output_precision_only_to_preserve_original()->Result<()>{
+    let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;let cancel=AtomicBool::new(false);
+    let mut b=Budget::new(limits(),&cancel);
+    let(mut journal,lease,binding,mut input,namespace,revision)=retained_fixture_with(
+        directory.path(),originals.path(),"preserve-original-precision",&mut b,|i|authored_edit_tile(i*2,false))?;
+    input["media"]["edit"]=explicit_edit();
+    let mut signed=profile();signed["bitDepth"]=json!(8);signed["preserveExactSourceBitDepth"]=json!(true);
+    let result=encode(&signed,&input,&binding,&namespace,&revision,&mut b)?;
+    assert_eq!(result["metadata"]["bitDepth"],16);
+    assert_eq!(result["metadata"]["exactCorrection"]["sourcePrecisionRaisedAboveOrdinaryOutput"],true);
+    let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
+    assert_eq!(bytes[24],16);
+    let decoded=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+    assert_eq!(decoded.get_pixel(0,0).0,original_code(0,0));
+    assert_eq!(decoded.get_pixel(2,1).0,original_code(2,1));
+    Ok(())
+}
+
+#[test]
 fn original_profile_and_hidden_rgb_survive_profiled_correction()->Result<()>{
     use image::ImageDecoder;
     let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;

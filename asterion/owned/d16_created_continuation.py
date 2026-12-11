@@ -13,9 +13,11 @@ import time
 from types import SimpleNamespace
 from uuid import UUID
 
+from .collection import _project
 from .contracts import OwnedFault
 from .d16_theme_trials import TRUTH, WORKED, _make_request, _validate, observe_trial
-from .independent_package import IndependentPackageReader, ReaderLimits
+from .independent_package import Allocation, CborDocument, IndependentPackageReader, ReaderLimits, expect
+from .native_evaluation import observed_fingerprint
 
 
 KEY="d16Continuation"
@@ -99,9 +101,62 @@ def original_pin(report, required, info, artwork):
             or required.get("complete") is not True
             or any(key not in exports for key in ("theme.resolve","theme.study"))):
         fail("D16 independently reopened the wrong actual current original or its complete Theme exports are absent")
+    ordered = [exports[name] for name in ("theme.resolve", "theme.study")]
+    owner = UUID(report["namespace"]).bytes
+    if (any(not isinstance(entry, tuple) or len(entry) != 3 or any(
+                not isinstance(part, bytes) or len(part) != 32 for part in entry) or entry[0][:16] != owner for entry in ordered)
+            or any(left == right for left, right in zip(*ordered, strict=True))):
+        fail("D16 exact ordinary Theme resolve and study must be distinct owned mechanism, contract and closure identities")
     return {"namespace":report["namespace"],"revision":report["revision"],"manifestChunk":report["signedManifestChunk"],
-            "closureDigest":required["closureDigest"],"resolveMechanism":_identity(exports["theme.resolve"][0]),
-            "studyMechanism":_identity(exports["theme.study"][0])}
+            "closureDigest":required["closureDigest"],"resolveMechanism":_identity(ordered[0][0]),
+            "studyMechanism":_identity(ordered[1][0])}
+
+
+def _expected_contracts():
+    from ..knowledge_providers import ordinary_contract
+
+    return {
+        "theme.resolve": ordinary_contract("theme", "resolve", ["version"],
+            ["version", "identity", "rules", "origins", "order", "content", "objects", "systems", "relations", "source", "state"]),
+        "theme.study": ordinary_contract("theme", "study",
+            ["title", "sides", "controlledPaths", "changedPaths", "seed", "maximumBranches", "maximumSolutions",
+             "maximumFrontierStates", "instruction", "producer"],
+            ["artifacts", "objects", "outputs", "realizations", "scope", "receiverModified"]),
+    }
+
+
+def verify_original_export_contracts(reader, budget):
+    """Independently verify the captured original's signed operative contracts."""
+    programs = set()
+    for name,expected in _expected_contracts().items():
+        mechanism,contract,_ = reader.selected.info["exports"][name]
+        fingerprint = observed_fingerprint(expected, budget)
+        with reader.chunk(contract) as raw:
+            if raw.kind != 6:
+                fail("D16 actual original export has no signed native contract bytes")
+            with CborDocument(raw.data,budget,reader.limits,borrowed=True) as document, Allocation(budget) as allocation:
+                actual = _project(document.root,budget,allocation)
+                if observed_fingerprint(actual,budget) != fingerprint:
+                    fail("D16 signed original export contract differs from the exact authored ordinary Theme operation")
+        with reader.semantic_record("mechanisms",_identity(mechanism)) as record, Allocation(budget) as allocation:
+            if record is None or expect(record.field("type"),"text") != "owned:knowledge-closure":
+                fail("D16 original export does not own its actual portable Knowledge mechanism")
+            payload = record.field("payload")
+            if (expect(payload.field("abi"),"text") != "asterion.native/1"
+                    or expect(payload.field("entry"),"text") != "run"
+                    or expect(payload.field("mode"),"text") != ("deterministic" if name.endswith(".resolve") else "creative")
+                    or expect(payload.field("effects"),"array")
+                    or observed_fingerprint(_project(payload.field("contract"),budget,allocation),budget) != fingerprint):
+                fail("D16 original operative mechanism contract, calling convention or read-only scope differs")
+            program = expect(payload.field("program"),"text")
+        if program in programs:
+            fail("D16 original resolve and study cannot alias one portable native program")
+        programs.add(program)
+        with reader.semantic_record("objects",program) as record:
+            if record is None or expect(record.field("type"),"text") != "owned:native-program":
+                fail("D16 original mechanism does not address actual scoped native program data")
+            if expect(record.field("payload").field("schema"),"text") != "asterion.program/1":
+                fail("D16 original scoped program schema differs from ordinary portable Theme execution")
 
 
 def _restricted_options(options, namespace):
@@ -136,6 +191,7 @@ def run_continuation(runner, step, path, physical, captured, target_options, art
         report=reader.report()
         required=reader.closure()
         pin=original_pin(report,required,reader.selected.info,artwork)
+        verify_original_export_contracts(reader,runner.budget)
         reader.unchanged_source()
     if ((pin["namespace"],pin["revision"])!=(physical.namespace,physical.revision)
             or captured.get("sha256")!=physical.sha256 or captured.get("size")!=physical.size

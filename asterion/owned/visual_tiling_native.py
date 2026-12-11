@@ -289,7 +289,7 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
     local_band=V("sourceBand")
     exact=Require(Both(Q("ne",local_band,C(None)),same_extent,
             Q("eq",G(local_band,"/decoded/native/otherColorMetadata"),C(False)),
-            Q("le",G(local_band,"/decoded/native/sourceBitDepth"),C(p["bitDepth"]))),
+            Q("le",G(local_band,"/decoded/native/sourceBitDepth"),C(16 if plan.get("preserve_original_bit_depth") is True else p["bitDepth"]))),
         R(sourceSha256=G(local_band,"/decoded/sourceSha256"),native=G(local_band,"/decoded/native"),
             pixels=call("sliceSourceBand",G(local_band,"/decoded/pixels"),local_band,V("x")),
             sourcePixels=call("sliceSourceBand",G(local_band,"/decoded/sourcePixels"),local_band,V("x"))),
