@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "d44548a6ce68d380f53d55de6a222677f54debd9",
+  "sourceAnchor": "6a3d34c2b4c113b3709d7776cd12183872dbb070",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -567,6 +567,58 @@
     [
       "d44548a6ce68d380f53d55de6a222677f54debd9",
       "Extract categorical calibration slates from exact retained E08 observations [skip ci]"
+    ],
+    [
+      "aaa3cf4bbc598b45c98aa99dead65819d2a9b300",
+      "Record approved Astra–Nexus host boundary without making it a WP09 dependency [skip ci]"
+    ],
+    [
+      "6645ec6c8344eb1c0c88c28f8307c208bc54b77f",
+      "Restore Core canonical subject traversal before E08 comparison and scene tagging [skip ci]"
+    ],
+    [
+      "95d75ae9da50a749203bb43c4d94e5f4ba27f255",
+      "Retain exact independent original and source-work boundaries in direct Creator evidence [skip ci]"
+    ],
+    [
+      "c4e08baabda823e974e9e748745ae2bd173693cd",
+      "Require actual native differentiation across K02 construction populations [skip ci]"
+    ],
+    [
+      "f454c3b59789686c6972ab6d590bc32307028ab3",
+      "Bootstrap Character Knowledge for existing unassociated identities from independently approved originals [skip ci]"
+    ],
+    [
+      "99750bcc39cbd23628b4de639ac963cdc7045758",
+      "Offer exact historical visual producer revisions with shared benchmark inputs [skip ci]"
+    ],
+    [
+      "2420f410375d50d20e2098e324598609c83cac3b",
+      "Use admitted native high-resolution defaults and original canvas for local visual correction [skip ci]"
+    ],
+    [
+      "7170782c264637248d94db9314f851e03fd6a3c0",
+      "Admit visual output dimensions and exact edit locality before learned source encoding [skip ci]"
+    ],
+    [
+      "17c50d5ac798e65019e69f9cab9c050bd1965d29",
+      "Keep the best technically valid native K02 population across later exploration [skip ci]"
+    ],
+    [
+      "b83c20e647c2c155b057a4f1b9d86b193e8d0542",
+      "Prioritize actual subject-local graph work without reordering canonical evidence [skip ci]"
+    ],
+    [
+      "5c4c953fb8082b1fb8bf0a3633ef3fa952b40e82",
+      "Persist exact native acquisition pause and resume before permitting original reads [skip ci]"
+    ],
+    [
+      "1f4a04325345554971db6aea064ee7740ce3874d",
+      "Read bounded DOCX main-body evidence through the exact authorized E09 original path [skip ci]"
+    ],
+    [
+      "6a3d34c2b4c113b3709d7776cd12183872dbb070",
+      "Coordinate durable authorized series research from exact signed K07 roster pages [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -2136,7 +2188,7 @@
             "native/src/native_joint_identity_calibration.rs",
             "asterion/owned/recognition_calibration_native.py"
           ],
-          "why": "Actual bounded categorical fit, scoped immutable prediction, and a calibration-independent extractor for signed retention from real E08 candidate pages are authored. Ordinary E08 does not yet have a fully verified connected producer-to-slate-to-joint-calibration-to-decision route on the required protected cohorts; pairwise compatibility and perceptual knownness remain distinct and are never normalized into a joint posterior. Independently enrolled evidence and measured qualification remain separate."
+          "why": "Preserve the Core subject-local canonical order and compare actual graphs after narrowing. Independently admitted observation support can prioritize graph work without changing canonical order or acting as an identity likelihood. Candidate-conditioned grouped likelihood and ordinary E08 linkage of authorized joint posterior have not reached source closure."
         }
       ],
       "external": {
@@ -2289,5 +2341,56 @@
     "Actual source acquisition and competence learning",
     "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
   ],
-  "remaining": "WP09 source remains open. Finish the integrated semantic requirement reconciliation and actual implementation gaps; operational authorizations, independent empirical input and execution are separate. No final source completeness or product-delivery claim."
+  "remaining": "WP09 source remains open. Finish the integrated semantic requirement reconciliation and actual implementation gaps; operational authorizations, independent empirical input and execution are separate. No final source completeness or product-delivery claim.",
+  "consolidatedOwnerClarifications20261211": {
+    "checkpoint19Sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+    "sourceAuthorityVerified": true,
+    "core": {
+      "commit": "f453a9d5defd14dbb7fa9fcef107f99766bd65d1",
+      "canonicalOrderBlob": "198a0c5e8e7600d7a368c596d8ae1b6a7ccf7685",
+      "fusionRequirementsBlob": "7dc01377fc544d4c96076df64b8bdf3bd47e1f75",
+      "policy": "Canonical subject-local order, exact compatibility exclusions and separate scene/image tags. Preserve unknown, inapplicable and unsupported as distinct from incompatible. Calibrated pre-graph cues, protection against duplicate evidence and candidate likelihood must not become arbitrary numeric probabilities."
+    },
+    "astra": {
+      "unifiedCommit": "27bf07f996cb5c5031080c47415a1351d7e838f0",
+      "readerCommit": "fc6d952584d2776985d7118da264d9a4f029c733",
+      "workspaceAuthorityBlob": "58b4edb22a866b0e859e015642e696e9fee5824c",
+      "creativeClarificationBlob": "5ee8553e7b09462a0f1e8bd742b4a4f996e6de42",
+      "materialFidelityBlob": "cc7c78430c97e617e983ba3c3b1c112947e83b45",
+      "policy": "Artwork has its own five passes; preserving that host workflow does not impose it on Originals. Native E01/E02 production, enhancement locality, raw retention, verified best-valid comparison and convincing materials remain File obligations. Independent artistic judgment is not a native soft-cost score or inferred owner rating."
+    },
+    "componentIdentity": {
+      "state": "exact owner-installed packages/build/model hashes not established by available source; no external code or learned weights imported",
+      "publicCandidates": [
+        "https://github.com/T8RIN/ImageToolbox",
+        "https://github.com/nihui/realsr-ncnn-vulkan",
+        "https://github.com/tumuyan/RealSR-NCNN-Android",
+        "https://superimage.io/"
+      ],
+      "policy": "Public candidates are not proof of installed versions, binary rights or model-weight licensing. Use licensed compatible generic utilities only after exact review; essential learned intelligence remains Asterion-owned."
+    },
+    "issuesRemaining": [
+      "Core ordering and conservative cue scheduling do not by themselves establish candidate-conditioned grouped likelihood or ordinary E08 use of independently fitted joint calibration.",
+      "Existing unassociated CH bootstrap and a durable K07 page-to-E09 research coordinator are authored. Consolidated review, actually authorized attributable originals, downstream K01 acceptance and full population are not implied by review-ready evidence. The ordinary host still needs to expose the batch controls.",
+      "Complete restored material and learned enhancement chains with independent best-valid execution and raw fallback are not established by native resolution and comparison fixes alone.",
+      "Complete independent D01–D29 / G01–G17 source conformity, cross-run creative scope, and simple owner-facing background acquisition/benchmark workflow remain unverified.",
+      "Astra as the fourth Nexus destination is an approved separate host integration; final runtime pin and operational execution are not started and not inferred authorized."
+    ],
+    "hostCoordination": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
+    "exactIncrement": [
+      "aaa3cf4bbc598b45c98aa99dead65819d2a9b300",
+      "6645ec6c8344eb1c0c88c28f8307c208bc54b77f",
+      "95d75ae9da50a749203bb43c4d94e5f4ba27f255",
+      "c4e08baabda823e974e9e748745ae2bd173693cd",
+      "f454c3b59789686c6972ab6d590bc32307028ab3",
+      "99750bcc39cbd23628b4de639ac963cdc7045758",
+      "2420f410375d50d20e2098e324598609c83cac3b",
+      "7170782c264637248d94db9314f851e03fd6a3c0",
+      "17c50d5ac798e65019e69f9cab9c050bd1965d29",
+      "b83c20e647c2c155b057a4f1b9d86b193e8d0542",
+      "5c4c953fb8082b1fb8bf0a3633ef3fa952b40e82",
+      "1f4a04325345554971db6aea064ee7740ce3874d",
+      "6a3d34c2b4c113b3709d7776cd12183872dbb070"
+    ]
+  }
 }
