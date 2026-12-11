@@ -267,6 +267,8 @@ def sound_program(namespace,plan,operations):
     if plan.get("kind")=="native-long-sound-task":
         from .sound_continuation_native import sound_task_program
         return sound_task_program(namespace,plan,entries,functions)
+    from .sound_harmony_native import harmony_functions
+    functions.update(harmony_functions())
     if "reference_window" in entries:
         from .sound_reference_native import reference_functions
         functions.update(reference_functions(namespace,plan,entries))
@@ -313,6 +315,10 @@ def sound_program(namespace,plan,operations):
             call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic",False)),
             record(value=get(var("native_score"),"/score"),tokens=const(None),origin=const("direct-independent-native-score")))),
         ("score",call("score_clock",branch(var("artist_score"),call("artist.realize-score",var("native_score"),get(var("selected"),"/value")),get(var("selected"),"/value")))),
+        ("voice_plan",get(var("score"),"/voiceLeading",None)),
+        ("score",branch({"op":"or","items":[compare("eq",var("decoded"),const(None)),
+            compare("eq",var("voice_plan"),const(None))]},var("score"),
+            call("score_clock",call("sound.voices.arrange",var("score"),var("voice_plan"),var("artist_score"))))),
         ("lyrics",get(inputs,"/voiceLyrics",[])),
         ("lyrics_scope",require({"op":"or","items":[var("artist_score"),compare("eq",var("lyrics"),const([]))]},const(True),"Artist-lyrics-require-direct-Artist-score")),
         ("score",call("sound.artist-lyrics",var("score"),var("native_score"),var("lyrics"),var("voice_provider"))),

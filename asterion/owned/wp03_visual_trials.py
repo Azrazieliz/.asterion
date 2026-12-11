@@ -695,6 +695,8 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
             selected_systems.extend([truth_check(raw+"/id","/D27Systems/"+side),eq(raw+"/type","theme:system"),
                 eq(selected+"/content/role","theme.systems"),relative_equal(selected+"/selection/object",raw+"/id"),
                 relative_equal(selected+"/context/native",raw+"/payload"),relative_equal(selected+"/selection/revision",revision),
+                *(relative_equal(selected+"/context/"+field,raw+"/payload/"+field)
+                  for field in ("requirements","dependencies","variation","interaction","verification")),
                 truth_check(selected+"/selection/version","/D27Versions/"+side),
                 truth_check(selected+"/selection/namespace","/D27Pin/namespace"),
                 truth_check(selected+"/projection/theme/versions","/D27DisplayedVersions/"+side),

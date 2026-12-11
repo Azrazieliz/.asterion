@@ -2605,7 +2605,7 @@
       "id": "F22",
       "requirement": "Selective loading, concurrency, caching, interruption, replay and resource bounds",
       "source_line": 723,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/acceleration_policy.py",
@@ -2751,7 +2751,9 @@
         "tests/test_native_document_output.py",
         "tests/test_native_inverse_production.py",
         "tests/test_native_study_music.py",
-        "tests/test_native_surface_production.py"
+        "tests/test_native_surface_production.py",
+        "native/src/native_open.rs",
+        "asterion/owned/d22_crash_trials.py"
       ],
       "future_tests": [
         "native/src/native_graph_tests.rs",
@@ -2767,9 +2769,7 @@
         "tests/test_owned_collection_native.py",
         "tests/test_portable_acquisition.py"
       ],
-      "omissions": [
-        "Selective indexed loading/admission, bounded retained streams and task cancellation/replay/accounting are connected. Legacy construction/publication, every branch/read/codec/OS boundary and collection-scale per-file caller meter are not yet wholly reconciled."
-      ],
+      "omissions": "No missing source mechanism in bounded select/read/cache/task/recovery scope. Actual phone-scale and workload resource results are unexecuted.",
       "key": "F22@723",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -2800,10 +2800,19 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/neutral/merkle.rs::{get,range,verify_bounded}; native/src/native_memory.rs; native/src/native_input_store.rs; native/src/native_wire.rs; native/src/operative/tasks.rs; asterion/owned/native_experiments.py",
-        "conclusion": "Selective indexed loading/admission, bounded retained streams and task cancellation/replay/accounting are connected. Legacy construction/publication, every branch/read/codec/OS boundary and collection-scale per-file caller meter are not yet wholly reconciled.",
-        "source_complete": false,
+        "method": "ordinary host, metered native stages and independent measurement source",
+        "entrypoints": [
+          "native/src/native_open.rs",
+          "native/src/native_memory.rs",
+          "native/src/native_task_stage.rs",
+          "native/src/operative/tasks.rs",
+          "native/src/native_collection_runner.rs",
+          "asterion/owned/collection_resources.py",
+          "asterion/owned/d22_crash_trials.py"
+        ],
+        "conclusion": "Caller-owned bounds apply to selective native read, admitted memory/materialization, active stage and cancellation work. Capacity/fenced leases and immutable outputs survive interruption and resumable task recovery. Operation, history and collection calls bound actual aggregate grants, including adverse-phase checks.",
+        "verification": "D18 protected cold/warm/media handback and impact, D22 actual interrupted commit/private unavailable snapshots, G12 real parent process RSS/CPU/wall and staged adverse resource grants; no measured phone claim.",
+        "source_complete": true,
         "runtime_verified": false
       },
       "connectedSourceCorrections20261211_1540": {
@@ -8086,7 +8095,7 @@
       "id": "D11",
       "requirement": "Original music and nonmusical sound",
       "source_line": 589,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/owned/checkpoint19_worked_fixtures.py",
         "asterion/owned/conformance.py",
@@ -8136,7 +8145,9 @@
         "asterion/owned/d11_sound_trials.py",
         "asterion/owned/d04_artist_trials.py",
         "native/src/owned_acoustics.rs",
-        "native/src/neutral_view/music.rs"
+        "native/src/neutral_view/music.rs",
+        "asterion/owned/d11_physical_sound.py",
+        "asterion/owned/sound_harmony_native.py"
       ],
       "future_tests": [
         "native/tests/checkpoint19_tasks.rs",
@@ -8146,7 +8157,7 @@
         "tests/test_native_long_sound.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": "Exact motif and physical acoustic routes are present. Complete source disposition still awaits ordinary independent E05 harmony and immutable enrollment readback.",
+      "omissions": "No further scoped D11 source omission. Actual acquired Sound, artist evidence, produced outputs and listening remain unexecuted.",
       "key": "D11@589",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8158,17 +8169,16 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
-        "scope": "Playable music, acoustics and real sound studies",
+        "method": "owned forward live source plus independent signed backward and waveform observers",
         "entrypoints": [
-          "asterion/owned/sound_native.py",
-          "native/src/owned_acoustics.rs",
           "asterion/owned/d11_sound_trials.py",
-          "native/src/neutral_view/music.rs"
+          "asterion/owned/d11_physical_sound.py",
+          "asterion/owned/sound_harmony_native.py",
+          "native/src/owned_acoustics.rs"
         ],
-        "conclusion": "One owned E05 creates music and nonmusical effects under real event, source, resonance, room, direct/reflected path and phase constraints, returning independent playable native mixes/stems. Actual generated played score retains original and developed return; acoustic output is not a canned clip.",
-        "verification": "D11 exact real device-independent playback bytes, matched aligned independently reopened masters and stems with exact actual physical measurements, D04 artist source, D26 actual Sound closure and separate independent listening. No empirical judgement executed.",
-        "source_complete": false,
+        "conclusion": "Independent E05 bounded model-originated support selection with original K05 anchor protection, actual low-register displacement, E3 and suspended voice resolution, long form and retained score/PCM alignment. Ordinary generated plucked waveform uses compensated fractional period, actual damped knock and direct/reflected room path; independent metrics consume exact actual decoded retained bytes.",
+        "verification": "Exact signed D11 observable roster and all worked equations, D04 protected original artist and G07 independent actual listening and audio quality. No source execution.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -25438,7 +25448,7 @@
     },
     {
       "id": "G07",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "held_out_works",
         "held_out_sessions",
@@ -25461,9 +25471,11 @@
         "asterion/owned/sound_native.py",
         "native/src/owned_acoustics.rs",
         "asterion/owned/d11_sound_trials.py",
-        "native/src/neutral_view/music.rs"
+        "native/src/neutral_view/music.rs",
+        "asterion/owned/d11_physical_sound.py",
+        "asterion/owned/sound_harmony_native.py"
       ],
-      "remaining": "D11 exact real device-independent playback bytes, matched aligned independently reopened masters and stems with exact actual physical measurements, D04 artist source, D26 actual Sound closure and separate independent listening. No empirical judgement executed. A remaining protected source enrollment is under active review.",
+      "remaining": "Authentic ordinary E05/K05 real generated music/nonmusic, actual model-originated role alternatives, independent exact melody, support motion, sound source and timed generated effects, coefficients, acoustic arrangement and decoded format comparison, disjoint exact actual listening. No runtime results.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -27519,6 +27531,12 @@
       "G15": "Actual D25 nonphysical complete population and independent blinded render/operator comparison. Separate D27 K03 all complete versions, shared/local physically applied rule and per-system obligation variation, and exact failed-publication rollback.",
       "D12": "Exact signed producer and separate calibrated novel identity reopen the same WAV and same E06/K01 identity. Last check: authorize the literal too-late /t/ case only via actual localized re-solve proof, not final timing alone.",
       "executed": false
+    },
+    "connectedSourceCorrections20261211_finalSoundAndBounds": {
+      "D11": "Independent E05 bounded model-originated support selection with original K05 anchor protection, actual low-register displacement, E3 and suspended voice resolution, long form and retained score/PCM alignment. Ordinary generated plucked waveform uses compensated fractional period, actual damped knock and direct/reflected room path; independent metrics consume exact actual decoded retained bytes.",
+      "F22": "Caller-owned bounds apply to selective native read, admitted memory/materialization, active stage and cancellation work. Capacity/fenced leases and immutable outputs survive interruption and resumable task recovery. Operation, history and collection calls bound actual aggregate grants, including adverse-phase checks.",
+      "D27": "Actual selected-system requirements, dependencies, variation, interaction and verification must match raw native record, not merely display some populated fields.",
+      "performed": false
     }
   },
   "wp04": {

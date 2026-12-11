@@ -501,7 +501,7 @@ def compile_development(*, route, enrolled, export_policy, max_input_bytes):
         max_input_bytes=max_input_bytes, maximum_elements=3, maximum_checks=3)
     name = DEVELOPMENT_GATES["complete_form"]
     checks = [{"actual":"/"+key,"relation":"equal","literal":True} for key in
-              ("originalDevelopment", "invertedIntervals", "doubledReturn", "performedSupport", "reopenedAudio")]
+              ("originalDevelopment", "invertedIntervals", "doubledReturn", "performedSupport", "independentHarmony", "reopenedAudio")]
     descriptor = {"operation":"evaluation.measure/"+name,"export_policy":deepcopy(export_policy),
         "max_input_bytes":max_input_bytes,"specification":{"schema":"asterion.independent-measurement/1",
         "metric":name,"measure":"assertions","kind":"exact","actual":ROOT,"truth":"/"+TRUTH,
@@ -568,6 +568,100 @@ def _measure_return(realized, opening, closing, roles, budget):
                        for a,b in zip(suspended, suspended[1:]))):
         fail("D11 requires the performed E3 support below a separately voiced, stepwise resolving suspension")
     return onsets, inverted
+
+
+def _verify_voice_solution(realized, return_id, roles, budget):
+    """Independently solve backwards, not by trusting E05's path or total."""
+    from .g11_clean_sound import _time
+    from .conformance import reserved
+    policy, solution = realized["voiceLeading"], realized["voiceSolution"]
+    tuning = realized["nativeArtistAuthority"]["pitch"]
+    frames, events, path = policy["frames"], realized["events"], solution["path"]
+    initial = (policy["bassRange"]["initial"],policy["upperRange"]["initial"])
+    leap, gap, step = policy["maximumLeap"],policy["minimumGap"],policy["resolutionStep"]
+    if (solution["algorithm"] != "owned-joint-register-resolution-dp/1" or solution["protected"] is not True
+            or (policy["lead"],policy["low"],policy["upper"]) != (roles["plucked"],roles["low"],roles["suspension"])
+            or any(policy[k] != tuning[k] for k in ("semitonesPerOctave","referencePitch","referenceFrequencyHz"))
+            or policy["semitonesPerOctave"] != 12 or not 2 <= len(frames) == len(path) <= len(events)
+            or any(type(k) is not int or k < 1 for k in (gap,leap,step)) or step > 2):
+        fail("D11 E05 omitted or substituted its actual bounded independent harmony choice")
+    choices = sum(len(row["choices"]) + len(row["chordClasses"]) for row in frames)
+    budget.charge(work=64*(choices+len(events)))
+    with reserved(budget,4096+512*choices+1024*len(frames)):
+        layers, selected, encountered = [], [], False
+        previous_end = 0
+        for frame,chosen in zip(frames,path,strict=True):
+            indices = [frame[key+"Index"] for key in ("low","upper","lead")]
+            if any(type(i) is not int or not 0 <= i < len(events) for i in indices):
+                fail("D11 support points outside actual performed events")
+            bass,high,lead = (events[i] for i in indices)
+            start = _time(bass["start"])
+            end = start+_time(bass["duration"])
+            if ((bass["source"],high["source"],lead["source"]) != (policy["low"],policy["upper"],policy["lead"])
+                    or _time(high["start"]) != start or _time(high["duration"]) != end-start
+                    or not _time(lead["start"]) <= start < _time(lead["start"])+_time(lead["duration"])
+                    or start < previous_end or (layers and layers[-1][1] and start != previous_end)
+                    or type(frame["suspended"]) is not bool or chosen not in frame["choices"]):
+                fail("D11 voice solution changed register identity, chronology or actual held chord timing")
+            previous_end = end
+            targets = set(frame["chordClasses"])
+            feasible, displaced = {}, False
+            pitch = lead["nativeArtistEvent"]["pitch"]
+            for proposal in frame["choices"]:
+                lo,hi,cost = proposal["low"],proposal["upper"],proposal["penalty"]
+                if any(type(x) is not int for x in (lo,hi,cost)) or cost < 0:
+                    fail("D11 invalid discrete voicing candidate")
+                displaced |= abs(lo-pitch) < gap
+                if (policy["bassRange"]["minimum"] <= lo <= policy["bassRange"]["maximum"]
+                        and policy["upperRange"]["minimum"] <= hi <= policy["upperRange"]["maximum"]
+                        and lo+gap <= hi <= pitch-gap and lo%12 in targets
+                        and (hi%12 not in targets) == frame["suspended"]):
+                    feasible[lo,hi] = min(cost,feasible.get((lo,hi),cost))
+            pair = chosen["low"],chosen["upper"]
+            if (pair not in feasible or pair != (bass["voicedPitch"],high["voicedPitch"])
+                    or pair != (bass["nativeArtistEvent"]["pitch"],high["nativeArtistEvent"]["pitch"])):
+                fail("D11 selected support was not the independently feasible performed pair")
+            if lead["id"] == return_id and _time(lead["start"]) == start:
+                if not displaced or not frame["suspended"] or not math.isclose(
+                        bass["frequency_hz"],440*2**(-17/12),rel_tol=1e-12):
+                    fail("D11 lacks a displaced register conflict and an actual suspended return above E3")
+                encountered = True
+            layers.append((feasible,frame["suspended"]))
+            selected.append(pair)
+        if not encountered or layers[-1][1]:
+            fail("D11 E05 needs the actual return with a subsequent resolution")
+        def movement(left,right,suspended):
+            lower,upper = (abs(a-b) for a,b in zip(left,right,strict=True))
+            if max(lower,upper)>leap or suspended and not 1 <= upper <= step:
+                return None
+            return lower+upper
+        # Calculate each suffix minimum from the next layer. The producer
+        # instead keeps its cheapest prefix ending at each current pair.
+        suffix = layers[-1][0]
+        for i in reversed(range(len(layers)-1)):
+            this, suspended = layers[i]
+            budget.charge(work=32*len(this)*len(suffix))
+            updated = {}
+            for pair,base in this.items():
+                for target,cost in suffix.items():
+                    change = movement(pair,target,suspended)
+                    if change is not None and not (suspended and layers[i+1][1]):
+                        total = base+change+cost
+                        updated[pair] = min(total,updated.get(pair,total))
+            suffix = updated
+        optimum = min((cost+delta for pair,cost in suffix.items()
+                       if (delta:=movement(initial,pair,False)) is not None),default=None)
+        total = 0
+        prior = initial
+        for i,pair in enumerate(selected):
+            resolving = i > 0 and layers[i-1][1]
+            delta = movement(prior,pair,resolving)
+            if delta is None or resolving and layers[i][1]:
+                fail("D11 actual voicing broke the stepwise suspension or allowable movement")
+            total += delta + path[i]["penalty"]
+            prior = pair
+        if total != optimum or total != solution["cost"]:
+            fail("D11 performed support is not a minimum-cost legal E05 path")
 
 
 def _observe_development(outcome, records, binding, budget):
@@ -637,11 +731,15 @@ def _observe_development(outcome, records, binding, budget):
             if any(a["derivedFrom"] is not None or b["derivedFrom"] != a["identity"]
                    for a,b in zip(head["events"],back["events"],strict=True)):
                 fail("D11 severed the actual introduction-to-return note lineage")
-            onsets, notes = _measure_return(realized, played_ids(first,head), played_ids(last,back), held["parts"], budget)
+            if not body.get("scoreTokens"):
+                fail("D11 E05 support must come from the real decoded Sound proposal")
+            closing = played_ids(last,back)
+            onsets, notes = _measure_return(realized, played_ids(first,head), closing, held["parts"], budget)
+            _verify_voice_solution(realized,closing[0],held["parts"],budget)
             frames, _ = _decode(outcome, records, result, body, shown, profile, binding, budget)
             clock = score_clock(realized, RATE, frames, "music", budget)
         return {"motif_onsets_seconds":onsets, "inverted_midi_notes":notes, "observedClock":clock,
                 "originalDevelopment":True, "invertedIntervals":True, "doubledReturn":True,
-                "performedSupport":True, "reopenedAudio":True, "perceptualNoveltyOrQualityEstablished":False}
+                "performedSupport":True, "independentHarmony":True, "reopenedAudio":True, "perceptualNoveltyOrQualityEstablished":False}
     except (LookupError, ValueError, ArithmeticError, AttributeError, TypeError) as error:
         fail("Incomplete D11 actual K05/E05 development: " + type(error).__name__)

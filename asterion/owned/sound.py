@@ -92,6 +92,9 @@ def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_
                              "motif_relations": array(label, maximum_sections)})
     schema = object_schema({"sources": array(source, maximum_sources, 1), "events": array(event, maximum_events, 1),
                           "sections": array(section, maximum_sections, 1), "intent": label})
+    if event_excitation:
+        from .sound_harmony_native import harmony_schema
+        schema["properties"]["voiceLeading"]={"oneOf":[{"type":"null"},harmony_schema(maximum_events,label)]}
     graph_nodes = maximum_events if maximum_graph_nodes is None else maximum_graph_nodes
     graph_edges = maximum_events + maximum_sources if maximum_graph_edges is None else maximum_graph_edges
     schema["properties"]["signalGraph"] = signal_graph_schema(maximum_nodes=graph_nodes, maximum_edges=graph_edges, text_bytes=text_bytes)

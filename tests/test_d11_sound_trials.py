@@ -185,3 +185,37 @@ def test_d11_reopens_a_wall_response_and_refuses_missing_delayed_energy():
     impulse[536] = 0.
     with pytest.raises(OwnedFault):
         _reflection(room,impulse,8,0,windows,Budget(1<<20,1<<20,0))
+
+
+def test_d11_rechecks_global_voicing_instead_of_accepting_a_greedy_or_named_support():
+    from asterion.owned.d11_sound_trials import _verify_voice_solution
+    roles = {"low":"bass","suspension":"high","plucked":"lead"}
+    tuning = {"semitonesPerOctave":12,"referencePitch":69,"referenceFrequencyHz":440}
+    def note(label,source,start,pitch):
+        return {"id":label,"start":start,"duration":1,"source":source,"nativeArtistEvent":{"pitch":pitch},
+                "voicedPitch":pitch,"frequency_hz":440*2**((pitch-69)/12)}
+    events = [note("return","lead",0,64),note("e3","bass",0,52),note("held","high",0,57),
+              note("next","lead",1,62),note("base","bass",1,52),note("resolution","high",1,56)]
+    opening = {"low":52,"upper":57,"penalty":0}
+    closure = {"low":52,"upper":56,"penalty":0}
+    local = {"low":48,"upper":57,"penalty":1}
+    collision = {"low":64,"upper":69,"penalty":0}
+    frames = [{"leadIndex":0,"lowIndex":1,"upperIndex":2,"suspended":True,"chordClasses":[0,4,8],
+               "choices":[local,collision,opening]},
+              {"leadIndex":3,"lowIndex":4,"upperIndex":5,"suspended":False,"chordClasses":[4,8],"choices":[closure]}]
+    policy = {**tuning,"lead":"lead","low":"bass","upper":"high","minimumGap":2,
+              "resolutionStep":2,"maximumLeap":4,"frames":frames,
+              "bassRange":{"minimum":40,"maximum":68,"initial":48},
+              "upperRange":{"minimum":50,"maximum":72,"initial":57}}
+    chosen = {"algorithm":"owned-joint-register-resolution-dp/1","protected":True,"path":[opening,closure],"cost":5}
+    score = {"voiceSolution":chosen,"voiceLeading":policy,"events":events,"nativeArtistAuthority":{"pitch":tuning}}
+    _verify_voice_solution(score,"return",roles,Budget(1<<20,1<<20,0))
+    # Same pitches, honest path cost, but another legal path now costs less.
+    opening["penalty"] = 2
+    chosen["cost"] = 7
+    with pytest.raises(OwnedFault):
+        _verify_voice_solution(score,"return",roles,Budget(1<<20,1<<20,0))
+    opening["penalty"],chosen["cost"] = 0,5
+    frames[0]["choices"].remove(collision)
+    with pytest.raises(OwnedFault):
+        _verify_voice_solution(score,"return",roles,Budget(1<<20,1<<20,0))
