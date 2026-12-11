@@ -63,7 +63,7 @@ def freeze_route(request, frozen, truth, budget):
         _fail("D13 requires its actual E07 production and bounded document capture")
     truth_fields = {"evidence", "namespace", "revision", "events", "maximumEvents", "maximumEdges", "bridge"}
     if (not isinstance(enrolled, dict) or not truth_fields <= set(enrolled)
-            or set(enrolled) - truth_fields - {"changedClue","focalization"}
+            or set(enrolled) - truth_fields - {"changedClue","focalization","flashback"}
             or not frozen.get("evidence") or enrolled["evidence"] != frozen["evidence"]
             or not _owner(enrolled["namespace"]) or not _pin(enrolled["revision"])
             or not isinstance(enrolled["events"], dict) or set(enrolled["events"]) != set(ROLES)
@@ -120,6 +120,8 @@ def freeze_route(request, frozen, truth, budget):
         budget.charge(work=len(protected))
     if "focalization" in enrolled:
         freeze_focalization(enrolled, call["inputs"])
+    if "flashback" in enrolled:
+        freeze_flashback(enrolled,call["inputs"],budget)
     binding = {**route, "truth": enrolled, "method": call["operation"], "requestDigest": digest(call)}
     if "changedStep" in route or "changedClue" in enrolled:
         binding["change"] = freeze_changed_clue(route,enrolled,call,steps,budget)
@@ -779,6 +781,108 @@ def focalization_witness(body, truth, budget):
             "independentNaturalLanguageParser":False}
 
 
+
+def freeze_flashback(truth, inputs, budget):
+    evidence = truth["flashback"]
+    anchors = {truth["events"][role] for role in ("approach","ferry","retrieval")}
+    if "focalization" in truth:
+        anchors.add(truth["focalization"]["scene"])
+    if (not isinstance(evidence,dict) or set(evidence) != {"anchor","maximumReadings","maximumClaims"}
+            or not _token(evidence["anchor"]) or evidence["anchor"] not in anchors
+            or type(evidence["maximumReadings"]) is not int or not 1 <= evidence["maximumReadings"] <= 256
+            or type(evidence["maximumClaims"]) is not int or not 2 <= evidence["maximumClaims"] <= 65536):
+        _fail("D13 flashback needs an independently enrolled anchor in the actual accepted branch")
+    protected = inputs.get("protectedAssertions")
+    if (not isinstance(protected,list) or not 1 <= len(protected) <= truth["bridge"]["maximumAssertions"]
+            or not all(_token(identity) for identity in protected)
+            or truth["bridge"]["closureAssertion"] not in protected):
+        _fail("D13 flashback must keep the original closure assertion protected in actual production")
+    budget.charge(work=len(protected))
+
+
+def flashback_witness(body, truth, budget):
+    """Observe inverse story-versus-document order using the actual final export parse."""
+    evidence = truth["flashback"]
+    closure,anchor = truth["events"]["closure"],evidence["anchor"]
+    source,final = body.get("sourceMemory"),body.get("narrativeMemory")
+    before = source.get("events") if isinstance(source,dict) else None
+    after = final.get("events") if isinstance(final,dict) else None
+    if (not isinstance(before,dict) or not isinstance(after,dict)
+            or not isinstance(before.get(closure),dict) or before[closure].get("id") != closure
+            or before[closure] != after.get(closure) or _minutes(before[closure].get("time")) != 16*60
+            or not isinstance(after.get(anchor),dict) or after[anchor].get("id") != anchor):
+        _fail("D13 flashback must preserve the exact original 16:00 closure event and actual anchor")
+    closure_claim = truth["bridge"]["closureAssertion"]
+    old_assertions,new_assertions = source.get("assertions"),final.get("assertions")
+    if (not isinstance(old_assertions,dict) or not isinstance(new_assertions,dict)
+            or not isinstance(old_assertions.get(closure_claim),dict)
+            or old_assertions[closure_claim].get("source") != closure
+            or old_assertions[closure_claim] != new_assertions.get(closure_claim)):
+        _fail("D13 flashback changed or lost the independently enrolled original closure assertion")
+    anchor_time = _minutes(after[anchor].get("time"))
+    plan = body.get("plan")
+    planned = plan.get("events") if isinstance(plan,dict) else None
+    if (not isinstance(planned,list) or not 1 <= len(planned) <= truth["maximumEvents"]
+            or not 16*60 < anchor_time <= 16*60+35):
+        _fail("D13 flashback anchor must be a later event in the actual accepted story")
+    budget.charge(work=len(planned))
+    chosen = [event for event in planned if isinstance(event,dict) and event.get("id") == anchor]
+    if len(chosen) != 1 or _minutes(chosen[0].get("time")) != anchor_time:
+        _fail("D13 opening anchor does not match the retained story clock")
+
+    text = body.get("text")
+    duplex = body.get("duplexSemantics")
+    semantic = duplex.get("semantic") if isinstance(duplex,dict) else None
+    readings = semantic.get("readings") if isinstance(semantic,dict) else None
+    if (not isinstance(text,str) or not text or not isinstance(duplex,dict) or duplex.get("text") != text
+            or duplex.get("canonicalAcceptance") is not False or not isinstance(readings,list)
+            or not 1 <= len(readings) <= evidence["maximumReadings"]
+            or semantic.get("compatible") is not True or semantic.get("complete") is not True):
+        _fail("D13 flashback requires the complete actual final calibrated duplex reading")
+    visited = 0
+    for reading in readings:
+        check = reading.get("check") if isinstance(reading,dict) else None
+        witnesses = check.get("witnesses") if isinstance(check,dict) else None
+        if (not isinstance(witnesses,list) or not 2 <= len(witnesses) <= evidence["maximumClaims"]-visited
+                or check.get("compatible") is not True or check.get("completeLiteralCoverage") is not True
+                or reading.get("supportedInterpretation") is not True):
+            _fail("D13 flashback escaped the exact bounded, compatible native witness roster")
+        visited += len(witnesses)
+        budget.charge(work=len(witnesses))
+        earliest_anchor_end,latest_closure_start = None,None
+        for witness in witnesses:
+            if not isinstance(witness,dict):
+                _fail("D13 flashback native witness is malformed")
+            claim = witness.get("claim")
+            if not isinstance(claim,dict) or claim.get("kind") != "event" or claim.get("event") not in (anchor,closure):
+                continue
+            if witness.get("status") != "supported" or witness.get("canonicalAcceptance") is not False:
+                continue
+            event,span = claim["event"],witness.get("span")
+            expected = 16*60 if event == closure else anchor_time
+            if (claim.get("polarity") != "positive" or witness.get("support") != [event]
+                    or _minutes(claim.get("time")) != expected
+                    or not isinstance(span,dict) or set(span) != {"start","end","text"}
+                    or type(span["start"]) is not int or type(span["end"]) is not int
+                    or not 0 <= span["start"] < span["end"] <= len(text)):
+                _fail("D13 flashback changed a story clock or substituted an unbound literal span")
+            extent = span["end"]-span["start"]
+            budget.charge(work=extent)
+            with reserved(budget,4096+extent*4):
+                if span["text"] != text[span["start"]:span["end"]]:
+                    _fail("D13 flashback witness refers to a different document")
+            if event == anchor:
+                earliest_anchor_end = min(earliest_anchor_end, span["end"]) if earliest_anchor_end is not None else span["end"]
+            else:
+                latest_closure_start = max(latest_closure_start,span["start"]) if latest_closure_start is not None else span["start"]
+        if earliest_anchor_end is None or latest_closure_start is None or earliest_anchor_end > latest_closure_start:
+            _fail("D13 actual exported discourse must return to the 16:00 closing signal after the later anchor")
+    return {"closureEvent":closure,"closureStoryMinute":16*60,"anchorEvent":anchor,
+            "anchorStoryMinute":{"numerator":anchor_time.numerator,"denominator":anchor_time.denominator},
+            "nativeReadingsIndependentlyCompared":len(readings),"inverseStoryAndDocumentOrderObserved":True,
+            "independentNaturalLanguageParser":False,"separateRevisionEquivalenceEstablished":False}
+
+
 def observe_trial(outcome, route, budget):
     state = outcome.native_state
     truth = route["truth"]
@@ -847,4 +951,7 @@ def observe_trial(outcome, route, budget):
     if "focalization" in truth:
         with reserved(budget,32768+truth["focalization"]["maximumClaims"]*192):
             observed["focalization"] = focalization_witness(body,truth,budget)
+    if "flashback" in truth:
+        with reserved(budget,4096+truth["maximumEvents"]*32):
+            observed["flashback"] = flashback_witness(body,truth,budget)
     return observed

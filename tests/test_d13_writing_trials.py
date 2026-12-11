@@ -5,8 +5,8 @@ import pytest
 
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.d13_writing_trials import (
-    bridge_rejection, changed_clue_witness, focalization_witness, freeze_changed_clue,
-    freeze_focalization, freeze_route, independent_clock,
+    bridge_rejection, changed_clue_witness, flashback_witness, focalization_witness,
+    freeze_changed_clue, freeze_flashback, freeze_focalization, freeze_route, independent_clock,
 )
 
 
@@ -312,3 +312,58 @@ def test_focalization_rejects_laundered_belief_reused_goal_target_and_missing_li
             memory["events"]["visible-act"]["viewpoints"] = []
         with pytest.raises(OwnedFault):
             focalization_witness(actual,truth,_budget())
+
+
+def _flashback():
+    truth = {"events":_events(),"bridge":_bridge(),"maximumEvents":16,
+            "flashback":{"anchor":"cross","maximumReadings":2,"maximumClaims":16}}
+    actual = _clock()
+    closure = actual["narrativeMemory"]["events"]["signal"]
+    assertion = {"source":"signal","start":960,"entity":"bridge","property":"open","value":False}
+    actual["sourceMemory"] = {"events":{"signal":deepcopy(closure)},"assertions":{"sealed-closure":deepcopy(assertion)}}
+    actual["narrativeMemory"]["assertions"] = {"sealed-closure":deepcopy(assertion)}
+    later,earlier = "The ferry began crossing.", "The earlier closing signal had already fallen."
+    text = later+" "+earlier
+    def witness(event,minute,start,literal):
+        return {"claim":{"kind":"event","event":event,"polarity":"positive","time":minute},
+            "span":{"start":start,"end":start+len(literal),"text":literal},
+            "status":"supported","canonicalAcceptance":False,"support":[event]}
+    actual.update(text=text,duplexSemantics={"text":text,"canonicalAcceptance":False,
+        "semantic":{"compatible":True,"complete":True,"readings":[{"supportedInterpretation":True,
+            "check":{"compatible":True,"completeLiteralCoverage":True,"witnesses":[
+                witness("cross",977,0,later),witness("signal",960,len(later)+1,earlier)]}}]}})
+    return actual,truth
+
+
+def test_flashback_compares_actual_native_literal_order_without_moving_protected_closure():
+    actual,truth = _flashback()
+    freeze_flashback(truth,{"protectedAssertions":["sealed-closure"]},_budget())
+    observed = flashback_witness(actual,truth,_budget())
+    assert observed["closureStoryMinute"] == 960
+    assert observed["anchorStoryMinute"] == {"numerator":977,"denominator":1}
+    assert observed["inverseStoryAndDocumentOrderObserved"] is True
+    assert observed["separateRevisionEquivalenceEstablished"] is False
+    with pytest.raises(OwnedFault):
+        freeze_flashback(truth,{"protectedAssertions":["different"]},_budget())
+
+
+def test_flashback_rejects_normal_story_order_or_clock_and_literal_substitution():
+    for discrepancy in ("normal-order","clock","assertion","other-draft","unsupported"):
+        actual,truth = _flashback()
+        checks = actual["duplexSemantics"]["semantic"]["readings"][0]["check"]
+        anchor,closure = checks["witnesses"]
+        if discrepancy == "normal-order":
+            first,second = closure["span"]["text"],anchor["span"]["text"]
+            closure["span"].update(start=0,end=len(first))
+            anchor["span"].update(start=len(first)+1,end=len(first)+1+len(second))
+            actual["text"] = actual["duplexSemantics"]["text"] = first+" "+second
+        elif discrepancy == "clock":
+            actual["narrativeMemory"]["events"]["signal"]["time"] = 977
+        elif discrepancy == "assertion":
+            actual["narrativeMemory"]["assertions"]["sealed-closure"]["value"] = True
+        elif discrepancy == "other-draft":
+            closure["span"]["text"] = "Text from another revision."
+        else:
+            closure["status"] = "nonasserted"
+        with pytest.raises(OwnedFault):
+            flashback_witness(actual,truth,_budget())
