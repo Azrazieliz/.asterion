@@ -84,6 +84,18 @@
           "native/src/owned_image_resource.rs"
         ],
         "verification": "Typed Symphonia sample conversion and authored stereo written-extent/nonfinite regression; managed image wire-output fixtures retained. No producer/consumer equivalence, decoder-peak, directory-scan or corpus-scale claim."
+      },
+      "connectedSourceCorrections20261211_1232": {
+        "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
+        "scope": "ASRC-007",
+        "outcome": "Transfer already-owned prepared field and receipt trees through canonical cache serialization and sample assembly without duplicating them. Fuse a separate history deletion scan into the existing storage inventory under the verified Work lock.",
+        "source": [
+          "native/src/native_corpus_prepared_cache.rs",
+          "native/src/native_corpus_acquisition.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_acquisition_storage.rs"
+        ],
+        "verification": "Authored canonical-byte and restore-on-failure cache regression, plus exact retention/accounting coverage. Full signed history verification still runs; durable shared-corpus scaling remains open."
       }
     },
     {
@@ -208,6 +220,17 @@
           "tests/test_native_knowledge_reconstruction.py"
         ],
         "verification": "Authored native digest and independent source-clock regressions; clinical Character construction and full geometric/contact verification remain open."
+      },
+      "connectedSourceCorrections20261211_1232": {
+        "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
+        "scope": "ASRC-008",
+        "outcome": "Allow actual Creator Character plate construction to select exact authorized original PNG resources before editable reconstruction; no pre-existing study required for this route.",
+        "source": [
+          "asterion/knowledge_character_plate_fit.py",
+          "asterion/owned/closure_native.py",
+          "tests/test_native_knowledge_reconstruction.py"
+        ],
+        "verification": "Authored native admission fixture for verified handle, source-roster and byte boundaries. This does not establish autonomous anatomical inference, independent quality, arbitrary visibility reconstruction or all geometry/contact source."
       }
     },
     {
@@ -368,6 +391,17 @@
           "native/android/src/org/asterion/runtime/NativeResearchPane.java"
         ],
         "verification": "Authored source regressions for renewal, ambiguity and substitution; autonomous population and shared cross-derivative scheduling remain open."
+      },
+      "connectedSourceCorrections20261211_1232": {
+        "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
+        "scope": "ASRC-012",
+        "outcome": "Expose one Android SDK start action to interleave existing, signed, preauthorized jobs on independent native sessions, without implicitly resuming paused or publishing completed jobs. Reject a second live acquisition capture that would overwrite a namespace registered to another work path.",
+        "source": [
+          "native/android/src/org/asterion/runtime/PackageView.java",
+          "native/android/tests/org/asterion/runtime/NativeAcquisitionBatchTest.java",
+          "native/src/native_nexus_corpus.rs"
+        ],
+        "verification": "Authored roster identity, distinct session and ready-job cursor fixtures. Needs an actual Nexus batch caller and authorized curricula; shared original byte reuse, durable batch and autonomous population remain open. Authored registry guard and same-path renewal regression."
       }
     },
     {
@@ -510,6 +544,20 @@
           "tests/test_full_product_recovery_integrity.py"
         ],
         "verification": "Authored witness-substitution regression; final D/G source and all empirical acceptance remain open."
+      },
+      "connectedSourceCorrections20261211_1232": {
+        "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
+        "scope": "ASRC-013",
+        "outcome": "Bind D09 acceptance and rejection to identical actual E03 source revision and verified success bytes; bind D10 independent contact and clearance to the exact same coupled nonlinear solve timeline.",
+        "source": [
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/wp04_radial_rejection_observation.py",
+          "tests/test_wp04_radial_rejection_observation.py",
+          "asterion/owned/wp04_d10_qualification.py",
+          "asterion/owned/checkpoint19_wp04_scenarios.py",
+          "tests/test_wp04_d10_qualification.py"
+        ],
+        "verification": "Authored substitutions, withheld and detached timeline probes. No original cohort executed or acceptance gate closed."
       }
     }
   ],
@@ -1688,6 +1736,11 @@
     },
     "connectedSourceCorrections20261211_1227": {
       "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1232": {
+      "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

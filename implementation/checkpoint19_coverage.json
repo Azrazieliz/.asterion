@@ -21443,6 +21443,17 @@
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "note": "Narrow source corrections do not resolve the entire requirement rows. Follow the exact accepted revisions and independent verification route; runtime qualification is separate."
+    },
+    "connectedSourceCorrections20261211_1232": {
+      "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
+      "sourceComplete": false,
+      "remainingPartial": {
+        "requirements": 85,
+        "architectureDecisions": 80,
+        "annexA": 78
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "note": "Narrow connected corrections with authored checks update the source frontier. No whole normative row or device gate is closed by this batch."
     }
   },
   "last_remote_preservation": {
