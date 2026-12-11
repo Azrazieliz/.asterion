@@ -335,7 +335,7 @@ final class NativeResultPane {
     void close(){
         if(!open)return;
         open=false;
-        for(Slot slot:slots){slot.pause();slot.clearFrame();}
+        for(Slot slot:slots){slot.closePixelDialog();slot.pause();slot.clearFrame();}
         if(dialog!=null&&dialog.isShowing())dialog.dismiss();
         dismissed.run();
     }
@@ -344,7 +344,7 @@ final class NativeResultPane {
     private void syncPeer(Slot source,Runnable done){
         if(!open||!compareVisible||linked==null||!linked.isChecked()||slots.size()!=2||!source.playable){done.run();return;}
         Slot peer=slots.get(0)==source?slots.get(1):slots.get(0);
-        if(peer.presentation==null||!peer.playable||peer.duration<=0||peer==playing){done.run();return;}
+        if(peer.presentation==null||!peer.playable||peer.duration<=0||peer==playing||peer.pixelDialog!=null){done.run();return;}
         peer.nextWaveOrigin=null;peer.position=Math.max(0,Math.min(peer.duration-1,source.position));peer.updateClock();
         if(peer.audible){done.run();return;}
         peer.draw(false,done);
@@ -413,7 +413,8 @@ final class NativeResultPane {
         final Runnable next=()->pump();
         double yaw=0,pitch=0,zoom=1,clipStart=0;
         long duration=0,position=0,anchorTime,anchorPosition;
-        int generation=0,animation=-1;
+        int generation=0,displayedGeneration=-1,animation=-1;
+        AlertDialog pixelDialog;
         boolean mesh,playable,audible,dragging,sectionDragging;
         JSONObject currentHandle,presentation,displayedRequest;
         long displayedTime;
@@ -558,7 +559,11 @@ final class NativeResultPane {
             sliceControls.setVisibility("cross-section".equals(mode)?View.VISIBLE:View.GONE);
             uvChoice.setVisibility("uv".equals(mode)&&!uvSets.isEmpty()?View.VISIBLE:View.GONE);
         }
-        void clearFrame(){view.setImageDrawable(null);displayedRequest=null;if(frame!=null){frame.recycle();frame=null;}}
+        void closePixelDialog(){
+            AlertDialog form=pixelDialog;pixelDialog=null;
+            if(form!=null)form.dismiss();
+        }
+        void clearFrame(){view.setImageDrawable(null);displayedRequest=null;displayedGeneration=-1;if(frame!=null){frame.recycle();frame=null;}}
         void pause(){
             ui.removeCallbacks(next);
             if(playing==this){playing=null;play.setText("Play");generation++;}
@@ -579,7 +584,7 @@ final class NativeResultPane {
         }
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
-            pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
+            closePixelDialog();pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
             pickCoordinates.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");pickedMaterial.setVisibility(View.GONE);orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
@@ -889,8 +894,8 @@ final class NativeResultPane {
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
         }
         void selectFramePixel(){
-            if(!open||displayedRequest==null||presentation==null||!(mesh||presentation.optBoolean("image")))return;
-            pause();
+            if(!open||pixelDialog!=null||displayedRequest==null||presentation==null||!(mesh||presentation.optBoolean("image")))return;
+            pause();final boolean refreshOnCancel=displayedGeneration!=generation;
             // The modal operates on the bitmap already on screen. Retire queued renders
             // so neither animation ticks nor a pending camera projection can replace it.
             final int parked=++generation;final JSONObject pinnedFrame=displayedRequest;
@@ -907,9 +912,14 @@ final class NativeResultPane {
             }
             AlertDialog form=new AlertDialog.Builder(context).setTitle("Inspect a displayed native pixel")
                 .setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Inspect",null).create();
+            form.setOnDismissListener(d->{
+                if(pixelDialog!=form)return;
+                pixelDialog=null;
+                if(open&&refreshOnCancel&&generation==parked&&displayedRequest==pinnedFrame)draw();
+            });
             form.setOnShowListener(d->form.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 if(!open||generation!=parked||displayedRequest!=pinnedFrame){
-                    form.dismiss();
+                    closePixelDialog();
                     if(open)selectedTarget.setText("The displayed frame changed. Open pixel inspection again.");
                     return;
                 }
@@ -922,9 +932,9 @@ final class NativeResultPane {
                         fields[i].requestFocus();return;
                     }
                 }
-                form.dismiss();pickDisplayedPixel(pixel[0]+.5,pixel[1]+.5);
+                closePixelDialog();pickDisplayedPixel(pixel[0]+.5,pixel[1]+.5);
             }));
-            form.show();
+            pixelDialog=form;form.show();
         }
         void pick(float x,float y){
             if(!open||displayedRequest==null||presentation==null||!(mesh||presentation.optBoolean("image")))return;
@@ -1518,7 +1528,7 @@ final class NativeResultPane {
         }
         void draw(){draw(true,()->{});}
         void draw(boolean primary,Runnable completed){
-            if(!open||currentHandle==null||presentation==null){completed.run();return;}
+            if(!open||currentHandle==null||presentation==null||pixelDialog!=null){completed.run();return;}
             if(audible){wave.invalidate();if(primary)syncPeer(this,completed);else completed.run();return;}
             final JSONObject handle=currentHandle;final int g=++generation;final double y=yaw,p=pitch,z=zoom,start=clipStart;
             final int anim=animation;final long at=position;final boolean timed=playable&&!audible&&!mesh, isMesh=mesh;
@@ -1537,7 +1547,7 @@ final class NativeResultPane {
                 Bitmap bitmap=Bitmap.createBitmap(pixels,W,H,Bitmap.Config.ARGB_8888);
                 ui.post(()->{
                     if(open&&g==generation){
-                        clearFrame();frame=bitmap;displayedRequest=q;displayedTime=at;view.setImageBitmap(bitmap);
+                        clearFrame();frame=bitmap;displayedRequest=q;displayedGeneration=g;displayedTime=at;view.setImageBitmap(bitmap);
                         pickCoordinates.setVisibility(isMesh||presentation.optBoolean("image")?View.VISIBLE:View.GONE);
                         Runnable finish=()->{if(primary&&open&&g==generation&&playing==this&&!audible)ui.postDelayed(next,30);completed.run();};
                         if(primary)syncPeer(this,finish);else finish.run();
