@@ -46,15 +46,29 @@ def _edit_controls(request):
         displacementMetres=G(request,"/displacementMetres"),fadeDistanceMetres=G(request,"/fadeDistanceMetres"))
 
 
-def _proof(candidate, original_pin):
+def _original_authority(source, grant, handle):
+    return R(candidateDigest=C(grant["candidateDigest"]),editableDigest=G(source,"/editableDigest"),
+        bindingGeometryDigest=G(source,"/bindingGeometryDigest"),
+        attachmentCorrespondenceDigest=G(source,"/attachmentCorrespondenceDigest"),
+        registeredPoseSha256=G(source,"/reconstructionIdentity/registeredPoseSha256"),
+        bareConfigurationSha256=G(source,"/reconstructionIdentity/bareConfigurationSha256"),
+        characterForm=G(source,"/reconstructionIdentity/characterForm"),
+        frame=G(source,"/reconstructionIdentity/frame"),handle=C(handle),evidenceRoot=C(grant["evidenceRoot"]),
+        faceEvidence=G(source,"/faceEvidence"),restDiffuseAuthority=G(source,"/restDiffuseAuthority"),
+        inferredEditRegions=G(source,"/inferredEditRegions"),appearanceCoverage=G(source,"/appearanceCoverage"))
+
+
+def _proof(candidate, original_pin, source, handle):
     original=G(candidate,"/body/original")
     adjustment=G(candidate,"/body/adjustment")
     return Both(Q("eq",G(candidate,"/schema"),C(SLOT_SCHEMA)),
         Q("eq",G(candidate,"/state"),C("retained-owner-adjusted-inferred-body")),
         Q("eq",G(candidate,"/digest"),_digest(G(candidate,"/body"))),
-        Q("eq",G(original,"/candidateDigest"),C(original_pin["candidateDigest"])),
-        *[Q("eq",G(original,"/"+field),C(original_pin[field]))
-          for field in ("bindingGeometryDigest","attachmentCorrespondenceDigest","registeredPoseSha256","bareConfigurationSha256")],
+        # A re-sealed slot is not evidence that its copy of the original
+        # authority matches the immutable source needed for this actual edit.
+        Q("eq",original,_original_authority(source,original_pin,handle)),
+        *[Q("eq",G(adjustment,"/asset/"+field),G(source,"/asset/"+field))
+          for field in ("lengthUnit","units","space","deformation","joints","materials","surfaceConstruction")],
         Q("eq",G(adjustment,"/state"),C("adjusted-inferred-native-body")),
         Q("eq",G(adjustment,"/source/bindingGeometryDigest"),G(original,"/bindingGeometryDigest")),
         Q("eq",G(adjustment,"/source/attachmentCorrespondenceDigest"),G(original,"/attachmentCorrespondenceDigest")),
@@ -97,16 +111,7 @@ def install_publication(assembly, grant, read_original, original_handle, form, c
     entry=V("incoming")
     original=V("original")
     adjustment=V("adjustment")
-    body=R(adjustment=adjustment,controls=G(entry,"/controls"),original=R(
-        candidateDigest=C(grant["candidateDigest"]),editableDigest=G(original,"/editableDigest"),
-        bindingGeometryDigest=G(original,"/bindingGeometryDigest"),
-        attachmentCorrespondenceDigest=G(original,"/attachmentCorrespondenceDigest"),
-        registeredPoseSha256=G(original,"/reconstructionIdentity/registeredPoseSha256"),
-        bareConfigurationSha256=G(original,"/reconstructionIdentity/bareConfigurationSha256"),
-        characterForm=G(original,"/reconstructionIdentity/characterForm"),
-        frame=G(original,"/reconstructionIdentity/frame"),handle=C(original_handle),evidenceRoot=C(grant["evidenceRoot"]),
-        faceEvidence=G(original,"/faceEvidence"),restDiffuseAuthority=G(original,"/restDiffuseAuthority"),
-        inferredEditRegions=G(original,"/inferredEditRegions"),appearanceCoverage=G(original,"/appearanceCoverage")),
+    body=R(adjustment=adjustment,controls=G(entry,"/controls"),original=_original_authority(original,grant,original_handle),
         originalRigUnchanged=C(True),editedShapeIsNotNewObservation=C(True))
     def receipt(snapshot, changed=False):
         return R(complete=C(True),valid=C(True),candidate=snapshot,slot=C(slot),derivedAdjustment=C(changed),
@@ -125,7 +130,8 @@ def install_publication(assembly, grant, read_original, original_handle, form, c
         ("record",Merge(record,R(payload=Merge(G(record,"/payload"),R(adjustment=V("release")))))),
         ("next",Merge(candidate,R(objects=Merge(G(candidate,"/objects"),
             {"op":"object","entries":List(List(C(slot),V("record")))})))),
-    ],Require(_proof(V("release"),grant),receipt(V("next"),True),"actual-owner-edited-inferred-geometry-verifies-and-remains-provisional"))
+    ],Require(_proof(V("release"),grant,original,original_handle),receipt(V("next"),True),
+              "actual-owner-edited-inferred-geometry-verifies-and-remains-provisional"))
     def no_value(row):
         return Merge(row,R(payload=Merge(G(row,"/payload"),R(adjustment=C(None)))))
     role=dict(record=slot,stage=STAGE,read=READ,schema=SLOT_SCHEMA)
@@ -137,7 +143,9 @@ def install_publication(assembly, grant, read_original, original_handle, form, c
             L([("incoming",G(record,"/payload/adjustment"))],Require(
                 Q("eq",no_value(record),no_value(At(G(before,"/objects"),C(slot)))),
                 T(Q("eq",G(candidate,"/revision"),G(before,"/revision")),recompute,
-                    Require(_proof(entry,grant),receipt(candidate),"reopened-byte-backed-checked-inferred-adjustment")),
+                    L([("original",read_original)],
+                        Require(_proof(entry,grant,original,original_handle),receipt(candidate),
+                                "reopened-byte-backed-checked-inferred-adjustment"))),
                 "do-not-replace-adjusted-body-slot-authority-or-original-evidence")),
             receipt(candidate)),"ordinary-profile-edits-preserve-K01-adjustment-reconciliation")
     assembly.program(RECONCILE,Program(checked),ordinary_contract("character","surface-reconcile-inferred-adjustment",
@@ -151,8 +159,8 @@ def install_publication(assembly, grant, read_original, original_handle, form, c
     base=G(value,"/body/original")
     actual=G(value,"/body/adjustment")
     handle=G(published,"/handle")
-    read=L([("published",_read_slot(slot)),("value",G(published,"/value"))],
-        Require(Both(Q("ne",value,empty),_proof(value,grant),
+    read=L([("published",_read_slot(slot)),("value",G(published,"/value")),("original",read_original)],
+        Require(Both(Q("ne",value,empty),_proof(value,grant,original,original_handle),
             Q("eq",G(I("/request"),"/candidateDigest",G(value,"/digest")),G(value,"/digest"))),R(
             state=G(value,"/state"),asset=G(actual,"/asset"),bindingGeometryDigest=_adjusted_geometry(G(value,"/body")),
             attachmentCorrespondenceDigest=_adjusted_attachment(G(value,"/body")),
@@ -170,14 +178,14 @@ def install_publication(assembly, grant, read_original, original_handle, form, c
     assembly.program(READ,Program(read),contract,dependencies=[slot])
 
 
-def install_portable_export(assembly, grant, view):
+def install_portable_export(assembly, grant, view, read_original, original_handle):
     """Export only the exact local signed adjustment, under the original owner's projection budget."""
     slot=assembly.data["retainedInferredReconstructionAdjustment"]["record"]
     published=V("published")
     value=V("value")
     expected=I("/request/candidateDigest")
-    export=L([("published",_read_slot(slot)),("value",G(published,"/value"))],
-        Require(Both(_proof(value,grant),Q("eq",expected,G(value,"/digest"))),
+    export=L([("published",_read_slot(slot)),("value",G(published,"/value")),("original",read_original)],
+        Require(Both(_proof(value,grant,V("original"),original_handle),Q("eq",expected,G(value,"/digest"))),
             {"op":"geometry.complete-character-surface",
                 "request":R(schema=C("asterion.character-export-adjusted-reconstruction/1"),publishedAdjustment=value),
                 "policy":R(originalCandidateDigest=C(grant["candidateDigest"]),adjustmentDigest=expected,view=C(view))},

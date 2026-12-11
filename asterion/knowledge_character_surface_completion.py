@@ -543,7 +543,7 @@ def install_editable_reconstructed_body(assembly, character, authorized):
         assembly.program("character.surface.export-editable-reconstruction",export,
             character_diffuse_view_contract())
         from .knowledge_character_edit_publication import install_portable_export
-        install_portable_export(assembly,grant,spec)
+        install_portable_export(assembly,grant,spec,read,handle)
 
 
 def install_surface_completion(assembly, character, authorized):
