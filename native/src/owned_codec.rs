@@ -1763,7 +1763,8 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     if format=="glb"&&(program["optionalMechanicalExport"]==true||finite_glb){
         let timeline=&input["timeline"];
         if finite_glb{
-            let channels=timeline["channels"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: finite GLB needs original native rotation or translation lanes")?;
+            let channels=timeline["channels"].as_array().filter(|rows|!rows.is_empty())
+                .ok_or("E_TYPE: finite GLB needs original native rotation, translation or component scale lanes")?;
             if !timeline["coordinatePath"].is_null()||timeline["periodic"]!=false||
                 !timeline["cloth"].as_array().is_some_and(Vec::is_empty)||
                 timeline["sourcePins"].as_array().is_none_or(|pins|pins.len()!=channels.len()){
@@ -1772,7 +1773,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             for channel in channels{
                 b.charge(128,c)?;
                 if channel["interpolation"]!="LINEAR"||!matches!((channel["target"]["kind"].as_str(),channel["path"].as_str()),
-                    (Some("joint"),Some("rotation"))|(Some("component"),Some("rotation"|"translation"))){
+                    (Some("joint"),Some("rotation"))|(Some("component"),Some("rotation"|"translation"|"scale"))){
                     return Err("E_TYPE: actual finite observed GLB target kind or interpolation".into());
                 }
             }
@@ -2992,7 +2993,7 @@ mod wp04_glb_source_tests {
         assert!(rejected["artifact"].is_null());
         assert_eq!(original["timeline"]["channels"][0]["times"][1],r(1,3));
         original["timeline"]["channels"][0]["times"][1]=r(1,4);
-        let result=encode(&program,&json!({"media":original}),&mut budget,&cancel).unwrap();
+        let result=encode(&program,&json!({"media":original.clone()}),&mut budget,&cancel).unwrap();
         assert_eq!(result["state"],"available");
         let bytes=result["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter()
             .map(|n|u8::try_from(n.as_u64().unwrap()).unwrap()).collect::<Vec<_>>();
@@ -3006,6 +3007,35 @@ mod wp04_glb_source_tests {
         assert_eq!(binding.reader(|_|opened.blob.as_deref()).read_inverse_bind_matrices().unwrap().next().unwrap()[3],[-1.,0.,0.,1.]);
         let curve=opened.document.animations().next().unwrap().channels().next().unwrap();
         assert_eq!(curve.reader(|_|opened.blob.as_deref()).read_inputs().unwrap().collect::<Vec<_>>(),[0.,0.25,1.]);
+
+        // The independently observed finite E04 component-scale lane is a
+        // standard local TRS lane. Reopen it beside the untouched native rig
+        // rather than dropping it at the finite exporter dispatch.
+        original["components"].as_array_mut().unwrap().push(json!({"id":"lantern",
+            "vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]]}));
+        original["timeline"]["sourcePins"].as_array_mut().unwrap().push(json!({
+            "namespace":"signed-scale-k06","revision":"verified-original","operation":"motion.sample-observed-interval","system":"lantern-scale"}));
+        original["timeline"]["channels"].as_array_mut().unwrap().push(json!({
+            "target":{"kind":"component","id":"lantern"},"path":"scale","interpolation":"LINEAR",
+            "clock":{"timeUnit":"s","encoding":"rational"},"times":[r(0,1),r(1,2),r(1,1)],
+            "samples":[[1.,1.,1.],[1.5,0.75,1.25],[1.25,1.,1.5]]}));
+        let encoded=encode(&program,&json!({"media":original.clone()}),&mut budget,&cancel).unwrap();
+        assert_eq!(encoded["state"],"available");
+        let binary=encoded["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter()
+            .map(|n|u8::try_from(n.as_u64().unwrap()).unwrap()).collect::<Vec<_>>();
+        let scene=gltf::Gltf::from_slice(&binary).unwrap();
+        let animation=scene.document.animations().next().unwrap();
+        assert_eq!(animation.channels().count(),2);
+        let scaled=animation.channels().find(|lane|lane.target().node().name()==Some("lantern")).unwrap();
+        assert_eq!(scaled.target().property(),gltf::animation::Property::Scale);
+        let reader=scaled.reader(|_|scene.blob.as_deref());
+        assert_eq!(reader.read_inputs().unwrap().collect::<Vec<_>>(),[0.,0.5,1.]);
+        let Some(gltf::animation::util::ReadOutputs::Scales(values))=reader.read_outputs()else{panic!("actual reopened local scale accessor");};
+        assert_eq!(values.collect::<Vec<_>>(),[[1.,1.,1.],[1.5,0.75,1.25],[1.25,1.,1.5]]);
+        original["timeline"]["channels"][1]["times"][1]=r(1,3);
+        let fractional=encode(&program,&json!({"media":original}),&mut budget,&cancel).unwrap();
+        assert_eq!(fractional["state"],"unavailable");
+        assert!(fractional["artifact"].is_null());
     }
 
     #[test]

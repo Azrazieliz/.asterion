@@ -102,10 +102,10 @@ def _signed_fidelity(document):
     return result
 
 
-def _signed_export(reader, operation, budget):
+def _signed_export(reader, operation, budget, *, expected_profile="E04"):
     report=reader.report()
-    if report["authority"]!="authorized-for-observation" or report["profile"]!="E04":
-        _fail("D19 signed replacement must open the actual host-trusted E04 revision")
+    if report["authority"]!="authorized-for-observation" or report["profile"]!=expected_profile:
+        _fail("Signed replacement must open the actual host-trusted source revision", profile=expected_profile)
     current=reader.selected
     info=current.info
     if operation not in info["exports"]:

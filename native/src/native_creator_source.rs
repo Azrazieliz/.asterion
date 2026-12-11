@@ -887,14 +887,20 @@ impl NativeSession{
                 return Err("E_STALE: actual native acquisition did not construct this exact approved objective".into());
             }
             let mut native=outcome["nativeCandidate"].clone();import_acquired_spans(&mut native,work,b)?;
-            state["sourceEvidence"]=native["architectureAcquisition"]["sourceEvidence"].clone();
-            state["fitting"]=native["architectureAcquisition"]["reconstruction"].clone();state["fittingReceipt"]=native["architectureAcquisition"]["reconstructionReceipt"].clone();
-            self.creator_reconstruction_consumed(&native,state.get("fitting"),&state["sourceEvidence"],b)?;
-            state["productionReceipt"]=json!({"acquisitionJob":job,"requestDigest":outcome["requestDigest"]});
+            let evidence=&native["architectureAcquisition"]["sourceEvidence"];
+            let fitting=&native["architectureAcquisition"]["reconstruction"];
+            self.creator_reconstruction_consumed(&native,Some(fitting),evidence,b)?;
+            Digest::from_str(operative::field(&outcome,"requestDigest")?)?;
+            let mut receipt=json!({"acquisitionJob":job,"requestDigest":outcome["requestDigest"]});
             if let Some(pin)=outcome["e08LineageCommitment"].as_str(){
                 Digest::from_str(pin)?;
-                state["productionReceipt"]["e08LineageCommitment"]=json!(pin);
+                receipt["e08LineageCommitment"]=json!(pin);
             }
+            // Publish the exact occurrence projection and its validated
+            // handoff pin together in the next signed Creator checkpoint.
+            state["productionReceipt"]=receipt;
+            state["sourceEvidence"]=evidence.clone();state["fitting"]=fitting.clone();
+            state["fittingReceipt"]=native["architectureAcquisition"]["reconstructionReceipt"].clone();
             native
         }else{
             let profile=self.creator_profile(b)?;let operation=operative::field(&request,"operation")?;

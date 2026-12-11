@@ -122,6 +122,43 @@ fn observed_sources(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     }Ok(Value::Array(result))
 }
 fn learnable_phase(phase:&str)->bool{matches!(phase,"construction"|"fitting"|"assembly"|"materialization"|"retained")}
+fn validate_observed_originals(state:&Value,allowed:&BTreeSet<&str>,protected:&Value,b:&mut Budget<'_>)->Result<()> {
+    let acquired=state["request"]["acquisitionJob"].as_str();
+    for row in state["sourceEvidence"].as_array().into_iter().flatten(){
+        b.branch()?;let root=operative::field(row,"root")?;Digest::from_str(root)?;
+        let occurrence=&row["provenance"]["nativeAcquisition"];
+        if acquired.is_none()||occurrence.is_null(){
+            if !allowed.contains(root){return Err("E_EVIDENCE: an observed Creator source has no pre-execution memory assignment".into());}
+            continue;
+        }
+        let receipt=&state["productionReceipt"];let pin=operative::field(receipt,"requestDigest")?;Digest::from_str(pin)?;
+        if receipt["acquisitionJob"].as_str()!=acquired||
+            state["request"]["expectedAcquisitionRequest"].as_str().is_some_and(|expected|expected!=pin)||
+            row["sha256"]!=root||!occurrence["corpus"].is_object()||occurrence["ordinal"].as_u64().is_none()||
+            !matches!(occurrence["partition"].as_str(),Some("construction"|"character-metric"))||
+            occurrence["groups"]!=row["groups"]{
+            return Err("E_INTEGRITY: Creator acquired occurrence is outside its authenticated production handoff".into());
+        }
+        let withheld=protected.as_array().ok_or("E_EVIDENCE: actual protected Creator groups")?;
+        let cohorts=occurrence["groups"].as_array().ok_or("E_EVIDENCE: actual acquired occurrence source groups")?;
+        for cohort in cohorts{for excluded in withheld{b.branch()?;if cohort==excluded{
+            return Err("E_PERMISSION: a protected original cannot enter Creator operational memory".into());
+        }}}
+        let sources=occurrence["sources"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=4096)
+            .ok_or("E_EVIDENCE: exact acquired original occurrence scope")?;
+        let mut original_count=0usize;let mut has_sample=false;
+        for value in sources{
+            b.branch()?;let source=value.as_str().ok_or("E_EVIDENCE: actual acquired original root")?;Digest::from_str(source)?;
+            if source==root{has_sample=true;continue;}
+            if !allowed.contains(source){return Err("E_PERMISSION: acquired original lacks its preassigned memory grant".into());}
+            original_count+=1;
+        }
+        // The acquired sample digest is a construction commitment, never
+        // another consented photograph, record or audio source.
+        if !has_sample||original_count==0{return Err("E_EVIDENCE: acquired sample lacks an exact consented underlying original".into());}
+    }
+    Ok(())
+}
 fn error_class(error:Option<&str>)->Option<String>{error.map(|message|message.split(':').next().unwrap_or("unclassified-runtime-failure").chars().take(128).collect())}
 
 fn capture_reserve(configuration:&Value)->Result<(u64,u64,u64)>{
@@ -342,18 +379,19 @@ impl NativeSession{
                 return Err("E_STALE: preassigned Creator original identity or rights changed".into());
             }
         }
-        let mut learning=learnable_phase(phase)&&assignment["requestRights"]["learn"]==true&&evidence.values().all(|row|row.rights["learn"]==true);
+        let acquired=state["request"]["acquisitionJob"].is_string();
+        // Generic corpus preparation binds the selected original occurrences,
+        // not every sample consumed by a preceding numerical fit. Preserve
+        // this operational audit without supplying its payload to evolution.
+        let learning=!acquired&&learnable_phase(phase)&&assignment["requestRights"]["learn"]==true&&evidence.values().all(|row|row.rights["learn"]==true);
         if learnable_phase(phase){
             let allowed=evidence.values().map(|row|row.source_digest.as_str()).collect::<BTreeSet<_>>();
-            for row in state["sourceEvidence"].as_array().into_iter().flatten(){
-                let original=row["root"].as_str().ok_or("E_EVIDENCE: actual observed Creator source root")?;
-                if !allowed.contains(original){return Err("E_EVIDENCE: an observed Creator source has no pre-execution memory assignment".into());}
-            }
-        }else{learning=false;}
+            validate_observed_originals(state,&allowed,&configuration["protectedGroups"],b)?;
+        }
         let resource=before.get("outcomeResources").ok_or("E_INTEGRITY: actual Creator stage counters were not checkpointed")?;
-        let observation=snapshot(state,phase,true,b)?;let counters=counters(&before["resources"],resource)?;
+        let observation=snapshot(state,phase,!acquired,b)?;let counters=counters(&before["resources"],resource)?;
         let mut observed_operations=BTreeSet::new();
-        if learnable_phase(phase){
+        if !acquired&&learnable_phase(phase){
             for(field,receipt)in [("fittingOperation","fittingReceipt"),("productionOperation","productionReceipt"),("discoveryOperation","discoveryReceipt")]{
                 let key=format!("{receipt}Digest");
                 if state[receipt].is_object()&&observation[&key]!=before["observed"][&key]{
@@ -461,6 +499,20 @@ impl NativeSession{
 
 #[cfg(test)]mod future_creator_experience{
     use super::*;
+    #[test]fn acquired_prepared_sample_can_retain_only_exact_consent_bearing_originals(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let sample="aa".repeat(32);let original="bb".repeat(32);let replaced="cc".repeat(32);
+        let pin="dd".repeat(32);
+        let mut state=json!({"request":{"acquisitionJob":"actual","expectedAcquisitionRequest":pin},
+            "productionReceipt":{"acquisitionJob":"actual","requestDigest":pin},"sourceEvidence":[
+                {"root":sample,"sha256":sample,"groups":["work"],"provenance":{"nativeAcquisition":{
+                    "corpus":{"indexDigest":pin},"ordinal":0,"partition":"construction","groups":["work"],"sources":[sample,original]}}}]});
+        let allowed=BTreeSet::from([original.as_str()]);
+        assert!(validate_observed_originals(&state,&allowed,&json!([]),&mut b).is_ok());
+        assert!(validate_observed_originals(&state,&allowed,&json!(["work"]),&mut b).is_err());
+        state["sourceEvidence"][0]["provenance"]["nativeAcquisition"]["sources"][1]=json!(replaced);
+        assert!(validate_observed_originals(&state,&allowed,&json!([]),&mut b).is_err());
+    }
     #[test]fn protected_review_and_test_phases_never_enter_candidate_learning(){
         for phase in ["inspection","verification","succession","review","publication","registration"]{assert!(!learnable_phase(phase));}
         for phase in ["construction","fitting","assembly","materialization"]{assert!(learnable_phase(phase));}

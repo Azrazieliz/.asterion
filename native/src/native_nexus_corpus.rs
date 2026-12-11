@@ -136,13 +136,15 @@ fn index_digest(session:&NativeSession,state:&mut Value,b:&mut Budget<'_>)->Resu
 /// A native original metadata page is content addressed by exactly the
 /// canonical bytes being staged. The retained cursor can advance only
 /// after the bounded, immutable, no-clobber page has reached durable storage.
-fn persist_index_page(work:&Work,page:&Value,maximum:u64,b:&mut Budget<'_>)->Result<String>{
+fn persist_index_page<'work>(work:&'work Work,page:&Value,maximum:u64,b:&mut Budget<'_>)
+    ->Result<(String,super::super::learning_cycle::WorkGrowth<'work>)>{
     let extent=operative::canonical_count_metered(page,&mut |work|b.charge(work,0))?;
     if extent==0||extent>maximum||extent>b.limits.memory_bytes/8{
         return Err("E_RESOURCE_EXHAUSTED: reduce Nexus metadata page size before starting this index".into());
     }
     b.charge(extent.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: exact Nexus page encoding work")?,0)?;
-    work.admit_growth(extent,b)?;
+    let mut census=work.observe_growth(b)?;
+    census.admit_stage(extent,2)?;
     input_store::retain_output(b,extent)?;
     let mut staged=tempfile::NamedTempFile::new_in(&work.root)?;
     let digest={
@@ -151,8 +153,10 @@ fn persist_index_page(work:&Work,page:&Value,maximum:u64,b:&mut Budget<'_>)->Res
         std::io::Write::flush(&mut writer)?;
         digest
     };
-    super::super::learning_cycle::persist_work_envelope(staged,&work.root.join(format!("corpus-page-{digest}.json")),extent,b)?;
-    Ok(digest)
+    let created=super::super::learning_cycle::persist_work_envelope(staged,
+        &work.root.join(format!("corpus-page-{digest}.json")),extent,b)?;
+    census.installed_page(extent,created)?;
+    Ok((digest,census))
 }
 
 fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value,String)>{let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
@@ -539,6 +543,7 @@ impl NativeSession{
         let identity=index_identity(declared)?;
         if current.as_ref().is_some_and(|state|state["identity"]!=identity||state["baseline"]!=self.source.revision()||state["schema"]!="asterion.nexus-acquisition-index-state/1"){return Err("E_REBASE_REQUIRED: immutable Nexus index source or recipe changed".into());}
         let mut state=if let Some(current)=current{current}else if operation=="index-start"{json!({"schema":"asterion.nexus-acquisition-index-state/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"identity":identity,"count":declared["count"],"pageSize":declared["pageSize"],"nextOrdinal":0,"pages":[],"complete":false,"sequence":0})}else{return Err("E_PENDING: start the actual Nexus metadata index first".into());};
+        let mut growth=None;
         if operation=="index-page"{
             if state["complete"]==true{return Err("E_CONFLICT: sealed corpus index cannot accept more pages".into());}let first=q["first"].as_u64().ok_or("E_TYPE: exact metadata page ordinal")?;let size=declared["pageSize"].as_u64().ok_or("E_TYPE: metadata page size")?;
             let count=declared["count"].as_u64().ok_or("E_TYPE: metadata corpus count")?;let assets=q["assets"].as_array().ok_or("E_TYPE: actual Nexus snapshot metadata rows")?;
@@ -562,7 +567,8 @@ impl NativeSession{
                 .ok_or("E_RESOURCE_EXHAUSTED: exact Nexus page and canonical staging workspace")?;
             let _retained=self.reserve_external(held)?;
             let maximum=configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: source metadata page storage")?;
-            let digest=persist_index_page(&work,&page,maximum,b)?;
+            let (digest,census)=persist_index_page(&work,&page,maximum,b)?;
+            growth=Some(census);
             drop(page);drop(_retained);
             state["pages"].as_array_mut().ok_or("E_INTEGRITY: metadata index page list")?.push(json!(digest));state["nextOrdinal"]=json!(first+assets.len()as u64);
         }else if operation=="index-seal"{
@@ -573,7 +579,9 @@ impl NativeSession{
             state["complete"]=json!(true);
         }
         else if !matches!(operation,"index-start"|"index-status"){return Err("E_UNSUPPORTED: Nexus metadata index operation".into());}
-        if operation=="index-page"||operation=="index-seal"||operation=="index-start"&&!existed{work.save(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: actual metadata index owner")?,configuration,b)?;}
+        if operation=="index-page"||operation=="index-seal"||operation=="index-start"&&!existed{
+            work.save_with_growth(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: actual metadata index owner")?,growth,b)?;
+        }
         let digest=if state["complete"]==true{Some(index_digest(self,&mut state,b)?)}else{None};
         let result=json!({"protocol":"asterion.nexus-acquisition-index/1","corpus":name,"source":declared["source"],"nextOrdinal":state["nextOrdinal"],"count":state["count"],"pageSize":state["pageSize"],"complete":state["complete"],"indexDigest":digest,"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
     }
@@ -831,9 +839,18 @@ mod future_source_and_recovery_cases{
         let target=work.root.join(format!("corpus-page-{expected}.json"));
         assert!(persist_index_page(&work,&page,bytes.len()as u64-1,&mut budget).is_err());
         assert!(!target.exists());
-        assert_eq!(persist_index_page(&work,&page,bytes.len()as u64,&mut budget)?,expected);
+        let (digest,first)=persist_index_page(&work,&page,bytes.len()as u64,&mut budget)?;
+        assert_eq!(digest,expected);
         assert_eq!(std::fs::read(&target)?,bytes);
-        assert_eq!(persist_index_page(&work,&page,bytes.len()as u64,&mut budget)?,expected);
+        let (digest,retry)=persist_index_page(&work,&page,bytes.len()as u64,&mut budget)?;
+        assert_eq!(digest,expected);
+        let real=work.storage_footprint(&mut budget)?;
+        let remaining=work.storage-real.bytes;
+        // First installation counts the unique page; a no-clobber retry
+        // does not add another row. Both admit exactly the same next growth.
+        first.admit_stage(remaining,0)?;retry.admit_stage(remaining,0)?;
+        assert!(first.admit_stage(remaining+1,0).is_err());
+        assert!(retry.admit_stage(remaining+1,0).is_err());
         let mut changed=bytes;changed[0]^=1;std::fs::write(&target,&changed)?;
         assert!(persist_index_page(&work,&page,changed.len()as u64,&mut budget).is_err());
         assert_eq!(std::fs::read(&target)?,changed);

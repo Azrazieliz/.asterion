@@ -319,7 +319,10 @@ async function rasterCorrection(card,item,capability,box,expanded){
   preserveTransparency.type="checkbox";preserveTransparency.checked=true;
   alphaLabel.append(preserveTransparency,document.createTextNode(" Keep original transparency"));
   const alphaSupported=()=>capability.choices[Number(producer.value)]?.supportsPreserveSourceAlpha===true;
-  producer.onchange=()=>{alphaLabel.hidden=!alphaSupported();};producer.onchange();
+  const acquiredFeature=el("input");acquiredFeature.type="text";acquiredFeature.maxLength=128;
+  const featureLabel=el("label","Narrow to a named feature (optional)");featureLabel.append(acquiredFeature);
+  const featureSupported=()=>capability.choices[Number(producer.value)]?.supportsAcquiredFeature===true;
+  producer.onchange=()=>{alphaLabel.hidden=!alphaSupported();featureLabel.hidden=!featureSupported();};producer.onchange();
   const coordinates=el("div",null,"view-controls"),axis=(label,extent)=>{
     const row=el("label",label),input=el("input");input.type="number";input.min=0;input.max=extent-1;input.step=1;
     row.append(input);coordinates.append(row);return input;
@@ -348,12 +351,15 @@ async function rasterCorrection(card,item,capability,box,expanded){
   const apply=button("Correct selected region",async ()=>{
     if(busy||!ready)return;const point=readPoint(),radiusPixels=readRadius(),requested=instruction.value.trim(),choice=capability.choices[Number(producer.value)];
     if(!point||!requested||!choice){note.textContent="Select a valid image column and row, then specify the change.";return;}
+    const feature=featureSupported()?acquiredFeature.value.trim():"";
+    if(new TextEncoder().encode(feature).length>128){note.textContent="Use a shorter feature name.";return;}
     busy=true;refresh();
     try{const result=await rpc("nativeResultCorrection",{...pin,operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
-      point,radius:radiusPixels,instruction:requested,
+      point,radius:radiusPixels,instruction:requested,...(feature?{acquiredFeature:feature}:{}),
       ...(choice.supportsPreserveSourceAlpha===true?{preserveSourceAlpha:preserveTransparency.checked}:{})}),receipt=result.correction;
       if(receipt?.source!==card.id||receipt.resource!==resource||receipt.point?.length!==2||
-         receipt.point[0]!==point[0]||receipt.point[1]!==point[1]||receipt.radius!==radiusPixels||receipt.canonicalPublication!==false)
+         receipt.point[0]!==point[0]||receipt.point[1]!==point[1]||receipt.radius!==radiusPixels||receipt.canonicalPublication!==false||
+         (feature&&(receipt.localization!=="acquired-feature"||receipt.acquiredFeature!==feature)))
         throw Error("The returned native correction does not bind the selected source and region.");
       close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected candidate"));
       box.append(comparison);
@@ -363,7 +369,7 @@ async function rasterCorrection(card,item,capability,box,expanded){
     }catch(problem){busy=false;refresh();error(problem);}
   },"primary");
   const refresh=()=>{
-    for(const node of [apply,column,row,center,radius,producer,instruction,preserveTransparency])node.disabled=!ready||busy;
+    for(const node of [apply,column,row,center,radius,producer,instruction,preserveTransparency,acquiredFeature])node.disabled=!ready||busy;
     update();
   };
   image.onload=()=>{ready=image.naturalWidth===width&&image.naturalHeight===height;
@@ -373,7 +379,7 @@ async function rasterCorrection(card,item,capability,box,expanded){
   image.onerror=()=>{ready=false;note.textContent="The retained source image could not be read.";refresh();};
   const controls=el("div",null,"actions");controls.append(apply,button("Close",()=>{if(!busy)close();}));
   dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});
-  panel.append(el("h2","Localized raster correction"),stage,note,coordinates,producer,radius,amount,instruction,alphaLabel,
+  panel.append(el("h2","Localized raster correction"),stage,note,coordinates,producer,radius,amount,instruction,featureLabel,alphaLabel,
     el("p","The original result remains unchanged. Native protection applies to decoded samples outside the selected region, not an asserted structural identity guarantee.","caption"),controls);
   dialog.append(panel);document.body.append(dialog);refresh();image.src=mediaURL(item,card);dialog.showModal();
 }

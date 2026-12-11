@@ -73,6 +73,7 @@ impl RuntimePair<'_>{
     }
 }
 pub(super) fn check_runtime_pair_coverage(plan:&Value,release:&operative::evolution::ReleasePolicy,b:&mut Budget<'_>)->Result<()>{
+    validate_d18_pair_scope(plan,b)?;
     let mut arms=BTreeMap::<(&str,&str),[BTreeSet<&str>;2]>::new();
     let mut scales=BTreeMap::<(&str,&str),(&str,u64)>::new();
     for phase in ["development","sealed"]{
@@ -407,6 +408,12 @@ fn validate_retained_pair(plan:&Value,state:&Value,case:&Value,result:&Value,sea
     for field in ["baselineResultDigest","candidateResultDigest"]{
         Digest::from_str(operative::field(result,field)?)?;
     }
+    if let Some(role)=d18_case(case)?{
+        if result["d18Alternative"]["case"]!=role||!result["d18Alternative"]["passed"].is_boolean()||
+            result["d18Alternative"]["passed"]!=result["exactResults"][D18_EXACT]{
+            return Err("E_EVIDENCE: retained D18 native paired guard differs from its exact release observation".into());
+        }
+    }
     if let Some(role)=worked_d17::case_role(case)?{
         if !sealed||result["workedD17"]["caseRole"]!=role||
             result["workedD17"]["independentlyEstablished"]!=result["exactResults"][worked_d17::WORKED_CHECK]||
@@ -451,6 +458,99 @@ fn append_completed_pair(case:&Value,result:&Value,observations:&mut Vec<Value>)
     }
     Ok(())
 }
+const D18_EXACT:&str="native-d18-alternative-projector";
+const D18_OPERATION:&str="creator.contact.project-affine-rows";
+const D18_STABLE:&str="rank-aware-row-basis";
+const D18_FAST:&str="guarded-schur-cholesky";
+fn d18_case(case:&Value)->Result<Option<&str>>{
+    match case.get("d18ProjectorCase"){
+        None=>Ok(None),
+        Some(value)=>value.as_str().filter(|v|matches!(*v,"near-singular"|"guarded-well-conditioned"))
+            .map(Some).ok_or_else(||"E_EVIDENCE: exact independent D18 alternative projector scope".into())
+    }
+}
+fn validate_d18_pair_scope(plan:&Value,b:&mut Budget<'_>)->Result<()>{
+    let keys=plan["releasePolicy"]["exact_checks"].as_array().ok_or("E_TYPE: actual native exact release instruments")?;
+    let named=keys.iter().any(|key|key==D18_EXACT);
+    let mut near=0;let mut orders=[BTreeSet::new(),BTreeSet::new()];
+    let mut speed=None;
+    for phase in ["development","sealed"]{
+        for case in plan[phase]["cases"].as_array().ok_or("E_EVIDENCE: exact scoped D18 plan cases")?{
+            let Some(role)=d18_case(case)?else{continue;};
+            b.branch()?;
+            if !named||case["operation"]!=D18_OPERATION||case.get("workedD17Case").is_some()||
+                case.get("candidateDomainRejection").is_some()||case.get("projectionOptimality").is_some(){
+                return Err("E_EVIDENCE: D18 paired check does not belong to the independently enrolled actual projector".into());
+            }
+            let expected=json!({"matrix":"/matrix","rightHand":"/rightHand","solution":"/invocation/result/solution",
+                "outcome":"/invocation/result/state","branch":"/invocation/result/branch","acceptedOutcome":"solved",
+                "rejectedOutcome":"unresolved-inconsistent-at-guarded-rank","requiredBranch":D18_STABLE,
+                "relativeDeterminantBoundary":1e-10,"maximumPositionError":1e-4});
+            if case["rankBoundary"]!=expected{
+                return Err("E_EVIDENCE: D18 uses its independent exact position and actual branch observers".into());
+            }
+            if role=="near-singular"{
+                if case.get("runtimePair").is_some(){return Err("E_EVIDENCE: D18 near-singular fallback cannot supply the guarded fast timing stratum".into());}
+                if phase=="sealed"{near+=1;}
+            }else{
+                let pair=frozen_runtime_pair(case)?.ok_or("E_EVIDENCE: D18 guarded improvement needs actual matched timing")?;
+                if speed.replace((pair.metric,pair.stratum)).is_some_and(|prior|prior!=(pair.metric,pair.stratum)){
+                    return Err("E_EVIDENCE: D18 guard timings must enter one independently prescribed protected speed stratum".into());
+                }
+                if phase=="sealed"{orders[if pair.baseline_first{0}else{1}].insert(operative::field(case,"independentGroup")?);}
+            }
+        }
+    }
+    if named&&(near==0||orders.iter().any(BTreeSet::is_empty)||!orders[0].is_disjoint(&orders[1])){
+        return Err("E_EVIDENCE: D18 release requires sealed near-singular fallback and guarded timing in both orders".into());
+    }
+    Ok(())
+}
+fn d18_independent_pair(role:&str,common:&Value,left:&Value,right:&Value,scope:&Value,b:&mut Budget<'_>)->Result<Value>{
+    b.charge(768,0)?;
+    let near=role=="near-singular";
+    let actual_matrix=projection_path(common,scope,"matrix")?;
+    let actual_right=projection_path(common,scope,"rightHand")?;
+    if !common["weightMatrix"].is_null(){return Err("E_EVIDENCE: D18 worked projector cohort is unweighted".into());}
+    let mut exact_input=actual_matrix==&json!([[1.0,-1.0],[1.0,-0.99999999]])&&actual_right==&json!([0.0,1e-9]);
+    let mut condition=false;
+    let (old,new)={
+        let mut candidate_scope=scope.clone();
+        if !near{candidate_scope["requiredBranch"]=json!(D18_FAST);}
+        (rank_boundary(common,left,scope,b)?,rank_boundary(common,right,&candidate_scope,b)?)
+    };
+    if !near{
+        let field=|i:usize,j:usize|finite(&actual_matrix[i][j]);
+        let rows=[[field(0,0)?,field(0,1)?],[field(1,0)?,field(1,1)?]];
+        // Exact integer products/sums in this finite worked scope; independently
+        // certify that the reported floating bounds enclose the Gram operator.
+        exact_input=rows.iter().flatten().all(|v|v.fract()==0.&&v.abs()<=4096.);
+        if exact_input{
+            let gram=|a:[f64;2],z:[f64;2]|a[0]*z[0]+a[1]*z[1];
+            let(a,d,c)=(gram(rows[0],rows[0]),gram(rows[1],rows[1]),gram(rows[0],rows[1]));
+            let report=&right["invocation"]["result"]["conditionWitness"];
+            if report["method"]=="outward-gershgorin"&&report["minimumGramReciprocalCondition"]==json!(1e-3){
+                let lo=finite(&report["gramEigenLower"])?;let hi=finite(&report["gramEigenUpper"])?;
+                let edge=Enclosure::point(c).multiply(Enclosure::point(c))?;
+                let psd=|x:Enclosure,y:Enclosure|->Result<bool>{
+                    Ok(x.lo>=0.&&y.lo>=0.&&x.multiply(y)?.subtract(edge)?.lo>=0.)
+                };
+                condition=lo>hi*1e-3&&hi>0.&&
+                    psd(Enclosure::point(a).subtract(Enclosure::point(lo))?,
+                        Enclosure::point(d).subtract(Enclosure::point(lo))?)?&&
+                    psd(Enclosure::point(hi).subtract(Enclosure::point(a))?,
+                        Enclosure::point(hi).subtract(Enclosure::point(d))?)?;
+            }
+        }
+    }else{
+        condition=right["invocation"]["result"]["conditionWitness"].is_null();
+    }
+    let passed=exact_input&&condition&&left["invocation"]["validatedPure"]==true&&right["invocation"]["validatedPure"]==true&&
+        old["nativeRankBoundaryEstablished"]==true&&new["nativeRankBoundaryEstablished"]==true&&
+        old["classification"]=="above-frozen-rank-boundary"&&new["classification"]=="above-frozen-rank-boundary";
+    Ok(json!({"case":role,"baseline":old,"candidate":new,"independentlyCertifiedGuardOrFallback":condition,"passed":passed}))
+}
+
 const NATIVE_EXACT_SCOPES:[(&str,&str);3]=[
     ("native-weighted-projection-optimality","projectionOptimality"),
     ("native-rank-boundary","rankBoundary"),
@@ -458,6 +558,7 @@ const NATIVE_EXACT_SCOPES:[(&str,&str);3]=[
 ];
 fn assigned_exact(case:&Value,key:&str)->bool{
     if key==worked_d17::WORKED_CHECK{return case.get("workedD17Case").is_some();}
+    if key==D18_EXACT{return case.get("d18ProjectorCase").is_some();}
     if key=="native-weighted-projection-optimality"&&case["workedD17Case"]=="conflict"{return false;}
     NATIVE_EXACT_SCOPES.iter().find(|(k,_)|*k==key)
         .is_none_or(|(_,selector)|case.get(*selector).is_some())
@@ -618,13 +719,17 @@ impl NativeSession{
             json!({"baseline":projection_optimality(&common,&left,scope,b)?,
                 "candidate":projection_optimality(&common,&right,scope,b)?})
         }else{Value::Null};
-        let boundary=if let Some(scope)=case.get("rankBoundary"){
+        let d18=d18_case(case)?.map(|role|d18_independent_pair(role,&common,&left,&right,&case["rankBoundary"],b)).transpose()?;
+        let boundary=if let Some(pair)=&d18{
+            json!({"baseline":pair["baseline"],"candidate":pair["candidate"]})
+        }else if let Some(scope)=case.get("rankBoundary"){
             json!({"baseline":rank_boundary(&common,&left,scope,b)?,"candidate":rank_boundary(&common,&right,scope,b)?})
         }else{Value::Null};
         let worked=d17_role.map(|role|worked_d17::measured_case(role,case,&common,&right,&projection["candidate"],b)).transpose()?;
         let mut context=json!({"baseline":left,"candidate":right,"case":case,"revision":scorer.source.revision()});
         context["workedD17"]=json!(worked);
         context["rankBoundary"]=boundary.clone();
+        context["d18Alternative"]=json!(d18);
         context["projectionOptimality"]=projection.clone();
         // The candidate has already finished and its session is closed before
         // protected scorer inputs are bound. Truth is never in its request.
@@ -655,8 +760,10 @@ impl NativeSession{
         map.remove("native-rank-boundary");
         map.remove(NATIVE_DOMAIN_COMPATIBILITY);
         map.remove(worked_d17::WORKED_CHECK);
+        map.remove(D18_EXACT);
         if generic_rejection.is_some(){exact_results[NATIVE_DOMAIN_COMPATIBILITY]=Value::Bool(false);}
         if let Some(worked)=&worked{exact_results[worked_d17::WORKED_CHECK]=worked["independentlyEstablished"].clone();}
+        if let Some(pair)=&d18{exact_results[D18_EXACT]=pair["passed"].clone();}
         if !boundary.is_null(){
             exact_results["native-rank-boundary"]=boundary["candidate"]["nativeRankBoundaryEstablished"].clone();
         }
@@ -667,7 +774,7 @@ impl NativeSession{
             "pairScope":pair_scope,"completed":judged["completed"]==true&&runtime_measured,"exactResults":exact_results,
             "projectionOptimality":projection,"rankBoundary":boundary,"runtimePair":case["runtimePair"],
             "runtimeMeasured":pairing.as_ref().map(|_|runtime_measured),"observations":observations,
-            "candidateDomainRejection":right["domainRejection"],"workedD17":worked,
+            "candidateDomainRejection":right["domainRejection"],"workedD17":worked,"d18Alternative":d18,
             "baselineWork":left["observedWork"],"candidateWork":right["observedWork"],"baselineTiming":left["timing"],"candidateTiming":right["timing"],
             "baselineResultDigest":operative::digest("learning-actual-invocation",&left)?,"candidateResultDigest":operative::digest("learning-actual-invocation",&right)?,
             "evidenceDigest":context["evidence"]["sourceDigest"],"equalInvocationBudget":fixed,

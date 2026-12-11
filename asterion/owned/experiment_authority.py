@@ -63,7 +63,7 @@ OPERATIONS = {
     "nativeCommitPatch": {None},
     "nativeImport": {None},
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
-    "nativeLearningCycle": {"start", "advance", "inspect", "cancel", "verifyWorkedD17Reuse"},
+    "nativeLearningCycle": {"start", "advance", "inspect", "cancel", "verifyWorkedD17Reuse", "rollback-publication"},
     "nativeReview": {"result"},
     "nativeCreator": {"start", "advance", "inspect", "preview", "cancel", "successorEvidence", "acquiredConstructionEvidence"},
     "nativeOriginalCharacter": {"prepare", "start", "inspect", "advance", "cancel", "preview"},

@@ -1608,9 +1608,12 @@ final class NativeResultPane {
             });update.run();
             final CheckBox preserveTransparency=new CheckBox(context);
             preserveTransparency.setText("Keep original transparency");preserveTransparency.setChecked(true);panel.addView(preserveTransparency);
+            final EditText acquiredFeature=new EditText(context);
+            acquiredFeature.setSingleLine(true);acquiredFeature.setHint("Narrow to a named feature (optional)");panel.addView(acquiredFeature);
             java.util.function.IntConsumer showTransparency=position->{
                 JSONObject choice=choices.optJSONObject(position);
                 preserveTransparency.setVisibility(choice!=null&&choice.optBoolean("supportsPreserveSourceAlpha")?View.VISIBLE:View.GONE);
+                acquiredFeature.setVisibility(choice!=null&&choice.optBoolean("supportsAcquiredFeature")?View.VISIBLE:View.GONE);
             };
             producer.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onItemSelected(AdapterView<?> parent,View item,int position,long id){showTransparency.accept(position);}
@@ -1623,6 +1626,8 @@ final class NativeResultPane {
                 String requested=instruction.getText().toString().trim();if(requested.isEmpty()){instruction.setError("Specify the precise change");return;}
                 JSONObject choice=choices.optJSONObject(producer.getSelectedItemPosition());
                 if(choice==null)return;
+                final String feature=choice.optBoolean("supportsAcquiredFeature")?acquiredFeature.getText().toString().trim():"";
+                if(feature.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>128){acquiredFeature.setError("Use a shorter feature name");return;}
                 final boolean keepTransparency=preserveTransparency.isChecked();
                 final double pixels=Math.max(1.,extent*(radius.getProgress()+1)/100.);
                 edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
@@ -1631,8 +1636,12 @@ final class NativeResultPane {
                         .put("productionObject",choice.getString("object")).put("action",choice.getString("action"))
                         .put("point",point).put("radius",pixels).put("instruction",requested);
                     if(choice.optBoolean("supportsPreserveSourceAlpha"))request.put("preserveSourceAlpha",keepTransparency);
+                    if(!feature.isEmpty())request.put("acquiredFeature",feature);
                     JSONObject result=new JSONObject(file.request(request.toString()));
-                    if(result.optJSONObject("correction")==null)throw new IOException("The native operation did not return a correction result.");
+                    JSONObject receipt=result.optJSONObject("correction");
+                    if(receipt==null||!feature.isEmpty()&&(!"acquired-feature".equals(receipt.optString("localization"))
+                        ||!feature.equals(receipt.optString("acquiredFeature"))))
+                        throw new IOException("The native operation did not confirm the requested correction scope.");
                     JSONObject comparison=new JSONObject().put("previousResult",comparisonBase).put("currentResult",result);
                     boolean durable="asterion.action-task/1".equals(result.optString("protocol"))&&result.optJSONObject("task")!=null;
                     if("task".equals(choice.optString("execution"))&&!durable)throw new IOException("No actual durable correction task was admitted.");

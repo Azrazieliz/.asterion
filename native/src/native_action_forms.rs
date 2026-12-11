@@ -1423,7 +1423,9 @@ impl NativeSession{
                     let source_slot=payload["inputSlots"].as_array().and_then(|slots|slots.iter().find(|slot|slot["id"]=="source"));
                     if source_slot.and_then(|slot|slot["maxBytes"].as_u64()).is_none_or(|maximum|info["size"].as_u64().is_none_or(|size|size>maximum)){continue;}
                     choices.push(json!({"object":object,"action":action,"title":payload["title"],"execution":"task",
-                        "scope":"native-sparse-image-region-correction","supportsPreserveSourceAlpha":payload["contextualOperations"]["nativeEdit"]["preserveSourceAlpha"]==true}));
+                        "scope":"native-sparse-image-region-correction","supportsPreserveSourceAlpha":tiled["preserveSourceAlpha"]==true,
+                        "supportsAcquiredFeature":tiled["localization"]["choices"].as_array().is_some_and(|values|
+                            values.iter().any(|mode|mode=="acquired-feature"))}));
                 }
             }
             if retained["ownedOperations"]["edit_localization"].as_str().is_none(){continue;}
@@ -1461,6 +1463,18 @@ impl NativeSession{
         // single-frame metadata. Carry its base into the new candidate.
         let retained_input=retained_visual_correction_base(retained);
         let preserve_alpha=retained_raster_preserve_alpha(q,choice["supportsPreserveSourceAlpha"]==true)?;
+        let feature_label=match q.get("acquiredFeature"){
+            None=>None,
+            Some(input)=>{
+                if choice["execution"]!="task"||choice["supportsAcquiredFeature"]!=true{
+                    return Err("E_SCOPE: selected correction producer has no enrolled acquired-feature localization".into());
+                }
+                let label=input.as_str().map(str::trim).filter(|label|!label.is_empty()&&label.len()<=128
+                    &&!label.chars().any(char::is_control))
+                    .ok_or("E_TYPE: optional acquired feature must be one bounded nonempty name")?;
+                Some(label)
+            },
+        };
         if choice["execution"]=="task"{
             // The same disk selection is represented as sorted disjoint
             // half-open scanline runs. Memory scales with its height, not
@@ -1491,8 +1505,13 @@ impl NativeSession{
                 if left<right{runs.push(json!([row,left,right-left]));}
             }
             if runs.is_empty(){return Err("E_RANGE: correction does not contain any native sample".into());}
+            // The selected disk remains a hard source-coordinate boundary.
+            // A feature hint only narrows it via the acquired localizer; it
+            // never grants identity, visibility or editable pixels by name.
+            let locality=if feature_label.is_some(){"acquired-feature"}else{"explicit"};
+            let feature=feature_label.map(|label|json!({"label":label,"anchor":[x,y],"frame":"EXIF-oriented-original-pixels"}));
             let edit=json!({"schema":"asterion.image-region-correction/1","regions":[],"protected":[],"maskRuns":runs,
-                "protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":null});
+                "protectedRuns":[],"featherPixels":0,"localization":locality,"feature":feature});
             let mut edit=edit;
             if preserve_alpha{edit["preserveSourceAlpha"]=json!(true);}
             let selection_digest=operative::digest("owned-native-image-selection/v1",&edit)?;
@@ -1503,7 +1522,8 @@ impl NativeSession{
                     "nativeEdit":edit,"nativeProtection":null,"nativeConstruction":retained_input}});
             let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
                 "selectionDigest":selection_digest,"scope":"native-sparse-image-region-correction","outsideRegion":"protected-exact-source-samples",
-                "preserveSourceAlphaRequested":preserve_alpha,"rawBaseline":raw_baseline,"canonicalPublication":false});
+                "preserveSourceAlphaRequested":preserve_alpha,"localization":locality,"acquiredFeature":feature_label,
+                "rawBaseline":raw_baseline,"canonicalPublication":false});
             let mut result=self.action_task(&request,b,cancel)?;
             result["correction"]=provenance;b.output(&result)?;return Ok(result);
         }

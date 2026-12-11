@@ -244,7 +244,17 @@ impl NativeSession{
             actual.evidence!=evidence.keys().cloned().collect()||event["key"]["owner"]!=assignment["owner"]||event["key"]["job"]!=anchor["body"]["id"]||event["key"]["phase"]!=event["phase"]{
             return Err("E_INTEGRITY: actual Creator observation identity, state or evidence changed".into());
         }
-        let phase=operative::field(event,"phase")?;let learning=matches!(phase,"construction"|"fitting"|"assembly"|"materialization"|"retained")&&
+        if actual.aim["request"]!=anchor["body"]["request"]{
+            return Err("E_INTEGRITY: Creator memory request differs from the signed pre-execution job".into());
+        }
+        let phase=operative::field(event,"phase")?;
+        let acquired=anchor["body"]["request"]["acquisitionJob"].is_string();
+        if acquired&&(!actual.mechanisms.is_empty()||
+            ["sources","fitting","fittingReceipt","productionReceipt","mechanismDiscovery","constructedRecords"].into_iter()
+                .any(|field|!event["after"]["native_state"][field].is_null())){
+            return Err("E_PERMISSION: acquisition-backed Creator memory retains only the audit frontier and immutable digests".into());
+        }
+        let learning=!acquired&&matches!(phase,"construction"|"fitting"|"assembly"|"materialization"|"retained")&&
             assignment["requestRights"]["learn"]==true&&evidence.values().all(|row|row.rights["learn"]==true);
         if event["learningAllowed"]!=learning{return Err("E_PERMISSION: protected Creator audit cannot become candidate learning feedback".into());}
         // The private checkpoint also contains the independent frozen plan.

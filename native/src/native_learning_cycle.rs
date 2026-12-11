@@ -7,6 +7,7 @@ use fs2::FileExt;
 use std::{fs::{File,OpenOptions},io::{BufWriter,Read,Seek,SeekFrom,Write}};
 
 #[path="native_learning_d17.rs"]mod worked_d17;
+#[path="native_learning_rollback.rs"]mod publication_rollback;
 #[path="native_learning_observation.rs"]mod observation;
 #[path="native_learning_candidate.rs"]mod candidate;
 
@@ -37,12 +38,23 @@ fn finite(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_
 // The complete canonical signed checkpoint may be many MiB. A retry
 // against the same immutable name compares exact bytes in bounded blocks,
 // without loading either file into a second owned buffer.
-pub(super) fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Path,bytes:u64,b:&mut Budget<'_>)->Result<()>{
+pub(super) fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Path,bytes:u64,b:&mut Budget<'_>)->Result<bool>{
     pending.as_file_mut().sync_all()?;
     b.check()?;
     let parent=path.parent().ok_or("E_INVARIANT: learning journal parent")?;
+    let staging_name=pending.path().to_owned();
     match pending.persist_noclobber(path){
-        Ok(_)=>operative::durable::sync_directory(parent),
+        Ok(_)=>{
+            // Some filesystems install by linking the stage and then
+            // unlinking it. Do not report an exact delta until that owned
+            // temporary name is confirmed absent.
+            match std::fs::remove_file(&staging_name){
+                Ok(())=>{},
+                Err(error)if error.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(error)=>return Err(error.into()),
+            }
+            operative::durable::sync_directory(parent)?;Ok(true)
+        },
         Err(mut conflict)if conflict.error.kind()==std::io::ErrorKind::AlreadyExists=>{
             let metadata=std::fs::symlink_metadata(path)?;
             if !metadata.file_type().is_file()||metadata.len()!=bytes{
@@ -64,7 +76,8 @@ pub(super) fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Pa
                 return Err("E_CONFLICT: immutable signed journal extent changed during retry".into());
             }
             b.check()?;
-            operative::durable::sync_directory(parent)
+            conflict.file.close()?;
+            operative::durable::sync_directory(parent)?;Ok(false)
         }
         Err(error)=>Err(error.error.into()),
     }
@@ -72,7 +85,26 @@ pub(super) fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Pa
 
 #[derive(Clone,Copy)]
 pub(super) struct WorkFootprint{pub(super) bytes:u64,pub(super) files:u64}
-pub(super) struct Work{pub(super) root:PathBuf,_lock:File,maximum:u64,pub(super) storage:u64}
+pub(super) struct Work{pub(super) root:PathBuf,_lock:File,maximum:u64,pub(super) storage:u64,exclusive:bool}
+/// Observed only while the same exclusive Work guard remains live. This is
+/// not persisted and cannot authorize a different directory or later lock.
+pub(super) struct WorkGrowth<'a>{work:&'a Work,footprint:WorkFootprint}
+impl WorkGrowth<'_>{
+    pub(super) fn admit_stage(&self,bytes:u64,entries:u64)->Result<()>{
+        if self.footprint.bytes.checked_add(bytes).is_none_or(|n|n>self.work.storage)||
+            self.footprint.files.checked_add(entries).is_none_or(|n|n>100_000){
+            return Err("E_RESOURCE_EXHAUSTED: exact learning work staging footprint".into());
+        }
+        Ok(())
+    }
+    pub(super) fn installed_page(&mut self,bytes:u64,created:bool)->Result<()>{
+        if created{
+            self.admit_stage(bytes,1)?;
+            self.footprint.bytes+=bytes;self.footprint.files+=1;
+        }
+        Ok(())
+    }
+}
 // Only a fully verified history under this Work lock can authorize the
 // Storage opening pass to retire an unprotected numerical payload.
 pub(super) struct VerifiedHistory<'a>{work:&'a Work,protected:BTreeSet<String>}
@@ -88,7 +120,7 @@ impl Work{
         if write{FileExt::try_lock_exclusive(&lock)?;}else{FileExt::try_lock_shared(&lock)?;}
         let maximum=configuration["maximumStateBytes"].as_u64().filter(|v|*v>0&&*v<=64<<20).ok_or("E_RESOURCE: actual learning checkpoint extent")?;
         let storage=configuration["maximumJournalBytes"].as_u64().filter(|n|*n>=maximum).ok_or("E_RESOURCE: complete learning journal storage grant")?;
-        Ok(Self{root,_lock:lock,maximum,storage})
+        Ok(Self{root,_lock:lock,maximum,storage,exclusive:write})
     }
     pub(super) fn storage_footprint(&self,b:&mut Budget<'_>)->Result<WorkFootprint> {
         let mut size=0u64;let mut files=0u64;
@@ -98,6 +130,10 @@ impl Work{
             size=size.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: learning work storage")?;
         }
         Ok(WorkFootprint{bytes:size,files})
+    }
+    pub(super) fn observe_growth(&self,b:&mut Budget<'_>)->Result<WorkGrowth<'_>>{
+        if !self.exclusive{return Err("E_PERMISSION: current growth census requires exclusive learning work".into());}
+        Ok(WorkGrowth{work:self,footprint:self.storage_footprint(b)?})
     }
     pub(super) fn admit_growth(&self,additional:u64,b:&mut Budget<'_>)->Result<()> {
         if self.storage_footprint(b)?.bytes.checked_add(additional).is_none_or(|n|n>self.storage){return Err("E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant".into());}Ok(())
@@ -235,6 +271,13 @@ impl Work{
         Ok(Some(VerifiedHistory{work:self,protected}))
     }
     pub(super) fn save(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,_configuration:&Value,b:&mut Budget<'_>)->Result<()> {
+        self.save_with_growth(state,key,None,b)
+    }
+    pub(super) fn save_with_growth(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,
+        growth:Option<WorkGrowth<'_>>,b:&mut Budget<'_>)->Result<()> {
+        if growth.as_ref().is_some_and(|census|!std::ptr::eq(self,census.work)){
+            return Err("E_PERMISSION: learning checkpoint growth census belongs to another Work lock".into());
+        }
         b.check()?;
         let held=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
         if held>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: full learning checkpoint and signed encoding workspace".into());}
@@ -261,7 +304,13 @@ impl Work{
             if extent==0||extent>self.maximum{return Err("E_RESOURCE_EXHAUSTED: signed learning checkpoint size".into());}
             // A private staged write is installed with no-clobber; the
             // envelope itself is never accumulated in a second byte buffer.
-            self.admit_growth(extent.checked_add(8192).ok_or("E_LIMIT: immutable checkpoint staging extent")?,b)?;
+            let staged_extent=extent.checked_add(8192).ok_or("E_LIMIT: immutable checkpoint staging extent")?;
+            if let Some(census)=&growth{
+                // Committed page delta includes its actual no-clobber outcome.
+                // The checkpoint envelope and pointer then need at most three
+                // additional directory names during installation.
+                census.admit_stage(staged_extent,3)?;
+            }else{self.admit_growth(staged_extent,b)?;}
             let mut staged=tempfile::NamedTempFile::new_in(&self.root)?;
             let digest={
                 let mut writer=BufWriter::with_capacity(8192,staged.as_file_mut());
@@ -320,14 +369,15 @@ fn initial_review_phase(state:&Value,review:&Value,ordinary:&'static str)->Resul
 }
 fn summary(state:&Value)->Value{
     let published=state["phase"]=="published"&&state["publication"]["published"]==true;
+    let rolled=state["phase"]=="rolled-back"&&state["rollback"]["published"]==true;
     json!({"protocol":"asterion.learning-cycle/1","cycle":state["id"],"owner":state["owner"],"baseline":state["baseline"],
         "namespace":if published{&state["publication"]["namespace"]}else{&state["owner"]},
-        "revision":if published{&state["publication"]["revision"]}else{&state["baseline"]},"published":published,
-        "sessionState":state["publication"]["sessionState"],
+        "revision":if rolled{&state["rollback"]["revision"]}else if published{&state["publication"]["revision"]}else{&state["baseline"]},"published":published,
+        "sessionState":if rolled{&state["rollback"]["sessionState"]}else{&state["publication"]["sessionState"]},
         "phase":state["phase"],"sequence":state["sequence"],"candidate":state["candidate"]["revision"],
         "developmentCases":state["developmentResults"].as_array().map(Vec::len).unwrap_or(0),
         "sealedCases":state["sealedResults"].as_array().map(Vec::len).unwrap_or(0),"developmentDecision":state["developmentDecision"],
-        "independentReview":state["review"],"publication":state["publication"],"pending":state["pending"],
+        "independentReview":state["review"],"publication":state["publication"],"rollback":state["rollback"],"pending":state["pending"],
         "sealedDetailsExposed":false,"competencePromoted":published,"initialMatchedExperiment":state["initialExperiment"].is_object(),
         "promotionProhibited":state["initialExperiment"].is_object(),"matchedExperimentCompleted":state["phase"]=="experiment-complete"})
 }
@@ -474,7 +524,7 @@ impl NativeSession{
             return worked_d17::reuse(self,&work,configuration,q,b,cancel);
         }
         let configuration=self.cycle_configuration()?;
-        if !matches!(operation,"start"|"startExperiment"|"advance"|"inspect"|"cancel"|"rollback-acquisition"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
+        if !matches!(operation,"start"|"startExperiment"|"advance"|"inspect"|"cancel"|"rollback-acquisition"|"rollback-publication"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
         let id=operative::field(q,"cycle")?;let work=Work::open(&configuration,id,operation!="inspect")?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         if operation=="inspect"{let state=current.ok_or("E_UNAVAILABLE: actual learning cycle")?;return summary_bounded(&work,&state,b);}
@@ -531,13 +581,19 @@ impl NativeSession{
             let historical_grant=b.limits.memory_bytes/2;
             let _historical=self.reserve_external(historical_grant)?;
             work.restore_acquisition(&mut state,&configuration,q,self.source.namespace(),&self.trust,b)?;
+        }else if operation=="rollback-publication"{
+            if state["phase"]=="rolled-back"{
+                publication_rollback::restore(self,&work,&configuration,&mut state,q,&key,b)?;
+                return summary_bounded(&work,&state,b);
+            }
+            publication_rollback::restore(self,&work,&configuration,&mut state,q,&key,b)?;
         }else if operation=="cancel"{
-            if matches!(state["phase"].as_str(),Some("published"|"experiment-complete")){
+            if matches!(state["phase"].as_str(),Some("published"|"experiment-complete"|"rolled-back")){
                 return Err("E_STATE: a completed experiment or published learning outcome is retained, not cancelled".into());
             }
             state["phase"]=json!("cancelled");state["pending"]=json!("retained previous operational revision");
         }else if operation=="advance"{
-            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"deferred-evidence"|"cancelled"|"experiment-complete")){return summary_bounded(&work,&state,b);}
+            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"deferred-evidence"|"cancelled"|"experiment-complete"|"rolled-back")){return summary_bounded(&work,&state,b);}
             if state["baseline"]!=self.source.revision()&&state["candidate"]["revision"]!=self.source.revision(){return Err("E_REBASE_REQUIRED: learning owner revision changed".into());}
             let(plan,pin)=self.cycle_plan(&configuration,b)?;if pin!=state["planDigest"]||plan!=state["plan"]{return Err("E_REBASE_REQUIRED: frozen independent plan changed".into());}
             self.advance_learning(&work,&configuration,&plan,&mut state,b,cancel)?;

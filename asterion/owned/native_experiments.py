@@ -668,7 +668,10 @@ class NativeExperimentSession:
             own_construct = method in {"nativeConstruct", "nativePublishCandidate"} and call.get("path") == str(self.paths[role])
             memory_publication = result.get("operationalMemory", {}).get("publication", {})
             own_memory = (method in {"nativeExperience", "nativeLearningCycle"} and result.get("published") is True) or memory_publication.get("published") is True
-            if method in {"conversationCommit", "nativeCommitPatch"} or own_construct or own_memory:
+            own_rollback = (method == "nativeLearningCycle" and request.get("operation") == "rollback-publication"
+                            and result.get("phase") == "rolled-back" and result.get("rollback", {}).get("published") is True
+                            and result.get("revision") == result["rollback"].get("revision"))
+            if method in {"conversationCommit", "nativeCommitPatch"} or own_construct or own_memory or own_rollback:
                 # Both actual owner-commit boundaries return the committed
                 # immutable revision. Do not start an unbudgeted second call
                 # after publication merely to reconstruct that observation.
