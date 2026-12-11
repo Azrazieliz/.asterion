@@ -23,6 +23,126 @@ def _seen(step,pointer):
     return {"observedStep":step,"pointer":pointer}
 
 
+def _construction_edit(assembly,reader,*,prepare=False):
+    """Freeze a separate pose of the authored bracket, never the recovered rig."""
+    import math
+    from .checkpoint19_wp04_scenarios import _cross, _dot, _unit, _vector
+    parts=assembly["components"]
+    joint=assembly.get("hinge")
+    named={key:[p for p in parts if p.get("shape")==key] for key in ("box","sleeve","shaft")}
+    if (not isinstance(joint,str) or not joint or any(len(v)!=1 for v in named.values())
+            or any(not isinstance(p.get("id"),str) or not p["id"] for p in parts)
+            or len({joint,*(p["id"] for p in parts)})!=len(parts)+1):
+        _fail("construction needs distinct editable plate, bore, shaft and actual rotation joint")
+    plate,bore,shaft=(named[key][0] for key in ("box","sleeve","shaft"))
+    if (plate.get("attachedToHinge") is not False or any(type(p.get("attachedToHinge")) is not bool for p in (bore,shaft))
+            or bore["attachedToHinge"]==shaft["attachedToHinge"]):
+        _fail("the authored bearing must articulate relative to the separate fixed plate")
+    moving,fixed=(shaft,bore) if shaft["attachedToHinge"] else (bore,shaft)
+    axis=_unit(_vector(assembly["axisDirection"]))
+    origin=_vector(assembly["axisOriginMetres"])
+    poses=reader.get("poses")
+    if (not isinstance(poses,list) or not poses or not isinstance(poses[0],dict) or poses[0].get("overrides")
+            or type(reader.get("maximumPoses")) is not int or reader["maximumPoses"]<max(2,len(poses))):
+        _fail("grant the actual independent original and hinged construction poses")
+    if len(poses)==1 and prepare:
+        # The ordinary GLB places each part before its single root joint. The
+        # reimport must independently resolve this active joint by unique name.
+        q=[v*math.sqrt(.5) for v in axis]+[math.sqrt(.5)]
+        poses.append({**poses[0],"overrides":{str(len(parts)):{"rotation":q}}})
+    edits=poses[1].get("overrides") if len(poses)>1 and isinstance(poses[1],dict) else None
+    rotation=next(iter(edits.values())) if isinstance(edits,dict) and len(edits)==1 else None
+    q=rotation.get("rotation") if isinstance(rotation,dict) and set(rotation)=={"rotation"} else None
+    if (not isinstance(q,list) or len(q)!=4 or any(type(v) not in (int,float) or not math.isfinite(v) for v in q)
+            or abs(math.hypot(*q)-1)>1e-6 or math.hypot(*_cross(axis,q[:3]))>1e-6 or not _dot(axis,q[:3])):
+        _fail("rotate only the active construction joint about the independently specified axis")
+    return {"joint":joint,"fixedComponent":plate["id"],"pinComponent":moving["id"],"otherFixed":fixed["id"],
+            "independentWorldAxis":list(axis),"independentWorldAxisOriginMetres":list(origin),
+            "editRadians":2*math.atan2(_dot(axis,q[:3]),q[3])}
+
+
+def require_d09_authority(binding,truth):
+    from .wp04_spatial_qualification import _d09
+    scope=truth["wp04D09Authority"]
+    pins=scope.get("pins")
+    clip=binding["d09_attachment"]
+    stages=binding["stages"]
+    setup=truth["wp04D09BracketAdverse"]["acceptedRequest"]
+    if (not isinstance(pins,dict) or not all(_sha(pins.get(k)) for k in ("originalRevision","originalManifest","surfaceRevision"))
+            or pins.get("surfaceNamespace")==pins.get("originalNamespace")
+            or any(clip.get(k)!=pins.get(field) for k,field in (("namespace","originalNamespace"),
+                    ("revision","originalRevision"),("manifestChunk","originalManifest")))
+            or not scope.get("lease") or clip.get("policy",{}).get("activeLease")!=scope["lease"]
+            or stages["construct"]!=[{"request":setup}] or setup.get("method")!="nativeInvoke"
+            or setup.get("operation")!=pins["constructOperation"] or not pins["constructOperation"].startswith("produce/axis-assembly/")
+            or setup["inputs"]["revision"]!=pins["surfaceRevision"] or len(stages["reconstruct"])!=2
+            or any(row["request"].get("method")!="nativeInvoke" or row["request"].get("operation")!=pins["reconstructOperation"]
+                   or row["request"]["inputs"]["revision"]!=pins["surfaceRevision"] for row in stages["reconstruct"])
+            or truth["wp04HiddenDepthAlternatives"].get("provisionalStep")!="reconstruct:0"
+            or binding["exports"]!={name:{"kind":"inline-codec","pointer":"/result/artifacts/0"}
+                                    for name in ("constructed-glb","reconstructed-glb")}):
+        _fail("ordinary construction, provisional depth and final reconstruction must use the enrolled E03 and original owners")
+    assembly=setup["inputs"]["assembly"]
+    probe=truth["wp04Geometry"].get("clearance")
+    if (not isinstance(probe,dict) or len(assembly["radialInterfaces"])!=1
+            or any(probe.get(key)!=assembly["radialInterfaces"][0].get(key) for key in ("innerComponent","outerComponent"))
+            or _construction_edit(assembly,binding["readers"]["constructed-glb"])!=scope.get("construction")
+            or _d09(truth,binding["readers"])[0]!=truth["wp04SpatialAdmission"]):
+        _fail("actual construction pose and calibrated independent G06 scope changed")
+
+
+def observe_d09_authority(native,constructed,truth,budget):
+    from .checkpoint19_wp04_scenarios import _hinge_edit
+    scope=truth["wp04D09Authority"]
+    pins=scope["pins"]
+    for role in ("original","surface"):
+        current=native["receiversBefore"][role]
+        if (current!=native["receiversAfter"][role] or current.get("authority")!="authorized-for-observation"
+                or current.get("materialized") is not True or not _sha(current.get("closureDigest"))
+                or current.get("namespace")!=pins[role+"Namespace"] or current.get("revision")!=pins[role+"Revision"]
+                or role=="original" and current.get("signedManifestChunk")!=pins["originalManifest"]):
+            _fail("the actual E03 or original closure differs from its independent enrollment")
+    steps=native["steps"]
+    clip=steps["d09-attach-depth"]
+    attached=clip["result"]
+    if (clip["observation"].get("operation")!="clipAttach" or attached.get("attached") is not True
+            or attached.get("receiverUnchanged") is not True or attached.get("lease")!=scope["lease"]
+            or attached.get("namespace")!=pins["originalNamespace"] or attached.get("revision")!=pins["originalRevision"]
+            or attached.get("recipient")!={"namespace":pins["surfaceNamespace"],"revision":pins["surfaceRevision"]}):
+        _fail("the ordinary E03 receiver did not attach the enrolled original owner")
+    captures=truth["wp04DepthReconstruction"]["captures"]
+    withheld=set(scope["withheld"])
+    if not withheld or not withheld<={row["originalResource"] for row in captures if row["role"]=="heldout"}:
+        _fail("the interior depth intervention requires actual held-out originals")
+    seen={}
+    for stage in ("reconstruct:0","reconstruct"):
+        event=steps[stage]["observation"]
+        if (event.get("actualNativeDispatch") is not True or event.get("nativeRequestMethod")!="nativeInvoke"
+                or event.get("nativeOperation")!=pins["reconstructOperation"] or event.get("sourceNamespace")!=pins["surfaceNamespace"]
+                or event.get("sourceRevision")!=pins["surfaceRevision"]):
+            _fail("depth reconstruction was not dispatched by the exact enrolled E03 operation")
+        values=exact_pointer(steps[stage]["result"],"/result/objects/1/payload/depthSources")
+        expected=[r for r in captures if stage=="reconstruct" or r["originalResource"] not in withheld]
+        if not isinstance(values,list) or len(values)!=len(expected):
+            _fail("actual staged depth inputs omitted or leaked the independently withheld originals")
+        seen[stage]=[]
+        for row,want in zip(values,expected,strict=True):
+            budget.charge(work=128)
+            handle=row.get("handle",{})
+            if (handle.get("object")!=want["originalResource"] or row.get("sha256")!=want["sha256"]
+                    or row.get("resourcePin",{}).get("sha256")!=want["sha256"]
+                    or any(handle.get(k)!=attached[k] for k in ("namespace","revision","lease","lease_epoch","generation"))):
+                _fail("the actual producer consumed different originals from the independently reopened depth evidence")
+            seen[stage].append(row["sha256"])
+    limits=truth["wp04Geometry"]["hinge"]
+    control={**scope["construction"],**{key:limits[key] for key in ("maximumDecodedPoseErrorMetres","minimumRealPinMovementMetres")}}
+    first,edited=constructed["poses"][:2]
+    report=_hinge_edit(constructed,first,edited,control,budget)
+    _hinge_edit(constructed,first,edited,{**control,"fixedComponent":control["otherFixed"]},budget)
+    return {**report,"fixedCounterpartUnchanged":True,"actualProvisionalSources":seen["reconstruct:0"],
+            "actualResolvedSources":seen["reconstruct"],"actualSurfaceNamespace":native["receiversBefore"]["surface"]["namespace"]}
+
+
 def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,construct_settings,reconstruction_settings,
                        readers,truth,equation_tolerances,owner_policy,max_input_bytes,provisional_reconstruction,bearing_verification):
     """Compile the real enrolled camera/geometry chain, never inject evaluator truth.
@@ -47,7 +167,7 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
             or not isinstance(attachment.get("policy"),dict) or not attachment["policy"].get("activeLease")):
         _fail("original calibration and resource access must use a real authorized exact E03 clip")
     if (not isinstance(captures,list) or not 2<=len(captures)<=64
-            or not isinstance(truth,dict) or {"wp04D09BracketAdverse","worked","wp04SpatialAdmission","wp04D09BearingOriginals"}&truth.keys()):
+            or not isinstance(truth,dict) or {"wp04D09BracketAdverse","worked","wp04D09Authority","wp04SpatialAdmission","wp04D09BearingOriginals"}&truth.keys()):
         _fail("actual source and independent gates are separately frozen")
     if (not isinstance(accepted_assembly,dict) or accepted_assembly.get("schema")!="asterion.native-axis-assembly/1"
             or not isinstance(accepted_assembly.get("components"),list) or not isinstance(accepted_assembly.get("radialInterfaces"),list)):
@@ -185,6 +305,9 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
     provisional=deepcopy(reconstruct)
     provisional["inputs"]["directDepthPreset"]=provisional_preset
     provisional["inputs"]["nativeInputs"]["depth"]=provisional_handles
+    readers=deepcopy(readers)
+    depth["wp04D09Authority"]={"pins":deepcopy(authority),"lease":attachment["policy"]["activeLease"],
+        "withheld":sorted(withheld),"construction":_construction_edit(accepted_assembly,readers["constructed-glb"],prepare=True)}
     result=compile_spatial_qualification("D09",stages={
         "depth":stage,"construct":[{"request":constructive}],"adverse":[{"request":adverse,"expectedError":"E_EVIDENCE"}],
         "reconstruct":[{"request":provisional},{"request":reconstruct}]},

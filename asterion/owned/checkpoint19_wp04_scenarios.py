@@ -392,7 +392,9 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             if not isinstance(request, dict) or request.get("method") not in methods:
                 fail("Worked stage selected an unrelated native method", stage=stage)
             if "expectedError" in row:
-                if stage not in ("mirror", "adverse") or index != len(rows)-1:
+                outside_angle=(d19_attachments is not None and stage in ANGLE_PAIRS
+                               and ANGLE_PAIRS[stage][1]=="outside" and row["expectedError"]==ANGLE_REJECTION)
+                if (stage not in ("mirror", "adverse") and not outside_angle) or index != len(rows)-1:
                     fail("Only the designated negative probe can expect rejection", stage=stage)
                 if not isinstance(row["expectedError"], str) or not row["expectedError"]:
                     fail("Negative rejection must bind an actual error code", stage=stage)
@@ -583,10 +585,58 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
     return request
 
 
+def _require_scoped_worked_route(request, frozen, truth, binding):
+    """Supplemental G02/G06 cohorts cannot discharge an unrelated worked trace."""
+    claimed = set(frozen.get("workedObservations", {}))
+    claimed.update(eq.partition("/")[0] for eq in frozen.get("workedEquations", ()))
+    claimed.intersection_update({"D05", "D08", "D09", "D10"})
+    if not claimed:
+        return
+    if (len(claimed) != 1 or not isinstance(binding, dict) or not isinstance(truth, dict)
+            or binding.get("fixture") not in claimed):
+        fail("Worked measurements require their own actual enrolled native producer sequence")
+    fixture = binding["fixture"]
+    from .checkpoint19_worked_fixtures import numerical_references
+    if fixture == "D05":
+        from .wp04_d05_qualification import SCHEMA as schema, _WORKED as worked, _METRICS as metrics
+        key, scopes = "d05_attachments", ("wp04D05Admission", "wp04SharedMotion")
+    elif fixture == "D08":
+        from .wp04_d08_qualification import SCHEMA as schema, WORKED as worked, METRICS as metrics
+        key, scopes = "d08_enrollment", ("wp04D08Enrollment", "wp04CharacterMedia")
+    elif fixture == "D09":
+        from .wp04_spatial_qualification import SCHEMAS, _WITNESSES, _OBSERVABLES
+        schema, worked = SCHEMAS[fixture], _WITNESSES[fixture]
+        metrics = {name: "G06/D09/" + name for name in _OBSERVABLES[fixture]}
+        key, scopes = "d09_attachment", ("wp04D09Authority", "wp04D09BearingOriginals", "wp04SpatialAdmission")
+    else:
+        from .wp04_d10_qualification import SCHEMA as schema, _WORKED as worked, _METRICS as metrics
+        key, scopes = "d10_attachments", ("wp04D10NativeEnrollment", "wp04D10Admission",
+            "wp04ContinuousClearance", "wp04ContinuousMaterialContact", "wp04ContinuousModeCalibration",
+            "wp04BrightnessMaterial", "wp04DecodedPlaybackAgreement", "wp04D10StyleCalibration")
+    references = numerical_references(fixture)
+    equations = {fixture + "/" + name for name in references}
+    expected = {**metrics, **{eq: eq for eq in equations}}
+    instruments = frozen.get("instruments", {})
+    if (request.get("wp04Qualification") != schema or not isinstance(binding.get(key), dict)
+            or any(not isinstance(truth.get(name), dict) for name in scopes)
+            or frozen.get("fixtures") != [fixture] or frozen.get("gate") != ("G02" if fixture == "D08" else "G06")
+            or frozen.get("workedObservations") != {fixture: worked}
+            or set(frozen.get("observables", ())) != set(metrics)
+            or set(frozen.get("workedEquations", ())) != equations or set(instruments) != set(expected)
+            or any(instruments[name].get("kind") != "exact" or instruments[name].get("identity") != metric
+                   for name, metric in expected.items())
+            or truth.get("worked") != {fixture: references}):
+        fail("Worked trace cannot substitute a generic operation, partial equation set or unrelated instrument", fixture=fixture)
+    if fixture == "D09":
+        from .wp04_d09_axis_trial import require_d09_authority
+        require_d09_authority(binding, truth)
+
+
 def validate_worked_request(request, frozen, *, truth=None):
     """Reconstruct the required stage/reader binding from the actual sealed
     request; do not allow a scenario label to replace the native sequence."""
     binding = request.get("wp04Scenario")
+    _require_scoped_worked_route(request, frozen, truth, binding)
     normal_d15 = "D15" in frozen.get("fixtures", ())
     if binding is None:
         if normal_d15:
@@ -1489,6 +1539,9 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                     native_state,worked.get("wp04D09BracketAdverse"),budget),
                 "actualIndependentSurfaceTopology":observe_d09_surfaces(
                     records,worked.get("wp04SurfaceTopology"),budget)}
+        if "wp04D09Authority" in worked:
+            from .wp04_d09_axis_trial import observe_d09_authority
+            result["actualConstructedBracket"]=observe_d09_authority(native_state,constructed,worked,budget)
         radial=result["actualIndependentRadialIntervention"]
         result["radial_clearances_metres"]=[clearance,radial["actualAdverseRadiusMetres"]-radial["actualPreservedShaftRadiusMetres"]]
         result["depth_point_metres"]=depth_report["actualWorkedBackProjectionMetres"]

@@ -115,6 +115,21 @@ def _d09(truth,readers):
           _assert(bearing+"/actualOriginalsReopened","exact-set",truth="bearingOriginals"),
           _assert(bearing+"/actualOriginalPosePairs","equal",truth="bearingPairs"),
           _assert(bearing+"/actualConventionalEditMatchesOriginalMotion","equal",literal=True)]
+    if "wp04D09Authority" in truth:
+        authority=truth["wp04D09Authority"]
+        withheld=set(authority["withheld"])
+        admitted.update(surfaceNamespace=authority["pins"]["surfaceNamespace"],
+                        provisionalSources=[row["sha256"] for row in captures if row["originalResource"] not in withheld],
+                        resolvedSources=[row["sha256"] for row in captures])
+        base="/actualConstructedBracket"
+        observed_native_bearing.extend((
+            _assert(base+"/actualSurfaceNamespace","equal",truth="surfaceNamespace"),
+            _assert(base+"/actualProvisionalSources","equal",truth="provisionalSources"),
+            _assert(base+"/actualResolvedSources","equal",truth="resolvedSources"),
+            _assert(base+"/maximumDecodedPoseErrorMetres","less-or-equal",truth="editError"),
+            _assert(base+"/actualPinMovementMetres","greater-or-equal",truth="minimumMovement"),
+            _assert(base+"/protectedPlateUnchanged","equal",literal=True),
+            _assert(base+"/fixedCounterpartUnchanged","equal",literal=True)))
     return admitted,[
         ([_assert(depth_root+"/heldoutFirstHits","greater-or-equal",literal=1),
           _assert(depth_root+"/independentlyVerifiedHeldoutOriginals","exact-set",truth="heldoutOriginals"),
@@ -308,6 +323,11 @@ def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,ann
     if (fixture not in SCHEMAS or compiled.get("schema")!=SCHEMAS[fixture] or not evidence
             or not all(isinstance(v,str) and v for v in (identity,independent_group,stratum))):
         _fail("Spatial qualification needs actual case, source and independent cohort")
+    if fixture=="D09":
+        from .wp04_d09_axis_trial import require_d09_authority
+        if not all(isinstance(compiled.get("truth",{}).get(k),dict) for k in ("wp04D09Authority","wp04D09BearingOriginals")):
+            _fail("D09 normal qualification cannot seal a generic geometry trial as the signed bracket and depth case")
+        require_d09_authority(compiled["request"]["wp04Scenario"],compiled["truth"])
     if fixture=="D15" and not isinstance(compiled.get("truth",{}).get("wp04PreparedD15Motion"),dict):
         _fail("D15 normal qualification cannot seal a preexisting substitute K06 instead of the prepared actual candidate")
     metrics={item["specification"]["metric"] for item in compiled["independent_measurements"]}

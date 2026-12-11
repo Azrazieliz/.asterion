@@ -146,8 +146,8 @@ public final class OwnerQualityReview implements AutoCloseable {
             playbackSampleAt=SystemClock.elapsedRealtime();main.postDelayed(playbackSample,100);
         },deadline);
     }
-    private JSONObject presentation(String slot,String mode,long visible,JSONArray identities,long deadline) throws Exception {
-        JSONObject actual=observer.reviewPresentation(slot,mode,visible,identities);
+    private JSONObject presentation(String slot,String mode,long visible,JSONArray identities,long deadline,boolean physicalD29) throws Exception {
+        JSONObject actual=observer.reviewPresentation(slot,mode,visible,identities,physicalD29);
         if("conventional".equals(mode)){JSONObject content=new JSONObject();ui(()->{
             for(Map.Entry<String,JSONObject> entry:mediaObserved.entrySet()){
                 content.put(entry.getKey(),new JSONObject(entry.getValue().toString()));
@@ -204,16 +204,17 @@ public final class OwnerQualityReview implements AutoCloseable {
         try{
             check(deadline);if(cleanupFailure!=null)throw new IOException("E_DEVICE: previous review media did not release completely",cleanupFailure);
             JSONObject allocation=call(plan,"start",null,null,null);boolean known=false;JSONArray slots=allocation.getJSONArray("slots");
+            boolean physicalD29=allocation.optBoolean("observeD29InstalledBuild",false);
             for(int i=0;i<slots.length();i++)known|=slot.equals(slots.getString(i));if(!known)throw new IOException("E_SCOPE: actual review slot was not allocated");
             String mode=files==null?"native":"conventional";if(allocation.getBoolean("blinded")&&files==null)throw new IOException("E_EVIDENCE: this comparison requires its blinded conventional surface");
             if(files!=null)media(slot,files,descriptors,deadline);ui(()->android.widget.Toast.makeText(activity,allocation.getString("instructions"),android.widget.Toast.LENGTH_LONG).show(),deadline);
             long visible=SystemClock.elapsedRealtimeNanos();JSONArray identities=new JSONArray();if(files!=null)for(String id:files.keySet())identities.put(id);
             // Wait for a real UI draw before observing the displayed sample.
             CountDownLatch drawn=new CountDownLatch(1);ui(()->(mediaDialog==null?nativeView:mediaDialog.getWindow().getDecorView()).postOnAnimation(drawn::countDown),deadline);await(drawn,deadline);
-            call(plan,"present",slot,presentation(slot,mode,visible,identities,deadline),null);
+            call(plan,"present",slot,presentation(slot,mode,visible,identities,deadline,physicalD29),null);
             inspect(deadline);JSONObject answers=answers(allocation.getJSONArray("criteria"),deadline);
             if(files!=null)for(Map.Entry<String,File> item:files.entrySet())exact(item.getValue(),descriptors.getJSONObject(item.getKey()),deadline);
-            JSONObject last=presentation(slot,mode,visible,identities,deadline);
+            JSONObject last=presentation(slot,mode,visible,identities,deadline,physicalD29);
             check(deadline);return call(plan,"judge",slot,last,answers);
         }finally{
             // A second worker may not overwrite player/bitmap bookkeeping

@@ -291,12 +291,85 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
                 .put("scope","actual Android screen including visible native view and dialogs");
         }finally{screenshot.recycle();if(!retained)temporary.delete();}
     }
+    // Only a protected native D29 allocation may request this live cross-check.
+    // Neither expected digests nor the external preflight enter this observer.
+    private String physicalSerialDigest(long limit)throws Exception{
+        for(String command:new String[]{"getprop ro.serialno","getprop ro.boot.serialno"}){
+            check(limit);byte[] value=new byte[260];int used=0;
+            try(java.io.InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                    instrumentation.getUiAutomation().executeShellCommand(command))){
+                for(int n;(n=in.read(value,used,value.length-used))!=-1;){
+                    check(limit);used+=n;
+                    if(used==value.length)throw new IOException("E_RESOURCE_EXHAUSTED: D29 hardware identity extent");
+                }
+            }
+            String serial=new String(value,0,used,StandardCharsets.UTF_8).trim();Arrays.fill(value,(byte)0);
+            if(serial.isEmpty())continue;
+            if(serial.length()>256||"unknown".equalsIgnoreCase(serial))break;
+            return hash("ASTERION/D29/physical-serial-v1\0"+serial);
+        }
+        throw new IOException("E_UNAVAILABLE: D29 physical hardware identity");
+    }
+    private String digestInstalled(java.io.InputStream input,long extent,long cap,long limit,byte[] retained)throws Exception{
+        if(extent<=0||extent>cap||(retained!=null&&retained.length!=extent))
+            throw new IOException("E_RESOURCE_EXHAUSTED: D29 installed member extent");
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");byte[] block=new byte[65536];long offset=0;
+        while(offset<extent){
+            check(limit);int n=input.read(block,0,(int)Math.min(extent-offset,block.length));
+            if(n<=0)throw new IOException("E_INTEGRITY: truncated D29 installed member");
+            if(retained!=null)System.arraycopy(block,0,retained,(int)offset,n);
+            digest.update(block,0,n);offset+=n;
+        }
+        if(input.read()!=-1)throw new IOException("E_INTEGRITY: D29 installed member grew");
+        return hex(digest.digest());
+    }
+    private void observeD29Build(JSONObject device,long limit)throws Exception{
+        android.content.Context context=instrumentation.getTargetContext();
+        String host=context.getPackageName(),source=context.getApplicationInfo().sourceDir;
+        String[] abis=android.os.Build.SUPPORTED_ABIS;
+        if(!"SM-S948B".equals(android.os.Build.MODEL)||abis.length==0||!"arm64-v8a".equals(abis[0])||
+                !android.os.Process.is64Bit()||!host.equals(view.getContext().getPackageName())||
+                !source.equals(view.getContext().getApplicationInfo().sourceDir))
+            throw new IOException("E_EVIDENCE: exact Samsung native target and visible host required");
+        File apk=new File(source);
+        if(!"base.apk".equals(apk.getName())||!apk.isFile()||!apk.getAbsoluteFile().equals(apk.getCanonicalFile()))
+            throw new IOException("E_EVIDENCE: installed base APK required");
+        android.system.StructStat before=android.system.Os.stat(source);
+        device.put("targetProfile","SM-S948B-native").put("android",android.os.Build.VERSION.RELEASE).put("abi",abis[0])
+            .put("package",host).put("deviceSerialSha256",physicalSerialDigest(limit));
+        try(FileInputStream input=new FileInputStream(apk)){
+            device.put("installedApkSha256",digestInstalled(input,before.st_size,2L<<30,limit,null));
+        }
+        try(java.util.zip.ZipFile installed=new java.util.zip.ZipFile(apk)){
+            java.util.zip.ZipEntry receipt=installed.getEntry("assets/asterion/native-build-receipt.json");
+            java.util.zip.ZipEntry library=installed.getEntry("lib/arm64-v8a/libasterion_store.so");
+            if(receipt==null||library==null||receipt.getSize()<=0||receipt.getSize()>256*1024)
+                throw new IOException("E_EVIDENCE: D29 receipt and ARM64 library required in that same APK");
+            byte[] data=new byte[(int)receipt.getSize()];
+            try(java.io.InputStream input=installed.getInputStream(receipt)){
+                device.put("embeddedBuildReceiptSha256",digestInstalled(input,data.length,256L<<10,limit,data));
+            }
+            JSONObject build=new JSONObject(new String(data,StandardCharsets.UTF_8)),pin=build.getJSONObject("sourceCheckpoint");
+            if(!"asterion.phone-native-build/1".equals(build.getString("schema"))||build.getBoolean("qualificationFixtures"))
+                throw new IOException("E_EVIDENCE: production D29 runtime required");
+            device.put("declaredRuntimePin",pin.getString("commit")).put("sourceGitTree",pin.getString("gitTree"));
+            try(java.io.InputStream input=installed.getInputStream(library)){
+                device.put("nativeLibrarySha256",digestInstalled(input,library.getSize(),256L<<20,limit,null))
+                    .put("nativeLibraryBytes",library.getSize());
+            }
+        }
+        android.system.StructStat after=android.system.Os.stat(source);
+        if(before.st_dev!=after.st_dev||before.st_ino!=after.st_ino||before.st_size!=after.st_size||before.st_mtime!=after.st_mtime||
+                !context.getPackageManager().getApplicationInfo(host,0).sourceDir.equals(source))
+            throw new IOException("E_STALE: D29 installed host changed during observation");
+        check(limit);
+    }
     /** Actual frame/screen evidence for a separately authorized human review.
      * The owner-review surface supplies no answers to this observer. A neutral
      * conventional dialog is captured by the same real device instrument as
      * the embedded native surface; neither can replace bytes with a mock image.
      */
-    JSONObject reviewPresentation(String slot,String mode,long visibleSince,JSONArray artifacts) throws Exception {
+    JSONObject reviewPresentation(String slot,String mode,long visibleSince,JSONArray artifacts,boolean physicalD29) throws Exception {
         long limit=deadline();check(limit);
         if(!"native".equals(mode)&&!"conventional".equals(mode))throw new IOException("E_TYPE: actual review presentation mode");
         JSONObject before=null,drawn=null;
@@ -304,6 +377,10 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
         JSONObject device=new JSONObject().put("manufacturer",android.os.Build.MANUFACTURER).put("model",android.os.Build.MODEL)
             .put("fingerprint",android.os.Build.FINGERPRINT).put("sdk",android.os.Build.VERSION.SDK_INT)
             .put("densityDpi",view.getResources().getDisplayMetrics().densityDpi).put("fontScale",view.getResources().getConfiguration().fontScale);
+        if(physicalD29){
+            if(!"native".equals(mode))throw new IOException("E_EVIDENCE: D29 requires actual native inspection");
+            observeD29Build(device,limit);
+        }
         JSONObject result=new JSONObject().put("schema","asterion.actual-review-presentation/1").put("slot",slot).put("mode",mode)
             .put("device",device).put("screen",capture(slot,limit)).put("visibleNanoseconds",SystemClock.elapsedRealtimeNanos()-visibleSince)
             .put("producerIdentityShown",!"conventional".equals(mode));

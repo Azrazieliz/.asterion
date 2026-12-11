@@ -448,7 +448,7 @@ class FullProductValidation:
                                     wp04_scenario, wp04_g02_geometry, wp04_occluded_character, wp04_short_layer, wp04_g02_retained,
                                     wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
-                                    wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme, d27_theme,
+                                    wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d07_fusion, d16_theme, d27_theme,
                                     d17_released, d18_cutover, d18_portable, d23_theme_scope,
                                 )))
                             needs_admitted_host |= side == "candidate" and d04_artist is not None

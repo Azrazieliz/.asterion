@@ -583,7 +583,7 @@
       "id": "F07",
       "requirement": "Contract meaning, roles, units, frames, fidelity and demonstrated behavior",
       "source_line": 708,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
@@ -640,7 +640,8 @@
         "native/src/operative/sandbox.rs",
         "native/src/operative/tasks.rs",
         "native/src/operative/tasks_collection.rs",
-        "native/src/operative/tasks_collection_tests.rs"
+        "native/src/operative/tasks_collection_tests.rs",
+        "asterion/owned/wp04_instrument_enrollment.py"
       ],
       "future_tests": [
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
@@ -649,9 +650,7 @@
         "tests/test_native_analytic_drawing.py",
         "tests/test_native_semantic_conformance.py"
       ],
-      "omissions": [
-        "Directional semantic shape/role/units/effects, actual bound probes and independently signed behavior witnesses are connected. Complete specialized export enrollment and domain witnesses remain."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "F07@708",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -666,10 +665,15 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/contracts.rs::{compatible,bind,require_all}; native/src/native_semantic_conformance.rs; asterion/owned/semantic_conformance.py",
-        "conclusion": "Directional semantic shape/role/units/effects, actual bound probes and independently signed behavior witnesses are connected. Complete specialized export enrollment and domain witnesses remain.",
-        "source_complete": false,
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/operative/contracts.rs",
+          "native/src/native_semantic_conformance.rs",
+          "asterion/owned/wp04_instrument_enrollment.py"
+        ],
+        "conclusion": "Operation enrollment enforces directional semantic contracts. Static rules, actual bound role/unit/frame/value probes and independently owned behavioral witnesses have separate source paths. The native receiver rejects missing or mismatched admission instead of accepting shape only.",
+        "verification": "D01 deformation and K01 identity use, D03 exact physical/role state, D21 independently reopened portable scope, and D26 new compatible file. Actual domain quality remains later qualification.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -677,7 +681,7 @@
       "id": "F08",
       "requirement": "Temporary clipping, independent ownership and least authority",
       "source_line": 709,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/collection.py",
@@ -747,15 +751,16 @@
         "native/src/operative/tasks_collection.rs",
         "native/src/operative/tasks_collection_tests.rs",
         "native/tests/checkpoint19_leases.rs",
-        "tests/test_native_creator_conversation.py"
+        "tests/test_native_creator_conversation.py",
+        "native/src/native_input.rs",
+        "asterion/owned/experiment_authority.py",
+        "asterion/owned/d21_portable_trials.py"
       ],
       "future_tests": [
         "native/tests/checkpoint19_leases.rs",
         "tests/test_owned_collection_native.py"
       ],
-      "omissions": [
-        "Actual source-issued temporary grants, attenuation, retained-output rights and revocation are connected. The complete cross-file/ordinary/candidate path audit remains pending; generic protocol presence is not full product discharge."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "F08@709",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -769,10 +774,16 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/leases.rs::{Lease::attenuate,LeaseBook::admit,LeaseBook::authorize,LeaseBook::revoke}; native/src/native_session.rs::{attach_clip,check_output_retention}",
-        "conclusion": "Actual source-issued temporary grants, attenuation, retained-output rights and revocation are connected. The complete cross-file/ordinary/candidate path audit remains pending; generic protocol presence is not full product discharge.",
-        "source_complete": false,
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_input.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/experiment_authority.py",
+          "asterion/owned/d21_portable_trials.py"
+        ],
+        "conclusion": "Temporary exact source-owner authorization bounds receiver, resource, operation, revision, lease and generation; expiry and revocation fail closed. Retained outputs and independently scoped regrants are not caller-selected copies or transferred authority.",
+        "verification": "Actual D21 scoped reopens and adverse byte replay; D01 exact unfamiliar clip with immutable receiver; D22 scoped current-state recovery. None run.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -1420,7 +1431,7 @@
       "id": "F13",
       "requirement": "Internal and interfile transactions, consistent updates, rollback",
       "source_line": 714,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_character_studies.py",
         "asterion/knowledge_providers.py",
@@ -1480,7 +1491,10 @@
         "native/src/operative/transactions.rs",
         "native/src/owned_backward.rs",
         "native/src/owned_training.rs",
-        "tests/test_native_creator_conversation.py"
+        "tests/test_native_creator_conversation.py",
+        "asterion/owned/d22_transaction_trials.py",
+        "asterion/owned/d22_crash_trials.py",
+        "asterion/owned/d22_history_geometry.py"
       ],
       "future_tests": [
         "native/src/neutral/container_private_tests.rs",
@@ -1489,9 +1503,7 @@
         "tests/test_owned_collection_native.py",
         "tests/test_portable_acquisition.py"
       ],
-      "omissions": [
-        "Local signed CAS and durable multi-authority prepare/decision/current-vector recovery are implemented mechanisms. All changed representation/version/Creator paths must still be traced through them; unavailable parties remain explicit pending."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "F13@714",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -1507,10 +1519,17 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/native_edit.rs; native/src/native_transactions.rs; native/src/operative/transactions.rs::{Journal::prepare,Journal::decide_bounded,coordinate}",
-        "conclusion": "Local signed CAS and durable multi-authority prepare/decision/current-vector recovery are implemented mechanisms. All changed representation/version/Creator paths must still be traced through them; unavailable parties remain explicit pending.",
-        "source_complete": false,
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_transactions.rs",
+          "native/src/operative/transactions.rs",
+          "asterion/owned/d22_transaction_trials.py",
+          "asterion/owned/d22_crash_trials.py",
+          "asterion/owned/d22_history_geometry.py"
+        ],
+        "conclusion": "One capable domain commits a coherent retained vector atomically; prepared cross-authority transactions enforce exact participant state and decision. Unavailable participants leave proposal/currentness pending. Resumption checks physical transaction evidence while historical pins and conventional assets remain independently readable.",
+        "verification": "D22 success, actual crash/recovery, refusal, rollback, stale guard and old-geometry replay. Ordinary Theme and Character apply guards rather than a parallel publisher. No transaction or device acceptance executed.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -1518,7 +1537,7 @@
       "id": "F14",
       "requirement": "Historical/current consistency, unavailable source and pending reconciliation",
       "source_line": 715,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/owned/collection.py",
         "asterion/owned/collection_resources.py",
@@ -1573,7 +1592,10 @@
         "native/src/owned_backward.rs",
         "native/src/owned_codec.rs",
         "native/src/owned_signal.rs",
-        "native/src/owned_training.rs"
+        "native/src/owned_training.rs",
+        "asterion/owned/d22_transaction_trials.py",
+        "asterion/owned/d22_crash_trials.py",
+        "asterion/owned/d22_history_geometry.py"
       ],
       "future_tests": [
         "native/tests/checkpoint19_tasks.rs",
@@ -1582,9 +1604,7 @@
         "tests/test_native_long_sound.py",
         "tests/test_portable_acquisition.py"
       ],
-      "omissions": [
-        "Exact old revisions, actual checkpoint bytes, unavailable/invalidated sources and memory-only historical output views are retained. The complete cross-file history/coordinator scenario set remains partial."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "F14@715",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -1597,10 +1617,17 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/neutral/container.rs::Reader; native/src/native_action_tasks.rs::{restore_task_sources,restore_task_invocation}; native/src/operative/tasks.rs::{historical_checkpoint,invalidate_source,recover}; native/src/native_experience_publish.rs",
-        "conclusion": "Exact old revisions, actual checkpoint bytes, unavailable/invalidated sources and memory-only historical output views are retained. The complete cross-file history/coordinator scenario set remains partial.",
-        "source_complete": false,
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_transactions.rs",
+          "native/src/operative/transactions.rs",
+          "asterion/owned/d22_transaction_trials.py",
+          "asterion/owned/d22_crash_trials.py",
+          "asterion/owned/d22_history_geometry.py"
+        ],
+        "conclusion": "One capable domain commits a coherent retained vector atomically; prepared cross-authority transactions enforce exact participant state and decision. Unavailable participants leave proposal/currentness pending. Resumption checks physical transaction evidence while historical pins and conventional assets remain independently readable.",
+        "verification": "D22 success, actual crash/recovery, refusal, rollback, stale guard and old-geometry replay. Ordinary Theme and Character apply guards rather than a parallel publisher. No transaction or device acceptance executed.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -1750,7 +1777,7 @@
       "id": "F16",
       "requirement": "Deterministic questions, request resolution, conversational modification, creative-mode separation and real inspection",
       "source_line": 717,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/discourse_native.py",
@@ -1827,12 +1854,11 @@
         "tests/test_native_creator_conversation.py",
         "native/src/operative/text.rs",
         "asterion/owned/semantic_ambiguity_native.py",
-        "asterion/owned/wp09_shared_trials.py"
+        "asterion/owned/wp09_shared_trials.py",
+        "asterion/owned/full_product_validation.py"
       ],
       "future_tests": [],
-      "omissions": [
-        "WP06 exact selected Writing revision, deterministic semantic reading and material ambiguity are connected to the native host. Global derivative-specific producer/interaction reconciliation and independent repeated-context G16 execution remain outside WP06."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "F16@717",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -1847,10 +1873,16 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/conversation.rs::{Context::capture,resolve,render_answer,stage_patch}; native/src/native_session.rs::resolve; native/src/native_action_forms.rs; asterion/owned/resolver.py",
-        "conclusion": "WP06 exact selected Writing revision, deterministic semantic reading and material ambiguity are connected to the native host. Global derivative-specific producer/interaction reconciliation and independent repeated-context G16 execution remain outside WP06.",
-        "source_complete": false,
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/operative/conversation.rs",
+          "asterion/owned/resolver_native.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "conclusion": "Complete pinned deterministic context, units/locale, target scope, evidence and selected revision resolve either the same native query/patch or explicit ambiguity. Exact confirmation and revision-guard handling are distinct from seeded creative execution.",
+        "verification": "D28/G16 actual threaded, cache-cold native answer/patch replay; real choice from the preceding ambiguity, controlled creative context, and invalid revision rejection. No runtime result claimed.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -3082,7 +3114,7 @@
       "id": "F26",
       "requirement": "Efficient initial competence and autonomous acquisition without circular requirement",
       "source_line": 727,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_native_fit.py",
         "asterion/knowledge_music_native_fit.py",
@@ -3153,7 +3185,10 @@
         "tests/test_experiment_authority.py",
         "tests/test_native_creator_conversation.py",
         "tests/test_native_knowledge_reconstruction.py",
-        "native/src/native_nexus_corpus.rs"
+        "native/src/native_nexus_corpus.rs",
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/closure_acquisition_native.py",
+        "native/src/native_collection_runner.rs"
       ],
       "future_tests": [
         "tests/test_independent_metrics.py",
@@ -3161,9 +3196,7 @@
         "tests/test_native_semantic_conformance.py",
         "tests/test_portable_acquisition.py"
       ],
-      "omissions": [
-        "Noncircular engineering-owned seed/model/curriculum and initial-corpus topology/parameter acquisition paths are written. Phone-native final Creator admission, all per-K construction routes and predecessor-free succession remain under implementation; no training was run."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "F26@727",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -3180,10 +3213,17 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "asterion/owned/networks.py; asterion/owned/training.py; asterion/owned/native_corpus.py; native/src/native_corpus_acquisition.rs; native/src/owned_graph.rs",
-        "conclusion": "Noncircular engineering-owned seed/model/curriculum and initial-corpus topology/parameter acquisition paths are written. Phone-native final Creator admission, all per-K construction routes and predecessor-free succession remain under implementation; no training was run.",
-        "source_complete": false,
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/initial_seed.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/closure_acquisition_native.py",
+          "native/src/native_collection_runner.rs",
+          "native/src/native_creator.rs"
+        ],
+        "conclusion": "Source connects all sixteen ordinary providers in a noncircular authorized order, including an exact independently acquired Executable registry followed by the autonomous Creator. Actual target lowering, typed fit/induction, durable collection disposition and exact first-revision reopen are operative. Staged candidates never count as authorized publication.",
+        "verification": "D23 exact independently authored first cohort and noncircular E09 bootstrap; G11 actual original/reconstruction and reopened targets across all sixteen, protected D26 local fitting and later independently matched baseline. Original evidence, assets and actual execution still absent.",
+        "source_complete": true,
         "runtime_verified": false
       },
       "latestConnectedSourceReadback": {
@@ -5573,7 +5613,7 @@
       "id": "E08.1",
       "requirement": "Perception, subject isolation, taxonomy narrowing, native Character graph comparison, evidence and abstention",
       "source_line": 757,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_articulated_projection.py",
         "asterion/knowledge_geometry.py",
@@ -5625,14 +5665,16 @@
         "tests/test_articulated_character_projection.py",
         "tests/test_owned_recognition_pages_native.py",
         "native/src/native_pregraph_identity_likelihood.rs",
-        "asterion/owned/d14_grouped_fit_observation.py"
+        "asterion/owned/d14_grouped_fit_observation.py",
+        "asterion/owned/d14_candidate_replay.py",
+        "native/src/native_candidate_ranges.rs",
+        "native/src/native_candidate_postings.rs",
+        "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
       ],
       "future_tests": [
         "tests/test_owned_identification_evidence.py"
       ],
-      "omissions": [
-        "Calibration fit/admission, general articulated nonaffine projection with occlusion, durable collection-scale classification continuation, complete native matched studies/evolution and independent calibrated acceptance remain."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "E08.1@757",
       "runtime_verified": false,
       "continuation_20261207": "Portable scope/order/evidence corrections only; direct native parity, canonical ingestion, complete evidence acquisition and acceptance remain open.",
@@ -5646,10 +5688,17 @@
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "identification_native/perceptual_native/identification_partitions_native/identification_correction_native -> actual canonical family order and narrowed candidates -> native Character graph projection/correspondence -> explicit missing/uncertain/unsupported/occluded/abstained results; native Android select/draw/menu/pick-original overlays and evidence review. Articulated fit -> held-out posed/occluded correspondence -> both E08 consumers is connected by C19-RESUME-46.",
-        "conclusion": "Calibration fit/admission, general articulated nonaffine projection with occlusion, durable collection-scale classification continuation, complete native matched studies/evolution and independent calibrated acceptance remain.",
-        "source_complete": false,
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/identification_native.py",
+          "asterion/owned/d14_candidate_replay.py",
+          "native/src/native_candidate_ranges.rs",
+          "native/src/native_candidate_postings.rs",
+          "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
+        ],
+        "conclusion": "Per-subject evidence and authoritative K07 candidates are independently scoped. Actual K01 comparison, unavailable mass, held-out calibrated score support, stable candidate order, indexed/exhaustive membership and source-disjoint contingency are actual reachable ordinary/durable paths.",
+        "verification": "D14 exact subjects, families, graph, abstention and swap across independently retained observations; D20 graph replay; authored Core scale for 25k CH and 300k images. Not empirical recognition accuracy.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -5657,7 +5706,7 @@
       "id": "E09.1",
       "requirement": "One general creator reconstructs and originally constructs all sixteen derivatives, including unattended collection-scale creation and enrichment",
       "source_line": 758,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_laboratory.py",
         "asterion/knowledge_methodology_archive.py",
@@ -5762,7 +5811,9 @@
         "native/src/owned_training.rs",
         "tests/test_native_creator_conversation.py",
         "tests/test_native_knowledge_reconstruction.py",
-        "native/src/native_nexus_corpus.rs"
+        "native/src/native_nexus_corpus.rs",
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/closure_acquisition_native.py"
       ],
       "future_tests": [
         "tests/test_native_corpus_acquisition.py",
@@ -5770,9 +5821,7 @@
         "tests/test_owned_collection_native.py",
         "tests/test_owned_graph_acquisition.py"
       ],
-      "omissions": [
-        "Native individual construction for all16 provider catalogs is connected. Complete durable native population/frontier/CH association and selective collection recovery, plus every derivative-specific provider. Nexus full corpus enumeration/canonical writeback production contracts were not recovered."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "E09.1@758",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -5793,10 +5842,17 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native_creator::{creator,advance_creator} -> native_creator_source::{creator_evidence,creator_fit,creator_source,creator_reconstruction_consumed} -> native_creator_store::{creator_materialize,creator_publish,creator_recover_publication} -> native_creator_verify::{creator_plan,creator_inspect,creator_task,creator_review} -> register_constructed and existing Android/web viewer; native_creator_successor isolates a fresh E09 and requires its actual new derivative publication.",
-        "conclusion": "Native individual construction for all16 provider catalogs is connected. Complete durable native population/frontier/CH association and selective collection recovery, plus every derivative-specific provider. Nexus full corpus enumeration/canonical writeback production contracts were not recovered.",
-        "source_complete": false,
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/initial_seed.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/closure_acquisition_native.py",
+          "native/src/native_collection_runner.rs",
+          "native/src/native_creator.rs"
+        ],
+        "conclusion": "Source connects all sixteen ordinary providers in a noncircular authorized order, including an exact independently acquired Executable registry followed by the autonomous Creator. Actual target lowering, typed fit/induction, durable collection disposition and exact first-revision reopen are operative. Staged candidates never count as authorized publication.",
+        "verification": "D23 exact independently authored first cohort and noncircular E09 bootstrap; G11 actual original/reconstruction and reopened targets across all sixteen, protected D26 local fitting and later independently matched baseline. Original evidence, assets and actual execution still absent.",
+        "source_complete": true,
         "runtime_verified": false
       },
       "latestConnectedSourceReadback": {
@@ -6495,17 +6551,17 @@
       "id": "R04",
       "requirement": "Shared Theme authority and fully developed internal versions",
       "source_line": 765,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/knowledge_scene.py",
         "asterion/knowledge_theme_bindings.py",
-        "native/src/knowledge_native.rs"
+        "native/src/knowledge_native.rs",
+        "asterion/owned/d03_protected_theme.py",
+        "asterion/owned/wp03_visual_trials.py"
       ],
       "future_tests": [],
-      "omissions": [
-        "Full inherited version state and transactional propagation paths are connected. Complete all actual physical/semantic systems, contextual native resolution, variation/repair and independent per-version studies; a shallow delta record is insufficient."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "R04@765",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -6513,19 +6569,24 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "knowledge_providers Theme compilation/resolution -> fully resolved version state and native constraints -> shared-rule guarded patch propagation and native selected-version representations",
-        "conclusion": "Full inherited version state and transactional propagation paths are connected. Complete all actual physical/semantic systems, contextual native resolution, variation/repair and independent per-version studies; a shallow delta record is insufficient.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "distinct_source_key": "R04@765"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/knowledge_theme_bindings.py",
+          "asterion/knowledge_scene.py",
+          "asterion/owned/d03_protected_theme.py",
+          "asterion/owned/wp03_visual_trials.py"
+        ],
+        "conclusion": "One ordinary K03 resolves complete shared/local version state, assigns native relationships and scene roles, supports real selected-surface state, and guards atomic propagation and rejected edits. The independent paths retain old, selected and alternate complete versions, not delta-only placeholders.",
+        "verification": "D03 exact authored interactions and physical closure, D16 independent specializations and lawful impossibility, D27 current/historical complete version actions, selected interface and independent focal review. No measured style or device result.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
       "id": "R05",
       "requirement": "Deterministic grounded questions and modifications, separate exploratory mode",
       "source_line": 766,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/discourse_native.py",
@@ -6541,12 +6602,12 @@
         "native/src/native_construct.rs",
         "native/src/native_tasks.rs",
         "native/src/operative/conversation.rs",
-        "native/src/operative/tasks.rs"
+        "native/src/operative/tasks.rs",
+        "asterion/owned/wp09_shared_trials.py",
+        "asterion/owned/full_product_validation.py"
       ],
       "future_tests": [],
-      "omissions": [
-        "Pinned deterministic interpretation and actual changes are connected. Complete all per-domain conversational action breadth, ambiguity and schedule/cache/context replay cases; preserve identical answer/patch bytes under the same complete strict context."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "R05@766",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -6555,12 +6616,17 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native_session::resolve -> operative::conversation::{Context::capture,NativeResolver,resolve,render_answer} -> resolver_native.request_program -> typed query/patch/canonical catalog/Construction actions -> guarded canonical commit; separate creative task contexts",
-        "conclusion": "Pinned deterministic interpretation and actual changes are connected. Complete all per-domain conversational action breadth, ambiguity and schedule/cache/context replay cases; preserve identical answer/patch bytes under the same complete strict context.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "distinct_source_key": "R05@766"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/operative/conversation.rs",
+          "asterion/owned/resolver_native.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "conclusion": "Complete pinned deterministic context, units/locale, target scope, evidence and selected revision resolve either the same native query/patch or explicit ambiguity. Exact confirmation and revision-guard handling are distinct from seeded creative execution.",
+        "verification": "D28/G16 actual threaded, cache-cold native answer/patch replay; real choice from the preceding ambiguity, controlled creative context, and invalid revision rejection. No runtime result claimed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -6883,17 +6949,17 @@
       "id": "R04",
       "requirement": "One Theme file with shared authority, scoped deltas, complete resolved version subroots and atomic shared-rule propagation.",
       "source_line": 894,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/knowledge_scene.py",
         "asterion/knowledge_theme_bindings.py",
-        "native/src/knowledge_native.rs"
+        "native/src/knowledge_native.rs",
+        "asterion/owned/d03_protected_theme.py",
+        "asterion/owned/wp03_visual_trials.py"
       ],
       "future_tests": [],
-      "omissions": [
-        "Full inherited version state and transactional propagation paths are connected. Complete all actual physical/semantic systems, contextual native resolution, variation/repair and independent per-version studies; a shallow delta record is insufficient."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "R04@894",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -6901,19 +6967,24 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "knowledge_providers Theme compilation/resolution -> fully resolved version state and native constraints -> shared-rule guarded patch propagation and native selected-version representations",
-        "conclusion": "Full inherited version state and transactional propagation paths are connected. Complete all actual physical/semantic systems, contextual native resolution, variation/repair and independent per-version studies; a shallow delta record is insufficient.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "distinct_source_key": "R04@894"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/knowledge_theme_bindings.py",
+          "asterion/knowledge_scene.py",
+          "asterion/owned/d03_protected_theme.py",
+          "asterion/owned/wp03_visual_trials.py"
+        ],
+        "conclusion": "One ordinary K03 resolves complete shared/local version state, assigns native relationships and scene roles, supports real selected-surface state, and guards atomic propagation and rejected edits. The independent paths retain old, selected and alternate complete versions, not delta-only placeholders.",
+        "verification": "D03 exact authored interactions and physical closure, D16 independent specializations and lawful impossibility, D27 current/historical complete version actions, selected interface and independent focal review. No measured style or device result.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
       "id": "R05",
       "requirement": "Deterministic captured-context resolution, result and rendering, ambiguity/guard handling, creative stochastic mode separate.",
       "source_line": 895,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/discourse_native.py",
@@ -6929,12 +7000,12 @@
         "native/src/native_construct.rs",
         "native/src/native_tasks.rs",
         "native/src/operative/conversation.rs",
-        "native/src/operative/tasks.rs"
+        "native/src/operative/tasks.rs",
+        "asterion/owned/wp09_shared_trials.py",
+        "asterion/owned/full_product_validation.py"
       ],
       "future_tests": [],
-      "omissions": [
-        "Pinned deterministic interpretation and actual changes are connected. Complete all per-domain conversational action breadth, ambiguity and schedule/cache/context replay cases; preserve identical answer/patch bytes under the same complete strict context."
-      ],
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "R05@895",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -6943,12 +7014,17 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native_session::resolve -> operative::conversation::{Context::capture,NativeResolver,resolve,render_answer} -> resolver_native.request_program -> typed query/patch/canonical catalog/Construction actions -> guarded canonical commit; separate creative task contexts",
-        "conclusion": "Pinned deterministic interpretation and actual changes are connected. Complete all per-domain conversational action breadth, ambiguity and schedule/cache/context replay cases; preserve identical answer/patch bytes under the same complete strict context.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "distinct_source_key": "R05@895"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/operative/conversation.rs",
+          "asterion/owned/resolver_native.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "conclusion": "Complete pinned deterministic context, units/locale, target scope, evidence and selected revision resolve either the same native query/patch or explicit ambiguity. Exact confirmation and revision-guard handling are distinct from seeded creative execution.",
+        "verification": "D28/G16 actual threaded, cache-cold native answer/patch replay; real choice from the preceding ambiguity, controlled creative context, and invalid revision rejection. No runtime result claimed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -7336,7 +7412,7 @@
       "id": "D05",
       "requirement": "Two Motion files on a Character",
       "source_line": 559,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion.py",
         "asterion/knowledge_motion_retarget.py",
@@ -7377,7 +7453,8 @@
         "native/src/owned_mechanics_expression.rs",
         "native/src/owned_mechanics_interval.rs",
         "native/src/owned_mechanics_metric.rs",
-        "native/src/owned_mechanics_step.rs"
+        "native/src/owned_mechanics_step.rs",
+        "asterion/owned/checkpoint19_wp04_scenarios.py"
       ],
       "future_tests": [
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
@@ -7389,9 +7466,7 @@
         "tests/test_native_semantic_conformance.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source gap remains in the scoped exact acceptance mechanism; real evidence, device and owner judgment are unexecuted.",
       "key": "D05@559",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7403,17 +7478,13 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "ordinary signed source dispatch and exact acceptance bindings",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D05)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/checkpoint19_wp04_scenarios.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "Normal admission requires actual signed K06↔Character motion sources, independent period/root/contact witness and exact arithmetic. Supports finite authentic traces; no claim of acquisition or novel-device quality.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -7478,7 +7549,7 @@
       "id": "D07",
       "requirement": "Higher-order fusion with different structures",
       "source_line": 567,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_laboratory.py",
         "asterion/knowledge_methodology.py",
@@ -7504,7 +7575,7 @@
         "tests/test_knowledge_portable.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": "Protected three-carrier ordinary execution and independent retained evidence are connected. Review the actual same-population palette-only rejection and detailed physical/identity/depiction binding before whole D07 source closure.",
+      "omissions": "No remaining source gap within the reconciled clause. Actual product/independent qualification remains unexecuted.",
       "key": "D07@567",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7514,24 +7585,22 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "connected source and independent verification route",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D07)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/d07_protected_fusion.py",
+          "asterion/owned/full_product_validation.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "Actual fixed-leaf K02 production, three physically distinct solved structures, complete same-seed subsets, and rejected palette-only fourth candidate through actual six-pair native population check; real E01 PNG and E03 GLB geometry, directional material, identity and support reopens are needed. The whole protected scope separately enrolls a blind reviewer.",
+        "verification": "Exact D07 protected ordinary FullProduct scope, actual measured native mechanics and independently authorized review; not an acquired artistic-quality claim.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
       "id": "D08",
       "requirement": "Edit canonical Character across independent media",
       "source_line": 577,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_character_studies.py",
         "asterion/knowledge_motion_native_fit.py",
@@ -7581,7 +7650,8 @@
         "native/src/owned_character_independent_equipment.rs",
         "native/src/owned_character_hull.rs",
         "asterion/knowledge_character_membership.py",
-        "asterion/knowledge_character_hull.py"
+        "asterion/knowledge_character_hull.py",
+        "asterion/owned/wp04_spatial_qualification.py"
       ],
       "future_tests": [
         "tests/test_character_native_studies.py",
@@ -7589,9 +7659,7 @@
         "tests/test_knowledge_retention.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source gap remains in the scoped exact acceptance mechanism; real evidence, device and owner judgment are unexecuted.",
       "key": "D08@577",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7606,17 +7674,13 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "ordinary signed source dispatch and exact acceptance bindings",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D08)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/wp04_spatial_qualification.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open. Subsequent bounded source advance: An independently enrolled named element now has a standalone measured geometry composition route from the actual controlled-pair K01 producer, without requiring body composition. Original same-role whole faces and separately qualified measured children are assembled using exact source vertex keys and integer parent-chart area conservation. The independent rebind checks actual source metric points, positive oriented parent domains, every original qualified whole face and child exactly once, manifold topology and cumulative intersection grants, then reopens actual native geometry through the element-isolation consumer. Optional conventional export independently rereads actual geometry-only GLB with equipment-specific receipts. No body or other element may enter the native candidate; no unobserved caps or canonical mutation. Whole-region and refined-child source fixtures and forged geometry/ownership adverse fixtures are authored, not executed. Remaining: Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open. Subsequent WP04 source advance (WP04-registered-detached-original-reuse): a separately enrolled immutable detached equipment original is fetched by the real K01 native producer, checked against its content digest and disjoint hull/fit/heldout capture lineage, same named existing element, Character form, registered world pose and bounded registration uncertainty. The independent geometry route reopens the source through element isolation and checks manifold incidence and intersections. Exact oriented per-support-plane clipping and area partition establish coverage of every independently qualified worn face, including nonmatching triangulation of folded surfaces with preserved creases. Reverse correspondence distinguishes fully supported detached faces from original-only or partially supported faces; these are not measurements of the worn state. The original measured candidate remains separate. No canonical adoption, no fabricated caps, no replacement of independent 2D and no material/rig empirical qualification. Exact folded, reversed and missing coverage source fixtures authored, not executed. Remaining: arbitrary noncoincident/uncertain correspondence, native UV seam proof and semantic feature/attachment mapping, independently qualified appearance/material/rig, actual hidden inference integrated with assembled body, complete D08 and G acceptance.\nK01 actual hidden-body attachment: the existing acquired surface-completion operation can bind a separately enrolled exact retained measured-body composition from its prior revision, digest and same Character form/component/pose/bare configuration with independently verified target occlusion. The hull operation emits actual composition digests. Native assembly joins the full inferred patch boundary to measured geometry using the existing exact reversed-edge and nonmatching straight-edge common-refinement solver, checks complete manifold links and independent whole-shell intersections, and checks closed-component topology and outward displayed orientation. No original position moves; measured faces and inferred faces retain separate source indices and face provenance, and inserted subedges are source geometry rather than fabricated coverage. Inferred body has a distinct schema, no measured/canonical promotion, no whole-anatomy certification, no invented merged rig or material. Original patch UV/appearance and uncertainty remain separately addressable. Source fixture authored for exact nonmatching seam, complete topological closure, incomplete boundary rejection and content tampering; not executed. General noncoincident/uncertain correspondence, multiple inferred regions in a unified body, combined rig and material/texture authority, and D08/G acceptance remain open."
+        "conclusion": "Normal admission requires actual same-side marking edits, preserved signed independent clinical/opaque-clothed proof and connected physical native scope, stable identity, recovery and owner-controlled publication. No source substitutes for later independent review.",
+        "source_complete": true,
+        "runtime_verified": false
       },
       "connectedSourceCorrections20261211_1405": {
         "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
@@ -7684,7 +7748,7 @@
       "id": "D09",
       "requirement": "Editable 3D construction and reconstruction",
       "source_line": 581,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/owned/checkpoint19_worked_fixtures.py",
         "asterion/owned/conformance.py",
@@ -7714,16 +7778,15 @@
         "native/src/owned_surface_halfspace_trim.rs",
         "native/src/owned_skin_cap_direct.rs",
         "native/src/owned_surface_edit.rs",
-        "native/src/owned_surface_target_retriangulation.rs"
+        "native/src/owned_surface_target_retriangulation.rs",
+        "asterion/owned/wp04_d09_axis_trial.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
         "tests/test_independent_metrics.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source gap remains in the scoped exact acceptance mechanism; real evidence, device and owner judgment are unexecuted.",
       "key": "D09@581",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7738,24 +7801,20 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "ordinary signed source dispatch and exact acceptance bindings",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D09)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/wp04_d09_axis_trial.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open. Subsequent bounded source advance: The original acquired nonlinear cap implementation is now extended from signed translation quadratic and coupled terms to finite degree-one-through-three monomials of local translation and positive scale. The actual fitted cap morph fields, preserved signed baseline skinning, exact cubic Hermite playback coefficients and endpoint derivatives, directed native interval deformation and reopened conventional accessor observations share the same driver basis. Existing quadratic fields retain their legacy route. Source fixtures include measured cubic terms, scale-domain failures, altered tangents and duplicate terms; they are not executed. Remaining: Acquired rotational and higher-order deformation, general constitutive mechanisms, multistage fit, arbitrary protected retessellation and broader continuous posed-domain witnesses remain open. No D09 acceptance is claimed. Subsequent WP04 source advance (WP04-target-directed-protected-retessellation): The existing actual E03 retriangulation entrypoint accepts explicit oriented target triangles by component and face role. A bounded target-directed search traverses independently admissible exact native edge flips, preserves oriented boundaries and vertex roster, and retains original source ancestry, UV chart and material-point authority. The final target is checked before transactional publication; failure does not mutate the source. Same-roster multi-flip, protected diagonal and orientation source fixtures were authored, not executed. Remaining: General retessellation outside the same-roster admissible flip graph, arbitrary nonuniform skin posed-domain equivalence, nonlinear deformation and full frozen D09 acceptance remain open. Subsequent WP04 source advance (WP04-rotation-dependent-cap-field): normalized local rotation-matrix components relative to the actual bind quaternion join the signed translation/scale monomial basis through degree three. Fit uses directed coefficient enclosures and the existing disjoint original capture partition; nonzero fields remain confined to admitted measured interior anchors. The existing affine-control exact cubic route is unchanged. For rotation-dependent terms the conventional channel uses actual binary32 linear weight keys on the original enrolled clock under a signed maximum posed-difference grant. Independently reopened key accessors, held-out metric observations, complete native and decoded geometry sweeps, and interval-bounded skinned displacement difference are required. If the original clock is too coarse, driver extent or geometric/error enclosure cannot be proved, publication fails. Source fixtures authored only. Remaining: adaptive additional conventional knots, higher-order or other constitutive laws, multi-stage fit, general retessellation and posed correspondence, full D09 and G acceptance remain open.\nE03 adaptive rotational conventional playback: an optional signed adaptiveKnots grant bounds subdivision depth, total morph keys and coefficient difference. Original joint keys and shortest-arc interpolation stay unchanged; the morph sampler alone receives an exact binary32 subclock. Independently reopened accessor values and every knot span rebind to the original pose law. The direct full-shell proof consumes the actual piecewise-linear morph intervals, including every knot boundary, and independently bounds posed difference, cap geometry and swept shell. No inferred extra source poses, no altered held-out partition. Existing exact cubic playback and non-adaptive rotation playback remain supported. Source fixtures authored; not executed. General constitutive/multistage fit, broader retessellation and posed-domain material/contact correspondence remain open."
+        "conclusion": "Native signed E03 owner dispatch and actual construction GLB, before/after original-input authority, separate construction hinge pose and stationary peers, material and independently reopened editable fit are required.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
       "id": "D10",
       "requirement": "Cyclic animation with structural and appearance continuity",
       "source_line": 585,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion.py",
         "asterion/knowledge_motion_retarget.py",
@@ -7813,7 +7872,8 @@
         "native/src/owned_mechanics_multiple_shooting.rs",
         "native/src/owned_mechanics_hybrid_blocks.rs",
         "native/src/owned_mechanics_fluid_bottom.rs",
-        "native/src/owned_mechanics_fluid_grid.rs"
+        "native/src/owned_mechanics_fluid_grid.rs",
+        "asterion/owned/checkpoint19_wp04_scenarios.py"
       ],
       "future_tests": [
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
@@ -7825,9 +7885,7 @@
         "tests/test_native_gif_output.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source gap remains in the scoped exact acceptance mechanism; real evidence, device and owner judgment are unexecuted.",
       "key": "D10@585",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7845,17 +7903,13 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "ordinary signed source dispatch and exact acceptance bindings",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D10)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/checkpoint19_wp04_scenarios.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture. Subsequent bounded source advance: The original wet-centre triangle-complex route is retained. The whole-cell route binds four original vertices and two nonoverlapping oriented triangles per finite-volume cell to its exact planar lattice and solved elevation, retains isolated wet cells, computes directed area/volume enclosures and oriented displayed shoreline edges, and independently compares original/native/conventional positions, indices, and exclusive MASK controls. Static review corrected the source authority boundary: only a borrowed actual solved footprint record reaches fluid-only swept collision verification; arbitrary authored internal sheet exemptions are rejected. Shared projected borders are not claimed as solid exclusions or load-bearing contacts. A real direct/staged solver fixture covers dry entry, resumed record equivalence and adverse incidence; unexecuted. Remaining: General continuous subcell fronts, arbitrary shoreline geometry, physical periodic seam topology, displaced-volume moving solid/liquid coupling and independent sustained load/friction across changing contact features remain open. Subsequent WP04 source advance (WP04-safeguarded-coupled-force-multisecants): The actual configuration-dependent force and projected contact iteration uses a rank-revealing scaled multisecant correction. Proposed history corrections are evaluated by the same physical residual and rolled back on worse merit. Exact-bit journal history, bounded memory and deterministic continuation are retained. Stiff coupled feedback, adverse correction and stage-resume fixtures were authored, not executed. Remaining: General state-dependent event discovery, feature-changing finite supports with independently recovered contact loads and continuous dynamic friction remain open. No D10 acceptance. Subsequent WP04 source advance (WP04-nonsmooth-independent-block-periodic-shooting): The existing hybrid periodic solver can nominate independent block knots by actual certified step and impact replay, Jacobi defect updates and derivative-free polling, without differentiating through impact. Exact native-bit journals resume at individual physical replay steps. Publication still requires independently replayed whole-cycle closure and no terminal jump; the search is not an acceptance proof. Block endpoint and jump source fixtures were authored, not executed. Remaining: General nonrepresentable event execution, changing contact supports, all possible event schedules and convergent general nonsmooth closure remain open. No D10 acceptance. Subsequent WP04 source advance (WP04-reciprocal-moving-bottom-fluid-coupling): The actual nonperiodic two-dimensional Saint-Venant route accepts independently enrolled vertically translating rigid full-cell impermeable bottom panels. Native geometry and physical cells are bound to original face and coordinate incidence; finite-volume transport is split around reciprocal hydrostatic pressure/displacement updates. Directed independent pressure impulse, body work, displaced volume and fluid conservation observations are retained. Actual dynamic bed heights and body coordinates enter native footprint, wet elevation and collision witnesses. Stage recovery rebinds signed source tolerances, physical update population, dynamic beds and body states. Analytic pressure movement, full solver/journal and adverse source authority fixtures were authored, not executed. Remaining: This is hydrostatic moving-bottom coupling, not arbitrary 3D moving immersed solids, horizontal or rotational displacement, vertical fluid inertia, general continuous subcell fronts or periodic solid-liquid closure. General two-way contact/manifold and D10/G qualification remain open. Subsequent WP04 source advance (WP04-committed-sequence-material-continuity): acquired signed optional per-triple raster rate-change RMS/absolute limits now check every actual newly committed adjacent triple at the enrolled rational clock, using original retained samples rather than regenerated overlap. The native artwork producer supplies its complete ordered newly revealed material sample roster when independently enrolled; the retainer compares actual opaque, unpigmented committed output at identical original material coordinates to authenticated first and latest appearances, including across visibility gaps and window boundaries. Bounded atlas and roster grants, source digest, frame and pixel incidence, and actual raster equality constrain the claim. Inferred first exposure remains task-local; no canonical hidden appearance, noncoincident correspondence, or mixed/pigmented appearance proof. Actual new source fixtures distinguish interior jumps from boundary matches, and genuine repeat observations from changed appearance/false raster claims; not executed. Remaining: arbitrary material-coordinate tracking, occlusion/appearance continuity under composition, subframe paths, rigged 3D and general multi-Motion, full D10/D24 and G acceptance. Subsequent WP04 source advance (WP04-actual-hydraulic-topology): hydrostatic reconstruction retains the exact binary64 free-surface side at native bed/crest elevations and computes positive depth using compensated head subtraction rather than double-rounded bed subtraction. In the actual two-axis fluid integrator, each published substep independently recounts connected cells at the sampled active bed and crest geometry; sealed or below-head faces must have zero water/tracer transport, shared faces must conserve both quantities, and reflecting and periodic boundary incidence is checked. The independently reconstructed cell flux balance and the before/after totals for each dynamically connected partition constrain actual transported water and tracer, and dry-to-wet changes must have actual incoming flux. Published substep counts and residual envelopes are retained and merged through the authored-window continuation; periodic warm-trial observations remain separate from published receipts. Future fixtures cover a dry ridge and actual rewetting. No tests run. This is actual finite-volume substep scope only, not continuous dry-front, general moving solid sweep, reciprocal deforming body contact, or irrational event execution. D10 and G acceptance remain open. Subsequent WP04 source advance (WP04-physically-executed-bounded-inward-event): an independently calibrated optional policy executes nonrepresentable inward clocks for stationary affine frictionless finite geometry with one Cartesian coordinate and exact constant scalar acceleration. Exact integer Bernstein isolation retains the physical root bracket (or exact large rational point), independently solves its exact spatial zero, requires actual finite geometry and real representative restitution impulse, and checks physical-root momentum, normal speed, optional work and signed local time/position/velocity error bounds. The actual incoming Hermite cell retains the certified spatial endpoint, zero unaccounted solver impulse, complete collision and constraint verification, and bounded whole-cell acceleration error. Actual next-flight impulse must match the receipt. Native producer, trajectory binding, renderer and hybrid recovery distinguish numerical key from physical event. Separate bounded-cycle authorization does not claim global physical error or exact physical-period closure. Source fixtures authored only. Remaining: arbitrary multi-coordinate or state-dependent/moving/deforming/Coulomb nonrepresentable events, physical load across changing support, global periodic error accumulation and D10/G acceptance remain open."
+        "conclusion": "Admission requires actual signed motion inputs, durable native dynamics and authored exact loop, appearance timing and independently decoded animation scope. Does not claim general unconstrained material physics or execution.",
+        "source_complete": true,
+        "runtime_verified": false
       },
       "latestConnectedSourceReadback": {
         "sourceAnchor": "1603b8b5baa84d05bbf69905bdb1e42f3485b474",
@@ -10346,7 +10400,7 @@
       "id": "D29",
       "requirement": "Actual populated interface and conventional-output acceptance (R06)",
       "source_line": 677,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
@@ -10495,9 +10549,7 @@
         "tests/test_native_semantic_conformance.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No further source gap remains in the scoped exact acceptance mechanism; real evidence, device and owner judgment are unexecuted.",
       "key": "D29@677",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -10525,17 +10577,13 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "ordinary signed source dispatch and exact acceptance bindings",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D29)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "native/src/native_evolution_review.rs"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "Actual same-APK preflight and immutable loaded runtime receipt; live Samsung attributes entered on both distinct presentation and judgment, and separate independently opened actual foreground browser companion review for human-facing profiles. G17 review and installation not executed.",
+        "source_complete": true,
+        "runtime_verified": false
       },
       "connectedSourceCorrections20261211_2101Z": {
         "sourceAnchor": "757fa2650caf9a3627751baf636e4950cf8bac7a",
@@ -11252,9 +11300,11 @@
         "native/src/neutral/container_storage.rs",
         "native/src/neutral/merkle.rs",
         "native/src/operative/sandbox.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/package.py",
+        "asterion/owned/d21_portable_trials.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-09",
@@ -11268,15 +11318,15 @@
         "C19-RESUME-41"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/neutral/closure.rs::{plan,materialize,Retention}; native/src/neutral/container.rs; native/src/operative/sandbox.rs; native/src/native_resource_buffer.rs",
-        "conclusion": "Materialization traverses actual owned/replay/evidence roots, signed native Wasm closures and bounded retained resource bytes. Full all-domain offline/accelerator fallback/retained closure fixture execution source still needs complete scenario wiring.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F10@711"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/package.py",
+          "asterion/owned/d21_portable_trials.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Portable packages enumerate and materialize actual required closure, retained historical bytes and signed authority rather than relying on local indices. Native admission and malformed/incomplete package rejection govern the same physical byte range.",
+        "verification": "D21 offline artifact and independent readers, exact protected portable sampling, authenticated offline CPU process observations. This does not certify measured device performance.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -11377,9 +11427,12 @@
         "native/src/native_wire.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/leases.rs",
-        "native/src/operative/sandbox.rs"
+        "native/src/operative/sandbox.rs",
+        "native/src/native_input.rs",
+        "asterion/owned/experiment_authority.py",
+        "asterion/owned/d21_portable_trials.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-07",
@@ -11388,15 +11441,17 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/leases.rs::{Lease::attenuate,LeaseBook::admit,LeaseBook::authorize,LeaseBook::revoke}; native/src/native_session.rs::{attach_clip,check_output_retention}",
-        "conclusion": "Actual source-issued temporary grants, attenuation, retained-output rights and revocation are connected. The complete cross-file/ordinary/candidate path audit remains pending; generic protocol presence is not full product discharge.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F08@709"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_input.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/experiment_authority.py",
+          "asterion/owned/d21_portable_trials.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Temporary exact source-owner authorization bounds receiver, resource, operation, revision, lease and generation; expiry and revocation fail closed. Retained outputs and independently scoped regrants are not caller-selected copies or transferred authority.",
+        "verification": "Actual D21 scoped reopens and adverse byte replay; D01 exact unfamiliar clip with immutable receiver; D22 scoped current-state recovery. None run.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -11575,9 +11630,12 @@
         "native/src/native_transactions.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/durable.rs",
-        "native/src/operative/transactions.rs"
+        "native/src/operative/transactions.rs",
+        "asterion/owned/d22_transaction_trials.py",
+        "asterion/owned/d22_crash_trials.py",
+        "asterion/owned/d22_history_geometry.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-06",
@@ -11589,15 +11647,18 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/native_edit.rs; native/src/native_transactions.rs; native/src/operative/transactions.rs::{Journal::prepare,Journal::decide_bounded,coordinate}",
-        "conclusion": "Local signed CAS and durable multi-authority prepare/decision/current-vector recovery are implemented mechanisms. All changed representation/version/Creator paths must still be traced through them; unavailable parties remain explicit pending.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F13@714"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_transactions.rs",
+          "native/src/operative/transactions.rs",
+          "asterion/owned/d22_transaction_trials.py",
+          "asterion/owned/d22_crash_trials.py",
+          "asterion/owned/d22_history_geometry.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "One capable domain commits a coherent retained vector atomically; prepared cross-authority transactions enforce exact participant state and decision. Unavailable participants leave proposal/currentness pending. Resumption checks physical transaction evidence while historical pins and conventional assets remain independently readable.",
+        "verification": "D22 success, actual crash/recovery, refusal, rollback, stale guard and old-geometry replay. Ordinary Theme and Character apply guards rather than a parallel publisher. No transaction or device acceptance executed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -11904,27 +11965,27 @@
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
         "native/src/neutral_view.rs",
-        "asterion/knowledge_methodology_concepts.py"
+        "asterion/knowledge_methodology_concepts.py",
+        "asterion/owned/d07_protected_fusion.py",
+        "asterion/owned/independent_metrics.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-04"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "Actual relevant source locations are retained in this row; individual dependent domain audit remains in progress.",
-        "conclusion": "The literal selected structural organization is connected; complete dependent functional competence is not inferred. Pending individual derivative clause audits: K02.1@735, K02.3@737.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "K02.1@735",
-          "K02.3@737"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_methodology_concepts.py",
+          "asterion/owned/d07_protected_fusion.py",
+          "asterion/owned/independent_metrics.py"
         ],
-        "pending_dependent_clause_audits": [],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
-        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations.",
-        "latestNativeInduction": "Fit-only signed practice yields common connected typed graph rules, bounded jointly accepted/invalid likelihood and actual direct owned archive/constructor integration, with separately authored Creator review."
+        "conclusion": "Ordinary owning K02 itself runs native role assignment, acquired typed graph induction and joint construction, whole-population checks and selective repair. Genuine structural and formal intervention evidence must survive same-seed replay; an ordinary Artwork action does not implicitly acquire specialist rights.",
+        "verification": "D07 physical carrier and rejected same-structure palette control; D25 formal nonphysical actual three realizations and protected blinded ratings. Owner qualitative test not run.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -12023,9 +12084,14 @@
         "native/src/native_session.rs",
         "native/src/neutral_view.rs",
         "native/src/operative/evolution.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/closure_acquisition_native.py",
+        "native/src/native_collection_runner.rs",
+        "native/src/native_creator.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-06",
@@ -12048,16 +12114,18 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native_creator::{creator,advance_creator} -> native_creator_source::{creator_evidence,creator_fit,creator_source,creator_reconstruction_consumed} -> native_creator_store::{creator_materialize,creator_publish,creator_recover_publication} -> native_creator_verify::{creator_plan,creator_inspect,creator_task,creator_review} -> register_constructed and existing Android/web viewer; native_creator_successor isolates a fresh E09 and requires its actual new derivative publication.",
-        "conclusion": "Native individual construction for all16 provider catalogs is connected. Complete durable native population/frontier/CH association and selective collection recovery, plus every derivative-specific provider. Nexus full corpus enumeration/canonical writeback production contracts were not recovered. Native corpus acquisition, graph/parameter construction, learned proposals and per-K source fitting are connected. Complete native Style raw-pixel/palette/material, Artist acoustic/modal, Motion physical/cyclic-cubic, variable-topology and broader abstraction/counterfactual construction. Actual acquired assets remain deferred.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "E09.1@758",
-          "E09.2@759"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/initial_seed.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/closure_acquisition_native.py",
+          "native/src/native_collection_runner.rs",
+          "native/src/native_creator.rs"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Source connects all sixteen ordinary providers in a noncircular authorized order, including an exact independently acquired Executable registry followed by the autonomous Creator. Actual target lowering, typed fit/induction, durable collection disposition and exact first-revision reopen are operative. Staged candidates never count as authorized publication.",
+        "verification": "D23 exact independently authored first cohort and noncircular E09 bootstrap; G11 actual original/reconstruction and reopened targets across all sixteen, protected D26 local fitting and later independently matched baseline. Original evidence, assets and actual execution still absent.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -12466,9 +12534,11 @@
         "native/src/neutral_view.rs",
         "native/src/operative/contracts.rs",
         "native/src/operative/sandbox.rs",
-        "asterion/knowledge_methodology_concepts.py"
+        "asterion/knowledge_methodology_concepts.py",
+        "asterion/owned/d07_protected_fusion.py",
+        "asterion/owned/independent_metrics.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-04",
@@ -12477,19 +12547,17 @@
         "C19-RESUME-37"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/contracts.rs::require_all; native/src/native_learning_cycle.rs; asterion/owned/conformance.py; asterion/knowledge_laboratory.py",
-        "conclusion": "Exact predicates, independent staged admission and all-subset/whole-population obligations are connected. Source-complete independent geometry/interaction and every domain quality/exactness instrument are still missing. Pending individual derivative clause audits: K02.4@738.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "K02.4@738",
-          "F18@719"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_methodology_concepts.py",
+          "asterion/owned/d07_protected_fusion.py",
+          "asterion/owned/independent_metrics.py"
         ],
-        "pending_dependent_clause_audits": [],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
-        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations.",
-        "latestNativeInduction": "Fit-only signed practice yields common connected typed graph rules, bounded jointly accepted/invalid likelihood and actual direct owned archive/constructor integration, with separately authored Creator review."
+        "conclusion": "Ordinary owning K02 itself runs native role assignment, acquired typed graph induction and joint construction, whole-population checks and selective repair. Genuine structural and formal intervention evidence must survive same-seed replay; an ordinary Artwork action does not implicitly acquire specialist rights.",
+        "verification": "D07 physical carrier and rejected same-structure palette control; D25 formal nonphysical actual three realizations and protected blinded ratings. Owner qualitative test not run.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -12654,9 +12722,11 @@
         "native/src/native_wire.rs",
         "native/src/neutral_view.rs",
         "native/src/operative/contracts.rs",
-        "native/src/operative/sandbox.rs"
+        "native/src/operative/sandbox.rs",
+        "native/src/native_semantic_conformance.rs",
+        "asterion/owned/wp04_instrument_enrollment.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-03",
@@ -12668,15 +12738,16 @@
         "C19-RESUME-25"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/contracts.rs::{compatible,bind,require_all}; native/src/native_semantic_conformance.rs; asterion/owned/semantic_conformance.py",
-        "conclusion": "Directional semantic shape/role/units/effects, actual bound probes and independently signed behavior witnesses are connected. Complete specialized export enrollment and domain witnesses remain.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F07@708"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/operative/contracts.rs",
+          "native/src/native_semantic_conformance.rs",
+          "asterion/owned/wp04_instrument_enrollment.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Operation enrollment enforces directional semantic contracts. Static rules, actual bound role/unit/frame/value probes and independently owned behavioral witnesses have separate source paths. The native receiver rejects missing or mismatched admission instead of accepting shape only.",
+        "verification": "D01 deformation and K01 identity use, D03 exact physical/role state, D21 independently reopened portable scope, and D26 new compatible file. Actual domain quality remains later qualification.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -13072,24 +13143,32 @@
         "native/src/neutral_view.rs",
         "native/src/neutral_view/identification.rs",
         "native/src/operative/conversation.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/identification_native.py",
+        "asterion/owned/d14_candidate_replay.py",
+        "native/src/native_candidate_ranges.rs",
+        "native/src/native_candidate_postings.rs",
+        "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-02",
         "C19-RESUME-07"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "identification_native/perceptual_native/identification_partitions_native/identification_correction_native -> actual canonical family order and narrowed candidates -> native Character graph projection/correspondence -> explicit missing/uncertain/unsupported/occluded/abstained results; native Android select/draw/menu/pick-original overlays and evidence review.",
-        "conclusion": "Calibration fit/admission, general articulated nonaffine projection with occlusion, durable collection-scale classification continuation, complete native matched studies/evolution and independent calibrated acceptance remain.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "E08.1@757"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/identification_native.py",
+          "asterion/owned/d14_candidate_replay.py",
+          "native/src/native_candidate_ranges.rs",
+          "native/src/native_candidate_postings.rs",
+          "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Per-subject evidence and authoritative K07 candidates are independently scoped. Actual K01 comparison, unavailable mass, held-out calibrated score support, stable candidate order, indexed/exhaustive membership and source-disjoint contingency are actual reachable ordinary/durable paths.",
+        "verification": "D14 exact subjects, families, graph, abstention and swap across independently retained observations; D20 graph replay; authored Core scale for 25k CH and 300k images. Not empirical recognition accuracy.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -13135,9 +13214,14 @@
         "native/src/native_session.rs",
         "native/src/neutral_view.rs",
         "native/src/operative/evolution.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/closure_acquisition_native.py",
+        "native/src/native_collection_runner.rs",
+        "native/src/native_creator.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-06",
@@ -13160,16 +13244,18 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native_creator::{creator,advance_creator} -> native_creator_source::{creator_evidence,creator_fit,creator_source,creator_reconstruction_consumed} -> native_creator_store::{creator_materialize,creator_publish,creator_recover_publication} -> native_creator_verify::{creator_plan,creator_inspect,creator_task,creator_review} -> register_constructed and existing Android/web viewer; native_creator_successor isolates a fresh E09 and requires its actual new derivative publication.",
-        "conclusion": "Native individual construction for all16 provider catalogs is connected. Complete durable native population/frontier/CH association and selective collection recovery, plus every derivative-specific provider. Nexus full corpus enumeration/canonical writeback production contracts were not recovered. Native corpus acquisition, graph/parameter construction, learned proposals and per-K source fitting are connected. Complete native Style raw-pixel/palette/material, Artist acoustic/modal, Motion physical/cyclic-cubic, variable-topology and broader abstraction/counterfactual construction. Actual acquired assets remain deferred.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "E09.1@758",
-          "E09.2@759"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/initial_seed.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/closure_acquisition_native.py",
+          "native/src/native_collection_runner.rs",
+          "native/src/native_creator.rs"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Source connects all sixteen ordinary providers in a noncircular authorized order, including an exact independently acquired Executable registry followed by the autonomous Creator. Actual target lowering, typed fit/induction, durable collection disposition and exact first-revision reopen are operative. Staged candidates never count as authorized publication.",
+        "verification": "D23 exact independently authored first cohort and noncircular E09 bootstrap; G11 actual original/reconstruction and reopened targets across all sixteen, protected D26 local fitting and later independently matched baseline. Original evidence, assets and actual execution still absent.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -13523,9 +13609,11 @@
         "native/src/operative/conversation.rs",
         "native/src/operative/sandbox.rs",
         "native/src/operative/tasks.rs",
-        "native/src/owned_decode.rs"
+        "native/src/owned_decode.rs",
+        "asterion/owned/wp09_shared_trials.py",
+        "asterion/owned/full_product_validation.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-05",
@@ -13533,17 +13621,17 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/conversation.rs::{Context::capture,resolve,render_answer,stage_patch}; native/src/native_session.rs::resolve; native/src/native_action_forms.rs; asterion/owned/resolver.py; native_session::resolve -> operative::conversation::{Context::capture,NativeResolver,resolve,render_answer} -> resolver_native.request_program -> typed query/patch/canonical catalog/Construction actions -> guarded canonical commit; separate creative task contexts",
-        "conclusion": "Pinned deterministic resolver/query/answer/guarded canonical changes and separately seeded creative actions are connected. All arbitrary derivative-native selected-content question/edit outcomes and repeated-context fixtures remain to reconcile. Pinned deterministic interpretation and actual changes are connected. Complete all per-domain conversational action breadth, ambiguity and schedule/cache/context replay cases; preserve identical answer/patch bytes under the same complete strict context.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F16@717",
-          "R05@766",
-          "R05@895"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/operative/conversation.rs",
+          "asterion/owned/resolver_native.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Complete pinned deterministic context, units/locale, target scope, evidence and selected revision resolve either the same native query/patch or explicit ambiguity. Exact confirmation and revision-guard handling are distinct from seeded creative execution.",
+        "verification": "D28/G16 actual threaded, cache-cold native answer/patch replay; real choice from the preceding ambiguity, controlled creative context, and invalid revision rejection. No runtime result claimed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -14117,9 +14205,11 @@
         "native/src/native_wire.rs",
         "native/src/neutral_view.rs",
         "native/src/operative/contracts.rs",
-        "native/src/operative/sandbox.rs"
+        "native/src/operative/sandbox.rs",
+        "native/src/native_semantic_conformance.rs",
+        "asterion/owned/wp04_instrument_enrollment.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-03",
@@ -14131,15 +14221,16 @@
         "C19-RESUME-25"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/contracts.rs::{compatible,bind,require_all}; native/src/native_semantic_conformance.rs; asterion/owned/semantic_conformance.py",
-        "conclusion": "Directional semantic shape/role/units/effects, actual bound probes and independently signed behavior witnesses are connected. Complete specialized export enrollment and domain witnesses remain.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F07@708"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/operative/contracts.rs",
+          "native/src/native_semantic_conformance.rs",
+          "asterion/owned/wp04_instrument_enrollment.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Operation enrollment enforces directional semantic contracts. Static rules, actual bound role/unit/frame/value probes and independently owned behavioral witnesses have separate source paths. The native receiver rejects missing or mismatched admission instead of accepting shape only.",
+        "verification": "D01 deformation and K01 identity use, D03 exact physical/role state, D21 independently reopened portable scope, and D26 new compatible file. Actual domain quality remains later qualification.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -14169,9 +14260,12 @@
         "native/src/native_wire.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/leases.rs",
-        "native/src/operative/sandbox.rs"
+        "native/src/operative/sandbox.rs",
+        "native/src/native_input.rs",
+        "asterion/owned/experiment_authority.py",
+        "asterion/owned/d21_portable_trials.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-07",
@@ -14180,15 +14274,17 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/leases.rs::{Lease::attenuate,LeaseBook::admit,LeaseBook::authorize,LeaseBook::revoke}; native/src/native_session.rs::{attach_clip,check_output_retention}",
-        "conclusion": "Actual source-issued temporary grants, attenuation, retained-output rights and revocation are connected. The complete cross-file/ordinary/candidate path audit remains pending; generic protocol presence is not full product discharge.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F08@709"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_input.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/experiment_authority.py",
+          "asterion/owned/d21_portable_trials.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Temporary exact source-owner authorization bounds receiver, resource, operation, revision, lease and generation; expiry and revocation fail closed. Retained outputs and independently scoped regrants are not caller-selected copies or transferred authority.",
+        "verification": "Actual D21 scoped reopens and adverse byte replay; D01 exact unfamiliar clip with immutable receiver; D22 scoped current-state recovery. None run.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -14385,9 +14481,12 @@
         "native/src/native_transactions.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/durable.rs",
-        "native/src/operative/transactions.rs"
+        "native/src/operative/transactions.rs",
+        "asterion/owned/d22_transaction_trials.py",
+        "asterion/owned/d22_crash_trials.py",
+        "asterion/owned/d22_history_geometry.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-06",
@@ -14399,15 +14498,18 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/native_edit.rs; native/src/native_transactions.rs; native/src/operative/transactions.rs::{Journal::prepare,Journal::decide_bounded,coordinate}",
-        "conclusion": "Local signed CAS and durable multi-authority prepare/decision/current-vector recovery are implemented mechanisms. All changed representation/version/Creator paths must still be traced through them; unavailable parties remain explicit pending.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F13@714"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_transactions.rs",
+          "native/src/operative/transactions.rs",
+          "asterion/owned/d22_transaction_trials.py",
+          "asterion/owned/d22_crash_trials.py",
+          "asterion/owned/d22_history_geometry.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "One capable domain commits a coherent retained vector atomically; prepared cross-authority transactions enforce exact participant state and decision. Unavailable participants leave proposal/currentness pending. Resumption checks physical transaction evidence while historical pins and conventional assets remain independently readable.",
+        "verification": "D22 success, actual crash/recovery, refusal, rollback, stale guard and old-geometry replay. Ordinary Theme and Character apply guards rather than a parallel publisher. No transaction or device acceptance executed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -14566,9 +14668,11 @@
         "native/src/neutral_view.rs",
         "native/src/operative/contracts.rs",
         "native/src/operative/sandbox.rs",
-        "asterion/knowledge_methodology_concepts.py"
+        "asterion/knowledge_methodology_concepts.py",
+        "asterion/owned/d07_protected_fusion.py",
+        "asterion/owned/independent_metrics.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-04",
@@ -14577,19 +14681,17 @@
         "C19-RESUME-37"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/operative/contracts.rs::require_all; native/src/native_learning_cycle.rs; asterion/owned/conformance.py; asterion/knowledge_laboratory.py",
-        "conclusion": "Exact predicates, independent staged admission and all-subset/whole-population obligations are connected. Source-complete independent geometry/interaction and every domain quality/exactness instrument are still missing. Pending individual derivative clause audits: K02.4@738.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F18@719",
-          "K02.4@738"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_methodology_concepts.py",
+          "asterion/owned/d07_protected_fusion.py",
+          "asterion/owned/independent_metrics.py"
         ],
-        "pending_dependent_clause_audits": [],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
-        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations.",
-        "latestNativeInduction": "Fit-only signed practice yields common connected typed graph rules, bounded jointly accepted/invalid likelihood and actual direct owned archive/constructor integration, with separately authored Creator review."
+        "conclusion": "Ordinary owning K02 itself runs native role assignment, acquired typed graph induction and joint construction, whole-population checks and selective repair. Genuine structural and formal intervention evidence must survive same-seed replay; an ordinary Artwork action does not implicitly acquire specialist rights.",
+        "verification": "D07 physical carrier and rejected same-structure palette control; D25 formal nonphysical actual three realizations and protected blinded ratings. Owner qualitative test not run.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -14679,27 +14781,27 @@
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
         "native/src/neutral_view.rs",
-        "asterion/knowledge_methodology_concepts.py"
+        "asterion/knowledge_methodology_concepts.py",
+        "asterion/owned/d07_protected_fusion.py",
+        "asterion/owned/independent_metrics.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-04"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "Actual relevant source locations are retained in this row; individual dependent domain audit remains in progress.",
-        "conclusion": "The literal selected structural organization is connected; complete dependent functional competence is not inferred. Pending individual derivative clause audits: K02.1@735, K02.3@737.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "K02.1@735",
-          "K02.3@737"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_methodology_concepts.py",
+          "asterion/owned/d07_protected_fusion.py",
+          "asterion/owned/independent_metrics.py"
         ],
-        "pending_dependent_clause_audits": [],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
-        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations.",
-        "latestNativeInduction": "Fit-only signed practice yields common connected typed graph rules, bounded jointly accepted/invalid likelihood and actual direct owned archive/constructor integration, with separately authored Creator review."
+        "conclusion": "Ordinary owning K02 itself runs native role assignment, acquired typed graph induction and joint construction, whole-population checks and selective repair. Genuine structural and formal intervention evidence must survive same-seed replay; an ordinary Artwork action does not implicitly acquire specialist rights.",
+        "verification": "D07 physical carrier and rejected same-structure palette control; D25 formal nonphysical actual three realizations and protected blinded ratings. Owner qualitative test not run.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -14825,9 +14927,14 @@
         "native/src/neutral_view.rs",
         "native/src/neutral_view/identification.rs",
         "native/src/operative/conversation.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/identification_native.py",
+        "asterion/owned/d14_candidate_replay.py",
+        "native/src/native_candidate_ranges.rs",
+        "native/src/native_candidate_postings.rs",
+        "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-02",
@@ -14835,19 +14942,18 @@
         "C19-RESUME-07"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "identification_native/perceptual_native/identification_partitions_native/identification_correction_native -> actual canonical family order and narrowed candidates -> native Character graph projection/correspondence -> explicit missing/uncertain/unsupported/occluded/abstained results; native Android select/draw/menu/pick-original overlays and evidence review.",
-        "conclusion": "Calibration fit/admission, general articulated nonaffine projection with occlusion, durable collection-scale classification continuation, complete native matched studies/evolution and independent calibrated acceptance remain. Pending individual derivative clause audits: K07.1@747, K07.2@748.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "K07.1@747",
-          "K07.2@748",
-          "E08.1@757"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/identification_native.py",
+          "asterion/owned/d14_candidate_replay.py",
+          "native/src/native_candidate_ranges.rs",
+          "native/src/native_candidate_postings.rs",
+          "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
         ],
-        "pending_dependent_clause_audits": [],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
-        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations."
+        "conclusion": "Per-subject evidence and authoritative K07 candidates are independently scoped. Actual K01 comparison, unavailable mass, held-out calibrated score support, stable candidate order, indexed/exhaustive membership and source-disjoint contingency are actual reachable ordinary/durable paths.",
+        "verification": "D14 exact subjects, families, graph, abstention and swap across independently retained observations; D20 graph replay; authored Core scale for 25k CH and 300k images. Not empirical recognition accuracy.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -15060,9 +15166,14 @@
         "native/src/native_session.rs",
         "native/src/neutral_view.rs",
         "native/src/operative/evolution.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/closure_acquisition_native.py",
+        "native/src/native_collection_runner.rs",
+        "native/src/native_creator.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-06",
@@ -15085,16 +15196,18 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native_creator::{creator,advance_creator} -> native_creator_source::{creator_evidence,creator_fit,creator_source,creator_reconstruction_consumed} -> native_creator_store::{creator_materialize,creator_publish,creator_recover_publication} -> native_creator_verify::{creator_plan,creator_inspect,creator_task,creator_review} -> register_constructed and existing Android/web viewer; native_creator_successor isolates a fresh E09 and requires its actual new derivative publication.",
-        "conclusion": "Native individual construction for all16 provider catalogs is connected. Complete durable native population/frontier/CH association and selective collection recovery, plus every derivative-specific provider. Nexus full corpus enumeration/canonical writeback production contracts were not recovered. Native corpus acquisition, graph/parameter construction, learned proposals and per-K source fitting are connected. Complete native Style raw-pixel/palette/material, Artist acoustic/modal, Motion physical/cyclic-cubic, variable-topology and broader abstraction/counterfactual construction. Actual acquired assets remain deferred.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "E09.1@758",
-          "E09.2@759"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/initial_seed.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/closure_acquisition_native.py",
+          "native/src/native_collection_runner.rs",
+          "native/src/native_creator.rs"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Source connects all sixteen ordinary providers in a noncircular authorized order, including an exact independently acquired Executable registry followed by the autonomous Creator. Actual target lowering, typed fit/induction, durable collection disposition and exact first-revision reopen are operative. Staged candidates never count as authorized publication.",
+        "verification": "D23 exact independently authored first cohort and noncircular E09 bootstrap; G11 actual original/reconstruction and reopened targets across all sixteen, protected D26 local fitting and later independently matched baseline. Original evidence, assets and actual execution still absent.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -15296,9 +15409,11 @@
         "native/src/neutral/container_storage.rs",
         "native/src/neutral/merkle.rs",
         "native/src/operative/sandbox.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/package.py",
+        "asterion/owned/d21_portable_trials.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-09",
@@ -15312,15 +15427,15 @@
         "C19-RESUME-41"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/neutral/closure.rs::{plan,materialize,Retention}; native/src/neutral/container.rs; native/src/operative/sandbox.rs; native/src/native_resource_buffer.rs",
-        "conclusion": "Materialization traverses actual owned/replay/evidence roots, signed native Wasm closures and bounded retained resource bytes. Full all-domain offline/accelerator fallback/retained closure fixture execution source still needs complete scenario wiring.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F10@711"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "asterion/owned/package.py",
+          "asterion/owned/d21_portable_trials.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "Portable packages enumerate and materialize actual required closure, retained historical bytes and signed authority rather than relying on local indices. Native admission and malformed/incomplete package rejection govern the same physical byte range.",
+        "verification": "D21 offline artifact and independent readers, exact protected portable sampling, authenticated offline CPU process observations. This does not certify measured device performance.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -15417,9 +15532,12 @@
         "native/src/neutral/merkle.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/durable.rs",
-        "native/src/operative/transactions.rs"
+        "native/src/operative/transactions.rs",
+        "asterion/owned/d22_transaction_trials.py",
+        "asterion/owned/d22_crash_trials.py",
+        "asterion/owned/d22_history_geometry.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-06",
@@ -15433,16 +15551,18 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/native_edit.rs; native/src/native_transactions.rs; native/src/operative/transactions.rs::{Journal::prepare,Journal::decide_bounded,coordinate}; native/src/neutral/container.rs::Reader; native/src/native_action_tasks.rs::{restore_task_sources,restore_task_invocation}; native/src/operative/tasks.rs::{historical_checkpoint,invalidate_source,recover}; native/src/native_experience_publish.rs",
-        "conclusion": "Local signed CAS and durable multi-authority prepare/decision/current-vector recovery are implemented mechanisms. All changed representation/version/Creator paths must still be traced through them; unavailable parties remain explicit pending. Exact old revisions, actual checkpoint bytes, unavailable/invalidated sources and memory-only historical output views are retained. The complete cross-file history/coordinator scenario set remains partial.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "F13@714",
-          "F14@715"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_transactions.rs",
+          "native/src/operative/transactions.rs",
+          "asterion/owned/d22_transaction_trials.py",
+          "asterion/owned/d22_crash_trials.py",
+          "asterion/owned/d22_history_geometry.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "One capable domain commits a coherent retained vector atomically; prepared cross-authority transactions enforce exact participant state and decision. Unavailable participants leave proposal/currentness pending. Resumption checks physical transaction evidence while historical pins and conventional assets remain independently readable.",
+        "verification": "D22 success, actual crash/recovery, refusal, rollback, stale guard and old-geometry replay. Ordinary Theme and Character apply guards rather than a parallel publisher. No transaction or device acceptance executed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -15770,9 +15890,14 @@
         "native/src/native_session.rs",
         "native/src/neutral/container.rs",
         "native/src/neutral/merkle.rs",
-        "native/src/operative/conversation.rs"
+        "native/src/operative/conversation.rs",
+        "native/src/native_transactions.rs",
+        "native/src/operative/transactions.rs",
+        "asterion/owned/d22_transaction_trials.py",
+        "asterion/owned/d22_crash_trials.py",
+        "asterion/owned/d22_history_geometry.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-06",
@@ -15785,15 +15910,18 @@
         "C19-RESUME-17"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native_transactions -> operative::transactions local prepare/CAS + durable coordinator decision -> participant recovery/coherent vectors -> historical native views",
-        "conclusion": "Publication/recovery is connected; complete concurrent guard, unavailable/unprepared participant, rollback, retained-byte and full scenario/accounting cases. No distributed availability claim is invented.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "D22@641"
+        "method": "connected source and independent verification route",
+        "entrypoints": [
+          "native/src/native_transactions.rs",
+          "native/src/operative/transactions.rs",
+          "asterion/owned/d22_transaction_trials.py",
+          "asterion/owned/d22_crash_trials.py",
+          "asterion/owned/d22_history_geometry.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "One capable domain commits a coherent retained vector atomically; prepared cross-authority transactions enforce exact participant state and decision. Unavailable participants leave proposal/currentness pending. Resumption checks physical transaction evidence while historical pins and conventional assets remain independently readable.",
+        "verification": "D22 success, actual crash/recovery, refusal, rollback, stale guard and old-geometry replay. Ordinary Theme and Character apply guards rather than a parallel publisher. No transaction or device acceptance executed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -25533,6 +25661,115 @@
         "D14"
       ],
       "pending": "ASRC-013, no product/CI/acquisition/training/qualification"
+    },
+    "connectedSourceCorrections20261211_nativeD07AndSharedDecisions": {
+      "sourceOnly": true,
+      "changes": [
+        {
+          "ids": [
+            "F07",
+            "INT-09",
+            "NCA-08"
+          ],
+          "out": "Operation enrollment enforces directional semantic contracts. Static rules, actual bound role/unit/frame/value probes and independently owned behavioral witnesses have separate source paths. The native receiver rejects missing or mismatched admission instead of accepting shape only.",
+          "verify": "D01 deformation and K01 identity use, D03 exact physical/role state, D21 independently reopened portable scope, and D26 new compatible file. Actual domain quality remains later qualification."
+        },
+        {
+          "ids": [
+            "F08",
+            "ARC-08",
+            "NCA-09"
+          ],
+          "out": "Temporary exact source-owner authorization bounds receiver, resource, operation, revision, lease and generation; expiry and revocation fail closed. Retained outputs and independently scoped regrants are not caller-selected copies or transferred authority.",
+          "verify": "Actual D21 scoped reopens and adverse byte replay; D01 exact unfamiliar clip with immutable receiver; D22 scoped current-state recovery. None run."
+        },
+        {
+          "ids": [
+            "F13",
+            "F14",
+            "ARC-12",
+            "NCA-13",
+            "NCA-31",
+            "A07"
+          ],
+          "out": "One capable domain commits a coherent retained vector atomically; prepared cross-authority transactions enforce exact participant state and decision. Unavailable participants leave proposal/currentness pending. Resumption checks physical transaction evidence while historical pins and conventional assets remain independently readable.",
+          "verify": "D22 success, actual crash/recovery, refusal, rollback, stale guard and old-geometry replay. Ordinary Theme and Character apply guards rather than a parallel publisher. No transaction or device acceptance executed."
+        },
+        {
+          "ids": [
+            "ARC-06",
+            "NCA-29"
+          ],
+          "out": "Portable packages enumerate and materialize actual required closure, retained historical bytes and signed authority rather than relying on local indices. Native admission and malformed/incomplete package rejection govern the same physical byte range.",
+          "verify": "D21 offline artifact and independent readers, exact protected portable sampling, authenticated offline CPU process observations. This does not certify measured device performance."
+        },
+        {
+          "ids": [
+            "F16",
+            "R05",
+            "INT-25"
+          ],
+          "out": "Complete pinned deterministic context, units/locale, target scope, evidence and selected revision resolve either the same native query/patch or explicit ambiguity. Exact confirmation and revision-guard handling are distinct from seeded creative execution.",
+          "verify": "D28/G16 actual threaded, cache-cold native answer/patch replay; real choice from the preceding ambiguity, controlled creative context, and invalid revision rejection. No runtime result claimed."
+        },
+        {
+          "ids": [
+            "R04"
+          ],
+          "out": "One ordinary K03 resolves complete shared/local version state, assigns native relationships and scene roles, supports real selected-surface state, and guards atomic propagation and rejected edits. The independent paths retain old, selected and alternate complete versions, not delta-only placeholders.",
+          "verify": "D03 exact authored interactions and physical closure, D16 independent specializations and lawful impossibility, D27 current/historical complete version actions, selected interface and independent focal review. No measured style or device result."
+        },
+        {
+          "ids": [
+            "F26",
+            "E09.1",
+            "ARC-20",
+            "INT-18",
+            "NCA-25"
+          ],
+          "out": "Source connects all sixteen ordinary providers in a noncircular authorized order, including an exact independently acquired Executable registry followed by the autonomous Creator. Actual target lowering, typed fit/induction, durable collection disposition and exact first-revision reopen are operative. Staged candidates never count as authorized publication.",
+          "verify": "D23 exact independently authored first cohort and noncircular E09 bootstrap; G11 actual original/reconstruction and reopened targets across all sixteen, protected D26 local fitting and later independently matched baseline. Original evidence, assets and actual execution still absent."
+        },
+        {
+          "ids": [
+            "E08.1",
+            "INT-17",
+            "NCA-21"
+          ],
+          "out": "Per-subject evidence and authoritative K07 candidates are independently scoped. Actual K01 comparison, unavailable mass, held-out calibrated score support, stable candidate order, indexed/exhaustive membership and source-disjoint contingency are actual reachable ordinary/durable paths.",
+          "verify": "D14 exact subjects, families, graph, abstention and swap across independently retained observations; D20 graph replay; authored Core scale for 25k CH and 300k images. Not empirical recognition accuracy."
+        },
+        {
+          "ids": [
+            "ARC-18",
+            "NCA-19",
+            "INT-06",
+            "NCA-17"
+          ],
+          "out": "Ordinary owning K02 itself runs native role assignment, acquired typed graph induction and joint construction, whole-population checks and selective repair. Genuine structural and formal intervention evidence must survive same-seed replay; an ordinary Artwork action does not implicitly acquire specialist rights.",
+          "verify": "D07 physical carrier and rejected same-structure palette control; D25 formal nonphysical actual three realizations and protected blinded ratings. Owner qualitative test not run."
+        },
+        {
+          "ids": [
+            "D07"
+          ],
+          "out": "Actual fixed-leaf K02 production, three physically distinct solved structures, complete same-seed subsets, and rejected palette-only fourth candidate through actual six-pair native population check; real E01 PNG and E03 GLB geometry, directional material, identity and support reopens are needed. The whole protected scope separately enrolls a blind reviewer.",
+          "verify": "Exact D07 protected ordinary FullProduct scope, actual measured native mechanics and independently authorized review; not an acquired artistic-quality claim."
+        }
+      ],
+      "finalSourceComplete": false
+    },
+    "connectedSourceCorrections20261211_exactSpatialAndDevice": {
+      "closures": [
+        "D05",
+        "D08",
+        "D09",
+        "D10",
+        "D29"
+      ],
+      "D07": "Exact independent mathematical equations join actual K02 three-carrier and palette differential, E01 and E03 real physical readback and blinded owner review.",
+      "D19": "Parser admits the two actual signed outside-angle predicate failures rather than dropping them before validation.",
+      "executed": false
     }
   },
   "wp04": {

@@ -245,6 +245,7 @@ fn request_inner(q:&Value,b:&mut Budget<'_>)->Result<Value>{
             scratch(&body,2,b)?;copies(&[&body["policy"]],65536,b)?;
             return Ok(json!({"review":operative::digest("quality-review-trial",&body)?,"policyDigest":policy_digest,
                 "instructions":body["policy"]["instructions"],"criteria":body["policy"]["criteria"],"blinded":body["policy"]["blinded"],
+                "observeD29InstalledBuild":crate::native_d29_preflight::applies(&body["policy"]),
                 "slots":slots.keys().collect::<Vec<_>>(),"releaseAccepted":false}));
         }
         let(id,envelope)=trial(&authority,assigned,b)?;let body=&envelope["body"];
