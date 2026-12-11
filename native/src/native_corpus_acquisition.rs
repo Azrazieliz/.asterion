@@ -226,6 +226,13 @@ fn construction_groups(row:&Value,protected:&Value,b:&mut Budget<'_>)->Result<Va
     for group in row["groups"].as_array().into_iter().flatten(){add(group,b)?;}
     for source in sources.values(){
         b.branch()?;
+        // Use the same exact byte-root exclusion as direct Creator. A
+        // repeated original must not enter this corpus under a new group.
+        if source["kind"]=="original-media"{
+            let root=operative::field(source,"sha256")?;
+            Digest::from_str(root)?;
+            add(&json!(format!("native-measurement-root:{root}")),b)?;
+        }
         for cohort in [source.get("groups"),source.get("pin").and_then(|pin|pin.get("sourceGroups"))].into_iter().flatten(){
             for value in cohort.as_array().ok_or("E_EVIDENCE: exact source-level acquisition cohort list")?{add(value,b)?;}
         }
@@ -1511,6 +1518,17 @@ impl NativeSession{
         for group in ["source-frame-group","rgbd-original-work","trajectory-work"]{
             assert!(construction_groups(&row,&json!([group]),&mut b).unwrap_err().to_string().contains("protected original"));
         }
+    }
+
+    #[test]fn exact_acquisition_original_cannot_reenter_under_different_groups(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancel);
+        let original="ab".repeat(32);
+        let withheld=format!("native-measurement-root:{original}");
+        let row=json!({"groups":["training-row"],"sources":{"frame":{"kind":"original-media",
+            "sha256":original,"groups":["renamed-source"]}}});
+        assert!(construction_groups(&row,&json!([]),&mut b).unwrap().as_array().unwrap().contains(&json!(withheld)));
+        assert!(construction_groups(&row,&json!([withheld]),&mut b).is_err());
     }
 
     #[test]fn observed_input_selection_rejects_retargeting_an_original_ordinal(){
