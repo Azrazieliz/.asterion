@@ -305,7 +305,32 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
             "review"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;
                 let digest=allocation.review_digest.as_ref().ok_or("E_PENDING: independent review not complete")?;
-                Ok(json!({"review":authority.retained_envelope(digest,"independent-review",budget)?,"reviewDigest":digest,"published":false}))
+                let mut result=json!({"review":authority.retained_envelope(digest,"independent-review",budget)?,"reviewDigest":digest,"published":false});
+                if q["probeRetiredHold"]==true{
+                    // Use the actual signed allocation and a fresh trial ID.
+                    // Only the locked in-memory view is challenged. This read
+                    // path has no signing key and can never persist a change.
+                    if q["evaluationGrant"]!=true||q["executionAuthorized"]!=true||allocation.state!="reviewed"||
+                        operative::digest("evidence-partition",&q["partition"])?!=allocation.partition_digest{
+                        return Err("E_PERMISSION: G12 exact reviewed partition and evaluation authority required".into());
+                    }
+                    let source=allocation.evidence_ids.iter().next().ok_or("E_EVIDENCE: no actual retired hold")?;
+                    let sha=operative::field(&q["partition"]["evidence"][source.as_str()],"source_digest")?;
+                    decode_hex::<32>(sha)?;
+                    let key=format!("source:{sha}");
+                    let probe=format!("g12-fresh-{digest}");
+                    if !state.sealed.retired.contains(&key)||state.allocations.contains_key(&probe)||
+                        state.sealed.allocated.contains_key(&probe){
+                        return Err("E_EVIDENCE: exact retired G12 lineage and unused trial identity required".into());
+                    }
+                    budget.charge(state.sealed.allocated.len() as u64+1,0)?;
+                    match state.sealed.allocate(&allocation.release,&probe,BTreeSet::from([key])){
+                        Err(e) if e.to_string()=="E_EVALUATION: allocation reused"=>result["retiredHoldRejected"]=json!(true),
+                        Err(e)=>return Err(e),
+                        Ok(_)=>return Err("E_EVALUATION: retired G12 evidence was reallocated".into()),
+                    }
+                }
+                Ok(result)
             }
             "promotionWitness"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;

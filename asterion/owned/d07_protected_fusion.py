@@ -563,3 +563,302 @@ def observe(outcome, records, allocation, budget):
             "paletteRejection": collision, "realizations": realizations,
             "three_carrier_flex_radians": [r["geometry"]["measured"]["backboneRadians"] for r in realizations],
             "directional_stage_travel_metres": realizations[0]["travel"], "paw_phases": realizations[0]["phases"]}
+
+# G03's held-out nonphysical arm and G15 use the existing D25 lattice,
+# ordinary K02 producer and blinded owner observer, not a second generator.
+_D25_FACTORS = ("botanical", "celestial", "ceremonial")
+_D25_SLOTS = {"G03": ("nonphysical_integration", "withheld_tuples", "higher_order_integration"),
+              "G15": ("nonphysical_fusion", "all_population_scales", "independent_artistic_comparison")}
+_D25_WORKED = {"nonphysical_joint_form": "nonphysical_fusion", "all_subsets_same_seed": "nonphysical_fusion",
+               "unequal_expression": "all_population_scales", "whole_population": "all_population_scales",
+               "blinded_integration": "independent_artistic_comparison", "actual_specialist_realization": "nonphysical_fusion",
+               "canonical_taxonomy_unchanged": "all_population_scales"}
+D25_OUTPUT = "d25-protected-form"
+
+
+def _d25_require(condition, detail):
+    if not condition:
+        raise OwnedFault("incomplete_d25_source_trace", detail)
+
+
+def _d25_partition(scope, leaves, review):
+    # Exposure rows belong to the independent allocator, not the K02
+    # request. Check the actual tuple as an unordered subset (including
+    # supersets), family holdout, sibling groups and exact original reuse.
+    split = scope["partition"]
+    _d25_require(set(split["files"]) == {"laboratory", "visual"} and split["tuple"] == leaves
+                 and split["heldFamily"] in split["families"].values()
+                 and set(split["families"]) == set(leaves) and all(map(_text, split["families"].values()))
+                 and pin(split["original"]) and review["reviewPolicy"]["d25PartitionDigest"] == digest(split),
+                 "Blind review must freeze the independent family/tuple split for both actual closures")
+    for owner in split["files"].values():
+        _d25_require(pin(owner["closureDigest"]) and pin(owner["signedManifestChunk"])
+                     and isinstance(owner["fit"], list) and len(owner["fit"]) <= scope["evaluator"]["maximum_elements"],
+                     "Each held-out roster must bind its actual file revision and bounded fit exposure")
+        for row in owner["fit"]:
+            _d25_require(pin(row["sha256"]) and row["sha256"] not in (split["original"], review["evidence"])
+                         and _text(row["group"]) and row["group"] != review["independentGroup"]
+                         and _text(row["evidence"]) and row["evidence"] != review["evidence"]
+                         and all(isinstance(row[k], list) and all(map(_text, row[k])) for k in ("concepts", "families"))
+                         and split["heldFamily"] not in row["families"]
+                         and not any(split["families"].get(c) == split["heldFamily"] for c in row["concepts"])
+                         and not set(leaves) <= set(row["concepts"]),
+                         "A fitting exposure contains the held family, tuple, source bytes or source group")
+
+
+def prepare_d25(scope, gate):
+    """Bind D25's actual fixed triad, plus two matched G03 negative controls."""
+    from .checkpoint19_worked_fixtures import compile_worked_fixture, numerical_references
+    from .independent_metrics import compile_instrument
+    lattice, measured, blind = _D25_SLOTS[gate]
+    formal, ornament, args = scope["formal"], scope["ornament"], scope["evaluator"]
+    lab, review, trust = scope["laboratory"], scope["reviewTruth"], scope["review"]
+    inputs = deepcopy(lab["inputs"])
+    attachment, producer = lab["attachment"], inputs["producer"]
+    leaves = [formal[k]["identity"] for k in _D25_FACTORS]
+    roles = formal["pngRoles"]
+    _d25_require(inputs["count"] == 3 and pin(inputs["seed"]) and inputs["selections"] ==
+                 [{"kind": "fixed", "value": leaf} for leaf in leaves] and
+                 producer["constructionRole"] == "nativeConstruction" and producer["operation"].startswith("produce/")
+                 and all(producer[k] == attachment[k] for k in ("namespace", "revision"))
+                 and _text(attachment["policy"]["activeLease"]) and pin(attachment["manifestChunk"])
+                 and all(pin(source["revision"]) and _text(source["namespace"]) for source in (lab["pin"], producer))
+                 and lab["pin"]["namespace"] != producer["namespace"]
+                 and not {"nativeConstruction", "seed", "revision", "instruction"}.intersection(producer["inputs"]),
+                 "Ordinary immutable K02 and E01 must use the same fixed three factors and authorized realization")
+    _d25_require(set(ornament) == {"path", "minimumChange"} and _num(ornament["minimumChange"]) > 0
+                 and len({_ptr(p["path"]) for p in [*(formal[k] for k in _D25_FACTORS), ornament]}) == 4
+                 and not set(ornament["path"].split("/")) & {"palette", "color", "colour", "seed", "controls", "bindings"},
+                 "The independent micro probe must address actual ornament geometry, not colour or a factor role")
+    producer.update({k: ref("attach", "/" + k) for k in ("lease", "lease_epoch", "generation")})
+    steps = [step("attach", "laboratory", "clipAttach", **attachment),
+             step("construct", "laboratory", "nativeInvoke", operation="methodology.produce", inputs=inputs, seed=inputs["seed"])]
+    def inline(role, prefix):
+        return {"id": role, "kind": "inline-codec", "pointer": prefix + "/artifacts/0",
+                "maximumBytes": scope["maximumBytes"], "mediaTypes": ["image/png"]}
+    steps[1]["artifacts"] = [inline(role, f"/result/outputs/{i}/production/result") for i, role in enumerate(roles)]
+    controls = []
+    if gate == "G03":
+        _d25_partition(scope, leaves, review)
+        # Use the same instruction, E01 and candidate stream. Controls have
+        # no borrowed full-design predicates, integration or passing receipts.
+        controls = scope["controlRoles"]
+        _d25_require(isinstance(controls, list) and len(controls) == 2 and all(map(_text, controls)),
+                     "Independently allocate two neutral blind comparison positions")
+        base = "/result/population/0"
+        def ablation(mask, subpath=""):
+            return ref("construct", base + f"/integrationEvidence/counterfactuals/{mask}/native" + subpath)
+        for key, role, native in (("decoration", controls[0], {"base": ablation(0), "ornament": ablation(7, ornament["path"])}),
+                                  ("juxtaposed", controls[1], {"independentForms": [ablation(i) for i in (1, 2, 4)]})):
+            call = step(key, "visual", "nativeInvoke", operation=producer["operation"], seed=inputs["seed"],
+                        inputs={**producer["inputs"], "instruction": inputs["instruction"], "revision": producer["revision"],
+                                "seed": ref("construct", base + "/seed"), "nativeConstruction": {"native": native}})
+            call["artifacts"] = [inline(role, "/result")]
+            steps.append(call)
+    ids = roles + controls
+    policy, metric = review["reviewPolicy"], gate + "/D25/" + blind
+    _d25_require(len(set(ids)) == len(ids) and D25_OUTPUT not in ids and policy["d25BlindPngRoles"] == roles
+                 and sorted(policy["requiredArtifactIds"]) == sorted(ids) and policy["blinded"] is True
+                 and policy["requireNativeInspection"] is False and review["metric"] == metric and pin(review["policyDigest"])
+                 and all(_text(review[k]) and review[k] == policy[k] for k in ("task", "evidence", "independentGroup", "metric"))
+                 and trust["namespace"] not in (lab["pin"]["namespace"], producer["namespace"])
+                 and any(c["id"] == trust["criterion"] and c["kind"] == "approval" for c in policy["criteria"]),
+                 "The signed blinded comparison must concern these exact actual images, including both allocated controls")
+    equations = numerical_references("D25")
+    selectors = {name: {"population": "/native_state/steps/construct/result/result/population", "formal": formal}
+                 for name in equations}
+    compiled = compile_worked_fixture("D25", selectors=selectors, tolerances=dict.fromkeys(equations, 0),
+                                      maximum_checks=39, **args)
+    instruments = {row["specification"]["metric"]: row for row in compiled["independent_measurements"]} if gate == "G15" else {}
+    intervention = deepcopy(compiled["independent_measurements"][0])
+    intervention["specification"]["metric"] = gate + "/D25/" + lattice
+    intervention["operation"] = "evaluation.measure/" + intervention["specification"]["metric"]
+    instruments[lattice] = intervention
+    checks = [eq("/actualPairs", 3), eq("/separatedCarriers", 3), eq("/observedScales", ["macro", "meso", "micro"]),
+              eq("/unchangedClosures", 2), eq("/decodedImages", len(ids))]
+    if controls:
+        checks += [eq("/heldOutClosures", 2), eq("/negativeControls", 2)]
+    instruments[measured] = exact_measure(gate + "/D25/" + measured, "/conventional/" + D25_OUTPUT, checks, **args)
+    instruments[blind] = {"operation": "evaluation.measure/" + metric, "export_policy": deepcopy(args["export_policy"]),
+        "max_input_bytes": args["max_input_bytes"], "specification": {"schema": "asterion.independent-measurement/1",
+        "metric": metric, "measure": "owner-review", "kind": "exact", "maximumLoss": 0, "actual": "", "truth": "/D25Review",
+        "maximumElements": args["maximum_elements"], "maximumChecks": len(ids), "d25BlindPngRoles": roles,
+        "requireBlinded": True, "requireNativeInspection": False, "reviewerRole": policy["reviewerRole"],
+        "reviewerNamespace": trust["namespace"], "reviewerKeys": trust["keys"], "reviewCriterion": trust["criterion"],
+        "observationScope": "Blinded higher-order artistic integration and whole-population differentiation of actual D25 outputs"}}
+    compile_instrument(instruments[blind])
+    return {"fixture": "D25" if gate == "G15" else None, "instruments": instruments,
+            "request": {"experiments": {"candidate": recipe(steps, ("laboratory", "visual"))},
+                        "outputObservations": {"candidate": {key: reader(scope["extent"], scope["maximumBytes"]) for key in ids}}},
+            "truth": {**compiled["protectedTruth"], "D25Scope": deepcopy(scope), "D25Review": deepcopy(review)}}
+
+def seal_d25(scope, gate, *, instruments, stratum, annex_clauses, budget):
+    from .wp04_instrument_enrollment import seal_trial_request
+    trial = prepare_d25(scope, gate)
+    review = trial["truth"]["D25Review"]
+    bindings = {}
+    for slot, descriptor in trial["instruments"].items():
+        metric = descriptor["specification"]["metric"]
+        live = instruments[metric]
+        if descriptor["specification"]["measure"] == "owner-review":
+            _d25_require(live.review_source is not None, "Protected human judgment cannot be replaced with embedded truth")
+        bindings[slot] = dict(identity=metric, owner=live.owner, revision=live.revision, kind="exact")
+    request = seal_trial_request(trial["request"], list(trial["instruments"].values()), instruments=instruments,
+                                 bindings=bindings, budget=budget)
+    core = dict(identity=review["task"], evidence=review["evidence"], independent_group=review["independentGroup"],
+                stratum=stratum, profile="K02")
+    frozen = dict(core, gate=gate, observables=list(_D25_SLOTS[gate]), fixtures=["D25"] if trial["fixture"] else [],
+                  workedObservations={"D25": dict(_D25_WORKED)} if trial["fixture"] else {},
+                  workedEquations=sorted(set(bindings) - set(_D25_SLOTS[gate])), annexClauses=list(annex_clauses),
+                  instruments=bindings, requestDigest=_digest(request, budget), truthDigest=_digest(trial["truth"], budget))
+    freeze_d25(request, trial["truth"], frozen, budget)
+    return {"frozenTask": frozen, "executionTask": dict(core, request=request, truth=trial["truth"])}
+
+
+def freeze_d25(request, truth, frozen, budget):
+    from .conformance import reserved
+    from .ownership import inventory
+    gate, observed = frozen.get("gate"), set(frozen.get("observables", ()))
+    if not ("D25" in frozen.get("fixtures", ()) or "D25Scope" in truth
+            or gate == "G03" and observed.intersection(_D25_SLOTS["G03"][:2])
+            or gate == "G15" and observed.intersection(_D25_SLOTS["G15"])):
+        return None
+    scope = truth.get("D25Scope")
+    _d25_require(isinstance(scope, dict) and gate in _D25_SLOTS and frozen["profile"] == "K02"
+                 and observed == set(_D25_SLOTS[gate]), "Ordinary nonphysical acceptance cannot use a generic gate task")
+    with reserved(budget, 8 * sum(inventory((request, truth)).values()) + (2 << 20)):
+        budget.charge(work=sum(inventory(truth).values()))
+        trial = prepare_d25(scope, gate)
+        review = truth["D25Review"]
+        expected = trial["instruments"]
+        proof = request.get(TRIAL_ENROLLMENT_KEY)
+        _d25_require((review["task"], review["evidence"], review["independentGroup"]) ==
+                     (frozen["identity"], frozen["evidence"], frozen["independent_group"])
+                     and frozen["fixtures"] == (["D25"] if trial["fixture"] else [])
+                     and frozen["workedObservations"] == ({"D25": _D25_WORKED} if trial["fixture"] else {})
+                     and set(frozen["workedEquations"]) == set(expected) - observed
+                     and set(frozen["instruments"]) == set(expected) and truth == trial["truth"]
+                     and isinstance(proof, dict) and request == {**trial["request"], TRIAL_ENROLLMENT_KEY: proof},
+                     "D25 cannot omit an intervention, withheld control, artist comparison or original production")
+        for slot, desc in expected.items():
+            metric = desc["specification"]["metric"]
+            binding = frozen["instruments"][slot]
+            _d25_require(binding["identity"] == metric and binding["kind"] == "exact"
+                         and proof[metric]["descriptorSha256"] == _digest(desc, budget),
+                         "D25 needs the independently reopened exact gate predicate")
+    return scope, request["experiments"]["candidate"], gate
+
+
+def observe_d25(outcome, records, allocation, budget):
+    """Independent readback of actual form at all scales, without a physical gate."""
+    scope, experiment, gate = allocation
+    lab, formal = scope["laboratory"], scope["formal"]
+    producer = lab["inputs"]["producer"]
+    pins = {"laboratory": lab["pin"], "visual": {k: producer[k] for k in ("namespace", "revision")}}
+    state, steps = outcome.native_state, outcome.native_state["steps"]
+    controls = scope["controlRoles"] if gate == "G03" else []
+    ids = formal["pngRoles"] + controls
+    _d25_require(outcome.profile == "K02" and state["experiment"] == digest(experiment)
+                 and state["receiverUnchanged"] is True and state["receiversBefore"] == state["receiversAfter"]
+                 and set(state["receiversBefore"]) == set(state["files"]) == set(pins)
+                 and set(steps) == {s["id"] for s in experiment["steps"]} and set(outcome.outputs) == set(ids),
+                 "The actual K02 and E01 receivers, typed operations and blinded PNG roster must all match")
+    for role, profile in (("laboratory", "K02"), ("visual", "E01")):
+        before = state["receiversBefore"][role]
+        _d25_require(state["files"][role] == {**pins[role], "profile": profile}
+                     and before["authority"] == "authorized-for-observation" and before["materialized"] is True
+                     and all(before[k] == v for k, v in pins[role].items())
+                     and (not controls or all(before[k] == scope["partition"]["files"][role][k]
+                                              for k in ("closureDigest", "signedManifestChunk"))),
+                     "Actual immutable file differs from the one admitted by the independent split")
+    clip = steps["attach"]["result"]
+    _d25_require(steps["attach"]["observation"]["operation"] == "clipAttach" and clip["attached"] is True
+                 and clip["receiverUnchanged"] is True and clip["recipient"] == pins["laboratory"]
+                 and clip["lease"] == lab["attachment"]["policy"]["activeLease"]
+                 and state["receiversBefore"]["visual"]["signedManifestChunk"] == lab["attachment"]["manifestChunk"]
+                 and all(clip[k] == v for k,v in pins["visual"].items()),
+                 "K02 must use the independently admitted ordinary visual lease, with no receiver adaptation")
+    body = _dispatch(state, "construct", "laboratory", "methodology.produce", pins)["result"]
+    population = body["population"]
+    _d25_require(body["state"] == "constructed-native-population" and len(population) == len(body["outputs"]) == 3
+                 and body["receiverModified"] is False and body["journal"][0]["result"]["taxonomyUnchanged"] is True,
+                 "All three actual K02 realizations must preserve the immutable taxonomy and controls")
+    probes = [formal[k] for k in _D25_FACTORS] + [scope["ornament"]]
+    def coordinates(native, probe):
+        values = _get(native, probe["path"])
+        _d25_require(isinstance(values, list), "A native form probe must select actual coordinates")
+        def flatten(row, depth=0):
+            budget.charge(work=1)
+            _d25_require(depth <= 128, "Native contour exceeds admissible probe depth")
+            if isinstance(row, list):
+                for child in row:
+                    yield from flatten(child, depth + 1)
+            else:
+                yield _num(row)
+        numbers = []
+        for value in flatten(values):
+            _d25_require(len(numbers) < scope["evaluator"]["maximum_elements"], "Protected form probe exceeds grant")
+            numbers.append(value)
+        _d25_require(len(numbers) >= 2, "Independent local contour, phase, progression or ornament coordinates missing")
+        return numbers
+    actual, pixels, pairs, effects = [], set(), [], []
+    for i, role in enumerate(ids):
+        frame, = records[role]["decoded"]["frames"]
+        _d25_require([frame["width"], frame["height"]] == scope["extent"] and pin(frame["rgbaSha256"])
+                     and frame["rgbaSha256"] not in pixels, "Re-encoded duplicates cannot be compared as independent controls")
+        pixels.add(frame["rgbaSha256"])
+        if i < 3:
+            candidate = population[i]
+            rows = candidate["integrationEvidence"]["counterfactuals"]
+            _d25_require([row["identity"] for row in candidate["bindings"]] == [p["identity"] for p in probes[:3]]
+                         and candidate["seed"]["seed"] == lab["inputs"]["seed"] and len(rows) == 8
+                         and (not controls or i != 0 or all(rows[k]["state"] == "constructed" and rows[k]["native"]
+                                                      for k in (0,1,2,4))),
+                         "Retain the exact held-out tuple and original random stream")
+            current = [coordinates(candidate["native"], probe) for probe in probes]
+            actual.append(current)
+            # Amounts are independent per role; no equality-of-expression gate.
+            removed = [coordinates(rows[7 ^ (1 << j)]["native"], probe) for j, probe in enumerate(probes[:3])]
+            effects.append([max(abs(x-y) for x, y in zip(current[j], points, strict=True))
+                            for j, points in enumerate(removed)])
+            production = body["outputs"][i]["production"]
+            _d25_require(all(production[k] == v for k, v in pins["visual"].items()), "Unenrolled specialist realization")
+            result, seed = production["result"], candidate["seed"]
+            design = {"native": candidate["native"], "constraints": candidate["validation"],
+                      "integration": candidate["integrationEvidence"], "retainedBindings": candidate["bindings"]}
+        else:
+            arm = experiment["steps"][2 + i - len(population)]
+            key = arm["id"]
+            result = _dispatch(state, key, "visual", producer["operation"], pins)["result"]
+            with MemoryOwner(budget) as owner:
+                call = resolve_observed(arm["request"], steps, budget)
+                owner.claim(call)
+                _d25_require(steps[key]["observation"]["requestDigest"] == digest(call),
+                             "The negative controls must actually render the observed empty/singleton native constructions")
+                design = call["inputs"]["nativeConstruction"]
+                seed = population[0]["seed"]
+                _d25_require(_digest(result["objects"][1]["payload"]["nativeConstruction"]["nativeConstruction"], budget)
+                             == _digest(design, budget), "A control's actual received native state was substituted")
+            del call
+            design = None
+        record = result["objects"][1]
+        retained = record["payload"]["nativeConstruction"]
+        received = retained["nativeConstruction"]
+        _d25_require(result["construction"] == record["id"] == result["artifacts"][0]["construction"]
+                     and result["artifacts"][0]["sha256"] == records[role]["sha256"] == outcome.outputs[role].sha256
+                     and record["payload"]["seed"] == seed and retained["projection"] == "owned-typed-fields/1"
+                     and retained["receiverAdaptation"] is False and retained["canonicalAuthorityChanged"] is False
+                     and retained["fields"] and (design is None or all(_digest(received[k], budget) == _digest(v, budget)
+                                                                       for k,v in design.items())),
+                     "Reopened E01 output did not consume this exact design, seed and dependent operative state")
+    for i,j in ((0,1), (0,2), (1,2)):
+        changes = [max(abs(x-y) for x,y in zip(a,b,strict=True)) for a,b in zip(actual[i], actual[j], strict=True)]
+        _d25_require(all(map(math.isfinite, changes)), "Nonfinite independent population distance")
+        pairs.append(changes)
+    separated = sum(row[0] >= probes[0]["minimumChange"] for row in pairs)
+    _d25_require(separated == 3 and all(any(row[k] >= probes[k]["minimumChange"] for row in pairs) for k in (1,2,3))
+                 and all(math.isfinite(d) and d >= probes[j]["minimumChange"] for effect in effects for j,d in enumerate(effect)),
+                 "Surface decoration alone, collapsed scale coverage or a missing removal response cannot discharge D25")
+    return {"actualPairs": len(pairs), "separatedCarriers": separated, "pairDistances": pairs, "removalEffects": effects,
+            "observedScales": ["macro", "meso", "micro"], "decodedImages": len(pixels), "unchangedClosures": len(pins),
+            "heldOutClosures": len(pins) if controls else 0, "negativeControls": len(controls)}

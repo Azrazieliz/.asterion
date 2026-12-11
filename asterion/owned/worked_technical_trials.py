@@ -32,9 +32,15 @@ def validate_allocation(task):
         profile, gate, gates, worked = _scope(fixture)
         mapping = task.get("workedObservations", {}).get(fixture, {})
         equations = set(task.get("workedEquations", ()))
-        if "independent_identity" in mapping and (fixture != "D12" or mapping["independent_identity"] != "speaker_similarity"
-                or task["profile"] != profile or task["gate"] != gate):
-            _fail("D12 independent vocal identity needs a separate actual speaker similarity allocation")
+        if "independent_identity" in mapping:
+            from .d12_identity_trials import METRIC
+            binding = task.get("instruments", {}).get("speaker_similarity", {})
+            if (fixture != "D12" or mapping != {"independent_identity": "speaker_similarity"}
+                    or task.get("fixtures") != ["D12"] or task["profile"] != profile or task["gate"] != gate
+                    or task.get("observables") != ["speaker_similarity"] or equations
+                    or set(task["instruments"]) != {"speaker_similarity"} or binding.get("identity") != METRIC
+                    or binding.get("kind") != "exact"):
+                _fail("D12 independent vocal identity needs its own calibrated held-out utterance")
         if not (set(mapping) & set(worked) or equations & _equations(fixture)):
             continue
         expected = {**gates, **{name: name for name in _equations(fixture)}}
@@ -52,8 +58,14 @@ def require_enrollment(fixture, compiled, frozen, request, truth, budget):
     validate_allocation(frozen)
     proofs = request.get(TRIAL_ENROLLMENT_KEY)
     expected = compiled["independent_measurements"]
+    # bind_domain commits its own D26 readback scope after the ordinary
+    # enrollment. It is verified by that reader; never strip ordinary truth.
+    ordinary = truth
+    if ("D26" in frozen["fixtures"] and "all_general_domains" in frozen.get("workedObservations", {}).get("D26", {})
+            and "D26Domain" in truth):
+        ordinary = {key: value for key, value in truth.items() if key != "D26Domain"}
     if (not isinstance(proofs, dict) or set(proofs) != {d["specification"]["metric"] for d in expected}
-            or observed_fingerprint(truth, budget) != observed_fingerprint(compiled["truth"], budget)
+            or observed_fingerprint(ordinary, budget) != observed_fingerprint(compiled["truth"], budget)
             or any(request.get(key) != value for key, value in compiled["request"].items())
             or request.get("processTrials") or request.get("wp04Qualification")):
         _fail(fixture + " signed technical request, protected truth or native route changed")
@@ -92,7 +104,7 @@ def completed(fixture, frozen, row):
     return True
 
 
-def reconcile(technical, expected, rows, protected, missing, unverified):
+def reconcile(technical, expected, rows, protected, missing, unverified, voices):
     for fixture, eligible in technical.items():
         relevant = {key for key, spec in expected.items() if fixture in spec.get("fixtures", ())}
         if not relevant:
@@ -100,6 +112,17 @@ def reconcile(technical, expected, rows, protected, missing, unverified):
         eligible = sorted(name for name in eligible if completed(fixture, expected[name], rows.get(name, {})))
         obligations = set(_scope(fixture)[3]) | _equations(fixture)
         protected[fixture] = {name: eligible for name in sorted(obligations)}
-        if not eligible:
-            missing[fixture] = sorted(obligations)
+        absent = set() if eligible else obligations
+        if fixture == "D12":
+            # Novel evidence cannot be borrowed from a different K01, producer,
+            # acquisition revision or repeated work under another trial name.
+            admitted = {voices[key] for key in eligible}
+            independent = sorted(key for key, pins in voices.items() if key not in technical[fixture]
+                                 and pins in admitted and completed(fixture, expected[key], rows.get(key, {})))
+            protected[fixture]["independent_identity"] = independent
+            if not independent or {voices[key] for key in independent} != admitted or any(
+                    pins not in admitted for key, pins in voices.items() if key not in technical[fixture]):
+                absent.add("independent_identity")
+        if absent:
+            missing[fixture] = sorted(absent)
             unverified.update(relevant)

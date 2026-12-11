@@ -7,9 +7,9 @@ from math import isfinite
 from .construction_native import and_
 from .contracts import OwnedFault
 from .identification_native import keys
-from .production_native import integer, length, resource_functions
+from .production_native import integer, length, native_invocation, resource_functions
 from .audio_window_native import audio_interval_functions
-from .resolver_native import at, bind, call, compare, const, function, get, map_, merge, record, require, var
+from .resolver_native import at, bind, branch, call, compare, const, function, get, map_, merge, record, require, var
 
 
 def observer_policy(settings, evidence, max_audio_bytes):
@@ -105,6 +105,27 @@ def identity_observer_program(namespace, plan, operations):
     calibration_table = const(policy["calibrations"])
     probe = get(inputs, "/probe")
     handles = get(inputs, "/authorizedEvidence")
+    # Only the held-out probe may come from an actual generated export.
+    # Calibration captures still traverse their original authorized resources.
+    artifact = get(probe, "/export")
+    decoded = var("reopened")
+    waveform = bind([
+        ("carrier", require(and_(compare("eq", get(artifact, "/mime"), const("audio/wav")),
+            compare("le", {"op":"bytes.length", "bytes":get(artifact, "/bytes")}, const(policy["maximumAudioBytes"])),
+            compare("eq", get(probe, "/targetIdentity"), get(var("calibration"), "/targetIdentity")),
+            compare("eq", get(probe, "/channel"), const(0))), artifact, "actual-independent-generated-vocal-probe")),
+        ("reopened", get(native_invocation(namespace, operations[plan["entries"]["source_decode"]],
+            record(bytes=get(var("carrier"), "/bytes"), track=const(None))), "/result")),
+        ("bound", require(and_(compare("eq", get(decoded, "/sourceSha256"), get(artifact, "/sha256")),
+            compare("eq", get(decoded, "/audio/shape/1"), const(1)),
+            compare("le", get(decoded, "/audio/shape/2"), const(policy["maximumSamples"]))),
+            const(True), "exact-complete-generated-vocal-probe")),
+        ("observed", {"op":"signal.observe-vocal-envelope", "request":record(policy=feature_policy,
+            signal=get(decoded, "/audio"), sampleRate=get(decoded, "/sampleRate"), spans=get(probe, "/spans"), channel=const(0))}),
+    ], record(features=var("observed"), source=record(kind=const("reopened-generated-waveform"),
+              sampleRate=get(decoded, "/sampleRate"), frames=get(decoded, "/audio/shape/2")),
+              sha256=get(decoded, "/sourceSha256"), work=get(probe, "/work"), session=get(probe, "/session"),
+              identity=const(None), partition=const("probe")))
     return {"schema":"asterion.program/1", "numericPolicy":"strict-reference-v1",
         "functions":{**resource_functions(), **interval, "vocal.evidence-capture":get_capture},
         "body":bind([
@@ -114,8 +135,10 @@ def identity_observer_program(namespace, plan, operations):
             ("resources", require(compare("eq", length(keys(handles)), length(var("capture_rows"))), handles,
                 "one-authorized-resource-for-each-independent-capture")),
             ("evidence", map_(var("capture_rows"), "capture", call("vocal.evidence-capture", capture, at(var("resources"), get(capture, "/root"))))),
-            ("probe", call("vocal.evidence-capture", record(sha256=get(probe, "/sha256"), work=get(probe, "/work"),
-                session=get(probe, "/session"), spans=get(probe, "/spans"), channel=get(probe, "/channel"), partition=const("probe")), get(probe, "/source"))),
+            ("probe", branch(compare("eq", get(probe, "/export", None), const(None)),
+                call("vocal.evidence-capture", record(sha256=get(probe, "/sha256"), work=get(probe, "/work"),
+                    session=get(probe, "/session"), spans=get(probe, "/spans"), channel=get(probe, "/channel"),
+                    partition=const("probe")), get(probe, "/source")), waveform)),
             ("comparison", {"op":"signal.compare-vocal-evidence", "request":record(policy=feature_policy, evidence=var("evidence"),
                 probe=var("probe"), targetIdentity=get(var("calibration"), "/targetIdentity"), requiredContexts=get(var("calibration"), "/contexts"))}),
         ], record(comparison=var("comparison"), calibrationRevision=get(var("calibration"), "/revision"),

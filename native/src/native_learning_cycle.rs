@@ -12,6 +12,7 @@ use std::{fs::{File,OpenOptions},io::{BufWriter,Read,Seek,SeekFrom,Write}};
 #[path="native_nexus_index_history.rs"]mod nexus_history;
 pub(super) use nexus_history::{Roster as NexusIndexRoster,Traversal as NexusIndexTraversal};
 #[path="native_learning_d18_read.rs"]mod worked_d18;
+#[path="native_learning_governance.rs"]mod governance;
 #[path="native_learning_observation.rs"]mod observation;
 #[path="native_learning_candidate.rs"]mod candidate;
 
@@ -785,6 +786,15 @@ impl NativeSession{
     }
     pub(super) fn learning_cycle(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=operative::field(q,"operation")?;
+        if operation=="verifyG12Governance"{
+            let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("evolution"))
+                .ok_or("E_PERMISSION: actual independent G12 review configuration")?;
+            if configuration["executionAuthorized"]!=true||configuration["evolutionGrant"]!=true||
+                configuration["governanceReplayAuthorized"]!=true||!self.compute||self.output_only||self.edit{
+                return Err("E_PERMISSION: G12 requires an independently authorized read-only protected replay".into());
+            }
+            return governance::replay(self,configuration,q,b);
+        }
         if operation=="verifyWorkedD18Rollback"{
             let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("evolution"))
                 .ok_or("E_PERMISSION: actual read-only D18 evolution review configuration")?;
@@ -1023,6 +1033,9 @@ impl NativeSession{
                     state["pending"]=json!({"reason":"matched review retained; this initial experiment cannot promote or replace its baseline",
                         "baselinePreserved":true,"promotionProhibited":true});
                 }
+                // Retain the actual batch signature only in the protected
+                // signed work checkpoint, never the candidate-facing summary.
+                state["batchProof"]=signed["proof"].clone();
                 state["phase"]=json!(outcome);state["review"]=review;
             }
             "promotion"=>{

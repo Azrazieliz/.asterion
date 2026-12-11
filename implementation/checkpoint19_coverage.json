@@ -8220,7 +8220,10 @@
         "tests/test_native_study_music.py",
         "asterion/owned/d12_voice_trials.py",
         "asterion/owned/g11_clean_voice.py",
-        "native/src/native_independent_audio.rs"
+        "native/src/native_independent_audio.rs",
+        "asterion/owned/d12_identity_trials.py",
+        "asterion/owned/voice_identity_observer.py",
+        "asterion/owned/worked_technical_trials.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
@@ -8228,7 +8231,7 @@
         "tests/test_native_vocal_fit.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": "Exact technical trace is complete. Separately observed calibrated speaker identity must still be bound to actual generated retained WAV under its own signed proof.",
+      "omissions": "Exact signed producer and separate calibrated novel identity reopen the same WAV and same E06/K01 identity. Last check: authorize the literal too-late /t/ case only via actual localized re-solve proof, not final timing alone.",
       "key": "D12@593",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -25320,7 +25323,7 @@
     },
     {
       "id": "G03",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "withheld_tuples",
         "all_subsets_same_seed",
@@ -25336,9 +25339,12 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/d07_protected_fusion.py",
+        "asterion/owned/checkpoint19_worked_fixtures.py",
+        "asterion/owned/full_product_validation.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "Protected authored held-out K02 family/tuple/seed against real fit lineage and K02→E01 independently reopened renders; actual complete same-seed lattice, controls, structure at macro/meso/micro and whole-population discrimination. No tests, drift/quality observation or device qualification executed.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -25609,7 +25615,7 @@
     },
     {
       "id": "G12",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "targeted_drift",
         "poisoned_rewards",
@@ -25627,9 +25633,12 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/g12_governance.py",
+        "native/src/native_learning_governance.rs",
+        "native/src/native_learning_cycle.rs"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "Actual protected cycle uses noncircular signed plan and scorer. Paired drift, tampered reward, retired-hold reuse and insufficient runtime work are exact adverse native invocations, not generic flags. Existing signed D22 crash/recovery, rollback, offline/cold and process/resource proof also required. No tests, drift/quality observation or device qualification executed.",
       "runtime_verified": false,
       "tests_executed": false,
       "wp09CurrentSourceAdvances": [
@@ -25701,7 +25710,7 @@
     },
     {
       "id": "G15",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "nonphysical_fusion",
         "all_population_scales",
@@ -25718,9 +25727,12 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/d07_protected_fusion.py",
+        "asterion/owned/wp03_visual_trials.py",
+        "asterion/owned/full_product_validation.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "Actual D25 nonphysical complete population and independent blinded render/operator comparison. Separate D27 K03 all complete versions, shared/local physically applied rule and per-system obligation variation, and exact failed-publication rollback. No tests, drift/quality observation or device qualification executed.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -27500,6 +27512,13 @@
       "G15": "Exact independent D27 obligation_variability for actual selected system is separately enrolled; K02 protected cohort remains separate.",
       "G12": "Seal and authenticate a fixed scorer revision first; read separately pinned signed protected plan from the later owner plan revision. Reject impossible cyclic self-hash enrollment, not a change to release eligibility.",
       "performed": false
+    },
+    "connectedSourceCorrections20261211_semanticsAndAdverse": {
+      "G03": "Protected authored held-out K02 family/tuple/seed against real fit lineage and K02→E01 independently reopened renders; actual complete same-seed lattice, controls, structure at macro/meso/micro and whole-population discrimination.",
+      "G12": "Actual protected cycle uses noncircular signed plan and scorer. Paired drift, tampered reward, retired-hold reuse and insufficient runtime work are exact adverse native invocations, not generic flags. Existing signed D22 crash/recovery, rollback, offline/cold and process/resource proof also required.",
+      "G15": "Actual D25 nonphysical complete population and independent blinded render/operator comparison. Separate D27 K03 all complete versions, shared/local physically applied rule and per-system obligation variation, and exact failed-publication rollback.",
+      "D12": "Exact signed producer and separate calibrated novel identity reopen the same WAV and same E06/K01 identity. Last check: authorize the literal too-late /t/ case only via actual localized re-solve proof, not final timing alone.",
+      "executed": false
     }
   },
   "wp04": {

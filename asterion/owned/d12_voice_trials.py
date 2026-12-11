@@ -104,11 +104,11 @@ def _scope(route, enrolled, evidence):
             frontier = row["endFrame"]
 
 
-def _steps(route, enrolled, takes):
-    if not isinstance(takes, dict) or set(takes) != set(MODES):
-        fail("D12 requires its exact speech and singing calls")
+def _steps(route, enrolled, takes, *, modes=MODES):
+    if not isinstance(takes, dict) or set(takes) != set(modes):
+        fail("D12 requires its exact allocated native voice calls")
     output = []
-    for mode in MODES:
+    for mode in modes:
         call = takes[mode]
         inputs = call.get("inputs") if isinstance(call, dict) else None
         operation = call.get("operation") if isinstance(call, dict) else None
@@ -233,6 +233,9 @@ def seal_task(compiled, *, identity, independent_group, stratum, annex_clauses, 
 
 
 def freeze_route(request, frozen, truth, budget):
+    from .d12_identity_trials import IDENTITY, freeze_identity
+    if (IDENTITY in truth or "independent_identity" in frozen.get("workedObservations", {}).get("D12", ())):
+        return freeze_identity(request, frozen, truth, budget)
     route, enrolled = request.get(REQUEST), truth.get(TRUTH)
     if "D12" not in frozen.get("fixtures", ()):
         if route is not None or enrolled is not None:
@@ -276,13 +279,20 @@ def freeze_route(request, frozen, truth, budget):
     return {"route": route, "enrolled": enrolled, "steps": steps, "technical": technical}
 
 
+def _roles(binding):
+    roles = {"producer": ("voice", "E06"), "character": ("character", "K01")}
+    if "identityStep" in binding:
+        roles["observer"] = ("observer", "E06")
+    return roles
+
+
 def validate_session(session, binding):
     route, enrolled = binding["route"], binding["enrolled"]
     if session.primary != route["producer"]:
         fail("D12 must use the actual pinned E06 primary")
-    for key, profile in (("producer", "E06"), ("character", "K01")):
+    for key, (role, profile) in _roles(binding).items():
         file = session.files.get(route[key])
-        pin = enrolled["voice" if key == "producer" else "character"]
+        pin = enrolled[role]
         if file is None or (file.namespace, file.revision, file.profile) != (pin["namespace"], pin["revision"], profile):
             fail("D12 actual native session has a substituted E06 or K01 source")
 
@@ -405,11 +415,11 @@ def observe_trial(outcome, records, binding, budget):
     if outcome.profile != "E06":
         fail("D12 native outcome is not the actual E06 product")
     before, after = states.get("receiversBefore"), states.get("receiversAfter")
-    if not isinstance(before, dict) or before != after or set(before) != {route["producer"], route["character"]}:
+    if not isinstance(before, dict) or before != after or set(before) != {route[key] for key in _roles(binding)}:
         fail("D12 independently reopened E06/K01 closures must remain identical")
-    for key, profile in (("producer", "E06"), ("character", "K01")):
+    for key, (role, profile) in _roles(binding).items():
         name = route[key]
-        pin = {k: enrolled["voice" if key == "producer" else "character"][k] for k in PINS}
+        pin = {k: enrolled[role][k] for k in PINS}
         closure = before[name]
         if (states.get("files", {}).get(name) != {**pin, "profile": profile}
                 or not isinstance(closure, dict) or any(closure.get(k) != pin[k] for k in PINS)
@@ -458,11 +468,14 @@ def observe_trial(outcome, records, binding, budget):
                 or type(perf.get("sampleCount")) is not int or not 0 < perf["sampleCount"] <= route["maximumFrames"]
                 or out.get("samples") != perf["sampleCount"]):
             fail("D12 native take lost its bound actual Character performance, delivery mode or clock")
-        if mode == "speech":
+        if "identityStep" in binding:
+            from .d12_identity_trials import verify_novel_spans
+            verify_novel_spans(con, perf, realized, enrolled, budget)
+        elif mode == "speech":
             durations = _phone_duration(perf, enrolled["phones"], budget)
             reflection = _tract_reflection(realized, enrolled["tract"], budget, worked=binding.get("technical"))
         frames = perf["sampleCount"]
-        if any(row["endFrame"] > frames for row in enrolled["pitch"][mode]["windows"]):
+        if "identityStep" not in binding and any(row["endFrame"] > frames for row in enrolled["pitch"][mode]["windows"]):
             fail("D12 actual take does not span the independently annotated pitch windows")
         signal = realized.get("signal")
         if (not isinstance(signal, dict) or signal.get("shape") != [1, 1, frames]
@@ -493,6 +506,9 @@ def observe_trial(outcome, records, binding, budget):
                          "characterOperation": identity, "exactConventionalPlayback": True}
         if binding.get("technical"):
             reports[mode].update(_alignment(mode, con, perf, realized, enrolled, budget))
+    if "identityStep" in binding:
+        from .d12_identity_trials import observe_identity
+        return observe_identity(outcome, reports, binding, budget)
     return {"schema": "asterion.d12-independent-voice/1", "actualVoiceModes": reports,
             "selected_phone_duration_seconds": durations, "tract_reflection_coefficient": [reflection],
             "actualReadOnlyCharacterInvocation": True, "actualReadOnlySourceClosure": True,

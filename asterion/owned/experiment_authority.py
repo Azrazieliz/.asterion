@@ -67,7 +67,7 @@ OPERATIONS = {
     "nativeCommitPatch": {None},
     "nativeImport": {None},
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
-    "nativeLearningCycle": {"start", "advance", "inspect", "cancel", "verifyWorkedD17Reuse", "verifyWorkedD18Rollback", "rollback-publication"},
+    "nativeLearningCycle": {"start", "advance", "inspect", "cancel", "verifyWorkedD17Reuse", "verifyWorkedD18Rollback", "verifyG12Governance", "rollback-publication"},
     "nativeReview": {"result"},
     "nativeCreator": {"start", "advance", "inspect", "preview", "cancel", "successorEvidence", "acquiredConstructionEvidence",
         "clinicalCandidateStudy", "clinicalCandidatePanel"},
@@ -90,7 +90,7 @@ READ_ONLY = {
     # This consumes read authority and creates only session-owned input state.
     # It never grants a canonical write or external publication.
     "nativeImport": {None},
-    "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect", "verifyWorkedD17Reuse", "verifyWorkedD18Rollback"},
+    "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect", "verifyWorkedD17Reuse", "verifyWorkedD18Rollback", "verifyG12Governance"},
     "nativeReview": {"result"},
     "nativeCreator": {"inspect", "preview", "successorEvidence", "acquiredConstructionEvidence", "clinicalCandidateStudy"},
     "nativeOriginalCharacter": {"prepare", "inspect", "preview"},

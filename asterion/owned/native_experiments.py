@@ -658,7 +658,7 @@ class NativeExperimentSession:
             if method in {"nativeInvoke", "nativeRefinementComparison", "nativeResultCorrection", "derivativeInvoke",
                           "nativeTask", "derivativeTask", "derivativeAction"} or (
                               method == "nativeLearningCycle" and request.get("operation") in
-                              {"verifyWorkedD17Reuse", "verifyWorkedD18Rollback"}):
+                              {"verifyWorkedD17Reuse", "verifyWorkedD18Rollback", "verifyG12Governance"}):
                 # Positive proof belongs to the actual host dispatch, not to
                 # the producer result. Expected-error evidence is recorded by
                 # the separate exception path and cannot impersonate success.

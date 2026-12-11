@@ -205,6 +205,7 @@ class FullProductValidation:
                                              admit_fresh_theme_host as d23_admit_theme)
             d23_allocations, d23_observations = {}, {}
             technical_voice_writing = {"D12": set(), "D13": set()}
+            voice_pins = {}
             for task in self.task_reader(self.plan.identity):
                 budget.charge(work=1)
                 identity = task.get("identity")
@@ -231,6 +232,8 @@ class FullProductValidation:
                 require_d03(request, task["truth"], frozen, budget)
                 from .d07_protected_fusion import OUTPUT as D07_OUTPUT, observe as observe_d07, verify as verify_d07
                 d07_fusion = verify_d07(request, task["truth"], frozen, budget)
+                from .d07_protected_fusion import D25_OUTPUT, freeze_d25, observe_d25
+                d25_fusion = freeze_d25(request, task["truth"], frozen, budget)
                 from .d20_graph_replay import OUTPUT as D20_OUTPUT, observe as observe_d20_graph, verify_route as d20_graph_route
                 d20_graph=d20_graph_route(request,frozen,task["truth"])
                 from .d20_dispatch_cache import OUTPUT as D20_DISPATCH_OUTPUT, observe as observe_d20_dispatch, verify_route as d20_dispatch_route
@@ -269,6 +272,9 @@ class FullProductValidation:
                 for fixture, technical_route in (("D12", d12_voice), ("D13", d13_writing)):
                     if technical_route and technical_route.get("technical"):
                         technical_voice_writing[fixture].add(identity)
+                if d12_voice and (d12_voice.get("technical") or "identityStep" in d12_voice):
+                    from .d12_identity_trials import voice_scope
+                    voice_pins[identity] = voice_scope(d12_voice)
                 from .d11_sound_trials import (OUTPUT as D11_OUTPUT, freeze_route as d11_route,
                                                 observe_trial as observe_d11, validate_session as validate_d11_session)
                 d11_sound = d11_route(request, frozen, task["truth"], budget)
@@ -368,6 +374,8 @@ class FullProductValidation:
                 from .d17_released_work import (OUTPUT as D17_OUTPUT, frozen_route as d17_route,
                                                 admit as admit_d17, observe as observe_d17)
                 d17_released = d17_route(experiments, frozen, task["truth"], budget)
+                from .g12_governance import frozen_route as g12_route, admit as admit_g12, observe as observe_g12
+                g12 = g12_route(request, frozen, task["truth"], budget)
                 from .d18_cutover_join import (OUTPUT as D18_OUTPUT, route as d18_route,
                                                admit as admit_d18, observe as observe_d18)
                 d18_cutover = d18_route(experiments, frozen, task["truth"], budget)
@@ -462,9 +470,9 @@ class FullProductValidation:
                                     wp04_g13_learned, d26_domain, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
                                     wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d07_fusion, d16_theme, d27_theme,
-                                    d17_released, d18_cutover, d18_portable, d23_theme_scope,
+                                    d17_released, d18_cutover, d18_portable, d23_theme_scope, g12,
                                 )))
-                            needs_admitted_host |= side == "candidate" and d04_artist is not None
+                            needs_admitted_host |= side == "candidate" and (d04_artist is not None or d25_fusion is not None)
                             if needs_admitted_host and side in process_trials:
                                 fail("incompatible_host", "Scoped trials require the actual host's distinct file admission, not an unbound process trial")
                             evidence = row["executionEvidence"].get(side)
@@ -509,6 +517,8 @@ class FullProductValidation:
                                         admit_d18_portable(session, d18_portable, d18_impact, donor, transport, budget)
                                     if side == "candidate" and d22_transaction is not None:
                                         admit_d22_transaction_host(session,d22_transaction)
+                                    if side == "candidate" and g12 is not None:
+                                        admit_g12(session,g12)
                                     if side == "candidate" and d17_released is not None:
                                         admit_d17(session, d17_released)
                                     if side == "candidate" and d18_cutover is not None:
@@ -646,6 +656,8 @@ class FullProductValidation:
                                         or admission["primary"] not in result.native_state.get("files", {})):
                                     fail("invalid_observation", "Retained product lacks its exact independent WP04 host admission")
                                 primary = admission["primary"]
+                            if side == "candidate" and g12 is not None:
+                                observe_g12(result,g12,primary,budget)
                             created_witness = None
                             effective_profile = result.profile
                             if side == "candidate":
@@ -719,6 +731,13 @@ class FullProductValidation:
                                 owner = lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[D07_OUTPUT] = witness
+                            if side == "candidate" and d25_fusion is not None:
+                                if D25_OUTPUT in decoded.records or primary != "laboratory":
+                                    fail("invalid_observation", "D25 needs its actual K02 laboratory and separate frozen observer")
+                                witness = observe_d25(result, decoded.records, d25_fusion, budget)
+                                owner = lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[D25_OUTPUT] = witness
                             if side == "candidate" and d17_released is not None:
                                 if D17_OUTPUT in decoded.records or primary != d17_released["role"]:
                                     fail("invalid_observation", "An artifact or alternate file cannot substitute the released D17 invocation")
@@ -1184,7 +1203,7 @@ class FullProductValidation:
                 protected_rows[fixture] = proven
             from .worked_technical_trials import reconcile as reconcile_voice_writing
             reconcile_voice_writing(technical_voice_writing, expected, state["tasks"],
-                                    protected_rows, missing_protected, unverified_protected)
+                                    protected_rows, missing_protected, unverified_protected, voice_pins)
             unverified = unverified_impact | unverified_bootstrap | unverified_d24 | unverified_protected
             rows = ({**row, "complete": False} if identity in unverified else row
                     for identity, row in state["tasks"].items())
