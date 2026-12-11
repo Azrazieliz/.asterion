@@ -1862,6 +1862,95 @@ mod retained_raster_tests{
     }
 
     #[test]
+    fn retained_refinement_requires_a_live_exact_independent_signed_review() -> Result<()> {
+        use crate::neutral::identity::{Genesis, RevisionManifest};
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let key = SigningKey::from_bytes(&[84; 32]);
+        let reviewer_key = SigningKey::from_bytes(&[85; 32]);
+        let namespace = |byte: u8| {
+            let mut id = [byte; 16];
+            id[6] = 0x4c;
+            id[8] = 0x8c;
+            NamespaceId(id)
+        };
+        let owner = namespace(84);
+        let reviewer = namespace(85);
+        let hex = |z: &[u8]| z.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let envelope = |domain: &str, body: &Value, signer: &SigningKey| -> Result<Value> {
+            let digest = operative::digest(domain, body)?;
+            Ok(json!({"body":body,"proof":{"publicKey":hex(&signer.verifying_key().to_bytes()),
+                "signature":hex(&signer.sign(digest.as_bytes()).to_bytes())}}))
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("refinement-authority.asterion");
+        let cancel = AtomicBool::new(false);
+        let mut trust = TrustedKeys::default();
+        trust.keys.insert(owner, BTreeSet::from([key.verifying_key().to_bytes()]));
+        let physical = ReadLimits::default();
+        let mut writer = Writer::create(&path, physical)?;
+        let genesis = writer.put(ChunkKind::AUTHORITY, &Genesis::bind(owner, "refinement-authority", &key)?.bytes()?)?;
+        let signed = SignedManifest::sign(RevisionManifest::new(owner, genesis, None)?,
+            AuthorityScope::publication(owner, 0), &key)?;
+        writer.commit(signed, |manifest| trust.authorize(manifest), &cancel)?;
+        drop(writer);
+        let trust_options = BTreeMap::from([
+            (owner.to_string(), vec![hex(&key.verifying_key().to_bytes())]),
+            (reviewer.to_string(), vec![hex(&reviewer_key.verifying_key().to_bytes())]),
+        ]);
+        let options = json!({"trustedKeys":trust_options,"observedTime":40});
+        let mut session = NativeSession::open(&path, &options)?;
+        let pair = json!({"profile":"E01","extent":[3,1],"comparisonState":"requires-independent-measurement",
+            "rawBaseline":{"namespace":session.source.namespace(),"revision":session.source.revision(),
+                "object":"raw","resource":"raw-png","sha256":"a".repeat(64),"replacement":"not-authorized"},
+            "candidate":{"namespace":session.source.namespace(),"revision":session.source.revision(),
+                "object":"candidate","resource":"candidate-png","sha256":"b".repeat(64)}});
+        let policy = json!({"schema":"asterion.retained-raster-refinement-policy/1","profile":"E01",
+            "rawBaseline":pair["rawBaseline"],"extent":pair["extent"],"truthDigest":"c".repeat(64),
+            "referenceSha256":"d".repeat(64),"reviewerNamespace":reviewer.to_string(),
+            "reviewerKey":hex(&reviewer_key.verifying_key().to_bytes()),"reviewerEpoch":2,
+            "minimumCodeImprovement":300,"validFrom":20,"expiresAt":50});
+        let mut review = json!({"schema":"asterion.retained-raster-refinement-review/1",
+            "policyDigest":operative::digest(REFINEMENT_POLICY_DOMAIN,&policy)?,
+            "pairDigest":operative::digest(REFINEMENT_PAIR_DOMAIN,&pair)?,
+            "truthDigest":policy["truthDigest"],"referenceSha256":policy["referenceSha256"],
+            "reviewerEpoch":2,"measuredAt":30,
+            "measurement":{"exactColorAuthority":true,"preservesProtected":true,"preservesAlpha":true,
+                "editablePixels":2,"protectedPixels":1,"changedEditablePixels":2,"referenceSamples":2,
+                "referenceAlphaMatches":true,"rawError":450,"candidateError":0}});
+        let authority = envelope(REFINEMENT_POLICY_DOMAIN, &policy, &key)?;
+        let admitted = json!({"refinementPolicy":authority,
+            "refinementReview":envelope(REFINEMENT_REVIEW_DOMAIN, &review, &reviewer_key)?});
+        let run = |s: &mut NativeSession, command: &Value, actual: &Value| {
+            let mut b = Budget::new(Limits{work:100_000_000,..Limits::default()}, &cancel);
+            s.select_independent_refinement(command, actual, &mut b)
+        };
+        assert_eq!(run(&mut session, &admitted, &pair)?["candidateSelected"], true);
+        assert_eq!(session.view_state["selected"]["object"], "candidate");
+
+        let mut unrelated = pair.clone();
+        unrelated["candidate"]["resource"] = json!("another-candidate-png");
+        assert!(run(&mut session, &admitted, &unrelated).is_err());
+        assert_eq!(session.view_state["selected"]["object"], "candidate");
+        let mut modified = admitted.clone();
+        modified["refinementReview"]["body"]["measurement"]["candidateError"] = json!(451);
+        assert!(run(&mut session, &modified, &pair).is_err());
+
+        review["measurement"]["candidateError"] = json!(451);
+        let rejected = json!({"refinementPolicy":authority,
+            "refinementReview":envelope(REFINEMENT_REVIEW_DOMAIN, &review, &reviewer_key)?});
+        assert_eq!(run(&mut session, &rejected, &pair)?["candidateSelected"], false);
+        assert_eq!(session.view_state["selected"]["object"], "raw");
+
+        let mut revoked = options.clone();
+        revoked["revokedKeys"] = json!([hex(&reviewer_key.verifying_key().to_bytes())]);
+        let mut read_after_revocation = NativeSession::open(&path, &revoked)?;
+        assert!(run(&mut read_after_revocation, &admitted, &pair).is_err());
+        assert!(read_after_revocation.view_state["selected"].is_null());
+        Ok(())
+    }
+
+    #[test]
     fn retained_tiled_raster_uses_actual_prior_typed_conditioning(){
         let legacy=json!({"nativeConstruction":{"nativeConstruction":{"style":"single-frame"}}});
         let mut tiled=legacy.clone();
