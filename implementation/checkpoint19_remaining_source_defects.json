@@ -244,6 +244,16 @@
         "source": [
           "native/src/owned_audio_resource.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1437": {
+        "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+        "scope": "ASRC-007",
+        "outcome": "Authorized QuickTime indexed independent PNG packets outside the selected raster window are checked in fixed scratch against the same exact container/CRC/orientation rules and uniform coded/presented size, without running off-window entropy decode.",
+        "limit": "Not proof of unexecuted source content, empirical corpus scale or all existing interframe producer paths.",
+        "source": [
+          "native/src/owned_video.rs",
+          "native/src/owned_video_packet_window.rs"
+        ]
       }
     },
     {
@@ -528,6 +538,16 @@
           "asterion/knowledge_providers.py",
           "asterion/owned/motion_verification_native.py",
           "tests/test_wp04_planar_motion_placement.py",
+          "asterion/owned/wp04_d08_qualification.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1437": {
+        "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+        "scope": "ASRC-008",
+        "outcome": "The actual native deformable original garment/body support sweep now shares physical free proposal inputs and admitted affine-time exact coordinates with the solver before independently proving solved contact. D08 independently measures bounded original neutral stance and expression relations against actual editable artwork loci and existing independent decoded observation.",
+        "limit": "General evolving feature changes, anatomy across all required views and aesthetic judgment remain distinct.",
+        "source": [
+          "native/src/owned_mechanics_deformable_body_rediscovery.rs",
           "asterion/owned/wp04_d08_qualification.py"
         ]
       }
@@ -844,6 +864,17 @@
         "source": [
           "native/src/native_creator.rs",
           "native/src/native_creator_store.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1437": {
+        "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+        "scope": "ASRC-012",
+        "outcome": "From an actually owner-approved signed research roster, a separate explicit Run action now starts the existing bounded foreground Creator/collection route. Native checks exact current or retained signed submission before new or resumed work; prepare-only remains.",
+        "limit": "No roster approved or run here; downstream review and canonical K07 gates are not loosened.",
+        "source": [
+          "native/src/native_collection.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+          "native/android/src/org/asterion/runtime/PackageView.java"
         ]
       }
     },
@@ -1186,6 +1217,20 @@
           "tests/test_wp04_d19_signed_producer.py",
           "asterion/owned/wp04_d19_rejected_activation.py",
           "tests/test_d19_rejected_activation.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1437": {
+        "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+        "scope": "ASRC-013",
+        "outcome": "The normal D19 gate now mandates both exact separately reviewed compatible-replacement refusal modes and actually reopens/re-invokes detached candidates and same live predecessor service before admitting the signed mandatory effects observation. In ordinary E09 measured induction a bounded typed weighted/coupled affine hypothesis now competes with the simpler residual law, requires fit plus held-out discrimination, and emits one shared pure Schur solve for the actual observed coordinate/multiplier closure.",
+        "limit": "Closed D19 literal acceptance source only, not its empirical tests. The D17 family is static/admitted diagonal bounded full-rank and still needs other rank/fallback/succession and complete worked scope; remaining D/G source is not inferred.",
+        "source": [
+          "native/src/native_mechanism_induction.rs",
+          "native/src/native_mechanism_affine.rs",
+          "asterion/owned/wp04_d19_qualification.py",
+          "asterion/owned/full_product_validation.py",
+          "tests/test_wp04_d19_qualification.py",
+          "asterion/owned/d19_protected_gate_join.py"
         ]
       }
     }
@@ -1600,7 +1645,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+    "reviewedSourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -2469,6 +2514,19 @@
         "architectureDecisions": 75,
         "annexA": 77
       },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1437": {
+      "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 84,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "closedWorkedSource": [
+        "D19@629"
+      ],
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },

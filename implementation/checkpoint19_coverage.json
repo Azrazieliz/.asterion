@@ -7968,6 +7968,13 @@
         "remaining": "Actual owned reusable operator discovery and complete protected workflow remain open.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1437": {
+        "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+        "sourceComplete": false,
+        "runtimeVerified": false,
+        "connected": "Actual E09 measured construction and selection can now refute a simple penalty law and emit a portable typed inverse-cost coupled affine law with one shared bounded solve.",
+        "remaining": "Broader SPD and rank/consistent-redundancy conflict/fallback producer applicability, exact independent protected ordinary case enrollment and reusable release remain separate."
       }
     },
     {
@@ -8143,7 +8150,7 @@
       "id": "D19",
       "requirement": "Replace an Executable mechanism while preserving compatible Knowledge",
       "source_line": 629,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
@@ -8157,6 +8164,8 @@
         "asterion/owned/checkpoint19_worked_fixtures.py",
         "asterion/owned/conformance.py",
         "asterion/owned/conventional_observation.py",
+        "asterion/owned/d19_numerical_certificate.py",
+        "asterion/owned/d19_protected_gate_join.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/experiment_authority.py",
         "asterion/owned/full_product_validation.py",
@@ -8168,6 +8177,9 @@
         "asterion/owned/portable_acquisition.py",
         "asterion/owned/production_native.py",
         "asterion/owned/semantic_conformance.py",
+        "asterion/owned/wp04_d19_producer.py",
+        "asterion/owned/wp04_d19_qualification.py",
+        "asterion/owned/wp04_d19_rejected_activation.py",
         "asterion/web/studio.js",
         "native/src/native_acquisition.rs",
         "native/src/native_action_forms.rs",
@@ -8195,11 +8207,12 @@
         "tests/test_checkpoint19_worked_fixtures.py",
         "tests/test_native_semantic_conformance.py",
         "tests/test_owned_conformance.py",
-        "tests/test_portable_acquisition.py"
+        "tests/test_portable_acquisition.py",
+        "tests/test_wp04_d19_qualification.py",
+        "tests/test_d19_rejected_activation.py",
+        "tests/test_d19_numerical_certificate.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": [],
       "key": "D19@629",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8212,19 +8225,20 @@
         "C19-RESUME-24",
         "C19-RESUME-32"
       ],
-      "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
+      "source_review_scope": "Literal controlling D19 worked-source route only. Empirical acceptance remains unexecuted.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "static exact ordinary native and protected release entrypoint reconciliation",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D19)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "wp04_d19_qualification::build_d19_request, seal_d19_task, d19_measurement_input",
+          "wp04_d19_rejected_activation::run_d19_rejected_activation",
+          "d19_protected_gate_join::observe_join",
+          "FullProductValidation normal D19 candidate observer",
+          "nativeEvolution allocate/evaluate/promotionWitness"
         ],
-        "source_complete": false,
+        "source_complete": true,
         "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "source_anchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+        "remaining": "Requires actual independently authorized D19 signed files and full-product execution; no empirical evidence was submitted."
       },
       "connectedSourceCorrections20261211_1358": {
         "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
@@ -8260,6 +8274,12 @@
         "remaining": "Normal full-product coverage must still join both protected rejection witnesses to its mandatory incompatibility gate.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1437": {
+        "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+        "sourceComplete": true,
+        "runtimeVerified": false,
+        "closedScope": "D19 worked source"
       }
     },
     {
@@ -21727,7 +21747,8 @@
       "K02.2@736",
       "K03.1@739",
       "K03.2@740",
-      "K06.1@745"
+      "K06.1@745",
+      "D19@629"
     ],
     "source_complete_annex_clause_keys": [
       "AnnexA-L956",
@@ -21989,6 +22010,25 @@
         "architectureDecisions": 75,
         "annexA": 77
       },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
+    },
+    "connectedSourceCorrections20261211_1437": {
+      "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 84,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "closedWorkedSource": [
+        "D19@629"
+      ],
       "openDefects": [
         "ASRC-007",
         "ASRC-008",
@@ -22773,7 +22813,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+    "reviewedSourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22906,6 +22946,19 @@
         "architectureDecisions": 75,
         "annexA": 77
       },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1437": {
+      "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 84,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "closedWorkedSource": [
+        "D19@629"
+      ],
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
