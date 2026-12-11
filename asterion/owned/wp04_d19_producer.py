@@ -89,8 +89,9 @@ def owned_program(variant):
                        Q("eq",G(V("call"),"/result/source/namespace"),G(motion,"/namespace")),
                        Q("eq",G(V("call"),"/result/source/revision"),G(motion,"/revision")),
                        Q("eq",G(V("call"),"/result/source/object"),G(motion,"/object")),
-                       Q("eq",Len(G(V("row"),"/value")),C(1)),Q("eq",Len(G(V("row"),"/derivative")),C(1)),
-                       Q("le",A("abs",V("angle")),I("/angleLimitRadians"))),apply,"D19-compatible-hinge-contract")),
+                       Q("eq",Len(G(V("row"),"/value")),C(1)),Q("eq",Len(G(V("row"),"/derivative")),C(1))),
+                  Require(Q("le",A("abs",V("angle")),I("/angleLimitRadians")),apply,
+                          "D19-hinge-angle-out-of-range"),"D19-compatible-hinge-contract")),
         "D19-calibrated-unit-hinge-axis"),"D19-compatible-hinge-role-and-phase"))
 
 

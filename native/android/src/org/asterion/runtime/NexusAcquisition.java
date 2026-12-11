@@ -315,18 +315,14 @@ public final class NexusAcquisition {
             while(!state.getBoolean("complete")&&pages<maximumPages){check(token);if(signal!=null)signal.throwIfCanceled();long next=state.getLong("nextOrdinal"),count=state.getLong("count");
                 NexusCorpusClient.require(count==expectedCount&&state.getInt("pageSize")==pageSize,"E_STALE: immutable corpus/count or page layout changed");
                 if(next==count){state=invoke(file,new JSONObject().put("operation","index-seal").put("corpus",corpus),expected);pages++;continue;}
-                int wanted=(int)Math.min(pageSize,count-next);JSONObject retained=store.progress(id);
-                if(selected==null&&retained.getLong("assetCount")<next+wanted){store.advance(client,id,pageSize,1,false,signal);pages++;continue;}
-                if(selected==null){
-                    JSONArray assets=store.assets(id,next,wanted);
+                int wanted=(int)Math.min(pageSize,count-next);
+                if(selected==null&&store.progress(id).getLong("assetCount")<next+wanted){store.advance(client,id,pageSize,1,false,signal);pages++;continue;}
+                NexusCorpusStore.AssetPageConsumer<JSONObject> stage=assets->{
                     NexusCorpusClient.require(assets.length()==wanted,"E_INTEGRITY: retained Nexus source metadata has a hole");
-                    state=invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets),expected);
-                }else{
-                    state=store.withSelectedAssets(selected.getString("inventoryId"),id,next,wanted,assets->{
-                        NexusCorpusClient.require(assets.length()==wanted,"E_INTEGRITY: retained Nexus source metadata has a hole");
-                        return invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets),expected);
-                    });
-                }
+                    return invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets),expected);
+                };
+                state=selected==null?store.withAssets(id,next,wanted,stage):
+                    store.withSelectedAssets(selected.getString("inventoryId"),id,next,wanted,stage);
                 pages++;
             }
             complete&=state.getBoolean("complete");observations.put(state);

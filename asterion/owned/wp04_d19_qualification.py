@@ -27,6 +27,10 @@ ATTACHMENTS=("before","after","unfamiliar","adverse","history")
 _KNOWN_PHASE={"numerator":1,"denominator":8}
 _KNOWN_TIME={"numerator":1,"denominator":4}
 _KNOWN_BATCH=((.40,0.,0.),(0.,.20,0.),(.08,-.13,.11),(0.,0.,.15))
+ANGLE_LIMITS={"within":.070711,"outside":.070710}
+ANGLE_REJECTION="E_PREDICATE"
+ANGLE_FAILURE="D19-hinge-angle-out-of-range"
+ANGLE_PAIRS={f"angle-{arm}-{kind}":(arm,kind) for arm in ("before","after") for kind in ANGLE_LIMITS}
 _PINS=("namespace","revision","signedManifestChunk","closureDigest")
 
 
@@ -36,6 +40,28 @@ def _fail(detail):
 
 def _sha(value):
     return isinstance(value,str) and len(value)==64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _angle_certificate(position_tolerance):
+    """Enclose |.1 sin(pi/4)| = sqrt(1/200) in exact rational arithmetic."""
+    scale=10**12
+    lower_num=math.isqrt(scale**2//200)
+    lower=Fraction(lower_num,scale)
+    upper=Fraction(lower_num+1,scale)
+    if (type(position_tolerance) not in (int,float) or not math.isfinite(position_tolerance)
+            or not 0<position_tolerance<.028):
+        _fail("angle limit needs a finite independent position tolerance")
+    # At .40 m, the angle-equivalent of that chord error is bounded by
+    # pi*error/(2*.40) < 4*error on the principal branch. Check the exact
+    # binary64 values that are actually submitted to the native operator.
+    guard=4*Fraction(str(position_tolerance))
+    if (not lower*lower<Fraction(1,200)<upper*upper
+            or not Fraction.from_float(ANGLE_LIMITS["outside"])+guard<lower<=upper
+                    <Fraction.from_float(ANGLE_LIMITS["within"])-guard):
+        _fail("signed-fidelity budget cannot independently separate the two near-angle probes")
+    return {"lower":{"numerator":lower.numerator,"denominator":lower.denominator},
+            "upper":{"numerator":upper.numerator,"denominator":upper.denominator},
+            **ANGLE_LIMITS,"outsideError":ANGLE_REJECTION}
 
 
 def _ref(step,pointer):
@@ -120,6 +146,13 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
             inputs["role"]=adverse_role
             row["expectedError"]=adverse_error
         stages[stage]=[row]
+    angle=_angle_certificate(reference["maximumPositionError"])
+    for stage,(base,kind) in ANGLE_PAIRS.items():
+        row=deepcopy(stages[base][0])
+        row["request"]["inputs"]["angleLimitRadians"]=ANGLE_LIMITS[kind]
+        if kind=="outside":
+            row["expectedError"]=ANGLE_REJECTION
+        stages[stage]=[row]
     request=bind_worked_request("D19",stages=stages,exports={},readers={},replacement_export=operation,
                                 d19_attachments=attachments)
     request["wp04Qualification"]=SCHEMA
@@ -128,6 +161,8 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
     enrolled={"sources":deepcopy(sources),"scope":{role:{key:pin[key] for key in _PINS} for role,pin in sources.items()},
               "operation":operation,"adverseError":adverse_error,"adverseRole":adverse_role,
               "adverseTemplate":deepcopy(stages["adverse"][0]["request"]),
+              "angleCertificate":angle,
+              "angleTemplates":{stage:deepcopy(stages[stage][0]["request"]) for stage in ANGLE_PAIRS},
               "knownBatchPoints":[list(row) for row in _KNOWN_BATCH],
               "positionTolerance":reference["maximumPositionError"],"velocityTolerance":reference["maximumVelocityError"],
               "equationTolerances":deepcopy(equation_tolerances)}
@@ -146,7 +181,11 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
         "unfamiliar_knowledge":[_assert("/actualUnfamiliarMotionExercised","equal",literal=True),
                                _assert("/actualUnfamiliarSource","equal",truth="/scope/unfamiliar")],
         "effects":[_assert("/actualAdverseRejection","equal",truth="/adverseError"),
-                   _assert("/actualRejectedIncompatibleRole","equal",truth="/adverseRole")]}
+                   _assert("/actualRejectedIncompatibleRole","equal",truth="/adverseRole"),
+                   _assert("/actualAngleCertificate","equal",truth="/angleCertificate"),
+                   _assert("/actualNearLimitAccepted","equal",literal=2),
+                   _assert("/actualOutOfRangeRejected","equal",literal=2),
+                   _assert("/angleCasesPreservePredecessor","equal",literal=True)]}
     instruments=[_metric(observable,rows,export_policy,max_input_bytes) for observable,rows in checks.items()]
     equations=compile_worked_fixture("D19",selectors={name:ROOT+"/"+name for name in
         ("retargeted_tip_metres","retargeted_tip_velocity_metres_per_second")},tolerances=equation_tolerances,
@@ -173,6 +212,52 @@ def require_signed_fidelity(signed,enrolled,report):
                 not 0<=Fraction(str(value))<=upper for value in values):
             _fail("selected fixture tolerance or actual numerical error exceeds the signed portable contract")
     return law
+
+
+def _observe_angle_cases(native,signed,enrolled,budget):
+    certificate=_angle_certificate(enrolled["positionTolerance"])
+    if enrolled.get("angleCertificate")!=certificate:
+        _fail("the near-angle independent rational certificate changed")
+    steps=native["steps"]
+    templates=enrolled.get("angleTemplates",{})
+    if set(templates)!=set(ANGLE_PAIRS):
+        _fail("both signed editions must exercise the certified inside and outside limits")
+    resolved={}
+    for identity,(base,kind) in ANGLE_PAIRS.items():
+        budget.charge(work=64)
+        version=signed["predecessor" if base=="before" else "active"]
+        row=steps.get(identity,{})
+        observation,result=row.get("observation",{}),row.get("result",{})
+        req=resolved[identity]=resolve_observed(templates[identity],steps,budget)
+        if (req.get("operation")!=enrolled["operation"] or req["inputs"]["angleLimitRadians"]!=certificate[kind]
+                or observation.get("actualNativeDispatch") is not True
+                or observation.get("nativeRequestMethod")!="nativeInvoke"
+                or observation.get("requestDigest")!=digest(req)
+                or (observation.get("sourceNamespace"),observation.get("sourceRevision"))!=(version["namespace"],version["revision"])):
+            _fail("angle limits must reach actual frozen native dispatch on both signed E04 bodies")
+        if kind=="outside":
+            if (observation.get("expectedFailureObserved") is not True
+                    or observation.get("actualCode")!=ANGLE_REJECTION or result.get("actualError")!=ANGLE_REJECTION
+                    or ANGLE_FAILURE not in result.get("message","")):
+                _fail("out-of-range must fail at the owned numerical angle predicate, not at an unrelated authority or resource guard")
+            continue
+        receipt=result.get("receipt")
+        baseline=steps[base]["result"]
+        if (observation.get("operation")!="nativeInvoke" or result.get("mechanism")!=version["mechanism"]
+                or not isinstance(receipt,dict) or type(receipt.get("fuel")) is not int or receipt["fuel"]<=0
+                or observation.get("nativeReceipt")!=receipt or result.get("result")!=baseline.get("result")
+                or result.get("dependencies")!=baseline.get("dependencies")):
+            _fail("near-limit acceptance changed the independently measured position, derivative, batch or live Motion authority")
+    for base in ("before","after"):
+        within,outside=resolved[f"angle-{base}-within"],resolved[f"angle-{base}-outside"]
+        if {**within,"inputs":{**within["inputs"],"angleLimitRadians":certificate["outside"]}}!=outside:
+            _fail("out-of-range trial may change only the certified angular limit")
+    if (native.get("receiverUnchanged") is not True or native.get("receiversBefore")!=native.get("receiversAfter")
+            or steps["before"]["result"].get("result")!=steps["history"]["result"].get("result")
+            or signed.get("historicalSamePhysicalReceiver") is not True):
+        _fail("angle rejection must leave the exact predecessor available through the active physical history")
+    return {"actualAngleCertificate":certificate,"actualNearLimitAccepted":2,"actualOutOfRangeRejected":2,
+            "angleCasesPreservePredecessor":True}
 
 
 def observe_d19_enrollment(native,report,enrolled,budget):
@@ -263,7 +348,8 @@ def observe_d19_enrollment(native,report,enrolled,budget):
             or max_batch_vel>enrolled["velocityTolerance"]):
         _fail("actual portable batch disagrees with independent positions, derivatives, or exact historical replay")
     actual_after=steps["after"]["result"]["result"]
-    return report|{"actualNativeSignedScope":closure_pins,"actualSignedOperation":signed["operation"],
+    angles=_observe_angle_cases(native,signed,enrolled,budget)
+    return report|angles|{"actualNativeSignedScope":closure_pins,"actualSignedOperation":signed["operation"],
         "d19IndependentlyMeasuredBatchPoints":len(points),"maximumBatchPositionErrorMetres":max_batch_pos,
         "maximumBatchVelocityErrorMetresPerSecond":max_batch_vel,
         "actualSignedContractFidelity":signed_fidelity,
@@ -308,7 +394,7 @@ def d19_measurement_input(task,frozen,observed):
                              "fullTruthDigest":frozen["truthDigest"]},
             "truth":{"worked":task["truth"]["worked"],
                      "wp04D19Enrollment":{key:value for key,value in task["truth"]["wp04D19Enrollment"].items()
-                                           if key not in {"adverseTemplate","sources"}}}}
+                                           if key not in {"adverseTemplate","angleTemplates","sources"}}}}
     compact=replace(observed,native_state={key:observed.native_state[key] for key in ("files","experiment")},
                     conventional={OUTPUT:report})
     return scoped,compact

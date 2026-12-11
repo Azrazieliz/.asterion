@@ -473,8 +473,23 @@ fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Op
             }
             let endpoints=super::super::cartesian_face_slide::detached_endpoints(program,child,&observed["geometry"],b,c)?
                 .ok_or("E_BINDING: restored signed approach/release did not reach its original physical endpoint")?;
-            if !endpoints.is_empty()&&integration["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"]!=Value::Array(endpoints){
-                return Err("E_BINDING: restored finite approach/release evidence differs from original collision observation".into());
+            // Absence is evidence too. In a retained active child with no
+            // authorized boundary jump, a producer envelope may not claim
+            // a detached feature that the original collision did not see.
+            // A real seating-only child still retains an empty endpoint list.
+            let transition=&integration["signedFixedNormalSeatTransition"];
+            let detached=!endpoints.is_empty();
+            if detached||boundary_impulse{
+                let endpoint_work=super::super::held(transition,b,c)?;
+                b.charge(endpoint_work,c)?;
+                if transition["detachedFiniteBoundaries"]!=Value::Array(endpoints)||
+                    transition["independentlyBound"]!=true||
+                    transition["detachedRowsApplyNoLoad"]!=detached||
+                    transition["oneSeatingImpulseAtAuthorizedStart"]!=boundary_impulse{
+                    return Err("E_BINDING: restored finite approach/release evidence differs from original collision observation".into());
+                }
+            }else if !transition.is_null(){
+                return Err("E_BINDING: restored finite child claims an absent original approach, release or seating boundary".into());
             }
             let observations=super::super::observation::step(program,child,&previous,&previous_velocity,&current,&velocity,b,c)?;
             if let Some(selected)=selected.as_ref(){

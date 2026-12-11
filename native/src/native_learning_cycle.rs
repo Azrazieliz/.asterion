@@ -279,6 +279,44 @@ impl Work{
     }
 }
 
+fn initial_experiment_policy(configuration:&Value,plan:&Value,episodes:&[Value])->Result<Value>{
+    let limits=&configuration["initialMatchedExperiment"];
+    if limits["authorized"]!=true||limits.as_object().is_none_or(|fields|fields.len()!=5||
+        fields.keys().any(|key|!matches!(key.as_str(),"authorized"|"maximumEpisodes"|"maximumDevelopmentCases"|"maximumProtectedCases"|"maximumOwnedSteps"))){
+        return Err("E_PERMISSION: a separate exact owner grant is required for an initial matched learning experiment".into());
+    }
+    let bound=|key:&str,cap:u64|limits[key].as_u64().filter(|n|*n>0&&*n<=cap)
+        .ok_or("E_RESOURCE: exact finite initial matched experiment limits");
+    if episodes.len() as u64>bound("maximumEpisodes",64)?||
+        plan["development"]["cases"].as_array().is_none_or(|rows|rows.is_empty()||rows.len() as u64>limits["maximumDevelopmentCases"].as_u64().unwrap_or(0))||
+        plan["sealed"]["cases"].as_array().is_none_or(|rows|rows.is_empty()||rows.len() as u64>limits["maximumProtectedCases"].as_u64().unwrap_or(0)){
+        return Err("E_RESOURCE: frozen evidence or independent matched-case plan exceeds this initial experiment".into());
+    }
+    bound("maximumDevelopmentCases",64)?;bound("maximumProtectedCases",64)?;bound("maximumOwnedSteps",1_000_000)?;
+    let mut exact=BTreeSet::new();
+    if episodes.iter().any(|episode|episode.as_str().is_none_or(|id|!exact.insert(id))){
+        return Err("E_EVIDENCE: initial experiment requires distinct actual retained episodes".into());
+    }
+    Ok(limits.clone())
+}
+fn initial_experiment_steps(state:&Value,inputs:&Value)->Result<()>{
+    if let Some(maximum)=state["initialExperiment"]["maximumOwnedSteps"].as_u64(){
+        if inputs["recipe"]["steps"].as_u64().is_none_or(|steps|steps==0||steps>maximum)||
+            state["acquisitionCheckpoint"]["step"].as_u64().is_some_and(|step|step>maximum){
+            return Err("E_RESOURCE: owned acquisition would exceed the frozen initial experiment step limit".into());
+        }
+    }
+    Ok(())
+}
+fn initial_review_phase(state:&Value,review:&Value,ordinary:&'static str)->Result<&'static str>{
+    if !state["initialExperiment"].is_object()||ordinary=="deferred-evidence"{return Ok(ordinary);}
+    if review["review"]["proof"].is_null()||!review["review"]["body"]["decision"].is_object(){
+        return Err("E_EVALUATION: matched experiment requires its actual signed independent review".into());
+    }
+    // A passing result is a measurement, never permission to replace the
+    // baseline in this deliberately nonpromoting run.
+    Ok("experiment-complete")
+}
 fn summary(state:&Value)->Value{
     let published=state["phase"]=="published"&&state["publication"]["published"]==true;
     json!({"protocol":"asterion.learning-cycle/1","cycle":state["id"],"owner":state["owner"],"baseline":state["baseline"],
@@ -289,7 +327,8 @@ fn summary(state:&Value)->Value{
         "developmentCases":state["developmentResults"].as_array().map(Vec::len).unwrap_or(0),
         "sealedCases":state["sealedResults"].as_array().map(Vec::len).unwrap_or(0),"developmentDecision":state["developmentDecision"],
         "independentReview":state["review"],"publication":state["publication"],"pending":state["pending"],
-        "sealedDetailsExposed":false,"competencePromoted":published})
+        "sealedDetailsExposed":false,"competencePromoted":published,"initialMatchedExperiment":state["initialExperiment"].is_object(),
+        "promotionProhibited":state["initialExperiment"].is_object(),"matchedExperimentCompleted":state["phase"]=="experiment-complete"})
 }
 fn summary_bounded(work:&Work,state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut result=summary(state);
@@ -394,6 +433,7 @@ impl NativeSession{
             }
         }
         observation::check_native_exact_coverage(&plan)?;
+        observation::check_runtime_pair_coverage(&plan,&release,b)?;
         for key in ["descriptionWeight","workWeight","lossWeight","minimumGain","minimumLossGain"]{
             if finite(&plan["development"][key])?<0.0{return Err("E_EVALUATION: negative frozen development criterion".into());}
         }
@@ -421,15 +461,17 @@ impl NativeSession{
     }
     pub(super) fn learning_cycle(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.cycle_configuration()?;let operation=operative::field(q,"operation")?;
-        if !matches!(operation,"start"|"advance"|"inspect"|"cancel"|"rollback-acquisition"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
+        if !matches!(operation,"start"|"startExperiment"|"advance"|"inspect"|"cancel"|"rollback-acquisition"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
         let id=operative::field(q,"cycle")?;let work=Work::open(&configuration,id,operation!="inspect")?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         if operation=="inspect"{let state=current.ok_or("E_UNAVAILABLE: actual learning cycle")?;return summary_bounded(&work,&state,b);}
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: owner learning signature")?.clone();
-        let mut state=if operation=="start"{
+        let mut state=if matches!(operation,"start"|"startExperiment"){
             let(plan,plan_digest)=self.cycle_plan(&configuration,b)?;
             let episodes=q["episodes"].as_array().filter(|v|!v.is_empty()&&v.len()<=64).ok_or("E_LIMIT: exact bounded episode input set")?;
-            let request=json!({"owner":self.source.namespace(),"baseline":self.source.revision(),"episodes":episodes,"plan":plan_digest});
+            let experiment=if operation=="startExperiment"{Some(initial_experiment_policy(&configuration,&plan,episodes)?)}else{None};
+            let mut request=json!({"owner":self.source.namespace(),"baseline":self.source.revision(),"episodes":episodes,"plan":plan_digest});
+            if let Some(policy)=experiment.as_ref(){request["initialExperiment"]=policy.clone();}
             if let Some(current)=current{
                 if current["requestDigest"]!=operative::digest("learning-cycle-request",&request)?{return Err("E_CONFLICT: learning cycle identity reused for another trial".into());}
                 return summary_bounded(&work,&current,b);
@@ -447,12 +489,14 @@ impl NativeSession{
             for id in &partition.sealed{
                 if !observation::source_groups(&partition,id,b)?.is_disjoint(&groups){return Err("E_EVIDENCE: remembered operational experience overlaps protected evaluation sources or subjects".into());}
             }
-            json!({"schema":"asterion.learning-cycle/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),
+            let mut initial=json!({"schema":"asterion.learning-cycle/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),
                 "requestDigest":operative::digest("learning-cycle-request",&request)?,"planDigest":plan_digest,"plan":plan,"episodes":episodes,
                 "episodeFamilies":families,"episodeGroups":groups,"phase":"induction","sequence":0,"developmentResults":[],"sealedResults":[],
                 "publicationParent":self.publication.as_ref().map(|publication|&publication.vector),
                 "protectedTruth":"independent evaluator only","canonicalPublication":false,
-                "acquisitionRollbackGenerations":configuration["acquisitionRollbackGenerations"]})
+                "acquisitionRollbackGenerations":configuration["acquisitionRollbackGenerations"]});
+            if let Some(policy)=experiment{initial["initialExperiment"]=policy;}
+            initial
         }else{current.ok_or("E_UNAVAILABLE: actual learning cycle")?};
         let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: retained native learning cycle state")?;
         let _state=self.reserve_external(retained)?;
@@ -460,17 +504,26 @@ impl NativeSession{
         if state["acquisitionRollbackGenerations"]!=configuration["acquisitionRollbackGenerations"]{
             return Err("E_PERMISSION: change of signed numerical history policy requires a new owner-authorized cycle".into());
         }
+        if matches!(operation,"advance"|"rollback-acquisition")&&state["initialExperiment"].is_object()&&
+            state["initialExperiment"]!=configuration["initialMatchedExperiment"]{
+            return Err("E_PERMISSION: this initial experiment's exact owner-bounded grant changed".into());
+        }
         if operation=="rollback-acquisition"{
+            if state["initialExperiment"].is_object(){
+                return Err("E_PERMISSION: a bounded initial comparison cannot rewind and spend its numerical grant again".into());
+            }
             // Reserve the entire admitted historical workspace externally;
             // it cannot compete with another session for unaccounted RAM.
             let historical_grant=b.limits.memory_bytes/2;
             let _historical=self.reserve_external(historical_grant)?;
             work.restore_acquisition(&mut state,&configuration,q,self.source.namespace(),&self.trust,b)?;
         }else if operation=="cancel"{
-            if state["phase"]=="published"{return Err("E_STATE: published learning uses explicit guarded rollback, not cancellation".into());}
+            if matches!(state["phase"].as_str(),Some("published"|"experiment-complete")){
+                return Err("E_STATE: a completed experiment or published learning outcome is retained, not cancelled".into());
+            }
             state["phase"]=json!("cancelled");state["pending"]=json!("retained previous operational revision");
         }else if operation=="advance"{
-            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"deferred-evidence"|"cancelled")){return summary_bounded(&work,&state,b);}
+            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"deferred-evidence"|"cancelled"|"experiment-complete")){return summary_bounded(&work,&state,b);}
             if state["baseline"]!=self.source.revision()&&state["candidate"]["revision"]!=self.source.revision(){return Err("E_REBASE_REQUIRED: learning owner revision changed".into());}
             let(plan,pin)=self.cycle_plan(&configuration,b)?;if pin!=state["planDigest"]||plan!=state["plan"]{return Err("E_REBASE_REQUIRED: frozen independent plan changed".into());}
             self.advance_learning(&work,&configuration,&plan,&mut state,b,cancel)?;
@@ -503,6 +556,7 @@ impl NativeSession{
                 if configuration["acquisitionAuthorized"]!=true{state["pending"]=json!("Future acquisition requires its separately granted execution authority.");return Ok(())}
                 let public=json!({"proposal":state["proposal"],"owner":state["owner"],"baseline":state["baseline"],"episodes":state["episodes"]});
                 let inputs=bind(&acquisition["inputs"],&public,b,0)?;
+                initial_experiment_steps(state,&inputs)?;
                 drop(public);
                 let history=if configuration.get("acquisitionRollbackGenerations").is_some(){
                     let arguments=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?;
@@ -535,7 +589,13 @@ impl NativeSession{
                 if let Some(case)=cases.get(index){let observed=self.learning_case(configuration,plan,state,case,false,b,cancel)?;
                     state["developmentResults"].as_array_mut().ok_or("E_TYPE")?.push(observed);
                 }else{let decision=self.learning_development(configuration,plan,state,b)?;
-                    state["phase"]=json!(if decision["accepted"]==true{"protected-allocation"}else{"rejected"});state["developmentDecision"]=decision;}
+                    // A fixed nonpromoting comparison still needs an honest
+                    // held-out estimate when development did not show a gain.
+                    // Incomplete or unverified production cannot move on.
+                    let comparable=state["initialExperiment"].is_object()&&decision["exactPredicates"]==true&&
+                        decision["untouchedRelatedTask"]==true;
+                    state["phase"]=json!(if decision["accepted"]==true||comparable{"protected-allocation"}else{"rejected"});
+                    state["developmentDecision"]=decision;}
             }
             "protected-allocation"=>{
                 let existing=self.cycle_authority(configuration,plan,state,"allocation",b,json!({}))?;
@@ -574,9 +634,17 @@ impl NativeSession{
                             "baselinePreserved":true,"allocationRetired":true,"requiresNewIndependentlyAuthorizedAllocation":true});
                         "deferred-evidence"
                     }else{"rejected"};
-                state["phase"]=json!(phase);state["review"]=review;
+                let outcome=initial_review_phase(state,&review,phase)?;
+                if outcome=="experiment-complete"{
+                    state["pending"]=json!({"reason":"matched review retained; this initial experiment cannot promote or replace its baseline",
+                        "baselinePreserved":true,"promotionProhibited":true});
+                }
+                state["phase"]=json!(outcome);state["review"]=review;
             }
-            "promotion"=>{self.learning_promote(work,configuration,plan,state,b,&cancel)?;}
+            "promotion"=>{
+                if state["initialExperiment"].is_object(){return Err("E_PERMISSION: initial matched experiments cannot promote".into());}
+                self.learning_promote(work,configuration,plan,state,b,&cancel)?;
+            }
             other=>return Err(format!("E_STATE: unknown retained learning phase {other}").into()),
         }Ok(())
     }
@@ -587,6 +655,24 @@ mod numerical_rollback_fixture{
     use super::*;
     use crate::owned_training::{acquire,tests::{Parents,parse,acquisition_fixture}};
     use crate::owned_inference::Budget as NumericBudget;
+    #[test]
+    fn initial_matched_learning_is_bounded_and_never_promotes(){
+        let cfg=json!({"initialMatchedExperiment":{"authorized":true,"maximumEpisodes":2,"maximumDevelopmentCases":1,
+            "maximumProtectedCases":1,"maximumOwnedSteps":4}});
+        let plan=json!({"development":{"cases":["actual-case"]},"sealed":{"cases":["independent-case"]}});
+        let limits=initial_experiment_policy(&cfg,&plan,&[json!("real-episode")]).unwrap();
+        assert!(initial_experiment_policy(&cfg,&plan,&[json!("same"),json!("same")]).is_err());
+        let mut expanded=plan.clone();expanded["sealed"]["cases"]=json!(["one","two"]);
+        assert!(initial_experiment_policy(&cfg,&expanded,&[json!("real")]).is_err());
+        let state=json!({"initialExperiment":limits});
+        assert!(initial_experiment_steps(&state,&json!({"recipe":{"steps":4}})).is_ok());
+        assert!(initial_experiment_steps(&state,&json!({"recipe":{"steps":5}})).is_err());
+        let eligible=json!({"review":{"proof":{"signature":"separate-authority"},"body":{"decision":{"status":"eligible_for_authorized_atomic_promotion"}}}});
+        assert_eq!(initial_review_phase(&state,&eligible,"promotion").unwrap(),"experiment-complete");
+        assert_eq!(initial_review_phase(&state,&eligible,"deferred-evidence").unwrap(),"deferred-evidence");
+        assert!(initial_review_phase(&state,&json!({}),"promotion").is_err());
+        assert_eq!(initial_review_phase(&json!({}),&eligible,"promotion").unwrap(),"promotion");
+    }
     #[test]
     fn streamed_signed_checkpoint_keeps_exact_legacy_bytes_and_domain(){
         use sha2::{Digest as HashDigest,Sha256};

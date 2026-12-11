@@ -31,6 +31,92 @@ pub(super) fn metrics(case:&Value,rows:&Value,losses:bool)->Result<()> {
     if actual!=expected{return Err("E_EVALUATION: observed metric coverage differs from the frozen case".into());}Ok(())
 }
 
+struct RuntimePair<'a>{metric:&'a str,stratum:&'a str,clock:&'static str,baseline_first:bool,cap:u64}
+fn frozen_runtime_pair(case:&Value)->Result<Option<RuntimePair<'_>>>{
+    let Some(spec)=case.get("runtimePair")else{return Ok(None);};
+    if spec.as_object().is_none_or(|o|o.len()!=5){return Err("E_EVIDENCE: exact frozen independent runtime pair scope".into());}
+    let metric=operative::field(spec,"metric")?;
+    let stratum=operative::field(spec,"stratum")?;
+    let clock=match operative::field(spec,"clock")?{
+        "wall"=>"wall_nanos","thread-cpu"=>"thread_cpu_nanos",
+        _=>return Err("E_EVIDENCE: prespecified attributable paired clock; shared process CPU is not an arm measure".into())
+    };
+    let baseline_first=match operative::field(spec,"order")?{
+        "baseline-first"=>true,"candidate-first"=>false,
+        _=>return Err("E_EVIDENCE: prespecified paired execution order".into())
+    };
+    let cap=spec["maximumNanoseconds"].as_u64().filter(|n|(1..=1u64<<53).contains(n))
+        .ok_or("E_EVIDENCE: prespecified exact finite timing range")?;
+    Ok(Some(RuntimePair{metric,stratum,clock,baseline_first,cap}))
+}
+impl RuntimePair<'_>{
+    fn matches(&self,row:&Value)->bool{
+        row["metric"].as_str()==Some(self.metric)&&row["stratum"].as_str()==Some(self.stratum)
+    }
+    fn losses(&self,left:&Value,right:&Value)->Result<(f64,f64)>{
+        let measured=|timing:&Value|timing[self.clock].as_u64().filter(|n|*n!=0&&*n<=self.cap)
+            .map(|n|n as f64/self.cap as f64).ok_or("E_EVIDENCE: actual paired clock is unavailable or outside its frozen workload range");
+        Ok((measured(left)?,measured(right)?))
+    }
+}
+pub(super) fn check_runtime_pair_coverage(plan:&Value,release:&operative::evolution::ReleasePolicy,b:&mut Budget<'_>)->Result<()>{
+    let mut arms=BTreeMap::<(&str,&str),[BTreeSet<&str>;2]>::new();
+    let mut scales=BTreeMap::<(&str,&str),(&str,u64)>::new();
+    for phase in ["development","sealed"]{
+        for case in plan[phase]["cases"].as_array().ok_or("E_TYPE: frozen paired workload cases")?{
+            b.charge(1,0)?;
+            let Some(pair)=frozen_runtime_pair(case)?else{continue;};
+            let scale=(pair.clock,pair.cap);
+            if scales.insert((pair.metric,pair.stratum),scale).is_some_and(|prior|prior!=scale){
+                return Err("E_EVIDENCE: exact paired speed stratum must use one clock and common normalized time units".into());
+            }
+            let metrics=case["metrics"].as_array().ok_or("E_TYPE: frozen runtime pair metric")?;
+            if metrics.iter().filter(|row|pair.matches(row)).count()!=1||
+                !release.metrics.iter().any(|rule|rule.id==pair.metric&&rule.strata.contains(pair.stratum)&&
+                    rule.loss_min==0.&&rule.loss_max==1.&&rule.required_gain.is_some()){
+                return Err("E_EVIDENCE: actual speed comparisons need a frozen normalized positive gain rule".into());
+            }
+            if phase=="sealed"{
+                let group=operative::field(case,"independentGroup")?;
+                arms.entry((pair.metric,pair.stratum)).or_default()[if pair.baseline_first{0}else{1}].insert(group);
+            }
+        }
+    }
+    for ((metric,stratum),orders) in &arms{
+        if orders[0].is_empty()||orders[1].is_empty()||!orders[0].is_disjoint(&orders[1]){
+            return Err("E_EVIDENCE: protected paired runtime stratum needs both orders on distinct independent groups".into());
+        }
+        // Every case allocated to this speed metric/stratum must bind actual
+        // clocks. No authored surrogate values or selective slow-case omission.
+        for phase in ["development","sealed"]{
+            for case in plan[phase]["cases"].as_array().ok_or("E_TYPE: frozen runtime pair cases")?{
+                b.charge(1,0)?;
+                if case["metrics"].as_array().ok_or("E_TYPE: frozen metric pairs")?.iter()
+                    .any(|row|row["metric"].as_str()==Some(*metric)&&row["stratum"].as_str()==Some(*stratum))&&
+                    !frozen_runtime_pair(case)?.is_some_and(|p|p.metric==*metric&&p.stratum==*stratum){
+                    return Err("E_EVIDENCE: a paired speed stratum cannot mix clock measurements with scorer estimates".into());
+                }
+            }
+        }
+    }
+    for case in plan["development"]["cases"].as_array().ok_or("E_TYPE: frozen development workload cases")?{
+        b.charge(1,0)?;
+        if let Some(pair)=frozen_runtime_pair(case)?{
+            if !arms.contains_key(&(pair.metric,pair.stratum)){
+                return Err("E_EVIDENCE: proposed speed comparison has no protected targeted workload".into());
+            }
+        }
+    }
+    Ok(())
+}
+fn apply_runtime_pair(pair:&RuntimePair<'_>,left:&Value,right:&Value,observations:&mut Value)->Result<()>{
+    let (baseline,candidate)=pair.losses(left,right)?;
+    let row=observations.as_array_mut().ok_or("E_TYPE: retained rated observations")?.iter_mut().find(|row|pair.matches(row))
+        .ok_or("E_EVIDENCE: actual paired runtime slot is not present")?;
+    row["baseline_loss"]=json!(baseline);
+    row["candidate_loss"]=json!(candidate);
+    Ok(())
+}
 fn paired_source_inputs(declaration:&Value,case_id:&Value,public:Option<Value>,b:&mut Budget<'_>)->Result<Value>{
     // Authenticated side revisions are supplied by the host at the actual
     // entry point, never by the task fixture or as a visible comparison label.
@@ -248,6 +334,18 @@ fn validate_retained_pair(plan:&Value,state:&Value,case:&Value,result:&Value,sea
     for field in ["baselineResultDigest","candidateResultDigest"]{
         Digest::from_str(operative::field(result,field)?)?;
     }
+    if let Some(pair)=frozen_runtime_pair(case)?{
+        if result["runtimePair"]!=case["runtimePair"]{
+            return Err("E_EVIDENCE: retained runtime workload scope changed".into());
+        }
+        let rows=result["observations"].as_array().ok_or("E_TYPE: actual paired runtime observations")?;
+        match pair.losses(&result["baselineTiming"],&result["candidateTiming"]){
+            Ok((baseline,candidate)) if result["runtimeMeasured"]==true&&rows.iter().filter(|row|pair.matches(row)&&
+                row["baseline_loss"]==json!(baseline)&&row["candidate_loss"]==json!(candidate)).count()==1=>{},
+            Err(_) if result["runtimeMeasured"]==false&&result["completed"]==false=>{},
+            _=>return Err("E_EVIDENCE: retained matched runtime loss does not match the actual frozen clocks".into())
+        }
+    }
     Ok(())
 }
 fn append_completed_pair(case:&Value,result:&Value,observations:&mut Vec<Value>)->Result<()>{
@@ -371,10 +469,18 @@ impl NativeSession{
             let timing=clock.elapsed()?;
             Ok(json!({"invocation":result,"timing":timing,"observedWork":work(&result)?}))
         };
-        let left=execute(&self.path,baseline,b)?;
-        let left_bytes=crate::native_program::value_bytes(&left,b.limits.memory_bytes,0)?;let _left=self.reserve_external(left_bytes)?;
-        let right=execute(Path::new(operative::field(candidate,"candidateFile")?),candidate_revision,b)?;
-        let right_bytes=crate::native_program::value_bytes(&right,b.limits.memory_bytes,0)?;let _right=self.reserve_external(right_bytes)?;
+        let pairing=frozen_runtime_pair(case)?;
+        let candidate_path=Path::new(operative::field(candidate,"candidateFile")?);
+        let retain=|outcome:&Value,b:&mut Budget<'_>|self.reserve_external(crate::native_program::value_bytes(outcome,b.limits.memory_bytes,0)?);
+        let (left,_left,right,_right)=if pairing.as_ref().is_some_and(|p|!p.baseline_first){
+            let right=execute(candidate_path,candidate_revision,b)?;let right_mem=retain(&right,b)?;
+            let left=execute(&self.path,baseline,b)?;let left_mem=retain(&left,b)?;
+            (left,left_mem,right,right_mem)
+        }else{
+            let left=execute(&self.path,baseline,b)?;let left_mem=retain(&left,b)?;
+            let right=execute(candidate_path,candidate_revision,b)?;let right_mem=retain(&right,b)?;
+            (left,left_mem,right,right_mem)
+        };
         let evaluator=&configuration["evaluator"];
         let(scorer,_scorer_memory)=self.cycle_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b)?;
         if scorer.source.namespace()==state["owner"]||scorer.source.namespace()!=operative::field(evaluator,"namespace")?{
@@ -403,6 +509,13 @@ impl NativeSession{
             return Err("E_EVIDENCE: independent scorer omitted exact case/source/metric observations".into());
         }
         metrics(case,&judged["observations"],true)?;
+        let mut observations=judged["observations"].clone();
+        let runtime_measured=if let Some(pair)=pairing.as_ref(){
+            if pair.losses(&left["timing"],&right["timing"]).is_ok(){
+                apply_runtime_pair(pair,&left["timing"],&right["timing"],&mut observations)?;
+                true
+            }else{false}
+        }else{true};
         let pair_scope=pair_scope(plan,state,case,sealed,b)?;
         let mut exact_results=judged["exactResults"].clone();
         // These evidence keys are written only by their native observers.
@@ -417,8 +530,9 @@ impl NativeSession{
             exact_results["native-weighted-projection-optimality"]=projection["candidate"]["independentlyOptimalUnderFrozenTolerance"].clone();
         }
         let value=json!({"case":case["id"],"independentGroup":case["independentGroup"],"family":case["family"],"sealed":sealed,
-            "pairScope":pair_scope,"completed":judged["completed"]==true,"exactResults":exact_results,
-            "projectionOptimality":projection,"rankBoundary":boundary,"observations":judged["observations"],
+            "pairScope":pair_scope,"completed":judged["completed"]==true&&runtime_measured,"exactResults":exact_results,
+            "projectionOptimality":projection,"rankBoundary":boundary,"runtimePair":case["runtimePair"],
+            "runtimeMeasured":pairing.as_ref().map(|_|runtime_measured),"observations":observations,
             "baselineWork":left["observedWork"],"candidateWork":right["observedWork"],"baselineTiming":left["timing"],"candidateTiming":right["timing"],
             "baselineResultDigest":operative::digest("learning-actual-invocation",&left)?,"candidateResultDigest":operative::digest("learning-actual-invocation",&right)?,
             "evidenceDigest":context["evidence"]["sourceDigest"],"equalInvocationBudget":fixed,
@@ -562,6 +676,19 @@ impl NativeSession{
         assert!(check_native_exact_coverage(&plan).is_err());
         plan["sealed"]["cases"].as_array_mut().unwrap().push(rank);
         assert!(check_native_exact_coverage(&plan).is_ok());
+    }
+    #[test]fn runtime_score_comes_from_bounded_clock_not_scorer_or_shared_cpu(){
+        let case=json!({"runtimePair":{"metric":"speed","stratum":"near-rank","clock":"thread-cpu",
+            "order":"candidate-first","maximumNanoseconds":10000}});
+        let pair=frozen_runtime_pair(&case).unwrap().unwrap();
+        let mut rows=json!([{"metric":"speed","stratum":"near-rank","baseline_loss":0.1,"candidate_loss":0.999}]);
+        let left=json!({"thread_cpu_nanos":9000,"process_cpu_nanos":9999});
+        let right=json!({"thread_cpu_nanos":5000,"process_cpu_nanos":9999});
+        apply_runtime_pair(&pair,&left,&right,&mut rows).unwrap();
+        assert_eq!(rows[0]["baseline_loss"],0.9);
+        assert_eq!(rows[0]["candidate_loss"],0.5);
+        assert!(!pair.baseline_first);
+        assert!(apply_runtime_pair(&pair,&left,&json!({"thread_cpu_nanos":10001}),&mut rows).is_err());
     }
     #[test]fn omitted_or_repeated_metric_never_becomes_complete_coverage(){
         let case=json!({"metrics":[{"metric":"identity","stratum":"occluded"},{"metric":"structure","stratum":"all"}]});

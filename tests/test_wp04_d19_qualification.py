@@ -16,7 +16,8 @@ from asterion.owned.full_product_validation import ObservedProduct
 from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile, ExperimentGrant, NativeExperimentSession, exact_pointer
 from asterion.owned.wp04_d19_qualification import (
-    ATTACHMENTS,EQUATIONS,METRICS,OUTPUT,RAW_STAGES,build_d19_request,d19_measurement_input,require_signed_fidelity,seal_d19_task,
+    ANGLE_PAIRS,ANGLE_REJECTION,ATTACHMENTS,EQUATIONS,METRICS,OUTPUT,RAW_STAGES,
+    build_d19_request,d19_measurement_input,require_signed_fidelity,seal_d19_task,
 )
 
 
@@ -38,7 +39,7 @@ def _recipe():
     return dict(sources=sources,attachments=attachments,operation="animation.d19-hinge-transform/ordinary",known=known,
                 unfamiliar=novel,reference={"maximumPositionError":1e-8,"maximumVelocityError":1e-7,
                 "unfamiliar":{"phase":[1,4],"position":[.397,.03,0],"velocity":[-.01,.04,0],"role":"hinge"}},
-                adverse_role="outside-retained-hinge-contract",adverse_error="E_ASSERT",
+                adverse_role="outside-retained-hinge-contract",adverse_error="E_PREDICATE",
                 equation_tolerances={"retargeted_tip_metres":1e-8,"retargeted_tip_velocity_metres_per_second":1e-7},
                 export_policy={},max_input_bytes=1<<20)
 
@@ -86,6 +87,35 @@ def test_d19_historical_session_is_not_a_second_predecessor_copy(tmp_path):
         require_historical_host({**paths,"historical-reopen":previous},revisions,files,"historical-reopen")
     with pytest.raises(OwnedFault,match="old-revision session"):
         require_historical_host(paths,{**revisions,"historical-reopen":"new"},files,"historical-reopen")
+
+
+def test_d19_angle_certificate_and_native_rejection_are_bound_to_both_signed_editions():
+    from fractions import Fraction
+    from asterion.owned.conformance import rational
+
+    compiled=build_d19_request(**_recipe())
+    task=compiled["request"]
+    trial=task["experiments"]["candidate"]
+    roster={row["id"]:row for row in trial["steps"]}
+    certificate=compiled["truth"]["wp04D19Enrollment"]["angleCertificate"]
+    lower,upper=(rational(certificate[edge]) for edge in ("lower","upper"))
+    assert Fraction.from_float(certificate["outside"])<lower<upper<Fraction.from_float(certificate["within"])
+    assert lower**2<Fraction(1,200)<upper**2
+    for identity,(base,kind) in ANGLE_PAIRS.items():
+        row=roster[identity]
+        expected=deepcopy(roster[base]["request"])
+        expected["inputs"]["angleLimitRadians"]=certificate[kind]
+        assert row["file"]==roster[base]["file"] and row["request"]==expected
+        assert row.get("expectedError")== (ANGLE_REJECTION if kind=="outside" else None)
+        assert list(roster).index(base)<list(roster).index(identity)<list(roster).index("history")
+    spec=next(row["specification"] for row in compiled["independent_measurements"]
+              if row["specification"]["metric"]==METRICS["effects"])
+    assert {"/actualAngleCertificate","/actualNearLimitAccepted","/actualOutOfRangeRejected","/angleCasesPreservePredecessor"} <= {
+        row["actual"] for row in spec["checks"]}
+    mutated=deepcopy(task)
+    mutated["wp04Scenario"]["stages"]["angle-after-outside"][0]["request"]["inputs"]["driver"]="substitute-driver"
+    with pytest.raises(OwnedFault,match="change only"):
+        validate_worked_request(mutated,{"profile":"E04","fixtures":["D19"]})
 
 
 def test_d19_independent_limit_can_never_exceed_actual_signed_contract():

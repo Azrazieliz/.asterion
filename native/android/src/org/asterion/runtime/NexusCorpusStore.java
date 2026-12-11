@@ -610,7 +610,7 @@ public final class NexusCorpusStore implements Closeable {
     }
 
     @FunctionalInterface
-    interface SelectedPageConsumer<T>{T accept(JSONArray page)throws Exception;}
+    interface AssetPageConsumer<T>{T accept(JSONArray page)throws Exception;}
 
     public synchronized JSONArray selectedAssets(String inventory,String snapshotId,long first,int limit)throws IOException{
         return withSelectedAssets(inventory,snapshotId,first,limit,page->page);
@@ -620,7 +620,7 @@ public final class NexusCorpusStore implements Closeable {
      * The consuming native index request may serialize this page while the
      * same memory grant is held; never spend it again on a second lookup. */
     synchronized <T> T withSelectedAssets(String inventory,String snapshotId,long first,int limit,
-            SelectedPageConsumer<T> consumer)throws IOException{
+            AssetPageConsumer<T> consumer)throws IOException{
         try{
             JSONObject state=admission(inventory,snapshotId);
             NexusCorpusClient.require(state.getBoolean("complete")&&first>=0&&first<=state.getLong("count")&&limit>0&&limit<=512,"E_PERMISSION: exact bounded admitted selection page");
@@ -809,13 +809,23 @@ public final class NexusCorpusStore implements Closeable {
         }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: snapshot asset",error);}
     }
     public synchronized JSONArray assets(String snapshot,long first,int limit)throws IOException {
+        return withAssets(snapshot,first,limit,page->page);
+    }
+    synchronized <T> T withAssets(String snapshot,long first,int limit,AssetPageConsumer<T> consumer)throws IOException {
         NexusCorpusClient.require(first>=0&&limit>0&&limit<=4096,"E_RESOURCE: bounded metadata page");
-        final String sql="SELECT payload FROM assets WHERE snapshot=? AND ordinal>=? ORDER BY ordinal LIMIT ?";
+        final String sql="SELECT ordinal,id,payload FROM assets WHERE snapshot=? AND ordinal>=? ORDER BY ordinal LIMIT ?";
         final String[] args={snapshot,Long.toString(first),Integer.toString(limit)};
-        try(ForeignMemory.Lease projection=ForeignMemory.reserve(projectedJsonBytes(db,sql,args));
-                Cursor cursor=db.rawQuery(sql,args)){
+        try(ForeignMemory.Lease projection=ForeignMemory.reserve(projectedJsonBytes(db,sql,args))){
             JSONArray rows=new JSONArray();
-            while(cursor.moveToNext())rows.put(new JSONObject(cursor.getString(0)));return rows;
+            try(Cursor cursor=db.rawQuery(sql,args)){
+                while(cursor.moveToNext()){
+                    NexusCorpusClient.require(cursor.getLong(0)==Math.addExact(first,rows.length()),"E_INTEGRITY: retained Nexus source metadata ordinal gap");
+                    JSONObject asset=new JSONObject(cursor.getString(2));
+                    NexusCorpusClient.require(cursor.getString(1).equals(asset.getString("assetId")),"E_INTEGRITY: retained Nexus source metadata identity differs");
+                    rows.put(asset);
+                }
+            }
+            return consumer.accept(rows);
         }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: indexed source metadata page",error);}
     }
     public synchronized JSONObject taxonomy(String snapshot,long first,int limit)throws IOException {

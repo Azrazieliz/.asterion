@@ -52,6 +52,70 @@ def validate_d08_binding(binding):
         _fail("the intended canonical chart edit must bind .20 → .32 on this exact Character")
 
 
+CLINICAL_READ="character.surface.read-retained-reconstructed-semantics"
+CLINICAL_OUTPUT="d08-learned-clinical-png"
+CLINICAL_DRAW="d08-draw-clinical"
+CLINICAL_ARTIFACT="/result/artifacts/0"
+_CLINICAL_PIN={"namespace","revision","signedManifestChunk","closureDigest"}
+
+
+def validate_d08_clinical(clinical, original_scope=None):
+    if not isinstance(clinical,dict) or set(clinical)!={"original","artwork","selection","clip","instruction","seed"}:
+        _fail("joined clinical artwork requires exact Character and E01 admissions and no drawing input")
+    original,artwork,selection,clip=(clinical[key] for key in ("original","artwork","selection","clip"))
+    for pin,extra in ((original,{"mechanism","lease"}),(artwork,{"operation","decoderMechanism"})):
+        if (not isinstance(pin,dict) or set(pin)!=_CLINICAL_PIN|extra
+                or any(not isinstance(value,str) or not value for value in pin.values())
+                or not all(_sha(pin[key]) for key in _CLINICAL_PIN-{"namespace"})):
+            _fail("joined artwork must bind both immutable independently signed closures")
+    if (original["namespace"]==artwork["namespace"]
+            or not original["mechanism"].startswith(original["namespace"]+":")
+            or not artwork["decoderMechanism"].startswith(artwork["namespace"]+":")
+            or not artwork["operation"].startswith("produce/drawing/")
+            or not artwork["operation"].removeprefix("produce/drawing/")
+            or (original_scope is not None and {key:original[key] for key in _CLINICAL_PIN}!=original_scope)):
+        _fail("joined artwork must reopen the same original K01 and the separate learned E01 production closure")
+    if (not isinstance(clip,dict) or set(clip)!={"method","namespace","revision","manifestChunk","policy"}
+            or clip["method"]!="clipAttach" or clip["manifestChunk"]!=original["signedManifestChunk"]
+            or any(clip[key]!=original[key] for key in ("namespace","revision"))
+            or not isinstance(clip["policy"],dict) or clip["policy"].get("activeLease")!=original["lease"]):
+        _fail("joined artwork requires actual owner-issued read-only Character cooperation")
+    if (not isinstance(selection,dict) or set(selection)!={"schema","purpose","semanticDigest","character","features"}
+            or selection["schema"]!="asterion.native-clinical-morphology-selection/1"
+            or selection["purpose"]!="nonsexual-clinical-anatomical-study" or not _sha(selection["semanticDigest"])):
+        _fail("joined artwork requires an exact nonsexual clinical morphology selection")
+    character,features=selection["character"],selection["features"]
+    if (not isinstance(character,dict)
+            or set(character)!={"characterForm","registeredPoseSha256","bareConfigurationSha256","frame"}
+            or not all(isinstance(value,str) and value for value in character.values())
+            or not all(_sha(character[key]) for key in ("registeredPoseSha256","bareConfigurationSha256"))
+            or not isinstance(features,list) or not 2<=len(features)<=8
+            or any(not isinstance(feature,str) or not feature for feature in features) or len(set(features))!=len(features)
+            or not isinstance(clinical["instruction"],str) or not clinical["instruction"].strip()
+            or type(clinical["seed"]) is not int or not -(1<<63)<=clinical["seed"]<(1<<63)):
+        _fail("joined artwork requires independently selected intrinsic form, pose, frame, landmarks and fixed production input")
+
+
+def d08_clinical_steps(clinical):
+    """The E01 sees its admitted K01 clip, never the independent K01 result or a pre-existing plate."""
+    validate_d08_clinical(clinical)
+    selection,artwork=clinical["selection"],clinical["artwork"]
+    attach="d08-attach-clinical-character"
+    return [
+        {"id":"d08-reopen-clinical-original","kind":"reopen","file":"original"},
+        {"id":"d08-read-clinical-original","kind":"request","file":"original",
+         "request":{"method":"nativeInvoke","operation":CLINICAL_READ,
+                    "inputs":{"request":{"mode":"clinical-morphology",**{
+                        key:deepcopy(selection[key]) for key in ("purpose","semanticDigest","character","features")}}}}},
+        {"id":attach,"kind":"request","file":"artwork","request":deepcopy(clinical["clip"])},
+        {"id":CLINICAL_DRAW,"kind":"request","file":"artwork",
+         "request":{"method":"nativeInvoke","operation":artwork["operation"],
+                    "inputs":{"revision":artwork["revision"],"instruction":clinical["instruction"],
+                        "seed":clinical["seed"],"deterministic":True,"clinicalMorphology":deepcopy(selection),
+                        "clinicalMorphologySource":{"operation":CLINICAL_READ,**{
+                            key:_ref(attach,"/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")}}}}}]
+
+
 def _assert(actual,relation,*,truth=None,literal=None):
     return {"actual":actual,"relation":relation,**({"truth":truth} if truth is not None else {"literal":literal})}
 
@@ -67,7 +131,7 @@ def _metric(observable,checks,policy,max_input_bytes):
 
 
 def build_d08_request(*,sources,scope,owner_command,locale,guard,mirror,media,equation_tolerances,
-                       export_policy,max_input_bytes):
+                       export_policy,max_input_bytes,clinical=None,clinical_reader=None):
     binding={"sources":sources,"guard":guard}
     validate_d08_binding(binding)
     if (not isinstance(scope,dict) or set(scope)!={"namespace","revision","signedManifestChunk","closureDigest"}
@@ -102,7 +166,14 @@ def build_d08_request(*,sources,scope,owner_command,locale,guard,mirror,media,eq
             "stage":stage("nativeStagePatch",patch=_ref("resolve","/patch")),
             "commit":stage("nativeCommitPatch",patchId=_ref("stage","/patchId"),publicationGrant=True),
             "history":stage("history",limit=4)}
-    request=bind_worked_request("D08",stages=stages,exports={},readers={},d08_enrollment=binding)
+    if clinical is not None:
+        validate_d08_clinical(clinical,scope)
+    if (clinical is None)!=(clinical_reader is None):
+        _fail("joined learned drawing must include the independent conventional reader")
+    request=bind_worked_request("D08",stages=stages,
+        exports={} if clinical is None else {CLINICAL_OUTPUT:{"pointer":CLINICAL_ARTIFACT,"kind":"inline-codec"}},
+        readers={} if clinical is None else {CLINICAL_OUTPUT:clinical_reader},
+        d08_enrollment=binding,d08_clinical=clinical)
     request["wp04Qualification"]=SCHEMA
     checks={
         "held_out_geometry":[_assert("/actualCrossMediaEdit/actualAttachmentWeights/1","greater-or-equal",literal=.54),
@@ -118,13 +189,21 @@ def build_d08_request(*,sources,scope,owner_command,locale,guard,mirror,media,eq
                       _assert("/actualHistoricalQueryUnchanged","equal",literal=True),
                       _assert("/actualSignedRevisions/before","equal",truth="/scope"),
                       _assert("/actualSignedRevisions/after/revision","different",truth="/scope/revision")]}
+    if clinical is not None:
+        checks["provenance"].extend((
+            _assert("/actualLearnedClinicalArtwork/selectedMorphologyDigest","equal",truth="/learnedClinical/selection/semanticDigest"),
+            _assert("/actualLearnedClinicalArtwork/actualDecoderBinding/revision","equal",truth="/learnedClinical/artwork/revision"),
+            _assert("/actualLearnedClinicalArtwork/actualDecoderBinding/mechanism","equal",truth="/learnedClinical/artwork/decoderMechanism")))
     measures=[_metric(key,rows,export_policy,max_input_bytes) for key,rows in checks.items()]
     equations=compile_worked_fixture("D08",selectors={"corrected_chart_and_barycentric":ROOT+"/corrected_chart_and_barycentric",
         "clinical_anchor_pixels":ROOT+"/clinical_anchor_pixels"},tolerances=equation_tolerances,export_policy=export_policy,
         max_input_bytes=max_input_bytes,maximum_elements=64,maximum_checks=2)
     return {"schema":SCHEMA,"request":request,"truth":{"wp04CharacterMedia":deepcopy(media),
             "wp04D08Enrollment":{**deepcopy(binding),"scope":deepcopy(scope),"mirrorRejection":mirror["error"],
-                                 "sidePointer":mirror["sidePointer"]},**equations["protectedTruth"]},
+                                 "sidePointer":mirror["sidePointer"],
+                                 **({"learnedClinical":deepcopy(clinical)} if clinical is not None else {})},
+            **({"wp04D08LearnedClinical":deepcopy(clinical)} if clinical is not None else {}),
+            **equations["protectedTruth"]},
             "independent_measurements":[*measures,*equations["independent_measurements"]]}
 
 
@@ -138,6 +217,13 @@ def admit_d08_host(files,paths,fixed):
             or original.options.get("edit") or target.allowed_effects!=frozenset({"nativeStagePatch","nativeCommitPatch"})
             or target.writable_root is None or os.path.samefile(paths["character"],paths["original"])):
         _fail("ordinary D08 native canonical edit must use a distinct writable copy of the exact read-only original")
+    if "artwork" in fixed:
+        artwork=files.get("artwork")
+        if (artwork is None or artwork.profile!="E01" or artwork.namespace==original.namespace
+                or artwork.writable_root is not None or artwork.allowed_effects or artwork.options.get("edit")
+                or os.path.samefile(paths["artwork"],paths["original"])
+                or os.path.samefile(paths["artwork"],paths["character"])):
+            _fail("joined D08 must use a distinct immutable E01 computation closure, not a mutable Character or artwork copy")
 
 
 def guard_d08_resolved(steps,guard,namespace,revision,budget):
@@ -344,6 +430,69 @@ def observe_d08_conditioned_clinical_artwork(construction, k01_reply, scope, bud
                         _fail("actual compact morphology value did not reach the native construction field projection")
     return {"selectedMorphologyDigest":scope["semanticDigest"],"actualDecoderBinding":deepcopy(binding),
             "typedMorphologyLandmarks":len(conditioned["landmarks"]),"independentArtisticAcceptance":"pending"}
+
+
+def observe_d08_clinical_trial(native,records,clinical,budget):
+    validate_d08_clinical(clinical)
+    steps=native["steps"]
+    original,artwork=clinical["original"],clinical["artwork"]
+    for role,expected,profile in (("original",original,"K01"),("artwork",artwork,"E01")):
+        before=native.get("receiversBefore",{}).get(role,{})
+        after=native.get("receiversAfter",{}).get(role,{})
+        if (before!=after or any(before.get(key)!=expected[key] for key in _CLINICAL_PIN)
+                or before.get("authority")!="authorized-for-observation" or before.get("materialized") is not True
+                or native.get("files",{}).get(role,{}).get("profile")!=profile):
+            _fail("joined trial did not independently verify the real unchanged signed K01 and E01 closures")
+    reopened=steps["d08-reopen-clinical-original"]["observation"]
+    clip=steps["d08-attach-clinical-character"]
+    attached=clip["result"]
+    if (reopened.get("actualSessionReplaced") is not True or clip["observation"].get("operation")!="clipAttach"
+            or attached.get("attached") is not True or attached.get("receiverUnchanged") is not True
+            or attached.get("lease")!=original["lease"]
+            or attached.get("recipient")!={key:artwork[key] for key in ("namespace","revision")}
+            or any(attached.get(key)!=original[key] for key in ("namespace","revision"))):
+        _fail("joined trial did not reopen the original or actually attach its exact Character lease to E01")
+    k01_trial,e01_trial=steps["d08-read-clinical-original"],steps[CLINICAL_DRAW]
+    for trial,expected,operation in ((k01_trial,original,CLINICAL_READ),(e01_trial,artwork,artwork["operation"])):
+        dispatch=trial["observation"]
+        if (dispatch.get("actualNativeDispatch") is not True or dispatch.get("nativeRequestMethod")!="nativeInvoke"
+                or dispatch.get("nativeOperation")!=operation or dispatch.get("sourceNamespace")!=expected["namespace"]
+                or dispatch.get("sourceRevision")!=expected["revision"]):
+            _fail("the joined observer requires actual independent K01 read and E01 native dispatch at their admitted pins")
+    k01_reply=k01_trial["result"]
+    result=e01_trial["result"].get("result",{})
+    objects=result.get("objects")
+    artifacts=result.get("artifacts")
+    construction_id=result.get("construction")
+    if (result.get("state")!="unaccepted-candidate" or not isinstance(construction_id,str)
+            or not isinstance(objects,list) or not isinstance(artifacts,list) or len(artifacts)!=1):
+        _fail("the actual learned E01 drawing did not retain a native candidate and PNG")
+    constructions=[obj for obj in objects if isinstance(obj,dict) and obj.get("id")==construction_id
+                   and obj.get("type")=="owned:E01-construction"]
+    artifact=artifacts[0]
+    record=records.get(CLINICAL_OUTPUT,{})
+    decoded=record.get("decoded",{})
+    frames=decoded.get("frames")
+    if (len(constructions)!=1 or not isinstance(artifact,dict) or artifact.get("construction")!=construction_id
+            or artifact.get("mime")!="image/png" or record.get("mediaType")!="image/png"
+            or not _sha(artifact.get("sha256")) or record.get("sha256")!=artifact["sha256"]
+            or any(record.get(key)!=artwork[key] for key in ("namespace","revision"))
+            or decoded.get("decoder")!="independent-pillow/1" or not isinstance(decoded.get("envelope"),dict)
+            or decoded["envelope"].get("frames") or not isinstance(frames,list) or len(frames)!=1):
+        _fail("the same E01 construction must independently reopen its actual conventional still PNG")
+    report=observe_d08_conditioned_clinical_artwork(constructions[0].get("payload"),k01_reply,{
+        "characterNamespace":original["namespace"],"characterRevision":original["revision"],
+        "characterMechanism":original["mechanism"],"artworkNamespace":artwork["namespace"],
+        "artworkRevision":artwork["revision"],"decoderMechanism":artwork["decoderMechanism"],
+        "semanticDigest":clinical["selection"]["semanticDigest"]},budget)
+    actual=k01_reply["result"]["matches"][0]
+    character=actual.get("character")
+    if (not isinstance(character,dict)
+            or any(character.get(key)!=value for key,value in clinical["selection"]["character"].items())
+            or [row["feature"] for row in actual["landmarks"]]!=clinical["selection"]["features"]):
+        _fail("the independently reopened K01 result differs from the frozen intrinsic selection and ordered landmark set")
+    return {**report,"actualNativeConstruction":construction_id,"actualConventionalPng":record["sha256"],
+            "independentAnatomicalAcceptance":"pending"}
 
 
 def seal_d08_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):

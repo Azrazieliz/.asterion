@@ -179,7 +179,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None,d24_local_edit=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None,d24_local_edit=None,d08_clinical=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -209,13 +209,22 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         validate_d08_binding(d08_enrollment)
         recipe=tuple((stage,role,("history",) if stage=="history" else methods,() if stage=="history" else deps)
                      for stage,role,methods,deps in recipe)
+    if d08_clinical is not None:
+        from .wp04_d08_qualification import CLINICAL_ARTIFACT, CLINICAL_DRAW, CLINICAL_OUTPUT, validate_d08_clinical
+        if fixture!="D08" or d08_enrollment is None:
+            fail("Joined clinical readback must extend the same signed canonical D08 case")
+        validate_d08_clinical(d08_clinical)
+        outputs={**outputs,CLINICAL_OUTPUT:(CLINICAL_DRAW,_PNG)}
     if d19_attachments is not None:
-        from .wp04_d19_qualification import ATTACHMENTS
+        from .wp04_d19_qualification import ANGLE_LIMITS, ANGLE_PAIRS, ANGLE_REJECTION, ATTACHMENTS
         if fixture!="D19" or replacement_export is None or not isinstance(d19_attachments,dict) or set(d19_attachments)!=set(ATTACHMENTS):
             fail("D19 signed replacement needs the exact ordinary old/new and unfamiliar Motion clip sequence")
-        recipe=tuple((stage,"historical-reopen" if stage=="history" else role,methods,
-                      (*deps,"d19-attach-"+stage) if stage in ATTACHMENTS else deps)
-                     for stage,role,methods,deps in recipe)
+        expanded=[]
+        for stage,role,methods,deps in recipe:
+            attached=(*deps,"d19-attach-"+stage) if stage in ATTACHMENTS else deps
+            expanded.append((stage,"historical-reopen" if stage=="history" else role,methods,attached))
+            expanded.extend((probe,role,("nativeInvoke",),attached) for probe,(base,kind) in ANGLE_PAIRS.items() if base==stage)
+        recipe=tuple(expanded)
     if d10_attachments is not None:
         if fixture!="D10" or not isinstance(d10_attachments,dict) or set(d10_attachments)!={"breathing","wind","art-style"}:
             fail("D10 one-playback production needs the actual enrolled independent K06s and K04")
@@ -261,6 +270,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         fixed.add("historical-reopen")
     if d08_enrollment is not None:
         fixed.add("original")
+    if d08_clinical is not None:
+        fixed.add("artwork")
     if _PRIMARY[fixture] in fixed and fixture == "D08":
         fail("The edited Character must have an independently authorized owner publication")
     steps, available, origin = [], set(), {}
@@ -385,6 +396,15 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                     fail("Only the designated negative probe can expect rejection", stage=stage)
                 if not isinstance(row["expectedError"], str) or not row["expectedError"]:
                     fail("Negative rejection must bind an actual error code", stage=stage)
+            if d19_attachments is not None and stage in ANGLE_PAIRS:
+                base,kind=ANGLE_PAIRS[stage]
+                expected=ANGLE_REJECTION if kind=="outside" else None
+                if len(rows)!=1 or row.get("expectedError")!=expected or request.get("operation")!=replacement_export:
+                    fail("D19 signed angle arms need the exact ordinary invocation and typed numerical rejection")
+                before=stages[base][0]["request"]
+                stable={**before,"inputs":{**before["inputs"],"angleLimitRadians":ANGLE_LIMITS[kind]}}
+                if request!=stable:
+                    fail("D19 angle probe may change only the exact independently certified near-limit input")
             if replacement_export is not None and stage in {"before","after","unfamiliar","history"} and index==len(rows)-1:
                 if request.get("method")!="nativeInvoke" or request.get("operation")!=replacement_export:
                     fail("Signed D19 replacement must actually invoke the enrolled unchanged export name",stage=stage)
@@ -441,6 +461,16 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if d08_enrollment is not None:
             steps.append({"id":"d08-signed-history","kind":"d08SignedHistory","file":"character",
                           "sources":deepcopy(d08_enrollment["sources"])})
+    if d08_clinical is not None:
+        from .wp04_d08_qualification import d08_clinical_steps
+        steps.extend(d08_clinical_steps(d08_clinical))
+        origin[CLINICAL_DRAW]=CLINICAL_DRAW
+        reader, export=readers[CLINICAL_OUTPUT],exports[CLINICAL_OUTPUT]
+        if (export!={"pointer":CLINICAL_ARTIFACT,"kind":"inline-codec"} or not isinstance(reader,dict)
+                or set(reader)-{"mediaTypes","maximumBytes","maximumPixels","maximumFrames","sampleFormat"}
+                or reader.get("mediaTypes")!=["image/png"] or reader.get("sampleFormat","rgba8")!="rgba8"
+                or type(reader.get("maximumFrames")) is not int or reader["maximumFrames"]!=1):
+            fail("Joined clinical observer must capture the learned E01 candidate's actual single PNG bytes")
     complete_readers = {}
     if d15_complete is not None:
         if fixture != "D15" or admitted_motion is None:
@@ -508,7 +538,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None,d24_local_edit=None):
+                        replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None,d24_local_edit=None,d08_clinical=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -528,6 +558,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["d01_attachment"]=deepcopy(d01_attachment)
     if d08_enrollment is not None:
         binding["d08_enrollment"]=deepcopy(d08_enrollment)
+    if d08_clinical is not None:
+        binding["d08_clinical"]=deepcopy(d08_clinical)
     if d19_attachments is not None:
         binding["d19_attachments"]=deepcopy(d19_attachments)
     if d10_attachments is not None:
@@ -558,10 +590,21 @@ def validate_worked_request(request, frozen, *, truth=None):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d15_attachment","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native","d15_complete","d24_local_edit"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d15_attachment","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native","d15_complete","d24_local_edit","d08_clinical"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
+    if fixture=="D08" and truth is not None:
+        clinical=binding.get("d08_clinical")
+        if clinical!=truth.get("wp04D08LearnedClinical"):
+            fail("Joined clinical trial differs from its independently frozen Character and artwork admissions")
+        if clinical is not None:
+            from .wp04_d08_qualification import validate_d08_clinical
+            enrolled=truth.get("wp04D08Enrollment")
+            if (not isinstance(enrolled,dict) or not isinstance(enrolled.get("scope"),dict)
+                    or enrolled.get("learnedClinical")!=clinical):
+                fail("Joined clinical trial requires the same independently frozen original canonical K01 scope")
+            validate_d08_clinical(clinical,enrolled["scope"])
     if fixture=="D15" and truth is not None and (
             binding.get("d15_complete")!=truth.get("wp04D15Complete") or
             binding.get("admitted_motion")!=truth.get("wp04PreparedD15Motion")):
@@ -1350,8 +1393,12 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
     if fixture == "D08":
         enrolled=(truth or {}).get("wp04D08Enrollment")
         if enrolled is not None:
-            from .wp04_d08_qualification import observe_d08_enrollment
-            return observe_d08_enrollment(native_state,truth.get("wp04CharacterMedia"),enrolled,budget)
+            from .wp04_d08_qualification import observe_d08_enrollment, observe_d08_clinical_trial
+            report=observe_d08_enrollment(native_state,truth.get("wp04CharacterMedia"),enrolled,budget)
+            clinical=truth.get("wp04D08LearnedClinical")
+            if clinical is not None:
+                report["actualLearnedClinicalArtwork"]=observe_d08_clinical_trial(native_state,records,clinical,budget)
+            return report
         steps = native_state["steps"]
         before = steps["prior-closure"]["result"]
         mirror = steps["after-mirror-closure"]["result"]

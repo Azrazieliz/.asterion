@@ -1713,6 +1713,23 @@ mod future_sustained_friction{
         assert_eq!(handoffs.len(),2);
         assert_eq!(handoffs[0]["resolvedOriginalCorner"],json!(0));
         assert_eq!(handoffs[1]["resolvedOriginalCorner"],json!(1));
+        // The first retained child is steadily seated. Copying an actual
+        // detached endpoint from the second child into it cannot supply
+        // additional original evidence even when its physical path and
+        // complete independent geometry receipt are untouched.
+        b.with_live_scope(|b|->Result<()>{
+            let mut invented=outer.clone();
+            assert!(invented["frontier"]["frames"][0]["integration"]["signedFixedNormalSeatTransition"].is_null());
+            let endpoint=invented["frontier"]["frames"][1]["integration"]["signedFixedNormalSeatTransition"]
+                ["detachedFiniteBoundaries"].as_array().unwrap().iter()
+                .find(|row|row["atInitialBoundary"]==true).unwrap().clone();
+            invented["frontier"]["frames"][0]["integration"]["signedFixedNormalSeatTransition"]=json!({
+                "detachedFiniteBoundaries":[endpoint],"independentlyBound":true,
+                "detachedRowsApplyNoLoad":true,"oneSeatingImpulseAtAuthorizedStart":false});
+            let failed=super::super::execute(&signed_program,&invented,b,&c);
+            assert!(matches!(failed,Err(error) if error.to_string().contains("claims an absent original approach, release or seating boundary")));
+            Ok(())
+        })?;
         let mut forged=outer;
         forged["frontier"]["frames"][1]["integration"]["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"][1]["vertexCorner"]=json!(0);
         assert!(super::super::execute(&signed_program,&forged,&mut b,&c).is_err());

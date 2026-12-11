@@ -113,6 +113,32 @@ public final class NexusCorpusStorageBudgetTest extends AndroidTestCase {
         }
     }
 
+    public void testOrdinaryIndexDeliveryRejectsShiftedOrReboundRowsBeforeConsumer()throws Exception{
+        try(NexusCorpusStore ignored=new NexusCorpusStore(getContext(),file,GRANT)){}
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
+            db.execSQL("INSERT INTO snapshots(id,pin,query_digest,asset_count) VALUES('fixture-snapshot','{}','fixture',4)");
+            for(Object[] fixture:new Object[][]{{"asset-0",0,"asset-0"},{"asset-2",2,"asset-2"},{"asset-3",3,"another-id"}}){
+                String payload=new JSONObject().put("assetId",fixture[2]).toString();
+                db.execSQL("INSERT INTO assets(snapshot,id,ordinal,payload) VALUES('fixture-snapshot',?,?,?)",
+                    new Object[]{fixture[0],fixture[1],payload});
+            }
+        }
+        try(NexusCorpusStore store=new NexusCorpusStore(getContext(),file,GRANT)){
+            for(int first:new int[]{0,3}){
+                try{
+                    store.withAssets("fixture-snapshot",first,2,page->{
+                        fail("A shifted or rebound ordinary page reached the index consumer");
+                        return null;
+                    });
+                    fail("An invalid ordinary retained population was admitted");
+                }catch(IOException expected){
+                    assertTrue(expected.getMessage().contains(first==0?"ordinal gap":"identity differs"));
+                }
+            }
+            assertEquals("asset-2",store.withAssets("fixture-snapshot",2,1,page->page.getJSONObject(0).getString("assetId")));
+        }
+    }
+
     public void testSamePathCannotOpenUnderSecondGrantWhileOwned()throws Exception{
         try(NexusCorpusStore ignored=new NexusCorpusStore(getContext(),file,GRANT)){
             try(NexusCorpusStore unexpected=new NexusCorpusStore(getContext(),file,GRANT*2)){
