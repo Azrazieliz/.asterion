@@ -361,9 +361,9 @@ class ExecutableNativeConstructor:
                         native_entries["hires_source_decode"]=codec(prefix+"source-image-overview","image",kernel="media.decode",
                             conditioningChannels=spec.input_channels,conditioningExtent=[extent[1],extent[0]],maximumPixels=high["maximumPixels"])
                         image_task="produce/high-resolution-task/"+label
-                        image_defaults={**defaults,"width":extent[1],"height":extent[0],"nativeEdit":None,"nativeReferenceMode":"reconstruction"}
+                        image_defaults={**defaults,"width":None,"height":None,"nativeEdit":None,"nativeReferenceMode":"reconstruction"}
                         image_request=contract(image_task+"/request",["instruction","seed","revision",*image_defaults],
-                            ["artifacts","objects","outputs","construction","state"],nullable=(*defaults,"nativeEdit"))
+                            ["artifacts","objects","outputs","construction","state"],nullable=(*defaults,"width","height","nativeEdit"))
                         plans.append({**plan,"operation":image_task,"kind":"native-tiled-image-task","high_resolution":high,"codec_factor":factor,"acquisition":provenance,
                             "maximum_source_bytes":profile["maximum_source_bytes"],"source_conditioning_channels":spec.input_channels,
                             "mode":"creative","continuation_protocol":"asterion.continuation/1","request_contract":image_request,"request_defaults":image_defaults,"input_defaults":{},
@@ -375,8 +375,8 @@ class ExecutableNativeConstructor:
                             "actionLabels":{"produce":"Construct high-resolution image"},
                             "inputSlots":[{"id":"source","label":"Original source or reference","acceptedMimeTypes":["image/png","image/jpeg","image/webp","image/gif","image/bmp","image/x-ms-bmp"],
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
-                            "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
-                                {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]}],
+                            "parameterControls":[{"id":"width","label":"Image width (optional; blank uses native or original size)","type":"integer","minimum":1,"maximum":high["maximumPixels"],"nullable":True},
+                                {"id":"height","label":"Image height (optional; blank uses native or original size)","type":"integer","minimum":1,"maximum":high["maximumPixels"],"nullable":True}],
                             "inputDefaults":image_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,
                              "contextualOperations":{**visual_controls,"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[{"id":"reconstruction","label":"Reconstruct from original local detail"},{"id":"creative-reference","label":"Construct a new composition using reference"}],"default":"reconstruction"},
                                  "nativeEdit":{"input":"nativeEdit","schema":"asterion.image-region-correction/1",

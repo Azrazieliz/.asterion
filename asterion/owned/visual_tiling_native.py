@@ -29,6 +29,38 @@ def tiling_policy(value,extent,factor):
     return {**value,"maximumSourceTilesPerStage":batch}
 
 
+def preferred_canvas_extent(policy,extent,factor):
+    """Choose an admitted native canvas, independent of internal tile size.
+
+    Keep the acquired aspect ratio and any larger admitted native default.
+    Construction can still request 4096 or another admitted explicit size.
+    """
+    limits=tiling_policy(policy,extent,factor)
+    height,width=extent
+    longest=max(extent)
+    overlap=limits["overlapPixels"]
+    stride_x,stride_y=width-overlap,height-overlap
+
+    def scaled(side):
+        return (max(1,(height*side+longest//2)//longest),
+                max(1,(width*side+longest//2)//longest))
+
+    def admitted(side):
+        h,w=scaled(side)
+        columns=(max(1,w-overlap)+stride_x-1)//stride_x
+        rows=(max(1,h-overlap)+stride_y-1)//stride_y
+        return h*w<=limits["maximumPixels"] and columns*rows<=limits["maximumTiles"]
+
+    lo,hi=1,max(longest,2048)
+    while lo<hi:
+        mid=(lo+hi+1)//2
+        if admitted(mid):
+            lo=mid
+        else:
+            hi=mid-1
+    return scaled(lo)
+
+
 def _request(value,replacement):
     if isinstance(value,list):return [_request(child,replacement) for child in value]
     if not isinstance(value,dict) or value.get("op")=="const":return value
@@ -101,11 +133,26 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
     selection_summary=lambda e:T(Q("eq",e,C(None)),C(None),R(schema=G(e,"/schema"),localization=G(e,"/localization"),feature=G(e,"/feature"),
         selectionDigest={"op":"digest","domain":"owned-native-image-selection/v1","value":e},regionCount=Len(G(e,"/regions")),maskRunCount=Len(G(e,"/maskRuns")),
         protectedRegionCount=Len(G(e,"/protected")),protectedRunCount=Len(G(e,"/protectedRuns")),featherPixels=G(e,"/featherPixels")))
-    initialize=L([("request",V("request")),("width",G(V("request"),"/width")),("height",G(V("request"),"/height")),
-        ("extent",Require(Both(Q("gt",V("width"),C(0)),Q("gt",V("height"),C(0)),Q("le",Z("mul",V("width"),V("height")),C(p["maximumPixels"]))),C(True),"actual-high-resolution-output-pixel-grant")),
+    preferred_height,preferred_width=preferred_canvas_extent(p,plan["extent"],factor)
+    def resolved_axis(axis,preferred):
+        explicit=G(V("request"),"/"+axis,C(None))
+        return T(Q("ne",explicit,C(None)),explicit,
+            T(Both(Q("ne",V("edit"),C(None)),Q("ne",V("source"),C(None))),
+                G(V("source"),"/native/"+axis),C(preferred)))
+    initialize=L([("request",V("request")),
         ("protectionAdmission",Require(Q("eq",G(V("request"),"/nativeProtection",C(None)),C(None)),C(True),
             "high-resolution-protection-must-use-nativeEdit-protected-rectangles")),
         ("edit",G(V("request"),"/nativeEdit",C(None))),
+        ("sources",G(V("request"),"/nativeInputs/source",C([]))),
+        ("source",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
+            ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-exact-native-reference-per-high-resolution-construction"),C(0))),
+            ("info",G(resource("resourceInfo"),"/info")),
+            ("sourceSize",Require(Q("le",G(V("info"),"/size"),C(plan["maximum_source_bytes"])),G(V("info"),"/size"),"exact-high-resolution-original-source-grant")),
+            ("decoded",condition(codec_for(G(V("info"),"/mime")),C(None))),
+            ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
+            R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),latent=V("sourceLatent"))))),
+        ("width",resolved_axis("width",preferred_width)),("height",resolved_axis("height",preferred_height)),
+        ("extent",Require(Both(Q("gt",V("width"),C(0)),Q("gt",V("height"),C(0)),Q("le",Z("mul",V("width"),V("height")),C(p["maximumPixels"]))),C(True),"actual-high-resolution-output-pixel-grant")),
         ("edit",T(Q("eq",V("edit"),C(None)),C(None),Merge(C({"regions":[],"protected":[],"maskRuns":[],"protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":None}),V("edit")))),
         ("referenceMode",G(V("request"),"/nativeReferenceMode",C("reconstruction"))),
         ("referenceAdmission",Require(Either(Q("eq",V("referenceMode"),C("reconstruction")),Q("eq",V("referenceMode"),C("creative-reference"))),C(True),"actual-native-reference-mode")),
@@ -129,14 +176,6 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
             imageConstruction=R(scope=C("complete-global-overview"),extent=List(V("width"),V("height")),
                 editSelection=selection_summary(V("edit")))),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
         ("noise",{"op":"random","seed":G(V("request"),"/seed"),"stream":"owned-high-resolution-overview","shape":C(latent),"distribution":"normal"}),
-        ("sources",G(V("request"),"/nativeInputs/source",C([]))),
-        ("source",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
-            ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-exact-native-reference-per-high-resolution-construction"),C(0))),
-            ("info",G(resource("resourceInfo"),"/info")),
-            ("sourceSize",Require(Q("le",G(V("info"),"/size"),C(plan["maximum_source_bytes"])),G(V("info"),"/size"),"exact-high-resolution-original-source-grant")),
-            ("decoded",condition(codec_for(G(V("info"),"/mime")),C(None))),
-            ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
-            R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),latent=V("sourceLatent"))))),
         ("editSourceAdmission",T(Q("eq",V("edit"),C(None)),C(True),
             Require(Both(Q("eq",Len(V("sources")),C(1)),Q("eq",V("referenceMode"),C("reconstruction")),
                 Q("eq",G(V("source"),"/native/width"),V("width")),Q("eq",G(V("source"),"/native/height"),V("height"))),
