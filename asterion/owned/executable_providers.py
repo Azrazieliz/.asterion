@@ -441,7 +441,7 @@ class ExecutableNativeConstructor:
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
                             "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":None,
-                            "clinicalMorphologySource":None,"clinicalMorphology":None}
+                            "clinicalMorphologySource":None,"clinicalMorphology":None,"clinicalMorphologyAuto":False}
                         drawing_plan={**plan,"operation":drawing_operation,"kind":"native-analytic-drawing","drawing_profile":drawing,
                             "input_defaults":drawing_defaults,"acquisition":provenance,
                             "contract":contract(drawing_operation,["instruction","seed","revision",*drawing_defaults],
@@ -461,9 +461,12 @@ class ExecutableNativeConstructor:
                             "inputSlots":[],"cooperationSlots":[*visual_slots,clinical_morphology_slot(),{"id":"styleSource","label":"Apply Art Style to finished drawing","semanticRole":"asterion:style/native",
                                 "multiple":False,"required":False,"requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
-                            "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True,
+                            "parameterControls":[{"id":"clinicalMorphologyAuto","type":"boolean","default":False,
+                                "label":"Construct a clinical study from the selected measured Character"}],
+                            "inputDefaults":drawing_task_defaults,"nativeStateRetained":True,
                             "contextualOperations":{**visual_controls,"clinicalMorphology":{"input":"clinicalMorphology","sourceSlot":"clinicalMorphologySource",
                                 "schema":"asterion.native-clinical-morphology-selection/1","purpose":"nonsexual-clinical-anatomical-study",
+                                "automaticSelectionInput":"clinicalMorphologyAuto","automaticScope":"exact attached Character retained measured morphology only",
                                 "scope":"original-bound-meter-landmarks-as-learned-proposal-conditioning","requiresPreexistingIllustration":False,
                                 "artisticAcceptance":"independent-pending"},
                                 "retainedDrawingCorrection":{"schema":"asterion.retained-drawing-correction/1","source":"retained-analytic-drawing","scope":"exclusive-feature-parameter-incidence","preserve":"all-other-native-state"}}},role="executable.production")

@@ -51,6 +51,9 @@ pub fn write_canonical(value:&Value,writer:&mut impl std::io::Write)->Result<()>
 /// accounts for the resident input document. Arrays are streamed: their
 /// total extent is work, not an additional resident JSON projection.
 pub(crate) fn canonical_scratch(value:&Value,charge:&mut impl FnMut(u64)->Result<()>)->Result<u64>{
+    canonical_scratch_at_depth(value,0,charge)
+}
+pub(crate) fn canonical_scratch_at_depth(value:&Value,depth:u32,charge:&mut impl FnMut(u64)->Result<()>)->Result<u64>{
     fn walk(value:&Value,depth:u32,charge:&mut impl FnMut(u64)->Result<()>)->Result<u64>{
         if depth>128{return Err("E_LIMIT: canonical request depth".into());}
         const FRAME:u64=1024;
@@ -77,7 +80,7 @@ pub(crate) fn canonical_scratch(value:&Value,charge:&mut impl FnMut(u64)->Result
             _=>Ok(FRAME),
         }
     }
-    walk(value,0,charge)
+    walk(value,depth,charge)
 }
 pub fn digest(domain: &str, value: &Value) -> Result<String> {
     digest_metered(domain,value,&mut |_|Ok(()))

@@ -472,6 +472,66 @@ impl NativeSession{
         })
     }
 
+    /// Creator memory has a separately signed pre-observation source
+    /// assignment, not a Methodology task specification. Recheck that exact
+    /// portable origin and the current owner split rather than fabricating one.
+    pub(super) fn creator_learning_episode_scope(&self,row:&Value,b:&mut Budget<'_>)->Result<(String,BTreeSet<String>)>{
+        let payload=&row["payload"];let stats=&payload["statistics"];let event=&stats["creatorEvent"];
+        let origin=&stats["assignmentAnchor"]["origin"];let statement=&origin["statement"];
+        let assignment=&statement["assignment"];
+        let owner=self.source.namespace();
+        let held=crate::native_program::value_bytes(stats,b.limits.memory_bytes,0)?;
+        if held>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact Creator learning episode authority".into());}
+        b.charge(held.checked_mul(16).and_then(|n|n.checked_add(6_404_096)).ok_or("E_LIMIT: Creator learning episode authentication")?,0)?;
+        let phase=operative::field(event,"phase")?;
+        if row["type"]!="evolution:experience"||row["authority"]!=owner||payload["state"]!="remembered-not-promoted"||
+            stats["learningAllowed"]!=true||stats["sealedTruth"]!=false||stats["independentAcceptance"]!=false||
+            stats["evidenceClass"]!="operational-feedback"||!stats["taskSpecification"].is_null()||
+            event["schema"]!="asterion.creator-experience-event/1"||event["learningAllowed"]!=true||
+            event["sealedTruth"]!=false||event["independentAcceptance"]!=false||event["sourceBytesDuplicated"]!=false||
+            !matches!(phase,"construction"|"fitting"|"assembly"|"materialization"|"retained")||
+            statement["schema"]!="asterion.creator-experience-origin/1"||statement["owner"]!=owner||
+            statement["purpose"]!="bind-original-partition-before-first-Creator-stage"||
+            assignment["schema"]!="asterion.creator-experience-assignment/1"||assignment["owner"]!=owner||
+            assignment["preserveFrozenJobs"]!=true||assignment["publishMemory"]!=true||
+            assignment["requestRights"]["remember"]!=true||assignment["requestRights"]["learn"]!=true||
+            statement["assignment"]!=event["sourceAssignment"]||assignment["evidence"]!=stats["evidence"]||
+            statement["requestDigest"]!=assignment["requestDigest"]||statement["baseline"]!=assignment["baseline"]||
+            assignment["baseline"]!=event["producerRevision"]||assignment["partition"]!=stats["partition"]||
+            event["job"]!=statement["job"]||event["key"]["job"]!=statement["job"]||
+            event["key"]["owner"]!=owner||event["key"]["phase"]!=phase||
+            event["key"]["anchor"]!=event["anchor"]||event["anchor"]!=stats["assignmentAnchor"]["checkpoint"]||
+            stats["experience"]!=event["experience"]||stats["before"]!=event["before"]||stats["after"]!=event["after"]{
+            return Err("E_PERMISSION: exact direct Creator learning event and signed original assignment required".into());
+        }
+        verify_statement(&self.trust,owner,"creator-experience-origin",statement,&origin["proof"])?;
+        for (value,key) in [(event,"anchor"),(assignment,"requestDigest"),(assignment,"baseline")]{
+            Digest::from_str(operative::field(value,key)?)?;
+        }
+        let family=operative::field(assignment,"family")?;
+        let partition=operative::field(assignment,"partition")?;
+        let evidence:BTreeMap<String,Evidence>=serde_json::from_value(assignment["evidence"].clone())?;
+        let actual:Experience=serde_json::from_value(event["experience"].clone())?;
+        if actual.aim["family"]!=family||actual.aim["phase"]!=phase||!actual.aim["request"].is_object()||
+            !actual.aim["request"]["acquisitionJob"].is_null()||
+            actual.id!=payload["episodeId"].as_str().ok_or("E_TYPE: exact remembered Creator episode")?||
+            actual.id!=operative::digest("owned-creator-operational-episode/1",&event["key"])?||
+            actual.before!=operative::digest("creator-experience-before",&event["before"]["native_state"])?||
+            actual.after!=operative::digest("creator-experience-after",&event["after"]["native_state"])?||
+            actual.result["state"]!=event["after"]["native_state"]||
+            payload["experienceDigest"]!=operative::evolution::experience_key(&actual)?||
+            actual.evidence!=evidence.keys().cloned().collect()||
+            evidence.values().any(|source|source.rights["learn"]!=true){
+            return Err("E_INTEGRITY: Creator episode no longer matches its actual consented direct observation".into());
+        }
+        let current=self.check_external_experience_assignment(&evidence,family,partition,b)?;
+        let groups=group_keys(&evidence,family)?;
+        if assignment["policyDigest"]!=operative::digest("experience-policy",&current)?||stats["groups"]!=json!(groups){
+            return Err("E_PERMISSION: actual Creator memory policy or protected original/work split changed".into());
+        }
+        Ok((family.to_owned(),groups))
+    }
+
     pub(super) fn experience_learning(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         self.experience_learning_with_sources(q,None,b,cancel)
     }
@@ -487,6 +547,7 @@ impl NativeSession{
                 row["payload"]["statistics"]["learningAllowed"]!=true{
                 return Err("E_PERMISSION: learning cannot read sealed verification truth".into());
             }
+            if !row["payload"]["statistics"]["creatorEvent"].is_null(){self.creator_learning_episode_scope(&row,b)?;}
             held=held.checked_add(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?+512).filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: bounded episode learning state")?;
             episodes.push(row);
         }

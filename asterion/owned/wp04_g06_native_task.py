@@ -42,7 +42,7 @@ def _exact_view(checkpoint,spec,stage):
     return digest(checkpoint)
 
 
-def run_g06(experiment,role,recipe,deadline,retained):
+def run_g06(experiment,role,recipe,deadline,retained,*,d18_dependencies=False):
     keys={"spec","controllers","adverseSpec","exportLimit"}
     paired=isinstance(recipe,dict) and recipe.get("paired") is True
     if (not isinstance(recipe,dict) or set(recipe)!=(keys|{"paired"} if paired else keys) or role!=experiment.primary
@@ -67,7 +67,8 @@ def run_g06(experiment,role,recipe,deadline,retained):
     if type(recipe["exportLimit"]) is not int or not 3<=recipe["exportLimit"]<=experiment.grant.maximum_steps:
         fail("G06 native frame and codec extent cannot exceed the actual task budget")
     pivot=run_one(experiment,role,spec,controllers["uninterrupted"],deadline,retained,mode="uninterrupted")
-    resumed=run_one(experiment,role,spec,controllers["reopened"],deadline,retained,mode="reopened")
+    resumed=run_one(experiment,role,spec,controllers["reopened"],deadline,retained,mode="reopened",
+                    d18_dependencies=d18_dependencies)
     if (pivot["digest"]!=resumed["digest"] or pivot["spec"]!=resumed["spec"] or pivot["stage"]!=resumed["stage"]
             or not 0<resumed["mechanicalReopenStage"]<resumed["stage"]):
         fail("G06 authenticated stage recovery changed actual native mechanics, raster lineage, or emitted output")
@@ -92,12 +93,14 @@ def run_g06(experiment,role,recipe,deadline,retained):
             "ordinaryTaskReplay":{"stage":resumed["stage"],"spec":resumed["spec"],"terminalStateSha256":resumed["digest"],
                 "actualReopenedStage":resumed["mechanicalReopenStage"],"actualReopenedCheckpoint":resumed["mechanicalReopenCheckpoint"]},
             "adverse":adverse}
+    if d18_dependencies:
+        output["d18ActualDependencyStages"]=resumed["d18ActualDependencyStages"]
     retained.claim(output)
     return output,{"operation":"nativeTask","terminalStage":resumed["stage"],"nativeOperation":spec["entry"]["operation"],
                    "sourceNamespace":spec["entry"]["namespace"],"sourceRevision":spec["entry"]["revision"],"actualDurableOutput":True}
 
 
-def run_one(experiment,role,spec,controller,deadline,retained,*,mode):
+def run_one(experiment,role,spec,controller,deadline,retained,*,mode,d18_dependencies=False):
     file=experiment.files[role]
     entry=spec["entry"]
     task=spec["id"]
@@ -182,6 +185,27 @@ def run_one(experiment,role,spec,controller,deadline,retained,*,mode):
             if mode=="reopened":
                 answer.update(journalArtifacts=check["artifacts"],mechanicalReopenStage=reopened,mechanicalReopenCheckpoint=recovered_pin)
         retained.claim(answer)
+        if d18_dependencies:
+            if mode!="reopened" or answer["terminal"]!="completed":
+                fail("D18 cannot use an incomplete or adverse G06 native journal as impact evidence")
+            stages=[]
+            for ordinal in range(1,stage+1):
+                if monotonic()>=deadline:
+                    fail("D18 authenticated mechanical dependency readback exceeded the frozen wall grant")
+                with MemoryOwner(experiment.budget) as transient:
+                    receipt=_step(experiment,role,controller,"receipt",deadline,transient,task=task,stage=ordinal)
+                    actual=receipt.get("receipt",{}).get("actual",{})
+                    observed=receipt.get("receiptDigest")
+                    if (receipt.get("task")!=task or receipt.get("stage")!=ordinal or receipt.get("historical") is not True
+                            or not isinstance(observed,str) or len(observed)!=64 or not isinstance(actual,dict)
+                            or (actual.get("namespace"),actual.get("revision"),actual.get("mechanism"))!=
+                               (entry["namespace"],entry["revision"],entry["mechanism"])
+                            or not isinstance(actual.get("dependencies"),list)):
+                        fail("D18 affected G06 case lacks its real complete ordinary native stage dependency receipt")
+                    stages.append({"stage":ordinal,"receiptDigest":observed,"dependencies":actual["dependencies"]})
+                    retained.claim(stages)
+            answer["d18ActualDependencyStages"]=stages
+            retained.claim(answer)
         return answer
 
 

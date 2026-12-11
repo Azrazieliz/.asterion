@@ -781,6 +781,56 @@ impl NativeSession{
             "scorer":{"namespace":scorer.source.namespace(),"revision":scorer.source.revision(),"mechanism":result["mechanism"],"receipt":result["receipt"]}});
         b.output(&value)?;Ok(value)
     }
+    pub(super) fn d18_replay_rollback_case(&self,configuration:&Value,plan:&Value,state:&Value,case:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let kind=d18_case(case)?.ok_or("E_EVIDENCE: exact protected D18 replay case")?;
+        let owner=operative::field(state,"owner")?;
+        let rollback=&state["rollback"];
+        let baseline=operative::field(state,"baseline")?;
+        let candidate=operative::field(&state["candidate"],"revision")?;
+        let current=operative::field(rollback,"revision")?;
+        let public=case["publicEvidenceId"].as_str().map(|id|self.learning_evidence(configuration,plan,id,true,b)).transpose()?;
+        let _public=public.as_ref().map(|v|self.reserve_external(crate::native_program::value_bytes(v,b.limits.memory_bytes,0)?)).transpose()?;
+        let common=paired_source_inputs(&case["inputs"],&case["id"],public,b)?;
+        let _common=self.reserve_external(crate::native_program::value_bytes(&common,b.limits.memory_bytes,0)?.checked_mul(2)
+            .ok_or("E_LIMIT: exact D18 replay operands")?)?;
+        let operate=|revision:&str,manifest:Option<&Value>,b:&mut Budget<'_>|->Result<Value>{
+            let(child,_memory)=self.cycle_child(&self.path,revision,configuration,b)?;
+            let chunk=child.source.reader.commit().manifest_digest.to_string();
+            if child.source.namespace()!=owner||manifest.is_some_and(|pin|pin!=&json!(chunk)){
+                return Err("E_INTEGRITY: D18 historical ordinary invocation reopened another signed lineage".into());
+            }
+            let mut input=common.clone();if input.get("revision").is_some(){input["revision"]=json!(revision);}
+            let mut measured=configuration.clone();measured["perCallBudget"]=serde_json::to_value(self.cycle_limits(configuration,b)?)?;
+            let result=self.learning_call(&child,&json!({"operation":D18_OPERATION,"revision":revision,"inputs":input,
+                "seed":case["seed"]}),&measured,b,cancel.clone())?;
+            let mechanism=child.source.reader.manifest().manifest.exports.get(D18_OPERATION)
+                .ok_or("E_UNAVAILABLE: D18 exact historical projector export")?;
+            if result["mechanism"]!=mechanism.object.to_string(){return Err("E_INTEGRITY: actual D18 replay invoked another operative export".into());}
+            Ok(json!({"manifestChunk":chunk,"observedWork":work(&result)?,"invocation":result}))
+        };
+        let old=operate(baseline,Some(&rollback["baselineManifestChunk"]),b)?;
+        let _old=self.reserve_external(crate::native_program::value_bytes(&old,b.limits.memory_bytes,0)?)?;
+        let new=operate(candidate,Some(&state["candidate"]["manifestChunk"]),b)?;
+        let _new=self.reserve_external(crate::native_program::value_bytes(&new,b.limits.memory_bytes,0)?)?;
+        let active=operate(current,None,b)?;
+        let scope=&case["rankBoundary"];
+        let paired=d18_independent_pair(kind,&common,&old,&new,scope,b)?;
+        let restored=rank_boundary(&common,&active,scope,b)?;
+        if paired["passed"]!=true||restored["nativeRankBoundaryEstablished"]!=true||
+            old["invocation"]["mechanism"]!=active["invocation"]["mechanism"]||
+            old["invocation"]["result"]!=active["invocation"]["result"]{
+            return Err("E_EVIDENCE: active rolled-back D18 ordinary projector does not restore exact historical service".into());
+        }
+        let mut witness=json!({"case":kind,"baseline":baseline,"candidate":candidate,"active":current,
+            "baselineInvocation":operative::digest("learning-actual-invocation",&old)?,
+            "candidateInvocation":operative::digest("learning-actual-invocation",&new)?,
+            "activeInvocation":operative::digest("learning-actual-invocation",&active)?,
+            "projector":active["invocation"]["mechanism"],"actualRestoredService":true});
+        if kind=="near-singular"{
+            witness["publicNearSingularSolution"]=new["invocation"]["result"]["solution"].clone();
+        }
+        Ok(witness)
+    }
     pub(super) fn learning_d17_operate_released(&self,configuration:&Value,plan:&Value,state:&Value,case:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let revision=operative::field(&state["candidate"],"revision")?;
         let owner=operative::field(state,"owner")?;

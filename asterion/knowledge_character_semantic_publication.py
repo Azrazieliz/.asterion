@@ -1,6 +1,6 @@
 """Publish the actual original-bound K01 feature projection using native CAS."""
 from .knowledge_providers import (At, Both, C, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
-    Require, T, V, ordinary_contract)
+    Range, Require, T, V, ordinary_contract)
 from .owned.knowledge_reconstruction_native import G as optional_get
 from .knowledge_character_study_binding import EDITABLE_STUDY_DOMAIN
 from .owned.production_native import native_invocation
@@ -55,15 +55,28 @@ def _receipt(candidate, slot, *, acquired):
         interpretation=C("observed-original-2D-to-native-3D-correspondence"))
 
 
-def _clinical_morphology(entry, report, request):
+def _clinical_morphology(entry, report, request, *, automatic=False):
     """Expose bounded source-bound 3D conditioning, not a projected study."""
     geometry=G(entry,"/body/geometry");identity=G(report,"/scope/identity")
-    expected=G(request,"/character");features=G(request,"/features");item=V("feature")
+    expected=identity if automatic else G(request,"/character")
+    item=V("feature")
+    scoped_digest=G(entry,"/digest") if automatic else G(request,"/semanticDigest")
     region=V("region");anchor=G(V("region"),"/independent2DTo3DAnchor")
     locator=G(anchor,"/nativeBodyLocator");component=V("component")
     one=lambda rows,code:At(Require(Q("eq",Len(rows),C(1)),rows,code),C(0))
     match_region=Filter(G(report,"/regions"),Q("eq",G(region,"/feature"),item),"region")
     match_component=Filter(G(geometry,"/components"),Q("eq",G(component,"/component"),G(locator,"/component")),"component")
+    actual_witness=Both(Q("eq",G(anchor,"/state"),C("source-localized-feature-anchor-with-independent-heldout-containment")),
+        Q("eq",G(anchor,"/feature"),G(region,"/feature")),Q("eq",G(anchor,"/nominalPointSubstituted"),C(False)),
+        Q("eq",G(anchor,"/canonicalMutation"),C(False)),Q("eq",Len(G(anchor,"/barycentricEnclosure")),C(3)),
+        Q("gt",Len(G(anchor,"/fitOriginals")),C(0)),Q("gt",Len(G(anchor,"/heldoutOriginals")),C(0)))
+    # Use only the already verified retained original roster, in its signed
+    # order; no complete database or reference illustration is presumed.
+    eligible=Filter(G(report,"/regions"),T(Q("eq",optional_get(region,"/independent2DTo3DAnchor",None),C(None)),
+        C(False),T(actual_witness,Q("eq",Len(match_component),C(1)),C(False))),"region")
+    roster={"op":"unique","value":Map(eligible,G(region,"/feature"),"region")}
+    features=Map(Range(C(0),T(Q("gt",Len(V("eligible")),C(8)),C(8),Len(V("eligible")))),
+        At(V("eligible"),V("index")),"index") if automatic else G(request,"/features")
     mark=L([("region",one(match_region,"one-actual-metric-clinical-feature")),
         ("witness",Require(Both(Q("eq",G(anchor,"/state"),C("source-localized-feature-anchor-with-independent-heldout-containment")),
             Q("eq",G(anchor,"/feature"),item),Q("eq",G(anchor,"/nominalPointSubstituted"),C(False)),
@@ -79,8 +92,8 @@ def _clinical_morphology(entry, report, request):
         R(feature=item,triangleMetres=Map(V("face"),At(G(V("component"),"/vertices"),V("vertex")),"vertex"),
           barycentricEnclosure=G(anchor,"/barycentricEnclosure")))
     keys=("characterForm","registeredPoseSha256","bareConfigurationSha256","frame")
-    return Require(Both(Q("eq",G(request,"/purpose"),C("nonsexual-clinical-anatomical-study")),
-        Q("eq",G(request,"/semanticDigest"),G(entry,"/digest")),Q("eq",G(geometry,"/units"),C("m")),
+    verified=Require(Both(Q("eq",G(request,"/purpose"),C("nonsexual-clinical-anatomical-study")),
+        Q("eq",scoped_digest,G(entry,"/digest")),Q("eq",G(geometry,"/units"),C("m")),
         Q("eq",G(geometry,"/role"),C("original-bound-editable-native-body-geometry")),
         Q("eq",G(geometry,"/frame"),G(identity,"/frame")),Q("ge",Len(features),C(2)),Q("le",Len(features),C(8)),
         Q("eq",Len({"op":"unique","value":features}),Len(features)),
@@ -90,6 +103,7 @@ def _clinical_morphology(entry, report, request):
             landmarks=Map(features,mark,"feature"),independentSourcePixelsIncluded=C(False),
             exactLandmarkPointAsserted=C(False),canonicalMutation=C(False))),
         "pinned-clinical-Character-pose-and-bare-configuration")
+    return L([("eligible",roster)],verified) if automatic else verified
 
 
 def install_publication(assembly, layer_names, witnesses):
@@ -214,12 +228,14 @@ def install_publication(assembly, layer_names, witnesses):
                 T(matches_study("fit"),C(True),matches_study("heldout")),C(False)),"studyPair"))
     choice=T(Q("eq",mode,C("face")),qface,T(Q("eq",mode,C("feature")),qregion,
         T(Q("eq",mode,C("original-pixel")),qpixel,T(Q("eq",mode,C("study-view")),qstudy,
-            T(Q("eq",mode,C("clinical-morphology")),_clinical_morphology(entry,report,select),C([]))))))
+            T(Q("eq",mode,C("clinical-morphology")),_clinical_morphology(entry,report,select),
+            T(Q("eq",mode,C("clinical-morphology-auto")),_clinical_morphology(entry,report,select,automatic=True),C([])))))))
     main=L([("entry",_read_current(slot))],T(Q("eq",entry,empty),R(state=C("unacquired"),
         matches=C([]),correspondence=C(None),nativeGeometry=C(None),source=C(None),receiverTrainingRequired=C(False),canonicalMutation=C(False)),
-        Require(Both(_verified(entry),Q("in",mode,C(["face","feature","original-pixel","atlas","study-view","clinical-morphology"]))),R(
+        Require(Both(_verified(entry),Q("in",mode,C(["face","feature","original-pixel","atlas","study-view","clinical-morphology","clinical-morphology-auto"]))),R(
             state=G(entry,"/state"),matches=choice,correspondence=T(Q("eq",mode,C("atlas")),report,C(None)),
-            nativeGeometry=T(Both(Q("ne",mode,C("clinical-morphology")),Q("eq",optional_get(select,"/includeNativeGeometry",False),C(True))),G(entry,"/body/geometry"),C(None)),
+            nativeGeometry=T(Both(Q("ne",mode,C("clinical-morphology")),Q("ne",mode,C("clinical-morphology-auto")),
+                Q("eq",optional_get(select,"/includeNativeGeometry",False),C(True))),G(entry,"/body/geometry"),C(None)),
             source=R(record=C(slot),digest=G(entry,"/digest"),original=G(entry,"/body/source")),
             receiverTrainingRequired=C(False),canonicalMutation=C(False)),"exact-native-Character-correspondence-read-and-mode")))
     assembly.program(READ,Program(main),ordinary_contract("character","surface-read-retained-reconstructed-semantics",["request"],

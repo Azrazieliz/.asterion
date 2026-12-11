@@ -8,13 +8,33 @@ use std::{fs::{File,OpenOptions},io::{BufWriter,Read,Seek,SeekFrom,Write}};
 
 #[path="native_learning_d17.rs"]mod worked_d17;
 #[path="native_learning_rollback.rs"]mod publication_rollback;
+#[path="native_learning_d18_read.rs"]mod worked_d18;
 #[path="native_learning_observation.rs"]mod observation;
 #[path="native_learning_candidate.rs"]mod candidate;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
-fn proof(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let digest=operative::digest_metered(domain,body,&mut |work|b.charge(work,0))?;
-    Ok(json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}))
+fn proof(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<(Value,u64)>{
+    let extent=operative::canonical_count_metered(body,&mut |work|b.charge(work,0))?;
+    let digest=operative::digest_write_metered(domain,body,extent,std::io::sink(),&mut |work|b.charge(work,0))?;
+    Ok((json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}),extent))
+}
+/// Exact additive envelope layout before the large body moves into it.
+fn work_envelope_plan(placeholder:&Value,body_extent:u64,body_held:u64,body_scratch:u64,b:&mut Budget<'_>)
+    ->Result<(u64,u64,u64)>{
+    if placeholder.as_object().is_none_or(|fields|fields.len()!=2)||placeholder.get("body")!=Some(&Value::Null)||!placeholder["proof"].is_object(){
+        return Err("E_INVARIANT: fixed signed checkpoint envelope skeleton".into());
+    }
+    let extent=operative::canonical_count_metered(placeholder,&mut |work|b.charge(work,0))?
+        .checked_sub(4).and_then(|n|n.checked_add(body_extent)).ok_or("E_LIMIT: exact signed checkpoint envelope extent")?;
+    let null_bytes=crate::native_program::value_bytes(&Value::Null,b.limits.memory_bytes,1)?;
+    let resident=crate::native_program::value_bytes(placeholder,b.limits.memory_bytes,0)?
+        .checked_sub(null_bytes).and_then(|n|n.checked_add(body_held)).ok_or("E_LIMIT: signed checkpoint envelope residency")?;
+    let null_scratch=operative::canonical_scratch_at_depth(&Value::Null,1,&mut |work|b.charge(work,0))?;
+    let wrapper=operative::canonical_scratch(&json!({"body":null,"proof":null}),&mut |work|b.charge(work,0))?
+        .checked_sub(null_scratch).ok_or("E_INVARIANT: checkpoint canonical wrapper workspace")?;
+    let proof_scratch=operative::canonical_scratch_at_depth(&placeholder["proof"],1,&mut |work|b.charge(work,0))?;
+    let scratch=wrapper.checked_add(body_scratch.max(proof_scratch)).ok_or("E_LIMIT: exact signed checkpoint envelope workspace")?;
+    Ok((extent,resident,scratch))
 }
 fn verify_work_body(trust:&TrustedKeys,owner:&str,envelope:&Value,other_resident:u64,b:&mut Budget<'_>)->Result<()>{
     let extent=crate::native_program::value_bytes(envelope,b.limits.memory_bytes,0)?;
@@ -279,29 +299,31 @@ impl Work{
             return Err("E_PERMISSION: learning checkpoint growth census belongs to another Work lock".into());
         }
         b.check()?;
-        let held=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
+        let held=crate::native_program::value_bytes(state,b.limits.memory_bytes,1)?;
         if held>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: full learning checkpoint and signed encoding workspace".into());}
         let sequence=state["sequence"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: learning checkpoint sequence")?;
         state["sequence"]=json!(sequence);state["lastResources"]=b.receipt();
         b.charge(6_400_000,0)?;
-        let body_scratch=operative::canonical_scratch(state,&mut |work|b.charge(work,0))?;
-        if body_scratch.checked_add(held).and_then(|n|n.checked_add(32768)).is_none_or(|n|n>b.limits.memory_bytes/4){
+        let body_scratch=operative::canonical_scratch_at_depth(state,1,&mut |work|b.charge(work,0))?;
+        // sequence and resource receipt were added above; measure the
+        // actual signed tree before accounting its envelope.
+        let body_held=crate::native_program::value_bytes(state,b.limits.memory_bytes,1)?;
+        if body_scratch.checked_add(body_held).and_then(|n|n.checked_add(32768)).is_none_or(|n|n>b.limits.memory_bytes/4){
             return Err("E_RESOURCE_EXHAUSTED: signed checkpoint canonical scratch".into());
         }
-        let signature=proof(key,"learning-cycle-state",state,b)?;
-        // Move the existing authoritative body instead of making a second
-        // full tree. Return it to the caller on all coherent Result paths.
+        let (signature,body_extent)=proof(key,"learning-cycle-state",state,b)?;
         let mut records=serde_json::Map::new();
-        records.insert("body".into(),state.take());records.insert("proof".into(),signature);
+        records.insert("body".into(),Value::Null);records.insert("proof".into(),signature);
         let mut envelope=Value::Object(records);
+        let (extent,resident,scratch)=work_envelope_plan(&envelope,body_extent,body_held,body_scratch,b)?;
+        if scratch.checked_add(resident).and_then(|n|n.checked_add(32768)).is_none_or(|n|n>b.limits.memory_bytes/4){
+            return Err("E_RESOURCE_EXHAUSTED: signed checkpoint streaming workspace".into());
+        }
+        if extent==0||extent>self.maximum{return Err("E_RESOURCE_EXHAUSTED: signed learning checkpoint size".into());}
+        // Retain the exact previous two-field encoding and return its
+        // authoritative body to the caller after the streaming write.
+        envelope["body"]=state.take();
         let result=(||->Result<()>{
-            let scratch=operative::canonical_scratch(&envelope,&mut |work|b.charge(work,0))?;
-            let resident=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
-            if scratch.checked_add(resident).and_then(|n|n.checked_add(32768)).is_none_or(|n|n>b.limits.memory_bytes/4){
-                return Err("E_RESOURCE_EXHAUSTED: signed checkpoint streaming workspace".into());
-            }
-            let extent=operative::canonical_count_metered(&envelope,&mut |work|b.charge(work,0))?;
-            if extent==0||extent>self.maximum{return Err("E_RESOURCE_EXHAUSTED: signed learning checkpoint size".into());}
             // A private staged write is installed with no-clobber; the
             // envelope itself is never accumulated in a second byte buffer.
             let staged_extent=extent.checked_add(8192).ok_or("E_LIMIT: immutable checkpoint staging extent")?;
@@ -513,6 +535,16 @@ impl NativeSession{
     }
     pub(super) fn learning_cycle(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=operative::field(q,"operation")?;
+        if operation=="verifyWorkedD18Rollback"{
+            let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("evolution"))
+                .ok_or("E_PERMISSION: actual read-only D18 evolution review configuration")?;
+            if configuration["executionAuthorized"]!=true||configuration["evolutionGrant"]!=true||
+                configuration["workedD18RollbackReplayAuthorized"]!=true||!self.compute||self.output_only{
+                return Err("E_PERMISSION: exact host authorization for read-only released and rolled-back D18 replay required".into());
+            }
+            let work=Work::open(configuration,operative::field(q,"cycle")?,false)?;
+            return worked_d18::inspect(self,&work,configuration,q,b,cancel);
+        }
         if operation=="verifyWorkedD17Reuse"{
             let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("evolution"))
                 .ok_or("E_PERMISSION: actual read-only D17 learning review configuration")?;
@@ -545,8 +577,13 @@ impl NativeSession{
                 let rows=exact["episodes"].as_array().filter(|v|v.len()==1).ok_or("E_UNAVAILABLE: actual remembered episode")?;
                 let statistics=&rows[0]["payload"]["statistics"];
                 if statistics["learningAllowed"]!=true||statistics["sealedTruth"]!=false{return Err("E_PERMISSION: this operational memory is not granted for learning".into());}
-                families.insert(operative::field(&statistics["taskSpecification"]["context"]["learning"],"family")?.to_owned());
-                for group in statistics["groups"].as_array().ok_or("E_EVIDENCE: actual episode provenance groups")?{groups.insert(group.as_str().ok_or("E_TYPE: episode group")?.to_owned());}
+                if statistics["creatorEvent"].is_null(){
+                    families.insert(operative::field(&statistics["taskSpecification"]["context"]["learning"],"family")?.to_owned());
+                    for group in statistics["groups"].as_array().ok_or("E_EVIDENCE: actual episode provenance groups")?{groups.insert(group.as_str().ok_or("E_TYPE: episode group")?.to_owned());}
+                }else{
+                    let (family,cohorts)=self.creator_learning_episode_scope(&rows[0],b)?;
+                    families.insert(family);groups.extend(cohorts);
+                }
             }
             worked_d17::validate_episodes(&plan,&families)?;
             let partition:operative::evolution::Partition=serde_json::from_value(plan["partition"].clone())?;
@@ -727,6 +764,28 @@ impl NativeSession{
 #[cfg(test)]
 mod numerical_rollback_fixture{
     use super::*;
+
+    #[test]
+    fn exact_checkpoint_envelope_reuses_the_counted_signed_roster()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits{work:10_000_000,..Default::default()},&cancel);
+        let pages=(0..1024).map(|id|format!("{id:064x}")).collect::<Vec<_>>();
+        let mut body=json!({"owner":"fixture","pages":pages,"notes":["e\u{301}","north\nwall"]});
+        let signature=json!({"publicKey":"0".repeat(64),"signature":"1".repeat(128)});
+        let mut envelope=json!({"body":null,"proof":signature});
+        let body_extent=operative::canonical_count_metered(&body,&mut |work|budget.charge(work,0))?;
+        let body_held=crate::native_program::value_bytes(&body,budget.limits.memory_bytes,1)?;
+        let body_scratch=operative::canonical_scratch_at_depth(&body,1,&mut |work|budget.charge(work,0))?;
+        let (extent,resident,scratch)=work_envelope_plan(&envelope,body_extent,body_held,body_scratch,&mut budget)?;
+        envelope["body"]=body.take();
+        assert_eq!(extent,operative::canonical(&envelope)?.len()as u64);
+        assert_eq!(resident,crate::native_program::value_bytes(&envelope,budget.limits.memory_bytes,0)?);
+        assert_eq!(scratch,operative::canonical_scratch(&envelope,&mut |_|Ok(()))?);
+        let mut deep=Value::Null;for _ in 0..128{deep=Value::Array(vec![deep]);}
+        assert!(operative::canonical_scratch(&deep,&mut |_|Ok(())).is_ok());
+        assert!(operative::canonical_scratch_at_depth(&deep,1,&mut |_|Ok(())).is_err());
+        Ok(())
+    }
     use crate::owned_training::{acquire,tests::{Parents,parse,acquisition_fixture}};
     use crate::owned_inference::Budget as NumericBudget;
     #[test]

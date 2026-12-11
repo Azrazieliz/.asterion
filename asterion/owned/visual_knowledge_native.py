@@ -190,34 +190,42 @@ def clinical_morphology_contract():
 def clinical_morphology_slot():
     return {"id":"clinicalMorphologySource","label":"Measured Character morphology for clinical drawing",
         "semanticRole":clinical_morphology_contract()["inputs"]["request"]["semantic_id"],
-        "multiple":False,"required":False,"requiredProfile":"K01","requiredContract":clinical_morphology_contract()}
+        "multiple":False,"required":False,"requiredProfile":"K01","requiredOperation":CLINICAL_READ,
+        "requiredContract":clinical_morphology_contract()}
 
 
 def clinical_morphology_functions(namespace):
     request=V("request");source=V("source");spec=V("spec");record=V("clinical")
-    selected=G(spec,"/features");pinned=G(spec,"/character")
+    auto=V("auto")
+    manual_features=G(spec,"/features");manual_character=G(spec,"/character")
+    selected=V("selected");pinned=V("pinned")
     lookup={"op":"native.invoke","request":scoped_request(source,operation=C(CLINICAL_READ),
         expectedProfile=C("K01"),expectedRequiredContract=C(clinical_morphology_contract()),
-        inputs=R(request=R(mode=C("clinical-morphology"),purpose=G(spec,"/purpose"),semanticDigest=G(spec,"/semanticDigest"),
-            character=pinned,features=selected)))}
+        inputs=R(request=T(auto,R(mode=C("clinical-morphology-auto"),purpose=C("nonsexual-clinical-anatomical-study")),
+            R(mode=C("clinical-morphology"),purpose=G(spec,"/purpose"),semanticDigest=G(spec,"/semanticDigest"),
+              character=manual_character,features=manual_features))))}
     result=G(V("reply"),"/result")
     keys=("characterForm","registeredPoseSha256","bareConfigurationSha256","frame")
     bound=L([("admission",Require(Both(Q("ne",G(source,"/namespace"),C(namespace)),
         Q("ne",G(source,"/revision"),C("self")),Q("eq",G(source,"/operation"),C(CLINICAL_READ)),
-        Q("eq",G(spec,"/schema"),C("asterion.native-clinical-morphology-selection/1")),
-        Q("eq",G(spec,"/purpose"),C("nonsexual-clinical-anatomical-study")),
-        Q("eq",Len(G(spec,"/semanticDigest")),C(64)),Q("eq",Len(G(pinned,"/bareConfigurationSha256")),C(64)),
-        Q("eq",Len(G(pinned,"/registeredPoseSha256")),C(64)),Q("ge",Len(selected),C(2)),Q("le",Len(selected),C(8))),
+        T(auto,C(True),Both(Q("eq",G(spec,"/schema"),C("asterion.native-clinical-morphology-selection/1")),
+           Q("eq",G(spec,"/purpose"),C("nonsexual-clinical-anatomical-study")),Q("eq",Len(G(spec,"/semanticDigest")),C(64))))),
         C(True),"actual-pinned-clinical-morphology-selection")),
         ("reply",lookup),("clinical",At(Require(Both(
             Q("eq",G(V("reply"),"/namespace"),G(source,"/namespace")),Q("eq",G(V("reply"),"/revision"),G(source,"/revision")),
             Q("eq",G(result,"/state"),C("retained-original-bound-correspondence")),
             Q("eq",G(result,"/receiverTrainingRequired"),C(False)),Q("eq",G(result,"/canonicalMutation"),C(False)),
-            Q("eq",G(result,"/source/digest"),G(spec,"/semanticDigest")),Q("eq",G(result,"/nativeGeometry"),C(None)),
+            Q("eq",G(result,"/nativeGeometry"),C(None)),
             Q("eq",Len(G(result,"/matches")),C(1))),G(result,"/matches"),"actual-read-only-K01-clinical-witness"),C(0))),
+        ("pinned",T(auto,G(record,"/character"),manual_character)),
+        ("selected",T(auto,Map(G(record,"/landmarks"),G(V("item"),"/feature")),manual_features)),
+        ("semanticDigest",T(auto,G(result,"/source/digest"),G(spec,"/semanticDigest"))),
     ],Require(Both(Q("eq",G(record,"/schema"),C("asterion.native-clinical-morphology-conditioning/1")),
         Q("eq",G(record,"/units"),C("m")),Q("eq",G(record,"/frame"),G(pinned,"/frame")),
-        Q("eq",G(record,"/semanticDigest"),G(spec,"/semanticDigest")),
+        Q("eq",G(record,"/semanticDigest"),V("semanticDigest")),
+        Q("eq",G(result,"/source/digest"),V("semanticDigest")),Q("eq",Len(V("semanticDigest")),C(64)),
+        Q("eq",Len(G(pinned,"/bareConfigurationSha256")),C(64)),Q("eq",Len(G(pinned,"/registeredPoseSha256")),C(64)),
+        Q("ge",Len(selected),C(2)),Q("le",Len(selected),C(8)),Q("eq",Len({"op":"unique","value":selected}),Len(selected)),
         Q("eq",Map(G(record,"/landmarks"),G(V("item"),"/feature")),selected),
         Q("eq",G(record,"/independentSourcePixelsIncluded"),C(False)),Q("eq",G(record,"/exactLandmarkPointAsserted"),C(False)),
         *[Q("eq",G(record,"/character/"+key),G(pinned,"/"+key)) for key in keys]),
@@ -227,9 +235,13 @@ def clinical_morphology_functions(namespace):
             R(feature=G(V("landmark"),"/feature"),
               triangleMetres=R(units=C("m"),coordinates=G(V("landmark"),"/triangleMetres")),
               barycentricEnclosure=R(units=C("1"),bounds=G(V("landmark"),"/barycentricEnclosure"))),"landmark")),
+          selectionAuthority=T(auto,C("exact-retained-K01-eligible-original-roster"),C("explicit-Character-scope")),
           independentlyOriginatedArtworkVerified=C(False)), "K01-clinical-uncertain-landmarks-not-a-raster-or-a-mesh"))
     body=L([("source",G(request,"/clinicalMorphologySource",C(None))),("spec",G(request,"/clinicalMorphology",C(None))),
-        ("pair",Require(Q("eq",Q("eq",source,C(None)),Q("eq",spec,C(None))),C(True),"complete-clinical-morphology-cooperation"))],
+        ("auto",T(Q("eq",G(request,"/clinicalMorphologyAuto",C(None)),C(None)),C(False),G(request,"/clinicalMorphologyAuto"))),
+        ("pair",Require(Both(Q("in",auto,C([False,True])),T(auto,
+            Both(Q("ne",source,C(None)),Q("eq",spec,C(None))),
+            Q("eq",Q("eq",source,C(None)),Q("eq",spec,C(None))))),C(True),"complete-clinical-morphology-cooperation"))],
         T(Q("eq",source,C(None)),C(None),bound))
     return {"visual.clinical.morphology":{"parameters":["request"],"body":body}}
 

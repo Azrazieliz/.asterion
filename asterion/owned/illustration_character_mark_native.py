@@ -36,7 +36,10 @@ def character_mark_functions(namespace,operations,p):
             Q("eq",G(V("posed"),"/result/receiverModified"),C(False)),
             Q("eq",G(V("correspondence"),"/result/receiverModified"),C(False)),
             Q("eq",G(required_body,"/deformation/sourceRevision"),G(source,"/revision")),
-            Q("eq",G(required_body,"/faces"),G(V("original"),"/result/native/faces"))),C(True),
+            Q("eq",G(required_body,"/faces"),G(V("original"),"/result/native/faces")),
+            T(Q("eq",G(spec,"/surfaceCoverage",C("marked-face")),C("complete-authored-skin")),Both(
+                Q("eq",G(required_body,"/faceMaterials",C([])),G(V("original"),"/result/native/faceMaterials",C([]))),
+                Q("eq",G(required_body,"/materials",C([])),G(V("original"),"/result/native/materials",C([])))),C(True))),C(True),
             "E01-character-mark-cannot-substitute-a-receiver-or-new-mesh-for-the-owned-deformation")),
         ("markRead",{"op":"native.query","request":scoped_request(source,operation=C("get"),kind=C("objects"),
             id=G(spec,"/markingObject"),pointer=C("/payload"))}),
@@ -82,13 +85,23 @@ def character_mark_functions(namespace,operations,p):
     linear=V("linear")
     srgb=T(Q("le",V("channel"),C(.0031308)),A("mul",C(12.92),V("channel")),
         A("sub",A("mul",C(1.055),A("pow",V("channel"),C(1/2.4))),C(.055)))
+    input_material=V("row")
     source_color=L([
-        ("srgb",G(V("row"),"/baseColorSrgb",C(None))),
-        ("linear",G(V("row"),"/gltf/pbrMetallicRoughness/baseColorFactor",C(None))),
-        ("supported",Require(Both(Q("ne",G(V("row"),"/id",C("")),C("")),
-            Q("eq",G(V("row"),"/texture_rgba",C(None)),C(None)),Q("eq",G(V("row"),"/baseTexture",C(None)),C(None)),
-            Q("eq",G(V("row"),"/gltf/pbrMetallicRoughness/baseColorTexture",C(None)),C(None)),
-            Q("eq",G(V("row"),"/gltf/alphaMode",C("OPAQUE")),C("OPAQUE")),
+        ("srgb",G(input_material,"/baseColorSrgb",C(None))),
+        ("nativeCanonical",G(input_material,"/baseColor",C(None))),
+        ("nativeAlternate",G(input_material,"/base_color",C(None))),
+        ("nativeLinear",T(Q("ne",V("nativeCanonical"),C(None)),V("nativeCanonical"),V("nativeAlternate"))),
+        ("portableLinear",G(input_material,"/gltf/pbrMetallicRoughness/baseColorFactor",C(None))),
+        ("linear",T(Q("ne",V("nativeLinear"),C(None)),V("nativeLinear"),V("portableLinear"))),
+        ("supported",Require(Both(Q("ne",G(input_material,"/id",C("")),C("")),
+            Either(Q("eq",V("nativeCanonical"),C(None)),Q("eq",V("nativeAlternate"),C(None)),
+                Q("eq",V("nativeCanonical"),V("nativeAlternate"))),
+            Either(Q("eq",V("nativeLinear"),C(None)),Q("eq",V("portableLinear"),C(None)),
+                Q("eq",V("nativeLinear"),V("portableLinear"))),
+            *[Q("eq",G(input_material,path,C(None)),C(None)) for path in (
+                "/texture_rgba","/baseTexture","/nativeTexture","/gltf/pbrMetallicRoughness/baseColorTexture")],
+            Q("eq",G(input_material,"/alphaMode",C("OPAQUE")),C("OPAQUE")),
+            Q("eq",G(input_material,"/gltf/alphaMode",C("OPAQUE")),C("OPAQUE")),
             Either(Both(Q("ne",V("srgb"),C(None)),Q("eq",linear,C(None))),
                    Both(Q("eq",V("srgb"),C(None)),Q("ne",linear,C(None))))),C(True),
             "complete Character drawing requires source-owned opaque flat pigment, not an approximated unknown texture")),

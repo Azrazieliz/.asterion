@@ -40,6 +40,8 @@ def test_full_authored_character_uses_source_pose_arrays_and_face_materials_with
     mount=list(walk(operations["drawing.character-mark.mount"]["body"]))
     paths=lambda nodes:{row.get("path") for row in nodes if row.get("op")=="get"}
     assert {"/vertices","/faces","/faceMaterials","/materials"}<=paths(authority)
-    assert {"/baseColorSrgb","/gltf/pbrMetallicRoughness/baseColorFactor","/gltf/pbrMetallicRoughness/baseColorTexture"}<=paths(mount)
+    assert {"/baseColorSrgb","/baseColor","/base_color","/alphaMode",
+            "/gltf/pbrMetallicRoughness/baseColorFactor","/gltf/pbrMetallicRoughness/baseColorTexture"}<=paths(mount)
+    assert {"/result/native/materials","/result/native/faceMaterials"}<=paths(authority)
     assert any(node.get("code")=="actual posed Character face/material roster bounded for ordinary E01" for node in mount)
     assert any(node.get("fields", {}).keys()>={"mountedPart","mountedFace","renderedSurfaceCoverage"} for node in mount)

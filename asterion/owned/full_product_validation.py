@@ -188,6 +188,9 @@ class FullProductValidation:
             if not set(state["tasks"]) <= set(expected):
                 fail("stale_receipt", "The resume journal contains an unallocated trial")
             seen = set()
+            from .d18_impact_gate import (SUMMARY as D18_IMPACT_OUTPUT, requirements as d18_impact_requirements,
+                selection as d18_impact_selection, observe as d18_impact_observe, reconcile as d18_impact_reconcile)
+            d18_allocations, d18_observations = {}, {}
             for task in self.task_reader(self.plan.identity):
                 budget.charge(work=1)
                 identity = task.get("identity")
@@ -208,6 +211,10 @@ class FullProductValidation:
                     verify_trial_request_enrollment(request,frozen,self.instruments)
                 from .d20_graph_replay import OUTPUT as D20_OUTPUT, observe as observe_d20_graph, verify_route as d20_graph_route
                 d20_graph=d20_graph_route(request,frozen,task["truth"])
+                from .d20_dispatch_cache import OUTPUT as D20_DISPATCH_OUTPUT, observe as observe_d20_dispatch, verify_route as d20_dispatch_route
+                d20_dispatch=d20_dispatch_route(request,frozen,task["truth"])
+                if "actual_deleted_disposable_state" in frozen.get("workedObservations",{}).get("D20",{}):
+                    fail("incomplete_worked_fixture","D20 cannot equate physical posting and dispatch-index deletion with all disposable state: search embeddings and renderer compilation need their own witness")
                 from .d21_portable_trials import D21_REQUEST_KEY, verify_d21_frozen_route
                 if "D21" in frozen.get("fixtures",()):
                     verify_d21_frozen_route(request,task["truth"],frozen,budget)
@@ -310,6 +317,14 @@ class FullProductValidation:
                 from .d17_released_work import (OUTPUT as D17_OUTPUT, frozen_route as d17_route,
                                                 admit as admit_d17, observe as observe_d17)
                 d17_released = d17_route(experiments, frozen, task["truth"], budget)
+                from .d18_cutover_join import (OUTPUT as D18_OUTPUT, route as d18_route,
+                                               admit as admit_d18, observe as observe_d18)
+                d18_cutover = d18_route(experiments, frozen, task["truth"], budget)
+                impact_requirements = d18_impact_requirements(task["truth"], frozen, expected, d18_cutover)
+                if impact_requirements is not None:
+                    d18_allocations[identity] = impact_requirements
+                    retained.claim(d18_allocations)
+                d18_impact = d18_impact_selection(task["truth"], frozen, experiments, expected)
                 from .g11_created_trials import OUTPUT as G11_OUTPUT, frozen_route as g11_route, observe_created as observe_g11
                 g11_created = g11_route(request, frozen, truth=task["truth"])
                 from .g11_clean_writing import OUTPUT as G11_WRITING_OUTPUT, observe_retained as observe_clean_writing
@@ -381,7 +396,7 @@ class FullProductValidation:
                                     wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
                                     wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing, d06_drawing, d16_theme,
-                                    d17_released,
+                                    d17_released, d18_cutover,
                                 )))
                             if needs_admitted_host and side in process_trials:
                                 fail("incompatible_host", "Scoped trials require the actual host's distinct file admission, not an unbound process trial")
@@ -415,6 +430,8 @@ class FullProductValidation:
                                     actual_execution.enter_context(session)
                                     if side == "candidate" and d17_released is not None:
                                         admit_d17(session, d17_released)
+                                    if side == "candidate" and d18_cutover is not None:
+                                        admit_d18(session, d18_cutover)
                                     if side == "candidate" and d12_voice is not None:
                                         validate_d12_session(session, d12_voice)
                                     if side == "candidate" and d11_sound is not None:
@@ -469,11 +486,14 @@ class FullProductValidation:
                                                      Path(d["path"]).resolve()==heldout_file.path.resolve())
                                                     for d in session.options["producer"].get("dependencies",()))):
                                             fail("invalid_observation","Ordinary stereo production cannot use the separately withheld semantic originals")
+                                    dependency_witness = (d18_impact["step"] if side == "candidate" and d18_impact is not None
+                                                          and d18_impact["kind"] == "g06Task" else None)
                                     if experiment.get("recovery") is None and experiment.get("publicationRecovery") is None:
-                                        observed = actual_execution.enter_context(session.run(experiment))
+                                        observed = actual_execution.enter_context(session.run(experiment, d18_impact_step=dependency_witness))
                                     else:
                                         submission = recovery_submission(experiment, self.plan.identity, identity, side)
-                                        observed = actual_execution.enter_context(session.run(experiment, retained_store=self.trial_store, submission_binding=submission))
+                                        observed = actual_execution.enter_context(session.run(experiment, retained_store=self.trial_store,
+                                            submission_binding=submission, d18_impact_step=dependency_witness))
                                     if side == "candidate":
                                         if g11_created is not None:
                                             # The primary runs E09; the actual published bytes
@@ -589,6 +609,20 @@ class FullProductValidation:
                                 owner = lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[D17_OUTPUT] = witness
+                            if side == "candidate" and d18_impact is not None:
+                                if D18_IMPACT_OUTPUT in decoded.records:
+                                    fail("invalid_observation", "An artifact cannot impersonate the D18 retained existing-gate witness")
+                                impact = d18_impact_observe(result, decoded.records, d18_impact, budget)
+                                d18_observations[identity] = impact
+                                retained.claim(d18_observations)
+                                decoded.records[D18_IMPACT_OUTPUT] = impact
+                            if side == "candidate" and d18_cutover is not None:
+                                if D18_OUTPUT in decoded.records or primary != d18_cutover["role"]:
+                                    fail("invalid_observation", "An artifact or alternate file cannot substitute the signed D18 cutover")
+                                witness = observe_d18(result, d18_cutover, budget)
+                                owner = lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[D18_OUTPUT] = witness
                             if side=="candidate" and d20_graph is not None:
                                 if D20_OUTPUT in decoded.records:
                                     fail("invalid_observation","Candidate bytes cannot impersonate the D20 graph observer")
@@ -596,6 +630,13 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[D20_OUTPUT]=witness
+                            if side=="candidate" and d20_dispatch is not None:
+                                if D20_DISPATCH_OUTPUT in decoded.records:
+                                    fail("invalid_observation","Candidate bytes cannot impersonate the D20 dispatch-cache observer")
+                                dispatch_witness=observe_d20_dispatch(result,d20_dispatch,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(dispatch_witness)
+                                decoded.records[D20_DISPATCH_OUTPUT]=dispatch_witness
                             if side == "candidate" and d12_voice is not None:
                                 if D12_OUTPUT in decoded.records:
                                     fail("invalid_observation", "An artifact cannot impersonate the D12 independent voice observation")
@@ -942,8 +983,16 @@ class FullProductValidation:
                 save_evaluation_record(self.journal, state, budget)
             if seen != set(expected):
                 fail("incomplete_validation", "Actual held-out allocation omitted frozen complete-product trials", missing=sorted(set(expected) - seen))
-            review = self.plan.reconcile_observations(state["tasks"].values())
-            review["completedTasks"] = sum(row["complete"] for row in state["tasks"].values())
+            impacts = d18_impact_reconcile(d18_allocations, d18_observations, state["tasks"])
+            unverified_impact = {identity for identity, outcome in impacts.items() if not outcome["satisfied"]}
+            # D18's own executed row is genuinely retained. Its worked gate,
+            # however, cannot count as complete before its linked independent
+            # regression and unaffected-witness requirements have passed.
+            rows = ({**row, "complete": False} if identity in unverified_impact else row
+                    for identity, row in state["tasks"].items())
+            review = self.plan.reconcile_observations(rows)
+            review["d18ReverseImpact"] = impacts
+            review["completedTasks"] = sum(row["complete"] for identity, row in state["tasks"].items() if identity not in unverified_impact)
             review["failedTasks"] = {identity: row["failure"] for identity, row in state["tasks"].items() if "failure" in row}
             review["sourceCompleteness"] = "requires_separate_source_reconciliation"
             review["productAccepted"] = False

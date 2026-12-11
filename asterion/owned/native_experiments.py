@@ -654,7 +654,8 @@ class NativeExperimentSession:
                 _observe_refinement_selection(request,result,self.budget)
             if method in {"nativeInvoke", "nativeRefinementComparison", "nativeResultCorrection", "derivativeInvoke",
                           "nativeTask", "derivativeTask", "derivativeAction"} or (
-                              method == "nativeLearningCycle" and request.get("operation") == "verifyWorkedD17Reuse"):
+                              method == "nativeLearningCycle" and request.get("operation") in
+                              {"verifyWorkedD17Reuse", "verifyWorkedD18Rollback"}):
                 # Positive proof belongs to the actual host dispatch, not to
                 # the producer result. Expected-error evidence is recorded by
                 # the separate exception path and cannot impersonate success.
@@ -1303,7 +1304,7 @@ class NativeExperimentSession:
         return {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile}
                 for role, file in self.files.items()}
 
-    def run(self, experiment, *, retained_store=None, submission_binding=None):
+    def run(self, experiment, *, retained_store=None, submission_binding=None, d18_impact_step=None):
         if self._closed or experiment.get("schema") != "asterion.native-experiment/1":
             fail("invalid_experiment", "A live native session and frozen native experiment are required")
         steps = experiment.get("steps")
@@ -1314,6 +1315,9 @@ class NativeExperimentSession:
         ids = [step.get("id") for step in steps]
         if any(not isinstance(identity, str) or not identity for identity in ids) or len(set(ids)) != len(ids):
             fail("invalid_experiment", "Each actual experiment operation needs a unique stable identity")
+        if d18_impact_step is not None and not any(step.get("id") == d18_impact_step
+                                                     and step.get("kind") == "g06Task" for step in steps):
+            fail("invalid_experiment", "D18 actual dependency observation requires its exact ordinary mechanical task")
         # Expansion is bounded before any actual operation is attempted.
         # Each completion step consumes at most maximumStages runs plus one
         # retained result request, not merely one nominal outer recipe step.
@@ -1545,7 +1549,8 @@ class NativeExperimentSession:
                                 or fixed!={role} or expected_error is not None or scope is not None
                                 or not isinstance(step["artifacts"],list)):
                             fail("invalid_experiment", "G06 mechanics must remain in its exact signed native spatial task")
-                        result,observation=run_g06(self,role,step["recipe"],deadline,owner)
+                        result,observation=run_g06(self,role,step["recipe"],deadline,owner,
+                                                   d18_dependencies=step["id"] == d18_impact_step)
                     elif kind == "g13LearnedClosure":
                         from .wp04_g13_learned_closure import observe_owned_learned
                         if (set(step)!={"id","kind","file","operation","bindings","source","maximumInputBytes"}
@@ -1676,6 +1681,16 @@ class NativeExperimentSession:
                             owner.claim(result)
                         observation={"operation":"independent_signed_equipment_objects",
                                      "implementation":"asterion.independent-python-reader/1"}
+                    elif kind=="d20DispatchAdmit":
+                        from .d20_dispatch_cache import PREPARE, canonical, admit
+                        if set(step)!={"id","kind","file","scope"} or identity!=PREPARE or role not in fixed:
+                            fail("invalid_experiment","D20 dispatch admission cannot borrow another host role")
+                        scope=canonical(step["scope"])
+                        if role!=scope["role"] or scope["producer"]!={"namespace":self.files[role].namespace,"revision":self.revisions[role]}:
+                            fail("invalid_experiment","D20 dispatch requires the exact immutable producer authority")
+                        admit(scope,self.files[role].operation_capabilities)
+                        result={"admitted":True}
+                        observation={"operation":"independent_d20_dispatch_admission"}
                     elif kind=="d20GraphAdmit":
                         if set(step)!={"id","kind","file","scope"} or identity!="d20-admit" or role!="recognition":
                             fail("invalid_experiment","D20 graph admission cannot substitute a host role")

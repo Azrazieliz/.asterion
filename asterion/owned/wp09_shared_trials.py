@@ -384,7 +384,7 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
 
 def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, observations,
                         weight_variant, weight_digest, export_policy, max_input_bytes, maximum_elements,
-                        graph_replay=None):
+                        graph_replay=None, dispatch_cache=None):
     """Actual K07 cached/exhaustive comparison, deletion and independent closure audit.
 
     Allocate a signed four-record K07 fixture and its exact observed eye
@@ -474,7 +474,8 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
     extras={}
     truth={"candidateOrder":identities,"frontier":frontier,"missingOwnedWeight":weight_digest}
     worked={key:"indexed_exhaustive_equivalence" for key in
-            ("actual_deleted_disposable_state","reconstructed_postings","owned_weight_deletion_rejected","empty_store_closure")}
+            ("reconstructed_postings","owned_weight_deletion_rejected","empty_store_closure")}
+    # Bitmap deletion alone is not the complete four-part D20 intervention.
     if graph_replay is not None:
         from .d20_graph_replay import KEY, ORIGINAL, checks as graph_checks, extend, graph_scope, reader_policy
         scoped=graph_scope(graph_replay,recognition,taxonomy,frontier)
@@ -484,6 +485,16 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
         truth["D20Graph"]=scoped
         checks+=graph_checks()
         worked["unchanged_graph_calls"]="indexed_exhaustive_equivalence"
+    if dispatch_cache is not None:
+        from .d20_dispatch_cache import KEY as DISPATCH_KEY, canonical, extend as dispatch_steps, checks as dispatch_checks
+        dispatch_cache=canonical(dispatch_cache)
+        if dispatch_cache["producer"]!={k:{"recognition":recognition,"taxonomy":taxonomy}[dispatch_cache["role"]][k]
+                                        for k in ("namespace","revision")}:
+            fail("D20 dispatch provenance must belong to the exact enrolled immutable fixture")
+        steps=dispatch_steps(steps,dispatch_cache)
+        extras[DISPATCH_KEY]=True
+        truth[DISPATCH_KEY]=dispatch_cache
+        checks+=dispatch_checks()
     instruments = {
         "indexed_exhaustive_equivalence":exact_measure("indexed_exhaustive_equivalence","",checks+closure,
             export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)}
