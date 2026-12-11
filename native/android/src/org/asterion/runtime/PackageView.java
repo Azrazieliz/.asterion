@@ -47,6 +47,7 @@ public final class PackageView extends View implements AutoCloseable {
     private final NativeResearchPane researchPane;
     private final PortraitReferenceWorkspace.Pane portraitReferencePane;
     private AcquisitionPanel acquisitionPane;
+    private CreatorPanel creatorPane;
     private Bitmap bitmap;
     private volatile boolean closed;
     private final ViewReleaseBarrier lifetime=new ViewReleaseBarrier();
@@ -823,7 +824,16 @@ public final class PackageView extends View implements AutoCloseable {
     }
     private void taskError(Exception error){if(!closed)Toast.makeText(getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
     private void showCreator(JSONObject value,boolean run){
-        if(closed)return;try{new CreatorPanel(value).open(run);}catch(Exception error){taskError(error);}
+        if(closed)return;
+        try{
+            if(creatorPane!=null&&creatorPane.matches(value)){creatorPane.open(run);return;}
+            if(creatorPane!=null&&creatorPane.control.outstanding()){
+                taskError(new IOException("Wait for the current construction checkpoint before opening another job."));return;
+            }
+            CreatorPanel next=new CreatorPanel(value);
+            if(creatorPane!=null)creatorPane.close();
+            creatorPane=next;next.open(run);
+        }catch(Exception error){taskError(error);}
     }
     // A single native slice per executor turn. Closing the panel does not
     // cancel work on a live package; closing the package ends this driver and
@@ -934,23 +944,74 @@ public final class PackageView extends View implements AutoCloseable {
             detail.setText(message);
         }
     }
+    // Main-thread control for a single Creator journal. Native requests are
+    // serialized by PackageView's worker; only a settled checkpoint can arm
+    // the next one. Pause never invokes package-wide cancellation.
+    static final class CreatorRunControl{
+        boolean visible,driving,paused,inspection,preview,cancellation;
+        String inFlight;
+        boolean outstanding(){return inFlight!=null||cancellation;}
+        void open(boolean run){
+            if(visible)return;
+            visible=true;inspection=true;
+            if(run&&!cancellation){driving=true;paused=false;}
+        }
+        void resume(){if(visible&&!cancellation){driving=true;paused=false;inspection=true;}}
+        void pause(){driving=false;paused=true;}
+        void cancel(){driving=false;paused=false;preview=false;cancellation=true;}
+        void dismiss(){visible=false;driving=false;inspection=false;preview=false;}
+        String next(boolean terminal){
+            if(inFlight!=null)return null;
+            if(terminal){driving=false;cancellation=false;}
+            if(cancellation){cancellation=false;return inFlight="cancel";}
+            if(!visible)return null;
+            if(inspection){inspection=false;return inFlight="inspect";}
+            if(preview){preview=false;return inFlight="preview";}
+            if(driving&&!terminal)return inFlight="advance";
+            return null;
+        }
+        boolean settled(String operation,boolean failed){
+            if(!operation.equals(inFlight))return false;
+            inFlight=null;
+            if(failed){driving=false;inspection=false;preview=false;}
+            return true;
+        }
+    }
     private final class CreatorPanel{
-        final String id,sourceRevision;final JSONObject promotion;final android.widget.TextView status;final AlertDialog dialog;
+        final String id,sourceNamespace,sourceRevision;final JSONObject promotion;final android.widget.TextView status;final AlertDialog dialog;
         final android.widget.Button proceed,pause,cancel,inspect;
-        volatile boolean continuing=false,active=true,running=false;JSONObject latest;
+        final CreatorRunControl control=new CreatorRunControl();
+        JSONObject latest;String error;long visibleGeneration;
         CreatorPanel(JSONObject value)throws Exception{
-            id=value.getString("job");sourceRevision=value.getString("producerRevision");promotion=value.optJSONObject("promotion");latest=value;
+            id=value.getString("job");sourceNamespace=value.getString("producerNamespace");sourceRevision=value.getString("producerRevision");
+            promotion=value.optJSONObject("promotion");latest=value;
+            if(!matches(value)||id.isEmpty()||sourceNamespace.isEmpty()||sourceRevision.isEmpty())throw new IOException("E_INTEGRITY: exact native construction job");
             android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
-            status=conversationText("");layout.addView(status);proceed=control("Continue",layout);pause=control("Pause",layout);
+            status=conversationText("");status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            layout.addView(status);proceed=control("Continue",layout);pause=control("Pause",layout);
             cancel=control("Cancel construction",layout);inspect=control("Open created file",layout);
-            dialog=new AlertDialog.Builder(getContext()).setTitle("File construction").setView(layout).setNegativeButton("Close",null).create();
-            dialog.setOnDismissListener(d->{active=false;continuing=false;});
-            proceed.setOnClickListener(v->advance());pause.setOnClickListener(v->interrupt(false));cancel.setOnClickListener(v->interrupt(true));
-            inspect.setOnClickListener(v->{JSONObject target=latest.optJSONObject("targetFile");if(target!=null&&latest.optBoolean("published"))openCreatedFile(target);
-                else if(latest.optBoolean("previewAvailable"))worker.execute(()->{try{JSONObject candidate=request("preview");post(()->{if(active&&!closed)openCreatedFile(candidate);});}catch(Exception error){post(()->taskError(error));}});});update(value);
+            android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(layout);
+            dialog=new AlertDialog.Builder(getContext()).setTitle("File construction").setView(scroll).setNegativeButton("Close panel",null).create();
+            dialog.setOnDismissListener(d->{if(!dialog.isShowing()){control.dismiss();dispatch();}});
+            proceed.setOnClickListener(v->{error=null;control.resume();dispatch();});
+            pause.setOnClickListener(v->{control.pause();dispatch();});
+            cancel.setOnClickListener(v->confirmCancel());
+            inspect.setOnClickListener(v->inspectCreated());
         }
         android.widget.Button control(String name,android.widget.LinearLayout layout){android.widget.Button button=new android.widget.Button(getContext());button.setAllCaps(false);button.setText(name);layout.addView(button);return button;}
         boolean terminal(JSONObject value){String phase=value.optString("phase");return phase.equals("complete")||phase.equals("rejected")||phase.equals("cancelled");}
+        boolean samePromotion(JSONObject value)throws Exception{
+            JSONObject returned=value.optJSONObject("promotion");
+            if(promotion==null)return returned==null;
+            return returned!=null&&promotion.getString("route").equals(returned.getString("route"))
+                &&promotion.getString("identity").equals(returned.getString("identity"))
+                &&promotion.getJSONObject("selection").toString().equals(returned.getJSONObject("selection").toString());
+        }
+        boolean matches(JSONObject value)throws Exception{
+            return "asterion.native-creator/1".equals(value.optString("protocol"))&&id.equals(value.optString("job"))
+                &&sourceNamespace.equals(value.optString("producerNamespace"))&&sourceRevision.equals(value.optString("producerRevision"))
+                &&samePromotion(value);
+        }
         JSONObject request(String operation)throws Exception{
             JSONObject q=new JSONObject().put("method","nativeCreator").put("operation",operation).put("job",id).put("consumerRevision",sourceRevision);
             if(promotion!=null){
@@ -960,47 +1021,107 @@ public final class PackageView extends View implements AutoCloseable {
                     .put("route",promotion.getString("route")).put("identity",promotion.getString("identity"));
             }
             JSONObject value=new JSONObject(file.request(q.toString()));
-            if(promotion!=null&&(!value.has("promotion")||!promotion.getJSONObject("selection").toString().equals(value.getJSONObject("promotion").getJSONObject("selection").toString())
-                ||!promotion.getString("route").equals(value.getJSONObject("promotion").getString("route"))
-                ||!promotion.getString("identity").equals(value.getJSONObject("promotion").getString("identity"))))throw new IOException("E_STALE: original Character job changed");
-            if(!"preview".equals(operation)&&!id.equals(value.optString("job")))throw new IOException("E_STALE: exact construction job changed");
+            if("preview".equals(operation)?!samePromotion(value):!matches(value))
+                throw new IOException("E_STALE: exact native construction job changed");
             return value;
         }
-        void open(boolean run){dialog.show();if(run)advance();}
-        void update(JSONObject value){
-            latest=value;if(closed||!active)return;
+        void update(){
+            if(!control.visible)return;
+            JSONObject value=latest;
             String phase=value.optString("phase","pending"),message=phase.replace('_',' ')+" · "+value.optString("derivative")+" · checkpoint "+value.optLong("sequence");
             if(value.has("pending")&&!value.isNull("pending"))message+="\n"+String.valueOf(value.opt("pending"));
             if(value.optBoolean("published"))message+="\nThe independently reviewed file has been published.";if(promotion!=null)message+="\nOriginal design preserved as source evidence. Canonical registration is separate.";
-            status.setText(message);proceed.setEnabled(!running&&!terminal(value));pause.setEnabled(!terminal(value));cancel.setEnabled(!terminal(value));
+            if(control.cancellation)message+="\nWaiting for the current checkpoint before cancelling.";
+            else if("cancel".equals(control.inFlight))message+="\nCancelling the retained construction.";
+            else if(control.paused&&!terminal(value))message+=control.inFlight==null?
+                "\nPaused at the retained checkpoint. Continue preserves the exact sources and independent plan.":
+                "\nPausing after the current checkpoint.";
+            if(error!=null)message+="\n"+error;
+            status.setText(message);
+            boolean busy=control.outstanding();
+            proceed.setText(control.paused?"Resume":"Continue");
+            proceed.setEnabled(!busy&&!control.driving&&!terminal(value));
+            pause.setEnabled(control.driving&&!control.cancellation&&!terminal(value));
+            cancel.setEnabled(!control.cancellation&&!"cancel".equals(control.inFlight)&&!terminal(value));
             boolean published=value.optBoolean("published")&&value.optJSONObject("targetFile")!=null;
             inspect.setText(published?"Open created file":"Inspect unpublished candidate");
-            inspect.setEnabled(!running&&(published||value.optBoolean("previewAvailable")));
+            inspect.setEnabled(!busy&&!control.driving&&(published||value.optBoolean("previewAvailable")));
             JSONObject verification=value.optJSONObject("verification"),witnesses=verification==null?null:verification.optJSONObject("witnesses");
             if(witnesses!=null){StringBuilder verdicts=new StringBuilder("\nIndependent review\nVerifier: "+verification.optString("verifierNamespace")+" @ "+verification.optString("verifierRevision")+"\nCandidate: "+verification.optString("candidateRevision")+" · "+verification.optString("candidateSha256")+"\nIndependent: "+verification.optBoolean("independent")+" · Actual execution: "+verification.optBoolean("actualExecution"));java.util.Iterator<String> names=witnesses.keys();
                 while(names.hasNext()){String name=names.next();JSONObject witness=witnesses.optJSONObject(name);if(witness!=null)verdicts.append("\n").append(name.replace('_',' ')).append(": ").append(witness.optString("verdict","unknown"));}
                 status.append(verdicts.toString());}
             if(value.has("uncertainty")&&!value.isNull("uncertainty"))status.append("\nRetained uncertainty: "+String.valueOf(value.opt("uncertainty")));
         }
-        void advance(){
-            if(running||closed||!active)return;running=true;continuing=true;proceed.setEnabled(false);
-            worker.execute(()->{try{
-                JSONObject value=request("inspect");
-                while(active&&!closed&&continuing&&!terminal(value)){
-                    value=request("advance");final JSONObject current=value;post(()->update(current));
-                }
-            }catch(Exception error){post(()->{if(active&&!closed)taskError(error);});}
-            finally{running=false;try{final JSONObject current=request("inspect");post(()->{update(current);if(active&&!closed&&current.optString("phase").equals("complete"))openCreatedFile(current.optJSONObject("targetFile"));});}
-                catch(Exception error){post(()->{if(active&&!closed)taskError(error);});}}
+        void open(boolean run){
+            if(!dialog.isShowing()){control.dismiss();visibleGeneration++;dialog.show();}
+            control.open(run);dispatch();
+        }
+        void close(){control.dismiss();dialog.dismiss();}
+        void inspectCreated(){
+            JSONObject target=latest.optJSONObject("targetFile");
+            if(target!=null&&latest.optBoolean("published"))showFile(target);
+            else if(latest.optBoolean("previewAvailable")){control.preview=true;dispatch();}
+        }
+        void showFile(JSONObject target){
+            long generation=visibleGeneration;
+            openCreatedFile(target,()->!closed&&creatorPane==this&&dialog.isShowing()&&visibleGeneration==generation);
+        }
+        void confirmCancel(){
+            AlertDialog confirmation=new AlertDialog.Builder(getContext()).setTitle("Cancel construction?")
+                .setMessage("An unpublished construction cannot continue after cancellation. A file already published will be kept.")
+                .setNegativeButton("Keep job",null).setPositiveButton("Cancel job",(d,w)->{
+                    if(closed||creatorPane!=this||!control.visible||terminal(latest))return;
+                    error=null;control.cancel();dispatch();
+                }).create();
+            childDialogs.add(confirmation);confirmation.setOnDismissListener(d->childDialogs.remove(confirmation));confirmation.show();
+        }
+        void dispatch(){
+            if(closed||creatorPane!=this)return;
+            if(!dialog.isShowing())control.dismiss();
+            String operation=control.next(terminal(latest));
+            update();
+            if(operation==null)return;
+            String candidateNamespace=latest.optString("namespace"),candidateRevision=latest.optString("revision");
+            long checkpoint=latest.optLong("sequence",-1),generation=visibleGeneration;
+            worker.execute(()->{
+                try{
+                    JSONObject value=request(operation);
+                    if("preview".equals(operation)){
+                        if(!candidateNamespace.equals(value.optString("namespace"))
+                            ||!candidateRevision.equals(value.optString("revision"))||!value.optBoolean("privateCandidate")
+                            ||!value.optBoolean("readOnly")||value.optBoolean("published"))
+                            throw new IOException("E_STALE: the unpublished candidate changed. Inspect the retained job again.");
+                    }else{
+                        long returned=value.getLong("sequence");
+                        if(returned<0||returned<checkpoint)
+                            throw new IOException("E_STALE: the retained construction checkpoint moved backwards.");
+                        if("advance".equals(operation)&&returned==checkpoint&&!terminal(value))
+                            throw new IOException("E_PENDING: the native construction checkpoint did not advance.");
+                    }
+                    main.post(()->complete(operation,value,null,generation));
+                }catch(Exception failure){main.post(()->complete(operation,null,failure,generation));}
             });
         }
-        void interrupt(boolean stop){
-            continuing=false;if(running)file.cancel();
-            worker.execute(()->{try{final JSONObject value=request(stop?"cancel":"inspect");post(()->{update(value);if(!stop&&active&&!closed)status.append("\nPaused at the last durable checkpoint. Continue preserves the exact sources and independent plan.");});}
-                catch(Exception error){post(()->taskError(error));}});
+        void complete(String operation,JSONObject value,Exception failure,long generation){
+            if(closed||creatorPane!=this||!control.settled(operation,failure!=null))return;
+            if(!dialog.isShowing())control.dismiss();
+            if(failure!=null){
+                error=String.valueOf(failure.getMessage());
+                dispatch();
+                return;
+            }
+            error=null;
+            if("preview".equals(operation)){
+                if(control.visible&&visibleGeneration==generation&&!control.cancellation)showFile(value);
+            }else{
+                latest=value;
+                if(control.visible&&visibleGeneration==generation&&control.driving&&!control.cancellation&&value.optBoolean("published")&&"complete".equals(value.optString("phase")))
+                    showFile(value.optJSONObject("targetFile"));
+            }
+            dispatch();
         }
     }
-    private void openCreatedFile(JSONObject target){
+    private void openCreatedFile(JSONObject target,java.util.function.BooleanSupplier visible){
         if(closed||target==null||!lifetime.retain())return;
         try{
             worker.execute(()->{
@@ -1010,7 +1131,7 @@ public final class PackageView extends View implements AutoCloseable {
                     JSONObject capability=new JSONObject(file.request(new JSONObject().put("method","nativeConstructedView").put("namespace",target.getString("namespace"))
                         .put("revision",target.getString("revision")).toString()));
                     if("K07".equals(capability.optString("profile"))){
-                        main.post(()->{if(!closed)Toast.makeText(getContext(),"The Identification Taxonomy is available to authorized native queries.",Toast.LENGTH_LONG).show();});return;
+                        main.post(()->{if(!closed&&visible.getAsBoolean())Toast.makeText(getContext(),"The Identification Taxonomy is available to authorized native queries.",Toast.LENGTH_LONG).show();});return;
                     }
                     java.io.File childPath=new java.io.File(capability.getString("path"));
                     String options=capability.getJSONObject("hostOptions").toString();
@@ -1018,8 +1139,11 @@ public final class PackageView extends View implements AutoCloseable {
                     created=file.hasEmbeddedLibrary()?NativePackage.openEmbedded(childPath,options,file.nexusLibrary()):
                         new NativePackage(childPath,options);
                     final NativePackage independent=created;
-                    handedOff=main.post(()->showCreatedFile(capability,independent));
-                }catch(Exception error){main.post(()->{if(!closed)taskError(error);});}
+                    handedOff=main.post(()->{
+                        if(!closed&&visible.getAsBoolean())showCreatedFile(capability,independent);
+                        else try{independent.close();}finally{lifetime.release();}
+                    });
+                }catch(Exception error){main.post(()->{if(!closed&&visible.getAsBoolean())taskError(error);});}
                 finally{if(!handedOff){try{if(created!=null)created.close();}finally{lifetime.release();}}}
             });
         }catch(java.util.concurrent.RejectedExecutionException error){lifetime.release();if(!closed)taskError(error);}
@@ -1600,7 +1724,7 @@ public final class PackageView extends View implements AutoCloseable {
                 bitmap=null;frameObserver=null;
                 for(AlertDialog child:new java.util.ArrayList<>(childDialogs))child.dismiss();
                 ForeignMemory.collect();if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close();
-                if(acquisitionPane!=null)acquisitionPane.close();removeCallbacks(advance);
+                if(acquisitionPane!=null)acquisitionPane.close();if(creatorPane!=null)creatorPane.close();removeCallbacks(advance);
             }finally{
                 try{file.cancel();}finally{
                     worker.execute(()->{try{audio.close();}finally{lifetime.release();}});
