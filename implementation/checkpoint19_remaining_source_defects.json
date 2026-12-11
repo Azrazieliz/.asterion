@@ -302,6 +302,15 @@
           "native/src/native_learning_cycle.rs",
           "native/src/native_nexus_corpus.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1516": {
+        "sourceAnchor": "6e8de59012f914fea3614ce78ded8929d941ba45",
+        "outcome": "Publishing each activated signed cursor simplifies duplicate canonical extent and workspace traversal by retaining the measured large body for its unchanged historical envelope. Exact canonical stream, byte identity, signatures and bounded accounting are preserved.",
+        "remaining": "Physical retained-prefix amplification remains. No corpus was ingested or qualified.",
+        "paths": [
+          "native/src/native_learning_cycle.rs",
+          "native/src/operative/mod.rs"
+        ]
       }
     },
     {
@@ -657,6 +666,17 @@
           "native/src/native_action_forms.rs",
           "asterion/web/studio.js",
           "native/android/src/org/asterion/runtime/NativeResultPane.java"
+        ]
+      },
+      "connectedSourceCorrections20261211_1516": {
+        "sourceAnchor": "6e8de59012f914fea3614ce78ded8929d941ba45",
+        "outcome": "Ordinary E01 opts into signed K01 measured clinical conditioning without a pre-existing plate or a hand-built semantic selector; it invokes the same learned drawing decoder. Ordinary full posed E01 drawing admits authorized K01 native linear opaque color with immutable signed face/material incidence across deformation.",
+        "remaining": "This is measured-raster construction source, not a claim of whole-anatomy/texture/clinical quality, Creator publishability or a benchmark result.",
+        "paths": [
+          "asterion/knowledge_character_semantic_publication.py",
+          "asterion/owned/visual_knowledge_native.py",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/illustration_character_mark_native.py"
         ]
       }
     },
@@ -1039,6 +1059,15 @@
           "native/src/native_creator_experience.rs",
           "native/src/native_experience.rs",
           "native/src/native_creator_source.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1516": {
+        "sourceAnchor": "6e8de59012f914fea3614ce78ded8929d941ba45",
+        "outcome": "Native cycle admission and later candidate-evidence opening authenticate the exact original pre-execution signed Creator assignment and consent settings, and recompute the actual family and disjoint protected split for ordinary direct Creator feedback instead of fabricating a task.",
+        "remaining": "Acquisition-backed digest-only outcome is excluded from learning; no actual file packages, learned parameters or training were delivered.",
+        "paths": [
+          "native/src/native_experience.rs",
+          "native/src/native_learning_cycle.rs"
         ]
       }
     },
@@ -1476,6 +1505,22 @@
           "asterion/owned/d18_projector_native.py",
           "asterion/owned/d18_projector_trial.py",
           "native/src/native_learning_observation.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1516": {
+        "sourceAnchor": "6e8de59012f914fea3614ce78ded8929d941ba45",
+        "outcome": "Normal D18 CompleteProduct validation now rejoins actual signed adverse refusal, repaired independent approval, historical old and new work and actual restored active service; it requires genuine separate reverse-dependent leased projector calls and unaffected retained rendering/audio. D20 performs same-journal physical deletion of a real ordinary dispatch row, retains the original no-change checkpoint witness and no longer credits all four cache deletions from bitmap measures alone.",
+        "remaining": "D18 still needs confirmed actual ordinary live affected coverage, including a real portable-projector workload, and empirical protected runs. D20 search-embedding deletion and applicable renderer compilation-cache witness remain source-open. Other checkpoint gates remain unchanged.",
+        "paths": [
+          "native/src/native_learning_d18_read.rs",
+          "native/src/native_learning_observation.rs",
+          "asterion/owned/d18_cutover_join.py",
+          "asterion/owned/d18_impact_gate.py",
+          "asterion/owned/wp04_g06_native_task.py",
+          "asterion/owned/d20_dispatch_cache.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/native_experiments.py"
         ]
       }
     }
@@ -2822,6 +2867,16 @@
     },
     "connectedSourceCorrections20261211_1509": {
       "sourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1516": {
+      "sourceAnchor": "6e8de59012f914fea3614ce78ded8929d941ba45",
       "sourceComplete": false,
       "partial": {
         "requirements": 82,
