@@ -1,7 +1,7 @@
 {
   "schema": "asterion.wp09.nexus-partner-dependencies/1",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
-  "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+  "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
   "partnerRepository": "Azrazieliz/AsterionNexus",
   "partnerBranch": "work/nexus-production-correction-20261206",
   "partnerObservedCommit": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
@@ -352,6 +352,11 @@
   },
   "connectedSourceCorrections20261211_1540": {
     "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1543": {
+    "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
     "mayAdvancePin": false,
     "finalPin": null
   }

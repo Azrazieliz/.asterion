@@ -349,6 +349,14 @@
           "native/src/native_learning_cycle.rs",
           "native/src/native_nexus_corpus.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1543": {
+        "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
+        "outcome": "The two ordinary still image consumers now stream admitted PNG from its exact checked package ranges instead of buffering the whole compressed input. The existing decoder preserves samples; source IHDR, work/output memory admissions, decoded dimensions and authenticated complete original tail are checked before exposing pixels. Authored raster and tail-failure cases remain unexecuted.",
+        "remaining": "The existing ordinary neutral JPEG decoder still buffers the complete compressed input after its current limits; the owned ranged JPEG route is not presumed display pixel-equivalent. No broader media group or runtime qualification is inferred.",
+        "paths": [
+          "native/src/neutral_view/media.rs"
+        ]
       }
     },
     {
@@ -3102,6 +3110,16 @@
         ],
         "annexA": [],
         "scope": "literal connected structural source only, unexecuted"
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1543": {
+      "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 72,
+        "annexA": 76
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+  "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -5068,6 +5068,32 @@
           "native/src/native_nexus_index_history.rs",
           "native/src/native_learning_cycle.rs",
           "native/src/native_nexus_corpus.rs"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1543": {
+    "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
+    "baseline": "2c12cb197a3160c58fa5d78035cf858f942e3afb",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Exact Rust source, merge ancestry and existing range/decoder references were inspected. No Rust compilation or authored native media regression was executed.",
+    "partial": {
+      "requirements": 82,
+      "architectureDecisions": 72,
+      "annexA": 76
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "The two ordinary still image consumers now stream admitted PNG from its exact checked package ranges instead of buffering the whole compressed input. The existing decoder preserves samples; source IHDR, work/output memory admissions, decoded dimensions and authenticated complete original tail are checked before exposing pixels. Authored raster and tail-failure cases remain unexecuted.",
+        "limit": "The existing ordinary neutral JPEG decoder still buffers the complete compressed input after its current limits; the owned ranged JPEG route is not presumed display pixel-equivalent. No broader media group or runtime qualification is inferred.",
+        "source": [
+          "native/src/neutral_view/media.rs"
         ]
       }
     ]
