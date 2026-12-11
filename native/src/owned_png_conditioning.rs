@@ -313,13 +313,25 @@ impl<'a,S:ImageByteSource> Inflate<'a,S>{
         if self.ended||out.is_empty(){return Ok(0);}
         loop{
             b.charge(0,c)?;self.refill(b,c)?;
-            let input=&self.buffer[self.used..self.filled];
+            // Bound both sides of each native inflate call, including an
+            // exceptionally wide row or a chunk with negligible expansion.
+            const QUANTUM:usize=8192;
+            let input_end=self.used+(self.filled-self.used).min(QUANTUM);
+            let input=&self.buffer[self.used..input_end];
+            let out_len=out.len().min(QUANTUM);
+            let admitted=u64::try_from(input.len())?.checked_mul(16)
+                .and_then(|n|n.checked_add((out_len as u64)*4+1)).ok_or("E_LIMIT: bounded PNG inflate work")?;
+            b.charge(admitted,c)?;
             let a=self.z.total_in();let z=self.z.total_out();
-            let status=self.z.decompress(input,out,if input.is_empty(){flate2::FlushDecompress::Finish}else{flate2::FlushDecompress::None})?;
+            // The input/output budget remains charged if the codec fails.
+            let status=self.z.decompress(input,&mut out[..out_len],if input.is_empty(){flate2::FlushDecompress::Finish}else{flate2::FlushDecompress::None})?;
             let consumed=usize::try_from(self.z.total_in()-a)?;
             let produced=usize::try_from(self.z.total_out()-z)?;
+            if consumed>input.len()||produced>out_len{return Err("E_INTEGRITY: PNG inflate exceeded admitted span".into());}
+            b.settle_admitted_work(admitted,u64::try_from(consumed)?*16+u64::try_from(produced)?*4+1)?;
             self.used=checked_add(self.used,consumed)?;
             if status==flate2::Status::StreamEnd{self.ended=true;}
+            b.charge(0,c)?;
             if produced!=0||self.ended{return Ok(produced);}
             if consumed==0{return Err("E_TRUNCATED: PNG deflate did not reach a complete stream".into());}
         }
@@ -570,7 +582,7 @@ pub(crate) fn visit_ordered_png_codes(source:&mut impl ImageByteSource,maximum:u
         let len=row_bytes(header.width,header.samples,header.depth)?;
         let scratch=u64::try_from(amount(len,2)?)?.checked_add(512<<10).ok_or("E_LIMIT: ordered PNG scanline workspace")?;
         b.reserve(scratch)?;
-        b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: ordered PNG inflate work")?,c)?;
+        // Each bounded deflate call accounts for its admitted input and output.
         let mut current=filled(len,0u8)?;let mut previous=filled(len,0u8)?;
         let bpp=checked_add(amount(header.samples,header.depth)?,7)?/8;
         let mut stream=Inflate::new(source)?;
@@ -612,7 +624,7 @@ pub(crate) fn decode_png_exact_tile(source:&mut impl ImageByteSource,maximum:usi
         let max_row=row_bytes(header.width,header.samples,header.depth)?;
         let scratch=u64::try_from(amount(max_row,2)?)?.checked_add(512<<10).ok_or("E_LIMIT: exact PNG scanline workspace")?;
         let reserved=retained.checked_add(scratch).ok_or("E_LIMIT: exact PNG tile workspace")?;
-        b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: exact PNG inflate work")?,c)?;
+        // Each bounded deflate call accounts for its admitted input and output.
         b.reserve(reserved)?;
         let decoded=(||->Result<Vec<[u16;4]>>{
             let mut tile=filled(count,[0u16;4])?;
@@ -696,7 +708,7 @@ pub(crate) fn decode_png_managed_projection(source:&mut impl ImageByteSource,max
         let scratch=[SCRATCH,65536,row,ScanlineProjection::allocation([ow,oh])?.checked_sub(retained).ok_or("E_LIMIT: PNG projection scratch")?]
             .into_iter().try_fold(0usize,checked_add)?;
         let reservation=u64::try_from(checked_add(retained,scratch)?)?;
-        b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: PNG compressed decoding work")?,c)?;
+        // Each bounded deflate call accounts for its admitted input and output.
         b.reserve(reservation)?;
         let image=construct(source,&header,[x,y,w,h],[ow,oh],grid,color,b,c);
         b.release(if image.is_ok(){u64::try_from(scratch)?}else{reservation});
@@ -830,6 +842,25 @@ mod future_tests{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<30);
         assert!(decode_png_conditioning(&raw,100,None,[1,1],&mut b,&c).is_err());
         assert!(b.work>0);assert_eq!(b.live_bytes,0);
+    }
+    #[test]
+    fn wide_subfiltered_row_keeps_predictor_and_original_codes_across_inflate_quanta()->Result<()>{
+        let width=4099usize;
+        let mut row=vec![1u8];
+        row.extend_from_slice(&[11,22,33,255]);
+        for _ in 1..width{row.extend_from_slice(&[1,2,3,0]);}
+        let raw=png(width as u32,1,8,6,0,&[],&row);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<30);
+        let sha=format!("{:x}",Sha256::digest(&raw));let mut count=0usize;
+        assert!(visit_ordered_png_codes(&mut SliceSource(&raw),width,[width as u64,1],&sha,&mut b,&c,
+            |x,y,rgba,_,_|{
+                assert_eq!((x,y),(count,0));count+=1;
+                let expected=[(11+x)as u8,(22+2*x)as u8,(33+3*x)as u8,255];
+                assert_eq!(rgba,expected.map(|v|u16::from(v)*257));
+                Ok(())
+            })?);
+        assert_eq!(count,width);assert_eq!(b.live_bytes,0);
+        Ok(())
     }
     #[test]
     fn large_constant_source_fits_small_decode_budget(){
