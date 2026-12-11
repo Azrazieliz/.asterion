@@ -65,8 +65,11 @@ def observation_program(namespace, plan, operations):
     functions = {**value_functions(), **tree_functions(), **resource_functions()}
     if modality == "geometry": functions.update(native_functions(namespace, plan, entries))
     if modality in ("image", "audio", "video"): functions.update(window_functions(plan["source_extent"]))
+    native_metadata = get(var("decoded_source"), "/native", {})
+    if modality == "video":
+        native_metadata = var("video_metadata")
     sample_source = record(handle=handle, sha256=get(var("read"), "/metadata/sha256"), mime=get(var("read"), "/metadata/mime"),
-        bytes=get(var("read"), "/metadata/size"), modality=const(modality), nativeMetadata=get(var("decoded_source"), "/native", {}),
+        bytes=get(var("read"), "/metadata/size"), modality=const(modality), nativeMetadata=native_metadata,
         decodedSourceSha256=get(var("decoded_source"), "/sourceSha256", None), embeddedImage=get(inputs, "/embeddedImage", None))
     actual_bytes = get(var("read"), "/bytes")
     if modality == "image":
@@ -94,6 +97,9 @@ def observation_program(namespace, plan, operations):
             **({"schedule":get(inputs, "/schedule", None)} if modality == "video" else {}),
             **({"sourceMime":get(var("read"), "/metadata/mime")} if modality == "text" else {}))), "/result") if modality not in ("audio", "video") else var("read")),
     ]
+    if modality == "video":
+        prefix.append(("video_metadata", call("video.evidence-metadata", get(var("decoded_source"), "/native"),
+            get(var("decoded_source"), "/metadataDigest"))))
     interpret = bind([
         ("selected", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("value", call("tree.decode", get(var("selected"), "/value"))),
@@ -108,13 +114,15 @@ def observation_program(namespace, plan, operations):
             ("count", call("observation.window-count", var("source"))),
             ("complete", require(compare("le", var("count"), const(plan["maximum_windows"])), const(True), "complete-source-observation-needs-admitted-window-frontier")),
         ])
+        clock = (get(var("window_value"), "/clock") if modality == "video" else
+            record(positions=get(var("decoded_source"), "/positions", None), durations=get(var("decoded_source"), "/durations", None)))
         observed = map_(range_(var("count")), "window", bind([
             ("window_value", branch(direct_image, call("image.window", handle, var("decoded_source"), var("window")),
                 call("observation.window", var("source"), var("window"))) if modality == "image" else
                 call(modality+".window", handle, var("decoded_source"), var("window"))),
-            ("selection", merge(get(var("window_value"), "/selection"), record(
-                sampleRate=get(var("decoded_source"), "/sampleRate", None), positions=get(var("decoded_source"), "/positions", None), durations=get(var("decoded_source"), "/durations", None),
-                nativeWindow=get(var("window_value"), "/native", None)))),
+            ("selection", merge(get(var("window_value"), "/selection"), merge(clock, record(
+                sampleRate=get(var("decoded_source"), "/sampleRate", None),
+                nativeWindow=get(var("window_value"), "/native", None))))),
             ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=record(source=sample_source, selection=var("selection"), objective=get(inputs, "/objective")))), "/result")),
             ("features", get(native_invocation(namespace, entries["features"], record(media=get(var("window_value"), "/tensor"))), "/result/outputs/context")),
             ("context", record(shape=const([1,plan["decoder_context_capacity"],plan["context_width"]]),

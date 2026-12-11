@@ -326,6 +326,11 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
             Some((origin,extent))
         },_=>return Err("E_TYPE: original video projection mode".into())
     };
+    let compact_clock=match program.get("clockWindowOnly"){
+        None|Some(Value::Bool(false))=>false,
+        Some(Value::Bool(true)) if program["mode"]=="window"=>true,
+        _=>return Err("E_TYPE: selected original clock requires an ordinary video window".into()),
+    };
     let mut values=Vec::<f32>::new();
     if let Some((_,extent))=window{
         let count=extent.iter().try_fold(1usize,|n,v|amount(n,*v))?;
@@ -383,16 +388,33 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         return Err("E_BUDGET: complete original loop displayed frame extent".into());
     }
     if total!=amount(amount(width as usize,height as usize)?,retained_count)?{return Err("E_INTEGRITY: original displayed video extent".into());}
-    b.reserve(u64::try_from(amount(frame_count,8192)?)?.checked_add(32768).ok_or("E_LIMIT: original video clocks")?)?;
-    let mut positions=Vec::with_capacity(frame_count);let mut durations=Vec::with_capacity(frame_count);let mut declared=Vec::with_capacity(frame_count);
+    // The full displayed clock is still authenticated. Conditioning only
+    // publishes the exact unpadded slice, avoiding a second source-sized JSON
+    // clock for every crop. Signed phase/loop and legacy queries keep all times.
+    let clock_span=if compact_clock{
+        let (origin,extent)=window.as_ref().ok_or("E_INVARIANT: compact original clock window")?;
+        if origin[1]>=frame_count{return Err("E_SCOPE: video window outside actual source clock".into());}
+        origin[1]..origin[1]+extent[1].min(frame_count-origin[1])
+    }else{0..frame_count};
+    b.reserve(u64::try_from(amount(clock_span.len(),8192)?)?.checked_add(32768).ok_or("E_LIMIT: original video clocks")?)?;
+    let mut positions=Vec::with_capacity(clock_span.len());let mut durations=Vec::with_capacity(clock_span.len());let mut declared=Vec::with_capacity(clock_span.len());
     let mut clock=Sha256::new();clock.update(b"asterion.original-video-clock/1\0");
     for(i,(time,duration))in clocks.iter().copied().enumerate(){
         b.charge(1,c)?;
         let actual=if i+1<frame_count{clocks[i+1].0.sub(time)?}else{duration.ok_or("E_CLOCK: final source frame has no duration")?};
         if actual.n<0||actual.n==0&&!zero_allowed{return Err("E_CLOCK: actual source display duration".into());}
-        for v in [time,actual]{clock.update(v.n.to_le_bytes());clock.update(v.d.to_le_bytes());}
-        if let Some(v)=duration{clock.update([1]);clock.update(v.n.to_le_bytes());clock.update(v.d.to_le_bytes());}else{clock.update([0]);}
-        positions.push(time.value()?);durations.push(actual.value()?);declared.push(duration.map(|v|v.value()).transpose()?.unwrap_or(Value::Null));
+        for v in [time,actual]{
+            i64::try_from(v.n)?;u64::try_from(v.d)?;
+            clock.update(v.n.to_le_bytes());clock.update(v.d.to_le_bytes());
+        }
+        if let Some(v)=duration{
+            i64::try_from(v.n)?;u64::try_from(v.d)?;
+            clock.update([1]);clock.update(v.n.to_le_bytes());clock.update(v.d.to_le_bytes());
+        }else{clock.update([0]);}
+        if clock_span.contains(&i){
+            positions.push(time.value()?);durations.push(actual.value()?);
+            declared.push(duration.map(|v|v.value()).transpose()?.unwrap_or(Value::Null));
+        }
     }
     let clock_digest=format!("{:x}",clock.finalize());
     let source_shape=json!([1,4,frame_count,height,width]);
@@ -401,6 +423,8 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         "conversion":if metadata["codec"]=="vp8"{"codec-yuv420-bt601-limited-to-rgba8"}else{"source-codec-raster-with-explicit-orientation"},
         "originalResourcePreserved":true,"canonicalRepresentationReplaced":false,"sourceShape":source_shape,
         "frameClockDigest":clock_digest,"implementation":"authenticated-range-video-frame-visiting"});
+    if compact_clock{native["clockWindow"]=json!({"firstFrame":clock_span.start,"frameCount":clock_span.len(),
+        "clockDigest":clock_digest,"digestCoversFullSource":true});}
     if let Some(span)=selection{native["retainedPixelWindow"]=json!({"start":span.start,"count":span.len()});}
     let frames=if let Some((origin,extent))=window{
         if (0..4).any(|i|origin[i]>=shape[i]){return Err("E_SCOPE: video window outside actual source".into());}

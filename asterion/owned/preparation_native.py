@@ -153,8 +153,11 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         if modality in ("image", "audio", "video"):
             source = merge(source, record(decodedSourceSha256=get(var("window"), "/sourceSha256"),
                 nativeMetadata=get(var("window"), "/native")))
-        source = merge(source, record(window=get(var("window"), "/selection"), windows=var("count"), paddingIsObserved=const(False),
-            clock=record(positions=get(var("decoded"), "/positions", None), durations=get(var("decoded"), "/durations", None), sampleRate=get(var("decoded"), "/sampleRate", None))))
+        clock = (get(var("window"), "/clock") if modality == "video" else
+            record(positions=get(var("decoded"), "/positions", None), durations=get(var("decoded"), "/durations", None),
+                sampleRate=get(var("decoded"), "/sampleRate", None)))
+        source = merge(source, record(window=get(var("window"), "/selection"), windows=var("count"),
+            paddingIsObserved=const(False), clock=clock))
     elif modality == "text":
         if tokenizer_operation is None or token_capacity is None or tokenizer is None:
             raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")

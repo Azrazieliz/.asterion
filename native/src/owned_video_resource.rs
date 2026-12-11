@@ -125,6 +125,29 @@ mod tests{
         q["alignment"]["terminalTime"]=serde_json::json!({"numerator":3,"denominator":5});
         q["expectedSourceSha256"]=serde_json::json!("0".repeat(64));
         assert!(condition(&q,&info,&mut budget(),read).is_err());
+
+        // The acquired evidence path gets an unpadded local clock without
+        // weakening the complete original commitment or legacy API.
+        let mut compact=serde_json::json!({"mode":"describe","track":1,
+            "maximumSourceBytes":65536,"maximumFrames":4,"maximumPixels":4,"maximumFramePixels":1,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
+        let full=condition(&compact,&info,&mut budget(),read)?;
+        assert_eq!(full["positions"].as_array().unwrap().len(),4);
+        compact["mode"]=serde_json::json!("window");
+        compact["origin"]=serde_json::json!([0,3,0,0]);compact["conditioningExtent"]=serde_json::json!([4,2,1,1]);
+        compact["clockWindowOnly"]=Value::Bool(true);
+        let clipped=condition(&compact,&info,&mut budget(),read)?;
+        assert_eq!(clipped["positions"],serde_json::json!([full["positions"][3]]));
+        assert_eq!(clipped["durations"],serde_json::json!([full["durations"][3]]));
+        assert_eq!(clipped["native"]["declaredDurations"],serde_json::json!([full["native"]["declaredDurations"][3]]));
+        assert_eq!(clipped["native"]["frameClockDigest"],full["native"]["frameClockDigest"]);
+        assert_eq!(clipped["native"]["clockWindow"],serde_json::json!({"firstFrame":3,"frameCount":1,
+            "clockDigest":full["native"]["frameClockDigest"],"digestCoversFullSource":true}));
+        assert_eq!(clipped["native"]["conditioning"]["validExtent"],serde_json::json!([4,1,1,1]));
+        compact["clockWindowOnly"]=Value::Bool(false);
+        let legacy=condition(&compact,&info,&mut budget(),read)?;
+        assert_eq!(legacy["positions"],full["positions"]);
+        assert!(legacy["native"].get("clockWindow").is_none());
         Ok(())
     }
 
