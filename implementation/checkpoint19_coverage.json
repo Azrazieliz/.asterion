@@ -8197,6 +8197,13 @@
         "runtimeVerified": false,
         "connected": "Native learning promotion now retains and rebinds unchanged plain local JPEG decode only after its current ordinary signed descriptor and full actual bytes are reauthenticated; timestamped, constructed and other revision-dependent media remain separate.",
         "remaining": "Complete controlled projector regression, all affected/unaffected cache classes and historical active-head rollback remain open."
+      },
+      "connectedSourceCorrections20261211_1509": {
+        "sourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
+        "sourceComplete": false,
+        "runtimeVerified": false,
+        "connected": "Actual protected unsafe/repaired projector branches and independently paired measured speed source; separately authorized current-head standalone atomic operative restore with preserved native history.",
+        "remaining": "Normal CompleteProduct repaired release and exact active/history/rollback service, reverse-dependent bounded cohorts and other exact actions must still join."
       }
     },
     {
@@ -22176,6 +22183,22 @@
         "ASRC-012",
         "ASRC-013"
       ]
+    },
+    "connectedSourceCorrections20261211_1509": {
+      "sourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
     }
   },
   "last_remote_preservation": {
@@ -22954,7 +22977,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+    "reviewedSourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -23146,6 +23169,16 @@
       "closedWorkedSource": [
         "D17@619"
       ],
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1509": {
+      "sourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },

@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+  "sourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4683,6 +4683,68 @@
           "asterion/owned/full_product_validation.py",
           "asterion/owned/native_experiments.py",
           "asterion/owned/d17_released_work.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1509": {
+    "sourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
+    "baseline": "0f1f3f1a047f7c5adb375bf679cc68a23760277c",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Five changed Python, one Java and one JavaScript source passed syntax-only inspection; exact native sources and Git ancestry reviewed without compilation or executing authored tests.",
+    "partial": {
+      "requirements": 82,
+      "architectureDecisions": 75,
+      "annexA": 77
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "An actual signed page slice now uses one exact bounded same-exclusive-lock storage census for immutable staged page, exact retry ownership and signed cursor save, without reenumerating concurrently or trusting size across processes.",
+        "limit": "Full accumulated signed page-roster/history scale and complete corpus qualification remain separate.",
+        "source": [
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_nexus_corpus.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "The actual E04 finite GLB export admits its already implemented ordinary LINEAR component-scale lane, with existing independent clock/curve/ownership checks. Ordinary retained-result UI can now invoke the signed learned feature localizer without dilating the exact original correction disk or changing raw authority.",
+        "limit": "Actual authored source admission only, not empirical complete Motion/appearance/creativity evaluation.",
+        "source": [
+          "native/src/owned_codec.rs",
+          "native/src/native_action_forms.rs",
+          "asterion/web/studio.js",
+          "native/android/src/org/asterion/runtime/NativeResultPane.java"
+        ]
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "Acquisition-backed Creator can retain exact consented derived results as digest-only operational audit through authenticated underlying signed original occurrences, without misidentifying a prepared sample digest as physical original or granting learning consent.",
+        "limit": "No new learning input from acquired audit outcomes, no live acquisition or file published; broader cross-derivative authority remains open.",
+        "source": [
+          "native/src/native_creator_experience.rs",
+          "native/src/native_experience.rs",
+          "native/src/native_creator_source.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "D18 source now produces actual detached unsafe and repaired signed native projector forks with independently measured low-residual position failure, protected native adverse release refusal and actual repaired normal/fallback branch comparisons. Native sealed paired cases distinguish both arms and require actual normalized counterbalanced measured speed. A separately granted standalone current-head CAS restores exact old operative roots in a fresh revision and retains prior replay.",
+        "limit": "Full normal D18 composition must still bind actual reviewed repaired release, historical replay and restored service, plus complete reverse dependency/affected and unaffected ordinary witnesses. No empirical claim.",
+        "source": [
+          "native/src/native_learning_rollback.rs",
+          "native/src/native_learning_cycle.rs",
+          "asterion/owned/experiment_authority.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/d18_projector_native.py",
+          "asterion/owned/d18_projector_trial.py",
+          "native/src/native_learning_observation.rs"
         ]
       }
     ]
