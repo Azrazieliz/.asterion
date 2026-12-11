@@ -22210,7 +22210,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "18469ac3fa9185174862e5a614a118a4cc49255b",
+    "reviewedSourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22263,6 +22263,12 @@
       "anchor": "1badab29c50f2cdce29a0ca175bee40ebb86f6ee",
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "sourceComplete": false
+    },
+    "corpusScaleContinuation20261211": {
+      "sourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
+      "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "scope": "Exact E08 consumed-window journal, optimizer evidence delta batching, ordinary WAV, G11 recognition and voice parity, Android document navigation.",
+      "finalSourceComplete": false
     }
   },
   "wp04": {

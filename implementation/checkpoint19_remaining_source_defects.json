@@ -55,6 +55,9 @@
       "wp09": "Bounded audited paths include original PNG/JPEG/WebP/GIF/BMP/TIFF stills, admitted audio, video, APNG and scheduled archives. E05/E06, ordinary/calibrated K06, and signed E04 phase, loop and sparse temporal-flow callers are connected to bounded range reads. Remaining connected decoder allocation and producer–consumer verification stays source-open; no unrequired formats added and no execution claimed. Exact row-major region measurement avoids repeated full PNG and baseline JPEG raster decoding. MP4 audio authenticates size authority before the native dependency can allocate packet buffers.",
       "wp09CurrentSourceAdvances": [
         "Ordered exact WebP/TIFF measurements, bounded PNG inflates, streamed GIF LZW and virtual original-range APNG, with metered presentation copies."
+      ],
+      "wp09CorpusScaleContinuation": [
+        "ASRC-007: ordinary PCM/float32 WAV directly writes a single budgeted planar output; source-byte conversion now unwinds on failure."
       ]
     },
     {
@@ -275,6 +278,10 @@
         "Resolved reads cannot substitute the replay address, exact producer revision or record kind; D28 independently reads the real equipment/material supporting native record.",
         "Native best-valid selection of one retained same-canvas technical restoration requires exact owner policy and separately signed independent fidelity proof; raw is immutable and retained on ties or absent improvement.",
         "Authorized exact grouped fit carrier optionally guides E08 pregraph comparison work without changing canonical order, pruning candidates, or asserting identity. Separate calibration remains unqualified."
+      ],
+      "wp09CorpusScaleContinuation": [
+        "ASRC-012: resident and streamed optimizer paths accumulate exact lineage deltas and fold them into compatible checkpoint provenance once per invocation.",
+        "ASRC-012/013: record only E08 corpus occurrences covered by committed optimizer cursors and bind immutable page chain and latest numerical checkpoint in the same signed job state."
       ]
     },
     {
@@ -375,6 +382,10 @@
         "Fresh E01/E02 standalone PNG independently reopens every decoded RGBA sample, exact actual artifact authority and ordinary native raster digest.",
         "Fresh standalone K06 Motion traces use exact clocks and actual native positions and rates against separately frozen held-out observations. No continuous mechanics claim.",
         "Fresh independently opened K07 machine authority serves actual taxonomy family traversal and authorized CH collection pages, checked against separately frozen exact scope."
+      ],
+      "wp09CorpusScaleContinuation": [
+        "ASRC-013: independently recompute exact groups of correlated native E08 regions and verify every member's cue authority before comparing held-out masks.",
+        "ASRC-013: independently reopen signed G11 E06 WAV and FLAC and compare every PCM24 sample with the actual retained native realization."
       ]
     }
   ],
@@ -788,7 +799,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "18469ac3fa9185174862e5a614a118a4cc49255b",
+    "reviewedSourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -1514,6 +1525,12 @@
       "outstanding": [],
       "complete": false,
       "verifiedEmpirically": false
+    },
+    "corpusScaleContinuation20261211": {
+      "sourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
+      "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "scope": "Exact E08 consumed-window journal, optimizer evidence delta batching, ordinary WAV, G11 recognition and voice parity, Android document navigation.",
+      "finalSourceComplete": false
     }
   },
   "wp04LatestParallelSource": {

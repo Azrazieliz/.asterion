@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "44bc354e21cf4400520541af24f8cecc6d9d06d3",
+  "sourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3190,6 +3190,26 @@
         "18469ac3fa9185174862e5a614a118a4cc49255b",
         "Bind G11 Creator succession to its actual separately authorized D23 evidence [skip ci]"
       ]
+    ]
+  },
+  "corpusScaleContinuation20261211": {
+    "sourceAnchor": "9d153bb391d82a57f47a69653a470d3d963504a5",
+    "checkpointBefore": "492bc924bf96977fdb02f9cf03111c6e503d9ee3",
+    "phase": "strictly-code-only",
+    "qualificationPerformed": false,
+    "commits": {
+      "9e0d496611805251a70960a5354bec4faf0c6b9f": "Android NativeTextPane and NativeEditorialPane preserve independent document and outline cursors and validate the native reply.",
+      "6219d123aa7aae6d473bf67caaa9fb7bb348cd37": "ASRC-007: ordinary PCM/float32 WAV directly writes a single budgeted planar output; source-byte conversion now unwinds on failure.",
+      "8afe41317e9c93c2ac258981c43ee02c9b8ba287": "ASRC-013: independently recompute exact groups of correlated native E08 regions and verify every member's cue authority before comparing held-out masks.",
+      "81c30771cdaf770863ab403219088cd0f9118e96": "ASRC-012: resident and streamed optimizer paths accumulate exact lineage deltas and fold them into compatible checkpoint provenance once per invocation.",
+      "d43fa7b513bb825e78b6d6d5f5b5e111390531e3": "ASRC-013: independently reopen signed G11 E06 WAV and FLAC and compare every PCM24 sample with the actual retained native realization.",
+      "9d153bb391d82a57f47a69653a470d3d963504a5": "ASRC-012/013: record only E08 corpus occurrences covered by committed optimizer cursors and bind immutable page chain and latest numerical checkpoint in the same signed job state."
+    },
+    "remaining": [
+      "Full accumulated per-parameter evidence is still serialized once per optimizer checkpoint. Legacy exact evidence arrays remain supported; compact shared persistent references and a bounded indexed journal accounting design remain to be implemented.",
+      "The E08 journal is a private source path. Bind the exact signed acquired job and independently verified disjointness to the final Creator revision, separate proposal/fitting-only inputs from optimizer occurrences, and connect it to acquired G11. Legacy suffix-only histories do not prove full membership. No second pass over originals is required for this future membership scan.",
+      "WAV correction is limited to the ordinary non-float64 route; compressed decoder allocations and remaining original-media producer/consumer obligations remain open.",
+      "Native grouped E08 and PCM parity are technical observations, not recognition or vocal/artistic quality. Remaining D/G coverage and all empirical device qualification stay open."
     ]
   }
 }
