@@ -236,7 +236,11 @@ def execute(runner, role, step, results, artifacts, deadline):
             return ({"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
                 "creatorActive":False,"ordinaryReadOnlyOpening":True,"identificationObservation":observed},
                 {"operation":kind,"source":capture,"actualNativeDispatch":True,"invocations":receipts})
-        calls=(multi[2].requests(operation,revision) if multi else
+        clinical = desired_profile == "K01" and "clinical" in operation
+        if clinical:
+            from .g11_character_clinical import requests as clinical_requests, capture as capture_clinical
+        calls=(clinical_requests(operation,namespace,revision) if clinical else
+               multi[2].requests(operation,revision) if multi else
                g11_clean_taxonomy.requests(operation,revision) if desired_profile=="K07"
                else {"operate":create_request(operation,revision)})
         if len(calls)>runner.grant.maximum_steps:
@@ -264,8 +268,12 @@ def execute(runner, role, step, results, artifacts, deadline):
                 if (observation.get("actualNativeDispatch") is not True or observation.get("nativeOperation")!=operation["operation"]
                         or observation.get("sourceNamespace")!=namespace or observation.get("sourceRevision")!=revision):
                     _fail("Clean use must observe an ordinary native dispatch from the exact published file")
+                clinical_proof = None
                 if desired_profile=="K01":
                     observed_output={"characterObservation":g11_clean_character.capture_character(dispatched["result"],operation,runner.budget,namespace,revision)}
+                    if clinical:
+                        observed_output["clinicalObservation"],clinical_proof=capture_clinical(
+                            trial.native_state["steps"],operation["clinical"],runner,role,artifacts,namespace,revision)
                 elif desired_profile=="K04":
                     observed_output={"styleObservation":g11_clean_style.capture_style(dispatched["result"],operation,runner.budget)}
                 elif desired_profile=="K05":
@@ -298,6 +306,8 @@ def execute(runner, role, step, results, artifacts, deadline):
                     "resultDigest":observation["resultDigest"],"actualNativeDispatch":True,
                     "nativeReceipt":observation["nativeReceipt"],"nativeBudget":observation["nativeBudget"],
                     "wallNanoseconds":observation["wallNanoseconds"]}
+                if clinical_proof is not None:
+                    proof["clinicalInvocations"]=clinical_proof
                 return result,proof
 
 

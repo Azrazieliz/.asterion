@@ -45,7 +45,8 @@ def validate_step(step, capture, producer):
             or step["created"] != {"observedStep": capture, "pointer": ""}):
         _fail("Clean Character selects only its independently captured Creator output")
     scope = step["character"]
-    if (not isinstance(scope, dict) or set(scope) != {"operation", "inputs", "rays", "maximumVertices", "maximumTriangles"}
+    if (not isinstance(scope, dict) or set(scope) not in ({"operation", "inputs", "rays", "maximumVertices", "maximumTriangles"},
+                {"operation", "inputs", "rays", "maximumVertices", "maximumTriangles", "clinical"})
             or scope["operation"] != OPERATION
             or any(type(scope[key]) is not int or not 1 <= scope[key] <= 2**31 - 1
                    for key in ("maximumVertices", "maximumTriangles"))):
@@ -66,12 +67,16 @@ def validate_step(step, capture, producer):
         if key in unique:
             _fail("The same directed ray cannot count as two independent observations")
         unique.add(key)
+    if "clinical" in scope:
+        from .g11_character_clinical import validate_scope
+        validate_scope(scope["clinical"], inputs["mesh"])
     return scope
 
 
 def validate_truth(truth, frozen, scope):
     truth = truth.get(TRUTH) if isinstance(truth, dict) else None
-    if (not isinstance(truth, dict) or set(truth) != {"evidence", "frame", "units", "constructionOriginals", "rays"}
+    if (not isinstance(truth, dict) or set(truth) != ({"evidence", "frame", "units", "constructionOriginals", "rays"}
+                | ({"clinical"} if "clinical" in scope else set()))
             or not frozen.get("evidence") or truth["evidence"] != frozen["evidence"]
             or not _token(truth["frame"]) or truth["units"] != "m"):
         _fail("Clean Character needs independently frozen actual metric surface authority")
@@ -99,6 +104,9 @@ def validate_truth(truth, frozen, scope):
         positives += 1
     if positives < 2 or not clear or len(originals) < 2:
         _fail("Surface qualification needs positive and clear rays from at least two held-out originals")
+    if "clinical" in scope:
+        from .g11_character_clinical import validate_truth as validate_clinical_truth
+        validate_clinical_truth(truth["clinical"], scope["clinical"], construction)
     return truth
 
 
@@ -212,5 +220,11 @@ def observe_retained(outcome, route, budget):
         if (hit is None) != (bounds is None) or (hit is not None
                 and not _number(bounds[0]) <= _hit_ratio(hit) <= _number(bounds[1])):
             _fail("Actual K01 first surface or clear-space observation differs from independent held-out evidence")
+    extra = {}
+    if "clinical" in scope:
+        from .g11_character_clinical import observe_retained as observe_clinical_retained
+        extra = {"independentClinicalLandmark": observe_clinical_retained(
+            outcome, scope["clinical"], truth["clinical"], result.get("clinicalObservation"),
+            proof.get("clinicalInvocations"), route["namespace"], revision, budget)}
     return {**result, "dispatch": proof, "independentEditableSurfaceEstablished": True,
-            "completeCharacterIdentityOrAnatomyEstablished": False}
+            "completeCharacterIdentityOrAnatomyEstablished": False, **extra}

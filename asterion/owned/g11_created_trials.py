@@ -121,6 +121,8 @@ def frozen_route(request, frozen, *, truth=None):
         elif key=="motion":
             sealed["motionTruth"]=g11_clean_motion.validate_truth(truth,frozen,operation)
         elif key=="character":
+            if "clinical" in operation and operation["clinical"]["artifact"] == route["artifact"]:
+                _fail("Independent clinical export and created package must have distinct physical output identities")
             sealed["characterTruth"]=g11_clean_character.validate_truth(truth,frozen,operation)
         elif key=="methodology":
             sealed["methodologyTruth"]=g11_clean_methodology.validate_truth(truth,frozen,operation)
