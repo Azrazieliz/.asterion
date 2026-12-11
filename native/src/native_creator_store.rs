@@ -381,6 +381,7 @@ impl NativeSession{
 
     pub(super) fn creator_materialize(&self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         self.creator_check_evidence_grants(configuration,state,b)?;
+        self.creator_revalidate_acquired_handoff(state,b,cancel)?;
         let target=target(configuration,&state["request"])?;let native=&state["native"];
         let namespace=NamespaceId::from_str(operative::field(target,"namespace")?)?;let profile=Profile::parse(operative::field(&state["request"],"derivative")?)?;
         if native["namespace"]!=namespace.to_string()||native["derivative"]!=profile.to_string()||native["portableClosure"]!=true{
@@ -520,6 +521,7 @@ impl NativeSession{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native Creator promotion cancelled".into());}
         b.charge(6_400_000u64.checked_mul(reader.manifest().signatures.len()as u64).ok_or("E_LIMIT: publication signature work")?,0)?;
         self.trust.authorize(reader.manifest())?;
+        self.creator_revalidate_acquired_handoff(state,b,cancel)?;
         // A large staged copy and signature verification may span expiry.
         // Leave the canonical target untouched if the grant lapsed.
         self.creator_check_evidence_grants(configuration,state,b)?;

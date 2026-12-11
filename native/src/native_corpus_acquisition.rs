@@ -143,6 +143,23 @@ fn selected_source_roots(reference:&Value,result:&Value,b:&mut Budget<'_>)->Resu
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum RetainedCorpusUse { LiveOriginals, AssembledCandidate }
 
+fn exact_creator_acquisition_handoff(state:&Value,creator:&Value,job:&str,b:&mut Budget<'_>)->Result<()>{
+    let request=&state["request"];let consumer=&creator["request"];let receipt=&creator["productionReceipt"];
+    let extent=crate::native_program::value_bytes(&consumer["objective"],b.limits.memory_bytes,0)?
+        .checked_add(crate::native_program::value_bytes(&request["constructionObjective"],b.limits.memory_bytes,0)?)
+        .ok_or("E_LIMIT: exact acquired construction objective comparison")?;
+    b.charge(extent.div_ceil(16)+1,0)?;
+    if state["phase"]!="complete"||consumer["acquisitionJob"]!=job||receipt["acquisitionJob"]!=job||
+        receipt["requestDigest"]!=state["requestDigest"]||state["requestDigest"].as_str().is_none_or(|digest|Digest::from_str(digest).is_err())||
+        consumer["expectedAcquisitionRequest"].as_str().is_some_and(|expected|state["requestDigest"]!=expected)||
+        request["namespace"]!=consumer["objective"]["namespace"]||request["identity"]!=consumer["identity"]||
+        request["derivative"]!=consumer["derivative"]||request["mode"]!=consumer["mode"]||
+        request["constructionObjective"]!=consumer["objective"]{
+        return Err("E_STALE: acquired construction no longer matches the complete signed job used by Creator".into());
+    }
+    Ok(())
+}
+
 fn admitted_portable_corpus_candidate(state:&Value)->Result<()>{
     let request=&state["request"];let native=&state["candidate"];let closure=&native["architectureAcquisition"];
     if state["phase"]!="complete"||native["portableClosure"]!=true||
@@ -949,6 +966,30 @@ impl NativeSession{
         }Ok(Value::Object(parents))
     }
 
+    /// Revalidate the exact acquisition-to-Creator handoff before creating
+    /// new bytes or publishing them. Read only the signed job and the
+    /// existing bounded original metadata checks; do not rebuild or train.
+    pub(in crate::native_session) fn creator_revalidate_acquired_handoff(&self,creator:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let Some(job)=creator["request"]["acquisitionJob"].as_str()else{return Ok(());};
+        let configuration=self.corpus_configuration()?;
+        let work=Work::open(&configuration,job,false)?;
+        let state=work.load(self.source.namespace(),&self.trust,b)?.ok_or("E_UNAVAILABLE: actual completed acquisition handoff")?;
+        if state["schema"]!="asterion.native-corpus-acquisition/1"||state["id"]!=job||
+            state["baseline"]!=self.source.revision()||state["scope"]!=authority_scope(&configuration)?{
+            return Err("E_REBASE_REQUIRED: acquired construction publication requires the exact opening host scope".into());
+        }
+        let bytes=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(&configuration,b.limits.memory_bytes,0)?)
+            .ok_or("E_LIMIT: exact retained acquisition authority workspace")?;
+        let _held=self.reserve_external(bytes)?;
+        let available=b.limits.memory_bytes.checked_sub(bytes).ok_or("E_RESOURCE_EXHAUSTED: exact retained acquisition authority workspace")?;
+        b.with_memory_cap(available,|b|{
+            exact_creator_acquisition_handoff(&state,creator,job,b)?;
+            self.revalidate_ordinary_corpus_sources(&configuration,&state,RetainedCorpusUse::AssembledCandidate,b,cancel)?;
+            self.revalidate_character_metric_ports(&configuration,&state,b,cancel)
+        })
+    }
+
     /// Private semantic check for an opaque opening-host Creator action.
     /// No job locator, objective, digest or opening grant is added to the
     /// outward acquisition or Creator form payload.
@@ -1289,6 +1330,24 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn acquired_creator_publication_cannot_drift_to_a_different_completed_job_or_objective(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let digest="ab".repeat(32);
+        let objective=json!({"namespace":"owner","identity":"voice","constraints":{"native":true}});
+        let mut acquired=json!({"phase":"complete","requestDigest":digest,"request":{"namespace":"owner","identity":"voice",
+            "mode":"reconstruction","derivative":"E06","constructionObjective":objective}});
+        let mut creator=json!({"request":{"acquisitionJob":"exact","identity":"voice","mode":"reconstruction",
+            "derivative":"E06","objective":objective},"productionReceipt":{"acquisitionJob":"exact","requestDigest":digest}});
+        assert!(exact_creator_acquisition_handoff(&acquired,&creator,"exact",&mut b).is_ok());
+        acquired["request"]["constructionObjective"]["constraints"]["native"]=json!(false);
+        assert!(exact_creator_acquisition_handoff(&acquired,&creator,"exact",&mut b).is_err());
+        acquired["request"]["constructionObjective"]=objective;
+        creator["productionReceipt"]["acquisitionJob"]=json!("other");
+        assert!(exact_creator_acquisition_handoff(&acquired,&creator,"exact",&mut b).is_err());
+        creator["productionReceipt"]["acquisitionJob"]=json!("exact");
+        creator["productionReceipt"]["requestDigest"]=json!("cd".repeat(32));
+        assert!(exact_creator_acquisition_handoff(&acquired,&creator,"exact",&mut b).is_err());
+    }
     #[test]fn acquisition_lifecycle_preserves_old_checkpoints_and_distinguishes_pause_from_completion(){
         let mut state=json!({"phase":"acquisition","acquisitionCheckpoint":{"step":19},"sequence":6});
         assert_eq!(acquisition_status(&state).unwrap(),"active");
