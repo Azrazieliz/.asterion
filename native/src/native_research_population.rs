@@ -17,15 +17,55 @@ fn child_request(state:&Value,op:&str,sequence:Option<u64>)->Value{
     q
 }
 
+fn review_pending(actual:&Value)->bool{
+    actual["phase"]=="review"&&(actual["proposalDigest"].as_str().is_none()||actual["recoveryRequiresReplan"]==true)
+}
+
+// Only the signed parent's active exact child can be put aside. Keep a live
+// recovery reference, not an accepted roster or a statement of absent media.
+fn defer_child(state:&mut Value,actual:&Value,reason:&str,b:&mut Budget<'_>)->Result<()>{
+    if state["active"]["run"]!=actual["run"]||actual["sequence"].as_u64().is_none(){
+        return Err("E_INTEGRITY: exact population child deferral".into());
+    }
+    let mut entry=state["active"].clone();
+    entry["phase"]=actual["phase"].clone();
+    entry["sequence"]=actual["sequence"].clone();
+    entry["reason"]=json!(reason);
+    entry["retryable"]=json!(actual["phase"]!="cancelled");
+    if state["deferred"].is_null(){state["deferred"]=json!([]);}
+    let prior=array(state,"deferred",65_536)?;
+    b.charge(u64::try_from(prior.len())?,0)?;
+    if prior.iter().any(|row|row["run"]==entry["run"]){
+        return Err("E_INTEGRITY: duplicate deferred population child".into());
+    }
+    append(state,"deferred",entry)?;
+    state["active"]=Value::Null;
+    Ok(())
+}
+
 impl NativeSession{
+    fn population_child_report(&mut self,c:&Value,state:&Value,allow_start:bool,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let run=label(&state["active"],"run",128)?;
+        let root=std::path::Path::new(operative::field(c,"journal")?).join(&run).join("CURRENT");
+        let operation=if allow_start&&!root.try_exists()?{"start"}else{"inspect"};
+        let actual=self.research(&child_request(state,operation,None),b,cancel.clone())?;
+        if actual["protocol"]!="asterion.native-research/1"||actual["run"]!=run||
+            actual["producerRevision"]!=state["baseline"]||actual["objective"]["seriesScope"]!=state["active"]["series"]||
+            actual["objective"]["mode"]!="update-characters"||actual["objective"]["locale"]!=state["locale"]{
+            return Err("E_INTEGRITY: exact population child report".into());
+        }
+        Ok(actual)
+    }
+
     pub(super) fn research_population(&mut self,c:&Value,q:&Value,id:&str,op:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if c["populationResearchGrant"]!=true||!id.starts_with("research-population-")||
             id=="research-population-"||!matches!(op,"populationStart"|"populationInspect"|"populationReviewList"|
-                "populationAdvance"|"populationPause"|"populationResume"|"populationCancel"){
+                "populationAdvance"|"populationPause"|"populationResume"|"populationCancel"|
+                "populationDefer"|"populationDeferredList"|"populationRequeue"){
             return Err("E_PERMISSION: independently scoped native series population grant required".into());
         }
         let max=positive(c,"maximumPopulationSeries",65_536)?;
-        let read_only=matches!(op,"populationInspect"|"populationReviewList");
+        let read_only=matches!(op,"populationInspect"|"populationReviewList"|"populationDeferredList");
         let work=Work::open(c,id,!read_only)?;
         let pin=scope(self,c)?;
         let mut state=if let Some(saved)=work.load(self.source.namespace(),&self.trust,b)?{
@@ -39,7 +79,7 @@ impl NativeSession{
             let maximum=positive(q,"maximumSeries",max)?;
             json!({"protocol":PROTOCOL,"id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":pin,
                 "sequence":0,"locale":locale,"maximumSeries":maximum,"phase":"active","after":null,"noMorePages":false,
-                "catalogCount":null,"enumerated":0,"retiredSkipped":0,"pendingSeries":[],"active":null,"reviewReady":[]})
+                "catalogCount":null,"enumerated":0,"retiredSkipped":0,"pendingSeries":[],"active":null,"reviewReady":[],"deferred":[]})
         };
         let sequence=state["sequence"].as_u64().ok_or("E_INTEGRITY: population sequence")?;
         if !read_only&&op!="populationStart"&&q["expectedSequence"].as_u64()!=Some(sequence){
@@ -62,6 +102,36 @@ impl NativeSession{
             "populationResume"=>if state["phase"]=="paused"{state["phase"]=json!("active");changed=true;},
             "populationCancel"=>if matches!(state["phase"].as_str(),Some("active"|"paused")){
                 state["phase"]=json!("cancelled");changed=true;
+            },
+            "populationDefer"=>{
+                if !matches!(state["phase"].as_str(),Some("active"|"paused"))||state["active"].is_null()||
+                    q["childRun"]!=state["active"]["run"]{
+                    return Err("E_SCOPE: deferral must select the exact active series child".into());
+                }
+                let actual=b.with_memory_cap(remaining,|b|self.population_child_report(c,&state,false,b,cancel))?;
+                if q["expectedChildSequence"].as_u64().is_none()||q["expectedChildSequence"]!=actual["sequence"]{
+                    return Err("E_CONFLICT: inspect the latest native child before deferral".into());
+                }
+                if !matches!(actual["phase"].as_str(),Some("investigating"|"awaiting-host"|"cancelled"))&&!review_pending(&actual){
+                    return Err("E_STATE: owner review or admission cannot be deferred as a transport failure".into());
+                }
+                defer_child(&mut state,&actual,"explicit-defer",b)?;
+                changed=true;
+            },
+            "populationRequeue"=>{
+                if !matches!(state["phase"].as_str(),Some("active"|"catalog-frontier-exhausted"|"bounded-frontier"))||!state["active"].is_null(){
+                    return Err("E_STATE: requeue needs an idle authorized population frontier".into());
+                }
+                let run=label(q,"childRun",128)?;
+                let saved=state["deferred"].as_array_mut().ok_or("E_UNAVAILABLE: no unresolved population child")?;
+                b.charge(u64::try_from(saved.len())?,0)?;
+                let index=saved.iter().position(|row|row["run"]==run).ok_or("E_SCOPE: exact deferred child is not in this run")?;
+                if saved[index]["retryable"]!=true{return Err("E_STATE: cancelled child cannot be restarted by the parent".into());}
+                let entry=saved.remove(index);
+                // Reopen the same signed child, with the original immutable
+                // series selection. This transition has no host side effect.
+                state["active"]=json!({"run":entry["run"],"series":entry["series"],"entryDigest":entry["entryDigest"]});
+                state["phase"]=json!("active");changed=true;
             },
             "populationAdvance"=>{
                 if state["phase"]!="active"{return Err("E_STATE: inactive population cannot advance".into());}
@@ -110,24 +180,20 @@ impl NativeSession{
                         changed=true;
                     }
                 }else{
-                    let run=label(&state["active"],"run",128)?;
-                    let root=std::path::Path::new(operative::field(c,"journal")?).join(&run).join("CURRENT");
-                    let request=child_request(&state,if root.try_exists()?{"inspect"}else{"start"},None);
-                    let actual=b.with_memory_cap(remaining,|b|self.research(&request,b,cancel.clone()))?;
-                    if actual["protocol"]!="asterion.native-research/1"||actual["run"]!=run||
-                        actual["producerRevision"]!=state["baseline"]||actual["objective"]["seriesScope"]!=state["active"]["series"]||
-                        actual["objective"]["mode"]!="update-characters"||actual["objective"]["locale"]!=state["locale"]{
-                        return Err("E_INTEGRITY: exact population child report".into());
-                    }
+                    let actual=b.with_memory_cap(remaining,|b|self.population_child_report(c,&state,true,b,cancel))?;
+                    let run=label(&actual,"run",128)?;
                     let child_sequence=actual["sequence"].as_u64().ok_or("E_INTEGRITY: actual research child sequence")?;
                     let phase=operative::field(&actual,"phase")?;
                     let recovering=actual["sourceRecovery"].as_array().is_some_and(|rows|!rows.is_empty());
                     if phase=="investigating"||phase=="awaiting-host"||phase=="review"&&recovering{
                         next_host=child_request(&state,"advance",Some(child_sequence));
+                    }else if phase=="cancelled"||review_pending(&actual){
+                        // Cancelled ends only this child. A stale proposal is
+                        // never review-ready; its separate exact recovery or
+                        // continueResearch path remains available.
+                        defer_child(&mut state,&actual,if phase=="cancelled"{"child-cancelled"}else{"source-replan-required"},b)?;
+                        changed=true;
                     }else if matches!(phase,"review"|"submitted"|"approved"|"admitting"|"admitted"){
-                        if phase=="review"&&(actual["proposalDigest"].as_str().is_none()||actual["recoveryRequiresReplan"]==true){
-                            return Err("E_PENDING: child needs exact source recovery/replanning before review".into());
-                        }
                         let ready=json!({"run":run,"series":state["active"]["series"],"entryDigest":state["active"]["entryDigest"],
                             "phase":phase,"proposalDigest":actual["proposalDigest"],"sequence":child_sequence,
                             "researchFrontierExhausted":actual["boundedFrontierExhausted"],"boundedStop":actual["boundedStop"]});
@@ -141,10 +207,11 @@ impl NativeSession{
         }
         if changed{work.save(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: signed E09 population state")?,c,b)?;}
         let ready=array(&state,"reviewReady",65_536)?;
+        let deferred=if state["deferred"].is_null(){&[][..]}else{array(&state,"deferred",65_536)?.as_slice()};
         let mut result=json!({"protocol":PROTOCOL,"run":id,"sequence":state["sequence"],"phase":state["phase"],
             "producer":state["owner"],"producerRevision":state["baseline"],"taxonomy":c["taxonomy"]["revision"],
             "active":state["active"],"enumeratedSeries":state["enumerated"],"catalogCount":state["catalogCount"],
-            "retiredSkipped":state["retiredSkipped"],"readyCount":ready.len(),"nextHostStep":next_host,
+            "retiredSkipped":state["retiredSkipped"],"readyCount":ready.len(),"deferredCount":deferred.len(),"nextHostStep":next_host,
             "populationComplete":false,"canonicalWrite":false,"knowledgeOperationallyAdmitted":false});
         if op=="populationReviewList"{
             let after=usize::try_from(q["after"].as_u64().unwrap_or(0))?;
@@ -154,6 +221,37 @@ impl NativeSession{
             result["reviews"]=json!(&ready[after..end]);
             result["next"]=if end<ready.len(){json!(end)}else{Value::Null};
         }
+        if op=="populationDeferredList"{
+            let after=usize::try_from(q["after"].as_u64().unwrap_or(0))?;
+            if after>0&&q["expectedSequence"]!=state["sequence"]{
+                return Err("E_CONFLICT: deferred population page changed; restart from the current signed checkpoint".into());
+            }
+            let limit=usize::try_from(q["limit"].as_u64().unwrap_or(16).clamp(1,64))?;
+            if after>deferred.len(){return Err("E_RANGE: exact retained deferred population page".into());}
+            let end=after.saturating_add(limit).min(deferred.len());
+            result["deferred"]=json!(&deferred[after..end]);
+            result["next"]=if end<deferred.len(){json!(end)}else{Value::Null};
+        }
         b.output(&result)?;Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod future_population_disposition{
+    use super::*;
+    #[test]fn unresolved_series_releases_the_active_slot_without_entering_review(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let mut state=json!({"active":{"run":"child-a","series":"SE0012","entryDigest":"signed"},
+            "reviewReady":[],"pendingSeries":[{"series":"SE0013"}]});
+        let actual=json!({"run":"child-a","sequence":4,"phase":"review","proposalDigest":"old","recoveryRequiresReplan":true});
+        assert!(review_pending(&actual));
+        assert!(defer_child(&mut state,&json!({"run":"other-child","sequence":4}),"replacement",&mut b).is_err());
+        defer_child(&mut state,&actual,"source-replan-required",&mut b).unwrap();
+        assert!(state["active"].is_null());
+        assert_eq!(state["deferred"][0]["sequence"],4);
+        assert_eq!(state["deferred"][0]["retryable"],true);
+        assert_eq!(state["pendingSeries"][0]["series"],"SE0013");
+        assert!(state["reviewReady"].as_array().unwrap().is_empty());
     }
 }
