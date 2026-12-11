@@ -102,10 +102,12 @@ def test_d19_future_producer_replaces_the_actual_signed_receiver_program():
         root=Path(directory)
         active=root/"e04.asterion"
         shutil.copyfile(original,active)
-        old=library.construct(d19_publication_request(case,case["existingE04Revision"],active,"matrix"))
+        old=library.construct(d19_publication_request(case,case["existingE04Revision"],active,"matrix",
+            retained_role_frame=case.get("retainedRoleFrame")))
         predecessor=root/"retained-e04.asterion"
         shutil.copyfile(active,predecessor)
-        new=library.construct(d19_publication_request(case,old["revision"],active,"rodrigues"))
+        new=library.construct(d19_publication_request(case,old["revision"],active,"rodrigues",
+            retained_role_frame=case.get("retainedRoleFrame")))
         budget=Budget(**case["observationBudget"])
         paths={"animation":active,"predecessor":predecessor}
         revisions={"animation":new["revision"],"predecessor":old["revision"]}

@@ -704,21 +704,37 @@ fn admitted_metadata(source:&mut impl ImageByteSource,mime:&str,maximum:usize,pa
 // with the RangeSource's smaller physical read blocks.
 const LEGACY_WAVE_PCM_PACKET_FRAMES:usize=1152;
 fn is_standard_wave_impulse(source:&mut impl ImageByteSource,profile:Profile)->Result<bool>{
-    if source.len()<44||profile.packet_frames<LEGACY_WAVE_PCM_PACKET_FRAMES{return Ok(false);}
-    let h=read_exact::<44>(source,0)?;
-    if &h[..4]!=b"RIFF"||&h[8..16]!=b"WAVEfmt "||&h[36..40]!=b"data"||
-        u32::from_le_bytes(h[16..20].try_into()?)!=16{return Ok(false);}
+    let length=source.len();
+    if length<44||profile.packet_frames<LEGACY_WAVE_PCM_PACKET_FRAMES{return Ok(false);}
+    let h=read_exact::<12>(source,0)?;
+    if &h[..4]!=b"RIFF"||&h[8..]!=b"WAVE"{return Ok(false);}
     let riff=usize::try_from(u32::from_le_bytes(h[4..8].try_into()?))?;
-    let data=usize::try_from(u32::from_le_bytes(h[40..44].try_into()?))?;
-    if riff.checked_add(8)!=Some(source.len())||44usize.checked_add(data).and_then(|n|n.checked_add(data&1))!=Some(source.len()){
-        return Ok(false);
+    if riff.checked_add(8)!=Some(length){return Ok(false);}
+    let mut at=12usize;let mut format=None;let mut data=None;
+    while at<length{
+        let Some(start)=at.checked_add(8).filter(|n|*n<=length)else{return Ok(false);};
+        let chunk=read_exact::<8>(source,at)?;
+        let n=usize::try_from(u32::from_le_bytes(chunk[4..].try_into()?))?;
+        let Some(next)=start.checked_add(n).and_then(|end|end.checked_add(n&1)).filter(|end|*end<=length)
+            else{return Ok(false);};
+        match &chunk[..4]{
+            b"fmt " if n==16&&format.is_none()&&data.is_none()=>{format=Some(read_exact::<16>(source,start)?);},
+            b"data" if format.is_some()&&data.is_none()=>{data=Some(n);},
+            // The pinned conventional RIFF reader skips exactly these opaque
+            // fill chunks and their word padding. No alternative format,
+            // metadata, clock or payload is substituted.
+            b"JUNK"|b"PAD "=>{},
+            _=>return Ok(false),
+        }
+        at=next;
     }
-    let kind=u16::from_le_bytes(h[20..22].try_into()?);
-    let channels=usize::from(u16::from_le_bytes(h[22..24].try_into()?));
-    let rate=u32::from_le_bytes(h[24..28].try_into()?);
-    let byte_rate=u32::from_le_bytes(h[28..32].try_into()?);
-    let align=usize::from(u16::from_le_bytes(h[32..34].try_into()?));
-    let bits=u16::from_le_bytes(h[34..36].try_into()?);
+    let (Some(format),Some(data))=(format,data)else{return Ok(false);};
+    let kind=u16::from_le_bytes(format[..2].try_into()?);
+    let channels=usize::from(u16::from_le_bytes(format[2..4].try_into()?));
+    let rate=u32::from_le_bytes(format[4..8].try_into()?);
+    let byte_rate=u32::from_le_bytes(format[8..12].try_into()?);
+    let align=usize::from(u16::from_le_bytes(format[12..14].try_into()?));
+    let bits=u16::from_le_bytes(format[14..16].try_into()?);
     let same_encoding=kind==1&&matches!(bits,8|16|24|32)||kind==3&&matches!(bits,32|64);
     Ok(same_encoding&&channels!=0&&rate!=0&&align==product(channels,usize::from(bits/8))?&&align!=0&&
         data!=0&&data%align==0&&u64::from(byte_rate)==u64::from(rate)*u64::try_from(align)?)
@@ -838,6 +854,25 @@ mod future_tests{
         assert_eq!(current["rangeBackedImpulse"],true);
         for key in ["sampleRate","sourceSha256"]{assert_eq!(current[key],legacy[key]);}
         for key in ["shape","values"]{assert_eq!(current["audio"][key],legacy["audio"][key]);}
+
+        // Opaque RIFF filler, including odd-length word alignment, does not
+        // change the exact signed PCM/float decoder semantics or sample clock.
+        let mut padded=raw[..12].to_vec();
+        padded.extend(b"JUNK");padded.extend(3u32.to_le_bytes());padded.extend([13,87,41,0]);
+        padded.extend(&raw[12..36]);
+        padded.extend(b"PAD ");padded.extend(0u32.to_le_bytes());
+        padded.extend(&raw[36..]);
+        let extent=u32::try_from(padded.len()-8)?;padded[4..8].copy_from_slice(&extent.to_le_bytes());
+        let padded_digest=format!("{:x}",Sha256::digest(&padded));
+        let baseline=crate::owned_codec::decode(&policy,&json!({"bytes":{"nativeBytes":padded},"track":0}),&mut legacy_budget,&cancel)?;
+        let projected=run(&padded,"audio/wav",&request,&padded_digest)?;
+        assert_eq!(projected["rangeBackedImpulse"],true);
+        for key in ["sampleRate","sourceSha256"]{assert_eq!(projected[key],baseline[key]);}
+        for key in ["shape","values"]{assert_eq!(projected["audio"][key],baseline["audio"][key]);}
+        assert!(run(&padded,"audio/wav",&request,&sha).is_err());
+        padded[12..16].copy_from_slice(b"fact");
+        assert_eq!(run(&padded,"audio/wav",&request,&format!("{:x}",Sha256::digest(&padded)))?,
+            json!({"rangeBackedImpulse":false}));
         assert!(run(&raw,"audio/wav",&request,&"0".repeat(64)).is_err());
         assert_eq!(run(&raw,"application/octet-stream",&request,&sha)?,json!({"rangeBackedImpulse":false}));
         let mut variant=raw.clone();variant[20..22].copy_from_slice(&6u16.to_le_bytes());

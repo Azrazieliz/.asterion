@@ -44,7 +44,7 @@ pub(crate) fn with_failed_work(error:Box<dyn std::error::Error>,work:u64,reads:u
 struct Buffer {bytes:Vec<u8>,writable:bool}
 const MAX_ABI_FAULT_BYTES:usize=4096;
 
-enum AbiFault { Typed(String), Unavailable }
+enum AbiFault { Typed(String), OwnedPredicate(String), Unavailable }
 
 /// Error formatting is a native output projection too. Stop at a UTF-8
 /// boundary without constructing an unbounded intermediate error string.
@@ -150,6 +150,25 @@ impl State {
         }
         -1
     }
+    fn fail_native(&mut self,error:Box<dyn std::error::Error>)->i32{
+        if self.fault.is_some(){return -1;}
+        const PREFIX:&str="E_PREDICATE: ";
+        let authentic=crate::native_program::owned_predicate_marker(error.as_ref());
+        let result=self.fail(error.as_ref());
+        if let Some(marker)=authentic{
+            let retained=self.fault.take();
+            self.fault=match retained{
+                Some(AbiFault::Typed(mut detail)) if detail.strip_prefix(PREFIX)==Some(marker)=>{
+                    // Move the existing bounded ABI buffer; never allocate a
+                    // second marker or retype a truncated or prefixed error.
+                    drop(detail.drain(..PREFIX.len()));
+                    Some(AbiFault::OwnedPredicate(detail))
+                }
+                other=>other
+            };
+        }
+        result
+    }
 }
 fn bounds(offset:i64,length:i32)->Result<(usize,usize)> {
     let start=usize::try_from(offset)?;let length=usize::try_from(length)?;
@@ -234,7 +253,7 @@ fn request(mut caller:Caller<'_,State>,kind:i32,input:i32)->i32 {
             "outputSha256":format!("{:x}",Sha256::digest(&output)),"work":spent}));
         state.scratch(input.capacity().checked_add(output.capacity()).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: returned native handle and request scratch")?)?;
         state.insert(output,false)
-    })();match result{Ok(n)=>n,Err(e)=>caller.data_mut().fail(e)}
+    })();match result{Ok(n)=>n,Err(e)=>caller.data_mut().fail_native(e)}
 }
 fn random(mut caller:Caller<'_,State>,stream:i32,destination:i32,length:i32)->i32 {
     let result=(||{
@@ -339,6 +358,7 @@ pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:
             "E_CANCELLED: native mechanism".into()
         }else{match store.data_mut().fault.take(){
             Some(AbiFault::Typed(first))=>first.into(),
+            Some(AbiFault::OwnedPredicate(marker))=>crate::native_program::retained_owned_predicate(marker),
             Some(AbiFault::Unavailable)=>"E_COMPONENT: native ABI error details unavailable within the admitted fault scope".into(),
             None=>error,
         }};
@@ -359,6 +379,18 @@ mod retained_metadata_tests{
             output_bytes:total,fuel:1000,host_work:1000,request_work:1000,allowed_imports:BTreeSet::new(),seed:[0;32],total_memory:total,runtime_reservation:0},
             buffers:BTreeMap::new(),next:1,bytes:0,metadata:0,work:0,random:BTreeMap::new(),calls:Box::new(NoCalls),cancel:Arc::new(AtomicBool::new(false)),
             fault:None,fault_workspace:None,receipts:Vec::new()}
+    }
+    #[test]
+    fn only_a_real_untruncated_native_predicate_survives_as_typed_evidence(){
+        let mut authentic=state(16384);
+        authentic.fail_native(with_failed_work(crate::native_program::retained_owned_predicate("safe-guard".into()),27,5));
+        assert!(matches!(authentic.fault,Some(AbiFault::OwnedPredicate(value)) if value=="safe-guard"));
+        let mut textual=state(16384);
+        textual.fail_native(with_failed_work("E_PREDICATE: safe-guard".into(),27,5));
+        assert!(matches!(textual.fault,Some(AbiFault::Typed(value)) if value=="E_PREDICATE: safe-guard"));
+        let mut long=state(16384);
+        long.fail_native(crate::native_program::retained_owned_predicate("x".repeat(MAX_ABI_FAULT_BYTES)));
+        assert!(matches!(long.fault,Some(AbiFault::Typed(_))));
     }
     #[test]
     fn zero_length_handles_exhaust_their_real_metadata_grant(){

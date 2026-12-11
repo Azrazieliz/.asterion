@@ -31,6 +31,19 @@ pub(super) fn metrics(case:&Value,rows:&Value,losses:bool)->Result<()> {
     if actual!=expected{return Err("E_EVALUATION: observed metric coverage differs from the frozen case".into());}Ok(())
 }
 
+const NATIVE_DOMAIN_COMPATIBILITY:&str="native-candidate-domain-compatibility";
+fn domain_rejection_marker(case:&Value)->Result<Option<&str>>{
+    let Some(scope)=case.get("candidateDomainRejection")else{return Ok(None);};
+    if scope.as_object().is_none_or(|fields|fields.len()!=2)||scope["code"]!="E_PREDICATE"||
+        ["rankBoundary","projectionOptimality","runtimePair"].iter().any(|key|case.get(*key).is_some()){
+        return Err("E_EVIDENCE: exact protected native domain-rejection case, not a result or timing probe".into());
+    }
+    let marker=operative::field(scope,"marker")?;
+    if marker.is_empty()||marker.len()>128||!marker.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'/'|b'.')){
+        return Err("E_EVIDENCE: bounded exact owned predicate marker".into());
+    }
+    Ok(Some(marker))
+}
 struct RuntimePair<'a>{metric:&'a str,stratum:&'a str,clock:&'static str,baseline_first:bool,cap:u64}
 fn frozen_runtime_pair(case:&Value)->Result<Option<RuntimePair<'_>>>{
     let Some(spec)=case.get("runtimePair")else{return Ok(None);};
@@ -142,9 +155,64 @@ fn projection_path<'a>(root:&'a Value,scope:&Value,key:&str)->Result<&'a Value>{
 fn projection_vector(value:&Value)->Result<&Vec<Value>>{
     value.as_array().filter(|v|!v.is_empty()).ok_or_else(||"E_EVIDENCE: exact projection vector".into())
 }
+#[derive(Clone,Copy)]
+struct Enclosure{lo:f64,hi:f64}
+impl Enclosure{
+    fn point(x:f64)->Self{Self{lo:x,hi:x}}
+    fn adjacent(x:f64,up:bool)->f64{
+        if x==0.{return f64::from_bits(if up{1}else{(1u64<<63)|1});}
+        let bits=x.to_bits();
+        f64::from_bits(if (x>0.)==up{bits+1}else{bits-1})
+    }
+    fn outward(lo:f64,hi:f64)->Result<Self>{
+        if !lo.is_finite()||!hi.is_finite()||lo>hi{return Err("E_NUMERIC: unresolved independent SPD enclosure".into());}
+        let(lo,hi)=(Self::adjacent(lo,false),Self::adjacent(hi,true));
+        if !lo.is_finite()||!hi.is_finite(){return Err("E_NUMERIC: independent SPD enclosure reaches a nonfinite bound".into());}
+        Ok(Self{lo,hi})
+    }
+    fn subtract(self,z:Self)->Result<Self>{Self::outward(self.lo-z.hi,self.hi-z.lo)}
+    fn multiply(self,z:Self)->Result<Self>{
+        let products=[self.lo*z.lo,self.lo*z.hi,self.hi*z.lo,self.hi*z.hi];
+        Self::outward(products.into_iter().fold(f64::INFINITY,f64::min),
+            products.into_iter().fold(f64::NEG_INFINITY,f64::max))
+    }
+    fn divide_positive(self,z:Self)->Result<Self>{
+        if z.lo<=0.{return Err("E_EVIDENCE: exact positive pivot not certified".into());}
+        let q=[self.lo/z.lo,self.lo/z.hi,self.hi/z.lo,self.hi/z.hi];
+        Self::outward(q.into_iter().fold(f64::INFINITY,f64::min),
+            q.into_iter().fold(f64::NEG_INFINITY,f64::max))
+    }
+    fn positive_root(self)->Result<Self>{
+        if self.lo<=0.{return Err("E_EVIDENCE: SPD positive pivot not certified on the actual frozen weight matrix".into());}
+        Self::outward(self.lo.sqrt(),self.hi.sqrt())
+    }
+}
+fn certify_weight_matrix(rows:&[Value],n:usize,b:&mut Budget<'_>)->Result<()>{
+    if n>32||rows.iter().any(|row|row.as_array().is_none_or(|a|a.len()!=n)){
+        return Err("E_EVIDENCE: exact bounded square dense weight matrix".into());
+    }
+    let slots=n.checked_mul(n).ok_or("E_LIMIT: dense independent certificate size")?;
+    let resident=u64::try_from(slots)?.checked_mul(16).and_then(|n|n.checked_add(4096))
+        .ok_or("E_LIMIT: dense independent certificate workspace")?;
+    if resident>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: dense independent certificate workspace".into());}
+    b.charge(u64::try_from(slots)?.checked_mul(u64::try_from(n)?).and_then(|n|n.checked_mul(64))
+        .ok_or("E_LIMIT: dense independent certificate work")?,0)?;
+    let mut lower=vec![Enclosure::point(0.);slots];
+    for i in 0..n{
+        b.check()?;
+        for j in 0..=i{
+            let value=finite(&rows[i][j])?;
+            if value!=finite(&rows[j][i])?{return Err("E_EVIDENCE: actual projection weight matrix is not symmetric".into());}
+            let mut entry=Enclosure::point(value);
+            for k in 0..j{entry=entry.subtract(lower[i*n+k].multiply(lower[j*n+k])?)?;}
+            lower[i*n+j]=if i==j{entry.positive_root()?}else{entry.divide_positive(lower[j*n+j])?};
+        }
+    }
+    Ok(())
+}
 fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'_>)->Result<Value>{
-    // Independently check the diagonal quadratically weighted affine
-    // problem. Neither the learner's loss nor its rank label is evidence.
+    // Independently check actual weighted affine optimality. Neither the
+    // learner's score, claimed definiteness, nor its rank label is evidence.
     let selectors=["initial","weights","relations","rightHand","solution","multipliers"];
     if !scope.as_object().is_some_and(|fields|fields.len()==8){
         return Err("E_EVIDENCE: exact frozen projection witness scope".into());
@@ -166,10 +234,10 @@ fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'
     let feasibility=finite(&scope["maximumFeasibility"])?;
     let stationarity=finite(&scope["maximumStationarity"])?;
     if feasibility<0.||stationarity<0.{return Err("E_EVIDENCE: negative projection witness tolerance".into());}
-    for (j,weight) in w.iter().enumerate(){
-        if finite(weight)?<=0.{return Err("E_EVIDENCE: projection diagonal weights must be positive".into());}
-        finite(&x[j])?;
-    }
+    let dense=w.first().is_some_and(Value::is_array);
+    if dense{certify_weight_matrix(w,n,b)?;}
+    else{for weight in w{if finite(weight)?<=0.{return Err("E_EVIDENCE: projection diagonal weights must be positive".into());}}}
+    for v in x{finite(v)?;}
     for (row,target) in a.iter().zip(rhs){
         b.check()?; finite(target)?;
         for v in row.as_array().ok_or("E_EVIDENCE: frozen relation row")?{finite(v)?;}
@@ -186,8 +254,8 @@ fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'
             return Ok(absent("actual-multipliers-invalid"));
         };
         v.as_slice()
-    }else if m==1 {
-        // For one active affine equality, independently obtain the dual
+    }else if m==1&&!dense{
+        // For one active affine equality and diagonal weights, obtain the dual
         // witness directly from frozen task data, not from either solver.
         let mut numerator=-finite(&rhs[0])?;
         let mut denominator=0.0f64;
@@ -203,7 +271,7 @@ fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'
         derived=[json!(multiplier)];
         &derived
     }else{
-        return Ok(absent("actual-multi-relation-multipliers-not-observed"));
+        return Ok(absent("actual-multipliers-needed-for-this-weight-or-relation-scope"));
     };
     let mut primal=0.0f64;let mut dual=0.0f64;let mut cost=0.0f64;
     for (i,row) in a.iter().enumerate(){
@@ -217,15 +285,20 @@ fn projection_optimality(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'
     }
     for j in 0..n{
         b.check()?;
-        let weight=finite(&w[j])?;
         let shift=finite(&z[j])?-finite(&x[j])?;
-        let mut residual=weight*shift;
+        let weighted=if dense{
+            let mut row=0.0f64;
+            for k in 0..n{row=finite(&w[j][k])?.mul_add(finite(&z[k])?-finite(&x[k])?,row);}
+            row
+        }else{finite(&w[j])?*shift};
+        let mut residual=weighted;
         for i in 0..m{residual=finite(&a[i][j])?.mul_add(finite(&lambda[i])?,residual);}
-        cost=(0.5*weight*shift).mul_add(shift,cost);
+        cost=(0.5*weighted).mul_add(shift,cost);
         if !residual.is_finite()||!cost.is_finite(){return Err("E_NUMERIC: independent projection stationarity overflow".into());}
         dual=dual.max(residual.abs());
     }
     Ok(json!({"state":"measured","dualOrigin":if reported.is_some(){"actual-solve"}else{"independent-single-relation-elimination"},
+        "weightAuthority":if dense{"independent-outward-SPD-enclosure"}else{"positive-diagonal"},
         "maximumFeasibilityResidual":primal,"maximumStationarityResidual":dual,"weightedChangeCost":cost,"projected":z,"independentlyOptimalUnderFrozenTolerance":primal<=feasibility&&dual<=stationarity}))
 }
 fn rank_boundary(input:&Value,actual:&Value,scope:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -334,6 +407,13 @@ fn validate_retained_pair(plan:&Value,state:&Value,case:&Value,result:&Value,sea
     for field in ["baselineResultDigest","candidateResultDigest"]{
         Digest::from_str(operative::field(result,field)?)?;
     }
+    if let Some(marker)=domain_rejection_marker(case)?{
+        if !sealed||result["candidateDomainRejection"]!=json!({"code":"E_PREDICATE","marker":marker,"observed":true})||
+            result["exactResults"][NATIVE_DOMAIN_COMPATIBILITY]!=false||
+            result["candidateWork"].as_u64().is_none_or(|n|n==0){
+            return Err("E_EVIDENCE: retained domain failure is not bound to the exact protected candidate arm".into());
+        }
+    }
     if let Some(pair)=frozen_runtime_pair(case)?{
         if result["runtimePair"]!=case["runtimePair"]{
             return Err("E_EVIDENCE: retained runtime workload scope changed".into());
@@ -360,9 +440,10 @@ fn append_completed_pair(case:&Value,result:&Value,observations:&mut Vec<Value>)
     }
     Ok(())
 }
-const NATIVE_EXACT_SCOPES:[(&str,&str);2]=[
+const NATIVE_EXACT_SCOPES:[(&str,&str);3]=[
     ("native-weighted-projection-optimality","projectionOptimality"),
     ("native-rank-boundary","rankBoundary"),
+    (NATIVE_DOMAIN_COMPATIBILITY,"candidateDomainRejection"),
 ];
 fn assigned_exact(case:&Value,key:&str)->bool{
     NATIVE_EXACT_SCOPES.iter().find(|(k,_)|*k==key)
@@ -370,8 +451,22 @@ fn assigned_exact(case:&Value,key:&str)->bool{
 }
 pub(super) fn check_native_exact_coverage(plan:&Value)->Result<()>{
     let keys=plan["releasePolicy"]["exact_checks"].as_array().ok_or("E_TYPE: exact independent release checks")?;
+    let mut sealed_negative=false;
+    for phase in ["development","sealed"]{
+        for case in plan[phase]["cases"].as_array().ok_or("E_EVIDENCE: exact learning cases")?{
+            if domain_rejection_marker(case)?.is_some(){
+                if phase!="sealed"||!keys.iter().any(|k|k.as_str()==Some(NATIVE_DOMAIN_COMPATIBILITY)){
+                    return Err("E_EVIDENCE: native negative arm needs an exact protected nonpromotion check".into());
+                }
+                sealed_negative=true;
+            }
+        }
+    }
+    if keys.iter().any(|k|k.as_str()==Some(NATIVE_DOMAIN_COMPATIBILITY))&&!sealed_negative{
+        return Err("E_EVIDENCE: protected native domain-rejection policy lacks an actual allocated case".into());
+    }
     for (key,scope) in NATIVE_EXACT_SCOPES{
-        if !keys.iter().any(|k|k.as_str()==Some(key)){continue;}
+        if key==NATIVE_DOMAIN_COMPATIBILITY||!keys.iter().any(|k|k.as_str()==Some(key)){continue;}
         // Exact native instruments can apply to specific signed cases;
         // never vacuously satisfy a release check without an allocation.
         for phase in ["development","sealed"]{
@@ -458,27 +553,40 @@ impl NativeSession{
         let common=paired_source_inputs(&case["inputs"],&case["id"],public,b)?;
         let _common=self.reserve_external(crate::native_program::value_bytes(&common,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: retained paired inputs")?)?;
         let(seed,operation)=(&case["seed"],operative::field(case,"operation")?);
-        let execute=|path:&Path,revision:&str,b:&mut Budget<'_>|->Result<Value>{
+        let rejection=domain_rejection_marker(case)?;
+        if rejection.is_some()&&!sealed{return Err("E_EVIDENCE: negative native release case is protected only".into());}
+        let execute=|path:&Path,revision:&str,negative:Option<&str>,b:&mut Budget<'_>|->Result<Value>{
             let(child,_memory)=self.cycle_child(path,revision,configuration,b)?;
             if child.source.namespace()!=operative::field(state,"owner")?{
                 return Err("E_INTEGRITY: matched learning arm is not the frozen owner package".into());
             }
             let mut inputs=common.clone();if inputs.get("revision").is_some(){inputs["revision"]=json!(revision);}
             let clock=operative::tasks::StageClock::start()?;
-            let result=self.learning_call(&child,&json!({"operation":operation,"revision":revision,"inputs":inputs,"seed":seed}),configuration,b,cancel.clone())?;
+            let result=self.learning_call(&child,&json!({"operation":operation,"revision":revision,"inputs":inputs,"seed":seed}),configuration,b,cancel.clone());
             let timing=clock.elapsed()?;
-            Ok(json!({"invocation":result,"timing":timing,"observedWork":work(&result)?}))
+            match result{
+                Ok(result) if negative.is_none()=>Ok(json!({"invocation":result,"timing":timing,"observedWork":work(&result)?})),
+                Ok(_)=>Err("E_EVIDENCE: candidate did not produce the frozen observed owned predicate rejection".into()),
+                Err(error)=>{
+                    if negative.is_none()||crate::native_program::owned_predicate_marker(error.as_ref())!=negative{return Err(error);}
+                    let (observed_work,_)=operative::sandbox::failed_work(error.as_ref()).filter(|(work,_)|*work>0)
+                        .ok_or("E_EVIDENCE: protected native rejection has no attributable execution work")?;
+                    let observed=json!({"invocation":null,"timing":timing,"observedWork":observed_work,
+                        "domainRejection":{"code":"E_PREDICATE","marker":negative,"observed":true}});
+                    b.output(&observed)?;Ok(observed)
+                }
+            }
         };
         let pairing=frozen_runtime_pair(case)?;
         let candidate_path=Path::new(operative::field(candidate,"candidateFile")?);
         let retain=|outcome:&Value,b:&mut Budget<'_>|self.reserve_external(crate::native_program::value_bytes(outcome,b.limits.memory_bytes,0)?);
         let (left,_left,right,_right)=if pairing.as_ref().is_some_and(|p|!p.baseline_first){
-            let right=execute(candidate_path,candidate_revision,b)?;let right_mem=retain(&right,b)?;
-            let left=execute(&self.path,baseline,b)?;let left_mem=retain(&left,b)?;
+            let right=execute(candidate_path,candidate_revision,rejection,b)?;let right_mem=retain(&right,b)?;
+            let left=execute(&self.path,baseline,None,b)?;let left_mem=retain(&left,b)?;
             (left,left_mem,right,right_mem)
         }else{
-            let left=execute(&self.path,baseline,b)?;let left_mem=retain(&left,b)?;
-            let right=execute(candidate_path,candidate_revision,b)?;let right_mem=retain(&right,b)?;
+            let left=execute(&self.path,baseline,None,b)?;let left_mem=retain(&left,b)?;
+            let right=execute(candidate_path,candidate_revision,rejection,b)?;let right_mem=retain(&right,b)?;
             (left,left_mem,right,right_mem)
         };
         let evaluator=&configuration["evaluator"];
@@ -523,6 +631,8 @@ impl NativeSession{
         let map=exact_results.as_object_mut().ok_or("E_EVIDENCE: exact matched learning instruments")?;
         map.remove("native-weighted-projection-optimality");
         map.remove("native-rank-boundary");
+        map.remove(NATIVE_DOMAIN_COMPATIBILITY);
+        if rejection.is_some(){exact_results[NATIVE_DOMAIN_COMPATIBILITY]=Value::Bool(false);}
         if !boundary.is_null(){
             exact_results["native-rank-boundary"]=boundary["candidate"]["nativeRankBoundaryEstablished"].clone();
         }
@@ -533,6 +643,7 @@ impl NativeSession{
             "pairScope":pair_scope,"completed":judged["completed"]==true&&runtime_measured,"exactResults":exact_results,
             "projectionOptimality":projection,"rankBoundary":boundary,"runtimePair":case["runtimePair"],
             "runtimeMeasured":pairing.as_ref().map(|_|runtime_measured),"observations":observations,
+            "candidateDomainRejection":right["domainRejection"],
             "baselineWork":left["observedWork"],"candidateWork":right["observedWork"],"baselineTiming":left["timing"],"candidateTiming":right["timing"],
             "baselineResultDigest":operative::digest("learning-actual-invocation",&left)?,"candidateResultDigest":operative::digest("learning-actual-invocation",&right)?,
             "evidenceDigest":context["evidence"]["sourceDigest"],"equalInvocationBudget":fixed,
@@ -689,6 +800,33 @@ impl NativeSession{
         assert_eq!(rows[0]["candidate_loss"],0.5);
         assert!(!pair.baseline_first);
         assert!(apply_runtime_pair(&pair,&left,&json!({"thread_cpu_nanos":10001}),&mut rows).is_err());
+    }
+    #[test]fn actual_native_rejection_must_bind_one_protected_nonpromotion_case(){
+        let plain=json!({"metrics":[]});
+        let negative=json!({"candidateDomainRejection":{"code":"E_PREDICATE","marker":"actual-solver-domain"}});
+        let mut plan=json!({"releasePolicy":{"exact_checks":[NATIVE_DOMAIN_COMPATIBILITY]},
+            "development":{"cases":[plain.clone()]},"sealed":{"cases":[negative.clone()]}});
+        assert!(check_native_exact_coverage(&plan).is_ok());
+        assert!(!assigned_exact(&plain,NATIVE_DOMAIN_COMPATIBILITY));
+        assert!(assigned_exact(&negative,NATIVE_DOMAIN_COMPATIBILITY));
+        plan["development"]["cases"]=json!([negative]);
+        assert!(check_native_exact_coverage(&plan).is_err());
+    }
+    #[test]fn dense_affine_witness_requires_independent_positive_definiteness(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let mut input=json!({"initial":[0.03,0.01],"weights":[[4.,1.],[1.,2.]],"A":[[1.,-1.]],"right":[0.01]});
+        let scope=json!({"initial":"/initial","weights":"/weights","relations":"/A","rightHand":"/right",
+            "solution":"/invocation/result/solution","multipliers":"/invocation/result/lambda",
+            "maximumFeasibility":1e-10,"maximumStationarity":1e-10});
+        let actual=json!({"invocation":{"result":{"solution":[0.02625,0.01625],"lambda":[0.00875]}}});
+        let witness=projection_optimality(&input,&actual,&scope,&mut b).unwrap();
+        assert_eq!(witness["independentlyOptimalUnderFrozenTolerance"],true);
+        assert_eq!(witness["weightAuthority"],"independent-outward-SPD-enclosure");
+        let cost=witness["weightedChangeCost"].as_f64().unwrap();
+        assert!((cost-0.00004375).abs()<1e-15);
+        input["weights"]=json!([[1.,2.],[2.,1.]]);
+        assert!(projection_optimality(&input,&actual,&scope,&mut b).is_err());
     }
     #[test]fn omitted_or_repeated_metric_never_becomes_complete_coverage(){
         let case=json!({"metrics":[{"metric":"identity","stratum":"occluded"},{"metric":"structure","stratum":"all"}]});

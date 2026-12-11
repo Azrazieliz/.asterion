@@ -464,6 +464,40 @@ impl NativeSession{
             "revision":state["candidate"]["revision"],"manifestChunk":state["candidate"]["manifestChunk"],"sha256":hash,"bytes":size}))?);Ok(())
     }
 
+    pub(super) fn creator_reopen_operative_publication(&self,configuration:&Value,state:&Value,profile:Profile,b:&mut Budget<'_>)->Result<Value>{
+        let target=target(configuration,&state["request"])?;
+        let destination=Path::new(operative::field(target,"path")?);
+        if !std::fs::symlink_metadata(destination)?.file_type().is_file(){
+            return Err("E_PATH: operative publication target must remain an ordinary file".into());
+        }
+        let parent=destination.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut name=destination.file_name().ok_or("E_PATH: operative publication target name")?.to_os_string();name.push(".publication.lock");
+        // Observe through the existing writer fence without creating it.
+        let lock=std::fs::File::open(parent.join(name))?;FileExt::try_lock_shared(&lock)?;
+        let mut file=std::fs::File::open(destination)?;FileExt::try_lock_shared(&file)?;
+        let actual=&state["publication"];
+        let maximum=configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: operative publication extent")?;
+        let (hash,size)=digest_locked_file(&mut file,maximum,b)?;
+        if actual["sha256"]!=hash||actual["bytes"]!=size{return Err("E_STALE: operative publication differs from its reviewed bytes".into());}
+        let memory=b.limits.memory_bytes.min(self.available_memory()?)/2;let _memory=self.reserve_external(memory)?;
+        let reader=b.with_memory_cap(memory,|b|memory::open_reader(destination,None,false,&self.trust,0,b))?;
+        let manifest=reader.manifest();
+        if reader.revision().to_string()!=actual["revision"]||reader.commit().committed_end!=size||
+            manifest.manifest.namespace.to_string()!=actual["namespace"]||manifest.manifest.profile!=Some(profile)||
+            manifest.chunk_digest()?.to_string()!=actual["manifestChunk"]||
+            manifest.manifest.exports.get("asterion.profile").map(|v|v.object.to_string())!=actual["object"].as_str().map(str::to_owned){
+            return Err("E_STALE: native publication head, profile or signed operative root changed".into());
+        }
+        require_signed_character_identity(&reader,&state["request"],memory/4,b)?;
+        b.check()?;
+        Ok(json!({"protocol":"asterion.native-creator-operative-publication/1","job":state["id"],
+            "producerRevision":state["baseline"],"requestDigest":state["requestDigest"],"planDigest":state["planDigest"],
+            "derivative":profile.to_string(),"namespace":actual["namespace"],"revision":actual["revision"],
+            "object":actual["object"],"manifestChunk":actual["manifestChunk"],"sha256":hash,"bytes":size,
+            "verifierRevision":state["review"]["verifier"],"reviewDigest":operative::digest("native-creator-operative-publication-review",&state["review"])?,
+            "publicationReopened":true,"byteIdenticalToReviewedCandidate":true,"canonicalMutationPerformed":false}))
+    }
+
     pub(super) fn creator_publish(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let target=target(configuration,&state["request"])?;
         if target["publicationGrant"]!=true{return Err("E_PERMISSION: exact target publication grant is absent".into());}

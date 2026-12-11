@@ -23,7 +23,9 @@ def related_verifier():
 
 def verification_functions():
     from ..knowledge_motion_observation import observation_collection_functions
+    from ..knowledge_providers import motion_rational_phase_function
     f=observation_collection_functions()
+    f["motion.phase-rational"]=motion_rational_phase_function()
     f["motion.verify.common"]=function(["values"],bind([("unique",{"op":"unique","value":var("values")})],
         branch(compare("eq",length(var("unique")),const(1)),at(var("unique"),const(0)),var("values"))))
     dot={"op":"numeric.sum","values":map_(range_(length(get(var("state"),"/coordinates"))),"axis",
@@ -38,16 +40,16 @@ def verification_functions():
     fields=get(var("control"),"/result/fields")
     selected=lambda path:map_(get(var("field"),"/coordinateBinding/indices"),"index",at(get(var("state"),path),var("index")))
     unit=lambda path:call("motion.verify.common",map_(get(var("field"),"/coordinateBinding/indices"),"index",at(get(var("receiver"),path),var("index"))))
-    phase=bind([("period",get(var("field"),"/nativeDriver/period"))],arithmetic("sub",
-        arithmetic("div",var("time"),arithmetic("div",at(var("period"),const(0)),at(var("period"),const(1)))),
-        arithmetic("floor",arithmetic("div",var("time"),arithmetic("div",at(var("period"),const(0)),at(var("period"),const(1)))))))
+    phase_at=lambda exact_time:call("motion.phase-rational",get(var("field"),"/nativeDriver/period"),exact_time,
+        get(var("field"),"/nativeDriver/phase",0.0))
+    phase=phase_at(var("exactTime"))
     contact=map_(get(var("field"),"/constraints"),"constraint",record(id=get(var("constraint"),"/id"),kind=get(var("constraint"),"/kind"),
         residual=call("motion.scalar",get(var("constraint"),"/expression"),get(var("state"),"/coordinates"),get(var("state"),"/velocity"),var("time"))))
     field=record(pose=observed(selected("/coordinates"),unit("/qBinding/coordinateUnits"),get(var("field"),"/frame")),
         velocity=observed(selected("/velocity"),unit("/qBinding/velocityUnits"),get(var("field"),"/frame")),
         contact=observed(contact,const("native-constraint-residuals-with-source-units"),get(var("field"),"/frame")),
         phase=observed(phase,const("cycle"),get(var("field"),"/frame")))
-    f["motion.verify.spatial-snapshot"]=function(["scene","state","control","receiver","time","appearance"],record(
+    f["motion.verify.spatial-snapshot"]=function(["scene","state","control","receiver","time","exactTime","appearance"],record(
         byDriver={"op":"object","entries":map_(fields,"field",array(get(var("field"),"/id"),field))},
         coordinates=observed(get(var("state"),"/coordinates"),get(var("receiver"),"/qBinding/coordinateUnits"),get(var("receiver"),"/qBinding/frame")),
         velocity=observed(get(var("state"),"/velocity"),get(var("receiver"),"/qBinding/velocityUnits"),get(var("receiver"),"/qBinding/frame")),
@@ -81,8 +83,11 @@ def verification_functions():
         intensityFields=record(start=get(controls(var("firstDefinition")),"/result/fields"),end=get(controls(var("lastDefinition")),"/result/fields")),
         retargetRequest=record(receiver=const(None),correspondence=const(None),receiverState=var("receiver"),
             correspondenceState=call("motion.correspondence-state",var("motion"),var("sourceIndex"),pin,var("receiver"))),
-        start=call("motion.observation.attach",call("motion.verify.spatial-snapshot",var("scene"),get(var("solved"),"/initial"),controls(var("firstDefinition")),var("receiver"),const(0.),appearance(get(var("appearance"),"/start",None))),get(var("measured"),"/startByDriver")),
-        end=call("motion.observation.attach",call("motion.verify.spatial-snapshot",var("scene"),get(var("lastFrame"),"/state"),controls(var("lastDefinition")),var("receiver"),{"op":"rational","value":get(var("motion"),"/duration"),"float":True},appearance(get(var("appearance"),"/end",None))),get(var("measured"),"/endByDriver")),
+        start=call("motion.observation.attach",call("motion.verify.spatial-snapshot",var("scene"),get(var("solved"),"/initial"),controls(var("firstDefinition")),
+            var("receiver"),const(0.),const({"numerator":0,"denominator":1}),appearance(get(var("appearance"),"/start",None))),get(var("measured"),"/startByDriver")),
+        end=call("motion.observation.attach",call("motion.verify.spatial-snapshot",var("scene"),get(var("lastFrame"),"/state"),controls(var("lastDefinition")),
+            var("receiver"),{"op":"rational","value":get(var("motion"),"/duration"),"float":True},get(var("motion"),"/duration"),
+            appearance(get(var("appearance"),"/end",None))),get(var("measured"),"/endByDriver")),
         ledgers=get(var("measured"),"/ledgers"))
     produced=bind([("measured",call("motion.observation.collect",get(var("solved"),"/frames"),pin))],produced)
     f["motion.verify.spatial"]=function(["scene","motion","solved","sources","appearance","producer"],branch(compare("eq",length(var("sources")),const(0)),
@@ -94,14 +99,7 @@ def verification_functions():
         ],record(complete=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/complete"))),length(var("checks"))),
             coherent=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/coherent"))),length(var("checks"))),sources=var("checks"),
             scope=const("every-selected-independent-Motion-complete-owned-closure-obligations")))))
-    placed_phase=bind([
-        ("sample",at(get(var("field"),"/samples"),var("index"))),
-        ("source_time",{"op":"rational","value":get(var("sample"),"/sourceTime"),"float":True}),
-        ("period",get(var("field"),"/nativeDriver/period")),
-        ("turns",arithmetic("add",arithmetic("div",var("source_time"),
-            arithmetic("div",at(var("period"),const(0)),at(var("period"),const(1)))),
-            get(var("field"),"/nativeDriver/phase",0.0))),
-    ],arithmetic("sub",var("turns"),arithmetic("floor",var("turns"))))
+    placed_phase=phase_at(get(at(get(var("field"),"/samples"),var("index")),"/sourceTime"))
     artwork_effect=get(var("field"),"/effect")
     appearance_effect=compare("in",artwork_effect,const(["opacity","pigment","flow"]))
     appearance_cells=filter_(var("cells"),"cell",
@@ -124,7 +122,8 @@ def verification_functions():
         kinematic_field)
     f["motion.verify.artwork-snapshot"]=function(["artwork","sampled","solved","index","appearance","selectedFields","receiver"],bind([
         ("frame",at(get(var("solved"),"/frames"),var("index"))),
-        ("state",var("frame")),("time",{"op":"rational","value":at(get(var("sampled"),"/times"),var("index")),"float":True}),
+        ("state",var("frame")),("exactTime",at(get(var("sampled"),"/times"),var("index"))),
+        ("time",{"op":"rational","value":var("exactTime"),"float":True}),
         ("cells",call("artwork.cells",var("artwork"),get(var("frame"),"/points"),get(var("sampled"),"/fields"),var("index"))),
     ],record(byDriver={"op":"object","entries":map_(var("selectedFields"),"field",array(get(var("field"),"/id"),artwork_field))},
         pose=observed(get(var("frame"),"/points"),const("px"),get(var("artwork"),"/frame")),

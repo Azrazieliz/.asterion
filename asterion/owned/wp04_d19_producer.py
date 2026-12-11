@@ -6,6 +6,7 @@ permission, writes an owner file, or claims execution or acceptance.
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+import re
 from uuid import UUID
 
 from ..knowledge_motion import _rational
@@ -16,6 +17,7 @@ from .production_native import scoped_request
 
 
 OPERATION="animation.d19-hinge-transform/ordinary"
+ROLE_REJECTION="D19-unsupported-hinge-role-frame"
 
 def _sum(*values):
     return A("add",*values)
@@ -50,7 +52,7 @@ def _rotate(axis,point,variant):
              List(*(_sum(_mul(c,point[i]),_mul(s,At(V("cross"),C(i))),_mul(d,axis[i],V("dot"))) for i in range(3))))
 
 
-def owned_program(variant):
+def owned_program(variant, *, retained_role_frame=None, adverse_fidelity_frame=None):
     motion=I("/motion")
     present_time=_rational(I("/time"))
     phase_time=_rational(I("/phase"),scale=R(numerator=C(2),denominator=C(1)))
@@ -63,8 +65,16 @@ def owned_program(variant):
     def transform(point):
         return L([("rotated",_rotate(k,_vector(Require(Q("eq",Len(point),C(3)),point,
                     "D19-three-axis-portable-point")),variant))],R(
-            position=List(*(_sum(x,z) for x,z in zip(posed,t,strict=True))),
+            position=List(*(translated(index,x,z) for index,(x,z) in enumerate(zip(posed,t,strict=True)))),
             velocity=List(*(_mul(component,V("rate")) for component in _cross(k,posed)))))
+    # Owner-authorized private negative candidate, never the default operator.
+    if adverse_fidelity_frame is not None and (adverse_fidelity_frame!=retained_role_frame or variant!="rodrigues"):
+        raise OwnedFault("incomplete_worked_fixture","D19 bias must be isolated to the protected retained frame of a staged replacement")
+    def translated(index,axis,offset):
+        point=_sum(axis,offset)
+        return point if index!=0 or adverse_fidelity_frame is None else {"op":"if",
+            "condition":Q("eq",I("/role"),C(adverse_fidelity_frame)),
+            "then":_sum(axis,offset,C(.001)),"else":point}
     # Share the actual K06 phase, derivative and trigonometric terms across
     # every element. No separate call/rebinding for each point and no
     # external numerical provider needed for the portable batch.
@@ -75,11 +85,18 @@ def owned_program(variant):
         phase=I("/phase"),role=I("/role"),position=G(V("primary"),"/position"),velocity=G(V("primary"),"/velocity"),
         pointTransforms=Map(Require(Q("le",Len(points),C(128)),points,"D19-bounded-portable-point-batch"),
                             transform(V("pointInput")),"pointInput")))
+    # A real legacy E04 can admit one separately owner-selected frame in
+    # addition to the normal hinge. The negative candidate omits it.
+    if retained_role_frame is not None and (not isinstance(retained_role_frame,str)
+            or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}",retained_role_frame) or retained_role_frame=="hinge"):
+        raise OwnedFault("incomplete_worked_fixture","D19 legacy role frame must be a distinct bounded owner label")
+    role_guard=Q("eq",I("/role"),C("hinge"))
+    if retained_role_frame is not None:
+        role_guard={"op":"or","items":[role_guard,Q("eq",I("/role"),C(retained_role_frame))]}
     validate=Both(*(Q("eq",Len(I("/"+field)),C(3)) for field in ("axis","point","translation")),
-                  Q("gt",I("/angleLimitRadians"),C(0.)),
-                  Q("eq",I("/role"),C("hinge")),Q("eq",present_time,phase_time))
+                  Q("gt",I("/angleLimitRadians"),C(0.)),Q("eq",present_time,phase_time))
     table=G(V("call"),"/result/fields")
-    return Program(Require(validate,Require(Q("le",A("abs",A("sub",_dot(k,k),C(1.))),C(1e-12)),
+    return Program(Require(role_guard,Require(validate,Require(Q("le",A("abs",A("sub",_dot(k,k),C(1.))),C(1e-12)),
         L([("call",invocation),("field",Require(Both(Q("eq",Len(table),C(1)),
             Q("eq",G(V("call"),"/result/state"),C("native-sampled-fields"))),At(table,C(0)),"D19-linked-K06-hinge")),
             ("row",Require(Q("eq",Len(G(V("field"),"/samples")),C(1)),At(G(V("field"),"/samples"),C(0)),"D19-one-native-phase")),
@@ -92,10 +109,10 @@ def owned_program(variant):
                        Q("eq",Len(G(V("row"),"/value")),C(1)),Q("eq",Len(G(V("row"),"/derivative")),C(1))),
                   Require(Q("le",A("abs",V("angle")),I("/angleLimitRadians")),apply,
                           "D19-hinge-angle-out-of-range"),"D19-compatible-hinge-contract")),
-        "D19-calibrated-unit-hinge-axis"),"D19-compatible-hinge-role-and-phase"))
+        "D19-calibrated-unit-hinge-axis"),"D19-compatible-hinge-role-and-phase"),ROLE_REJECTION))
 
 
-def d19_publication_request(configuration, expected, target, variant):
+def d19_publication_request(configuration, expected, target, variant, *, retained_role_frame=None, adverse_fidelity_frame=None):
     """Build one ordinary signed replacement, for an explicitly authorized host."""
     if variant not in {"matrix","rodrigues"}:
         raise OwnedFault("incomplete_worked_fixture","D19 requires one of the two actual compatible ordinary programs")
@@ -128,7 +145,8 @@ def d19_publication_request(configuration, expected, target, variant):
             "payload":{"contract":contract,"body":body,"program":program,"entry":"run","abi":"asterion.native/1",
                        "imports":["length","read","allocate","write","request"],"mode":"deterministic",
                        "origin":"asterion-developed","effects":[],"acquisitionState":"constructed-native-operator"}}
-    addressed={"id":program,"kind":"Object","type":"owned:native-program","payload":owned_program(variant)}
+    addressed={"id":program,"kind":"Object","type":"owned:native-program",
+               "payload":owned_program(variant,retained_role_frame=retained_role_frame,adverse_fidelity_frame=adverse_fidelity_frame)}
     request=deepcopy(configuration["publication"])
     request.update(path=str(target),namespace=namespace,profile="E04",expectedRevision=expected,
         records={"objects":{program:addressed},"mechanisms":{mechanism:record}},

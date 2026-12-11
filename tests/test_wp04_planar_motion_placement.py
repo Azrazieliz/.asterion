@@ -122,6 +122,14 @@ def test_frozen_two_clipped_motions_use_native_shifted_phase_and_actual_product_
             requested = call["choices"][0]["choice"]
             assert selected == Fraction(*requested["originalPeriod"])/_time(place["speed"])
             assert (duration/selected).denominator == 1
+            observed, = [row["observation"] for row in proof["sources"]
+                if row["source"] == call["pin"] and row["sampleCallIndex"] == call["sampleCallIndex"]]
+            for boundary, source_time in (("start", times[0]+shifted), ("end", times[-1]+shifted)):
+                actual = observed[boundary]["byDriver"][played["id"]]["phase"]
+                period_phase = float((source_time / selected) % 1)
+                expected = (period_phase + driver.get("phase", 0.0) % 1) % 1
+                assert actual["status"] == "known" and actual["units"] == "cycle"
+                _same([actual["value"]], [expected])
             active = []
             for i,(base,sample,time) in enumerate(zip(original["samples"],played["samples"],times,strict=True)):
                 raw_value,raw_velocity = _harmonic(driver,time+shifted)

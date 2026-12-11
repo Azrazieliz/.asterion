@@ -2187,6 +2187,16 @@ def compile_motion(motion, profile_id=None):
     return Program(R(time=I("/time"), drivers=List(*rows), scope=C("task-state"), receiverModified=C(False)))
 
 
+def motion_rational_phase_function():
+    """The source evaluator and receiving observation use the same phase law."""
+    period = V("sourcePeriod")
+    rational_period = R(numerator=At(period, C(0)), denominator=At(period, C(1)))
+    return {"parameters": ["sourcePeriod", "sourceTime", "ownPhase"], "body": L([
+        ("durationPhase", {"op": "rational", "value": V("sourceTime"), "phasePeriod": rational_period, "float": True}),
+        ("cycle", A("add", V("durationPhase"), A("sub", V("ownPhase"), A("floor", V("ownPhase"))))),
+    ], A("sub", V("cycle"), A("floor", V("cycle"))))}
+
+
 def motion_program_functions():
     """Owned time-field and periodic boundary algebra for native 2D and 3D.
 
@@ -2246,13 +2256,11 @@ def motion_program_functions():
         ("phase", A("sub", V("cycle"), A("floor", V("cycle"))))],
         Call("motion.field-by-phase",V("driver"),V("duration"),V("phase")))}
     phase_period=R(numerator=At(V("period"),C(0)),denominator=At(V("period"),C(1)))
+    functions["motion.phase-rational"] = motion_rational_phase_function()
     functions["motion.field-rational"] = {"parameters":["driver","time"],"body":L([
         ("period", Call("motion.period", G(V("driver"), "/period"))),
         ("duration", {"op":"rational","value":phase_period,"float":True}),
-        ("durationPhase", {"op":"rational","value":V("time"),"phasePeriod":phase_period,"float":True}),
-        ("phaseOffset", G(V("driver"),"/phase",C(0.0))),
-        ("cycle",A("add",V("durationPhase"),A("sub",V("phaseOffset"),A("floor",V("phaseOffset"))))),
-        ("phase",A("sub",V("cycle"),A("floor",V("cycle"))))],
+        ("phase", Call("motion.phase-rational", V("period"), V("time"), G(V("driver"),"/phase",C(0.0))))],
         Call("motion.field-by-phase",V("driver"),V("duration"),V("phase")))}
     functions["motion.channel"] = {"parameters": ["driver", "channel"], "body": Fold(
         Range(C(0), Len(G(V("driver"), "/channels"))), C(-1), T(Q("eq", At(G(V("driver"), "/channels"), V("item")), V("channel")), V("item"), V("acc")))}

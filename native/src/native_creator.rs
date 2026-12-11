@@ -40,6 +40,11 @@ fn authority_scope(configuration:&Value)->Result<String>{
         if let Some(handle)=source["resource"].as_object_mut(){handle.retain(|key,_|!matches!(key.as_str(),"lease"|"lease_epoch"|"generation"));}
         if let Some(fields)=source.as_object_mut(){fields.remove("notBefore");fields.remove("expires");}
     }}
+    // Readback can be separately authorized after a job is complete. It does
+    // not change construction, admission, publication or its durable scope.
+    if let Some(targets)=scope["targets"].as_object_mut(){for target in targets.values_mut(){
+        if let Some(fields)=target.as_object_mut(){fields.remove("operativeReadbackGrant");}
+    }}
     operative::digest("native-creator-opening-authority",&scope)
 }
 pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result<()>{
@@ -235,8 +240,8 @@ impl NativeSession{
     pub(super) fn creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
         if operation=="reviewPlanStatus"{return self.creator_plan_status(&configuration,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"){return Err("E_OPERATION: native File Creator work operation".into());}
-        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"|"acquiredConstructionEvidence"))?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"){return Err("E_OPERATION: native File Creator work operation".into());}
+        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"|"acquiredConstructionEvidence"|"operativePublication"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         // Memory is appended by a separate owner session. An interrupted job
         // always resumes its original code and parameters after actual
@@ -279,6 +284,34 @@ impl NativeSession{
                 "hostView":true,"privateCandidate":true,"readOnly":true,"published":false});
             b.output(&result)?;b.check()?;
             drop(reservation);self.candidate_preview=Some(Box::new(child));return Ok(result);
+        }
+        if operation=="operativePublication"{
+            if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"job"|"namespace"|"revision"|"derivative"|"budget"|"maximumReplyBytes"))){
+                return Err("E_PERMISSION: operative publication readback accepts exact identities only".into());
+            }
+            let state=current.ok_or("E_UNAVAILABLE: exact actual Creator work")?;
+            let namespace=operative::field(q,"namespace")?;NamespaceId::from_str(namespace)?;
+            let revision=operative::field(q,"revision")?;Digest::from_str(revision)?;
+            let derivative=operative::field(q,"derivative")?;let profile=Profile::parse(derivative)?;
+            let target=target(configuration,&state["request"])?;
+            if target["operativeReadbackGrant"]!=true||target["publicationGrant"]!=true||target["namespace"]!=namespace{
+                return Err("E_PERMISSION: the host has not separately granted this operative publication observation".into());
+            }
+            let actual=&state["publication"];let candidate=&state["candidate"];
+            if state["id"]!=id||state["phase"]!="complete"||actual["published"]!=true||
+                state["request"]["derivative"]!=derivative||candidate["profile"]!=derivative||
+                actual["namespace"]!=namespace||actual["revision"]!=revision||actual["path"]!=target["path"]||
+                candidate["candidateSha256"]!=actual["sha256"]||candidate["candidateBytes"]!=actual["bytes"]||
+                ["namespace","revision","object","manifestChunk"].into_iter().any(|key|candidate[key]!=actual[key])||
+                state["targetFile"]["revision"]!=revision||state["targetFile"]["namespace"]!=namespace{
+                return Err("E_EVIDENCE: exact completed independently admitted operative publication required".into());
+            }
+            admitted(&state,&configuration["evaluator"])?;
+            let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+            let _held=self.reserve_external(retained)?;
+            let limit=b.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: exact operative publication workspace")?;
+            let mut observed=b.with_memory_cap(limit,|b|self.creator_reopen_operative_publication(configuration,&state,profile,b))?;
+            b.output(&observed)?;observed["budget"]=b.receipt();return Ok(observed);
         }
         if operation=="acquiredConstructionEvidence"{
             if configuration["constructionEvidenceReceiptGrant"]!=true||

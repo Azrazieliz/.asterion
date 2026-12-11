@@ -1,6 +1,8 @@
 """Normal D08 exact K01 conversational geometry and independent history qualification."""
 from copy import deepcopy
 from dataclasses import replace
+from fractions import Fraction
+from math import isfinite
 import time
 
 from .checkpoint19_worked_fixtures import compile_worked_fixture
@@ -53,6 +55,7 @@ def validate_d08_binding(binding):
 
 
 CLINICAL_READ="character.surface.read-retained-reconstructed-semantics"
+CLINICAL_HELDOUT="d08-read-clinical-heldout"
 CLINICAL_OUTPUT="d08-learned-clinical-png"
 CLINICAL_DRAW="d08-draw-clinical"
 CLINICAL_ARTIFACT="/result/artifacts/0"
@@ -60,7 +63,8 @@ _CLINICAL_PIN={"namespace","revision","signedManifestChunk","closureDigest"}
 
 
 def validate_d08_clinical(clinical, original_scope=None):
-    if not isinstance(clinical,dict) or set(clinical)!={"original","artwork","selection","clip","instruction","seed"}:
+    core={"original","artwork","selection","clip","instruction","seed"}
+    if not isinstance(clinical,dict) or set(clinical) not in (core,core|{"heldout"}):
         _fail("joined clinical artwork requires exact Character and E01 admissions and no drawing input")
     original,artwork,selection,clip=(clinical[key] for key in ("original","artwork","selection","clip"))
     for pin,extra in ((original,{"mechanism","lease"}),(artwork,{"operation","decoderMechanism"})):
@@ -94,6 +98,43 @@ def validate_d08_clinical(clinical, original_scope=None):
             or not isinstance(clinical["instruction"],str) or not clinical["instruction"].strip()
             or type(clinical["seed"]) is not int or not -(1<<63)<=clinical["seed"]<(1<<63)):
         _fail("joined artwork requires independently selected intrinsic form, pose, frame, landmarks and fixed production input")
+    if "heldout" in clinical:
+        _validate_d08_heldout(clinical["heldout"],features)
+
+
+def _dyadic(value,limit):
+    if (type(value) not in (int,float) or abs(value)>limit
+            or (type(value) is float and not isfinite(value))):
+        _fail("clinical held-out measurements require finite, bounded coordinates")
+    return Fraction(value)
+
+
+def _validate_d08_heldout(heldout,fit_features):
+    if (not isinstance(heldout,dict) or set(heldout)!={"affinePixels","landmarks","marginPixels"}
+            or not isinstance(heldout["affinePixels"],list) or len(heldout["affinePixels"])!=2
+            or any(not isinstance(row,list) or len(row)!=4 for row in heldout["affinePixels"])
+            or not isinstance(heldout["landmarks"],list) or not 2<=len(heldout["landmarks"])<=8):
+        _fail("held-out clinical truth requires an independently calibrated 3D-to-canvas map and distinct feature witnesses")
+    a,b=([_dyadic(value,1_000_000) for value in row] for row in heldout["affinePixels"])
+    if (not any(a[i]*b[j]!=a[j]*b[i] for i,j in ((0,1),(0,2),(1,2)))
+            or not 0<=_dyadic(heldout["marginPixels"],3)<=3):
+        _fail("clinical held-out view must be nondegenerate with a bounded independent pixel margin")
+    seen=set(fit_features)
+    for row in heldout["landmarks"]:
+        if (not isinstance(row,dict) or set(row)!={"feature","commandIndex","opaqueRGBA"}
+                or not isinstance(row["feature"],str) or not row["feature"] or row["feature"] in seen
+                or type(row["commandIndex"]) is not int or not 0<=row["commandIndex"]<=1023
+                or not isinstance(row["opaqueRGBA"],list) or len(row["opaqueRGBA"])!=4
+                or any(type(code) is not int or not 0<=code<=255 for code in row["opaqueRGBA"])
+                or row["opaqueRGBA"][3]!=255):
+            _fail("held-out clinical landmark needs an unconditioned feature and its own editable/raster witness")
+        seen.add(row["feature"])
+
+
+def _d08_clinical_original_read(selection,features):
+    return {"method":"nativeInvoke","operation":CLINICAL_READ,
+            "inputs":{"request":{"mode":"clinical-morphology","features":deepcopy(features),**{
+                key:deepcopy(selection[key]) for key in ("purpose","semanticDigest","character")}}}}
 
 
 def d08_clinical_steps(clinical):
@@ -101,12 +142,10 @@ def d08_clinical_steps(clinical):
     validate_d08_clinical(clinical)
     selection,artwork=clinical["selection"],clinical["artwork"]
     attach="d08-attach-clinical-character"
-    return [
+    steps=[
         {"id":"d08-reopen-clinical-original","kind":"reopen","file":"original"},
         {"id":"d08-read-clinical-original","kind":"request","file":"original",
-         "request":{"method":"nativeInvoke","operation":CLINICAL_READ,
-                    "inputs":{"request":{"mode":"clinical-morphology",**{
-                        key:deepcopy(selection[key]) for key in ("purpose","semanticDigest","character","features")}}}}},
+         "request":_d08_clinical_original_read(selection,selection["features"])},
         {"id":attach,"kind":"request","file":"artwork","request":deepcopy(clinical["clip"])},
         {"id":CLINICAL_DRAW,"kind":"request","file":"artwork",
          "request":{"method":"nativeInvoke","operation":artwork["operation"],
@@ -114,6 +153,13 @@ def d08_clinical_steps(clinical):
                         "seed":clinical["seed"],"deterministic":True,"clinicalMorphology":deepcopy(selection),
                         "clinicalMorphologySource":{"operation":CLINICAL_READ,**{
                             key:_ref(attach,"/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")}}}}}]
+    # The observer reads disjoint K01 features only after the actual E01
+    # producer has completed. No calibration, reference colour or held-out
+    # row ever enters its instruction builder or the decoder input record.
+    if "heldout" in clinical:
+        steps.append({"id":CLINICAL_HELDOUT,"kind":"request","file":"original",
+                      "request":_d08_clinical_original_read(selection,[r["feature"] for r in clinical["heldout"]["landmarks"]])})
+    return steps
 
 
 def _assert(actual,relation,*,truth=None,literal=None):
@@ -194,6 +240,9 @@ def build_d08_request(*,sources,scope,owner_command,locale,guard,mirror,media,eq
             _assert("/actualLearnedClinicalArtwork/selectedMorphologyDigest","equal",truth="/learnedClinical/selection/semanticDigest"),
             _assert("/actualLearnedClinicalArtwork/actualDecoderBinding/revision","equal",truth="/learnedClinical/artwork/revision"),
             _assert("/actualLearnedClinicalArtwork/actualDecoderBinding/mechanism","equal",truth="/learnedClinical/artwork/decoderMechanism")))
+    if clinical is not None and "heldout" in clinical:
+        checks["correspondence"].append(_assert(
+            "/actualLearnedClinicalArtwork/actualHeldOutAnatomy/observedScopedCorrespondence","equal",literal=True))
     measures=[_metric(key,rows,export_policy,max_input_bytes) for key,rows in checks.items()]
     equations=compile_worked_fixture("D08",selectors={"corrected_chart_and_barycentric":ROOT+"/corrected_chart_and_barycentric",
         "clinical_anchor_pixels":ROOT+"/clinical_anchor_pixels"},tolerances=equation_tolerances,export_policy=export_policy,
@@ -462,6 +511,162 @@ def _observe_d08_clinical_canvas(construction, envelope, frame, budget):
             "nonconstantVisibleRaster":True}
 
 
+def _d08_project_landmark(triangle,bounds,affine,budget):
+    """Project the actual feasible simplex slice, not its centroid or the whole triangle."""
+    if (not isinstance(triangle,list) or len(triangle)!=3 or any(not isinstance(p,list) or len(p)!=3 for p in triangle)
+            or not isinstance(bounds,list) or len(bounds)!=3 or any(not isinstance(p,list) or len(p)!=2 for p in bounds)):
+        _fail("held-out K01 source lost actual metric triangle or barycentric intervals")
+    budget.charge(work=384)
+    vertices=[[_dyadic(x,1000) for x in point] for point in triangle]
+    limits=[[_dyadic(x,1) for x in interval] for interval in bounds]
+    if any(not 0<=lo<=hi<=1 for lo,hi in limits):
+        _fail("held-out K01 source has invalid barycentric authority")
+    # Vertices of {sum w = 1, lo <= w <= hi}: any two coordinates
+    # saturate their limits, and the remaining coordinate is exact.
+    clipped=set()
+    for i,j,k in ((0,1,2),(0,2,1),(1,2,0)):
+        for wi in limits[i]:
+            for wj in limits[j]:
+                wk=1-wi-wj
+                if limits[k][0]<=wk<=limits[k][1]:
+                    weights=[None,None,None]
+                    weights[i],weights[j],weights[k]=wi,wj,wk
+                    clipped.add(tuple(sum(w*vertex[axis] for w,vertex in zip(weights,vertices,strict=True))
+                                      for axis in range(3)))
+    if not clipped:
+        _fail("held-out K01 barycentric intervals admit no metric point")
+    return [tuple(sum(row[axis]*point[axis] for axis in range(3))+row[3] for row in affine)
+            for point in sorted(clipped)]
+
+
+def _d08_inside_projection(points,point,margin,budget):
+    # The independent 2D envelope is convex. Test every bounded triangle
+    # of projected extreme points (Carathéodory), including boundary
+    # segments, and permit only the separately frozen Euclidean margin.
+    from itertools import combinations
+    def cross(a,b,c):
+        return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+    def close(a,b):
+        dx,dy=(b[i]-a[i] for i in range(2))
+        length=dx*dx+dy*dy
+        t=0 if not length else min(1,max(0,((point[0]-a[0])*dx+(point[1]-a[1])*dy)/length))
+        return (point[0]-a[0]-t*dx)**2+(point[1]-a[1]-t*dy)**2<=margin**2
+    for a,b,c in combinations(points,3):
+        budget.charge(work=32)
+        orientation=cross(a,b,c)
+        if orientation and all(cross(x,y,point)*orientation>=0 for x,y in ((a,b),(b,c),(c,a))):
+            return True
+    for a in points:
+        budget.charge(work=8)
+        if close(a,a):
+            return True
+    for a,b in combinations(points,2):
+        budget.charge(work=16)
+        if close(a,b):
+            return True
+    return False
+
+
+def _observe_d08_heldout(native, construction, frame, clinical, budget):
+    original,selection,heldout=(clinical[key] for key in ("original","selection","heldout"))
+    step=native["steps"][CLINICAL_HELDOUT]
+    proof,reply=step["observation"],step["result"]
+    features=[row["feature"] for row in heldout["landmarks"]]
+    request=_d08_clinical_original_read(selection,features)
+    from .contracts import digest
+    if (native["stepOrder"].index(CLINICAL_HELDOUT)<=native["stepOrder"].index(CLINICAL_DRAW)
+            or proof.get("actualNativeDispatch") is not True or proof.get("nativeRequestMethod")!="nativeInvoke"
+            or proof.get("nativeOperation")!=CLINICAL_READ or proof.get("sourceNamespace")!=original["namespace"]
+            or proof.get("sourceRevision")!=original["revision"] or proof.get("requestDigest")!=digest(request)
+            or reply.get("namespace")!=original["namespace"] or reply.get("revision")!=original["revision"]
+            or reply.get("mechanism")!=original["mechanism"]):
+        _fail("held-out morphology must be independently read from the exact K01 after E01 production")
+    result=reply.get("result")
+    if (not isinstance(result,dict) or result.get("state")!="retained-original-bound-correspondence"
+            or result.get("nativeGeometry") is not None or result.get("canonicalMutation") is not False
+            or result.get("receiverTrainingRequired") is not False or not isinstance(result.get("source"),dict)
+            or result["source"].get("digest")!=selection["semanticDigest"] or not isinstance(result.get("matches"),list)
+            or len(result["matches"])!=1 or not isinstance(result["matches"][0],dict)):
+        _fail("held-out original did not return precise registered morphology")
+    morphology=result["matches"][0]
+    character=morphology.get("character")
+    landmarks=morphology.get("landmarks")
+    if (morphology.get("schema")!="asterion.native-clinical-morphology-conditioning/1" or morphology.get("units")!="m"
+            or morphology.get("frame")!=selection["character"]["frame"] or morphology.get("semanticDigest")!=selection["semanticDigest"]
+            or morphology.get("independentSourcePixelsIncluded") is not False
+            or morphology.get("exactLandmarkPointAsserted") is not False or not isinstance(character,dict)
+            or any(character.get(key)!=value for key,value in selection["character"].items())
+            or not isinstance(landmarks,list) or any(not isinstance(row,dict) for row in landmarks)
+            or [row.get("feature") for row in landmarks]!=features):
+        _fail("the disjoint K01 measurement was not conditioned on the exact signed bare form and posed frame")
+    drawing=construction["native"]
+    layers=drawing.get("layers")
+    if not isinstance(layers,list):
+        _fail("learned clinical output lost its actual editable planar drawing")
+    indexed={key:{} for key in features}
+    for layer in layers:
+        budget.charge(work=1)
+        if not isinstance(layer,dict) or layer.get("independentPlanar") is not True:
+            continue
+        for role in ("paths","regions"):
+            rows=layer.get(role,[])
+            if not isinstance(rows,list):
+                _fail("actual editable clinical layer has malformed drawing rows")
+            for path in rows:
+                budget.charge(work=1)
+                feature=path.get("feature") if isinstance(path,dict) else None
+                if not isinstance(feature,str) or feature not in indexed:
+                    continue
+                identity=path.get("id")
+                if not isinstance(identity,str) or not identity:
+                    _fail("held-out anatomy needs a stable editable path, not a feature label alone")
+                # A filled outline may appear in both native path and
+                # region roles; accept that only if it is the very same data.
+                old=indexed[feature].setdefault(identity,path)
+                if old is not path and old!=path:
+                    _fail("two different drawn loci claim the same editable path identity")
+    affine=[[_dyadic(x,1_000_000) for x in row] for row in heldout["affinePixels"]]
+    margin=_dyadic(heldout["marginPixels"],3)
+    rgba=frame["rgba"]
+    width,height=frame["width"],frame["height"]
+    observations=[]
+    for spec,landmark in zip(heldout["landmarks"],landmarks,strict=True):
+        candidates=indexed[spec["feature"]]
+        if len(candidates)!=1:
+            _fail("the learned E01 candidate must draw a unique editable planar locus for each held-out feature")
+        identity,path=next(iter(candidates.items()))
+        index=spec["commandIndex"]
+        commands=path.get("commands")
+        command=commands[index] if isinstance(commands,list) and index<len(commands) else None
+        position=command.get("point") if isinstance(command,dict) and command.get("op") in ("line","cubic") else None
+        if not isinstance(position,list) or len(position)!=2:
+            _fail("held-out correspondence cannot be supplied by a move, label or non-drawing locator")
+        point=tuple(_dyadic(value,1_000_000) for value in position)
+        projected=_d08_project_landmark(landmark.get("triangleMetres"),landmark.get("barycentricEnclosure"),affine,budget)
+        if not _d08_inside_projection(projected,point,margin,budget):
+            _fail("actual editable E01 drawn locus falls outside the separately calibrated held-out K01 enclosure")
+        x,y=(value.numerator//value.denominator for value in point)
+        if not 1<=x<width-1 or not 1<=y<height-1:
+            _fail("held-out editable locus does not leave a complete observable raster neighborhood")
+        expected=bytes(spec["opaqueRGBA"])
+        observed=[]
+        contrast=False
+        for yy in range(y-1,y+2):
+            for xx in range(x-1,x+2):
+                budget.charge(work=4)
+                start=4*(yy*width+xx)
+                pixel=rgba[start:start+4]
+                if pixel==expected:
+                    observed.append([xx,yy])
+                elif pixel[3]==255:
+                    contrast=True
+        if not observed or not contrast:
+            _fail("actual independently decoded PNG does not show the enrolled opaque footprint and adjacent contrast")
+        observations.append({"feature":spec["feature"],"editablePath":identity,"observedPixels":observed})
+    return {"observedScopedCorrespondence":True,"landmarks":observations,
+            "fullBodyOrArtisticAcceptance":"pending"}
+
+
 def observe_d08_clinical_trial(native,records,clinical,budget):
     validate_d08_clinical(clinical)
     steps=native["steps"]
@@ -524,7 +729,9 @@ def observe_d08_clinical_trial(native,records,clinical,budget):
         _fail("the independently reopened K01 result differs from the frozen intrinsic selection and ordered landmark set")
     canvas=_observe_d08_clinical_canvas(construction,decoded["envelope"],frames[0],budget)
     return {**report,"actualNativeConstruction":construction_id,"actualConventionalPng":record["sha256"],
-            "actualIndependentCanvas":canvas,"independentAnatomicalAcceptance":"pending"}
+            "actualIndependentCanvas":canvas,"independentAnatomicalAcceptance":"pending",
+            **({"actualHeldOutAnatomy":_observe_d08_heldout(native,construction,frames[0],clinical,budget)}
+               if "heldout" in clinical else {})}
 
 
 def seal_d08_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):

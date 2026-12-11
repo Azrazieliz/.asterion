@@ -60,6 +60,19 @@ impl std::fmt::Display for PredicateFailure{
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"E_PREDICATE: {}",self.message)}
 }
 impl std::error::Error for PredicateFailure{}
+
+/// Only an actual owned-program predicate (possibly wrapped by a host work
+/// receipt) can enter independent native domain-failure observations.
+pub(crate) fn owned_predicate_marker(mut error:&(dyn std::error::Error+'static))->Option<&str>{
+    for _ in 0..16{
+        if let Some(predicate)=error.downcast_ref::<PredicateFailure>(){return Some(&predicate.message);}
+        error=error.source()?;
+    }
+    None
+}
+pub(crate) fn retained_owned_predicate(message:String)->Box<dyn std::error::Error>{
+    Box::new(PredicateFailure{message})
+}
 /// The fourth argument is an ambient host memory grant, never a field of the
 /// file-visible request. A nested call must fit its input projection, runtime,
 /// output and transport scratch into the caller's remaining live allocation.
