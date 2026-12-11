@@ -5884,6 +5884,13 @@
         "remaining": "No actual profiles or learned parameters constructed; complete per-derivative acquisition, autonomy, and successor behavior remain separate.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1431": {
+        "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+        "connected": "Read-only generic operative publication independently reopens valid completed Creator objects for all sixteen profiles after authorized construction.",
+        "remaining": "Complete derivative acquisition/operative evidence and successor behavior are not established.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -7034,6 +7041,13 @@
         "remaining": "Source needs full independent anatomy/appearance and correspondence observation; no actual artwork, empirical judgment or canonical change occurred.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1431": {
+        "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+        "connected": "Exact independently reopened held-out original morphometry is now compared with actual editable E01 planar loci and independently decoded PNG features.",
+        "remaining": "Full anatomy coverage and artistic judgment remain unexecuted and incomplete.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -7947,6 +7961,13 @@
         "remaining": "Full empirically observed abstraction induction, publication and unfamiliar-case production are not established.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1431": {
+        "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+        "connected": "Independent actual weighted affine certificate includes bounded dense SPD enclosures and coupled KKT conditions without trusting solver claims.",
+        "remaining": "Actual owned reusable operator discovery and complete protected workflow remain open.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8232,6 +8253,13 @@
         "sourceComplete": false,
         "runtimeVerified": false,
         "remaining": "Actual incompatible candidate refusal during protected activation plus predecessor retained service for that specific role."
+      },
+      "connectedSourceCorrections20261211_1431": {
+        "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+        "connected": "Actual detached role-loss and excess-error candidate work can lead to retained signed native release refusal, followed by exact reopened service on immutable predecessor.",
+        "remaining": "Normal full-product coverage must still join both protected rejection witnesses to its mandatory incompatibility gate.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -21951,6 +21979,22 @@
         "ASRC-012",
         "ASRC-013"
       ]
+    },
+    "connectedSourceCorrections20261211_1431": {
+      "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 85,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
     }
   },
   "last_remote_preservation": {
@@ -22729,7 +22773,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+    "reviewedSourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22846,6 +22890,16 @@
     },
     "connectedSourceCorrections20261211_1422": {
       "sourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 85,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1431": {
+      "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
       "sourceComplete": false,
       "partial": {
         "requirements": 85,

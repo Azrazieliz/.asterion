@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+  "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4302,6 +4302,66 @@
           "asterion/owned/d22_transaction_trials.py",
           "native/src/native_transactions.rs",
           "tests/test_d22_transaction_trials.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1431": {
+    "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+    "baseline": "a159b547d15372d0bc18acd85e3ca6845025d84f",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Eight changed Python files parsed as source AST; exact native sources and anchors reviewed without compilation. Authored tests were not run.",
+    "partial": {
+      "requirements": 85,
+      "architectureDecisions": 75,
+      "annexA": 77
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "Existing authorized ordinary PCM/IEEE RIFF WAVE impulses with bounded inert JUNK/PAD chunks now stream through the existing native E05 original-input route instead of copying whole original bytes.",
+        "limit": "Unknown or semantic chunks keep the explicit legacy path. Full producer/corpus breadth and all empirical media behavior remain unverified.",
+        "source": [
+          "native/src/owned_audio_resource.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Independent native Motion observation now uses the same signed driver phase offset and exact rational tick reduction as K06. D08 can separately reopen actual held-out K01 morphology after E01 production, compare editable planar endpoints to bounded affine calibration, and observe opaque local contrast in independently decoded PNG.",
+        "limit": "Scoped held-out technical correspondence, not complete full-body anatomy, causal pixel ownership, visual quality, or general feature-changing/deforming-contact proof.",
+        "source": [
+          "asterion/knowledge_providers.py",
+          "asterion/owned/motion_verification_native.py",
+          "tests/test_wp04_planar_motion_placement.py",
+          "asterion/owned/wp04_d08_qualification.py"
+        ]
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "A read-only ordinary native Creator operation reopens any of the sixteen exact completed signed published jobs under a separate target-specific grant, verifies current bytes/profile/revision/parent and returns path-free evidence.",
+        "limit": "Not a source claim of new actual files, self-populating approved corpus, or complete autonomous cross-derivative work.",
+        "source": [
+          "native/src/native_creator.rs",
+          "native/src/native_creator_store.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "The full call ABI preserves authentic owned native predicates, unlike a same-looking string. Native learning can retain an independently frozen rejected actual candidate as negative evidence without erasing measured work or allowing promotion, and the independent affine witness can certify bounded dense positive weights. D19 now has actual independently signed role-loss and excess-tolerance protected refusal routes with freshly reopened predecessor service.",
+        "limit": "D19 ordinary full-product coverage must still bind both actual rejection routes into its exact mandatory incompatibility gate; reusable D17 synthesis and other active D/G source remain separate.",
+        "source": [
+          "native/src/native_program.rs",
+          "native/src/operative/sandbox.rs",
+          "native/src/native_learning_observation.rs",
+          "asterion/owned/wp04_d19_producer.py",
+          "tests/test_wp04_d19_signed_producer.py",
+          "asterion/owned/wp04_d19_rejected_activation.py",
+          "tests/test_d19_rejected_activation.py"
         ]
       }
     ]
