@@ -151,6 +151,17 @@ def subject_graph(subject, source, masks, *, assets, families, budget, measureme
             "source": source, "canonical_write": False}
 
 
+def _pregraph_cue_sort_key(candidate):
+    priority = candidate.get("preGraphCuePriority")
+    if not isinstance(priority, dict) or priority.get("scope") != "same-subject-calibrated-positive-cue-priority-only":
+        return 0.0
+    strength = priority.get("maximumObservationSupport")
+    if priority.get("posterior") is not False or priority.get("exclusionAuthority") is not False or (
+            type(strength) not in (int, float) or not 0 <= strength <= 1):
+        return 0.0
+    return -strength
+
+
 def compare_collection(context, subject, taxonomy, request, assets):
     from .identification_open_set import identity_decision_policy,open_set_result
     policy=identity_decision_policy(require_calibration(assets.get("identity_calibration"),"identity"))
@@ -186,7 +197,8 @@ def compare_collection(context, subject, taxonomy, request, assets):
             raise OwnedFault("stale_receipt", "Taxonomy candidate page changed source revision")
         compared = context.invoke(request["taxonomy_compare_contract"], {**request["taxonomy_compare_inputs"],
             "subject": subject["identity"], "observations": subject["observations"], "candidates": page["entries"]})
-        for candidate in compared["candidates"]:
+        page_results = {}
+        for candidate in sorted(compared["candidates"], key=_pregraph_cue_sort_key):
             result = {**candidate, "graph": None, "probability": None, "status": "unresolved"}
             linked = candidate.get("character")
             if linked and linked.get("revision"):
@@ -242,7 +254,11 @@ def compare_collection(context, subject, taxonomy, request, assets):
                     result["missing"] = {"code": failure.code, "details": failure.details}
             else:
                 result["status"] = "comparison-knowledge-unavailable"
-            candidates.append(result)
+            identity = candidate["identity"]
+            if identity in page_results:
+                raise OwnedFault("invalid_query", "Duplicate surviving canonical candidate in the same page")
+            page_results[identity] = result
+        candidates.extend(page_results[candidate["identity"]] for candidate in compared["candidates"])
         traces.append({"cursor": cursor, "evidence": compared, "entries": [e["identity"] for e in page["entries"]]})
         cursor = page["next_cursor"]
         if cursor is None:

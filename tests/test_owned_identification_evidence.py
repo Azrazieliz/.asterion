@@ -149,3 +149,21 @@ def test_legacy_identification_admits_subject_families_before_candidate_pages(mo
     assert result["characterization"]["rows"]==rows
     assert result["pageScanComplete"] and not result["classificationComplete"] and not result["complete"]
     assert result["identity"] is None
+
+
+def test_pregraph_schedule_uses_read_only_cue_strength_and_keeps_canonical_ties():
+    from asterion.owned.identification import _pregraph_cue_sort_key
+
+    def cue(character, strength, **overrides):
+        return {"identity":character, "preGraphCuePriority":{
+            "scope":"same-subject-calibrated-positive-cue-priority-only",
+            "posterior":False,"exclusionAuthority":False,
+            "maximumObservationSupport":strength,**overrides}}
+
+    ordered=[{"identity":"CH000001"},
+             cue("CH000002",0.8),cue("CH000003",0.95),
+             cue("CH000004",0.95),cue("CH000005",1.01),
+             cue("CH000006",0.99,posterior=True),
+             cue("CH000007",0.99,exclusionAuthority=True)]
+    assert [row["identity"] for row in sorted(ordered,key=_pregraph_cue_sort_key)] == [
+        "CH000003","CH000004","CH000002","CH000001","CH000005","CH000006","CH000007"]

@@ -2955,12 +2955,36 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
                            Q("eq", G(V("canonical"), "/status"), C("known"))),
                       T(Q("gt", Len(Filter(G(V("observed"), "/values"), Q("in", V("item"), G(V("canonical"), "/values")))), C(0)),
                         C("supported-alternative"), C("unresolved-disagreement")), C("unknown-preserved"))), "no-cross-subject-comparison"))
+    # Current E08 observations share a subject aperture. Their individually
+    # calibrated observation-support values are not candidate-conditioned
+    # likelihoods and must not be added as independent evidence.
+    cue = V("cue")
+    probability = G(cue, "/observed/support/probability", C(0.0))
+    def is_kind(value, kind):
+        return G({"op":"match","value":value,"pattern":{"$var":"typed","$type":kind}}, "/matched")
+    eligible = T(Both(Q("eq", G(cue, "/state"), C("supported-alternative")),
+        Q("eq", G(cue, "/canonical/applicability", C(None)), C("applicable")),
+        is_kind(G(cue, "/canonical/evidence", C([])), "array"),
+        is_kind(G(cue, "/observed/support/mask", C([])), "array"),
+        Q("eq", G(cue, "/observed/support/epistemic", C(None)), C("inferred-observation")),
+        is_kind(G(cue, "/observed/calibration", C(None)), "string"),
+        is_kind(G(cue, "/observed/evidenceGroup", C(None)), "string"),
+        is_kind(probability, "number")), Both(Q("gt", Len(G(cue, "/canonical/evidence")), C(0)),
+            Q("gt", Len(G(cue, "/observed/support/mask")), C(0)),
+            Q("gt", Len(G(cue, "/observed/calibration")), C(0)),
+            Q("gt", Len(G(cue, "/observed/evidenceGroup")), C(0)),
+            Q("ge", probability, C(0.0)), Q("le", probability, C(1.0))), C(False))
+    priority = L([("eligibleCues", Filter(V("evidence"), eligible, "cue"))],
+        R(scope=C("same-subject-calibrated-positive-cue-priority-only"),
+            maximumObservationSupport=Fold(V("eligibleCues"), C(0.0), A("max", V("acc"), probability), "cue"),
+            familyCount=Len(V("eligibleCues")), posterior=C(False), exclusionAuthority=C(False)))
     compared=Require(Both(Q("ne", I("/subject"), C(None)),
         Q("eq", Len(Filter({"op": "keys", "value": I("/observations")}, Q("in", V("item"), family_ids))),
           Len({"op": "keys", "value": I("/observations")}))),
         R(subject=I("/subject"), candidates=Map(I("/candidates"),
-          R(identity=G(V("candidate"), "/identity"), character=G(V("candidate"), "/character", C(None)),
-            evidence=Map(family_ids, row, "family"), state=C("possible"), graphComparisonRequired=C(True)), "candidate"),
+          L([("evidence", Map(family_ids, row, "family"))],
+            R(identity=G(V("candidate"), "/identity"), character=G(V("candidate"), "/character", C(None)),
+                evidence=V("evidence"), preGraphCuePriority=priority, state=C("possible"), graphComparisonRequired=C(True))), "candidate"),
           eliminated=C([]), identity=C(None), completion=C("page-comparison"),
           unknownKnowledgeDoesNotEliminate=C(True)), "canonical-subject-comparison-scope")
     if live is not None:

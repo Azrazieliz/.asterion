@@ -245,6 +245,21 @@ def comparison_functions(plan):
             get(var("posting"),"/entries"),"pinned-positive-Character-postings")),
     ],record(revision=get(var("posting"),"/revision"),entries=var("positive"),next_cursor=get(var("state"),"/cursor")))
     entry_identity=get(var("entry"),"/identity")
+    canonical_candidates=get(var("compared"),"/candidates")
+    def candidate_indexes(size):
+        return {"op":"range","start":const(0),"end":size}
+    cue_priority=get(at(canonical_candidates,var("item")),"/preGraphCuePriority",None)
+    cue_strength=get(cue_priority,"/maximumObservationSupport",0.0)
+    # Only lightweight indexes are sorted. Restore K07's exact surviving
+    # candidate order before persistence, regardless of graph work order.
+    ranked_indexes={"op":"sort","order":"numeric","value":candidate_indexes(length(canonical_candidates)),
+        "key":branch({"op":"and","items":[
+            compare("eq",get(cue_priority,"/scope",None),const("same-subject-calibrated-positive-cue-priority-only")),
+            compare("eq",get(cue_priority,"/posterior",None),const(False)),
+            compare("eq",get(cue_priority,"/exclusionAuthority",None),const(False)),
+            get({"op":"match","value":cue_strength,"pattern":{"$var":"typed","$type":"number"}},"/matched")]},
+            branch({"op":"and","items":[compare("ge",cue_strength,const(0.0)),compare("le",cue_strength,const(1.0))]},
+                arithmetic("neg",cue_strength),const(0.0)),const(0.0))}
     functions["candidate_page"]=function(["state","taxonomy","operations","subject","taxonomy_definition","characters","page_limit","work"],
         branch(get(var("state"),"/complete"),var("state"),bind([
             ("priority_term",branch(get(var("state"),"/priorityChecked",False),const(None),call("candidate.priority-term",subject,definition))),
@@ -255,7 +270,13 @@ def comparison_functions(plan):
             ("entries",branch(var("priority"),get(var("page"),"/entries"),call("candidate.unvisited",get(var("page"),"/entries"),var("prioritized")))),
             ("compared",get({"op":"native.invoke","request":scoped_request(var("taxonomy"),operation=at(var("operations"),const("taxonomy.compare-page")),
                 inputs=record(subject=get(subject,"/identity"),observations=get(subject,"/observations"),candidates=var("entries")))},"/result")),
-            ("candidates",map_(get(var("compared"),"/candidates"),"candidate",call("compare_character",var("candidate"),subject,var("characters"),var("work")))),
+            ("work_order",ranked_indexes),
+            ("compared_graphs",map_(var("work_order"),"sourceIndex",call("compare_character",
+                at(canonical_candidates,var("sourceIndex")),subject,var("characters"),var("work")))),
+            ("work_positions",object_(candidate_indexes(length(var("work_order"))),"workIndex",
+                get(at(canonical_candidates,at(var("work_order"),var("workIndex"))),"/identity"),var("workIndex"))),
+            ("candidates",map_(canonical_candidates,"candidate",at(var("compared_graphs"),
+                at(var("work_positions"),get(var("candidate"),"/identity"))))),
             ("next",get(var("page"),"/next_cursor")),
             ("advanced",require({"op":"or","items":[var("priority"),compare("eq",var("next"),const(None)),compare("ne",var("next"),get(var("state"),"/cursor"))]},const(True),"canonical-cursor-advance")),
         ],record(cursor=var("next"),complete={"op":"and","items":[compare("eq",var("priority"),const(False)),compare("eq",var("next"),const(None))]},
