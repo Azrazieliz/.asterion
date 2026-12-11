@@ -137,7 +137,7 @@ fn mask_at(runs:&[MaskRun],x:usize,y:usize)->u16{
     let r=runs[at-1];if r.y==y&&x<r.end{r.weight}else{0}
 }
 struct EditSelection{regions:Vec<Rect>,protected:Vec<Rect>,mask:Vec<MaskRun>,protected_mask:Vec<MaskRun>,
-    feather:usize,source_depth:usize,srgb_intent:Option<u8>,profile:Option<(Vec<u8>,image_color::ColorTransform)>,png_color:Option<(image_color::PngColor,image_color::ColorTransform)>,feature:bool,reserved:u64}
+    feather:usize,source_depth:usize,srgb_intent:Option<u8>,profile:Option<(Vec<u8>,image_color::ColorTransform)>,png_color:Option<(image_color::PngColor,image_color::ColorTransform)>,feature:bool,preserve_source_alpha:bool,reserved:u64}
 impl EditSelection{
     fn parse(value:&Value,canvas:[usize;2],bitdepth:usize,b:&mut Budget<'_>)->Result<Self>{
         if value["schema"]!="asterion.image-region-correction/1"{return Err("E_TYPE: explicit native image region correction".into());}
@@ -158,6 +158,8 @@ impl EditSelection{
         let feature=match value.get("localization").and_then(Value::as_str){
             None|Some("explicit")=>false,Some("acquired-feature")=>true,
             _=>return Err("E_TYPE: actual native correction localization mode".into())};
+        let preserve_source_alpha=match value.get("preserveSourceAlpha"){
+            None=>false,Some(flag)=>flag.as_bool().ok_or("E_TYPE: preserveSourceAlpha must be boolean")?};
         let count_arrays=["regions","protected","maskRuns","protectedRuns"].iter().try_fold(0usize,|n,k|{
             n.checked_add(value[*k].as_array().map_or(0,Vec::len)).ok_or("E_LIMIT: actual selection rows")
         })?;
@@ -190,7 +192,7 @@ impl EditSelection{
             let color=image_color::PngColor::from_descriptor(&value["pngColor"])?;
             b.charge(4096,0)?;Some((color,image_color::ColorTransform::new_png(color)?))
         };
-        Ok(Self{regions,protected,mask,protected_mask,feather,source_depth,srgb_intent,profile,png_color,feature,reserved})
+        Ok(Self{regions,protected,mask,protected_mask,feather,source_depth,srgb_intent,profile,png_color,feature,preserve_source_alpha,reserved})
     }
     fn coverage(&self,x:usize,y:usize,b:&mut Budget<'_>)->Result<f64>{
         b.charge(u64::try_from(self.regions.len().checked_add(self.protected.len()).ok_or("E_LIMIT: selection work")?)?,0)?;
@@ -291,6 +293,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     else{chunk(b"sRGB",&[0],&mut writer,b)?;}
     let compression=count(&program["compressionLevel"])?;if compression>9{return Err("E_TYPE: actual PNG zlib compression level".into());}
     let mut compressor=flate2::Compress::new(flate2::Compression::new(compression as u32),true);let mut buffer=Vec::with_capacity(CACHE);let mut error=0.;let mut compared=0u64;let mut max_error=0f64;let mut preserved=0u64;let mut corrected=0u64;
+    let mut affected=0u64;let mut alpha_changed=0u64;let mut hidden_rgb_changed=0u64;
     for y in 0..source.extent[1]{buffer.push(0);for x in 0..source.extent[0]{let contributors=source.contributors(x,y);b.charge(contributors.len()as u64*64+1,0)?;
         if contributors.is_empty(){return Err("E_INTEGRITY: actual output pixel has no owned generated tile".into());}let mut values=Vec::new();let mut total=0.;let mut color=[0.;4];
         let mut exact=None;let mut coverage=1.;let mut original=None;
@@ -308,12 +311,14 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
                 }
                 if coverage>0.&&(!edit.feature||classification==Some(1)){
                     let mut rgba=proposed.map(|n|f64::from(n)/65535.);
+                    if edit.preserve_source_alpha{rgba[3]=f64::from(base[3])/65535.;}
                     if edit.srgb_intent.is_some()||edit.profile.is_some()||edit.png_color.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
                     for i in 0..3{rgba[i]*=rgba[3];}
                     for i in 0..4{color[i]+=rgba[i]*w;}total+=w;values.push(rgba);
                 }
             }
-            if edit.feature&&classification==Some(0){coverage=0.;}
+            if (edit.feature&&classification==Some(0))||
+                (edit.preserve_source_alpha&&original.is_some_and(|base|base[3]==0)){coverage=0.;}
             if coverage==0.{
                 exact=original;preserved=preserved.checked_add(1).ok_or("E_LIMIT: protected source pixel count")?;
             }else{corrected=corrected.checked_add(1).ok_or("E_LIMIT: selected source pixel count")?;}
@@ -343,20 +348,35 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
                 linear_rgb
             }else{linear_rgb.map(|v|srgb(v.clamp(0.,1.)))};
         }
+        let mut changed=false;let mut changed_hidden_rgb=false;
         for i in 0..4{
-            let sample=if let Some(base)=exact{
-                // Preserve actual source code values including RGB under
-                // zero alpha. 16-to-8-bit reduction is never admitted.
+            let preserve_code=exact.map(|base|base[i]).or_else(||{
+                if i==3&&edit.as_ref().is_some_and(|selection|selection.preserve_source_alpha){original.map(|base|base[3])}
+                else{None}
+            });
+            let sample=if let Some(code)=preserve_code{
+                // Source alpha is written as an exact code when requested.
+                // All protected RGBA, including hidden RGB, stays exact.
                 if bitdepth==8{
-                    if base[i]%257!=0{return Err("E_PRECISION: protected original source sample cannot be represented exactly".into());}
-                    base[i]/257
-                }else{base[i]}
+                    if code%257!=0{return Err("E_PRECISION: protected original source sample cannot be represented exactly".into());}
+                    code/257
+                }else{code}
             }else{
                 let actual=if i==3{color[i]}else{encoded_rgb[i]};
                 let limit=if bitdepth==8{255.}else{65535.};(actual.clamp(0.,1.)*limit).round()as u16
             };
+            if let Some(base)=original{
+                let expanded=if bitdepth==8{sample*257}else{sample};
+                if expanded!=base[i]{
+                    changed=true;
+                    if i==3{alpha_changed=alpha_changed.checked_add(1).ok_or("E_LIMIT: actual changed alpha pixels")?;}
+                    else if base[3]==0{changed_hidden_rgb=true;}
+                }
+            }
             if bitdepth==8{buffer.push(sample as u8);}else{buffer.extend_from_slice(&sample.to_be_bytes());}
             if buffer.len()>=CACHE-8{compress(&mut compressor,&buffer,false,&mut writer,b)?;buffer.clear();}}
+        if changed{affected=affected.checked_add(1).ok_or("E_LIMIT: actual changed RGBA pixels")?;}
+        if changed_hidden_rgb{hidden_rgb_changed=hidden_rgb_changed.checked_add(1).ok_or("E_LIMIT: actual changed hidden RGB pixels")?;}
     }}if !buffer.is_empty(){compress(&mut compressor,&buffer,false,&mut writer,b)?;}compress(&mut compressor,&[],true,&mut writer,b)?;
     let rms=if compared>0{(error/compared as f64).sqrt()}else{0.};if !rms.is_finite()||rms>tolerance||max_error>maximum{return Err("E_UNACCEPTED: actual independently generated tile overlap exceeds the acquired image fidelity contract".into());}
     if edit.is_some()&&corrected==0{return Err("E_SCOPE: correction selection contains no unprotected pixels".into());}
@@ -368,6 +388,8 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         "pngColorSha256":e.png_color.as_ref().map(|(v,_)|v.digest()),
         "localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,
         "protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,"protectedSourceCodesWrittenDirectly":true,
+        "preserveSourceAlphaRequested":e.preserve_source_alpha,"changedRgbaPixels":affected,"changedAlphaPixels":alpha_changed,
+        "changedHiddenRgbPixels":hidden_rgb_changed,"measurementScope":"actual-written-sample-codes",
         "overlappingSourceCodesCheckedExactly":true,"independentOriginalComparison":"pending"}));
     drop(source);drop(edit);drop(buffer);drop(compressor);
     b.limits.memory_bytes=b.limits.memory_bytes.checked_add(reserved).ok_or("E_LIMIT: restored image stream memory grant")?;

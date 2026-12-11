@@ -102,10 +102,37 @@ fn exact_unaffected_and_protected_source_codes_survive_independent_png16_decode(
     let result=encode(&profile(),&input,&binding,&namespace,&revision,&mut b)?;
     assert_eq!(result["metadata"]["exactCorrection"]["protectedOrUnaffectedPixels"],10);
     assert_eq!(result["metadata"]["exactCorrection"]["selectedPixels"],5);
+    assert_eq!(result["metadata"]["exactCorrection"]["changedRgbaPixels"],5);
+    assert_eq!(result["metadata"]["exactCorrection"]["changedAlphaPixels"],5);
     let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
     let decoded=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
     for y in 0..3{for x in 0..5{
         let expected=if (1..4).contains(&x)&&y<2&&(x,y)!=(2,1){[65535,0,12345,65535]}else{original_code(x,y)};
+        assert_eq!(decoded.get_pixel(x as u32,y as u32).0,expected);
+    }}
+    Ok(())
+}
+#[test]
+fn colour_only_correction_keeps_exact_alpha_and_hidden_rgb()->Result<()>{
+    let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+    let(mut journal,lease,binding,mut input,namespace,revision)=retained_fixture_with(
+        directory.path(),originals.path(),"preserve-selected-alpha",&mut b,|i|authored_edit_tile(i*2,false))?;
+    let mut edit=explicit_edit();
+    edit["regions"]=json!([[0,0,4,2]]);
+    edit["preserveSourceAlpha"]=json!(true);
+    input["media"]["edit"]=edit;
+    let result=encode(&profile(),&input,&binding,&namespace,&revision,&mut b)?;
+    let proof=&result["metadata"]["exactCorrection"];
+    assert_eq!(proof["changedRgbaPixels"],5);assert_eq!(proof["changedAlphaPixels"],0);
+    assert_eq!(proof["changedHiddenRgbPixels"],0);
+    let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
+    let decoded=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+    for y in 0..3{for x in 0..5{
+        let original=original_code(x,y);
+        let expected=if (1..4).contains(&x)&&y<2&&(x,y)!=(2,1){
+            [65535,0,12345,original[3]]
+        }else{original};
         assert_eq!(decoded.get_pixel(x as u32,y as u32).0,expected);
     }}
     Ok(())

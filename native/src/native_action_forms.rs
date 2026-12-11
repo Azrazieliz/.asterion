@@ -1116,7 +1116,8 @@ impl NativeSession{
                     }
                     let source_slot=payload["inputSlots"].as_array().and_then(|slots|slots.iter().find(|slot|slot["id"]=="source"));
                     if source_slot.and_then(|slot|slot["maxBytes"].as_u64()).is_none_or(|maximum|info["size"].as_u64().is_none_or(|size|size>maximum)){continue;}
-                    choices.push(json!({"object":object,"action":action,"title":payload["title"],"execution":"task","scope":"native-sparse-image-region-correction"}));
+                    choices.push(json!({"object":object,"action":action,"title":payload["title"],"execution":"task",
+                        "scope":"native-sparse-image-region-correction","supportsPreserveSourceAlpha":payload["contextualOperations"]["nativeEdit"]["preserveSourceAlpha"]==true}));
                 }
             }
             if retained["ownedOperations"]["edit_localization"].as_str().is_none(){continue;}
@@ -1153,6 +1154,11 @@ impl NativeSession{
         // contribution inside the actual global conditioning, not legacy
         // single-frame metadata. Carry its base into the new candidate.
         let retained_input=retained_visual_correction_base(retained);
+        let preserve_alpha=match q.get("preserveSourceAlpha"){
+            None=>false,Some(flag)=>flag.as_bool().ok_or("E_TYPE: preserveSourceAlpha must be boolean")?};
+        if preserve_alpha&&choice["supportsPreserveSourceAlpha"]!=true{
+            return Err("E_SCOPE: selected correction producer has no enrolled exact source-alpha preservation".into());
+        }
         if choice["execution"]=="task"{
             // The same disk selection is represented as sorted disjoint
             // half-open scanline runs. Memory scales with its height, not
@@ -1185,6 +1191,8 @@ impl NativeSession{
             if runs.is_empty(){return Err("E_RANGE: correction does not contain any native sample".into());}
             let edit=json!({"schema":"asterion.image-region-correction/1","regions":[],"protected":[],"maskRuns":runs,
                 "protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":null});
+            let mut edit=edit;
+            if preserve_alpha{edit["preserveSourceAlpha"]=json!(true);}
             let selection_digest=operative::digest("owned-native-image-selection/v1",&edit)?;
             let request=json!({"operation":"start","namespace":self.source.namespace(),"revision":self.source.revision(),
                 "object":choice["object"],"action":choice["action"],"selection":{"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"point":[x,y]},

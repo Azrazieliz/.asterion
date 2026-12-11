@@ -182,6 +182,8 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
                     Both(Q("eq",G(V("edit"),"/localization"),C("acquired-feature")),Q("ne",G(V("edit"),"/feature"),C(None)))),
                 valid_regions(G(V("edit"),"/regions")),valid_regions(G(V("edit"),"/protected")),
                 valid_runs(G(V("edit"),"/maskRuns")),valid_runs(G(V("edit"),"/protectedRuns")),
+                G({"op":"match","value":G(V("edit"),"/preserveSourceAlpha",C(False)),
+                    "pattern":{"$var":"preserveSourceAlpha","$type":"boolean"}},"/matched"),
                 Q("ge",G(V("edit"),"/featherPixels"),C(0))),
                 C(True),"actual-native-region-correction-selection"))),
         ("columns",grid_width(V("width"))),

@@ -384,7 +384,8 @@ class ExecutableNativeConstructor:
                                  "protected":"half-open rectangles [x,y,width,height]","featherPixels":"nonnegative integer, inward only for rectangles",
                                  "maskRuns":"sorted disjoint [y,x,length,optional uint16 coverage] runs","protectedRuns":"sorted disjoint [y,x,length] runs; protection always wins",
                                  "localization":{"default":"explicit","choices":["explicit","acquired-feature"],"feature":"typed selected feature/role/anchor; required for acquired-feature","ambiguity":"block publication until resolved"},
-                                 "sourceRole":"source","requiresOriginalExtent":True,"promptRequired":False}}},role="executable.production")
+                                 "sourceRole":"source","requiresOriginalExtent":True,"preserveSourceAlpha":True,
+                                 "promptRequired":False}}},role="executable.production")
                     if item.derivative=="E01":
                         from .illustration_native import drawing_profile,drawing_schema
                         from .illustration_continuation_native import continuation_policy
