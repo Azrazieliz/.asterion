@@ -120,12 +120,16 @@ def _observe_text(native, maximum, budget):
 def execute(runner, role, step, results, artifacts, deadline):
     from .native_experiments import ExperimentFile, NativeExperimentSession
     from . import (g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual,
-                   g11_clean_taxonomy)
+                   g11_clean_taxonomy, g11_clean_motion)
     capture = step.get("created", {}).get("observedStep")
     kind=step.get("kind")
     if kind==g11_clean_taxonomy.KIND:
         operation=g11_clean_taxonomy.validate_step(step,capture,role)
         desired_profile="K07"
+    elif kind==g11_clean_motion.KIND:
+        operation=g11_clean_motion.validate_step(step,capture,role)
+        desired_profile="K06"
+        create_request=g11_clean_motion.request
     elif kind==g11_clean_visual.KIND:
         operation=g11_clean_visual.validate_step(step,capture,role)
         desired_profile=operation["profile"]
@@ -204,7 +208,9 @@ def execute(runner, role, step, results, artifacts, deadline):
                 if (observation.get("actualNativeDispatch") is not True or observation.get("nativeOperation")!=operation["operation"]
                         or observation.get("sourceNamespace")!=namespace or observation.get("sourceRevision")!=revision):
                     _fail("Clean use must observe an ordinary native dispatch from the exact published file")
-                if desired_profile in {"E01","E02"}:
+                if desired_profile=="K06":
+                    observed_output={"motionObservation":g11_clean_motion.capture_motion(dispatched["result"],operation,runner.budget)}
+                elif desired_profile in {"E01","E02"}:
                     observed_output={"visualObservation":g11_clean_visual.capture_visual(dispatched["result"],operation,
                         runner,role,artifacts,(namespace,revision))}
                 elif desired_profile=="E03":

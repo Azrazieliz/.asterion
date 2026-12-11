@@ -102,6 +102,29 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
 
 
 
+
+    def test_motion_clean_recipe_rejects_reused_time_or_missing_independent_evidence(self):
+        request, frozen = self.fixture()
+        steps = request["experiments"]["candidate"]["steps"]
+        steps[0]["request"]["request"]["derivative"] = frozen["profile"] = "K06"
+        frozen["evidence"] = "independent-fixture-clock"
+        r = lambda n,d: {"numerator": n, "denominator": d}
+        steps[3] = {"id": "trace", "file": "creator", "kind": "g11CleanMotion",
+                    "created": {"observedStep": "package", "pointer": ""},
+                    "motion": {"operation": "motion.trace", "maximumChannels": 1,
+                        "inputs": {"driver": "fixture-driver", "start": r(1,4), "end": r(3,4), "samples": 3}}}
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, frozen)
+        case = {"evidence": frozen["evidence"], "frame": "fixture-frame", "units": "m", "period": [1,1],
+                "constructionTimes": [r(0,1)], "absoluteTolerance": {"value": .01, "derivative": .02},
+                "points": [{"time": r(i,4), "value": [float(i)], "derivative": [4.]} for i in (1,2,3)]}
+        truth = {"g11MotionTrace": case}
+        route = frozen_route(request, frozen, truth=truth)
+        self.assertEqual(route["motion"]["operation"], "motion.trace")
+        case["constructionTimes"] = [r(2,4)]
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, frozen, truth=truth)
+
     def test_k07_clean_recipe_requires_independent_authority_and_never_authors_observations(self):
         from asterion.owned.g11_clean_taxonomy import requests
         request, frozen = self.fixture()

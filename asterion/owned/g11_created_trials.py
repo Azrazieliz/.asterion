@@ -77,7 +77,7 @@ def frozen_route(request, frozen, *, truth=None):
         "startDigest":digest(started),"finishDigest":digest(finished),"startBinding":started["hostBinding"],
         "finishBinding":finished["hostBinding"]}
     from . import (g11_clean_writing, g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry,
-                   g11_clean_visual, g11_clean_taxonomy)
+                   g11_clean_visual, g11_clean_taxonomy, g11_clean_motion)
     ordinary={"E07": (g11_clean_writing, "writing", "instruction"),
               "E06": (g11_clean_voice, "voice", "transcript"),
               "E05": (g11_clean_sound, "sound", "instruction"),
@@ -85,7 +85,8 @@ def frozen_route(request, frozen, *, truth=None):
               "E03": (g11_clean_geometry, "geometry", "instruction"),
               "E02": (g11_clean_visual, "visual", "instruction"),
               "E01": (g11_clean_visual, "visual", "instruction"),
-              "K07": (g11_clean_taxonomy, "taxonomy", None)}
+              "K07": (g11_clean_taxonomy, "taxonomy", None),
+              "K06": (g11_clean_motion, "motion", None)}
     clean_kinds={module.KIND for module,_,_ in ordinary.values()}
     clean_steps = [step for step in steps if step.get("kind") in clean_kinds]
     if frozen["profile"] in ordinary:
@@ -107,6 +108,8 @@ def frozen_route(request, frozen, *, truth=None):
         sealed.update({"clean":clean_steps[0]["id"],key:operation})
         if key=="taxonomy":
             sealed["taxonomyTruth"]=g11_clean_taxonomy.validate_truth(truth,frozen,operation)
+        elif key=="motion":
+            sealed["motionTruth"]=g11_clean_motion.validate_truth(truth,frozen,operation)
     elif clean_steps:
         _fail("Ordinary G11 probe cannot qualify a different derivative")
     return sealed
