@@ -7853,11 +7853,12 @@
       "id": "D17",
       "requirement": "Discover and acquire a reusable mechanism",
       "source_line": 619,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/owned/checkpoint19_worked_fixtures.py",
         "asterion/owned/conformance.py",
         "asterion/owned/conventional_observation.py",
+        "asterion/owned/d17_released_work.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/experiment_authority.py",
         "asterion/owned/full_product_validation.py",
@@ -7880,6 +7881,7 @@
         "native/src/native_acquisition_storage.rs",
         "native/src/native_action_forms.rs",
         "native/src/native_action_tasks.rs",
+        "native/src/native_affine_row_projection.rs",
         "native/src/native_canonical_session.rs",
         "native/src/native_construct.rs",
         "native/src/native_direct_experience.rs",
@@ -7895,7 +7897,10 @@
         "native/src/native_kernels.rs",
         "native/src/native_learning_candidate.rs",
         "native/src/native_learning_cycle.rs",
+        "native/src/native_learning_d17.rs",
         "native/src/native_learning_observation.rs",
+        "native/src/native_mechanism_affine.rs",
+        "native/src/native_mechanism_induction.rs",
         "native/src/native_memory.rs",
         "native/src/native_open.rs",
         "native/src/native_production.rs",
@@ -7931,9 +7936,7 @@
         "tests/test_owned_conformance.py",
         "tests/test_portable_acquisition.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": [],
       "key": "D17@619",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -7948,19 +7951,21 @@
         "C19-RESUME-42",
         "C19-RESUME-47"
       ],
-      "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
+      "source_review_scope": "Literal controlling worked source: actual signed operational measurements, candidate grammar and exact protected work, active reopened ordinary reuse. Empirical acceptance remains unexecuted.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "static exact signed native learning and ordinary complete-product gate reconciliation",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D17)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "nativeLearningCycle actual signed learner constructor and independent protected evaluation",
+          "native_learning_d17::{retained_sources,verify_induction,measured_case,reuse}",
+          "native_mechanism_affine::{hypothesis,share}",
+          "native affine row projection and KKT instruments",
+          "d17_released_work::frozen_route,admit,observe",
+          "FullProductValidation normal D17"
         ],
-        "source_complete": false,
+        "source_complete": true,
         "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "source_anchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+        "remaining": "Requires authorized actual source records, independently frozen signed files and future numeric/contact/operative run; no published empirical candidate occurred."
       },
       "connectedSourceCorrections20261211_1358": {
         "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
@@ -8003,6 +8008,12 @@
         "remaining": "Full worked evidence scope and actual postrelease ordinary use source remain open.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1502": {
+        "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+        "sourceComplete": true,
+        "runtimeVerified": false,
+        "closedScope": "D17 worked source"
       }
     },
     {
@@ -8179,6 +8190,13 @@
         "remaining": "Full protected staged progression, selective dependent cache invalidation and exact historical active-head rollback qualification remain open.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1502": {
+        "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+        "sourceComplete": false,
+        "runtimeVerified": false,
+        "connected": "Native learning promotion now retains and rebinds unchanged plain local JPEG decode only after its current ordinary signed descriptor and full actual bytes are reauthenticated; timestamped, constructed and other revision-dependent media remain separate.",
+        "remaining": "Complete controlled projector regression, all affected/unaffected cache classes and historical active-head rollback remain open."
       }
     },
     {
@@ -21800,7 +21818,8 @@
       "K03.2@740",
       "K06.1@745",
       "D19@629",
-      "D21@637"
+      "D21@637",
+      "D17@619"
     ],
     "source_complete_annex_clause_keys": [
       "AnnexA-L956",
@@ -22132,6 +22151,25 @@
         "architectureDecisions": 75,
         "annexA": 77
       },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
+    },
+    "connectedSourceCorrections20261211_1502": {
+      "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "closedWorkedSource": [
+        "D17@619"
+      ],
       "openDefects": [
         "ASRC-007",
         "ASRC-008",
@@ -22916,7 +22954,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+    "reviewedSourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -23095,6 +23133,19 @@
         "architectureDecisions": 75,
         "annexA": 77
       },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1502": {
+      "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "closedWorkedSource": [
+        "D17@619"
+      ],
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },

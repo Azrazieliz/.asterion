@@ -282,6 +282,16 @@
         "source": [
           "native/src/native_nexus_corpus.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1502": {
+        "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+        "scope": "ASRC-007",
+        "outcome": "Actual signed Nexus index-page delivery now moves row ownership without duplicating metadata, checks exact canonical page extent and concurrent worktree budget before storage, streams bytes and hash through bounded scratch, and advances the current signed cursor only after exact durable publication or verified retry.",
+        "limit": "Scope is actual index staging/posting, not full original corpus or empirical scale qualification.",
+        "source": [
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_nexus_corpus.rs"
+        ]
       }
     },
     {
@@ -614,6 +624,17 @@
           "asterion/owned/spatial_joint_hinge_native.py",
           "asterion/owned/spatial_finite_motion_native.py",
           "tests/test_wp04_finite_spatial_e04.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1502": {
+        "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+        "scope": "ASRC-008",
+        "outcome": "Standalone owned Character material maps retain exact normative normal/metal/occlusion/emissive slot bytes without imported texture-library aliasing. Native tiled visual generation now actually uses learned global overview channels while preserving the original local source and exact correction path.",
+        "limit": "Protected editable material and actual learnable channel connection only, not empirical artistic acceptance or arbitrary scene-linked destination texture reconstruction.",
+        "source": [
+          "asterion/owned/visual_tiling_native.py",
+          "native/src/owned_codec.rs",
+          "native/src/owned_element.rs"
         ]
       }
     },
@@ -976,6 +997,15 @@
           "asterion/owned/native_experiments.py",
           "asterion/owned/initial_seed.py",
           "native/src/native_open.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1502": {
+        "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+        "scope": "ASRC-012",
+        "outcome": "Actual Creator automatic source matching now independently reopens exact live primary descriptor or native record before deterministic role assignment, filters revoked/protected sources, and preserves calibrated Character-specific input authority and exact clock companions.",
+        "limit": "Actual independent readback remains an eligibility rule, not evidence acquisition, whole population, artistic acceptance or source-free claims.",
+        "source": [
+          "native/src/native_creator_source.rs"
         ]
       }
     },
@@ -1380,6 +1410,24 @@
           "native/src/native_experience.rs",
           "native/src/native_learning_cycle.rs",
           "native/src/native_learning_d17.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1502": {
+        "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+        "scope": "ASRC-013",
+        "outcome": "D17 normal FullProduct gate mandates protected frozen native numeric, redundant, conflict, and unseen probes bound to actual signed operational evidence, then a separate read-only ordinary invocation working on the active independently approved release. D18 retained exact static JPEG scope can reuse only physically reauthenticated same source bytes across a learning promotion.",
+        "limit": "D17 literal source closes, not empirical qualification. Work remains on complete D18 affected/unaffected projection and staged rollback scope, nonposting D20 cache routes, and other D/G sources.",
+        "source": [
+          "native/src/neutral_view/media.rs",
+          "native/src/neutral_view.rs",
+          "native/src/native_learning_candidate.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_learning_d17.rs",
+          "native/src/native_learning_observation.rs",
+          "asterion/owned/experiment_authority.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/d17_released_work.py"
         ]
       }
     }
@@ -1794,7 +1842,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+    "reviewedSourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -2709,6 +2757,19 @@
         "architectureDecisions": 75,
         "annexA": 77
       },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1502": {
+      "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "closedWorkedSource": [
+        "D17@619"
+      ],
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
