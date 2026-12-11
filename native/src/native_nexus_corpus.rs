@@ -168,6 +168,21 @@ fn admit_live_original_occurrences<'a>(configuration:&'a Value,requirement:&Valu
     Ok(purpose)
 }
 
+/// Freeze the post-transition capture policy inside the same signed job
+/// checkpoint as the new phase/cursor. Physical retirement may only follow
+/// successful publication of that pointer and can be replayed after a crash.
+pub(super) fn stage_window_release(state:&mut Value,previous:&str)->Result<()> {
+    if previous=="proposal"&&state["phase"]=="acquisition"{
+        state["proposalOriginals"]=state["requiredOriginals"].clone();
+    }
+    if let Some(captures)=state.get("capturedOriginals").filter(|row|!row.is_null()){
+        if !captures.as_object().ok_or("E_INTEGRITY: exact native capture roster")?.is_empty(){
+            state["originalWindowRelease"]=json!(true);
+        }
+    }
+    Ok(())
+}
+
 impl NativeSession{
     pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
         let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
@@ -274,26 +289,56 @@ impl NativeSession{
         }
         let mut result=configuration.clone();result["nexusRuntimeSources"]=state.get("capturedOriginals").cloned().unwrap_or_else(||json!({}));Ok(result)
     }
-    pub(super) fn nexus_release_window(&mut self,work:&Work,state:&mut Value,was:&str,b:&mut Budget<'_>)->Result<()> {
-        if was=="proposal"&&state["phase"]=="acquisition"{state["proposalOriginals"]=state["requiredOriginals"].clone();}
+    pub(super) fn nexus_release_window(&mut self,work:&Work,state:&mut Value,b:&mut Budget<'_>)->Result<()> {
+        if state["originalWindowRelease"]!=true{return Ok(());}
         let preserve=if matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){BTreeSet::new()}else{state["proposalOriginals"].as_object().map(|rows|rows.keys().cloned().collect()).unwrap_or_default()};
-        let Some(captured)=state["capturedOriginals"].as_object_mut()else{return Ok(())};let mut remove=Vec::new();
+        let captured=state["capturedOriginals"].as_object_mut().ok_or("E_INTEGRITY: signed retiring capture roster")?;
+        let mut remove=Vec::new();
         for(key,value)in captured.iter(){b.charge(1,0)?;let namespace=operative::field(&value["handle"],"namespace")?;let revision=operative::field(&value["handle"],"revision")?;
             let path=work.root.join(format!("source-{}.asterion",NamespaceId::from_str(namespace)?));
             if self.dependency_paths.get(namespace).is_some_and(|actual|actual!=&path){return Err("E_INTEGRITY: actual acquisition input path changed".into());}
-            self.clips.lock().map_err(|_|"E_INTERNAL: original source clip registry")?.retain(|(_,_,owner,pin),_|owner!=namespace||pin!=revision);
             self.leases.lock().map_err(|_|"E_INTERNAL: original source lease registry")?.retire_private_source(namespace,revision)?;
+            self.clips.lock().map_err(|_|"E_INTERNAL: original source clip registry")?.retain(|(_,_,owner,pin),_|owner!=namespace||pin!=revision);
             self.pinned_sources.remove(&(namespace.to_owned(),revision.to_owned()));self.dependencies.remove(namespace);self.dependency_paths.remove(namespace);
             Arc::make_mut(&mut self.trust).keys.remove(&NamespaceId::from_str(namespace)?);
-            if !preserve.contains(key){if path.exists(){let metadata=std::fs::symlink_metadata(&path)?;if !metadata.file_type().is_file(){return Err("E_PERMISSION: original cache cleanup requires its regular private file".into());}std::fs::remove_file(path)?;}remove.push(key.clone());}
+            if !preserve.contains(key){
+                match std::fs::symlink_metadata(&path){
+                    Ok(metadata) if metadata.file_type().is_file()=>std::fs::remove_file(&path)?,
+                    Ok(_)=>return Err("E_PERMISSION: original cache cleanup requires its regular private file".into()),
+                    // A prior interrupted cleanup may already have removed it.
+                    Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{},
+                    Err(error)=>return Err(error.into()),
+                }
+                remove.push(key.clone());
+            }
         }
-        for key in remove{captured.remove(&key);}operative::durable::sync_directory(&work.root)?;Ok(())
+        operative::durable::sync_directory(&work.root)?;
+        for key in remove{captured.remove(&key);}
+        // Save the cleared marker in the next normal signed transition. Until
+        // then the previous pointer conservatively permits repeating cleanup,
+        // not rebuilding the phase or skipping an original read.
+        state["originalWindowRelease"]=json!(false);Ok(())
     }
 }
 
 #[cfg(test)]
 mod future_source_and_recovery_cases{
     use super::*;
+    #[test]fn capture_retirement_intent_does_not_remove_inputs_from_the_signed_checkpoint(){
+        let mut state=json!({"phase":"acquisition","capturedOriginals":{"proposal":{"handle":{}},"other":{"handle":{}}},
+            "requiredOriginals":{"proposal":{"pin":{"originalSha256":"ab".repeat(32)}}}});
+        stage_window_release(&mut state,"proposal").unwrap();
+        assert_eq!(state["originalWindowRelease"],true);
+        assert_eq!(state["proposalOriginals"],state["requiredOriginals"]);
+        assert_eq!(state["capturedOriginals"].as_object().unwrap().len(),2);
+        // A terminal transition still retains the complete cleanup roster in
+        // the signed snapshot; retirement after reopening does not re-run the
+        // previous acquisition phase.
+        state["phase"]=json!("cancelled");
+        stage_window_release(&mut state,"cancel").unwrap();
+        assert_eq!(state["originalWindowRelease"],true);
+        assert_eq!(state["capturedOriginals"].as_object().unwrap().len(),2);
+    }
     fn declared()->Value{json!({"kind":"nexus-snapshot","source":{"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false,
         "providerPackage":"org.asterion.test.nexus","providerSigner":"0000000000000000000000000000000000000000000000000000000000000000","snapshotId":"held-out-fixture","snapshotRevision":"fixture-revision","taxonomyRevision":"fixture-taxonomy","canonicalAuthority":"fixture-core","authorityEpoch":"fixture-epoch","queryDigest":"1111111111111111111111111111111111111111111111111111111111111111","assetCount":1},
         "count":1,"pageSize":1,"sourceChunkBytes":4096,"rightsReceipt":"independent-fixture-rights","purposes":["train_owned_candidate"],"preparations":[{"source":"original","operation":"owned-fixture-preparation","selection":{},"fields":{"value":"/value"}},{"source":"metadata","operation":"owned-fixture-record","selection":{},"fields":{"metadata":"/native"}}]})}

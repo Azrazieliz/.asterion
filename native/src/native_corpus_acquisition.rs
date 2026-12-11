@@ -1072,6 +1072,10 @@ impl NativeSession{
         let held=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: signed native acquisition state retention")?;
         let _state=self.reserve_external(held)?;b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: acquisition state and actual working set")?;
         let status=acquisition_status(&state)?;
+        // The current signed pointer may already have advanced when its
+        // capture retirement was interrupted. Repair that window first;
+        // cancel is special because the stop decision itself must win first.
+        if operation!="cancel"{self.nexus_release_window(&work,&mut state,b)?;}
         if matches!(operation,"pause"|"resume"){
             if !matches!(status,"active"|"paused"){return Err("E_CONFLICT: finished acquisition cannot be paused or resumed".into());}
             let pause=operation=="pause";
@@ -1087,18 +1091,29 @@ impl NativeSession{
         if operation=="requirements"{let mut result=self.nexus_requirements(&configuration,&mut state,b,&cancel)?;work.save(&mut state,&key,&configuration,b)?;result["sequence"]=state["sequence"].clone();return Ok(result);}
         if operation=="bind-original"{let mut result=self.nexus_bind_original(&work,&configuration,&mut state,q,b,&cancel)?;work.save(&mut state,&key,&configuration,b)?;result["sequence"]=state["sequence"].clone();b.output(&result)?;return Ok(result);}
         if operation=="cancel"{
-            if !matches!(status,"active"|"paused"){return summary(&state,b);}
-            state["phase"]=json!("cancelled");state["paused"]=json!(false);
-            self.nexus_release_window(&work,&mut state,"cancel",b)?;
+            if matches!(status,"active"|"paused"){
+                state["phase"]=json!("cancelled");state["paused"]=json!(false);
+                nexus::stage_window_release(&mut state,"cancel")?;
+                work.save(&mut state,&key,&configuration,b)?;
+            }
+            self.nexus_release_window(&work,&mut state,b)?;
+            return summary(&state,b);
         }
-        else if operation=="advance"{
+        if operation=="advance"{
             if status!="active"{return summary(&state,b);}
             let was=operative::field(&state,"phase")?.to_owned();
             if configuration["corpora"].as_object().is_some_and(|values|values.values().any(|value|value["kind"]=="nexus-snapshot")){
-                let active=self.nexus_runtime_configuration(&configuration,&state,b,&cancel)?;self.advance_corpus(&work,&active,&mut state,b,cancel)?;self.nexus_release_window(&work,&mut state,&was,b)?;
+                let active=self.nexus_runtime_configuration(&configuration,&state,b,&cancel)?;
+                self.advance_corpus(&work,&active,&mut state,b,cancel)?;
+                nexus::stage_window_release(&mut state,&was)?;
             }else{self.advance_corpus(&work,&configuration,&mut state,b,cancel)?;}
         }
-        work.save(&mut state,&key,&configuration,b)?;summary(&state,b)
+        // Persist progress and the exact retirement roster before deleting any
+        // original window. If saving cannot confirm publication, leave the
+        // captures intact. Cleanup can be resumed independently.
+        work.save(&mut state,&key,&configuration,b)?;
+        self.nexus_release_window(&work,&mut state,b)?;
+        summary(&state,b)
     }
 
     fn advance_corpus(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()>{
