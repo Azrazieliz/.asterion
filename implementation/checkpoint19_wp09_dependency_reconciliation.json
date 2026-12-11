@@ -4,7 +4,7 @@
   "registryIndexRepository": "https://github.com/rust-lang/crates.io-index",
   "registryIndexCommit": "266cb9829b125fbec92d79d42ae79e03688ecdc8",
   "method": "Source-only incremental registry graph reconstruction, preserving every inherited lock package/version/checksum and edge; explicit manifest root and required feature/target/build transitive closure for the ten omitted declarations. Official metadata verified for all introduced records and touched inherited records. Not Cargo-generated or Cargo-native validated.",
-  "status": "source-lock-reconstructed-cargo-validation-pending",
+  "status": "official-index-checksums-reconciled; cargo-native-toolchain-and-runtime-validation-pending",
   "manifest": "native/Cargo.toml",
   "lock": "native/Cargo.lock",
   "oldPackageCount": 208,
@@ -7543,23 +7543,28 @@
     "zune-jpeg@0.5.15"
   ],
   "remaining": [
-    "Reconcile manifest and lock with final WP04/WP07 source handoffs.",
-    "Use actual phone-local Cargo dependency resolver and locked offline Android metadata/build validation after authorization; review any graph adjustments against exact registry records and preserve existing pins where possible.",
-    "Verify full dependency feature and target closure, official checksums of inherited records, MSRV, licenses/SPDX, local QAIRT linkage and actual ABI.",
-    "No builds, compilation, tests, product execution, acquisition, training, device operations or external CI were performed."
+    "Cargo-native locked feature/target resolution with the actual provisioned toolchain",
+    "Downloaded crate byte and licence verification where required for distribution; index checksums are not downloaded archive checks",
+    "Exact local SDK platform/linkage and Android ABI/ELF build, physical device qualification and signed Nexus packaging",
+    "Actual protected product execution, original evidence acquisition, trained competence and independent owner acceptance"
   ],
   "cargoValidated": false,
   "productExecuted": false,
   "testsExecuted": false,
   "latestIntegratedStaticObservation": {
-    "sourceAnchor": "444d4f07c7e0991ba33609ffa4cabd4120f47e46",
-    "manifestBlob": "c8b79859790e987e675b2830e1507523c92cd279",
-    "lockBlob": "bbb56a007ca3d67e23770d35a5dc6ddbea3582b5",
+    "sourceAnchor": "b1c0ffa6894e586549de81a59c21578d392a6ac5",
+    "manifestBlob": "0b41d553659a3fc249067543346f397d3a0b61b4",
+    "lockBlob": "3ae78c5fc1f1279725bdb7fdcc013da0082aa012",
     "packages": 253,
-    "listedEdges": 494,
+    "listedEdges": 496,
     "staticallyMissingOrAmbiguousListedEdges": 0,
-    "declaredDirectDependencies": 35,
+    "declaredDirectDependencies": 37,
     "missingRootDirectDependencies": [],
-    "note": "TOML parse, exact listed-name/version/source reference and registry checksum shape only; not Cargo-native resolution, package checksum verification, license, linkage or Android ABI acceptance."
-  }
+    "registryIndexCommit": "266cb9829b125fbec92d79d42ae79e03688ecdc8",
+    "actualOfficialIndexRecordsMatched": 252,
+    "registryMismatches": [],
+    "unverifiedCurrentRegistryChecksumRecords": [],
+    "note": "Official index checksums of the complete current lock now observed. Cargo-native feature and platform resolution, real downloaded archive verification, licences, ABI/linkage and execution remain separate."
+  },
+  "currentNativeContract": "implementation/checkpoint19_wp09_current_native_contract.json"
 }

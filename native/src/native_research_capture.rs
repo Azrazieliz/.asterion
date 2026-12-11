@@ -195,6 +195,11 @@ fn exact_handle(value:&Value)->Value{
 fn same_resource(a:&Value,b:&Value)->bool{
     a.is_object()&&b.is_object()&&["namespace","revision","object"].iter().all(|key|a[*key]==b[*key]&&!a[*key].is_null())
 }
+fn recovery_projection(key:&str,plan:&Value,keys_only:bool)->Value{
+    if keys_only{return json!(key);}
+    json!({"key":key,"pin":plan["pin"],"action":plan["action"],"restore":!plan["acceptedReceipt"].is_null(),
+        "nativeIdentity":plan["identity"],"previousResource":plan["source"]["resource"]})
+}
 fn live_retained_handle(source:&Value,now:u64,generation:u64)->bool{
     let handle=&source["resource"];
     source["notBefore"].as_u64().is_some_and(|value|value<=now)&&
@@ -345,6 +350,12 @@ impl NativeSession{
         Ok(())
     }
     pub(super) fn research_capture_requirements(&self,s:&Value,b:&mut Budget<'_>)->Result<Value>{
+        self.research_recovery_frontier(s,b,false)
+    }
+    pub(super) fn research_capture_recovery_keys(&self,s:&Value,b:&mut Budget<'_>)->Result<Value>{
+        self.research_recovery_frontier(s,b,true)
+    }
+    fn research_recovery_frontier(&self,s:&Value,b:&mut Budget<'_>,keys_only:bool)->Result<Value>{
         let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
         let generation=self.leases.lock().map_err(|_|"E_INTERNAL: original research handle registry")?.generation();
         let mut required=Vec::new();
@@ -352,7 +363,6 @@ impl NativeSession{
             for(key,plan)in plans{
                 b.branch()?;
                 let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key.as_str();
-                let accepted=!plan["acceptedReceipt"].is_null();
                 if !pending&&!restoring(s,plan){continue;}
                 let source=&plan["source"];let handle=&source["resource"];
                 let configuration=self.task_runtime.as_ref().and_then(|v|v.get("research"));
@@ -373,8 +383,7 @@ impl NativeSession{
                     // An unqueried grant is not the same as a revoked grant.
                     !book.usage(lease).is_ok_and(|report|report["revoked"]==true)
                 }else{false};
-                if !live{required.push(json!({"key":key,"pin":plan["pin"],"action":plan["action"],"restore":accepted,
-                    "nativeIdentity":plan["identity"],"previousResource":handle}));}
+                if !live{required.push(recovery_projection(key,plan,keys_only));}
             }
         }
         Ok(json!(required))
@@ -530,8 +539,7 @@ impl NativeSession{
         }
         entry["source"]=source.clone();
         entry["receipt"]=json!({"body":challenge["body"],"proof":q["proof"],"providerReceipt":q["sourceReceipt"],"constructionReceipt":q["constructionReceipt"]});
-        let required=self.research_capture_requirements(s,b)?;
-        s["sourceRecovery"]=json!(required.as_array().ok_or("E_INTEGRITY: source recovery frontier")?.iter().map(|row|row["key"].clone()).collect::<Vec<_>>());
+        s["sourceRecovery"]=self.research_capture_recovery_keys(s,b)?;
         let result=json!({"protocol":"asterion.native-research-original/1","run":s["id"],"captureKey":key,"source":source,
             "retainedNativeBytes":actual["retainedNativeBytes"],"canonicalWrite":false,"identityVerified":false});
         Ok(result)
@@ -573,6 +581,18 @@ impl NativeSession{
 #[cfg(test)]
 mod future_capture_fixtures{
     use super::*;
+    #[test]fn read_only_recovery_status_binds_exactly_the_full_capture_requirement_key(){
+        let mut plan=json!({"pin":{"originalSha256":"retained-exact"},"action":{"media":"image"},
+            "identity":{"object":"original-object"},"source":{"resource":{"lease":"historical"}}});
+        assert_eq!(recovery_projection("current-key",&plan,true),"current-key");
+        assert_eq!(recovery_projection("current-key",&plan,false)["key"],"current-key");
+        assert_eq!(recovery_projection("current-key",&plan,false)["restore"],false);
+        plan["acceptedReceipt"]=json!("accepted-exact");
+        let full=recovery_projection("current-key",&plan,false);
+        assert_eq!(full["restore"],true);
+        assert_eq!(full["previousResource"]["lease"],"historical");
+        assert_eq!(recovery_projection("current-key",&plan,true),"current-key");
+    }
     #[test]fn unrelated_native_lease_change_reopens_retained_research_source_frontier(){
         let mut book=operative::leases::LeaseBook::default();
         let source=json!({"notBefore":20,"expires":40,"resource":{"namespace":"unchanged-owner",

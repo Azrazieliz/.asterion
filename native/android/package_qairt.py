@@ -75,7 +75,7 @@ def package(sdk, stage):
                 "files": files}
     (dsp / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
 
-def receipt(stage, readelf, profile, api, lock, jar):
+def receipt(stage, readelf, profile, api, lock, jar, source_checkpoint=()):
     entries = []
     for abi in sorted((stage / "jni").iterdir()):
         libraries = {p.name for p in abi.glob("*.so")}
@@ -102,6 +102,14 @@ def receipt(stage, readelf, profile, api, lock, jar):
             "libraryReceipts": entries, "sdkLicenseLocalPackagingAcknowledged": True,
             "apkSigningIdentity": "host-owned; not changed by this AAR build",
             "qualification": "artifact identity and ELF closure only; no runtime competence established"}
+    if source_checkpoint:
+        if len(source_checkpoint) != 2 or not all(re.fullmatch(r"[a-f0-9]{40}", value) for value in source_checkpoint):
+            raise SystemExit("Exact clean source commit/tree receipt required")
+        body["sourceCheckpoint"] = {
+            "commit": source_checkpoint[0],
+            "gitTree": source_checkpoint[1],
+            "scope": "exact working tree checked before build and before AAR assembly",
+        }
     out.write_text(json.dumps(body, sort_keys=True, indent=2) + "\n")
 
 if __name__ == "__main__":
@@ -111,7 +119,7 @@ if __name__ == "__main__":
     elif cmd == "package":
         package(*map(pathlib.Path, sys.argv[2:]))
     elif cmd == "receipt":
-        stage, readelf, profile, api, lock, jar = sys.argv[2:]
-        receipt(pathlib.Path(stage), readelf, profile, api, pathlib.Path(lock), pathlib.Path(jar))
+        stage, readelf, profile, api, lock, jar, *source_checkpoint = sys.argv[2:]
+        receipt(pathlib.Path(stage), readelf, profile, api, pathlib.Path(lock), pathlib.Path(jar), source_checkpoint)
     else:
         raise SystemExit("Unknown local QAIRT packaging operation")

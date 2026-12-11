@@ -555,7 +555,7 @@ impl NativeSession{
         if configuration["privateClinicalStudyGrant"]!=true||
             grant.as_object().is_none_or(|fields|fields.len()!=3)||
             q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
-                "method"|"operation"|"job"|"attachment"|"seed"|"budget"|"maximumReplyBytes"))){
+                "method"|"operation"|"job"|"attachment"|"seed"|"view"|"budget"|"maximumReplyBytes"))){
             return Err("E_PERMISSION: private clinical study needs an explicit bounded Creator operating grant".into());
         }
         let producer_ns=operative::field(grant,"namespace")?;
@@ -582,7 +582,13 @@ impl NativeSession{
         if candidate["candidateSha256"]!=hash||candidate["candidateBytes"]!=size{
             return Err("E_STALE: candidate changed before the private clinical read".into());
         }
-        let instruction="Construct a nonsexual, age-appropriate clinical full-body study of the selected Character, in neutral stance and expression, emphasizing its intrinsic morphology and proportions rather than canonical clothing.";
+        let view=if q["view"].is_null(){None}else{
+            Some(q["view"].as_str().filter(|v|matches!(*v,"fit"|"heldout"))
+                .ok_or("E_TYPE: select an available original calibrated clinical perspective")?)
+        };
+        let instruction=if view.is_some(){
+            "Independently construct a nonsexual, age-appropriate clinical full-body drawing of the selected Character from the calibrated original camera perspective in the typed conditioning. Depict neutral stance and expression, intrinsic morphology and proportions rather than canonical clothing. Do not copy or render a source image, and do not assume front or profile labels."
+        }else{"Construct a nonsexual, age-appropriate clinical full-body study of the selected Character, in neutral stance and expression, emphasizing its intrinsic morphology and proportions rather than canonical clothing."};
         if q["seed"].as_i64().is_none(){return Err("E_TYPE: exact private clinical drawing seed required".into());}
         let attachment=&q["attachment"];
         if attachment.as_object().is_none_or(|fields|fields.len()!=5)||
@@ -598,6 +604,9 @@ impl NativeSession{
             .ok_or("E_PERMISSION: private clinical clip may bind only one original-bound read")?;
         let creator_observation=bindings.contains_key(CREATOR_READ);
         let read=if creator_observation{CREATOR_READ}else{READ};
+        if view.is_some()&&!creator_observation{
+            return Err("E_PERMISSION: calibrated learned perspectives require separately original-bound Creator camera observations".into());
+        }
         if active.len()!=1||active[0]["lease"]["operations"]!=json!(["invoke"])||
             active[0]["lease"]["effects"].as_array().is_none_or(|effects|!effects.is_empty())||
             active[0]["lease"]["delegate"]!=false||active[0]["lease"]["caller"]!=producer_ns{
@@ -626,7 +635,7 @@ impl NativeSession{
         let node=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual E01 drawing mechanism")?;
         let contract:operative::contracts::Contract=serde_json::from_value(node["payload"]["contract"].clone())?;
         if !contract.effects.is_empty()||!contract.inputs.contains_key("clinicalMorphologyAuto")||
-            !contract.inputs.contains_key("clinicalMorphologySource"){
+            !contract.inputs.contains_key("clinicalMorphologySource")||view.is_some()&&!contract.inputs.contains_key("clinicalMorphologyView"){
             return Err("E_PERMISSION: private clinical producer must be the effect-free owned drawing mechanism".into());
         }
         let source=PackageSnapshot::new(child.source_at(ns,revision)?);
@@ -637,6 +646,7 @@ impl NativeSession{
         }
         let profile_id=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: private K01 profile")?.object.to_string();
         let data=source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: actual K01 clinical source profile")?;
+        let mut original_camera=None;
         let semantic_digest=if creator_observation{
             let scope=&data["payload"]["data"]["creatorClinicalObservation"];
             let preview=&data["payload"]["data"]["creatorEditableBodyPreview"];
@@ -666,6 +676,20 @@ impl NativeSession{
                 scope["digest"]!=operative::digest(CREATOR_DOMAIN,&record["payload"])?{
                 return Err("E_INTEGRITY: reopened clinical semantics differ from the actual measured Creator fit".into());
             }
+            if let Some(role)=view{
+                let pair=&record["payload"]["creatorClinicalCameras"];
+                let camera=&pair[role];
+                if pair["schema"]!="asterion.native-clinical-camera-pair/1"||pair["sourcePixelsIncluded"]!=false||
+                    pair["anatomicalViewLabelsAsserted"]!=false||pair["fit"]["capture"]==pair["heldout"]["capture"]||
+                    camera["projection"].as_array().is_none_or(|rows|rows.len()!=3)||
+                    camera["capture"].as_str().is_none_or(|capture|capture.is_empty()){
+                    return Err("E_EVIDENCE: exact separately measured and distinct original clinical camera is unavailable".into());
+                }
+                original_camera=Some(json!({"schema":pair["schema"],"view":role,"capture":camera["capture"],
+                    "minimumObservedRaySeparationSine":pair["minimumObservedRaySeparationSine"],
+                    "sensorExtent":camera["sensorExtent"],"projection":camera["projection"],
+                    "anatomicalViewLabelsAsserted":false}));
+            }
             operative::field(scope,"digest")?.to_owned()
         }else{
             let semantics=&data["payload"]["data"]["retainedReconstructedSemantics"];
@@ -691,7 +715,7 @@ impl NativeSession{
             attached["recipient"]!=json!({"namespace":producer_ns,"revision":producer_revision}){
             return Err("E_AUTHORITY: private clinical clip resolved to another owner or receiver".into());
         }
-        let request=json!({"operation":operation,"revision":producer_revision,"inputs":{"instruction":instruction,
+        let mut request=json!({"operation":operation,"revision":producer_revision,"inputs":{"instruction":instruction,
             "seed":q["seed"],"revision":producer_revision,"namespace":producer_ns,"task":{},"selection":null,
             "deterministic":true,"nativeInputs":{},"nativeConstruction":null,"nativeProtection":null,
             "characterSources":[],"characterSelections":[],"themeSource":null,"themeSelection":null,
@@ -701,6 +725,7 @@ impl NativeSession{
             "clinicalMorphology":null,"clinicalMorphologyAuto":true,"clinicalMorphologySource":{
                 "namespace":ns,"revision":revision,"operation":read,"lease":attached["lease"],
                 "lease_epoch":attached["lease_epoch"],"generation":attached["generation"]}}});
+        if let Some(role)=view{request["inputs"]["clinicalMorphologyView"]=json!(role);}
         let mut actual=self.creator_call(&child,&request,configuration,b,cancel)?;
         child.check_output_retention(&actual["dependencies"],"local",cancel)?;
         if actual["namespace"]!=producer_ns||actual["revision"]!=producer_revision||actual["receipt"].is_null()||
@@ -720,6 +745,7 @@ impl NativeSession{
             evidence["selectionAuthority"]!=(if creator_observation{"exact-unaccepted-creator-original-observation"}
                 else{"exact-retained-K01-eligible-original-roster"})||
             evidence["independentlyOriginatedArtworkVerified"]!=false||
+            original_camera.as_ref().is_some_and(|camera|camera!=&evidence["cameraProvenance"])||
             decoder["namespace"]!=producer_ns||decoder["revision"]!=producer_revision||
             payload["independentAnatomyAppearanceAcceptance"]!="pending"{
             return Err("E_INCOMPLETE: learned drawing did not retain the exact private Character and operator lineage".into());
@@ -746,7 +772,7 @@ impl NativeSession{
             "candidateSha256":hash,"semanticDigest":semantic_digest});
         let answer=json!({"schema":"asterion.native-creator-private-clinical-study/1","job":state["id"],
             "sourceCandidate":lineage,"producer":{"namespace":producer_ns,"revision":producer_revision,"operation":operation},
-            "nativeReceipt":actual["receipt"],"result":result,"canonicalPublication":false,
+            "nativeReceipt":actual["receipt"],"result":result,"cameraProvenance":original_camera,"canonicalPublication":false,
             "candidateMutated":false,"independentAnatomicalAndArtisticAcceptance":"pending"});
         b.output(&answer)?;b.check()?;
         Ok(answer)

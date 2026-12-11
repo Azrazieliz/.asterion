@@ -112,6 +112,7 @@ def _clinical_morphology(entry, report, request, *, automatic=False):
         List(R(schema=C("asterion.native-clinical-morphology-conditioning/1"),units=C("m"),frame=G(identity,"/frame"),
             character=R(**{key:G(identity,"/"+key) for key in keys}),semanticDigest=G(entry,"/digest"),
             landmarks=Map(features,mark,"feature"),independentSourcePixelsIncluded=C(False),
+            creatorClinicalCameras=optional_get(report,"/creatorClinicalCameras",None),
             exactLandmarkPointAsserted=C(False),canonicalMutation=C(False))),
         "pinned-clinical-Character-pose-and-bare-configuration")
     return L([("eligible",roster)],verified) if automatic else verified

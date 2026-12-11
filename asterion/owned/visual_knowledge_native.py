@@ -241,12 +241,34 @@ def clinical_morphology_functions(namespace):
           selectionAuthority=T(creator_observation,C("exact-unaccepted-creator-original-observation"),
             T(auto,C("exact-retained-K01-eligible-original-roster"),C("explicit-Character-scope"))),
           independentlyOriginatedArtworkVerified=C(False)), "K01-clinical-uncertain-landmarks-not-a-raster-or-a-mesh"))
+    view=V("view");pair=G(record,"/creatorClinicalCameras",C(None))
+    camera=G(V("camera"),"/projection")
+    def select_view(value):
+        return L([("clinical",G(value,"/actualMorphology")),
+            ("camera",T(Q("eq",view,C("fit")),G(pair,"/fit"),G(pair,"/heldout")))],
+            Require(Both(Q("eq",G(pair,"/schema"),C("asterion.native-clinical-camera-pair/1")),
+                Q("eq",G(pair,"/sourcePixelsIncluded"),C(False)),Q("eq",G(pair,"/anatomicalViewLabelsAsserted"),C(False)),
+                Q("gt",G(pair,"/minimumObservedRaySeparationSine"),C(0)),
+                Q("ne",G(pair,"/fit/capture"),G(pair,"/heldout/capture")),
+                Q("eq",Len(camera),C(3)),Q("eq",Len(G(V("camera"),"/sensorExtent")),C(2))),
+                Merge(value,R(conditioning=Merge(G(value,"/conditioning"),
+                    R(calibratedPerspective=R(matrix=camera,sensorExtent=G(V("camera"),"/sensorExtent")))),
+                    cameraProvenance=R(schema=G(pair,"/schema"),view=view,capture=G(V("camera"),"/capture"),
+                        minimumObservedRaySeparationSine=G(pair,"/minimumObservedRaySeparationSine"),
+                        sensorExtent=G(V("camera"),"/sensorExtent"),projection=camera,
+                        anatomicalViewLabelsAsserted=C(False))),
+                "actual-character-calibrated-original-camera-only-perspective")))
+    # Select from the metric original receipt, not from caller matrix data.
     body=L([("source",G(request,"/clinicalMorphologySource",C(None))),("spec",G(request,"/clinicalMorphology",C(None))),
+        ("view",G(request,"/clinicalMorphologyView",C(None))),
         ("auto",T(Q("eq",G(request,"/clinicalMorphologyAuto",C(None)),C(None)),C(False),G(request,"/clinicalMorphologyAuto"))),
         ("pair",Require(Both(Q("in",auto,C([False,True])),T(auto,
             Both(Q("ne",source,C(None)),Q("eq",spec,C(None))),
-            Q("eq",Q("eq",source,C(None)),Q("eq",spec,C(None))))),C(True),"complete-clinical-morphology-cooperation"))],
-        T(Q("eq",source,C(None)),C(None),bound))
+            Q("eq",Q("eq",source,C(None)),Q("eq",spec,C(None)))),
+            T(Q("eq",view,C(None)),C(True),Both(Q("in",view,C(["fit","heldout"])),creator_observation,auto))),
+            C(True),"complete-clinical-morphology-cooperation"))],
+        T(Q("eq",source,C(None)),C(None),T(Q("eq",view,C(None)),bound,
+            L([("bound",bound)],select_view(V("bound"))))))
     return {"visual.clinical.morphology":{"parameters":["request"],"body":body}}
 
 

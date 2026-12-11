@@ -6134,7 +6134,89 @@
         "conclusion": "Actual substantial owned learned/nonlearned paths exist. Complete all remaining domain acquisition/reasoning/production mechanisms and independent quality/coverage acceptance; initial seeds and finite grammars are not the ceiling.",
         "source_complete": false,
         "runtime_verified": false,
-        "distinct_source_key": "R01@762"
+        "distinct_source_key": "R01@762",
+        "owned_visual_subsection": {
+          "scope_id": "R01-E01-E02-connected-whole-image-and-retained-refinement",
+          "source_complete": true,
+          "runtime_verified": false,
+          "scope": "Only the existing file-owned global image synthesis, its native original-image conditioning and learned reconstruction, exact same-canvas refinement and raw fallback, and E02 spectral field realization. Neither R01 row as a whole is closed.",
+          "owner_operations": {
+            "whole_image_generation": "E01/E02 synthesize and train a whole-image latent field from seeded noise and typed authored Knowledge. The complete generated overview numerically conditions absolute-position learned detail tiles before actual retained PNG export. This is not a procedural picture whose learned component merely performs a finishing pass.",
+            "native_refinement": "New signed bodies preserve E01/E02 PNG conditioning precision; original-media reconstruction uses a bounded aligned source grid. Enrolled dense and sparse corrections preserve protected native codes and optional exact source alpha; signed pair/cohort acceptance checks independent held-out evidence and otherwise chooses the immutable raw. Technical rank is not artistic judgment.",
+            "material_realization": "E02 proposes editable spectral scene/material/lighting state and its owned transport evaluates UV-bound color/roughness/spectral and tangent-normal material fields on actual geometry. The radiometric construction, sampled optical data, and conventional PNG remain separate."
+          },
+          "citations": [
+            {
+              "source": "asterion/owned/networks.py#L208-L234",
+              "supports": "trainable local, pooled global and native cross-attention"
+            },
+            {
+              "source": "asterion/owned/networks.py#L281-L335",
+              "supports": "owned spatial flow, material/scene heads and image codec"
+            },
+            {
+              "source": "asterion/owned/training.py#L297-L340",
+              "supports": "whole-image latent flow supervision, codec learning and protected learned endpoint"
+            },
+            {
+              "source": "asterion/owned/portable_acquisition.py#L62-L132",
+              "supports": "authorized portable native graph acquisition compilation"
+            },
+            {
+              "source": "native/src/owned_training.rs#L422-L510",
+              "supports": "native meters, parameter/evidence binding and actual optimizer route"
+            },
+            {
+              "source": "asterion/owned/executable_providers.py#L334-L401",
+              "supports": "signed E01/E02 owned field, codec and high-resolution ordinary production enrollment"
+            },
+            {
+              "source": "asterion/owned/visual_tiling_native.py#L237-L276",
+              "supports": "authored conditioning and entire learned overview"
+            },
+            {
+              "source": "asterion/owned/visual_tiling_native.py#L323-L384",
+              "supports": "numerical overview/detail linkage and original/PNG retention"
+            },
+            {
+              "source": "asterion/owned/image_window_native.py#L65-L114",
+              "supports": "original immutable aligned reconstruction training windows"
+            },
+            {
+              "source": "native/src/owned_image_stream.rs#L397-L416",
+              "supports": "streamed exact localized correction and alpha evidence"
+            },
+            {
+              "source": "native/src/owned_codec.rs#L1579-L1704",
+              "supports": "fixed exact localized correction and original color/alpha"
+            },
+            {
+              "source": "native/src/native_action_forms.rs#L1260-L1328",
+              "supports": "native independent set ranking and immutable raw fallback"
+            },
+            {
+              "source": "asterion/owned/visual_observation.py#L230-L265",
+              "supports": "independent readback of withheld exact original evidence"
+            },
+            {
+              "source": "asterion/owned/radiance_native.py#L93-L156",
+              "supports": "learned reference-driven spectral scene and material production"
+            },
+            {
+              "source": "native/src/owned_transport_fields.rs#L95-L142",
+              "supports": "actual UV field and tangent normal sampler"
+            },
+            {
+              "source": "native/src/owned_transport.rs#L49-L77",
+              "supports": "actual material sampling in owned spectral transport"
+            }
+          ],
+          "not_closed": [
+            "No exact corpus run, trained release, independent device output, held-out perceptual evaluation or owner artistic/material acceptance was performed.",
+            "The shown native paths are not proof of the owner-exact full Image Toolbox feature contract or RealSR, SuperImage Pro or Texturifier equivalence. Named external release/weights provenance and matched held-out comparison are separate; no essential external model is introduced here.",
+            "The signed best-valid comparison explicitly requires one exact common canvas (native/src/native_action_forms.rs#L1381-L1386); it does not adjudicate cross-resolution candidates against a separate native lower-resolution raw."
+          ]
+        }
       }
     },
     {
@@ -6411,7 +6493,89 @@
         "conclusion": "Actual substantial owned learned/nonlearned paths exist. Complete all remaining domain acquisition/reasoning/production mechanisms and independent quality/coverage acceptance; initial seeds and finite grammars are not the ceiling.",
         "source_complete": false,
         "runtime_verified": false,
-        "distinct_source_key": "R01@891"
+        "distinct_source_key": "R01@891",
+        "owned_visual_subsection": {
+          "scope_id": "R01-E01-E02-connected-whole-image-and-retained-refinement",
+          "source_complete": true,
+          "runtime_verified": false,
+          "scope": "Only the existing file-owned global image synthesis, its native original-image conditioning and learned reconstruction, exact same-canvas refinement and raw fallback, and E02 spectral field realization. Neither R01 row as a whole is closed.",
+          "owner_operations": {
+            "whole_image_generation": "E01/E02 synthesize and train a whole-image latent field from seeded noise and typed authored Knowledge. The complete generated overview numerically conditions absolute-position learned detail tiles before actual retained PNG export. This is not a procedural picture whose learned component merely performs a finishing pass.",
+            "native_refinement": "New signed bodies preserve E01/E02 PNG conditioning precision; original-media reconstruction uses a bounded aligned source grid. Enrolled dense and sparse corrections preserve protected native codes and optional exact source alpha; signed pair/cohort acceptance checks independent held-out evidence and otherwise chooses the immutable raw. Technical rank is not artistic judgment.",
+            "material_realization": "E02 proposes editable spectral scene/material/lighting state and its owned transport evaluates UV-bound color/roughness/spectral and tangent-normal material fields on actual geometry. The radiometric construction, sampled optical data, and conventional PNG remain separate."
+          },
+          "citations": [
+            {
+              "source": "asterion/owned/networks.py#L208-L234",
+              "supports": "trainable local, pooled global and native cross-attention"
+            },
+            {
+              "source": "asterion/owned/networks.py#L281-L335",
+              "supports": "owned spatial flow, material/scene heads and image codec"
+            },
+            {
+              "source": "asterion/owned/training.py#L297-L340",
+              "supports": "whole-image latent flow supervision, codec learning and protected learned endpoint"
+            },
+            {
+              "source": "asterion/owned/portable_acquisition.py#L62-L132",
+              "supports": "authorized portable native graph acquisition compilation"
+            },
+            {
+              "source": "native/src/owned_training.rs#L422-L510",
+              "supports": "native meters, parameter/evidence binding and actual optimizer route"
+            },
+            {
+              "source": "asterion/owned/executable_providers.py#L334-L401",
+              "supports": "signed E01/E02 owned field, codec and high-resolution ordinary production enrollment"
+            },
+            {
+              "source": "asterion/owned/visual_tiling_native.py#L237-L276",
+              "supports": "authored conditioning and entire learned overview"
+            },
+            {
+              "source": "asterion/owned/visual_tiling_native.py#L323-L384",
+              "supports": "numerical overview/detail linkage and original/PNG retention"
+            },
+            {
+              "source": "asterion/owned/image_window_native.py#L65-L114",
+              "supports": "original immutable aligned reconstruction training windows"
+            },
+            {
+              "source": "native/src/owned_image_stream.rs#L397-L416",
+              "supports": "streamed exact localized correction and alpha evidence"
+            },
+            {
+              "source": "native/src/owned_codec.rs#L1579-L1704",
+              "supports": "fixed exact localized correction and original color/alpha"
+            },
+            {
+              "source": "native/src/native_action_forms.rs#L1260-L1328",
+              "supports": "native independent set ranking and immutable raw fallback"
+            },
+            {
+              "source": "asterion/owned/visual_observation.py#L230-L265",
+              "supports": "independent readback of withheld exact original evidence"
+            },
+            {
+              "source": "asterion/owned/radiance_native.py#L93-L156",
+              "supports": "learned reference-driven spectral scene and material production"
+            },
+            {
+              "source": "native/src/owned_transport_fields.rs#L95-L142",
+              "supports": "actual UV field and tangent normal sampler"
+            },
+            {
+              "source": "native/src/owned_transport.rs#L49-L77",
+              "supports": "actual material sampling in owned spectral transport"
+            }
+          ],
+          "not_closed": [
+            "No exact corpus run, trained release, independent device output, held-out perceptual evaluation or owner artistic/material acceptance was performed.",
+            "The shown native paths are not proof of the owner-exact full Image Toolbox feature contract or RealSR, SuperImage Pro or Texturifier equivalence. Named external release/weights provenance and matched held-out comparison are separate; no essential external model is introduced here.",
+            "The signed best-valid comparison explicitly requires one exact common canvas (native/src/native_action_forms.rs#L1381-L1386); it does not adjudicate cross-resolution candidates against a separate native lower-resolution raw."
+          ]
+        }
       }
     },
     {

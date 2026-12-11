@@ -1098,6 +1098,15 @@ impl NativeSession{
             let mut values=form["defaults"].as_object().cloned().ok_or("E_TYPE: signed production defaults")?;
             for (role,value) in selected{
                 b.charge(1,0)?;
+                // Independently frozen technical plans may retain exact host
+                // pins. Echoing those pins cannot retarget the signed action.
+                if matches!(role.as_str(),"namespace"|"revision"|"seed"){
+                    let matches=match role.as_str(){
+                        "namespace"=>value.as_str()==Some(namespace),"revision"=>value.as_str()==Some(revision),_=>value==seed,
+                    };
+                    if !matches{return Err("E_BINDING: matched-study side differs from its actual receiver or common seed".into());}
+                    continue;
+                }
                 if role=="nativeInputs"&&contract.inputs.contains_key(role)&&form["fixed"].get(role).is_none(){
                     if !value.is_object(){return Err("E_TYPE: study originals must be actual named native input handles".into());}
                 }else{

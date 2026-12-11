@@ -441,7 +441,7 @@ class ExecutableNativeConstructor:
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
                             "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":None,
-                            "clinicalMorphologySource":None,"clinicalMorphology":None,"clinicalMorphologyAuto":False}
+                            "clinicalMorphologySource":None,"clinicalMorphology":None,"clinicalMorphologyAuto":False,"clinicalMorphologyView":None}
                         drawing_plan={**plan,"operation":drawing_operation,"kind":"native-analytic-drawing","drawing_profile":drawing,
                             "input_defaults":drawing_defaults,"acquisition":provenance,
                             "contract":contract(drawing_operation,["instruction","seed","revision",*drawing_defaults],

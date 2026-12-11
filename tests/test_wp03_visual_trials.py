@@ -67,17 +67,28 @@ class ActualVisualMembership(unittest.TestCase):
 
 class FrozenVisualRecipes(unittest.TestCase):
     def test_matched_controls_are_complete(self):
-        before = {"seed": 12, "width": 40, "height": 30, "styleSelection": {"id": "a"}}
-        after = {**before, "styleSelection": {"id": "b"}}
+        before = {"seed": 12, "width": 40, "height": 30, "instruction": "first direction", "styleSelection": None}
+        after = {**before, "instruction": "second direction"}
         kwargs = dict(instruction="study", seed=12, baseline=before, candidate=after,
-                      changed_roles=["styleSelection"], extent=[40, 30], grid=[4, 3],
+                      changed_roles=["instruction"], extent=[40, 30], grid=[4, 3],
                       minimum_distance=0.01, limits=LIMITS, maximum_bytes=65536)
         trial = matched_visual_study("actual-action", **kwargs)
         steps = trial["request"]["experiments"]["candidate"]["steps"]
-        self.assertEqual(steps[0]["request"]["action"], "compare")
+        start = steps[0]["request"]
+        self.assertEqual(start["action"], "compare")
+        self.assertEqual(start["inputs"]["seed"], 12)
+        self.assertIn("styleSelection", start["inputs"])
+        self.assertIsNone(start["inputs"]["styleSelection"])
+        for side in ("baselineInputs","candidateInputs"):
+            self.assertNotIn("seed", start["inputs"][side])
+            self.assertNotIn("styleSelection", start["inputs"][side])
         self.assertEqual(steps[1]["artifactSets"][0]["minimumCount"], 2)
         with self.assertRaises(OwnedFault):
             matched_visual_study("actual-action", **{**kwargs, "candidate": {**after, "width": 39}})
+        with self.assertRaises(OwnedFault):
+            matched_visual_study("actual-action", **{**kwargs,
+                "candidate": {**after, "styleSelection": {"subject": "changed"}},
+                "changed_roles": ["instruction", "styleSelection"]})
 
     def test_factorial_cells_have_all_independent_combinations(self):
         base = {"seed": 7, "width": 8, "height": 8, "character": 0, "theme": 0, "style": 0}

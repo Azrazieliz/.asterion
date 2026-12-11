@@ -93,17 +93,20 @@ impl<'a> Resource<'a>{
         let memory=prepared.as_ref().map(|plan|plan.memory()).transpose()?.map(|bytes|grant.hold(bytes)).transpose()?;
         Ok(Self{grant:grant.clone(),id:id.into(),cancel:grant.cancel,pos:0,size,prepared,_prepared_memory:memory})
     }
+    fn read_range(&self,start:u64,end:u64)->Result<Vec<u8>>{
+        check(self.cancel)?;
+        match &self.prepared{
+            Some(plan)=>self.grant.with_budget(|b|plan.read(start,end,b)),
+            None=>self.grant.read(&self.id,start,end),
+        }
+    }
 }
 impl Read for Resource<'_>{
     fn read(&mut self,out:&mut[u8])->io::Result<usize>{
         check(self.cancel).map_err(|e|io::Error::other(e.to_string()))?;
         let n=self.size.saturating_sub(self.pos).min(out.len() as u64).min(4<<20) as usize;
         if n>0{
-            let end=self.pos+n as u64;
-            let bytes=match &self.prepared{
-                Some(plan)=>self.grant.with_budget(|b|plan.read(self.pos,end,b)),
-                None=>self.grant.read(&self.id,self.pos,end),
-            }.map_err(|e|io::Error::other(e.to_string()))?;
+            let bytes=self.read_range(self.pos,self.pos+n as u64).map_err(|e|io::Error::other(e.to_string()))?;
             if bytes.len()!=n{return Err(io::Error::other("E_INTEGRITY: short verified media range"));}
             out[..n].copy_from_slice(&bytes);self.pos+=n as u64;
         }Ok(n)
@@ -178,8 +181,8 @@ impl<R:Read+Seek> Seek for CompleteVerifiedInput<R>{
 /// The neutral GIF view reads the same verified package resource as other
 /// media operations. Batch small GIF records into one bounded read cache
 /// instead of staging one Vec containing the entire original.
-struct GifOriginal<'a,'session>{grant:&'a Grant<'session>,id:&'a str,length:usize,block:usize,first:usize,bytes:Vec<u8>}
-impl crate::owned_video::ImageByteSource for GifOriginal<'_,'_>{
+struct GifOriginal<'session>{resource:Resource<'session>,length:usize,block:usize,first:usize,bytes:Vec<u8>}
+impl crate::owned_video::ImageByteSource for GifOriginal<'_>{
     fn len(&self)->usize{self.length}
     fn read_at(&mut self,mut at:usize,mut out:&mut[u8])->Result<()>{
         if at.checked_add(out.len()).is_none_or(|end|end>self.length){return Err("E_RANGE: original GIF presentation source".into());}
@@ -189,20 +192,24 @@ impl crate::owned_video::ImageByteSource for GifOriginal<'_,'_>{
                 self.bytes=Vec::new();
                 let first=at/self.block*self.block;
                 let end=first.saturating_add(self.block).min(self.length);
-                self.bytes=self.grant.read(self.id,u64::try_from(first)?,u64::try_from(end)?)?;
+                self.bytes=self.resource.read_range(u64::try_from(first)?,u64::try_from(end)?)?;
                 if self.bytes.len()!=end-first{return Err("E_INTEGRITY: exact original GIF presentation range".into());}
                 self.first=first;
             }
             let start=at-self.first;let n=out.len().min(self.bytes.len()-start);
-            self.grant.charge(u64::try_from(n)?.div_ceil(16)+1)?;
+            self.resource.grant.charge(u64::try_from(n)?.div_ceil(16)+1)?;
             out[..n].copy_from_slice(&self.bytes[start..start+n]);at+=n;out=&mut out[n..];
         }
         Ok(())
     }
 }
-fn gif_range_view<'a,'session,T>(grant:&'a Grant<'session>,id:&'a str,length:u64,
-    decode:impl FnOnce(&mut GifOriginal<'a,'session>,&mut crate::owned_inference::Budget)->Result<T>)->Result<T>{
+fn gif_range_view<'session,T>(resource:Resource<'session>,
+    decode:impl FnOnce(&mut GifOriginal<'session>,&mut crate::owned_inference::Budget)->Result<T>)->Result<T>{
+    let length=resource.size;
     if length==0||length>64<<20{return Err("E_LIMIT: representation source extent".into());}
+    let grant=resource.grant.clone();
+    // The operation-local signed span plan, when present, is already
+    // reserved from this same grant before splitting read/numeric memory.
     let available=grant.memory();
     let read_memory=(available/3).max((available/2).min(128<<10));
     let numeric_memory=available-read_memory;
@@ -212,7 +219,7 @@ fn gif_range_view<'a,'session,T>(grant:&'a Grant<'session>,id:&'a str,length:u64
     let io=grant.work_cap(work-numeric_work)?;
     let memory=grant.cap(read_memory)?;
     let cached=grant.hold(u64::try_from(block)?.checked_add(4096).ok_or("E_LIMIT: GIF source cache")?)?;
-    let mut source=GifOriginal{grant,id,length:usize::try_from(length)?,block,first:0,bytes:Vec::new()};
+    let mut source=GifOriginal{resource,length:usize::try_from(length)?,block,first:0,bytes:Vec::new()};
     let mut numeric=crate::owned_inference::Budget::new(numeric_memory,numeric_work);
     let result=decode(&mut source,&mut numeric);
     drop(source);drop(cached);drop(memory);drop(io);
@@ -289,8 +296,8 @@ fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<ima
         return movie_in(grant,id,&value["track"],Some(time_ms),c)?.1.ok_or_else(||"E_INVARIANT: actual selected native MOV raster".into());
     }
     let source=Resource::with_grant(grant,id)?;let length=source.size;
-    if length>=6&&matches!(grant.read(id,0,6)?.as_slice(),b"GIF87a"|b"GIF89a"){
-        return gif_range_view(grant,id,length,|source,decode|crate::owned_video::gif_preview_range(source,time_ms,decode,c));
+    if length>=6&&matches!(source.read_range(0,6)?.as_slice(),b"GIF87a"|b"GIF89a"){
+        return gif_range_view(source,|source,decode|crate::owned_video::gif_preview_range(source,time_ms,decode,c));
     }
     if let Some(timeline)=png_timeline_read(source,length,grant.memory(),c,&|work|grant.charge(work))?{
         let _timeline=grant.hold(timeline.memory()?)?;
@@ -1522,7 +1529,8 @@ fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::Rgba
     }
     let first=first.ok_or("E_INTEGRITY: native video keyframe")?;
     if last-first>120{return Err("E_LIMIT: native video decode horizon".into());}
-    let id=resource_id(value)?;let maximum_pixels=grant.memory().saturating_sub(4<<20)/32;
+    let resource=Resource::with_grant(grant,resource_id(value)?)?;
+    let maximum_pixels=grant.memory().saturating_sub(4<<20)/32;
     if maximum_pixels==0{return Err("E_RESOURCE_EXHAUSTED: VP8 reference and output buffers".into());}
     let maximum_pixels=maximum_pixels.min(2_073_600);
     let _decoder_setup=grant.hold(8192)?;
@@ -1533,7 +1541,7 @@ fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::Rgba
         check(c)?;let offset=packet["offset"].as_u64().ok_or("E_TYPE: video packet offset")?;
         let size=packet["size"].as_u64().filter(|n|*n>0&&*n<=4<<20).ok_or("E_LIMIT: native video packet")?;
         total=total.checked_add(size).filter(|n|*n<=16<<20).ok_or("E_LIMIT: video decode window")?;
-        let (header,expected,header_extent)=playback_vp8_header(offset,size,|a,z|grant.read(id,a,z))?;
+        let (header,expected,header_extent)=playback_vp8_header(offset,size,|a,z|resource.read_range(a,z))?;
         if header.key!=(packet["key"]==true)||index==0&&!header.key{
             return Err("E_INTEGRITY: native VP8 keyframe differs from its retained packet index".into());
         }
@@ -1550,7 +1558,7 @@ fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::Rgba
             decoded_pixels=decoded_pixels.checked_add(pixels).filter(|n|*n<=32_000_000).ok_or("E_LIMIT: decoded video pixels")?;
         }
         let raw_lease=grant.hold(size.checked_add(64).ok_or("E_LIMIT: native VP8 original packet")?)?;
-        let raw=grant.read(id,offset,offset.checked_add(size).ok_or("E_RANGE: video packet")?)?;
+        let raw=resource.read_range(offset,offset.checked_add(size).ok_or("E_RANGE: video packet")?)?;
         if raw.len()as u64!=size||raw.get(..header_extent)!=Some(&expected[..header_extent]){
             return Err("E_INTEGRITY: staged VP8 bytes differ from their admitted packet header".into());
         }
@@ -1784,8 +1792,9 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
             out["playable"]=json!(true);out["durationMs"]=timeline["durationMs"].clone();out["frames"]=timeline["frames"].clone();
             out["playCount"]=timeline["playCount"].clone();out["medium"]=json!("video");out["sourceClock"]=timeline["duration"].clone();
         }else if mime=="image/gif"{
-            let length=info["size"].as_u64().ok_or("E_TYPE: GIF resource extent")?;
-            let timeline=gif_range_view(&grant,resource,length,|source,decode|crate::owned_video::gif_clock_range(source,decode,c))?;
+            let media=Resource::with_grant(grant,resource)?;
+            if info["size"].as_u64()!=Some(media.size){return Err("E_INTEGRITY: exact GIF resource extent".into());}
+            let timeline=gif_range_view(media,|source,decode|crate::owned_video::gif_clock_range(source,decode,c))?;
             let _clock=grant.hold(timeline.resident_bytes())?;
             out["playable"]=json!(timeline.duration_centiseconds>0);
             out["durationMs"]=json!(timeline.duration_centiseconds.checked_mul(10).ok_or("E_LIMIT: GIF presentation duration")?);

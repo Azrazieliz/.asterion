@@ -4,6 +4,7 @@
 use crate::{operative::Budget,owned_inference,owned_video::ImageByteSource,Result};
 use super::image_resource::CachedResource;
 #[path="owned_audio_flac.rs"]mod raw_flac;
+#[path="owned_audio_elementary.rs"]mod elementary;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::io::{self,Read,Seek,SeekFrom};
@@ -275,6 +276,7 @@ fn decode_wave(source:&mut impl ImageByteSource,profile:Profile,window:Option<Wi
 // request/reply at a time; the authorized native resource and Budget stay on
 // the caller thread. There is no ambient file/path/network authority.
 struct RangeRequest{offset:usize,length:usize,reply:mpsc::SyncSender<std::result::Result<Vec<u8>,String>>}
+#[derive(Clone)]
 struct RangeSource{size:usize,position:usize,block:usize,requests:mpsc::SyncSender<RangeRequest>}
 impl Read for RangeSource{
     fn read(&mut self,out:&mut[u8])->io::Result<usize>{
@@ -342,8 +344,6 @@ fn decode_compressed(source:RangeSource,media_start:u64,mime:&str,profile:Profil
     b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
     let scratch=(profile.packet_frames as u64).checked_mul(profile.channels as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: compressed audio packet scratch")?;
     b.reserve(scratch.checked_add(profile.packet_bytes as u64).and_then(|v|v.checked_add((profile.metadata_workspace as u64).checked_mul(8)?)).and_then(|v|v.checked_add(2<<20)).ok_or("E_LIMIT: original audio decoder workspace")?)?;
-    let mut stream=MediaSourceStream::new(Box::new(source),Default::default());
-    if media_start>0{stream.seek(SeekFrom::Start(media_start))?;}
     let options=FormatOptions{enable_gapless:true,prebuild_seek_index:false,..Default::default()};
     let metadata=MetadataOptions{limit_metadata_bytes:Limit::Maximum(profile.metadata),limit_visual_bytes:Limit::Maximum(profile.metadata)};
     // Raw FLAC is framed below before allocation. Demux probing must not
@@ -356,6 +356,16 @@ fn decode_compressed(source:RangeSource,media_start:u64,mime:&str,profile:Profil
         "audio/mp4"|"audio/x-m4a"|"audio/m4a"|"video/mp4"=>probe.register_all::<IsoMp4Reader>(),
         _=>return Err("E_UNSUPPORTED: admitted compressed original audio container".into()),
     }
+    if matches!(mime,"audio/mpeg"|"audio/mp3"|"audio/aac"|"audio/aacp")&&profile.packet_bytes<elementary::ADTS_MAX{
+        // Probe only framing on an independent cursor over the same
+        // authenticated original. The actual decoder still owns the
+        // unchanged format probe, packet clocks, trim and signal path.
+        let mut framing=MediaSourceStream::new(Box::new(source.clone()),Default::default());
+        if media_start>0{framing.seek(SeekFrom::Start(media_start))?;}
+        elementary::preadmit(&probe,&mut framing,source.size as u64,profile.packet_bytes,b,c)?;
+    }
+    let mut stream=MediaSourceStream::new(Box::new(source),Default::default());
+    if media_start>0{stream.seek(SeekFrom::Start(media_start))?;}
     let mut probed=probe.format(&Hint::new(),stream,&options,&metadata)?;
     // Do not retain externally decoded picture/tag revisions as audio input.
     probed.metadata.get().map(|mut m|m.skip_to_latest().is_some());

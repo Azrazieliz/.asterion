@@ -15,6 +15,7 @@ pub mod native_construct;
 pub mod native_transactions;
 pub mod native_tasks;
 pub mod native_evolution;
+mod native_d29_preflight;
 pub mod native_kernels;
 pub mod native_acceleration;
 #[cfg(target_os="android")]

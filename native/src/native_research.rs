@@ -552,10 +552,10 @@ impl NativeSession{
     fn research_advance(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if matches!(s["phase"].as_str(),Some("awaiting-host"|"review"|"approved"|"admitting"|"admitted")){return Ok(());}
         if s["phase"]!="investigating"{return Err("E_STATE: research is not active".into());}
-        let required=self.research_capture_requirements(s,b)?;
-        let rows=required.as_array().ok_or("E_INTEGRITY: source recovery frontier")?;
-        s["sourceRecovery"]=json!(rows.iter().map(|row|row["key"].clone()).collect::<Vec<_>>());
-        if !rows.is_empty(){return Ok(());}
+        let required=self.research_capture_recovery_keys(s,b)?;
+        let pending=!required.as_array().ok_or("E_INTEGRITY: source recovery frontier")?.is_empty();
+        s["sourceRecovery"]=required;
+        if pending{return Ok(());}
         if s["needsReconciliation"]==true{
             let result=self.research_invoke("reconcile",json!({"provider":c["linguisticProvider"],"request":{"sources":s["windows"],"correspondences":[],"proofHandles":s["proofHandles"]}}),b,cancel)?;
             if result["reconciliation"]["schema"]!="asterion.factual-reconciliation/1"{return Err("E_INTEGRITY: actual native factual reconciliation".into());}
@@ -598,7 +598,18 @@ impl NativeSession{
         };
         if s["decisionBindings"].is_null(){s["decisionBindings"]=json!({});}
         if s["staleSelections"].is_null(){s["staleSelections"]=json!([]);}
-        if op=="inspect"{return report(&s,b);}
+        if op=="inspect"{
+            if matches!(s["phase"].as_str(),Some("investigating"|"awaiting-host"|"review"|"admitted")){
+                let live=crate::native_program::value_bytes(&s,b.limits.memory_bytes,0)?;
+                let _memory=self.reserve_external(live.saturating_mul(2).saturating_add(65536))?;
+                // The signed checkpoint is historical; a reopened session may
+                // have different live original capabilities. Population and the
+                // existing host recovery driver need the current compact state.
+                s["sourceRecovery"]=self.research_capture_recovery_keys(&s,b)?;
+                return report(&s,b);
+            }
+            return report(&s,b);
+        }
         if op=="sourceRequirements"{
             let result=json!({"protocol":"asterion.native-research-source-recovery/1","run":s["id"],"sequence":s["sequence"],
                 "sources":self.research_capture_requirements(&s,b)?,"canonicalWrite":false});

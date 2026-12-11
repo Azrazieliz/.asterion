@@ -212,15 +212,11 @@ def comparison_functions(plan):
         arithmetic("mul",const(coefficients[2]),arithmetic("div",matched,arithmetic("max",const(1),count))))
     probability=arithmetic("div",const(1),arithmetic("add",const(1),arithmetic("exp",arithmetic("neg",arithmetic("min",const(700),arithmetic("max",const(-700),logit))))))
     functions={}
-    functions["compare_character"]=function(["candidate","subject","characters","work"],bind([
-        ("link",get(var("candidate"),"/character",None)),
-        ("handles",branch(compare("eq",var("link"),const(None)),const([]),filter_(var("characters"),"handle",{"op":"and","items":[
-            compare("eq",get(var("handle"),"/namespace"),get(var("link"),"/namespace")),
-            compare("eq",get(var("handle"),"/revision"),get(var("link"),"/revision")),
-            compare("eq",get(var("handle"),"/object"),get(var("link"),"/object"))]}))),
-    ],branch(compare("eq",length(var("handles")),const(1)),bind([
-        ("character",at(var("handles"),const(0))),
-        ("queried",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),id=get(handle,"/object"),pointer=const(""))}),
+    source_schema="asterion.recognition-character-profile-source/1"
+    def unavailable_comparison(source):
+        return merge(var("candidate"),record(graph=const(None),probability=const(None),
+            status=const("comparison-knowledge-unavailable"),comparisonSource=source))
+    actual_comparison=bind([
         ("profile",get(require({"op":"and","items":[get(var("queried"),"/complete"),compare("eq",length(get(var("queried"),"/records")),const(1))]},
             at(get(var("queried"),"/records"),const(0)),"actual-pinned-Character-profile"),"/payload")),
         ("owned_operation",get(var("profile"),"/operations/character.graph-match",None)),
@@ -230,8 +226,29 @@ def comparison_functions(plan):
         measuredQuantityCount=comparable,projection=projected,
         status=branch(supported,const("compared-inferred"),branch(projection_supported,
             branch(get(var("match"),"/globalOptimumWithinTolerance",False),const("insufficient-comparable-evidence"),const("partial-graph-comparison")),
-            const("unresolved-articulated-projection")))))),
-        merge(var("candidate"),record(graph=const(None),probability=const(None),status=const("comparison-knowledge-unavailable"))))))
+            const("unresolved-articulated-projection"))))))
+    functions["compare_character"]=function(["candidate","subject","characters","work"],bind([
+        ("link",get(var("candidate"),"/character",None)),
+        ("handles",branch(compare("eq",var("link"),const(None)),const([]),filter_(var("characters"),"handle",{"op":"and","items":[
+            compare("eq",get(var("handle"),"/namespace"),get(var("link"),"/namespace")),
+            compare("eq",get(var("handle"),"/revision"),get(var("link"),"/revision")),
+            compare("eq",get(var("handle"),"/object"),get(var("link"),"/object"))]}))),
+    ],branch(compare("eq",length(var("handles")),const(1)),bind([
+        ("character",at(var("handles"),const(0))),
+        ("queried",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
+            id=get(handle,"/object"),pointer=const(""),recognitionCharacterProfile=const(True))}),
+        ("comparison_source",get(var("queried"),"/comparisonSource")),
+        ("bound",require({"op":"and","items":[
+            compare("eq",get(var("comparison_source"),"/schema"),const(source_schema)),
+            compare("in",get(var("comparison_source"),"/state"),const(["available","source-not-mounted","stale-handle-generation"])),
+            *[compare("eq",get(var("comparison_source"),"/"+key),get(handle,"/"+key))
+              for key in ("namespace","revision","object")]]},const(True),"exact-Character-profile-availability")),
+    ],branch(compare("eq",get(var("comparison_source"),"/state"),const("available")),actual_comparison,
+        unavailable_comparison(var("comparison_source")))),
+        unavailable_comparison(record(schema=const(source_schema),state=branch(
+            compare("eq",length(var("handles")),const(0)),const("no-selected-profile"),const("ambiguous-selected-profile")),
+            namespace=get(var("link"),"/namespace",None),revision=get(var("link"),"/revision",None),
+            object=get(var("link"),"/object",None))))))
     functions.update(candidate_priority_functions())
     definition=var("taxonomy_definition")
     subject=var("subject")

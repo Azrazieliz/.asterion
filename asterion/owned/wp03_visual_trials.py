@@ -844,17 +844,25 @@ def _set_trial(experiment, *, kind, extent, grid, minimum, count, attempts, maxi
 
 def matched_visual_study(action_object, *, instruction, seed, baseline, candidate, changed_roles,
                          extent, grid, minimum_distance, limits, maximum_bytes, immutable=("visual",)):
-    """Actual two full-resolution productions in the signed native study action."""
+    """Actual two full-resolution productions in the signed shared-Knowledge study."""
+    from .visual_knowledge_native import visual_knowledge_defaults
+    shared_roles = set(visual_knowledge_defaults())
     if (not isinstance(baseline, dict) or not isinstance(candidate, dict) or set(baseline) != set(candidate)
             or not isinstance(changed_roles, (list, tuple)) or not changed_roles or len(set(changed_roles)) != len(changed_roles)
-            or set(changed_roles) & {"namespace", "revision", "seed"}
+            or set(changed_roles) & ({"namespace", "revision", "seed", "nativeInputs"} | shared_roles)
             or {key for key in baseline if baseline[key] != candidate[key]} != set(changed_roles)
             or baseline.get("seed") != seed or candidate.get("seed") != seed
             or any([side.get("width"), side.get("height")] != list(extent) for side in (baseline, candidate))):
-        fail("The actual matched study must change exactly its frozen control roles at the same seed and canvas")
+        fail("The actual matched study must change only its frozen production controls, not original inputs or shared Knowledge")
+    # Freeze and verify the plans with the same seed on both sides, but the
+    # actual ordinary action takes that seed only at the task root and
+    # authorizes selected clips at its signed shared cooperation ports.
+    def side_controls(side):
+        return {key: deepcopy(value) for key,value in side.items() if key != "seed" and key not in shared_roles}
+    shared = {key: deepcopy(baseline[key]) for key in sorted(shared_roles & set(baseline))}
     experiment = task_steps(action_object, {"instruction": name(instruction), "seed": seed,
-        "baselineInputs": deepcopy(baseline), "candidateInputs": deepcopy(candidate),
-        "changedInputRoles": list(changed_roles)}, limits, action="compare",
+        "baselineInputs": side_controls(baseline), "candidateInputs": side_controls(candidate),
+        "changedInputRoles": list(changed_roles), **shared}, limits, action="compare",
         artifact_sets=[_image_set("image", 2, 2)])
     trial = _set_trial(experiment, kind="matched-study", extent=extent, grid=grid, minimum=minimum_distance,
         count=2, attempts=2, maximum_bytes=maximum_bytes, immutable=immutable)
@@ -904,6 +912,8 @@ def visual_set_instruments(*, metric_prefix, requested_count, maximum_attempts, 
             truth_check("/matchedInputs/candidate/seed", "/StudyControls/seed"),
             eq("/matchedInputs/baseline/width", extent[0]), eq("/matchedInputs/baseline/height", extent[1]),
             eq("/matchedInputs/candidate/width", extent[0]), eq("/matchedInputs/candidate/height", extent[1]),
+            *[relative_equal("/matchedInputs/baseline/"+role, "/matchedInputs/candidate/"+role) for role in (
+                "nativeInputs","characterSources","characterSelections","themeSource","themeSelection","styleKnowledgeSource","styleSelection")],
             relative_different("/baseline/object", "/candidate/object"),
             relative_different("/baseline/construction", "/candidate/construction")], **args))
     return result

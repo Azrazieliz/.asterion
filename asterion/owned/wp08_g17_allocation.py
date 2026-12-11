@@ -642,6 +642,17 @@ def bind_g17_trial(*, trial, profile, task_identity, evidence, independent_group
                 or len(scope) < 2 or any(not isinstance(key, str) or not key or value is None or value == ""
                     for key, value in scope.items())):
             fail("An actual-device review requires exact independently allocated target observations")
+        if target=="SM-S948B-native":
+            pin=policy.get("d29PhysicalDevicePreflight")
+            if (not isinstance(pin,dict) or set(pin)!={"sha256","bytes"} or type(pin["bytes"]) is not int
+                    or not 1<=pin["bytes"]<=65536 or not isinstance(pin["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",pin["sha256"])
+                    or scope.get("model")!="SM-S948B" or scope.get("abi")!="arm64-v8a"
+                    or not all(isinstance(scope.get(k),str) and 1<=len(scope[k])<=n for k,n in (("android",64),("package",256)))
+                    or type(scope.get("nativeLibraryBytes")) is not int or not 1<=scope["nativeLibraryBytes"]<=256*1024*1024
+                    or any(not isinstance(scope.get(key),str) or not re.fullmatch(r"[0-9a-f]{"+str(n)+r"}",scope[key])
+                           for key,n in (("installedApkSha256",64),("declaredRuntimePin",40),("deviceSerialSha256",64),
+                                         ("embeddedBuildReceiptSha256",64),("sourceGitTree",40),("nativeLibrarySha256",64)))):
+                fail("D29 Samsung qualification needs its physical preflight bytes and exact embedded source and ARM64 build identity")
         criterion = descriptors[metric]["reviewCriterion"]
         criteria = policy.get("criteria")
         if (not isinstance(criteria, list) or len([row for row in criteria if isinstance(row, dict)

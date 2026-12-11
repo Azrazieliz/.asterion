@@ -157,6 +157,7 @@ fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Bud
                 return Err("E_EVIDENCE: signed actual presentation differs from its frozen device scope".into());
             }
         }
+        crate::native_d29_preflight::verify_presentation(&trial["policy"],presentation)?;
         if presentation["mode"]=="native"{
             let target=&trial["nativeTargets"][slot];let pin=&presentation["nativePin"];
             if target.is_null()||pin["namespace"]!=target["namespace"]||pin["revision"]!=target["revision"]||pin["namespace"]==spec["reviewerNamespace"]{

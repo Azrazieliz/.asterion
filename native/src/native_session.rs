@@ -2383,6 +2383,43 @@ impl NativeRouter {
         })
     }
 }
+// A portable E08 receives a typed unavailable result only for the exact
+// whole K01 profile lookup. This is not a catch-all query/invoke exception.
+fn recognition_character_profile_read(q:&Value,kind:u32,receiver:&str,active_e08:bool)->Result<bool>{
+    let Some(marker)=q.get("recognitionCharacterProfile")else{return Ok(false);};
+    if !active_e08||kind!=0||marker.as_bool()!=Some(true)||q["operation"]!="get"||q["kind"]!="objects"||
+        q["pointer"]!=""||q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+            "recognitionCharacterProfile"|"operation"|"kind"|"pointer"|"namespace"|"revision"|"id"|
+            "lease"|"lease_epoch"|"generation"|"selector"|"binding"))){
+        return Err("E_PERMISSION: typed K01 availability belongs only to an active E08 exact whole-profile lookup".into());
+    }
+    let namespace=operative::field(q,"namespace")?;
+    let owner=NamespaceId::from_str(namespace)?;
+    Digest::from_str(operative::field(q,"revision")?)?;
+    let object=SemanticId::from_str(operative::field(q,"id")?)?;
+    if namespace==receiver||object.namespace!=owner||
+        q.get("lease").is_some_and(|v|v.as_str().is_none_or(str::is_empty))||
+        q.get("lease_epoch").is_some_and(|v|v.as_u64().is_none())||
+        q.get("generation").is_some_and(|v|v.as_u64().is_none()){
+        return Err("E_SCOPE: exact independent Character owner and native handle required".into());
+    }
+    Ok(true)
+}
+fn recognition_character_profile_state(q:&Value,state:&str)->Value{
+    json!({"schema":"asterion.recognition-character-profile-source/1","state":state,
+        "namespace":q["namespace"],"revision":q["revision"],"object":q["id"]})
+}
+fn encode_native_call_return(result:&Value,available:u64,codec:cbor::Limits,b:&mut Budget<'_>)->Result<Vec<u8>>{
+    let output=crate::native_program::value_bytes(result,available,0)?;
+    let(_,encoded)=crate::native_program::canonical_extent(result,available,0)?;
+    if output.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>available){
+        return Err("E_RESOURCE_EXHAUSTED: native return encoding scratch".into());
+    }
+    b.charge(output.checked_mul(4).ok_or("E_LIMIT: native wire return work")?,0)?;
+    b.output(result)?;
+    let bytes=cbor::encode(&native_value(result)?,codec)?;
+    b.check()?;Ok(bytes)
+}
 impl operative::sandbox::NativeCalls for NativeRouter {
     fn call(&mut self,kind:u32,input:&[u8],maximum_work:u64,cancel:&AtomicBool)->Result<(Vec<u8>,u64)>{
         self.call_bounded(kind,input,maximum_work,Limits::default().memory_bytes,cancel)
@@ -2408,9 +2445,25 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         let mut available=maximum_memory.checked_sub(decoded).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested projection memory")?;
         let namespace=q["namespace"].as_str().unwrap_or(&self.root).to_owned();
         if namespace==self.root&&(q["revision"]=="self"||q.get("revision").is_none()){q["revision"]=json!(self.root_revision);}
-        let revision=operative::field(&q,"revision")?.to_owned();let source=self.source(&namespace,&revision)?.clone();
-        if (kind!=2||q.get("revision").is_some())&&q["revision"]!=source.revision().to_string(){return Err("E_STALE: native call revision".into());}
+        let revision=operative::field(&q,"revision")?.to_owned();
         b.limits.memory_bytes=available;b.limits.output_bytes=b.limits.output_bytes.min(available/4);
+        let recognition_profile=if q.get("recognitionCharacterProfile").is_some(){
+            let receiver=self.source(&self.root,&self.root_revision)?;
+            recognition_character_profile_read(&q,kind,&self.root,self.mechanism.is_some()&&
+                receiver.manifest().manifest.profile==Some(Profile::Executable(8))&&receiver.authority()==AuthorityState::Authorized)?
+        }else{false};
+        let source=if recognition_profile{
+            let Some(source)=self.sources.get(&(namespace.clone(),revision.clone()))else{
+                let status=recognition_character_profile_state(&q,"source-not-mounted");
+                return encode_native_call_return(&json!({"comparisonSource":status}),available,codec,&mut b);
+            };
+            if source.authority()!=AuthorityState::Authorized||source.manifest().manifest.profile!=Some(Profile::Knowledge(1))||
+                source.manifest().manifest.exports.get("asterion.profile").is_none_or(|export|q["id"]!=export.object.to_string()){
+                return Err("E_AUTHORITY: mounted comparison source is not the exact signed K01 profile".into());
+            }
+            source.clone()
+        }else{self.source(&namespace,&revision)?.clone()};
+        if (kind!=2||q.get("revision").is_some())&&q["revision"]!=source.revision().to_string(){return Err("E_STALE: native call revision".into());}
         let foreign=if namespace!=self.root||revision!=self.root_revision{
             if kind==2{return Err("E_PERMISSION: kernels execute only the caller's owned program".into());}
             let operation=if kind==0{"query"}else{"invoke"};
@@ -2436,11 +2489,20 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         if let Some(lease)=&foreign{
             let operation=if kind==0{"query"}else{"invoke"};
             let mut book=self.leases.lock().map_err(|_|"E_INTERNAL: lease accounting")?;
+            let stale_generation=q.get("generation").is_some_and(|generation|generation.as_u64()!=Some(book.generation()));
             if q.get("lease").is_some_and(|id|id!=&lease.id)||q.get("lease_epoch").is_some_and(|epoch|epoch.as_u64()!=Some(lease.epoch))||
-                q.get("generation").is_some_and(|generation|generation.as_u64()!=Some(book.generation())){return Err("E_PERMISSION: stale native handle lease or generation".into());}
+                stale_generation&&!recognition_profile{return Err("E_PERMISSION: stale native handle lease or generation".into());}
             if let Some(id)=q["id"].as_str(){
                 let path=if kind==0&&q["operation"]=="get"{q["pointer"].as_str().unwrap_or("")}else{q["selector"].as_str().unwrap_or("")};
                 lease.select(id,path)?;
+            }
+            if stale_generation{
+                // The exact active lease and its selected whole object have
+                // already been authenticated. Expose only stale generation,
+                // not an apparent observation or a consumption receipt.
+                drop(book);
+                let status=recognition_character_profile_state(&q,"stale-handle-generation");
+                return encode_native_call_return(&json!({"comparisonSource":status}),available,codec,&mut b);
             }
             charge.reservation=Some(book.reserve_cost(&lease.id,&self.root,operation,self.observed_authority_time()?,maximum_work)?);
             observed_generation=Some(book.generation());
@@ -2723,12 +2785,13 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         // file-owned query receives the same native facts on cold/warm reads;
         // it cannot branch on disposable index-cache accounting counters.
         if kind==0{if let Some(object)=result.as_object_mut(){object.remove("budget");}}
-        let output=crate::native_program::value_bytes(&result,available,0)?;let(_,encoded)=crate::native_program::canonical_extent(&result,available,0)?;
-        if output.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>available){return Err("E_RESOURCE_EXHAUSTED: native return encoding scratch".into());}
-        b.charge(output.checked_mul(4).ok_or("E_LIMIT: native wire return work")?,0)?;
-        b.output(&result)?;
-        let bytes=cbor::encode(&native_value(&result)?,codec)?;
-        b.check()?;Ok(bytes)
+        if recognition_profile{
+            let object=result.as_object_mut().ok_or("E_INTEGRITY: actual K01 profile response envelope")?;
+            if object.insert("comparisonSource".into(),recognition_character_profile_state(&q,"available")).is_some(){
+                return Err("E_INTEGRITY: duplicate typed comparison source observation".into());
+            }
+        }
+        encode_native_call_return(&result,available,codec,&mut b)
         })();
         // Keep the reservation through policy/receipt validation. Reconcile
         // admitted lease spend even when decoding, execution, revocation or
@@ -2747,5 +2810,30 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         }
         outcome.map(|bytes|(bytes,b.work)).map_err(|error|
             operative::sandbox::with_failed_work(error,b.work,self.reads.used().saturating_sub(read_start)))
+    }
+}
+
+#[cfg(test)]
+mod authored_recognition_character_profile_scope{
+    use super::*;
+    #[test]fn unavailable_observation_is_only_an_active_exact_e08_k01_profile_read(){
+        let receiver="bb18d9ac-df1d-4473-99dc-2b49e0247c66";
+        let owner="92b24d28-f821-4a14-8df9-7aea5b2de1fc";
+        let object=format!("{owner}:b22d8e05-1c71-4040-8354-8e74397879dc");
+        let mut q=json!({"recognitionCharacterProfile":true,"operation":"get","kind":"objects","pointer":"",
+            "namespace":owner,"revision":"a".repeat(64),"id":object,"lease":"approved","lease_epoch":1,"generation":2});
+        assert!(recognition_character_profile_read(&q,0,receiver,true).unwrap());
+        assert!(recognition_character_profile_read(&q,1,receiver,true).is_err());
+        assert!(recognition_character_profile_read(&q,0,receiver,false).is_err());
+        assert!(recognition_character_profile_read(&q,0,owner,true).is_err());
+        let unavailable=recognition_character_profile_state(&q,"source-not-mounted");
+        assert_eq!(unavailable["object"],q["id"]);
+        assert_eq!(unavailable["revision"],q["revision"]);
+        assert!(unavailable.get("records").is_none());
+        q["pointer"]=json!("/payload");
+        assert!(recognition_character_profile_read(&q,0,receiver,true).is_err());
+        q["pointer"]=json!("");
+        q["lease_epoch"]=json!("1");
+        assert!(recognition_character_profile_read(&q,0,receiver,true).is_err());
     }
 }

@@ -64,6 +64,37 @@ fn anchored_view_pairs(anchor:&Value,views:&[View<'_>],spec:&Value,b:&mut Budget
     Ok(json!(result))
 }
 
+// A camera-only pairing for new artwork construction. Unlike qualified
+// existing study pairs, this has no dependency on previously authored art.
+fn creator_clinical_cameras(regions:&[Value],views:&[View<'_>],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut best=None;
+    let lookup_work=u64::try_from(views.len())?.checked_mul(64).and_then(|n|n.checked_add(64))
+        .ok_or("E_LIMIT: exact original clinical camera lookup")?;
+    for region in regions{
+        b.charge(1,c)?;
+        let anchor=&region["independent2DTo3DAnchor"];
+        if anchor.is_null(){continue;}
+        for fit in views.iter().filter(|v|!v.heldout){
+            b.charge(lookup_work,c)?;
+            let Some(first)=original_pixel(anchor,fit)? else{continue;};
+            for heldout in views.iter().filter(|v|v.heldout){
+                b.charge(lookup_work,c)?;
+                let Some(second)=original_pixel(anchor,heldout)? else{continue;};
+                let separated=different_rays(ray_bank(&fit.matrix,first),ray_bank(&heldout.matrix,second),b,c)?;
+                if !separated.defined||separated.low<=0.||best.as_ref().is_some_and(|(score,_,_,_)|*score>=separated.low){continue;}
+                best=Some((separated.low,&anchor["feature"],fit,heldout));
+            }
+        }
+    }
+    let Some((score,feature,fit,heldout))=best else{return Ok(Value::Null);};
+    let camera=|v:&View<'_>|json!({"capture":v.source,"projection":v.matrix,"sensorExtent":[v.width,v.height]});
+    b.reserve(4096)?;
+    Ok(json!({"schema":"asterion.native-clinical-camera-pair/1",
+        "feature":feature,"fit":camera(fit),"heldout":camera(heldout),
+        "minimumObservedRaySeparationSine":score,"sourcePixelsIncluded":false,
+        "anatomicalViewLabelsAsserted":false}))
+}
+
 fn genesis_independent_originals(ancestry:&Value,raw:&[Value],b:&mut Budget,c:&AtomicBool)->Result<()>{
     let measured=ancestry["measuredCapturePins"].as_array().filter(|v|!v.is_empty())
         .ok_or("E_EVIDENCE: exact measured source ancestry for genesis semantics")?;
@@ -258,11 +289,15 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
             if !measured_candidates.is_empty(){row["withheldVerifiedMeasuredNeighborhoodCandidateFaces"]=json!(measured_candidates);}
             regions.push(row);
         }
+        let clinical_cameras=if policy["editableSemanticSurface"]["creatorGenesis"]==true{
+            creator_clinical_cameras(&regions,&views,b,c)?
+        }else{Value::Null};
         Ok(json!({"state":if regions.is_empty(){"unresolved-no-independently-observed-character-feature"}else{"registered-reconstructed-character-feature-correspondence"},
             "scope":{"identity":scope,"bindingGeometryDigest":candidate["bindingGeometryDigest"],
                 "attachmentCorrespondenceDigest":candidate["attachmentCorrespondenceDigest"],"layer":layer,
                 "representationGeometryChanged":false,"unobservedFeatureLabelsInvented":false},
             "source":identity,"regions":regions,"faceBindings":bindings,"sourceObservations":observed["views"],
+            "creatorClinicalCameras":clinical_cameras,
             "receiverTrainingRequired":false,"canonicalMutation":false}))
     })?;
     b.reserve(crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(out)

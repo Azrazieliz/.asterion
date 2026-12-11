@@ -4,6 +4,29 @@ set -euo pipefail
 python_bin=${ASTERION_PYTHON:-python3}
 windows_ndk=0
 here=$(cd "$(dirname "$0")" && pwd)
+# A qualified Nexus/runtime handoff supplies its immutable expected vendor
+# commit. Provisional/exported-source builds stay compatible, but produce
+# no sourceCheckpoint receipt and cannot stand in for the final paired pin.
+source_expected=${ASTERION_EXPECTED_SOURCE_REVISION:-}
+source_tree=
+verify_source_checkpoint() {
+ [[ -n "$source_expected" ]] || return 0
+ [[ "$source_expected" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected Asterion source must be a full Git commit" >&2; exit 2; }
+ command -v git >/dev/null || { echo "Pinned Asterion runtime builds require local Git" >&2; exit 2; }
+ local source_root root_prefix observed observed_tree dirty
+ source_root=$(cd "$here/../.." && pwd)
+ root_prefix=$(git -C "$source_root" rev-parse --show-prefix)
+ observed=$(git -C "$source_root" rev-parse --verify 'HEAD^{commit}')
+ observed_tree=$(git -C "$source_root" rev-parse --verify 'HEAD^{tree}')
+ dirty=$(git -C "$source_root" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
+ [[ -z "$root_prefix" && "$observed" == "$source_expected" && -z "$dirty" ]] || {
+  echo "Asterion vendor checkout is not the exact clean requested source revision; keep build output outside its tracked source" >&2
+  exit 2
+ }
+ [[ -z "$source_tree" || "$source_tree" == "$observed_tree" ]] || { echo "Asterion source tree changed during build" >&2; exit 2; }
+ source_tree=$observed_tree
+}
+verify_source_checkpoint
 # The phone profile uses the qualified ARM64/Bionic host, not a Linux x86_64
 # NDK executable. No network resolution, device installation or signing here.
 profile=${ASTERION_ANDROID_HOST:-}
@@ -159,7 +182,10 @@ cp "$here/AndroidManifest.xml" "$stage/"
 # libraries; a Termux-private library or vendor namespace bypass is refused.
 readelf="$tool_bin/llvm-readelf"
 if (( windows_ndk )); then readelf=$(cygpath -m "$tool_bin/llvm-readelf.exe"); fi
-"$python_bin" "$here/package_qairt.py" receipt "$stage" "$readelf" "$profile" "$api" "$here/../Cargo.lock" "$jar_file"
+verify_source_checkpoint
+source_receipt=()
+if [[ -n "$source_expected" ]]; then source_receipt=("$source_expected" "$source_tree"); fi
+"$python_bin" "$here/package_qairt.py" receipt "$stage" "$readelf" "$profile" "$api" "$here/../Cargo.lock" "$jar_file" "${source_receipt[@]}"
 (cd "$stage" && jar cf "$stage/sdk.aar" AndroidManifest.xml classes.jar jni assets)
 mv "$stage/sdk.aar" "$out/asterion-runtime.aar"
 cp "$stage/assets/asterion/native-build-receipt.json" "$out/native-build-receipt.json"

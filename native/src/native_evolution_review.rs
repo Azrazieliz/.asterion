@@ -68,6 +68,7 @@ fn policy(value:&Value,b:&mut Budget<'_>)->Result<String>{
         }
     }
     if positive(&value["maximumSlots"])? >256{return Err("E_RESOURCE_EXHAUSTED: bounded review allocation".into());}
+    crate::native_d29_preflight::validate_policy(value)?;
     scratch(value,2,b)?;
     operative::digest("quality-review-policy",value)
 }
@@ -185,8 +186,12 @@ fn screen(authority:&Authority,q:&Value,assigned:&Value,trial:&Value,slot:&str,b
         if actual.len()!=displayed.len()||actual!=expected.keys().map(String::as_str).collect(){return Err("E_EVIDENCE: not every assigned artifact was presented".into());}
     }
     if positive(&p["visibleNanoseconds"])?==0{return Err("E_EVIDENCE: no actual viewing interval".into());}
-    copies(&[p,&trial["slots"][slot]],1024,b)?;
-    let mut observed=p.clone();observed["observedArtifacts"]=trial["slots"][slot].clone();Ok(observed)
+    let preflight=crate::native_d29_preflight::read(assigned,&trial["policy"],b)?;
+    copies(&[p,&trial["slots"][slot]],4096,b)?;
+    let mut observed=p.clone();observed["observedArtifacts"]=trial["slots"][slot].clone();
+    observed.as_object_mut().ok_or("E_TYPE: actual review presentation")?.remove("observedD29PhysicalPreflight");
+    if let Some(preflight)=preflight{observed["observedD29PhysicalPreflight"]=preflight;}
+    Ok(observed)
 }
 
 pub(super) fn request(q:&Value,b:&mut Budget<'_>)->Result<Value>{
