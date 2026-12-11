@@ -3236,6 +3236,18 @@
         "verification": "Authored exact ordered-merge mismatch rejection; no dataset assembly, learned files or benchmark.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1946Z": {
+        "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+        "outcome": "Private and reopened executable initial baselines now independently traverse signed profile→ordinary learned mechanism→owned program and exact typed parameter spans, requiring the admitted model revision, actual acquisition updates/evidence and matching operands. The explicit primary operation roster is retained and resumptions reject a different registry/model revision.",
+        "remaining": "No initial operative file was materially produced, and no captured parameter competence, baseline benchmark or matched subsequent learning experiment has been run.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "tests/test_initial_seed_authority.py"
+        ],
+        "verification": "Authored exact roster and substituted native typed-span refusal cases; source-only.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -3474,6 +3486,23 @@
           "native/src/owned_character_equipment_membership.rs"
         ],
         "verification": "Static BODY/OBSERVE exact source and amended actual retessellated-body fixture, not run. Traced actual signed provider enrollment through ordinary E09 reconstruct/native/K01 to existing controlled membership/independent body computation; no original inputs run.",
+        "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1946Z": {
+        "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+        "outcome": "A fresh Creator measured-body genesis can invoke the existing hidden completion, exact seam and editable-body producers from separate authorized chart/occluder originals, without requiring an older signed body file. The same ordinary fit can then invoke existing native semantic OBSERVE using separately pinned RGB and depth originals with disjoint acquisition ancestry. Ordinary fitted K01 readback rebinds source geometry and digests.",
+        "remaining": "Unaccepted and unresolved evidence stay distinct. Does not confer owner-reconciled canonical semantic slots, full arbitrary hidden anatomy, independent clinical artwork quality, or production/empirical acceptance.",
+        "source": [
+          "asterion/knowledge_character_surface_completion.py",
+          "asterion/knowledge_character_metric_surface.py",
+          "asterion/knowledge_character_hull.py",
+          "asterion/owned/character_reconstruction_native.py",
+          "native/src/owned_character_independent_body.rs",
+          "native/src/owned_character_completion.rs",
+          "native/src/owned_character_reconstructed_semantics.rs"
+        ],
+        "verification": "Static actual E09 fit→hidden original reader→native exact attachment→native OBSERVE→K01 consumer traced; no device run or enrolled original evidence executed.",
         "sourceComplete": false,
         "runtimeVerified": false
       }
@@ -4674,7 +4703,23 @@
         "source_complete": false,
         "runtime_verified": false
       },
-      "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association."
+      "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
+      "connectedSourceCorrections20261211_1946Z": {
+        "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+        "outcome": "Ordinary Android correction retains bounded same-raw alternatives and invokes the existing native whole-cohort signed best-valid comparison; unqualified alternatives or ties retain the original and never displace manual viewing. The ordinary E01/E02 composition form now feeds its actual authored instruction, extent, original references and typed Knowledge into the owned full-canvas learned overview/tile generator and freezes the shared Theme/Style solution across alternate seeds.",
+        "remaining": "Cohort is the active retained view, not an arbitrary scene or durable cross-view roster. No generation quality, training convergence, clinical artwork or owner acceptance has been measured.",
+        "source": [
+          "native/android/src/org/asterion/runtime/NativeResultPane.java",
+          "native/android/src/org/asterion/runtime/PackageView.java",
+          "native/android/tests/org/asterion/runtime/ExactAnimationComparisonTest.java",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/visual_study_native.py",
+          "asterion/owned/visual_tiling_native.py"
+        ],
+        "verification": "Traced signed same-original proof and owned learned flow/decoder/whole-canvas overview into the normal controls; authored Android comparison fixture not run.",
+        "sourceComplete": false,
+        "runtimeVerified": false
+      }
     },
     {
       "id": "E02.1",
@@ -4780,6 +4825,22 @@
           "native/src/native_tasks.rs"
         ],
         "verification": "Authored Android scope/refusal regression; actual reopened routes reviewed statically, not executed.",
+        "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1946Z": {
+        "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+        "outcome": "Ordinary Android correction retains bounded same-raw alternatives and invokes the existing native whole-cohort signed best-valid comparison; unqualified alternatives or ties retain the original and never displace manual viewing. The ordinary E01/E02 composition form now feeds its actual authored instruction, extent, original references and typed Knowledge into the owned full-canvas learned overview/tile generator and freezes the shared Theme/Style solution across alternate seeds.",
+        "remaining": "Cohort is the active retained view, not an arbitrary scene or durable cross-view roster. No generation quality, training convergence, clinical artwork or owner acceptance has been measured.",
+        "source": [
+          "native/android/src/org/asterion/runtime/NativeResultPane.java",
+          "native/android/src/org/asterion/runtime/PackageView.java",
+          "native/android/tests/org/asterion/runtime/ExactAnimationComparisonTest.java",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/visual_study_native.py",
+          "asterion/owned/visual_tiling_native.py"
+        ],
+        "verification": "Traced signed same-original proof and owned learned flow/decoder/whole-canvas overview into the normal controls; authored Android comparison fixture not run.",
         "sourceComplete": false,
         "runtimeVerified": false
       }
@@ -8419,6 +8480,22 @@
         "verification": "Authored single learned-row and exact closure-edge preservation regressions; protected case source compares ordinary actual wrapper against the archived law; none executed.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1946Z": {
+        "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+        "outcome": "Ordinary native task receipts now record reverse projection targets derived from actual resolved signed foreign invocation exports. D18 promotion and rollback record exact old/new affected naturally distinct export target keys, with independent signed replay reconstruction and no widening of the request-free cache eligibility.",
+        "remaining": "Live dependent-only eviction and unaffected retention are still not observed or implemented across E04 and E09; exact target deltas explicitly do not claim eviction. A shared active-head authority and current projection admission remain source obligations.",
+        "source": [
+          "native/src/native_task_cache.rs",
+          "native/src/native_task_stage.rs",
+          "native/src/native_learning_projector.rs",
+          "native/src/native_learning_candidate.rs",
+          "native/src/native_learning_rollback.rs",
+          "native/src/native_learning_d18_read.rs"
+        ],
+        "verification": "Authored unchanged sibling/changed export exact reverse-key regression; no publication, rollback or tests executed.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8561,7 +8638,7 @@
       "id": "D20",
       "requirement": "Delete disposable caches, indexes and embeddings",
       "source_line": 633,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/checkpoint19_worked_fixtures.py",
@@ -8603,7 +8680,14 @@
         "native/src/owned_audio_blocks.rs",
         "native/src/owned_audio_stream.rs",
         "native/src/owned_codec.rs",
-        "native/src/owned_signal.rs"
+        "native/src/owned_signal.rs",
+        "asterion/owned/d20_graph_replay.py",
+        "asterion/owned/d20_dispatch_cache.py",
+        "asterion/owned/d20_renderer_workspace.py",
+        "asterion/owned/wp09_shared_trials.py",
+        "native/src/native_candidate_postings.rs",
+        "native/src/scene_asset.rs",
+        "tests/test_d20_graph_replay.py"
       ],
       "future_tests": [
         "native/tests/checkpoint19_tasks.rs",
@@ -8613,9 +8697,7 @@
         "tests/test_native_long_sound.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": [],
       "key": "D20@633",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8624,19 +8706,25 @@
         "C19-RESUME-32",
         "C19-RESUME-36"
       ],
-      "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
+      "source_review_scope": "Literal ordinary D20 disposal, same-result replay and empty-store owned weight rejection; execution separately authorized.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "static exact ordinary producer, protected observer and complete-product enrollment source trace",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D20)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/d20_graph_replay.py",
+          "asterion/owned/d20_dispatch_cache.py",
+          "asterion/owned/d20_renderer_workspace.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/native_experiments.py",
+          "native/src/native_candidate_postings.rs",
+          "native/src/native_session.rs",
+          "native/src/scene_asset.rs",
+          "tests/test_d20_graph_replay.py"
         ],
-        "source_complete": false,
+        "source_complete": true,
         "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "source_anchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+        "remaining": "D20 literal ordinary source complete, not an empirical pass. Still requires an authorized exact private observer cohort, actual signed packages, original held-out source, retained dispatch work and independent execution. Does not claim an unrelated Vulkan tensor cache is a graphics renderer or that device qualification is finished."
       },
       "connectedSourceCorrections20261211_1405": {
         "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
@@ -8708,6 +8796,26 @@
         ],
         "verification": "Authored physical roster preflight and independent exact before/after byte-count observer; no execution. Authored separate cache class scope, exact public trial compiler, forged bitmap substitution refusal and independent physical inventories; no test or trial executed.",
         "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1946Z": {
+        "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+        "outcome": "D20’s ordinary native fixture now independently enrolls all required disposal classes together: distinct positive/uncertainty bitmap files, search embeddings, dispatch index and CPU renderer compiled workspace. The actual held-out E08 original and K01 graph results are matched across verified bitmap/search emptiness and rebuild; renderer replay compares actual RGBA, depth, face ID and opacity; the separate independently selected owned weight omission must make the closure fail. Correctly namespaced instrument paths bind the actual observer output.",
+        "remaining": "D20 literal ordinary source complete, not an empirical pass. Still requires an authorized exact private observer cohort, actual signed packages, original held-out source, retained dispatch work and independent execution. Does not claim an unrelated Vulkan tensor cache is a graphics renderer or that device qualification is finished.",
+        "source": [
+          "asterion/owned/d20_graph_replay.py",
+          "asterion/owned/d20_dispatch_cache.py",
+          "asterion/owned/d20_renderer_workspace.py",
+          "asterion/owned/wp09_shared_trials.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/native_experiments.py",
+          "native/src/native_candidate_postings.rs",
+          "native/src/native_session.rs",
+          "native/src/scene_asset.rs",
+          "tests/test_d20_graph_replay.py"
+        ],
+        "verification": "Exact frozen D20 recipe, separate physical projection-directory inventories and actual native renderer-workspace/dispatch/weight controls cross-reviewed against existing G10 binding. Regressions authored, not run.",
+        "sourceComplete": true,
         "runtimeVerified": false
       }
     },
@@ -22145,7 +22253,8 @@
       "K06.1@745",
       "D19@629",
       "D21@637",
-      "D17@619"
+      "D17@619",
+      "D20@633"
     ],
     "source_complete_annex_clause_keys": [
       "AnnexA-L956",
@@ -22612,6 +22721,15 @@
       "sourceComplete": false,
       "partial": {
         "requirements": 82,
+        "architectureDecisions": 72,
+        "annexA": 76
+      }
+    },
+    "connectedSourceCorrections20261211_1946Z": {
+      "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 81,
         "architectureDecisions": 72,
         "annexA": 76
       }
@@ -23393,7 +23511,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "f49c496f7bee7143667752738fd1ef6dfbea8e32",
+    "reviewedSourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -23689,6 +23807,16 @@
       "sourceComplete": false,
       "partial": {
         "requirements": 82,
+        "architectureDecisions": 72,
+        "annexA": 76
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1946Z": {
+      "sourceAnchor": "4c6eaef3556c7bb5fda3f27e6070c2e8702b441f",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 81,
         "architectureDecisions": 72,
         "annexA": 76
       },
