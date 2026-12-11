@@ -61,6 +61,31 @@ fn infer(operation:&str,args:&[&[usize]],attrs:&Value)->Result<Vec<usize>>{
     }Ok(result)
 }
 
+fn inherited_key(initializer:&Value)->Result<String>{
+    Ok(format!("{}/{}",operative::field(initializer,"model")?,operative::field(initializer,"parameter")?))
+}
+
+/// A new graph with only authored initializers does not consult the acquired
+/// parent registry. Selecting one inherited initializer does not admit any
+/// other parent's parameter or require unrelated learned competence.
+pub(crate) fn inherited_parameter_keys(proposal:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let declarations=proposal["architecture"]["parameters"].as_object().filter(|rows|!rows.is_empty())
+        .ok_or("E_MODEL: actual constructed parameter declarations")?;
+    let mut keys=BTreeSet::new();let mut residency=0;
+    for declaration in declarations.values(){
+        b.branch()?;
+        let initial=&declaration["initializer"];
+        if initial["kind"]=="owned-parent"{
+            let key=inherited_key(initial)?;
+            if !keys.contains(&key){
+                retain(&mut residency,(key.len()as u64).checked_add(256).ok_or("E_LIMIT: native inherited parameter selection")?,b)?;
+                keys.insert(key);
+            }
+        }
+    }
+    Ok(keys)
+}
+
 pub(crate) struct Checked {pub graphs:BTreeMap<String,Value>,pub parameters:Value,pub recipe:Value,pub program:Value}
 
 /// Admit the actual E09 result under both its own structural policy and the
@@ -105,7 +130,7 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
             "constant"=>{scalar(&initial["value"])?;},
             "normal"=>{scalar(&initial["mean"])?;if scalar(&initial["standard_deviation"])?<=0.0{return Err("E_MODEL: positive actual initializer scale".into());}},
             "uniform"=>{if scalar(&initial["low"])? >=scalar(&initial["high"])?{return Err("E_MODEL: nonempty actual initializer domain".into());}},
-            "owned-parent"=>{let key=format!("{}/{}",operative::field(initial,"model")?,operative::field(initial,"parameter")?);
+            "owned-parent"=>{let key=inherited_key(initial)?;
                 let parent=parents.get(&key).ok_or("E_PERMISSION: inherited bytes are not in the file's actual acquired parent catalog")?;
                 if parent["sha256"]!=initial["sha256"]||parent["shape"]!=declaration["shape"]||!parent["chunks"].is_array()||
                     parent["acquisition"]["updates"].as_u64().is_none_or(|n|n==0)||parent["acquisition"]["evidence"].as_array().is_none_or(Vec::is_empty)||parent["acquisition"]["objectives"].as_array().is_none_or(Vec::is_empty){

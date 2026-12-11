@@ -72,6 +72,31 @@ fn nexus_index_plan<'a>(configuration:&Value,state:&'a Value,now:u64,b:&mut Budg
     }
     Ok(names)
 }
+fn collect_selected_parent_descriptors(wanted:&BTreeSet<String>,catalog:&Value,
+    out:&mut serde_json::Map<String,Value>,retained:&mut u64,limit:u64,b:&mut Budget<'_>)->Result<()>{
+    let catalog=catalog.as_object().ok_or("E_TYPE: acquired parent descriptors")?;
+    let mut visit=|key:&str,value:&Value,b:&mut Budget<'_>|->Result<()>{
+        if out.contains_key(key){return Err("E_CONFLICT: ambiguous selected independently owned parent identity".into());}
+        let extent=crate::native_program::value_bytes(value,limit,0)?;
+        *retained=retained.checked_add(extent).and_then(|n|n.checked_add(key.len()as u64+256)).filter(|n|*n<=limit)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact retained acquired parent descriptors")?;
+        b.charge(extent.div_ceil(16)+1,0)?;
+        out.insert(key.to_owned(),value.clone());
+        Ok(())
+    };
+    if wanted.len()<=catalog.len(){
+        for key in wanted{
+            b.charge(1,0)?;
+            if let Some(value)=catalog.get(key){visit(key,value,b)?;}
+        }
+    }else{
+        for (key,value) in catalog{
+            b.charge(1,0)?;
+            if wanted.contains(key){visit(key,value,b)?;}
+        }
+    }
+    Ok(())
+}
 fn scoped(reference:&Value,configuration:&Value)->Result<Value>{
     let namespace=operative::field(reference,"namespace")?;NamespaceId::from_str(namespace)?;
     let revision=operative::field(reference,"revision")?;Digest::from_str(revision)?;
@@ -1113,15 +1138,22 @@ impl NativeSession{
         if program["source"]!="owned-architecture-corpus"||program["schema"]!="asterion.native-acquisition/1"{return Err("E_TYPE: actual native architecture acquisition program".into());}
         Ok((export.object.to_string(),program))
     }
-    fn corpus_parents(&self,profile:&Value,b:&mut Budget<'_>)->Result<Value>{
-        let entries=profile["payload"]["data"]["nativeAcquisitionOperations"].as_object().ok_or("E_INCOMPLETE: actual acquisition enrollment")?;
+    fn corpus_parents(&self,profile:&Value,proposal:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let wanted=crate::owned_graph::inherited_parameter_keys(proposal,b)?;
         let mut parents=serde_json::Map::new();
+        if wanted.is_empty(){return Ok(Value::Object(parents));}
+        let entries=profile["payload"]["data"]["nativeAcquisitionOperations"].as_object().ok_or("E_INCOMPLETE: actual acquisition enrollment")?;
+        let mut scanned=BTreeSet::new();
+        let limit=self.available_memory()?.min(b.limits.memory_bytes);let mut retained=0;
         for entry in entries.values().filter(|entry|entry["source"]=="authenticated-operational-episodes"){
-            let program=self.source.record("objects",operative::field(entry,"program")?,b)?.ok_or("E_INCOMPLETE: actual acquired parent catalog")?;
-            for(key,value)in program["payload"]["parameters"].as_object().ok_or("E_TYPE: acquired parent descriptors")?{
-                if parents.insert(key.clone(),value.clone()).is_some(){return Err("E_CONFLICT: ambiguous independently owned parent identity".into());}
-            }
-        }Ok(Value::Object(parents))
+            b.branch()?;
+            let id=operative::field(entry,"program")?;
+            if !scanned.insert(id){continue;} // Another alias for the exact same immutable catalog.
+            let program=self.source.record("objects",id,b)?.ok_or("E_INCOMPLETE: actual acquired parent catalog")?;
+            collect_selected_parent_descriptors(&wanted,&program["payload"]["parameters"],&mut parents,&mut retained,limit,b)?;
+        }
+        if parents.len()!=wanted.len(){return Err("E_PERMISSION: an exact selected inherited parameter is not in the file's actual acquired parent catalog".into());}
+        Ok(Value::Object(parents))
     }
 
     /// Revalidate the exact acquisition-to-Creator handoff before creating
@@ -1467,8 +1499,9 @@ impl NativeSession{
                 if enrollment["architectureProviders"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|name|name==architecture_operation)){
                     return Err("E_PERMISSION: actual acquired topology is not owned by this enrollment".into());
                 }
-                let parents=self.corpus_parents(&profile,b)?;
-                let checked=crate::owned_graph::admit(&state["proposal"]["result"]["architectureProposal"],&enrollment,&configuration["graphAcquisition"],&parents,b)?;
+                let proposal=&state["proposal"]["result"]["architectureProposal"];
+                let parents=self.corpus_parents(&profile,proposal,b)?;
+                let checked=crate::owned_graph::admit(proposal,&enrollment,&configuration["graphAcquisition"],&parents,b)?;
                 let mut counts=BTreeMap::new();let mut banks=serde_json::Map::new();let mut stage_corpora=BTreeMap::new();
                 for stage in checked.recipe["stages"].as_array().ok_or("E_TYPE: actual admitted curriculum")?{
                     let corpus=operative::field(stage,"corpus")?;if !banks.contains_key(corpus){banks.insert(corpus.to_owned(),self.corpus_info(configuration,corpus,b,&cancel)?);}
@@ -1598,6 +1631,21 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn new_topology_has_no_required_parent_and_inherited_selection_ignores_unrelated_duplicates(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let mut proposal=json!({"architecture":{"parameters":{"native":{"initializer":{"kind":"normal","mean":0.0,"standard_deviation":0.2}}}}});
+        assert!(crate::owned_graph::inherited_parameter_keys(&proposal,&mut b).unwrap().is_empty());
+        proposal["architecture"]["parameters"]["inherited"]=json!({"initializer":{"kind":"owned-parent","model":"voice","parameter":"embedding"}});
+        let selected=crate::owned_graph::inherited_parameter_keys(&proposal,&mut b).unwrap();
+        assert_eq!(selected,BTreeSet::from(["voice/embedding".to_owned()]));
+        let mut actual=serde_json::Map::new();let mut retained=0;
+        collect_selected_parent_descriptors(&selected,&json!({"unrelated/shared":{"catalog":1},"voice/embedding":{"exact":true}}),&mut actual,&mut retained,4096,&mut b).unwrap();
+        collect_selected_parent_descriptors(&selected,&json!({"unrelated/shared":{"catalog":2}}),&mut actual,&mut retained,4096,&mut b).unwrap();
+        assert_eq!(actual,serde_json::Map::from_iter([("voice/embedding".into(),json!({"exact":true}))]));
+        assert!(collect_selected_parent_descriptors(&selected,&json!({"voice/embedding":{"substituted":true}}),&mut actual,&mut retained,4096,&mut b).is_err());
+        let mut too_small=0;
+        assert!(collect_selected_parent_descriptors(&selected,&json!({"voice/embedding":{"exact":true}}),&mut serde_json::Map::new(),&mut too_small,1,&mut b).is_err());
+    }
     #[test]fn phase_index_plan_selects_only_bound_nexus_banks_without_unrelated_expiry(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let live=json!({"kind":"nexus-snapshot","rightsReceipt":"owner","notBefore":0,"expires":20,
