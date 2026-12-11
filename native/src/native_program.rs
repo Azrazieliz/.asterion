@@ -267,7 +267,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"image.tileSlice"|"image.protectedMask"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -802,6 +802,31 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     "floor"=>libm::floor(unary()?),"ceil"=>libm::ceil(unary()?),
                     _=>return Err("E_UNSUPPORTED: arithmetic operator".into()),
                 };finite(answer)?
+            }
+            "image.rgba8"=>{
+                // Materialize the owned decoder's *actual* signed NCHW image
+                // as editable HWC octets. Share the conventional codec's
+                // clamping and ties-to-even rule; never draw a substitute.
+                let tensor=self.read_operand(&e["tensor"],scope,depth+1)?;
+                let shape=list(&tensor["shape"])?;
+                if shape.len()!=4||shape[0]!=1||shape[1]!=4{
+                    return Err("E_TYPE: single signed NCHW RGBA image required".into());
+                }
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: image conversion memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let converted=crate::owned_codec::pixels(&json!({"layout":"NCHW","sampleDomain":"signed-unit"}),
+                    tensor.as_ref(),&mut numerical,self.budget.cancellation());
+                let (mut frames,width,height)=self.finish_numerical(&numerical,converted)?;
+                let raw=frames.pop().ok_or("E_TYPE: empty RGBA decoder output")?;
+                self.memory.reserve(u64::try_from(raw.len())?.checked_mul(VALUE_BYTES+1)
+                    .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: decoded RGBA octets")?)?;
+                let mut values=Vec::new();values.try_reserve_exact(raw.len())?;
+                for block in raw.chunks(65536){
+                    self.budget.charge(u64::try_from(block.len())?,0)?;
+                    values.extend(block.iter().copied().map(Value::from));
+                }
+                let mut out=json!({"shape":[height,width,4],"values":null});out["values"]=Value::Array(values);out
             }
             "image.tileSlice"=>{
                 // Generic deterministic NCHW incidence projection; no model,
@@ -2119,6 +2144,18 @@ mod tests{
     }
     // Authored numeric regressions. Execution remains reserved for the
     // separately authorized qualification phase.
+    #[test]
+    fn owned_rgba8_keeps_signed_decoder_layout_alpha_and_exact_codes()->Result<()>{
+        let source=program(json!({"op":"image.rgba8","tensor":{"op":"input","path":"/tensor"}}));
+        let input=json!({"tensor":{"shape":[1,4,1,2],"values":[-2.0,2.0,0.0,1.0,1.0,-1.0,0.5,-0.5]}});
+        let cancel=AtomicBool::new(false);
+        assert_eq!(run(&source,&input,limits(),&cancel)?,
+            json!({"shape":[1,2,4],"values":[0,128,255,191,255,255,0,64]}));
+        let mut bad=input;bad["tensor"]["shape"]=json!([2,4,1,1]);
+        assert!(run(&source,&bad,limits(),&cancel).is_err());
+        bad["tensor"]["shape"]=json!([1,4,1,3]);
+        assert!(run(&source,&bad,limits(),&cancel).is_err());Ok(())
+    }
     #[test]
     fn bounded_image_tile_slicing_preserves_channel_order_and_exact_codes()->Result<()>{
         let source=program(json!({"op":"image.tileSlice","tensor":{"op":"input","path":"/tensor"},

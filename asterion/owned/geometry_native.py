@@ -8,6 +8,84 @@ from .production_native import arithmetic,integer,length,native_invocation,nativ
 from .construction_native import native_functions,range_,flat,and_,or_
 
 
+def texture_policy(texture,spec,maximum_input):
+    """Signed surface-flow limits, not a user-provided tensor or a paint preset."""
+    if (not isinstance(texture,dict) or set(texture)!={"height","width","steps","maximum_steps"} or
+        any(type(n) is not int or n<=0 for n in texture.values()) or texture["steps"]>texture["maximum_steps"]):
+        raise OwnedFault("invalid_resource_profile","Surface texture extent and bounded integration schedule required")
+    height,width=texture["height"],texture["width"]
+    factor=2**len(spec.codec_widths)
+    latent=[1,spec.latent_channels,(height+factor-1)//factor,(width+factor-1)//factor]
+    # Even the bare RGBA image and noise state must fit. Actual envelopes,
+    # intermediates, per-material aggregate and work remain runtime-metered.
+    if max(height*width*4,math.prod(latent))>maximum_input:
+        raise OwnedFault("invalid_resource_profile","Surface texture cannot fit the signed byte grant")
+    return {**texture,"latent_shape":latent}
+
+
+def _texture_steps(namespace,plan,entries,functions,inputs,edited,direct_active):
+    mode=get(inputs,"/surfaceTexture","auto")
+    texture=plan.get("surface_texture")
+    if texture is None:
+        return [("generated_surfaces",require(compare("in",mode,const(["auto","off"])),const([]),
+            "this-resource-profile-has-no-owned-surface-texture-schedule"))]
+    if not {"texture_material","texture_flow","texture_codec"}<=entries.keys():
+        raise OwnedFault("incomplete_plan","Surface texture requires its owned material projection, flow and decoder")
+    height,width=texture["height"],texture["width"]
+    native_count=plan["context_shape"][1]+plan["construction_profile"]["nodes"]
+    mat=var("material");index=var("index")
+    # Same 12 trained fields as the acquisition and owned tensor reference.
+    # The scene context includes direct typed construction, not an export or
+    # a post-hoc illustration. The added material token must not be masked.
+    functions["surface.texture"]=function(["material","index","context","mask","seed"],bind([
+        ("parameters",record(shape=const([1,1,12]),values=concat(get(mat,"/base_color"),
+            array(get(mat,"/metallic"),get(mat,"/roughness")),get(mat,"/native_controls")))),
+        ("condition",get(native_invocation(namespace,entries["texture_material"],
+            record(native=var("context"),material=var("parameters"))),"/result/outputs/context")),
+        ("expanded_mask",record(shape=const([1,1,1,native_count+1]),values=concat(get(var("mask"),"/values"),const([1.])))),
+        ("sample_key",record(seed=var("seed"),material=get(mat,"/id"))),
+        ("noise",{"op":"random","seed":var("sample_key"),"stream":"owned-e03-surface-texture",
+            "shape":const(texture["latent_shape"]),"distribution":"normal"}),
+        ("latent",get(native_invocation(namespace,entries["texture_flow"],record(state=var("noise"),
+            time=const({"shape":[1],"values":[0]}),native=var("condition"),native_mask=var("expanded_mask"))),"/result/outputs/state")),
+        ("decoded",get(native_invocation(namespace,entries["texture_codec"],record(latent=var("latent"))),"/result/outputs/media")),
+        ("rgba",require(compare("eq",get(var("decoded"),"/shape"),const([1,4,height,width])),
+            {"op":"image.rgba8","tensor":var("decoded")},"exact-owned-surface-RGBA-extent-required")),
+    ],record(material=merge(mat,record(texture_rgba=var("rgba"))),
+        construction=record(index=index,id=get(mat,"/id"),seed=var("sample_key"),latent=var("latent"),
+            profile=const(texture),channel=const("baseColorTexture"),uvSet=const(0),
+            scope=const("generated-UV-appearance-not-a-measurement"),independentEvidence=const(False)))))
+    materials=get(var("asset"),"/materials")
+    # Never repaint captured/inherited surfaces, fit evidence, imports, or
+    # corrected regions. A required request is not silently downgraded.
+    eligible=and_(compare("eq",edited,const(False)),compare("eq",direct_active,const(False)),
+        compare("eq",var("view_count"),const(0)),compare("eq",var("solid_reconstruction"),const(None)),
+        compare("eq",length(get(inputs,"/nativeInputs/geometry",[])),const(0)),
+        compare("eq",length(var("depth_sources")),const(0)),compare("eq",var("fit_requested"),const(False)),
+        compare("gt",length(materials),const(0)),
+        compare("eq",length(filter_(materials,"m",or_(*[
+            compare("ne",get(var("m"),"/"+key,None),const(None)) for key in
+            ("gltf","texture_rgba","baseTexture","baseColorTexture","nativeTexture")]))),const(0)))
+    return [
+        ("texture_mode",require(compare("in",mode,const(["auto","off","learned"])),mode,"unknown-surface-texture-mode")),
+        ("texture_active",and_(compare("ne",var("texture_mode"),const("off")),eligible)),
+        ("texture_authority",require(or_(compare("ne",var("texture_mode"),const("learned")),var("texture_active")),
+            const(True),"learned-surface-textures-require-new-unpainted-work")),
+        ("generated_surfaces",branch(var("texture_active"),bind([
+            ("material_ids",map_(materials,"m",get(var("m"),"/id"))),
+            ("used_indices",map_(get(var("asset"),"/components"),"part",get(var("part"),"/material"))),
+            ("distinct_materials",require(and_(
+                compare("eq",length({"op":"unique","value":var("material_ids")}),length(materials)),
+                compare("eq",length(filter_(range_(length(materials)),"i",
+                    compare("in",var("i"),var("used_indices")))),length(materials))),
+                const(True),"learned-surface-textures-must-bind-distinct-real-UV-materials")),
+        ],map_(range_(length(materials)),"i",call("surface.texture",at(materials,var("i")),var("i"),
+            get(var("construction_context"),"/context"),get(var("construction_context"),"/mask"),get(inputs,"/seed")))),const([]))),
+        ("asset",branch(var("texture_active"),merge(var("asset"),
+            record(materials=map_(var("generated_surfaces"),"entry",get(var("entry"),"/material")))),var("asset"))),
+    ]
+
+
 def surface_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .geometry_reference_native import functions as reference_functions,reference_policy
@@ -303,6 +381,7 @@ def surface_program(namespace,plan,operations):
             compare("ne",get(var("source"),"/value/registeredLinearRgb",None),const(None)))),const(0))),
             get({"op":"geometry.recover-depth-color","asset":var("asset"),"reconstruction":var("solid_reconstruction"),
                 "sources":var("depth_sources"),"policy":const(solid_policy)},"/asset"),var("asset"))),
+        *_texture_steps(namespace,plan,entries,functions,inputs,edited,direct_active),
         ("retains_inherited_rig_material",branch(edited,call("surface.inherited-character-rig-material-applies",
             prior,var("asset"),var("native_edit"),scope),const(False))),
         ("articulation_source",get(inputs,"/articulationMotion",None)),
@@ -351,6 +430,12 @@ def surface_program(namespace,plan,operations):
                                     record(original=get(prior,"/asset"),originalRequirements=get(prior,"/surfaceRequirements")),
                                     record(original=get(prior,"/asset")))),const(None)))))}),
         ("actual_export",require(compare("eq",get(var("export_verification"),"/state"),const("verified-structure")),const(True),"actual-conventional-geometry-reimport-and-local-edit-required")),
+        ("learned_appearance",map_(var("generated_surfaces"),"row",bind([
+            ("binding",get(var("row"),"/construction")),
+            ("decoded_sha",at(get(var("export_verification"),"/materialObservation/decodedNativeRgbaSha256ByMaterial"),
+                get(var("binding"),"/index"))),
+        ],require(compare("ne",var("decoded_sha"),const(None)),merge(var("binding"),
+            record(reopenedRgbaSha256=var("decoded_sha"))),"actual-generated-material-texels-must-survive-reopening")))),
     ]
     # Prior observations remain tied to their originating immutable surface.
     # Editing a current topology must not silently relabel them as new,
@@ -373,6 +458,7 @@ def surface_program(namespace,plan,operations):
                 sha256=get(var("capture"),"/sha256"),resourcePin=get(var("capture"),"/resourcePin")))))),
         earlier)
     construction=record(asset=var("asset"),tokens=get(var("selected"),"/tokens"),seed=get(inputs,"/seed"),
+        learnedSurfaceTextures=var("learned_appearance"),
         surfaceProducer=const(plan["operation"]),surfaceCorrection=branch(edited,record(source=get(scope,"/source"),
             priorEvidence=prior_evidence,priorEvidenceUsedAsNewIndependentObservation=const(False),
             retainedOpenDepthEvidenceRecheckedForCurrentExport=compare("ne",var("open_depth_evidence"),const(None)),

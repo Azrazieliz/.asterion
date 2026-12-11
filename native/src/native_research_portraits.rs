@@ -24,6 +24,22 @@ fn independent_sources(left:&Value,right:&Value)->bool{
 fn original<'a>(acquired:&'a [Value],portrait:&Value)->Option<&'a Value>{
     acquired.iter().find(|v|v["media"]=="image"&&v["receipt"]==portrait["receipt"]&&v["source"]==portrait["source"])
 }
+// A work may occur in multiple differently authorized Libraries. An E07
+// assertion must use the exact occurrence it read for independence tests,
+// rather than whichever same-byte text happens to appear first.
+fn attribution_text<'a>(acquired:&'a [Value],claim:&Value,b:&mut Budget<'_>)->Result<Option<&'a Value>>{
+    let mut found=None;
+    for row in acquired{
+        b.branch()?;
+        if row["media"]!="text"||row["source"]["sha256"]!=claim["sourceSha256"]{continue;}
+        if let Some(actual)=claim.get("textSource"){
+            if !actual.is_object()||actual!=capture::reader_resource(&row["source"])?{continue;}
+        }
+        // Older unqualified claims are usable only for unique source bytes.
+        if found.replace(row).is_some(){return Ok(None);}
+    }
+    Ok(found)
+}
 fn attribution<'a>(candidate:&'a Value,reference:&'a Value,target:&Value,acquired:&[Value],now:u64,b:&mut Budget<'_>)->Result<Option<(&'a Value,&'a Value)>>{
     let Some(actual)=original(acquired,reference)else{return Ok(None);};
     let source=&actual["source"];
@@ -40,7 +56,7 @@ fn attribution<'a>(candidate:&'a Value,reference:&'a Value,target:&Value,acquire
             row["lineage"]["evidence"]["work"].as_str().is_none_or(str::is_empty){continue;}
         // This is an assertion extracted from an actual pinned original text,
         // not an image-search label supplied by the acquisition transport.
-        let Some(text)=acquired.iter().find(|v|v["media"]=="text"&&v["source"]["sha256"]==row["sourceSha256"])else{continue;};
+        let Some(text)=attribution_text(acquired,row,b)?else{continue;};
         if !current_source(&text["source"],now)||!independent_sources(&text["source"],target){continue;}
         if row["anchor"]["sha256"]!=text["source"]["sha256"]||row["anchor"]["literal"].as_str().is_none_or(str::is_empty){continue;}
         let observation=&reference["nativeVisualObservation"];
@@ -302,8 +318,8 @@ impl NativeSession{
                     let lineage=label(&assertion["lineage"]["evidence"],"lineage",4096)?;
                     let work=label(&assertion["lineage"]["evidence"],"work",4096)?;
                     let Some(mut reference_groups)=work_groups(&reference["source"])else{continue;};
-                    let text=acquired.iter().find(|row|row["media"]=="text"&&row["source"]["sha256"]==assertion["sourceSha256"])
-                        .ok_or("E_INTEGRITY: exact attributed reference text disappeared")?;
+                    let text=attribution_text(acquired,assertion,b)?
+                        .ok_or("E_INTEGRITY: exact attributed reference text disappeared or became ambiguous")?;
                     let Some(text_groups)=work_groups(&text["source"])else{continue;};
                     reference_groups.extend(text_groups);reference_groups.insert(work);
                     reference_groups.insert(format!("source-lineage:{lineage}"));
@@ -361,6 +377,19 @@ mod fixtures{
         assert_eq!(components.len(),2);
         merge_support(&mut components,group(&["image-a","text-b"]),"bridge".into(),&mut b).unwrap();
         assert_eq!(components.len(),1);assert_eq!(components[0].1.len(),3);
+    }
+    #[test]
+    fn exact_text_occurrence_cannot_borrow_a_reposts_work_lineage(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let text=|id:&str|json!({"media":"text","source":{"sha256":"same","resource":{"object":id},"sourceGroup":id}});
+        let originals=[text("repost"),text("actual")];
+        let mut claim=json!({"sourceSha256":"same"});
+        assert!(attribution_text(&originals,&claim,&mut b).unwrap().is_none());
+        claim["textSource"]=json!({"object":"actual"});
+        assert_eq!(attribution_text(&originals,&claim,&mut b).unwrap().unwrap()["source"]["sourceGroup"],"actual");
+        claim["textSource"]=json!({"object":"other"});
+        assert!(attribution_text(&originals,&claim,&mut b).unwrap().is_none());
     }
     #[test]
     fn original_lineage_aliases_never_count_as_independent(){

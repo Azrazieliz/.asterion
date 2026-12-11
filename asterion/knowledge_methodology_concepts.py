@@ -15,6 +15,117 @@ from .knowledge_providers import (
 )
 
 
+# F05 is a specialist rule, never an additional dependency of Character
+# Creation, ordinary Artwork or a non-Grand Methodology.
+PREDECESSORS = ("Base", "Alter", "Awakened", "Berserker")
+
+
+def predecessor_slots(methodology):
+    policy = methodology.get("selectionPolicy", {})
+    if "grandConvergence" not in policy:
+        return []
+    spec = policy["grandConvergence"]
+    if (policy.get("phaseOnePopulation") == 15 or not isinstance(spec, dict) or
+            set(spec) != {"familyPath", "formPath", "definingRoles"} or
+            not all(isinstance(spec[key], str) and spec[key].startswith("/") and len(spec[key]) > 1
+                    for key in ("familyPath", "formPath")) or spec["familyPath"] == spec["formPath"] or
+            not isinstance(spec["definingRoles"], dict) or set(spec["definingRoles"]) != set(PREDECESSORS)):
+        fail("invalid_convergence_scope", "Grand Convergence requires four existing forms and signed identity and feature selectors")
+    for role, names in spec["definingRoles"].items():
+        if (not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names)
+                or len(set(names)) != len(names)):
+            fail("invalid_predecessor_features", "Each form needs its actual defining native feature roles", form=role)
+    from .knowledge_providers import ordinary_contract
+    contract = ordinary_contract("character", "correspondence", ["feature", "representation"],
+        ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"])
+    return [{"id": "grand" + role, "label": role + " · existing Character form",
+             "required": True, "multiple": False, "profileObject": True, "requiresQuery": True,
+             "semanticRole": "asterion:character/feature", "requiredProfile": "K01",
+             "requiredOperation": "character.correspondence", "requiredContract": deepcopy(contract)}
+            for role in PREDECESSORS]
+
+
+def selection_inputs(methodology):
+    return R(selections=I("/selections"), count=I("/count"), seed=I("/seed"),
+             **{slot["id"]: I("/" + slot["id"]) for slot in predecessor_slots(methodology)})
+
+
+def with_predecessors(methodology, selected):
+    """Read the actual four signed K01 sources before any Grand construction.
+
+    A plain label, path, caller-supplied native fragment, image or projected
+    future Form cannot substitute for a pinned, operative Character. Query only
+    the allotted profiles and retain their relevant native feature results.
+    Each source becomes an independent intervention slot, not a taxonomy leaf.
+    """
+    from .knowledge_providers import Entries, Range, Z, native_request_scope
+    if not predecessor_slots(methodology):
+        return selected
+    spec = methodology["selectionPolicy"]["grandConvergence"]
+    def read(role):
+        handle, feature = V("sourceForm"), V("sourceFeature")
+        query = {"op": "native.query", "request": Merge(native_request_scope(handle, required=("namespace", "revision")),
+            R(operation=C("get"), kind=C("objects"), id=G(handle, "/object"), limit=C(1)))}
+        invoke = {"op": "native.invoke", "request": Merge(native_request_scope(handle),
+            R(expectedContract=C("asterion.character.correspondence/1"), inputs=R(feature=G(feature, "/id"), representation=C(None))))}
+        feature_row = L([("reply", invoke), ("actual", G(V("reply"), "/result"))],
+            Require(Both(Q("eq", G(V("actual"), "/receiverModified"), C(False)), Q("eq", G(V("actual"), "/feature"), feature),
+                Q("ne", G(feature, "/native", C(None)), C(None)), Q("gt", Len(G(V("actual"), "/correspondences")), C(0)),
+                Q("eq", G(V("reply"), "/namespace"), G(handle, "/namespace")),
+                Q("eq", G(V("reply"), "/revision"), G(handle, "/revision")),
+                Q("eq", G(V("actual"), "/authority"), G(V("character"), "/authority")),
+                Q("ne", G(V("reply"), "/receipt", C(None)), C(None))),
+                R(feature=feature, correspondences=G(V("actual"), "/correspondences"), authority=G(V("actual"), "/authority"),
+                  receipt=G(V("reply"), "/receipt")), "actual-" + role + "-feature-and-evidence"))
+        features = Map(Entries(G(V("character"), "/features")), At(V("item"), C(1)))
+        matched = Filter(V("available"), Q("eq", G(V("item"), "/role"), V("requiredRole")))
+        actual = Map(C(spec["definingRoles"][role]), L([("matches", matched)],
+            Require(Q("gt", Len(V("matches")), C(0)), Map(V("matches"), feature_row, "sourceFeature"),
+                "missing-defining-" + role + "-feature")), "requiredRole")
+        return L([("sourceForm", I("/grand" + role)), ("page", query),
+            ("record", At(Require(Both(Q("eq", G(handle, "/operation"), C("character.correspondence")),
+                Q("eq", G(V("page"), "/namespace"), G(handle, "/namespace")),
+                Q("eq", G(V("page"), "/revision"), G(handle, "/revision")),
+                Q("eq", Len(G(V("page"), "/records")), C(1))), G(V("page"), "/records"),
+                "read-the-actual-" + role + "-Character-profile"), C(0))),
+            ("character", Require(Both(Q("eq", G(V("record"), "/id"), G(handle, "/object")),
+                Q("eq", G(V("record"), "/type"), C("asterion:profile")),
+                Q("eq", Len(G(V("record"), "/payload/content/character.identity")), C(1))),
+                G(V("record"), "/payload/data/character"), "pinned-" + role + "-K01")),
+            ("identity", G(V("character"), "/identity")),
+            ("family", G(V("identity"), spec["familyPath"])), ("form", G(V("identity"), "/canonicalForm")),
+            ("available", features)],
+            Require(Both(Q("eq", G(V("identity"), spec["formPath"]), C(role)),
+                G({"op": "match", "value": V("family"), "pattern": {"$var": "familyId", "$type": "string"}}, "/matched"),
+                G({"op": "match", "value": V("form"), "pattern": {"$var": "formId", "$type": "string"}}, "/matched"),
+                Q("gt", Len(V("family")), C(0)), Q("gt", Len(V("form")), C(0))),
+                R(role=C(role), identity=V("form"), family=V("family"), features=actual,
+                    source=R(namespace=G(handle, "/namespace"), revision=G(handle, "/revision"), object=G(handle, "/object"))),
+                "require-existing-" + role + "-not-a-hypothetical-form"))
+    forms = V("predecessors")
+    pin_count = lambda path: Len({"op": "unique", "value": Map(forms, G(V("item"), path))})
+    family = G(At(forms, C(0)), "/family")
+    valid = Both(Q("eq", pin_count("/identity"), C(4)), Q("eq", pin_count("/source/namespace"), C(4)),
+        Q("eq", Len(Filter(forms, Q("eq", G(V("item"), "/family"), family))), C(4)))
+    # Optional additional primary concepts remain bound. Forms alone do not
+    # consume a random taxonomy draw or invent a fifth input.
+    empty = R(state=C("bound-selection"), candidates=Map(Range(C(0), I("/count")),
+        R(index=V("item"), group=C(None), bindings=C([]), frozen=C(True))), seed=I("/seed"),
+        replacementAcrossCandidates=C(True), taxonomyUnchanged=C(True), producedArtwork=C(False), selections=C([]))
+    ordinary = T(Q("eq", Len(I("/selections")), C(0)), empty, selected)
+    source_selections = Map(forms, R(kind=C("character-predecessor"), state=C("bound"),
+        role=G(V("item"), "/role"), source=G(V("item"), "/source"), pool=List(G(V("item"), "/identity")),
+        canonicalAdmission=C(False)))
+    attached = Map(G(V("ordinary"), "/candidates"), L([("existing", G(V("candidate"), "/bindings")),
+        ("bound", Map(forms, R(slot=Z("add", Len(V("existing")), V("index")), identity=G(V("form"), "/identity"),
+            selection=At(V("sourceSelections"), V("index")), native=R(fragment=V("form"))), "form"))],
+        Merge(V("candidate"), R(bindings=Concat(V("existing"), V("bound"))))), "candidate")
+    return Require(Q("gt", I("/count"), C(0)), L([("predecessors", List(*(read(role) for role in PREDECESSORS)))],
+        Require(valid, L([("ordinary", ordinary), ("sourceSelections", source_selections)],
+            Merge(V("ordinary"), R(candidates=attached, selections=Concat(G(V("ordinary"), "/selections"), V("sourceSelections"))))),
+            "Grand-Convergence-needs-four-distinct-K01-forms-of-one-identity")), "nonempty-Grand-Convergence-population")
+
+
 def compile_concept_materialization(methodology, profile_id, operations):
     """Bind every actual local signature; preserve returned native state.
 
@@ -96,9 +207,21 @@ def compile_concept_materialization(methodology, profile_id, operations):
         contributions=List(R(kind=C("temporary-literal"), fragment=G(V("binding"), "/native", C(None)),
             evidence=G(V("binding"), "/literalEvidence", C(None)), receipt=G(V("binding"), "/literalReceipt", C(None)), canonicalAdmission=C(False))),
         unavailable=T(Q("eq", G(V("binding"), "/native", C(None)), C(None)), C("unresolved-temporary-literal"), C(None)))
+    additional = Require(Q("eq", G(V("binding"), "/selection/kind"), C("temporary-literal")),
+                         literal, "explicit-canonical-or-temporary-concept-scope")
+    if predecessor_slots(methodology):
+        form = G(V("binding"), "/native/fragment")
+        prior = Require(Both(Q("in", G(form, "/role"), C(list(PREDECESSORS))),
+            Q("eq", G(form, "/role"), G(V("binding"), "/selection/role")),
+            Q("eq", G(form, "/identity"), G(V("binding"), "/identity")),
+            Q("eq", G(form, "/source"), G(V("binding"), "/selection/source")),
+            Q("gt", Len(G(form, "/features")), C(0))),
+            R(available=C(True), binding=V("binding"), contributions=List(R(kind=C("character-predecessor"),
+                nativeResult=form, canonicalAdmission=C(False))), unavailable=C(None)),
+            "existing-character-form-required")
+        additional = T(Q("eq", G(V("binding"), "/selection/kind"), C("character-predecessor")), prior, additional)
     functions["methodology.materialize-binding"] = {"parameters": ["binding", "state"], "body":
-        T(Q("eq", G(V("binding"), "/selection/kind"), C("canonical")), dispatch,
-            Require(Q("eq", G(V("binding"), "/selection/kind"), C("temporary-literal")), literal, "explicit-canonical-or-temporary-concept-scope"))}
+        T(Q("eq", G(V("binding"), "/selection/kind"), C("canonical")), dispatch, additional)}
     rows = Map(G(I("/state"), "/selectedBindings"), Call("methodology.materialize-binding", V("item"), I("/state")))
     return Program(L([("current", owned_profile_domain(profile_id, "methodology"))],
         Require(Q("eq", G(V("current"), "/taxonomy"), C(methodology["taxonomy"])), L([("rows", rows)],

@@ -30,22 +30,42 @@ fn source_hash(a:&Value)->Option<&str>{
 }
 fn identity(v:&Value)->Option<String>{
     if v["kind"]=="pinned-correspondence"{
-        Some(format!("{}:{}",label(&v["namespace"])?,label(&v["id"])?))
+        let owner=label(&v["namespace"])?;let id=label(&v["id"])?;
+        // Keep ordinary IDs stable. Enclose separator-bearing pairs and
+        // reserve the unpinned provisional prefix so they cannot coalesce.
+        if owner.contains(':')||id.contains(':')||owner=="provisional"{
+            Some(format!("pinned:{}:{owner}:{id}",owner.len()))
+        }else{Some(format!("{owner}:{id}"))}
     }else{None}
 }
 fn same(a:&Value,c:&Value)->bool{
-    if let (Some(a),Some(c))=(identity(a),identity(c)){return a==c;}
+    if a["kind"]=="pinned-correspondence"||c["kind"]=="pinned-correspondence"{
+        return matches!((identity(a),identity(c)),(Some(a),Some(c)) if a==c);
+    }
     // A name match is only a provisional exploration anchor. It never
     // establishes co-reference or canonical admission.
     matches!((endpoint(a),endpoint(c)),(Some(a),Some(c)) if normalize(a)==normalize(c))
 }
-fn known_class(policy:&Value,v:&Value)->Option<String>{
-    let s=normalize(endpoint(v)?);policy["classValues"].as_object()?.iter()
+fn known_class(policy:&Value,value:&str)->Option<String>{
+    let s=normalize(value);policy["classValues"].as_object()?.iter()
         .find(|(k,_)|normalize(k)==s).and_then(|(_,v)|v.as_str()).filter(|v|matches!(*v,"Major"|"Supporting"|"Minor")).map(str::to_owned)
 }
 
 #[derive(Clone)]
-struct Edge<'a>{role:&'a str,left:&'a Value,right:&'a Value,claim:&'a Value,source:&'a str,contested:bool}
+struct Edge<'a>{role:&'a str,left:&'a Value,right:&'a Value,left_label:&'a str,right_label:&'a str,claim:&'a Value,source:&'a str,contested:bool}
+fn original_label<'a>(claim:&'a Value,side:&str)->Option<&'a str>{
+    let value=&claim[side];
+    if value["kind"]!="pinned-correspondence"{return endpoint(value);}
+    // Identity keys are opaque and are not aliases or human-readable names.
+    // Only use the spelling recovered by E07 from this exact source window.
+    let anchor=&claim[if side=="subject"{"subjectMention"}else{"objectMention"}];
+    let span=&claim["source"]["original"];
+    let spelling=label(&anchor["literal"])?;
+    let start=anchor["startScalar"].as_u64()?;let end=anchor["endScalar"].as_u64()?;
+    if identity(value).is_none()||anchor["sha256"]!=span["sha256"]||start<span["startScalar"].as_u64()?||
+        end>span["endScalar"].as_u64()?||end.checked_sub(start)?!=spelling.chars().count()as u64{return None;}
+    Some(spelling)
+}
 fn edge_scope<'a>(policy:&'a Value,claims:&'a [Value],comparisons:&[Value],b:&mut Budget<'_>)->Result<Vec<Edge<'a>>>{
     let properties=policy["relations"].as_object().ok_or("E_TYPE: owned research relation vocabulary")?;
     let mut contested=BTreeSet::new();
@@ -64,18 +84,22 @@ fn edge_scope<'a>(policy:&'a Value,claims:&'a [Value],comparisons:&[Value],b:&mu
         let Some(rule)=properties.get(p)else{continue;};
         let role=operative::field(rule,"role")?;
         if !ROLES.contains(&role){return Err("E_TYPE: unknown owned research semantic role".into());}
-        let (left,right)=match rule["direction"].as_str(){Some("forward")=>(&claim["subject"],&claim["object"]),Some("reverse")=>(&claim["object"],&claim["subject"]),_=>return Err("E_TYPE: owned relation orientation".into())};
+        let (a,z)=match rule["direction"].as_str(){Some("forward")=>("subject","object"),Some("reverse")=>("object","subject"),_=>return Err("E_TYPE: owned relation orientation".into())};
+        let (left,right)=(&claim[a],&claim[z]);
         let Some(source)=source_hash(claim)else{return Err("E_EVIDENCE: attributed assertion has no exact original source pin".into());};
-        if endpoint(left).is_none()||endpoint(right).is_none(){continue;}
+        let (Some(left_label),Some(right_label))=(original_label(claim,a),original_label(claim,z))else{continue;};
         let anchor=digest("research-claim-anchor",&claim["anchor"],b)?;
         let conflict=contested.contains(&anchor)||claim["assertion"]["polarity"]!="positive";
-        out.push(Edge{role,left,right,claim,source,contested:conflict});
+        out.push(Edge{role,left,right,left_label,right_label,claim,source,contested:conflict});
     }
     Ok(out)
 }
 fn graph_evidence(edge:&Edge<'_>)->Value{
-    json!({"role":edge.role,"sourceSha256":edge.source,"anchor":edge.claim["anchor"],"subject":edge.left,"object":edge.right,
-        "contested":edge.contested,"sourceAssertion":edge.claim["assertion"],"lineage":edge.claim["lineageEvidence"]})
+    let mut evidence=json!({"role":edge.role,"sourceSha256":edge.source,"anchor":edge.claim["anchor"],"subject":edge.left,"object":edge.right,
+        "contested":edge.contested,"sourceAssertion":edge.claim["assertion"],"lineage":edge.claim["lineageEvidence"]});
+    if edge.left["kind"]=="pinned-correspondence"{evidence["subjectLabel"]=json!(edge.left_label);}
+    if edge.right["kind"]=="pinned-correspondence"{evidence["objectLabel"]=json!(edge.right_label);}
+    evidence
 }
 // A portrait association requires an actual E07 asserted relation with
 // a literal content digest or an exact acquired original locator. A title,
@@ -318,29 +342,29 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     let mut roots=Vec::new();
     for e in &edges{
         b.charge(1,0)?;
-        if !e.contested&&matches!(e.role,"title"|"alias")&&endpoint(e.right).is_some_and(|s|normalize(s)==normalize(reference)){roots.push(e.left);}
-        if !e.contested&&e.role=="roster"&&endpoint(e.left).is_some_and(|s|normalize(s)==normalize(reference)){roots.push(e.left);}
+        if !e.contested&&matches!(e.role,"title"|"alias")&&normalize(e.right_label)==normalize(reference){roots.push(e.left);}
+        if !e.contested&&e.role=="roster"&&normalize(e.left_label)==normalize(reference){roots.push(e.left);}
     }
     // A pinned canonical selector is an identity constraint, not a title
     // resemblance. An explicit source assertion can propose a match only.
-    let matches_root=|v:&Value|endpoint(v).is_some_and(|s|normalize(s)==normalize(reference))||roots.iter().any(|r|same(r,v));
+    let matches_root=|v:&Value,name:&str|normalize(name)==normalize(reference)||roots.iter().any(|r|same(r,v));
     let mut series=BTreeMap::<String,Value>::new();let mut names=BTreeSet::from([reference.to_owned()]);
     let mut related=BTreeMap::<String,Value>::new();let mut roster=BTreeMap::<String,Vec<&Edge<'_>>>::new();
     let mut unresolved=Vec::new();
     for e in &edges{
         b.branch()?;
-        if matches_root(e.left){
+        if matches_root(e.left,e.left_label){
             if e.contested{unresolved.push(graph_evidence(e));continue;}
-            if matches!(e.role,"title"|"alias"){if let Some(s)=endpoint(e.right){names.insert(s.to_owned());}}
+            if matches!(e.role,"title"|"alias"){names.insert(e.right_label.to_owned());}
             if e.role=="roster"{
-                let name=endpoint(e.right).ok_or("E_EVIDENCE: roster member name")?;
+                let name=e.right_label;
                 let key=identity(e.right).unwrap_or_else(||format!("provisional:{}",normalize(name)));
                 roster.entry(key).or_default().push(e);
             }else if matches!(e.role,"franchise"|"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"continuity"){
                 let item=graph_evidence(e);let key=digest("research-series-relation",&item,b)?;related.insert(key,item);
             }
             let item=graph_evidence(e);series.insert(digest("research-series-assertion",&item,b)?,item);
-        }else if matches_root(e.right)&&matches!(e.role,"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"franchise"){
+        }else if matches_root(e.right,e.right_label)&&matches!(e.role,"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"franchise"){
             // Preserve explicit reverse relationships without assuming that
             // all entries with similar titles are the same series.
             let item=graph_evidence(e);
@@ -359,7 +383,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     let exclusions=&input["priorExclusions"];
     for (group,members) in roster{
         b.branch()?;
-        let name=endpoint(members[0].right).ok_or("E_EVIDENCE: actual roster member")?;
+        let name=members[0].right_label;
         let key=digest("research-provisional-character",&json!({"series":objective["seriesScope"],"member":group}),b)?;
         let mut aliases=BTreeSet::new();let mut affiliations=BTreeSet::new();let mut continuities=BTreeSet::new();let mut classes=BTreeSet::new();
         let mut portrait_attributions=Vec::new();let mut portrait_conflicts=Vec::new();
@@ -367,7 +391,10 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         let mut source_pins=members.iter().map(|e|e.source.to_owned()).collect::<BTreeSet<_>>();
         let mut lineages=BTreeSet::new();let mut pinned_ids=BTreeSet::new();let mut conflicts=Vec::new();let mut transforms=Vec::new();
         for m in &members{
-            if let Some(id)=identity(m.right){pinned_ids.insert(id);}
+            if let Some(id)=identity(m.right){
+                pinned_ids.insert(id);
+                if normalize(m.right_label)!=normalize(name){aliases.insert(m.right_label.to_owned());}
+            }
             if m.claim["lineageEvidence"]["status"]=="pinned"{
                 if let Some(lineage)=label(&m.claim["lineageEvidence"]["evidence"]["lineage"]){lineages.insert(lineage.to_owned());}
             }
@@ -383,6 +410,9 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                 }else if members.iter().any(|m|same_attributed_identity(m,e)){
                     if let Some((reference,mask))=portrait_reference(e){
                         let mut row=graph_evidence(e);row["exactReference"]=json!(reference);row["exactMaskDigest"]=json!(mask);
+                        if e.claim["source"]["source"].is_object(){
+                            row["textSource"]=e.claim["source"]["source"].clone();
+                        }
                         row["identityBinding"]=json!(if identity(e.left).is_some(){"pinned-correspondence"}else{"exact-original-mention"});
                         portrait_attributions.push(row);
                     }
@@ -391,9 +421,9 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             }
             if !matches!(e.role,"alias"|"affiliation"|"classification"|"continuity"|"transformation"|"identity"){continue;}
             if e.contested{conflicts.push(graph_evidence(e));continue;}
-            if let Some(value)=endpoint(e.right){match e.role{
+            {let value=e.right_label;match e.role{
                 "alias"=>{aliases.insert(value.to_owned());},"affiliation"=>{affiliations.insert(value.to_owned());},"continuity"=>{continuities.insert(value.to_owned());},
-                "classification"=>{if let Some(class)=known_class(policy,e.right){classes.insert(class);}},
+                "classification"=>{if let Some(class)=known_class(policy,value){classes.insert(class);}},
                 "transformation"|"identity"=>transforms.push(graph_evidence(e)),_=>{}
             }}
             source_pins.insert(e.source.to_owned());evidence.push(graph_evidence(e));
@@ -596,6 +626,22 @@ mod future_research_exact_shared_portrait{
         assert!(original_fits(&hit,Some(12)));
         assert!(!original_fits(&hit,Some(11)));
         assert!(original_fits(&json!({"locator":"other-authorized-transport"}),Some(11)));
+    }
+    #[test]fn pinned_entity_id_is_neither_a_display_name_nor_a_name_match(){
+        let sha="cd".repeat(32);
+        let mut claim=json!({"source":{"original":{"sha256":sha,"startScalar":100,"endScalar":150}},
+            "object":{"kind":"pinned-correspondence","namespace":"work:A","id":"01"},
+            "objectMention":{"sha256":sha,"startScalar":108,"endScalar":111,"literal":"Zoë"}});
+        assert_eq!(original_label(&claim,"object"),Some("Zoë"));
+        let id=&claim["object"];
+        assert!(!same(id,&json!({"kind":"pinned-correspondence","namespace":"work","id":"A:01"})));
+        assert!(!same(id,&json!({"kind":"local-source-mention","anchor":{"literal":"01"}})));
+        assert!(same(id,id));
+        claim["objectMention"]["sha256"]=json!("ab".repeat(32));
+        assert_eq!(original_label(&claim,"object"),None);
+        claim["objectMention"]["sha256"]=json!(sha);
+        claim["objectMention"]["endScalar"]=json!(112);
+        assert_eq!(original_label(&claim,"object"),None);
     }
     #[test]fn second_candidate_can_select_only_an_exact_separately_attributed_group_original(){
         let digest="7".repeat(64);

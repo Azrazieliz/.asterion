@@ -22,6 +22,64 @@ fn array<'a>(v:&'a Value,key:&str,max:u64)->Result<&'a Vec<Value>>{v[key].as_arr
 fn append(v:&mut Value,key:&str,value:Value)->Result<()>{v[key].as_array_mut().ok_or("E_INTEGRITY: durable research array")?.push(value);Ok(())}
 fn object<'a>(v:&'a mut Value,key:&str)->Result<&'a mut serde_json::Map<String,Value>>{v[key].as_object_mut().ok_or_else(||"E_INTEGRITY: durable research map".into())}
 fn pin(v:&Value,key:&str)->Result<String>{let s=label(v,key,64)?;Digest::from_str(&s)?;Ok(s)}
+// Nexus/web capture authenticates a work, not a linguistic assertion. Only
+// a signed opening selection of independent E07 proof objects may supplement
+// the grant's existing transport proofs, after those exact bytes were read.
+// Never copy a title, sourceGroup, search label or proposed identity as proof.
+fn text_proof_frontier(c:&Value,s:&Value,b:&mut Budget<'_>)->Result<(Vec<Value>,Vec<(usize,String)>)>{
+    let prior=array(s,"proofHandles",4096)?;
+    let mut live=crate::native_program::value_bytes(&s["proofHandles"],b.limits.memory_bytes,0)?;
+    if live>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: factual proof input frontier".into());}
+    b.charge(live,0)?;
+    let mut handles=prior.clone();let mut expected=Vec::new();
+    let Some(index)=c.get("proofHandlesBySha256")else{return Ok((handles,expected));};
+    let index=index.as_object().filter(|m|m.len()<=4096).ok_or("E_LIMIT: bounded independent research proof index")?;
+    let mut seen=BTreeSet::new();
+    let mut objects=BTreeSet::new();
+    for row in array(s,"acquired",4096)?{
+        b.branch()?;
+        if row["media"]!="text"{continue;}
+        let hash=pin(&row["source"],"sha256")?;
+        let Some(selection)=index.get(&hash)else{continue;};
+        if !seen.insert(hash.clone()){continue;}
+        let pins=selection.as_array().filter(|v|!v.is_empty()&&v.len()<=4096)
+            .ok_or("E_LIMIT: exact factual proof handle selection")?;
+        for handle in pins{
+            b.branch()?;
+            if handles.len()>=4096{return Err("E_LIMIT: cumulative independent factual proof handles".into());}
+            let extent=crate::native_program::value_bytes(handle,b.limits.memory_bytes,0)?;
+            live=live.checked_add(extent).and_then(|n|n.checked_add(512))
+                .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: native proof frontier and anchors")?;
+            b.charge(extent.saturating_mul(4),0)?;
+            // Stable pins only. E07 must independently hold a current query
+            // clip and allow this issuer for the actual typed proof kind.
+            let issuer=operative::field(handle,"namespace")?;
+            let namespace=NamespaceId::from_str(issuer)?;
+            let revision=operative::field(handle,"revision")?;Digest::from_str(revision)?;
+            let id=operative::field(handle,"object")?;
+            if handle.as_object().is_none_or(|o|o.len()!=3)||SemanticId::from_str(id)?.namespace!=namespace||
+                s["owner"]==issuer||c["linguisticProvider"]["namespace"]==issuer||row["source"]["resource"]["namespace"]==issuer||
+                !objects.insert((id,revision)){
+                return Err("E_AUTHORITY: one independent pinned factual proof per original binding".into());
+            }
+            expected.push((handles.len(),hash.clone()));handles.push(handle.clone());
+        }
+    }
+    Ok((handles,expected))
+}
+fn verify_text_proofs(reconciliation:&Value,handles:&[Value],expected:&[(usize,String)],b:&mut Budget<'_>)->Result<()>{
+    if expected.is_empty(){return Ok(());}
+    let proofs=array(reconciliation,"proofs",4096)?;
+    if proofs.len()!=handles.len(){return Err("E_INTEGRITY: E07 factual proof count".into());}
+    for (ordinal,hash) in expected{
+        b.branch()?;
+        let proof=proofs.get(*ordinal).ok_or("E_INTEGRITY: exact E07 proof ordinal")?;
+        if proof["receipt"]!=handles[*ordinal]||proof["anchor"]["sha256"]!=hash.as_str(){
+            return Err("E_INTEGRITY: independent E07 proof must bind the acquired text and exact signed object".into());
+        }
+    }
+    Ok(())
+}
 // Bind every external effect to the exact retained discovery frontier. A
 // file-owned planner can request a search but cannot replace a selected hit,
 // fabricate a continuation or send an unbound external acquisition.
@@ -657,8 +715,10 @@ impl NativeSession{
         s["sourceRecovery"]=required;
         if pending{return Ok(());}
         if s["needsReconciliation"]==true{
-            let result=self.research_invoke("reconcile",json!({"provider":c["linguisticProvider"],"request":{"sources":s["windows"],"correspondences":[],"proofHandles":s["proofHandles"]}}),b,cancel)?;
+            let (handles,expected)=text_proof_frontier(c,s,b)?;
+            let result=self.research_invoke("reconcile",json!({"provider":c["linguisticProvider"],"request":{"sources":s["windows"],"correspondences":[],"proofHandles":handles}}),b,cancel)?;
             if result["reconciliation"]["schema"]!="asterion.factual-reconciliation/1"{return Err("E_INTEGRITY: actual native factual reconciliation".into());}
+            verify_text_proofs(&result["reconciliation"],&handles,&expected,b)?;
             s["reconciliation"]=result["reconciliation"].clone();s["reconciliationReceipt"]=result["receipt"].clone();
             s["needsReconciliation"]=json!(false);return Ok(());
         }
@@ -905,6 +965,29 @@ mod future_research_effect_fixtures{
         state["decisionBindings"]["a"]=json!("renewed-review");
         state["decisions"]["a"]=json!("exclude");
         assert!(!owner_selected_distinct_portrait(&state,"a"));
+    }
+    #[test]fn independent_proofs_follow_acquired_originals_and_require_a_matching_signed_anchor(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let hash="ab".repeat(32);let other="cd".repeat(32);
+        let ns=NamespaceId::mint().unwrap();
+        let handle=json!({"namespace":ns.to_string(),"revision":"ef".repeat(32),"object":SemanticId::mint(ns).unwrap().to_string()});
+        let mut c=json!({"proofHandlesBySha256":{}});
+        c["proofHandlesBySha256"][hash.as_str()]=json!([handle]);
+        c["proofHandlesBySha256"][other.as_str()]=json!([{"unselected":true}]);
+        let s=json!({"proofHandles":[],"acquired":[{"media":"image","source":{"sha256":other}},
+            {"media":"text","source":{"sha256":hash}},{"media":"text","source":{"sha256":hash}}]});
+        assert!(text_proof_frontier(&json!({}),&s,&mut b).unwrap().0.is_empty());
+        let (handles,expected)=text_proof_frontier(&c,&s,&mut b).unwrap();
+        assert_eq!(handles,vec![handle.clone()]);assert_eq!(expected,vec![(0,hash.clone())]);
+        let mut response=json!({"proofs":[{"receipt":handle,"anchor":{"sha256":hash}}]});
+        verify_text_proofs(&response,&handles,&expected,&mut b).unwrap();
+        response["proofs"][0]["anchor"]["sha256"]=json!(other);
+        assert!(verify_text_proofs(&response,&handles,&expected,&mut b).is_err());
+        response["proofs"][0]["anchor"]["sha256"]=json!(hash);
+        response["proofs"][0]["receipt"]["revision"]=json!("00".repeat(32));
+        assert!(verify_text_proofs(&response,&handles,&expected,&mut b).is_err());
+        c["proofHandlesBySha256"][hash.as_str()][0]["lineage"]=json!("caller assertion");
+        assert!(text_proof_frontier(&c,&s,&mut b).is_err());
     }
     #[test]fn same_name_portrait_handoff_keeps_the_exact_candidate(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);

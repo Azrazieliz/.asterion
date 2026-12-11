@@ -19,6 +19,18 @@ from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import OwnedFault
 
 
+def test_owned_surface_texture_profile_requires_bounded_exact_dimensions_and_schedule():
+    from types import SimpleNamespace
+    from asterion.owned.geometry_native import texture_policy
+    spec=SimpleNamespace(codec_widths=(8,16),latent_channels=4)
+    profile={"height":7,"width":11,"steps":2,"maximum_steps":3}
+    assert texture_policy(profile,spec,4096)["latent_shape"]==[1,4,2,3]
+    for patch in ({"steps":4},{"maximum_steps":True},{"height":0},{"width":1.5},
+            {"latent_shape":[1,4,2,3]},{"width":100000}):
+        with pytest.raises(OwnedFault):
+            texture_policy({**profile,**patch},spec,4096)
+
+
 def digest_file(path):
     digest=sha256()
     with Path(path).open("rb") as source:
@@ -89,6 +101,31 @@ def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_too
             assert {p["pose"] for p in witness["poses"]}==set(frozen["heldoutPoseIDs"])
         scene=trimesh.load(BytesIO(raw),file_type="glb",force="scene",process=False)
         assert set(scene.geometry)=={component["id"] for component in case["truth"]["components"]}
+        generated=construction["learnedSurfaceTextures"]
+        if case["inputs"].get("surfaceTexture")=="learned":
+            assert generated and len(generated)==len(construction["asset"]["materials"])
+        if (case["inputs"].get("surfaceTexture")=="off" or case["inputs"].get("nativeSurfaceCorrection") is not None
+                or case["inputs"].get("surfaceFit") is not None or any(case["inputs"].get("nativeInputs",{}).get(k)
+                    for k in ("geometry","depth","source"))):
+            assert not generated
+        for binding in generated:
+            profile=binding["profile"]
+            assert binding["independentEvidence"] is False
+            material=construction["asset"]["materials"][binding["index"]]
+            assert binding["id"]==material["id"] and binding["seed"]["material"]==material["id"]
+            latent=binding["latent"]
+            assert latent["shape"]==profile["latent_shape"] and len(latent["values"])==np.prod(latent["shape"])
+            assert np.isfinite(np.asarray(latent["values"])).all()
+            incidence=[part for part in construction["asset"]["components"] if part["material"]==binding["index"]]
+            assert incidence
+            native_rgba=material["texture_rgba"]
+            assert native_rgba["shape"]==[profile["height"],profile["width"],4]
+            for part in incidence:
+                reopened=scene.geometry[part["id"]].visual.material.baseColorTexture.convert("RGBA")
+                rgba=np.asarray(reopened)
+                assert list(rgba.shape)==native_rgba["shape"]
+                assert rgba.tobytes()==bytes(native_rgba["values"])
+                assert sha256(rgba.tobytes()).hexdigest()==binding["reopenedRgbaSha256"]
         for expected in case["truth"]["components"]:
             mesh=scene.geometry[expected["id"]]
             assert expected["minimumVertices"]<=len(mesh.vertices)<=expected["maximumVertices"]

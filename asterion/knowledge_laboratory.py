@@ -95,7 +95,8 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
     controls = Map(methodology_control_entries(methodology), L([("call", invoke("methodology.controls", R(
         control=At(V("control"), C(0)), score=At(V("control"), C(1)))))],
         R(id=At(V("control"), C(0)), value=G(V("call"), "/result"), receipt=G(V("call"), "/receipt"))), "control")
-    selection = L([("call", invoke("methodology.select", R(selections=I("/selections"), count=I("/count"), seed=I("/seed")))),
+    from .knowledge_methodology_concepts import selection_inputs
+    selection = L([("call", invoke("methodology.select", selection_inputs(methodology))),
         ("selection", G(V("call"), "/result"))],
         T(Q("eq", G(V("selection"), "/state"), C("bound-selection")), L([("controls", controls)],
             changed(phase=C("begin-candidate"), selection=V("selection"), controls=Obj(Map(V("controls"), List(G(V("item"), "/id"), G(V("item"), "/value")))),

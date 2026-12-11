@@ -157,6 +157,8 @@ class ExecutableNativeConstructor:
         capacities = configuration["resource_profiles"]
         if not capacities:
             raise OwnedFault("unavailable_resource", "Executable has no admitted native task resource profiles")
+        if item.derivative=="E03" and not any(p.get("texture") is not None for p in capacities):
+            raise OwnedFault("unavailable_resource","An operative E03 needs a bounded learned surface texture profile")
 
         def contract(name, inputs, outputs, *, nullable=()):
             value = ordinary_contract(item.derivative.lower(), name, inputs, outputs, nullable=nullable)
@@ -286,6 +288,7 @@ class ExecutableNativeConstructor:
                 defaults["styleSource"]=None
                 defaults["rigAcquisition"]=None
                 defaults["articulationMotion"]=None
+                defaults["surfaceTexture"]="auto"
                 defaults["surfaceFit"]=None
                 defaults["nativeSurfaceCorrection"]=None
                 defaults["protectedSurfaceRaster"]=None
@@ -1978,6 +1981,19 @@ class ExecutableNativeConstructor:
                 native_entries["reference_observation"]=decoder(prefix+"reference-correspondence",{"type":"null"},"reference_observation",{**profile,"decode_policy":reference_acquisition["decode_policy"]},
                     native_capacity+references["maximum_views"]*reference_count,dynamic_schema="value_schema")
                 native_entries["rig_construction"]=decoder(prefix+"rig-construction",{"type":"null"},"native_structure",profile,native_capacity,dynamic_schema="value_schema")
+                if profile.get("texture") is not None:
+                    from .geometry_native import texture_policy
+                    texture=texture_policy(profile["texture"],spec,maximum_input)
+                    plan["surface_texture"]=texture
+                    native_entries["texture_material"]=tensor(prefix+"texture-material","geometry.material-context",
+                        {"native":[1,native_capacity,spec.context_width],"material":[1,1,12]},outputs=["context"])
+                    native_entries["texture_flow"]=flow(prefix+"texture-flow",texture,native_capacity+1,root="surface_texture")
+                    native_entries["texture_codec"]=tensor(prefix+"texture-decode","codec.decode",
+                        {"latent":texture["latent_shape"]},root="surface_texture",
+                        output_extent=[texture["height"],texture["width"]],outputs=["media"])
+                    controls.append({"id":"surfaceTexture","label":"Surface detail","type":"choice","default":"auto",
+                        "options":[{"value":"auto","label":"Generate for new work only"},
+                            {"value":"off","label":"Keep material factors"},{"value":"learned","label":"Require learned textures"}]})
                 native_entries["export"]=codec(prefix+"glb","glb")
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
                 native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])

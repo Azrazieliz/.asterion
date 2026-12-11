@@ -159,7 +159,8 @@ fn methodology_form(method:&Value,open:bool,b:&mut Budget<'_>)->Result<Value>{
         if controls.insert(id.into(),control).is_some(){return Err("E_IDENTITY: duplicate Methodology control".into());}
     }
     Ok(json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,"openLiteral":open,
-        "minimumTerms":if method["selectionPolicy"]["phaseOnePopulation"]==15{2}else{1},
+        "minimumTerms":if open&&method["selectionPolicy"]["grandConvergence"].is_object(){0}
+            else if method["selectionPolicy"]["phaseOnePopulation"]==15{2}else{1},
         "fixedCount":method["selectionPolicy"]["phaseOnePopulation"].as_u64().filter(|n|*n==15)}))
 }
 

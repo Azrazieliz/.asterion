@@ -1584,7 +1584,8 @@ def compile_selection(methodology):
             fail("invalid_selection_limit", "A declared local concept multiplicity must be a positive integer")
         main = Require(Q("le", Len(I("/selections")), C(policy["maximumTerms"])), main, "owned-methodology-concept-multiplicity")
     main = Require(Both(Q("gt", I("/count"), C(0)), Q("gt", Len(I("/selections")), C(0))), main, "nonempty-population-and-concept-selection")
-    return Program(main, functions)
+    from .knowledge_methodology_concepts import with_predecessors
+    return Program(with_predecessors(methodology, main), functions)
 
 
 def methodology_control_entries(methodology):
@@ -1603,20 +1604,68 @@ def methodology_control_entries(methodology):
     return Entries(Merge(C(defaults), I("/controls")))
 
 
-def compile_controls(controls):
-    records = keyed(controls)
-    functions = {}
-    for identity, control in records.items():
+def control_calibration_rules(controls):
+    """Purpose & rules: mathematical anchors, not historical or executed trials."""
+    rows = {}
+    for identity, control in keyed(controls).items():
         calibration = control.get("calibration", {})
-        if calibration.get("kind", "signed-parabolic") == "signed-parabolic":
-            value = A("div", A("mul", V("score"), A("abs", V("score"))), C(100.0))
-            origin = "checkpoint19-symmetric-default"
-        elif calibration.get("kind") == "source-polynomial" and calibration.get("sourceRevision"):
-            a, b, c = map(finite, calibration["coefficients"])
-            value = A("add", A("mul", C(a), V("score"), V("score")), A("mul", C(b), V("score")), C(c))
-            origin = "source-pinned"
+        kind = calibration.get("kind", "signed-parabolic")
+        scores = [-100., -50., 0., 50., 100.]
+        if kind == "signed-parabolic":
+            # Keep the independent anchors explicit. Do not copy the portable
+            # forward expression into the answer key used to check it.
+            tests = [{"score": s, "expected": y, "inverseScores": [s]}
+                     for s, y in zip(scores, (-100., -25., 0., 25., 100.))]
+            law = {"kind": kind, "origin": "checkpoint19-symmetric-default",
+                   "forward": "s*abs(s)/100", "inverse": "sign(y)*10*sqrt(abs(y))"}
+        elif kind == "source-polynomial" and calibration.get("sourceRevision"):
+            coeff = calibration.get("coefficients")
+            if not isinstance(coeff, (list, tuple)) or len(coeff) != 3:
+                fail("invalid_calibration", "A source polynomial requires its three verified coefficients", control=identity)
+            a, b, c = map(finite, coeff)
+            law = {"kind": kind, "origin": "source-pinned", "sourceRevision": calibration["sourceRevision"],
+                   "forward": "a*s*s+b*s+c", "coefficients": [a, b, c],
+                   "inverse": "all real solutions of a*s*s+b*s+c=y in [-100,100]"}
+            if a and -100. < -0.5 * b / a < 100.:
+                scores = sorted(set([*scores, -0.5 * b / a]))
+            tests = []
+            for score in scores:
+                row = {"score": score, "expected": finite((a * score + b) * score + c)}
+                # The second root follows independently from the sum of
+                # roots. A many-to-one calibration must not choose a score.
+                if not a and not b:
+                    row["inverseInterval"] = [-100., 100.]
+                else:
+                    roots = {score}
+                    if a:
+                        other = -b / a - score
+                        if -100. <= other <= 100.:
+                            roots.add(other)
+                    row["inverseScores"] = sorted(roots)
+                tests.append(row)
         else:
             fail("unrecovered_calibration", "Creative-control calibration has no recovered authority", control=identity)
+        rows[identity] = {**law, "units": control.get("units"), "domain": [-100., 100.],
+            "operation": "methodology.controls", "tests": tests, "autonomousInput": "X",
+            "autonomousOutput": "X", "scope": "declared-checks-not-observations"}
+    return rows
+
+
+def compile_controls(controls):
+    records = keyed(controls)
+    rules = control_calibration_rules(controls)
+    functions = {}
+    for identity, control in records.items():
+        calibration = rules[identity]
+        origin = calibration["origin"]
+        if calibration["kind"] == "signed-parabolic":
+            forward = A("div", A("mul", V("score"), A("abs", V("score"))), C(100.0))
+            inverse = A("mul", T(Q("lt", V("y"), C(0.0)), C(-10.0), C(10.0)), A("sqrt", A("abs", V("y"))))
+            value = L([("y", forward)], Require(Q("le", A("abs", A("sub", V("score"), inverse)), C(1e-10)),
+                V("y"), "signed-parabolic-inverse-score"))
+        else:
+            a, b, c = calibration["coefficients"]
+            value = A("add", A("mul", C(a), V("score"), V("score")), A("mul", C(b), V("score")), C(c))
         # An unconstrained property is a distinct typed choice delivered to
         # the same owned constructor, never fed through the numeric curve.
         free = R(value=C("X"), input=C("X"), units=C(control.get("units")),
@@ -2020,6 +2069,7 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
     from .knowledge_methodology_archive import archive_functions
     functions = archive_functions(methodology, namespace, invoke, profile_id=profile_id)
     archive = lambda name, *args: Call("methodology.archive." + name, *args)
+    from .knowledge_methodology_concepts import selection_inputs
     control_values = Obj(Map(methodology_control_entries(methodology), List(At(V("entry"), C(0)),
         G(invoke("methodology.controls", R(control=At(V("entry"), C(0)), score=At(V("entry"), C(1)))), "/result")), "entry"))
     bound = methodology_literal_bindings(invoke)
@@ -2120,7 +2170,7 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
         production={"op": "native.invoke", "request": Merge(native_request_scope(producer), R(inputs=production_inputs,
             seed={"op": "digest", "domain": "Methodology-native-realization-seed/v1", "bytes": True, "value": G(V("candidate"), "/seed")}))}), "candidate")
     return Program(Require(Both(Q("ge", I("/maximumRepairs"), C(0)), Q("gt", I("/count"), C(0))), L([
-        ("selectionCall", invoke("methodology.select", R(selections=I("/selections"), count=I("/count"), seed=I("/seed")))),
+        ("selectionCall", invoke("methodology.select", selection_inputs(methodology))),
         ("selection", G(V("selectionCall"), "/result"))],
         T(Q("ne", G(V("selection"), "/state"), C("bound-selection")),
             R(state=C("clarification-required"), population=C([]), validation=V("selection"), outputs=C([]), journal=List(V("selectionCall")), receiverModified=C(False), empiricalAcceptance=C("pending")),
@@ -4347,7 +4397,10 @@ class KnowledgeProvider:
                 fail("unacquired_concept", "A Methodology leaf has no operative body-materialization knowledge", leaf=identity)
             if any(not assembly.has_operation(name) for name in entry["constructionOperations"]):
                 fail("unacquired_concept", "A Methodology leaf references absent owned construction intelligence", leaf=identity)
-        from .knowledge_methodology_concepts import compile_concept_materialization, compile_specialist_constructor
+        from .knowledge_methodology_concepts import compile_concept_materialization, compile_specialist_constructor, predecessor_slots
+        sources = predecessor_slots(method)
+        source_inputs = [slot["id"] for slot in sources]
+        cooperation = {"cooperationSlots": sources} if sources else {}
         leaf_names = sorted({name for entry in method["taxonomy"]["entries"].values() for name in entry["constructionOperations"]})
         leaf_operations = {name: (assembly.operation(name), assembly.operation_contract(name)) for name in leaf_names}
         activation = assembly.program("methodology.activate-concepts", compile_concept_materialization(method, profile_id, leaf_operations),
@@ -4378,7 +4431,7 @@ class KnowledgeProvider:
         # The existing core constructor remains independently owned. The full
         # specialist route invokes every selected leaf before using that core.
         method["specialistConstructionOperation"] = "methodology.specialist-construct"
-        assembly.program("methodology.select", compile_selection(method), ordinary_contract("methodology", "select", ["selections", "count", "seed"],
+        assembly.program("methodology.select", compile_selection(method), ordinary_contract("methodology", "select", ["selections", "count", "seed", *source_inputs],
             ["state", "candidates", "seed", "replacementAcrossCandidates", "taxonomyUnchanged", "producedArtwork", "selections"]), creative=True)
         assembly.program("methodology.controls", compile_controls(method["controls"]), ordinary_contract("methodology", "controls", ["control", "score"],
             ["value", "input", "units", "calibrationOrigin", "historicalCalibrationRecovered"]))
@@ -4418,7 +4471,7 @@ class KnowledgeProvider:
             dependencies=[profile_id])
         assembly.data.setdefault("learningOperations", {}).setdefault("variable-discovery", []).append("methodology.learn-variables")
         assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace, profile_id), ordinary_contract("methodology", "produce",
-            ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed"],
+            ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed", *source_inputs],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True,
                 dependencies=[profile_id, *operation_ids.values()])
         assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task, assembly.namespace),
@@ -4427,7 +4480,9 @@ class KnowledgeProvider:
         stage_steps = min(64, method["roleFitting"]["search"]["maximumAssignments"] + method["roleFitting"]["search"]["maximumPartitionNodes"]) if method.get("roleFitting") else 64
         defaults = {"context": method["taskContext"], "count": method["selectionPolicy"]["defaultPopulation"],
             "maximumRepairs": method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps}
-        request_contract = ordinary_contract("methodology", "produce-request", REQUEST_INPUTS,
+        if sources:
+            defaults["selections"] = []
+        request_contract = ordinary_contract("methodology", "produce-request", [*REQUEST_INPUTS, *source_inputs],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"])
         assembly.records["mechanisms"][laboratory_task]["payload"].update(continuationProtocol="asterion.continuation/1",
             creativeInputPolicy="asterion.methodology-creative-input/1",
@@ -4437,19 +4492,20 @@ class KnowledgeProvider:
         task_action = {"operation": "methodology.produce", "taskOperation": "methodology.produce-task",
             "continuationProtocol": "asterion.continuation/1", "mode": "creative", "requestDefaults": defaults,
             "requestContract": request_contract, "destination": "laboratory"}
-        purpose = {**method["purpose"], "actions": {"Use methodology": deepcopy(task_action)}}
+        purpose = {**method["purpose"], **cooperation, "actions": {"Use methodology": deepcopy(task_action)}}
         assembly.object("methodology/purpose", "methodology:purpose", purpose, role="methodology.purpose", binding="/purpose", preserve=["actions"])
         for identity, rule in keyed(method["rules"]).items():
             if len(rule.get("jointConcepts", ())) > 1 and not rule.get("nonfactorizationEvidence"):
                 fail("unsupported_higher_order_claim", "Joint construction must identify its actual coupled structural witness", rule=identity)
-            assembly.object("methodology/rule/" + identity, "methodology:production", {**rule,
+            assembly.object("methodology/rule/" + identity, "methodology:production", {**rule, **cooperation,
                 "mechanism": specialist, "actions": {"Construct": deepcopy(task_action)}}, role="methodology.rules",
                 binding="/rules/" + pointer_segment(identity), preserve=["mechanism", "actions"])
         assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"],
+            "calibrationChecks": control_calibration_rules(method["controls"]),
             "creativeInputPolicy": "asterion.methodology-creative-input/1", "actions": {"Apply controls": "methodology.controls"}},
             role="methodology.controls", binding="/controls", target_pointer="/payload/controls")
-        assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])
-        assembly.object("methodology/laboratory", "methodology:laboratory", {"title": method["purpose"].get("title", "Construction"),
+        assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], **cooperation, "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])
+        assembly.object("methodology/laboratory", "methodology:laboratory", {**cooperation, "title": method["purpose"].get("title", "Construction"),
             "selectionPolicy": method["selectionPolicy"], "differentiation": method["differentiation"],
             "producerRole": "asterion:native/construction", "inputSlots": method["laboratoryInputs"],
             "parameterControls": [{"id": "count", "label": "Candidates", "type": "integer", "minimum": 1,

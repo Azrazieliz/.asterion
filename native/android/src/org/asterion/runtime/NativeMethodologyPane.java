@@ -155,7 +155,10 @@ final class NativeMethodologyPane {
         return score;
     }
     static void bindFields(JSONObject inputs,JSONObject fixed,JSONArray editedSelections,JSONObject editedControls,Long count)throws Exception{
-        if(!fixed.has("selections")&&editedSelections.length()==0)throw new IOException("Select at least one concept, branch or wildcard.");
+        bindFields(inputs,fixed,editedSelections,editedControls,count,1);
+    }
+    private static void bindFields(JSONObject inputs,JSONObject fixed,JSONArray editedSelections,JSONObject editedControls,Long count,int minimum)throws Exception{
+        if(!fixed.has("selections")&&editedSelections.length()<minimum)throw new IOException("Select at least "+minimum+" concept slots, including any wildcards.");
         inputs.put("selections",fixed.has("selections")?fixed.get("selections"):editedSelections);
         inputs.put("controls",fixed.has("controls")?fixed.get("controls"):editedControls);
         if(fixed.has("count"))inputs.put("count",fixed.get("count"));
@@ -164,8 +167,6 @@ final class NativeMethodologyPane {
     void bind(JSONObject inputs)throws Exception{
         JSONArray selections=new JSONArray();
         if(!fixedSelections){
-            int minimum=descriptor.optInt("minimumTerms",1);
-            if(slots.size()<minimum)throw new IOException("Select at least "+minimum+" concept slots, including any wildcards.");
             for(Choice choice:slots){
                 JSONObject slot=new JSONObject().put("kind",choice.kind).put("value",choice.id);
                 if(choice.literal)slot.put("openLiteral",true);
@@ -177,6 +178,6 @@ final class NativeMethodologyPane {
             if(autonomous.contains(entry.getKey()))controls.put(entry.getKey(),"X");
             else controls.put(entry.getKey(),entry.getValue());
         }
-        bindFields(inputs,fixed,selections,controls,descriptor.isNull("fixedCount")?null:descriptor.getLong("fixedCount"));
+        bindFields(inputs,fixed,selections,controls,descriptor.isNull("fixedCount")?null:descriptor.getLong("fixedCount"),descriptor.optInt("minimumTerms",1));
     }
 }

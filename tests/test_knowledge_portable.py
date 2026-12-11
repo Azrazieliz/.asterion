@@ -1150,6 +1150,52 @@ class PortableKnowledgeTests(unittest.TestCase):
         selected = self.invoke(broad, inputs, outputs)
         self.assertEqual([x["identity"] for x in selected["candidates"][0]["bindings"]], ["A"] * 5)
 
+    def test_grand_convergence_rejects_names_without_readable_predecessor_forms(self):
+        from asterion.knowledge_methodology_concepts import PREDECESSORS, predecessor_slots, with_predecessors
+        spec = {"familyPath": "/baseIdentity", "formPath": "/form",
+                "definingRoles": {key: ["motif"] for key in PREDECESSORS}}
+        method = {"selectionPolicy": {"grandConvergence": spec}}
+        slots = predecessor_slots(method)
+        self.assertEqual(predecessor_slots({"selectionPolicy": {}}), [])
+        self.assertEqual([slot["id"] for slot in slots], ["grandBase", "grandAlter", "grandAwakened", "grandBerserker"])
+        self.assertTrue(all(slot["required"] and slot["requiresQuery"] and slot["profileObject"] and
+                            slot["requiredProfile"] == "K01" and slot["requiredOperation"] == "character.correspondence"
+                            for slot in slots))
+        forged = {}
+        for role, slot in zip(PREDECESSORS, slots):
+            namespace = str(uuid.uuid4())
+            forged[slot["id"]] = {"namespace": namespace, "revision": "a" * 64, "object": namespace + ":" + str(uuid.uuid4()),
+                "operation": "character.correspondence", "native": {"fragment": {"role": role, "family": "invented"}}}
+        program = Program(R(selected=with_predecessors(method, C(None))))
+        with self.assertRaises(Exception):
+            self.invoke(program, {"selections": [], "seed": 7, "count": 3, **forged}, ["selected"])
+        del spec["definingRoles"]["Alter"]
+        with self.assertRaises(OwnedFault):
+            predecessor_slots(method)
+
+    def test_purpose_control_laws_round_trip_both_signs_and_preserve_ambiguous_source_branches(self):
+        from asterion.knowledge_providers import control_calibration_rules, compile_controls
+        controls = {"contrast": {"units": "local"}, "paint": {"units": "area", "calibration": {
+            "kind": "source-polynomial", "sourceRevision": "published-coefficients",
+            "coefficients": [0.01, 0., 0.]}}}
+        rules = control_calibration_rules(controls)
+        self.assertEqual(rules["contrast"]["origin"], "checkpoint19-symmetric-default")
+        self.assertEqual(rules["paint"]["sourceRevision"], "published-coefficients")
+        self.assertEqual(rules["paint"]["tests"][1]["inverseScores"], [-50., 50.])
+        closure = compile_controls(controls)
+        for key, rule in rules.items():
+            for case in rule["tests"]:
+                for inverse in case["inverseScores"]:
+                    result = self.invoke(closure, {"control": key, "score": inverse},
+                        ["value", "input", "units", "calibrationOrigin", "historicalCalibrationRecovered"])
+                    self.assertAlmostEqual(result["value"], case["expected"])
+                    self.assertEqual(result["units"], rule["units"])
+                    if key == "contrast":
+                        self.assertAlmostEqual(math.copysign(10. * math.sqrt(abs(result["value"])), result["value"]), inverse)
+        del controls["paint"]["calibration"]["sourceRevision"]
+        with self.assertRaises(OwnedFault):
+            compile_controls(controls)
+
     def test_free_methodology_score_is_not_numeric_zero_or_forced_retention(self):
         from asterion.knowledge_providers import compile_controls, methodology_control_entries
         method = {"controls": {"power": {"units": "expression"}, "retention": {}, "legacy": {"default": 70}}}

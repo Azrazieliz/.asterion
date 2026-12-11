@@ -34,7 +34,7 @@ fn png_header(width:usize,height:usize)->Result<Vec<u8>>{if width==0||height==0{
 pub(crate) fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
 
 #[path="owned_motion_study.rs"]mod motion_study;
-fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<u8>>,usize,usize)>{
+pub(crate) fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<u8>>,usize,usize)>{
     if program["layout"]=="independently-registered-planar-rotation-study"{
         return motion_study::raster(program,value,b,c);
     }
@@ -62,7 +62,7 @@ fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<
     if !matches!(channels,1|3|4)||frames==0||width==0||height==0{return Err("E_TYPE: native pixel channels/extent".into());}
     let bytes=byte_extent(&[frames,width,height,4])?;b.reserve(u64::try_from(bytes)?)?;b.charge(u64::try_from(bytes)?,c)?;
     let mut result=Vec::with_capacity(frames);
-    for frame in 0..frames{let mut rgba=vec![0u8;width*height*4];for y in 0..height{for x in 0..width{for channel in 0..4{
+    for frame in 0..frames{let mut rgba=vec![0u8;width*height*4];for y in 0..height{if y%64==0{b.charge(0,c)?;}for x in 0..width{for channel in 0..4{
         let output=(y*width+x)*4+channel;
         if channel==3&&channels<4{rgba[output]=255;continue;}
         let selected=if channels==1{0}else{channel};

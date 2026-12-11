@@ -64,10 +64,15 @@ def reconciliation_functions(policy):
     scope=record(sha256=get(source,"/sourceSha256"),startScalar=get(source,"/literalWindow/startScalar"),
         endScalar=get(source,"/literalWindow/endScalar"))
     literal_passages = record(locale=get(source,"/locale"),source=get(source,"/source"),original=scope)
-    identity=bind([
+    # Keep the actual spelling next to, not inside, the identity key. Two
+    # mentions of the same pinned entity must still compare equal even if
+    # their original text, spelling or scalar coordinates differ.
+    mention_anchor=bind([
         ("rows",filter_(get(reading,"/mentions"),"mention",compare("eq",get(mention,"/id"),var("id")))),
         ("mention",at(require(compare("eq",length(var("rows")),const(1)),var("rows"),"exact-local-source-mention"),const(0))),
-        ("literal_key",call("factual.span-anchor",source,get(mention,"/span"))),
+    ],call("factual.span-anchor",source,get(mention,"/span")))
+    identity=bind([
+        ("literal_key",call("factual.mention-anchor",source,reading,var("id"))),
         ("pinned",call("factual.matched-proof",var("proofs"),const("identity"),var("literal_key"))),
         ("bindings",filter_(var("bindings"),"binding",compare("eq",get(binding,"/mention"),var("literal_key")))),
         ("entity_ids",{"op":"unique","value":map_(var("bindings"),"binding",get(binding,"/entity"))}),
@@ -100,6 +105,10 @@ def reconciliation_functions(policy):
                         valueType=get(var("pinned_value"),"/evidence/valueType"),unit=get(var("pinned_value"),"/evidence/unit")),
                     record(kind=const("exact-literal"),value=get(obj_literal,"/text")))))),
     ],record(source=literal_passages,subject=var("subject"),object=var("object"),predicate=var("semantic"),assertion=rel,
+        subjectMention=branch(compare("eq",get(var("subject"),"/kind"),const("pinned-correspondence")),
+            call("factual.mention-anchor",source,reading,get(rel,"/subject")),const(None)),
+        objectMention=branch(compare("eq",get(var("object"),"/kind"),const("pinned-correspondence")),
+            call("factual.mention-anchor",source,reading,get(rel,"/object/mention")),const(None)),
         position=get(rel,"/evidence"),anchor=call("factual.span-anchor",source,get(rel,"/evidence")),origin=const("parser-observation-not-world-fact"),
         timeEvidence=var("time"),lineageEvidence=var("lineage"),valueEvidence=var("pinned_value"),
         eligible=and_(compare("ne",var("semantic"),const(None)),
@@ -140,6 +149,7 @@ def reconciliation_functions(policy):
     return {
         **factual_proof_functions(policy),
         **factual_inference_functions(policy),
+        "factual.mention-anchor":function(["source","reading","id"],mention_anchor),
         "factual.mention-key":function(["source","reading","id","bindings","proofs"],identity),
         "factual.reconcile-relation":function(["source","reading","relation","bindings","proofs"],relation),
         "factual.reconcile-pair":function(["left","right"],pair),

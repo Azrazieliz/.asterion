@@ -82,16 +82,28 @@ fn source_binding(s:&Value,root:&Value,receipt:&Value,b:&mut Budget<'_>)->Result
     }
     found.ok_or_else(||"E_EVIDENCE: comparison lacks its exact retained original acquisition".into())
 }
-fn review_region(s:&Value,candidate:&str,root:&Value,region:&Value,digest:&Value,b:&mut Budget<'_>)->Result<Value>{
+fn review_region(s:&Value,candidate:&str,binding:&Value,part:&Value,prediction_receipt:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let root=&part["sha256"];let region=&part["region"];let digest=&part["maskDigest"];
+    if binding["root"]!=*root||binding["receipt"].is_null()||prediction_receipt.is_null(){
+        return Err("E_EVIDENCE: exact captured original and E08 prediction receipts required".into());
+    }
     let portraits=s["portraits"].get(candidate).and_then(Value::as_array).ok_or("E_EVIDENCE: exact retained portrait review frontier")?;
     let mut matched=None;
     for portrait in portraits{
-        b.branch()?;if portrait["source"]["sha256"]!=*root{continue;}
+        b.branch()?;
+        if portrait["source"]["sha256"]!=*root||portrait["receipt"]!=binding["receipt"]{continue;}
+        let handle=&portrait["source"]["resource"];
+        if ["namespace","revision","object"].iter().any(|key|handle[*key].is_null()||handle[*key]!=binding["resource"][*key]){
+            return Err("E_INTEGRITY: reviewed mask source differs from the authorized occurrence".into());
+        }
         let observation=&portrait["nativeVisualObservation"];
         let locals=observation["regionObservations"].as_array().map(|v|v.iter().collect::<Vec<_>>()).unwrap_or_else(||vec![observation]);
         for local in locals{
             b.branch()?;
             if local["region"]!=*region||local["maskDigest"]!=*digest{continue;}
+            if local["originalSha256"]!=*root||local["source"]!=*handle||local["receipt"]!=*prediction_receipt{
+                return Err("E_INTEGRITY: actual E08 mask and prediction are from different observations".into());
+            }
             let mask=&local["reviewMask"];
             if mask["digest"]!=*digest||mask["frame"]!="E08-perception-grid"||super::super::portrait_reference::review_mask_digest(mask)?!=*digest{
                 return Err("E_PENDING: renew exact visual observation with retained review mask".into());
@@ -139,8 +151,8 @@ impl NativeSession{
         let pair=&payload["sourcePair"];
         // Confirm exact independently reviewable masks already exist, without
         // returning predictions or candidate identity to the blind reviewer.
-        review_region(s,operative::field(q,"candidate")?,&pair["left"]["sha256"],&pair["left"]["region"],&pair["left"]["maskDigest"],b)?;
-        review_region(s,operative::field(record,"referenceCandidate")?,&pair["right"]["sha256"],&pair["right"]["region"],&pair["right"]["maskDigest"],b)?;
+        review_region(s,operative::field(q,"candidate")?,&left,&pair["left"],&record["comparison"]["leftReceipt"],b)?;
+        review_region(s,operative::field(record,"referenceCandidate")?,&right,&pair["right"],&record["comparison"]["rightReceipt"],b)?;
         let required=json!({"schema":"asterion.research-calibration-use-grant/1","run":s["id"],"scope":s["scope"],
             "consumer":consumer,"purpose":"recognition-calibration","comparison":q["comparison"],"sources":[left,right],"retention":["local","export"]});
         let result=json!({"protocol":"asterion.research-portrait-calibration-requirements/1","run":s["id"],"sequence":s["sequence"],
@@ -192,8 +204,8 @@ impl NativeSession{
         // its own authorized originals and adjudicate without predictions.
         let pair=&payload["sourcePair"];
         let review_masks=json!({
-            "left":review_region(s,operative::field(q,"candidate")?,&pair["left"]["sha256"],&pair["left"]["region"],&pair["left"]["maskDigest"],b)?,
-            "right":review_region(s,operative::field(record,"referenceCandidate")?,&pair["right"]["sha256"],&pair["right"]["region"],&pair["right"]["maskDigest"],b)?
+            "left":review_region(s,operative::field(q,"candidate")?,&left,&pair["left"],&record["comparison"]["leftReceipt"],b)?,
+            "right":review_region(s,operative::field(record,"referenceCandidate")?,&right,&pair["right"],&record["comparison"]["rightReceipt"],b)?
         });
         let review_pair=pair.clone();
         let digest=operative::digest("native-research-portrait-prediction",&payload)?;
