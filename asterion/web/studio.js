@@ -1195,7 +1195,27 @@ async function textView(card) {
   const box = el("div", null, "native-document"), text = el("pre", null, "document native-document-text"), navigation = el("nav", null, "document-nav"),
     toolbar = el("div", null, "view-controls"), position = el("output"), selected = el("output", null, "caption"), scope = card.viewScope;
   navigation.setAttribute("aria-label", "Written work structure"); text.tabIndex = 0; text.setAttribute("aria-label", "Actual authored text; select a passage");
-  position.setAttribute("aria-live", "polite"); selected.setAttribute("aria-live", "polite"); let page = null, generation = 0, selectionTicket = 0;
+  position.setAttribute("aria-live", "polite"); selected.setAttribute("aria-live", "polite"); let page = null, generation = 0, selectionTicket = 0, reading = false;
+  const interval=el("fieldset",null,"view-controls");
+  interval.append(el("legend","Select part of this passage"));
+  interval.disabled=true;
+  const fields=["First character in this passage","Last character in this passage"].map(label=>{
+    const field=el("label",label+" "), input=el("input");
+    input.type="number";input.min="1";input.step="1";input.required=true;
+    field.append(input);interval.append(field);return input;
+  });
+  const chooseInterval=button("Select character range",()=>{
+    if(!page||!fields.every(input=>input.reportValidity()))return;
+    const [first,last]=fields.map(input=>input.valueAsNumber);
+    if(last<first){
+      selected.textContent="Last character must be at or after the first character.";
+      fields[1].focus();
+      return;
+    }
+    const units=Array.from(page.text);
+    return select(units.slice(0,first-1).join("").length,units.slice(0,last).join("").length);
+  });
+  interval.append(chooseInterval);
   let correctionSelection = null, shownSelection = null;
   const correctionForm = el("section",null,"production-form"), corrections = el("div",null,"operation-result");
   const correct = button("Correct selected text",async node=>{
@@ -1242,7 +1262,7 @@ async function textView(card) {
   const scalars = value => { let count = 0; for (const _ of value) count++; return count; };
   const boundary = (value, offset) => !(offset > 0 && offset < value.length && value.charCodeAt(offset) >= 0xdc00 && value.charCodeAt(offset) <= 0xdfff && value.charCodeAt(offset - 1) >= 0xd800 && value.charCodeAt(offset - 1) <= 0xdbff);
   const select = async (start, end) => {
-    if (!page || start === end || !boundary(page.text, start) || !boundary(page.text, end)) return;
+    if (reading || !page || start === end || !boundary(page.text, start) || !boundary(page.text, end)) return;
     const captured = page, ticket = ++selectionTicket, revision = generation;
     correct.disabled=true;correctionSelection=null;correctionForm.replaceChildren();
     const selectionRequest={ ...nativePin(card), operation: "select", object: card.id, textPath: captured.textPath,
@@ -1258,17 +1278,27 @@ async function textView(card) {
     await showContext(card, { textRange: result.selection.textRange });
   };
   const read = async changes => {
-    const ticket = ++generation; selectionTicket++;
+    const ticket = ++generation; selectionTicket++; reading=true; interval.disabled=true;
     correctionSelection=null;correct.disabled=true;correct.hidden=true;correctionForm.replaceChildren();
     const q = { ...nativePin(card), operation: "read", object: card.id, maximumCharacters: 8192, structureLimit: 32,
       ...(page ? { textPath: page.textPath, sha256: page.sha256, start: page.start, structureAfter: page.structureAfter || 0 } : {}), ...changes };
     if (changes?.textPath && changes.textPath !== page?.textPath) delete q.sha256;
-    const value = await rpc("nativeText", q, request.signal); if (scope.disposed || ticket !== generation) return;
-    requirePinnedNativeText(q,value);
+    let value;
+    try {
+      value = await rpc("nativeText", q, request.signal); if (scope.disposed || ticket !== generation) return;
+      requirePinnedNativeText(q,value);
+    } catch (reason) {
+      if (scope.disposed || ticket !== generation) return;
+      interval.disabled=!page||page.end===page.start;
+      throw reason;
+    } finally { if(ticket===generation)reading=false; }
     if(shownSelection&&state.selection===shownSelection){state.selection=card.handle;state.card=card;selectionCaption();by("context").hidden=true;}
     shownSelection=null;
     page = { ...value, structureAfter: q.structureAfter || 0 }; text.textContent = page.text; selected.textContent = "";
     position.textContent = `${page.start + (page.characters ? 1 : 0)}–${page.end} of ${page.characters} characters`;
+    const length=page.end-page.start;
+    interval.disabled=length===0;
+    fields.forEach((input,index)=>{input.max=String(Math.max(1,length));input.value=length===0?"":String(index===0?1:length);});
     previous.disabled = page.start === 0; next.disabled = page.next == null;
     navigation.replaceChildren();
     for (const entry of page.structure || []) navigation.append(button(entry.title || `${words(entry.kind || "passage")} ${entry.index + 1}`,
@@ -1285,7 +1315,7 @@ async function textView(card) {
   text.addEventListener("pointerup", selectionChanged); text.addEventListener("keyup", selectionChanged);
   const previous = button("Previous passage", () => read({ start: Math.max(0, page.start - 8192) })), next = button("Next passage", () => read({ start: page.next }));
   toolbar.append(previous, position, next, button("Select displayed passage", () => select(0, page.text.length)));
-  box.append(navigation, toolbar, text, selected,correct,correctionForm,corrections); await read({ start: 0 }); return box;
+  box.append(navigation, toolbar, text, interval, selected,correct,correctionForm,corrections); await read({ start: 0 }); return box;
 }
 async function identity(card, expanded) {
   const box = el("div", null, "card-body"), list = el("dl", null, "identity-data"); for (const key of ["name", "species", "transformation", "series", "personality", "lore", "powers", "status", "taxonomy"]) if (card.native[key] !== undefined) list.append(el("dt", words(key)), el("dd", display(card.native[key]))); box.append(list);
