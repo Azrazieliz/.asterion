@@ -1983,6 +1983,46 @@ fn decode_conventional_wav(bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Val
     Ok((output,retained))
 }
 
+// GLB buffer/accessor storage may be shared, but every projected skin,
+// channel, image and source-octet roster occupies a separate value tree.
+fn admit_glb_projection(scalars:usize,rows:usize,b:&mut Budget,c:&AtomicBool)->Result<()> {
+    let count=u64::try_from(scalars)?;let rows=u64::try_from(rows)?;
+    let bytes=count.checked_mul(144).and_then(|n|n.checked_add(rows.checked_mul(64)?))
+        .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: decoded GLB source projection extent")?;
+    let work=count.checked_mul(8).and_then(|n|n.checked_add(rows)).and_then(|n|n.checked_add(16))
+        .ok_or("E_LIMIT: decoded GLB source projection work")?;
+    b.charge(work,c)?;
+    b.reserve(bytes).map_err(|error|format!("{error}: retained GLB source projection"))?;
+    Ok(())
+}
+
+fn collect_glb_projection<T>(mut values:impl Iterator<Item=T>,count:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<T>>{
+    b.charge(0,c)?;
+    let mut out=Vec::new();out.try_reserve_exact(count)?;
+    for index in 0..count{
+        if index%1024==0{b.charge(0,c)?;}
+        out.push(values.next().ok_or("E_TRUNCATED: declared GLB projection extent")?);
+    }
+    if values.next().is_some(){return Err("E_TYPE: actual GLB projection exceeded declared extent".into());}
+    Ok(out)
+}
+
+fn glb_original_octets(raw:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Value,String)> {
+    b.charge(0,c)?;
+    let count=u64::try_from(raw.len())?;
+    let retained=count.checked_mul(u64::try_from(std::mem::size_of::<Value>())?)
+        .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: decoded GLB original octet roster")?;
+    b.reserve(retained).map_err(|error|format!("{error}: retained GLB original octets"))?;
+    let mut values=Vec::new();values.try_reserve_exact(raw.len())?;
+    let mut digest=Sha256::new();
+    for block in raw.chunks(4096){
+        b.charge(u64::try_from(block.len())?.checked_mul(2).ok_or("E_LIMIT: GLB original octet work")?,c)?;
+        digest.update(block);values.extend(block.iter().map(|value|Value::from(*value)));
+    }
+    let mut object=serde_json::Map::new();object.insert("nativeBytes".into(),Value::Array(values));
+    Ok((Value::Object(object),format!("{:x}",digest.finalize())))
+}
+
 pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
     if program["format"]=="stereo-surface"{return stereo_surface::reconstruct(inputs,&program["stereo"],b,c);}
@@ -2220,34 +2260,53 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                 "translation":translation,"rotation":rotation,"scale":scale,"children":node.children().map(|child|child.index()).collect::<Vec<_>>(),
                 "mesh":node.mesh().map(|mesh|mesh.index()),"skin":node.skin().map(|skin|skin.index()),"weights":node.weights(),"camera":node.camera().map(|camera|camera.index())})}).collect::<Vec<_>>();
             let mut skins=Vec::new();for skin in parsed.skins(){
-                let joints=skin.joints().map(|joint|joint.index()).collect::<Vec<_>>();
+                let joint_count=skin.joints().len();
+                let matrix_count=if let Some(accessor)=skin.inverse_bind_matrices(){
+                    if accessor.count()!=joint_count{return Err("E_TYPE: actual skin inverse-bind extent".into());}
+                    joint_count
+                }else{0};
+                let scalars=matrix_count.checked_mul(16).and_then(|n|n.checked_add(joint_count)).ok_or("E_LIMIT: decoded GLB joint projection")?;
+                admit_glb_projection(scalars,matrix_count,b,c)?;
+                let joints=collect_glb_projection(skin.joints().map(|joint|joint.index()),joint_count,b,c)?;
                 let matrices=skin.reader(|buffer|if buffer.index()==0{Some(binary)}else{None}).read_inverse_bind_matrices()
-                    .map(|values|values.map(|matrix|matrix.into_iter().flatten().collect::<Vec<_>>()).collect::<Vec<_>>());
-                if matrices.as_ref().is_some_and(|values|values.len()!=joints.len()){return Err("E_TYPE: actual skin inverse-bind extent".into());}
-                b.charge(u64::try_from(joints.len().checked_mul(16).ok_or("E_LIMIT: skin extent")?)?,c)?;
+                    .map(|values|collect_glb_projection(values.map(|matrix|{
+                        let mut flat=[0.;16];
+                        for (column,values) in matrix.iter().enumerate(){flat[column*4..column*4+4].copy_from_slice(values);}
+                        flat
+                    }),matrix_count,b,c)).transpose()?;
+                if matrices.is_none()&&skin.inverse_bind_matrices().is_some(){return Err("E_TYPE: actual skin inverse-bind extent".into());}
                 skins.push(json!({"index":skin.index(),"name":skin.name(),"joints":joints,"skeleton":skin.skeleton().map(|node|node.index()),
                     "inverseBindMatrices":matrices,"matrixLayout":"column-major","inverseBindMatricesImplicitIdentity":skin.inverse_bind_matrices().is_none()}));
             }
             let mut animations=Vec::new();for animation in parsed.animations(){
                 let mut channels=Vec::new();for channel in animation.channels(){
                     use gltf::animation::util::ReadOutputs;
+                    let sampler=channel.sampler();let input=sampler.input();let output=sampler.output();
+                    let key_count=input.count();
+                    let scalar_count=output.count().checked_mul(output.dimensions().multiplicity())
+                        .ok_or("E_LIMIT: actual GLB animation accessor extent")?;
+                    let scalars=key_count.checked_add(scalar_count).ok_or("E_LIMIT: actual GLB animation scalar roster")?;
+                    // Each sample has an independent row, including each of
+                    // the three CUBICSPLINE rows for a given input key.
+                    let row_count=key_count.checked_mul(3).ok_or("E_LIMIT: actual GLB animation sample roster")?;
+                    admit_glb_projection(scalars,row_count,b,c)?;
                     let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
-                    let times=reader.read_inputs().ok_or("E_TYPE: actual animation clock")?.collect::<Vec<_>>();
+                    let times=collect_glb_projection(reader.read_inputs().ok_or("E_TYPE: actual animation clock")?,key_count,b,c)?;
                     if times.is_empty()||times.iter().any(|time|!time.is_finite()||*time<0.)||times.windows(2).any(|pair|pair[0]>=pair[1]){return Err("E_TYPE: strictly increasing finite animation clock".into());}
                     let (path,width,values)=match reader.read_outputs().ok_or("E_TYPE: actual animation samples")?{
-                        ReadOutputs::Translations(values)=>("translation",3,values.flatten().collect::<Vec<_>>()),
-                        ReadOutputs::Rotations(values)=>("rotation",4,values.into_f32().flatten().collect::<Vec<_>>()),
-                        ReadOutputs::Scales(values)=>("scale",3,values.flatten().collect::<Vec<_>>()),
+                        ReadOutputs::Translations(values)=>("translation",3,collect_glb_projection(values.flatten(),scalar_count,b,c)?),
+                        ReadOutputs::Rotations(values)=>("rotation",4,collect_glb_projection(values.into_f32().flatten(),scalar_count,b,c)?),
+                        ReadOutputs::Scales(values)=>("scale",3,collect_glb_projection(values.flatten(),scalar_count,b,c)?),
                         ReadOutputs::MorphTargetWeights(values)=>{
                             let width=channel.target().node().mesh().and_then(|mesh|mesh.primitives().next().map(|primitive|primitive.morph_targets().count())).ok_or("E_TYPE: actual morph animation target")?;
-                            if width==0{return Err("E_TYPE: morph animation has no actual targets".into());}("weights",width,values.into_f32().collect::<Vec<_>>())
+                            if width==0{return Err("E_TYPE: morph animation has no actual targets".into());}
+                            ("weights",width,collect_glb_projection(values.into_f32(),scalar_count,b,c)?)
                         },
                     };
                     let interpolation=match channel.sampler().interpolation(){gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::Step=>"STEP",gltf::animation::Interpolation::CubicSpline=>"CUBICSPLINE"};
                     let factor=if interpolation=="CUBICSPLINE"{3}else{1};
                     let expected=times.len().checked_mul(width).and_then(|n|n.checked_mul(factor)).ok_or("E_LIMIT: animation sample extent")?;
                     if values.len()!=expected||values.iter().any(|value|!value.is_finite()){return Err("E_TYPE: actual animation sample extent/numerical domain".into());}
-                    b.charge(u64::try_from(values.len())?,c)?;
                     channels.push(json!({"target":{"node":channel.target().node().index(),"path":path},"times":times,
                         "interpolation":interpolation,"sampleWidth":width,"samples":values.chunks_exact(width).map(|row|row.to_vec()).collect::<Vec<_>>(),
                         "cubicTripletOrder":if factor==3{Some(["inTangent","value","outTangent"])}else{None}}));
@@ -2274,12 +2333,19 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             let mut images=Vec::new();for image in parsed.images(){b.charge(1,c)?;match image.source(){
                 gltf::image::Source::View{view,mime_type}=>{if view.buffer().index()!=0{return Err("E_UNAVAILABLE: embedded image depends on an external buffer".into());}
                     let start=view.offset();let end=start.checked_add(view.length()).filter(|end|*end<=binary.len()).ok_or("E_TYPE: actual embedded image byte range")?;
-                    b.reserve(u64::try_from(view.length())?)?;let encoded=binary[start..end].to_vec();b.charge(u64::try_from(encoded.len())?,c)?;
-                    images.push(json!({"index":image.index(),"mime":mime_type,"bytes":{"nativeBytes":encoded},"sha256":format!("{:x}",Sha256::digest(&encoded)),"state":"materialized"}));},
+                    let (encoded,hash)=glb_original_octets(&binary[start..end],b,c)?;
+                    let mut image=json!({"index":image.index(),"mime":mime_type,"sha256":hash,"state":"materialized"});
+                    image["bytes"]=encoded;images.push(image);},
                 gltf::image::Source::Uri{uri,mime_type}=>{images.push(json!({"index":image.index(),"mime":mime_type,"uri":uri,"state":"external-dependency-not-acquired"}));},
             }}
-            let mut result=json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"images":images,"document":document,
-                "nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))});
+            // Input bytes were admitted as a compact Vec<u8>. Account for
+            // the independent retained JSON octets before constructing them.
+            let (original,source_hash)=glb_original_octets(&bytes,b,c)?;
+            let mut result=json!({"sourceSha256":source_hash});
+            for (key,value) in [("parts",parts),("nodes",nodes),("skins",skins),("animations",animations),("images",images)]{
+                result[key]=Value::Array(value);
+            }
+            result["document"]=document;result["nativeBytes"]=original;
             if !appearance.is_null(){result["appearanceAnimation"]=appearance;}
             Ok(result)
         },
@@ -2596,6 +2662,45 @@ mod wp04_glb_source_tests {
                 "values":[[1.,0.,0.],[0.,0.,1.]]}]});
         let error=encode(&program,&json!({"scene":forged}),&mut b,&c).unwrap_err();
         assert!(error.to_string().contains("native material animation index belongs to the original catalog"));
+    }
+
+    #[test]
+    fn original_glb_counts_each_retained_animation_using_shared_binary_accessors()->Result<()>{
+        fn fixture(clips:usize)->Result<Vec<u8>> {
+            let keys=2048usize;let clock_bytes=keys*4;
+            let mut bin=Vec::new();
+            for key in 0..keys{bin.extend_from_slice(&(key as f32).to_le_bytes());}
+            for key in 0..keys{for value in [key as f32,0.,0.]{bin.extend_from_slice(&value.to_le_bytes());}}
+            let animations=(0..clips).map(|id|json!({"name":format!("clip-{id}"),
+                "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],
+                "samplers":[{"input":0,"output":1,"interpolation":"LINEAR"}]})).collect::<Vec<_>>();
+            let mut doc=serde_json::to_vec(&json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+                "nodes":[{}],"animations":animations,"buffers":[{"byteLength":bin.len()}],
+                "bufferViews":[{"buffer":0,"byteLength":clock_bytes},
+                    {"buffer":0,"byteOffset":clock_bytes,"byteLength":bin.len()-clock_bytes}],
+                "accessors":[{"bufferView":0,"componentType":5126,"count":keys,"type":"SCALAR","min":[0],"max":[keys-1]},
+                    {"bufferView":1,"componentType":5126,"count":keys,"type":"VEC3"}]}))?;
+            doc.resize(doc.len().div_ceil(4)*4,b' ');
+            let mut out=b"glTF".to_vec();out.extend_from_slice(&2u32.to_le_bytes());
+            out.extend_from_slice(&u32::try_from(28+doc.len()+bin.len())?.to_le_bytes());
+            out.extend_from_slice(&u32::try_from(doc.len())?.to_le_bytes());
+            out.extend_from_slice(&0x4e4f534au32.to_le_bytes());out.extend(doc);
+            out.extend_from_slice(&u32::try_from(bin.len())?.to_le_bytes());
+            out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bin);
+            Ok(out)
+        }
+        let cancel=AtomicBool::new(false);let program=json!({"schema":"asterion.codec/1","format":"glb"});
+        let single=fixture(1)?;
+        let result=decode(&program,&json!({"bytes":{"nativeBytes":single}}),&mut Budget::new(4<<20,1<<28),&cancel)?;
+        assert_eq!(result["animations"][0]["channels"][0]["samples"][2047],json!([2047.,0.,0.]));
+        assert_eq!(result["nativeBytes"],json!({"nativeBytes":single}));
+        let shared=fixture(4)?;
+        let error=decode(&program,&json!({"bytes":{"nativeBytes":shared}}),&mut Budget::new(4<<20,1<<28),&cancel).unwrap_err();
+        assert!(error.to_string().contains("retained GLB source projection"));
+        let admitted=decode(&program,&json!({"bytes":{"nativeBytes":shared}}),&mut Budget::new(12<<20,1<<28),&cancel)?;
+        assert_eq!(admitted["animations"].as_array().unwrap().len(),4);
+        assert_eq!(admitted["sourceSha256"],json!(format!("{:x}",Sha256::digest(&shared))));
+        Ok(())
     }
 
     #[test]
