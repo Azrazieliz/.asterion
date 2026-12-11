@@ -246,23 +246,23 @@ fn reconstruct_strip(frame:&Frame,columns:usize,row:usize,store:&Coefficients,qu
     }
     Ok(())
 }
-pub(super) fn replay_conditioning(source:&mut impl ImageByteSource,frame:&Frame,columns:usize,rows:usize,mh:usize,mv:usize,
-    strip_bytes:usize,selected:[u32;4],output:[usize;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
-    let blocks_per_row=frame.components.iter().try_fold(0usize,|a,v|add(a,amount(amount(columns,v.h)?,v.v)?))?;
-    let mask_bytes=u64::try_from(amount(amount(blocks_per_row,rows)?,8)?)?;
-    let coefficient_row=u64::try_from(amount(blocks_per_row,256)?)?;
-    let projection_bytes=u64::try_from(ScanlineProjection::allocation(output)?)?;
-    let base=mask_bytes.checked_add(projection_bytes).and_then(|v|v.checked_add(u64::try_from(amount(strip_bytes,3).ok()?).ok()?))
-        .ok_or("E_LIMIT: progressive JPEG fixed memory")?;
-    let available=b.max_bytes.checked_sub(b.live_bytes).and_then(|v|v.checked_sub(base)).ok_or("E_RESOURCE_EXHAUSTED: progressive JPEG coefficient-presence budget")?;
-    let capacity=usize::try_from((available.min(COEFFICIENT_CAP)/coefficient_row).min(rows as u64))?;
-    if capacity<rows.min(3){return Err("E_RESOURCE_EXHAUSTED: JPEG coefficient strip and chroma halo grant".into());}
-    let primary=if capacity>=rows{rows}else{capacity-2};
-    let reservation=base.checked_add(coefficient_row.checked_mul(capacity as u64).ok_or("E_LIMIT: JPEG coefficient batch")?).ok_or("E_LIMIT: JPEG replay memory")?;
-    let retained=u64::try_from(amount(amount(output[0],output[1])?,4)?)?;
-    b.reserve(reservation)?;
-    let result=(||->Result<RgbaImage>{
-        let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),output,grid,color,b,c)?;
+/// Reconstruct the exact rolling strip window once per coefficient batch.
+/// Producer projections and code-value observers use this same progression,
+/// quantization, halo, inverse transform and authenticated scan traversal.
+pub(super) fn visit_replayed_strips(source:&mut impl ImageByteSource,frame:&Frame,columns:usize,rows:usize,mh:usize,mv:usize,
+    strip_bytes:usize,b:&mut Budget,c:&AtomicBool,
+    mut visit:impl FnMut(usize,&Strip,&Strip,&Strip,&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
+    b.with_live_scope(|b|{
+        let blocks_per_row=frame.components.iter().try_fold(0usize,|a,v|add(a,amount(amount(columns,v.h)?,v.v)?))?;
+        let mask_bytes=u64::try_from(amount(amount(blocks_per_row,rows)?,8)?)?;
+        let coefficient_row=u64::try_from(amount(blocks_per_row,256)?)?;
+        let base=mask_bytes.checked_add(u64::try_from(amount(strip_bytes,3)?)?).ok_or("E_LIMIT: progressive JPEG fixed memory")?;
+        let available=b.max_bytes.checked_sub(b.live_bytes).and_then(|v|v.checked_sub(base)).ok_or("E_RESOURCE_EXHAUSTED: progressive JPEG coefficient-presence budget")?;
+        let capacity=usize::try_from((available.min(COEFFICIENT_CAP)/coefficient_row).min(rows as u64))?;
+        if capacity<rows.min(3){return Err("E_RESOURCE_EXHAUSTED: JPEG coefficient strip and chroma halo grant".into());}
+        let primary=if capacity>=rows{rows}else{capacity-2};
+        let reservation=base.checked_add(coefficient_row.checked_mul(capacity as u64).ok_or("E_LIMIT: JPEG coefficient batch")?).ok_or("E_LIMIT: JPEG replay memory")?;
+        b.reserve(reservation)?;
         let(mut previous,mut current,mut next)=(make_strip(frame,columns)?,make_strip(frame,columns)?,make_strip(frame,columns)?);
         let basis=basis();let mut first=0usize;
         while first<rows{
@@ -274,12 +274,24 @@ pub(super) fn replay_conditioning(source:&mut impl ImageByteSource,frame:&Frame,
             reconstruct_strip(frame,columns,first,&store,&quant,&mut current,&basis,b,c)?;
             for row in first..end{
                 if row+1<rows{reconstruct_strip(frame,columns,row+1,&store,&quant,&mut next,&basis,b,c)?;}
-                project_strip(frame,columns,mh,mv,row,&previous,&current,&next,&mut projection,b,c)?;
+                visit(row,&previous,&current,&next,b,c)?;
                 std::mem::swap(&mut previous,&mut current);std::mem::swap(&mut current,&mut next);
             }
             first=end;
         }
+        Ok(())
+    })
+}
+pub(super) fn replay_conditioning(source:&mut impl ImageByteSource,frame:&Frame,columns:usize,rows:usize,mh:usize,mv:usize,
+    strip_bytes:usize,selected:[u32;4],output:[usize;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+    let projection_bytes=u64::try_from(ScanlineProjection::allocation(output)?)?;
+    let retained=u64::try_from(amount(amount(output[0],output[1])?,4)?)?;
+    b.reserve(projection_bytes)?;
+    let result=(||->Result<RgbaImage>{
+        let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),output,grid,color,b,c)?;
+        visit_replayed_strips(source,frame,columns,rows,mh,mv,strip_bytes,b,c,|row,previous,current,next,b,c|
+            project_strip(frame,columns,mh,mv,row,previous,current,next,&mut projection,b,c))?;
         projection.finish(b,c)
     })();
-    b.release(if result.is_ok(){reservation-retained}else{reservation});result
+    b.release(if result.is_ok(){projection_bytes-retained}else{projection_bytes});result
 }
