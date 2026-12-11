@@ -119,10 +119,14 @@ def _observe_text(native, maximum, budget):
 
 def execute(runner, role, step, results, artifacts, deadline):
     from .native_experiments import ExperimentFile, NativeExperimentSession
-    from . import g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual
+    from . import (g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual,
+                   g11_clean_taxonomy)
     capture = step.get("created", {}).get("observedStep")
     kind=step.get("kind")
-    if kind==g11_clean_visual.KIND:
+    if kind==g11_clean_taxonomy.KIND:
+        operation=g11_clean_taxonomy.validate_step(step,capture,role)
+        desired_profile="K07"
+    elif kind==g11_clean_visual.KIND:
         operation=g11_clean_visual.validate_step(step,capture,role)
         desired_profile=operation["profile"]
         create_request=g11_clean_visual.request
@@ -179,12 +183,22 @@ def execute(runner, role, step, results, artifacts, deadline):
         left=int(deadline-time.monotonic())
         if left <= 0:
             _fail("No frozen wall allowance remains for ordinary clean use")
-        grant=replace(runner.grant,wall_seconds=min(left,runner.grant.wall_seconds),maximum_steps=1)
+        calls=(g11_clean_taxonomy.requests(operation,revision) if desired_profile=="K07"
+               else {"operate":create_request(operation,revision)})
+        if len(calls)>runner.grant.maximum_steps:
+            _fail("Clean file measurements exceed the frozen native call grant")
+        grant=replace(runner.grant,wall_seconds=min(left,runner.grant.wall_seconds),maximum_steps=len(calls))
         file=ExperimentFile(path,namespace,revision,desired_profile,options)
         with NativeExperimentSession(runner.library,{"created":file},primary="created",grant=grant,budget=runner.budget,
                 phase_grants=runner.phase_grants) as child:
-            recipe={"schema":"asterion.native-experiment/1","steps":[{"id":"operate","file":"created","request":create_request(operation,revision)}]}
+            recipe={"schema":"asterion.native-experiment/1","steps":[{"id":key,"file":"created","request":call}
+                for key,call in calls.items()]}
             with child.run(recipe) as trial:
+                if desired_profile=="K07":
+                    taxonomy,receipts=g11_clean_taxonomy.capture_taxonomy(trial,operation,namespace,revision,runner.budget)
+                    return ({"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
+                        "creatorActive":False,"ordinaryReadOnlyOpening":True,"taxonomyObservation":taxonomy},
+                        {"operation":kind,"source":capture,"actualNativeDispatch":True,"invocations":receipts})
                 dispatched=trial.native_state["steps"]["operate"]
                 observation=dispatched["observation"]
                 if (observation.get("actualNativeDispatch") is not True or observation.get("nativeOperation")!=operation["operation"]

@@ -27,7 +27,7 @@ def _role(step, expected):
     return step.get("file") == expected and "expectedError" not in step
 
 
-def frozen_route(request, frozen):
+def frozen_route(request, frozen, *, truth=None):
     """Bind the actual E09 sequence in the already independently sealed request."""
     mode = frozen.get("constructionMode")
     names = set(frozen["observables"]) & set(TRACKS.values())
@@ -76,14 +76,16 @@ def frozen_route(request, frozen):
     sealed = {**route,"profile":frozen["profile"],"mode":mode,"job":started["job"],"target":capture["target"],
         "startDigest":digest(started),"finishDigest":digest(finished),"startBinding":started["hostBinding"],
         "finishBinding":finished["hostBinding"]}
-    from . import g11_clean_writing, g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual
+    from . import (g11_clean_writing, g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry,
+                   g11_clean_visual, g11_clean_taxonomy)
     ordinary={"E07": (g11_clean_writing, "writing", "instruction"),
               "E06": (g11_clean_voice, "voice", "transcript"),
               "E05": (g11_clean_sound, "sound", "instruction"),
               "E04": (g11_clean_animation, "animation", "instruction"),
               "E03": (g11_clean_geometry, "geometry", "instruction"),
               "E02": (g11_clean_visual, "visual", "instruction"),
-              "E01": (g11_clean_visual, "visual", "instruction")}
+              "E01": (g11_clean_visual, "visual", "instruction"),
+              "K07": (g11_clean_taxonomy, "taxonomy", None)}
     clean_kinds={module.KIND for module,_,_ in ordinary.values()}
     clean_steps = [step for step in steps if step.get("kind") in clean_kinds]
     if frozen["profile"] in ordinary:
@@ -96,13 +98,15 @@ def frozen_route(request, frozen):
         if key=="visual" and operation["profile"]!=frozen["profile"]:
             _fail("Visual clean use cannot qualify another derivative")
         goals=objective["objective"].get("goals", {})
-        if isinstance(goals,dict) and operation["inputs"][brief] in (goals.get(brief),goals.get("instruction")):
+        if brief is not None and isinstance(goals,dict) and operation["inputs"][brief] in (goals.get(brief),goals.get("instruction")):
             _fail("Clean production needs its distinct independently frozen held-out brief")
         media_label = {"voice": "wavArtifact", "sound": "wavArtifact", "animation": "apngArtifact",
                        "geometry": "glbArtifact", "visual": "pngArtifact"}.get(key)
         if media_label is not None and operation[media_label]==route["artifact"]:
             _fail("Clean playback and physical package must have distinct output identities")
         sealed.update({"clean":clean_steps[0]["id"],key:operation})
+        if key=="taxonomy":
+            sealed["taxonomyTruth"]=g11_clean_taxonomy.validate_truth(truth,frozen,operation)
     elif clean_steps:
         _fail("Ordinary G11 probe cannot qualify a different derivative")
     return sealed

@@ -101,6 +101,35 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
 
 
 
+
+    def test_k07_clean_recipe_requires_independent_authority_and_never_authors_observations(self):
+        from asterion.owned.g11_clean_taxonomy import requests
+        request, frozen = self.fixture()
+        steps = request["experiments"]["candidate"]["steps"]
+        steps[0]["request"]["request"]["derivative"] = frozen["profile"] = "K07"
+        frozen["evidence"] = "independent-fixture-vocabulary-source"
+        steps[3] = {"id": "traverse", "file": "creator", "kind": "g11CleanTaxonomy",
+                    "created": {"observedStep": "package", "pointer": ""},
+                    "taxonomy": {"familyLimit": 16, "collectionLimit": 2}}
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, frozen)
+        # Admission-only fixture. Neither these synthetic input names nor their
+        # fingerprints are a declared real acceptance dataset or canonical facts.
+        s = {"identity": "fixture-subject", "authoritySha256": "a" * 64}
+        i = {"identity": "fixture-image", "authoritySha256": "b" * 64}
+        truth = {"g11TaxonomyAuthority": {"evidence": frozen["evidence"],
+                 "familyRosters": {"subject": [s], "image": [i], "scenery": [i]},
+                 "catalogCount": 0, "catalogPrefix": []}}
+        route = frozen_route(request, frozen, truth=truth)
+        inputs = requests(route["taxonomy"], "d" * 64)
+        self.assertEqual(list(inputs), ["subject", "image", "scenery", "collection"])
+        self.assertTrue(all(inputs[key]["inputs"]["observations"] == {} for key in ("subject", "image", "scenery")))
+        self.assertTrue(all("authoritySha256" not in repr(call) for call in inputs.values()))
+        self.assertEqual(inputs["collection"]["operation"], "taxonomy.collection-page")
+        truth["g11TaxonomyAuthority"]["familyRosters"]["scenery"] = [s]
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, frozen, truth=truth)
+
     def test_exact_visual_clean_use_keeps_anime_and_realistic_derivatives_separate(self):
         for profile in ("E01", "E02"):
             request, frozen = self.fixture()

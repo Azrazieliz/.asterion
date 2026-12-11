@@ -272,13 +272,14 @@ class FullProductValidation:
                 if any(binding["kind"] == "empirical" for binding in frozen["instruments"].values()) and "baseline" not in experiments:
                     fail("incomplete_validation", "Paired empirical observations require the actual frozen comparison")
                 from .g11_created_trials import OUTPUT as G11_OUTPUT, frozen_route as g11_route, observe_created as observe_g11
-                g11_created = g11_route(request, frozen)
+                g11_created = g11_route(request, frozen, truth=task["truth"])
                 from .g11_clean_writing import OUTPUT as G11_WRITING_OUTPUT, observe_retained as observe_clean_writing
                 from .g11_clean_voice import OUTPUT as G11_VOICE_OUTPUT, observe_retained as observe_clean_voice
                 from .g11_clean_sound import OUTPUT as G11_SOUND_OUTPUT, observe_retained as observe_clean_sound
                 from .g11_clean_animation import OUTPUT as G11_ANIMATION_OUTPUT, observe_retained as observe_clean_animation
                 from .g11_clean_geometry import OUTPUT as G11_GEOMETRY_OUTPUT, observe_retained as observe_clean_geometry
                 from .g11_clean_visual import OUTPUT as G11_VISUAL_OUTPUT, observe_retained as observe_clean_visual
+                from .g11_clean_taxonomy import OUTPUT as G11_TAXONOMY_OUTPUT, observe_retained as observe_clean_taxonomy
                 process_trials = request.get("processTrials", {})
                 if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
@@ -689,7 +690,9 @@ class FullProductValidation:
                                 evidence_owner.claim(created_witness)
                                 decoded.records[G11_OUTPUT] = created_witness
                                 if "clean" in g11_created:
-                                    if "visual" in g11_created:
+                                    if "taxonomy" in g11_created:
+                                        output_key,observe_clean=G11_TAXONOMY_OUTPUT,observe_clean_taxonomy
+                                    elif "visual" in g11_created:
                                         output_key,observe_clean=G11_VISUAL_OUTPUT,observe_clean_visual
                                     elif "geometry" in g11_created:
                                         output_key,observe_clean=G11_GEOMETRY_OUTPUT,observe_clean_geometry
