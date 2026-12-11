@@ -347,12 +347,18 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         truth["missingParentCharacter"]={"namespace":owner,"revision":initial[owner]}
         steps.append(_step(MISSING_STEP,"coordinator","coherentHistorical",transaction=transaction,
                            commonDecisionDigest=ref("exact-history","/commonDecisionDigest"),expected_error="E_UNAVAILABLE"))
+        steps.append(_step("current-after-missing-history","coordinator","coherentState",transaction=transaction))
         missing_message=("E_UNAVAILABLE: historical replay needs retained bytes: "
                          f"E_UNAVAILABLE: transaction package revision absent {owner}@{initial[owner]}")
         instruments["unavailable_source"]=exact_measure(MISSING_METRIC,"",[
             eq(result_path("exact-history","/claimsCurrent"),False),
             eq(result_path("exact-history","/status"),"coherent_historical"),
             *_failure_checks(MISSING_STEP,"E_UNAVAILABLE",missing_message),
+            eq(result_path("current-after-missing-history","/status"),"coherent_current"),
+            eq(result_path("current-after-missing-history","/claimsCurrent"),True),
+            truth_check(result_path("current-after-missing-history","/heads"),"/D22/committedHeads"),
+            relative_equal(result_path("current-after-missing-history","/commonDecisionDigest"),
+                           result_path("coherent-current","/commonDecisionDigest")),
         ],export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)
         worked["missing_bytes_unavailable"]="unavailable_source"
     if rollback_proposal is not None:
@@ -544,7 +550,123 @@ def _restricted_historical_readers(readers,expected,namespace):
         fail("D22 missing history case must use the same restricted Character package in both participants")
 
 
+D22_ROUTE="d22ExactTransactionRoute"
+
+
+def _rebuilt_d22(request, truth):
+    """Regenerate the existing exact recipe from independently frozen signed inputs."""
+    from .d22_crash_trials import KEY as CRASH_KEY
+    from .d22_history_geometry import KEY as HISTORY_KEY
+
+    declaration=request.get(D22_ROUTE)
+    if not isinstance(declaration,dict) or set(declaration)!={"export_policy","max_input_bytes","maximum_elements"}:
+        fail("D22 normal acceptance requires its exact independent transaction instrument policy")
+    d22=truth.get("D22")
+    experiments=request.get("experiments")
+    if not isinstance(d22,dict) or not isinstance(experiments,dict) or set(experiments)!={"candidate"}:
+        fail("D22 requires the exact separately frozen candidate transaction and independent truth")
+    experiment=experiments["candidate"]
+    if not isinstance(experiment,dict) or not isinstance(experiment.get("steps"),list):
+        fail("D22 requires the actual native experiment roster")
+    steps=experiment["steps"]
+    if any(not isinstance(row,dict) or not isinstance(row.get("id"),str) for row in steps):
+        fail("D22 must bind named actual native experiment steps")
+    by_id={row["id"]:row for row in steps}
+    if len(by_id)!=len(steps):
+        fail("D22 cannot reuse an actual native observation identity")
+
+    def argument(identity,key):
+        row=by_id.get(identity,{}).get("request")
+        return row.get(key) if isinstance(row,dict) else None
+
+    conflict="reject-reach-character" in by_id
+    rollback="rollback-prepare-character" in by_id
+    missing=MISSING_STEP in by_id
+    if ((conflict and not isinstance(argument("reject-reach-character","proposal"),dict))
+            or (rollback and not isinstance(argument("rollback-prepare-character","proposal"),dict))):
+        fail("D22 negative and rollback routes need their actual separately signed proposals")
+    crash=request.get(CRASH_KEY)
+    if crash is not None and (not isinstance(crash,dict) or not isinstance(crash.get("phases"),list)):
+        fail("D22 protected crash requires its genuine separate process scope")
+    rebuilt=d22_joint_recovery_trial(participants=d22.get("participants"),
+        owner_namespaces={role:argument("vote-"+role,"namespace") for role in ROLES},
+        signed_proposal=argument("prepare-character","proposal"),
+        conflict_proposal=argument("reject-reach-character","proposal") if conflict else None,
+        conflict_evaluator=d22.get("conflictEvaluator") if conflict else None,
+        missing_parent_character=missing,
+        rollback_proposal=argument("rollback-prepare-character","proposal") if rollback else None,
+        history_geometry=request.get(HISTORY_KEY),crash_process_policies=crash["phases"] if crash is not None else None,
+        coordinator_revocation_key=d22.get("coordinatorRevocationKey"),**declaration)
+    if (truth!=rebuilt["truth"] or
+            any(request.get(key)!=value for key,value in rebuilt["request"].items())
+            or request.get("processTrials")!=rebuilt["request"].get("processTrials")):
+        fail("D22 cannot substitute transaction phases, signed proof paths, historical inputs or independent truth")
+    return rebuilt
+
+
+def verify_d22_frozen_route(request,truth,frozen,budget):
+    """Admit only the exact existing ordinary recovery and negative-route observers."""
+    if "D22" not in frozen.get("fixtures",()):
+        if D22_ROUTE in request:
+            fail("An unrelated trial cannot use the exact D22 acceptance authority")
+        return None
+    from .d22_crash_trials import KEY as CRASH_KEY
+    from .native_evaluation import observed_fingerprint
+    from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+    trial=_rebuilt_d22(request,truth)
+    instruments=trial["instruments"]
+    bindings=frozen["instruments"]
+    enrolled=request.get(TRIAL_ENROLLMENT_KEY)
+    expected={name:row["specification"]["metric"] for name,row in instruments.items()}
+    if (set(frozen["fixtures"])!={"D22"} or frozen.get("profile")!="K01" or frozen.get("gate")!="G12"
+            or frozen.get("workedObservations",{}).get("D22")!=trial["workedObservations"]
+            or set(bindings)!=set(expected) or not isinstance(enrolled,dict) or set(enrolled)!=set(expected.values())
+            or any(bindings[key].get("identity")!=metric or bindings[key].get("kind")!="exact"
+                   for key,metric in expected.items())):
+        fail("D22 worked observations must select the exact independently reopened predicates for the actual route")
+    for key,metric in expected.items():
+        proof=enrolled[metric]
+        if not isinstance(proof,dict) or proof.get("descriptorSha256")!=observed_fingerprint(instruments[key],budget):
+            fail("D22 enrolled evaluator differs from the controlling exact native transaction checks")
+    return trial if CRASH_KEY not in request else None
+
+
+def admit_d22_transaction_host(session,trial):
+    """Validate the actual mounted, host-assigned journal/package grants before dispatch."""
+    from pathlib import Path
+    experiment=trial["request"]["experiments"]["candidate"]
+    requests=[row for row in experiment["steps"] if row.get("request",{}).get("method")=="nativeTransaction"]
+    bindings={}
+    for row in requests:
+        step,role=row["id"],row["file"]
+        file=session.files.get(role)
+        cap=file.operation_capabilities.get(step) if file is not None else None
+        if not isinstance(cap,ExperimentCapability):
+            fail("D22 ordinary route lacks its exact independently granted native transaction operation",step=step)
+        bindings[step]=cap.bindings
+    expected=d22_capabilities(trial,bindings)
+    for role,capabilities in expected.items():
+        for step,cap in capabilities.items():
+            if session.files[role].operation_capabilities[step]!=cap:
+                fail("D22 native operation/coordinator/journal grant differs from its isolated exact step",step=step)
+    for role in ROLES:
+        file=session.files[role]
+        namespace=file.namespace
+        mounted=bindings["initialize-"+role]["/files"]
+        vote=next(row["request"] for row in requests if row["id"]=="vote-"+role)
+        if (vote["namespace"]!=namespace or not isinstance(mounted,dict) or not isinstance(mounted.get(namespace),str)
+                or Path(mounted[namespace]).resolve(strict=True)!=file.path.resolve(strict=True)):
+            fail("D22 signed participant authority does not reopen the independently mounted same physical package",role=role)
+
+
 def freeze_d22_joint_task(trial,**allocation):
-    if trial.get("fixture")!="D22":
+    if trial.get("fixture")!="D22" or D22_ROUTE in trial.get("request",{}):
         fail("This actual durable recovery allocation belongs to checkpoint D22 only")
-    return freeze_shared_task(trial,profile="K01",gate="G12",**allocation)
+    stage=trial["instruments"]["interrupted_commit"]
+    policy={"export_policy":deepcopy(stage["export_policy"]),"max_input_bytes":stage["max_input_bytes"],
+            "maximum_elements":stage["specification"]["maximumElements"]}
+    request={**trial["request"],D22_ROUTE:policy}
+    rebuilt=_rebuilt_d22(request,trial["truth"])
+    if trial["instruments"]!=rebuilt["instruments"] or trial["workedObservations"]!=rebuilt["workedObservations"]:
+        fail("D22 cannot freeze substitute independent measurements")
+    return freeze_shared_task({**rebuilt,"request":request},profile="K01",gate="G12",**allocation)

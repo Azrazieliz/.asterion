@@ -239,6 +239,8 @@ class FullProductValidation:
                 if request.get("wp04Qualification") is not None:
                     from .wp04_instrument_enrollment import verify_wp04_request_enrollment
                     verify_wp04_request_enrollment(request,frozen,self.instruments)
+                from .d22_transaction_trials import verify_d22_frozen_route,admit_d22_transaction_host
+                d22_transaction=verify_d22_frozen_route(request,task["truth"],frozen,budget)
                 from .d22_history_geometry import validate_history_geometry
                 d22_history_geometry=validate_history_geometry(request,frozen,task["truth"])
                 from .d22_crash_trials import OUTPUT as D22_CRASH_OUTPUT,verify_crash_request
@@ -465,6 +467,8 @@ class FullProductValidation:
                                     actual_execution.enter_context(session)
                                     if transport is not None:
                                         admit_d18_portable(session, d18_portable, d18_impact, donor, transport, budget)
+                                    if side == "candidate" and d22_transaction is not None:
+                                        admit_d22_transaction_host(session,d22_transaction)
                                     if side == "candidate" and d17_released is not None:
                                         admit_d17(session, d17_released)
                                     if side == "candidate" and d18_cutover is not None:
