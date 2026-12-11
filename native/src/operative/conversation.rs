@@ -120,6 +120,26 @@ fn references(i:&Interpretation)->(&str,BTreeSet<String>) {
         Interpretation::Edit{patch}=>(patch.namespace.as_str(),patch.targets.iter().map(|c|c.id.clone()).collect()),
     }
 }
+/// A language proposal does not get to substitute a different actual query
+/// target after declaring the records that ground its interpretation.
+fn verify_query_target(query:&Value,referents:&BTreeSet<String>,namespace:&str,revision:&str)->Result<()> {
+    if query.get("namespace").is_some_and(|pin|pin.as_str()!=Some(namespace)) ||
+        query.get("revision").is_some_and(|pin|pin.as_str()!=Some(revision)) {
+        return Err("E_CONTEXT: resolved query namespace or revision differs from grounded source".into());
+    }
+    let operation=match query.get("operation") {
+        None=>"get",
+        Some(value)=>value.as_str().ok_or("E_TYPE: resolved query operation")?,
+    };
+    if matches!(operation,"get"|"traverse") {
+        let target=super::field(query,"id")?;
+        if !referents.contains(target) {
+            return Err("E_CONTEXT: resolved query address is not a grounded referent".into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn ground(i:&Interpretation,c:&Context,s:&dyn Snapshot,l:&Lease,b:&mut Budget<'_>)->Result<()> {
     let (namespace,ids)=references(i);
     if namespace!=s.namespace()||c.revisions.get(namespace).map(String::as_str)!=Some(s.revision()) {
@@ -134,6 +154,19 @@ pub(crate) fn ground(i:&Interpretation,c:&Context,s:&dyn Snapshot,l:&Lease,b:&mu
         if !exists{return Err(format!("E_REFERENT: unavailable native object {id}").into());}
     }
     match i {
+        Interpretation::Query{query,referents,..}=>{
+            verify_query_target(query,referents,namespace,s.revision())?;
+            if query["operation"].as_str().unwrap_or("get")=="get" {
+                let kind=query["kind"].as_str().unwrap_or("objects");
+                if !matches!(kind,"objects"|"assertions"|"relations"|"mechanisms") {
+                    return Err("E_TYPE: resolved query record kind".into());
+                }
+                let target=super::field(query,"id")?;
+                if s.record(kind,target,b)?.is_none() {
+                    return Err("E_REFERENT: grounded query target is not in the queried record kind".into());
+                }
+            }
+        }
         Interpretation::Edit{patch}=>{
             if patch.expected_revision!=s.revision()||!patch.effects.is_subset(&l.effects) {
                 return Err("E_PERMISSION: proposed edit effects or revision".into());
@@ -278,4 +311,26 @@ pub fn stage_patch(snapshot:&Value,patch:&Patch,authority:&dyn EditAuthority,bud
     Ok(json!({"status":"staged","snapshot":staged,"patch":patch,
         "patchId":digest("canonical-patch",&serde_json::to_value(patch)?)?,
         "affected":affected,"witnesses":reconciled["witnesses"],"published":false}))
+}
+
+
+#[cfg(test)]
+mod future_resolved_query_footprints {
+    use super::*;
+
+    #[test]
+    fn rejects_address_and_revision_substitution_before_query() -> Result<()> {
+        let grounded=BTreeSet::from(["owner/weapon_a".to_owned()]);
+        let exact=json!({"operation":"get","kind":"objects","id":"owner/weapon_a",
+            "namespace":"owner","revision":"R"});
+        verify_query_target(&exact,&grounded,"owner","R")?;
+        let mut wrong=exact.clone();
+        wrong["id"]=json!("owner/weapon_b");
+        assert!(verify_query_target(&wrong,&grounded,"owner","R").is_err());
+        wrong["operation"]=json!("traverse");
+        assert!(verify_query_target(&wrong,&grounded,"owner","R").is_err());
+        assert!(verify_query_target(&exact,&grounded,"owner","R2").is_err());
+        assert!(verify_query_target(&exact,&grounded,"different_owner","R").is_err());
+        Ok(())
+    }
 }
