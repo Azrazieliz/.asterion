@@ -131,7 +131,25 @@ def frozen_route(request, frozen, *, truth=None):
         elif key=="artist":
             sealed["artistTruth"]=g11_clean_artist.validate_truth(truth,frozen,operation)
         elif key=="identification":
-            sealed["identificationTruth"]=g11_clean_identification.validate_truth(truth,frozen,operation)
+            annotation=g11_clean_identification.validate_truth(truth,frozen,operation)
+            if "acquiredLineage" in operation:
+                binding=operation["acquiredLineage"]
+                proof_index=index.get(binding["step"],-1)
+                acquisition_job=objective.get("acquisitionJob")
+                if (not _token(acquisition_job) or objective.get("operation") is not None
+                        or objective.get("expectedAcquisitionRequest")!=annotation["acquiredConstruction"]["acquisitionRequestDigest"]
+                        or not index[route["finish"]] < proof_index < len(steps)-1):
+                    _fail("Acquired E08 must bind its frozen acquisition job and request before clean use")
+                proof=steps[proof_index]
+                if (not _role(proof,route["producer"]) or proof.get("kind","request")!="request"
+                        or proof.get("request")!=g11_clean_identification.acquired_request(
+                            binding,started["job"],route["namespace"],
+                            {"observedStep":route["finish"],"pointer":"/revision"})):
+                    _fail("Acquired E08 requires actual native inspection of the exact completed Creator revision")
+                sealed["acquisitionJob"]=acquisition_job
+            elif objective.get("acquisitionJob") is not None:
+                _fail("Direct E08 cannot substitute for an acquired construction observation")
+            sealed["identificationTruth"]=annotation
         elif key=="successor":
             sealed["successorTruth"]=g11_clean_creator.seal_case(truth,frozen,operation,steps[:-1],route["producer"],started["job"])
     elif clean_steps:
@@ -163,6 +181,7 @@ def observe_created(outcome, route, frozen, budget):
         budget.charge(work=1)
         if (observation.get("operation") != "nativeCreator" or observation.get("nativeOperation") not in operations
                 or observation.get("requestDigest") != route[key + "Digest"]
+                or observation.get("resultDigest") != digest(result)
                 or observation.get("hostBinding") != route[key + "Binding"]
                 or result.get("protocol") != "asterion.native-creator/1" or result.get("job") != route["job"]
                 or result.get("producerNamespace") != producer["namespace"] or result.get("producerRevision") != producer["revision"]

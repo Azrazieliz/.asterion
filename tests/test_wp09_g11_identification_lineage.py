@@ -3,8 +3,8 @@ from copy import deepcopy
 
 import pytest
 
-from asterion.owned.contracts import Budget, OwnedFault
-from asterion.owned.g11_clean_identification import _partition_subjects, check_construction_partition
+from asterion.owned.contracts import Budget, OwnedFault, digest
+from asterion.owned.g11_clean_identification import _partition_subjects, acquired_request, check_acquired_partition, check_construction_partition
 
 
 def fixture():
@@ -80,3 +80,44 @@ def test_subject_partition_rejects_an_invented_mask_and_duplicate_reading():
     inputs[2][0]["members"][1] = deepcopy(inputs[2][0]["members"][0])
     with pytest.raises(OwnedFault, match="substituted an identity"):
         _partition_subjects(*inputs, Budget(1 << 20, 1 << 20, 1 << 20))
+
+def acquired_fixture():
+    scope, publication, _ = fixture()
+    del publication["directConstructionLineage"]
+    binding = {"step": "cohort-read", "hostBinding": "private-cohort-read"}
+    scope["acquiredLineage"] = binding
+    pins = {"acquisitionRequestDigest": "f" * 64, "sampleBankCommitment": "d" * 64,
+            "schedulerCommitment": "e" * 64}
+    native = {"schema": "asterion.e08-acquired-construction-lineage/1",
+              **{key: publication[key] for key in ("job", "namespace", "revision")},
+              "acquisitionJob": "acquisition", "acquisitionRequestDigest": pins["acquisitionRequestDigest"],
+              "publicationSha256": "3" * 64, "constructionCommitment": "4" * 64, "auxiliary": {"proposalRows": 1, "fittingRows": 0},
+              "cohort": {"schema": "asterion.consumed-corpus-independence/1", "root": "1" * 64, "checkpointDigest": "2" * 64, "steps": 64, "verifiedPages": 2,
+                         **{key: pins[key] for key in ("sampleBankCommitment", "schedulerCommitment")}},
+              "protectedGroups": [*scope["source"]["workGroups"], "native-measurement-root:" + scope["source"]["sha256"]]}
+    call = acquired_request(binding, publication["job"], publication["namespace"], publication["revision"])
+    return scope, publication, {"result": native, "observation": {
+        "operation": "nativeCreator", "nativeOperation": call["operation"], "hostBinding": call["hostBinding"],
+        "requestDigest": digest(call), "resultDigest": digest(native)}}, {"acquiredConstruction": pins}
+
+
+def test_acquired_partition_matches_exact_native_observation_and_frozen_recipe():
+    scope, publication, observation, truth = acquired_fixture()
+    budget = Budget(1 << 20, 1 << 20, 1 << 20)
+    check_acquired_partition(publication, observation, scope, budget, truth, "acquisition", "3" * 64)
+    bad = deepcopy(truth)
+    bad["acquiredConstruction"]["schedulerCommitment"] = "9" * 64
+    with pytest.raises(OwnedFault, match="independently frozen acquisition"):
+        check_acquired_partition(publication, observation, scope, budget, bad, "acquisition", "3" * 64)
+
+
+def test_acquired_partition_rejects_relabelled_result_and_a_missing_protected_root():
+    scope, publication, observation, truth = acquired_fixture()
+    budget = Budget(1 << 20, 1 << 20, 1 << 20)
+    observation["result"]["cohort"]["steps"] += 1
+    with pytest.raises(OwnedFault, match="changed after"):
+        check_acquired_partition(publication, observation, scope, budget, truth, package_sha="3" * 64)
+    observation["result"]["protectedGroups"].pop()
+    observation["observation"]["resultDigest"] = digest(observation["result"])
+    with pytest.raises(OwnedFault, match="exact held-out byte root"):
+        check_acquired_partition(publication, observation, scope, budget, truth, package_sha="3" * 64)

@@ -130,6 +130,22 @@ fn direct_e08_evidence_receipt(state:&Value,configuration:&Value,b:&mut Budget<'
         "roots":roots,"groups":groups,"protectedGroups":protected})))
 }
 
+fn e08_exact_acquired_publication(state:&Value,job:&str,q:&Value)->Result<()>{
+    let request=&state["request"];let actual=&state["publication"];let candidate=&state["candidate"];
+    let namespace=operative::field(q,"namespace")?;NamespaceId::from_str(namespace)?;
+    let revision=operative::field(q,"revision")?;Digest::from_str(revision)?;
+    let sha=operative::field(actual,"sha256")?;Digest::from_str(sha)?;
+    if state["id"]!=job||state["phase"]!="complete"||request["derivative"]!="E08"||state["retainedCandidate"]==true||
+        request["acquisitionJob"].as_str().is_none_or(str::is_empty)||actual["published"]!=true||
+        actual["namespace"]!=namespace||actual["revision"]!=revision||candidate["profile"]!="E08"||
+        candidate["candidateSha256"]!=sha||candidate["candidateBytes"]!=actual["bytes"]||
+        ["namespace","revision","object","manifestChunk"].into_iter().any(|key|candidate[key]!=actual[key])||
+        state["targetFile"]["revision"]!=revision||state["targetFile"]["namespace"]!=namespace{
+        return Err("E_EVIDENCE: proof requires the genuine completed acquired E08 publication and exact target revision".into());
+    }
+    Ok(())
+}
+
 fn summary(state:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
     let published=state["publication"]["published"]==true;
     let pending=experience::pending(state)?;
@@ -219,8 +235,8 @@ impl NativeSession{
     pub(super) fn creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
         if operation=="reviewPlanStatus"{return self.creator_plan_status(&configuration,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"){return Err("E_OPERATION: native File Creator work operation".into());}
-        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"))?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"|"acquiredConstructionEvidence"){return Err("E_OPERATION: native File Creator work operation".into());}
+        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"|"acquiredConstructionEvidence"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         // Memory is appended by a separate owner session. An interrupted job
         // always resumes its original code and parameters after actual
@@ -263,6 +279,24 @@ impl NativeSession{
                 "hostView":true,"privateCandidate":true,"readOnly":true,"published":false});
             b.output(&result)?;b.check()?;
             drop(reservation);self.candidate_preview=Some(Box::new(child));return Ok(result);
+        }
+        if operation=="acquiredConstructionEvidence"{
+            if configuration["constructionEvidenceReceiptGrant"]!=true||
+                q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"job"|"namespace"|"revision"|"budget"|"maximumReplyBytes"))){
+                return Err("E_PERMISSION: private independently granted acquired E08 evidence readback".into());
+            }
+            let state=current.ok_or("E_EVIDENCE: exact published Creator work is unavailable")?;
+            e08_exact_acquired_publication(&state,id,q)?;
+            admitted(&state,&configuration["evaluator"])?;
+            let target=target(configuration,&state["request"])?;
+            if target["namespace"]!=state["publication"]["namespace"]||target["path"]!=state["publication"]["path"]{
+                return Err("E_STALE: acquired E08 proof target escaped its frozen publication grant".into());
+            }
+            let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
+            let _held=self.reserve_external(retained)?;
+            let limit=b.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: exact Creator proof workspace")?;
+            let mut proof=b.with_memory_cap(limit,|b|self.creator_e08_acquired_evidence(&state,b))?;
+            b.output(&proof)?;proof["budget"]=b.receipt();return Ok(proof);
         }
         if operation=="successorEvidence"{
             if configuration["successor"]["behaviorProbeGrant"]!=true{
@@ -463,6 +497,20 @@ impl NativeSession{
 
 #[cfg(test)]mod future_admission{
     use super::*;
+    #[test]fn acquired_e08_readback_rejects_replaced_target_or_non_acquired_publication(){
+        let namespace=NamespaceId::mint().unwrap().to_string();
+        let revision="aa".repeat(32);let sha="bb".repeat(32);let object="profile";let manifest="cc".repeat(32);
+        let q=json!({"namespace":namespace,"revision":revision});
+        let mut state=json!({"id":"creator","phase":"complete","retainedCandidate":false,"request":{"derivative":"E08","acquisitionJob":"actual"},
+            "publication":{"published":true,"namespace":namespace,"revision":revision,"sha256":sha,"bytes":42,"object":object,"manifestChunk":manifest},
+            "candidate":{"profile":"E08","namespace":namespace,"revision":revision,"candidateSha256":sha,"candidateBytes":42,"object":object,"manifestChunk":manifest},
+            "targetFile":{"namespace":namespace,"revision":revision}});
+        assert!(e08_exact_acquired_publication(&state,"creator",&q).is_ok());
+        assert!(e08_exact_acquired_publication(&state,"other",&q).is_err());
+        let mut substituted=q.clone();substituted["revision"]=json!("dd".repeat(32));assert!(e08_exact_acquired_publication(&state,"creator",&substituted).is_err());
+        state["request"]["acquisitionJob"]=Value::Null;assert!(e08_exact_acquired_publication(&state,"creator",&q).is_err());
+    }
+
     #[test]fn direct_creator_requests_cannot_retarget_an_exact_granted_canonical_identity(){
         let configuration=json!({"targets":{"character":{"canonicalIdentity":"CH000042"},"original":{}}});
         assert!(target(&configuration,&json!({"target":"character","identity":"CH000042"})).is_ok());

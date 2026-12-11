@@ -26,6 +26,42 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
         frozen = {"gate":"G11","profile":"E07","constructionMode":"original","observables":["all_sixteen_original"]}
         return request, frozen
 
+    def test_acquired_identification_proof_is_an_actual_step_for_its_published_revision(self):
+        from asterion.owned.g11_clean_identification import acquired_request
+        request, frozen = self.fixture()
+        steps = request["experiments"]["candidate"]["steps"]
+        body = steps[0]["request"]["request"]
+        body.update(derivative="E08", acquisitionJob="perception-acquisition", expectedAcquisitionRequest="a"*64)
+        frozen.update(profile="E08", evidence="blind-evidence")
+        binding = {"step": "read-cohort", "hostBinding": "lineage-grant"}
+        holdout = "b"*64
+        steps[3] = {"id": "identify", "file": "creator", "kind": "g11CleanIdentification",
+                    "created": {"observedStep": "package", "pointer": ""},
+                    "identification": {"operation": "produce/identify", "hostBinding": "original-grant", "seed": 2,
+                        "source": {"filename": "independent.png", "size": 1, "sha256": holdout,
+                                   "extent": [2,2], "maximumBytes": 10, "maximumPixels": 4,
+                                   "workGroups": ["private-work"]},
+                        "grid": [2,2], "maximumGridPixels": 4, "maximumSubjects": 1, "maximumFamilies": 2,
+                        "acquiredLineage": binding}}
+        proof = {"id": binding["step"], "file": "creator", "request": acquired_request(binding, "writer-job",
+                    "private-writer", {"observedStep": "finish", "pointer": "/revision"})}
+        steps.insert(3, proof)
+        truth = {"g11IdentificationAnnotation": {"evidence": "blind-evidence", "originalSha256": holdout,
+                    "acquiredConstruction": {"acquisitionRequestDigest": "a"*64, "sampleBankCommitment": "c"*64,
+                                             "schedulerCommitment": "d"*64},
+                    "subjects": [[[0,1]]], "excludedImageSupport": [[3,1]],
+                    "familyOrders": {"subject": ["subject-family"], "image": ["image-family"]},
+                    "minimumIoU": 0.9, "heldOutWorkGroups": ["private-work"]}}
+        route = frozen_route(request, frozen, truth=truth)
+        self.assertEqual(route["acquisitionJob"], "perception-acquisition")
+        for selector in ({"observedStep": "begin", "pointer": "/revision"}, "e"*64):
+            proof["request"]["revision"] = selector
+            with self.assertRaises(OwnedFault):
+                frozen_route(request, frozen, truth=truth)
+        steps.pop(3)
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, frozen, truth=truth)
+
     def test_exact_writer_construction_scope_has_no_empirical_verdict(self):
         request, frozen = self.fixture()
         route = frozen_route(request, frozen)

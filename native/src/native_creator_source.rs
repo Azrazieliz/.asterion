@@ -756,7 +756,12 @@ impl NativeSession{
             state["sourceEvidence"]=native["architectureAcquisition"]["sourceEvidence"].clone();
             state["fitting"]=native["architectureAcquisition"]["reconstruction"].clone();state["fittingReceipt"]=native["architectureAcquisition"]["reconstructionReceipt"].clone();
             self.creator_reconstruction_consumed(&native,state.get("fitting"),&state["sourceEvidence"],b)?;
-            state["productionReceipt"]=json!({"acquisitionJob":job,"requestDigest":outcome["requestDigest"]});native
+            state["productionReceipt"]=json!({"acquisitionJob":job,"requestDigest":outcome["requestDigest"]});
+            if let Some(pin)=outcome["e08LineageCommitment"].as_str(){
+                Digest::from_str(pin)?;
+                state["productionReceipt"]["e08LineageCommitment"]=json!(pin);
+            }
+            native
         }else{
             let profile=self.creator_profile(b)?;let operation=operative::field(&request,"operation")?;
             if profile["payload"]["data"]["portableProviderOperations"][derivative].as_array().is_none_or(|operations|!operations.iter().any(|entry|entry==operation))||

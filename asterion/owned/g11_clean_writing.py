@@ -224,7 +224,7 @@ def execute(runner, role, step, results, artifacts, deadline):
             origin=record.get("source")
             finish=results.get(origin.get("observedStep"),{}) if isinstance(origin,dict) else {}
             completed=finish.get("result")
-            g11_clean_identification.check_construction_partition(completed,operation,runner.budget)
+            g11_clean_identification.check_lineage(completed,results,operation,runner.budget,package_sha=physical.sha256)
             if completed.get("revision")!=revision or completed.get("namespace")!=namespace or completed.get("job")!=observed.get("job"):
                 _fail("Clean Identification lineage is not for the actual captured publication")
             capability=creator.operation_capabilities.get(operation["hostBinding"])

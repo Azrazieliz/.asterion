@@ -161,6 +161,113 @@ fn exact_creator_acquisition_handoff(state:&Value,creator:&Value,job:&str,b:&mut
     Ok(())
 }
 
+// The proposal compiler sees the actual selected sample observations. The
+// fitter can see additional bound original hashes in authenticated calibration
+// records. Both are tracked separately from every optimizer occurrence.
+fn e08_auxiliary_lineage(evidence:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let rows=evidence.as_array().filter(|rows|!rows.is_empty()&&rows.len()<=1024)
+        .ok_or("E_EVIDENCE: exact E08 proposal or fitting input roster")?;
+    let mut roots=BTreeSet::<String>::new();let mut groups=BTreeSet::<String>::new();let mut held=0u64;
+    let mut add=|value:&Value,root:bool,b:&mut Budget<'_>|->Result<()>{
+        let token=value.as_str().filter(|p|!p.is_empty()&&p.len()<=1024).ok_or("E_EVIDENCE: exact E08 auxiliary identity")?;
+        if root&&Digest::from_str(token)?.to_string()!=token{return Err("E_EVIDENCE: exact E08 auxiliary source root".into());}
+        b.charge(u64::try_from(token.len())?.div_ceil(16)+1,0)?;
+        let set=if root{&mut roots}else{&mut groups};
+        if !set.contains(token){
+            held=held.checked_add(u64::try_from(token.len())?+160).filter(|n|*n<=b.limits.memory_bytes/32)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact E08 auxiliary ledger")?;
+            set.insert(token.to_owned());
+        }
+        Ok(())
+    };
+    for row in rows{
+        b.branch()?;
+        add(&row["root"],true,b)?;
+        for v in row["groups"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact E08 auxiliary work roster")?{
+            add(v,false,b)?;
+        }
+        let provenance=&row["provenance"];let acquired=&provenance["nativeAcquisition"];
+        for v in acquired["sources"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: exact auxiliary original root provenance")?{
+            add(v,true,b)?;
+        }
+        for v in acquired["groups"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: exact auxiliary original group provenance")?{
+            add(v,false,b)?;
+        }
+        for list in row.get("evidenceRoots"){
+            for root in list.as_array().ok_or("E_TYPE: exact bound E08 original root roster")?{add(root,true,b)?;}
+        }
+        if let Some(bindings)=row.get("calibrationBindings"){
+            for binding in bindings.as_array().filter(|list|!list.is_empty()).ok_or("E_INTEGRITY: exact calibration binding roster")?{
+                b.branch()?;
+                if binding["independentReferenceVerified"]!=true{return Err("E_EVIDENCE: E08 calibration attachment lacks independent native binding".into());}
+                for root in binding["sourceRoots"].as_array().filter(|list|!list.is_empty()).ok_or("E_EVIDENCE: calibration original roots")?{
+                    add(root,true,b)?;
+                }
+                for group in binding["sourceGroups"].as_array().filter(|list|!list.is_empty()).ok_or("E_EVIDENCE: calibration original groups")?{
+                    add(group,false,b)?;
+                }
+            }
+        }
+    }
+    Ok(json!({"rows":rows.len(),"roots":roots,"groups":groups}))
+}
+fn e08_auxiliary_disjoint(aux:&Value,roots:&BTreeSet<String>,groups:&BTreeSet<String>,b:&mut Budget<'_>)->Result<u64>{
+    let count=aux["rows"].as_u64().filter(|n|*n>0).ok_or("E_EVIDENCE: exact E08 auxiliary evidence extent")?;
+    for (field,excluded) in [("roots",roots),("groups",groups)]{
+        for token in aux[field].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: exact E08 auxiliary cohort scope")?{
+            b.branch()?;
+            if excluded.contains(token.as_str().ok_or("E_EVIDENCE: exact E08 auxiliary member")?){
+                return Err("E_EVIDENCE: protected original or related work appears in acquired proposal or fitting evidence".into());
+            }
+        }
+    }
+    Ok(count)
+}
+fn e08_protected_cohorts(configuration:&Value,b:&mut Budget<'_>)->Result<(BTreeSet<String>,BTreeSet<String>)>{
+    let declared=configuration["protectedGroups"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=4096)
+        .ok_or("E_PERMISSION: bounded independently frozen acquired E08 exclusions")?;
+    let mut groups=BTreeSet::new();let mut roots=BTreeSet::new();let mut projected=0u64;
+    for value in declared{
+        let group=value.as_str().filter(|name|!name.is_empty()&&name.len()<=1024).ok_or("E_TYPE: exact protected E08 work")?;
+        b.charge(u64::try_from(group.len())?.div_ceil(16)+1,0)?;
+        projected=projected.checked_add(u64::try_from(group.len())?+256).filter(|n|*n<=b.limits.memory_bytes/32)
+            .ok_or("E_RESOURCE_EXHAUSTED: protected E08 work frontier")?;
+        if !groups.insert(group.to_owned()){return Err("E_EVIDENCE: repeated protected E08 work".into());}
+        if let Some(root)=group.strip_prefix("native-measurement-root:"){
+            if Digest::from_str(root)?.to_string()!=root{return Err("E_EVIDENCE: exact protected E08 original digest".into());}
+            roots.insert(root.to_owned());
+        }
+    }
+    if roots.is_empty()||roots.len()==groups.len(){return Err("E_EVIDENCE: exact independent E08 byte and work exclusions are both required".into());}
+    Ok((roots,groups))
+}
+
+pub(super) fn e08_acquisition_lineage_pin(state:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
+    if state["request"]["derivative"]!="E08"||state["consumedCorpus"].is_null(){return Ok(None);}
+    let acquired=&state["candidate"]["architectureAcquisition"];
+    let cp=&state["acquisitionCheckpoint"];
+    if state["phase"]!="complete"||acquired["nativeSteps"]!=cp["step"]||acquired["evidence"]!=cp["samples"]||
+        state["consumedCorpus"]["endStep"]!=cp["step"]||acquired["actualCompilerReceipt"].as_object().is_none(){
+        return Err("E_INTEGRITY: acquired E08 candidate is not bound to its exact optimizer and compiler checkpoint".into());
+    }
+    let proposal=&state["initialEvidenceBindings"];
+    let fit=&state["e08FittingLineage"];
+    let mut measure=1024u64;
+    for value in [proposal,fit,&acquired["actualCompilerReceipt"]]{
+        b.branch()?;
+        measure=measure.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
+            .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: acquired E08 proof workspace")?;
+    }
+    b.charge(measure.checked_mul(4).ok_or("E_LIMIT: E08 construction cohort pin work")?,0)?;
+    let request=operative::digest("native-e08-acquired-proposal-selection",proposal)?;
+    let compiler=operative::digest("native-e08-acquired-compiler",&acquired["actualCompilerReceipt"])?;
+    Ok(Some(operative::digest("native-e08-acquired-construction-proof",&json!({
+        "job":state["id"],"scope":state["scope"],"sourceRevision":state["baseline"],"requestDigest":state["requestDigest"],
+        "namespace":state["request"]["namespace"],"consumedCorpus":state["consumedCorpus"],"samples":cp["samples"],
+        "recipe":cp["recipe"],"steps":cp["step"],"proposalSelection":request,
+        "fitting":fit,"compiler":compiler}))?))
+}
+
 fn admitted_portable_corpus_candidate(state:&Value)->Result<()>{
     let request=&state["request"];let native=&state["candidate"];let closure=&native["architectureAcquisition"];
     if state["phase"]!="complete"||native["portableClosure"]!=true||
@@ -999,6 +1106,69 @@ impl NativeSession{
         })
     }
 
+    /// Reopen the private signed work behind the actual published Creator job.
+    /// No raw sources, per-occurrence membership, or truth labels leave the work.
+    pub(in crate::native_session) fn creator_e08_acquired_evidence(&self,creator:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let job=operative::field(&creator["request"],"acquisitionJob")?;
+        let configuration=self.corpus_configuration()?;
+        let work=Work::open(&configuration,job,false)?;
+        let state=work.load(self.source.namespace(),&self.trust,b)?.ok_or("E_EVIDENCE: signed acquired E08 job is unavailable")?;
+        if state["schema"]!="asterion.native-corpus-acquisition/1"||state["id"]!=job||state["request"]["derivative"]!="E08"||
+            state["baseline"]!=self.source.revision()||state["scope"]!=authority_scope(&configuration)?{
+            return Err("E_REBASE_REQUIRED: acquired E08 evidence requires its exact signed and scoped work".into());
+        }
+        let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(&configuration,b.limits.memory_bytes,0)?)
+            .ok_or("E_LIMIT: acquired E08 membership workspace")?;
+        let _held=self.reserve_external(retained)?;
+        let available=b.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: acquired E08 proof workspace")?;
+        b.with_memory_cap(available,|b|{
+            exact_creator_acquisition_handoff(&state,creator,job,b)?;
+            admitted_portable_corpus_candidate(&state)?;
+            let pin=e08_acquisition_lineage_pin(&state,b)?.ok_or("E_EVIDENCE: no signed acquired E08 consumption proof")?;
+            if creator["productionReceipt"]["e08LineageCommitment"]!=pin{
+                return Err("E_INTEGRITY: acquired E08 proof does not match the actual Creator publication input".into());
+            }
+            let (roots,groups)=e08_protected_cohorts(&configuration,b)?;
+            let proposal=e08_auxiliary_lineage(&state["evidence"],b)?;
+            let request=state["request"]["evidence"].as_array().ok_or("E_INTEGRITY: exact E08 proposal requests")?;
+            let bindings=state["initialEvidenceBindings"].as_array().filter(|rows|rows.len()==request.len())
+                .ok_or("E_INTEGRITY: exact signed E08 proposal source bindings")?;
+            let rows=state["evidence"].as_array().filter(|rows|rows.len()==bindings.len()).ok_or("E_INTEGRITY: exact bound E08 proposal inputs")?;
+            for ((selection,binding),row) in request.iter().zip(bindings).zip(rows){
+                b.branch()?;
+                let actual=&row["provenance"]["nativeAcquisition"];
+                if selection["corpus"]!=binding["corpus"]||selection["ordinal"]!=binding["ordinal"]||
+                    binding["sampleDigest"]!=row["root"]||binding["observedRoots"]!=actual["sources"]||actual["partition"]!="construction"||
+                    actual["ordinal"]!=binding["ordinal"]||actual["corpus"]!=state["proposalCorpora"][operative::field(selection,"corpus")?]{
+                    return Err("E_INTEGRITY: acquired E08 proposal row is not its exact authorized original occurrence".into());
+                }
+            }
+            let proposal_rows=e08_auxiliary_disjoint(&proposal,&roots,&groups,b)?;
+            let fit=&state["e08FittingLineage"];
+            let fit_rows=if state["fitting"].is_object(){
+                if fit["schema"]!="asterion.e08-fit-input-lineage/1"||fit["receipt"]!=state["fittingReceipt"]||
+                    fit["outputRoots"]!=state["fitting"]["evidence"]{
+                    return Err("E_INTEGRITY: missing exact separately consumed E08 fitter inputs".into());
+                }
+                e08_auxiliary_disjoint(&fit["inputs"],&roots,&groups,b)?
+            }else{
+                if fit["schema"]!="asterion.e08-fit-input-lineage/1"||fit["notUsed"]!=true||!state["fittingReceipt"].is_null(){
+                    return Err("E_EVIDENCE: no signed E08 fitting decision".into());
+                }
+                0
+            };
+            let mut cohort=consumption::verify_disjoint(self,&work,&state,&roots,&groups,b)?;
+            cohort["sampleBankCommitment"]=state["acquisitionCheckpoint"]["samples"].clone();
+            cohort["schedulerCommitment"]=state["acquisitionCheckpoint"]["recipe"].clone();
+            Ok(json!({"schema":"asterion.e08-acquired-construction-lineage/1","job":creator["id"],
+                "namespace":creator["publication"]["namespace"],"revision":creator["publication"]["revision"],
+                "publicationSha256":creator["publication"]["sha256"],"acquisitionJob":job,
+                "acquisitionRequestDigest":state["requestDigest"],"constructionCommitment":pin,
+                "protectedGroups":groups,"cohort":cohort,"auxiliary":{"proposalRows":proposal_rows,"fittingRows":fit_rows}}))
+        })
+    }
+
     /// Private semantic check for an opaque opening-host Creator action.
     /// No job locator, objective, digest or opening grant is added to the
     /// outward acquisition or Creator form payload.
@@ -1341,6 +1511,14 @@ impl NativeSession{
                     fit["pending"]=json!({"reason":"registered Character originals did not construct a unique supported metric reconstruction",
                         "uncertainty":fit["fitting"]["uncertainty"]});
                 }
+                if derivative=="E08"{
+                    // Capture the actual post-enrollment fitting inputs before
+                    // the private temporary fitter state is discarded.
+                    state["e08FittingLineage"]=if fit["fitting"].is_object(){
+                        json!({"schema":"asterion.e08-fit-input-lineage/1","inputs":e08_auxiliary_lineage(&fit["sourceEvidence"],b)?,
+                            "outputRoots":fit["fitting"]["evidence"],"receipt":fit["fittingReceipt"]})
+                    }else{json!({"schema":"asterion.e08-fit-input-lineage/1","notUsed":true})};
+                }
                 if derivative=="K06"{state["evidence"]=actual_evidence;}
                 state["fitting"]=fit["fitting"].clone();state["fittingReceipt"]=fit["fittingReceipt"].clone();
                 state["pending"]=fit["pending"].clone();state["phase"]=fit["phase"].clone();
@@ -1364,6 +1542,19 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn acquired_e08_auxiliary_check_cannot_hide_calibration_source_roots_or_shared_works(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&c);
+        let sample="aa".repeat(32);let original="bb".repeat(32);let companion="cc".repeat(32);
+        let evidence=json!([{"root":sample,"groups":["main-work"],"provenance":{"nativeAcquisition":{"sources":[sample,original],"groups":["main-work"]}},
+            "calibrationBindings":[{"independentReferenceVerified":true,"sourceRoots":[companion],"sourceGroups":["same-scene"]}]}]);
+        let projection=e08_auxiliary_lineage(&evidence,&mut b).unwrap();
+        assert_eq!(e08_auxiliary_disjoint(&projection,&BTreeSet::new(),&BTreeSet::new(),&mut b).unwrap(),1);
+        assert!(e08_auxiliary_disjoint(&projection,&BTreeSet::from([companion]),&BTreeSet::new(),&mut b).is_err());
+        assert!(e08_auxiliary_disjoint(&projection,&BTreeSet::new(),&BTreeSet::from([String::from("same-scene")]),&mut b).is_err());
+        let mut malformed=evidence;
+        malformed[0]["calibrationBindings"][0]["independentReferenceVerified"]=json!(false);
+        assert!(e08_auxiliary_lineage(&malformed,&mut b).is_err());
+    }
     #[test]fn acquired_creator_publication_cannot_drift_to_a_different_completed_job_or_objective(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let digest="ab".repeat(32);

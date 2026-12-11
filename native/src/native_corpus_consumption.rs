@@ -88,10 +88,10 @@ fn exact_hex(value:&Value,key:&str)->Result<()>{
 }
 
 fn checkpoint_commitment(session:&NativeSession,checkpoint:&Value,b:&mut Budget<'_>)->Result<String>{
-    let extent=crate::native_program::value_bytes(checkpoint,b.limits.memory_bytes,0)?;
-    let _scratch=session.reserve_external(extent.checked_mul(3).ok_or("E_LIMIT: numerical checkpoint commitment workspace")?)?;
-    b.charge(extent.checked_mul(4).ok_or("E_LIMIT: numerical checkpoint commitment work")?,0)?;
-    operative::digest("native-consumed-corpus-checkpoint",checkpoint)
+    let scratch=operative::canonical_scratch(checkpoint,&mut |work|b.charge(work,0))?;
+    if scratch>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: numerical checkpoint commitment workspace".into());}
+    let _scratch=session.reserve_external(scratch)?;
+    operative::digest_metered("native-consumed-corpus-checkpoint",checkpoint,&mut |work|b.charge(work,0))
 }
 
 fn read_page(session:&NativeSession,work:&Work,state:&Value,reference:&Value,b:&mut Budget<'_>)->Result<(Value,memory::Reservation)>{
@@ -215,7 +215,6 @@ pub(super) fn stage(session:&NativeSession,work:&Work,state:&Value,recipe:&Value
 /// separately exclude topology-proposal and reconstruction-only inputs.
 /// Distinct original samples that share an independently frozen work group
 /// are not independent; check both the byte roots and the work groups.
-#[allow(dead_code)] // Installed only when the independent acquired-E08 handoff is connected.
 pub(super) fn verify_disjoint(session:&NativeSession,work:&Work,state:&Value,roots:&BTreeSet<String>,
     groups:&BTreeSet<String>,b:&mut Budget<'_>)->Result<Value>{
     let head=&state["consumedCorpus"];let checkpoint=&state["acquisitionCheckpoint"];

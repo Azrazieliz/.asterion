@@ -517,6 +517,7 @@ impl NativeSession{
             "constructionObjective":state["request"]["constructionObjective"],"requestDigest":state["requestDigest"],
             "initialEvidenceBindings":state["initialEvidenceBindings"],
             "state":"unaccepted-native-closure","canonicalWrite":false,"acquisitionPerformed":true,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
+        if let Some(pin)=e08_acquisition_lineage_pin(state,b)?{result["e08LineageCommitment"]=json!(pin);}
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
 }

@@ -40,7 +40,8 @@ def validate_step(step, capture, producer):
             or step["created"] != {"observedStep": capture, "pointer": ""}):
         _fail("Clean Identification selects only the independently captured Creator output")
     scope = step["identification"]
-    if (not isinstance(scope, dict) or set(scope) != {"operation", "hostBinding", "seed", "source", "grid", "maximumGridPixels", "maximumSubjects", "maximumFamilies"}
+    fields = {"operation", "hostBinding", "seed", "source", "grid", "maximumGridPixels", "maximumSubjects", "maximumFamilies"}
+    if (not isinstance(scope, dict) or set(scope) not in (fields, fields | {"acquiredLineage"})
             or not isinstance(scope["operation"], str)
             or re.fullmatch(r"produce/[A-Za-z0-9_.-]{1,160}", scope["operation"]) is None
             or not _label(scope["hostBinding"]) or type(scope["seed"]) is not int
@@ -50,6 +51,11 @@ def validate_step(step, capture, producer):
             or type(scope["maximumSubjects"]) is not int or not 1 <= scope["maximumSubjects"] <= 32
             or type(scope["maximumFamilies"]) is not int or not 1 <= scope["maximumFamilies"] <= 4096):
         _fail("Clean E08 requires a bounded ordinary learned operation and a frozen mask grid")
+    if "acquiredLineage" in scope:
+        binding = scope["acquiredLineage"]
+        if (not isinstance(binding, dict) or set(binding) != {"step", "hostBinding"}
+                or not all(_label(value) for value in binding.values())):
+            _fail("Acquired E08 requires a separately granted native evidence observation")
     source = scope["source"]
     if (not isinstance(source, dict) or set(source) != {"filename", "size", "sha256", "extent", "maximumBytes", "maximumPixels", "workGroups"}
             or not _label(source["filename"]) or "/" in source["filename"] or not _sha(source["sha256"])
@@ -65,16 +71,23 @@ def validate_step(step, capture, producer):
 
 def validate_truth(truth, frozen, scope):
     sealed = truth.get(TRUTH) if isinstance(truth, dict) else None
-    if (not isinstance(sealed, dict) or set(sealed) != {"evidence", "originalSha256", "constructionOriginals",
+    lineage = "acquiredConstruction" if "acquiredLineage" in scope else "constructionOriginals"
+    if (not isinstance(sealed, dict) or set(sealed) != {"evidence", "originalSha256", lineage,
                 "subjects", "excludedImageSupport", "familyOrders", "minimumIoU", "heldOutWorkGroups"}
             or not frozen.get("evidence") or sealed["evidence"] != frozen["evidence"]
             or sealed["originalSha256"] != scope["source"]["sha256"]
             or sealed["heldOutWorkGroups"] != scope["source"]["workGroups"]):
         _fail("Identification requires independent support tied to the exact held-out original")
-    seen, subjects, orders, threshold = (sealed[key] for key in ("constructionOriginals", "subjects", "familyOrders", "minimumIoU"))
-    if (not isinstance(seen, list) or not seen or len(seen) > 65536 or not all(_sha(value) for value in seen)
-            or len(set(seen)) != len(seen) or sealed["originalSha256"] in seen
-            or not isinstance(subjects, list) or not 0 < len(subjects) <= scope["maximumSubjects"]
+    seen, subjects, orders, threshold = (sealed[key] for key in (lineage, "subjects", "familyOrders", "minimumIoU"))
+    if lineage == "acquiredConstruction":
+        if (not isinstance(seen, dict) or set(seen) !=
+                {"acquisitionRequestDigest", "sampleBankCommitment", "schedulerCommitment"}
+                or not all(_sha(value) for value in seen.values())):
+            _fail("Acquired E08 requires independently frozen acquisition request, sampler and scheduler pins")
+    elif (not isinstance(seen, list) or not seen or len(seen) > 65536 or not all(_sha(value) for value in seen)
+            or len(set(seen)) != len(seen) or sealed["originalSha256"] in seen):
+        _fail("Direct E08 needs a separately frozen construction partition")
+    if (not isinstance(subjects, list) or not 0 < len(subjects) <= scope["maximumSubjects"]
             or type(threshold) not in (int, float) or not .5 < threshold <= 1
             or not isinstance(orders, dict) or set(orders) != {"subject", "image"}):
         _fail("Clean E08 requires a separately frozen construction partition, blinded masks and ordered cue authority")
@@ -122,6 +135,62 @@ def check_construction_partition(finish, scope, budget, expected=None):
             or (expected is not None and roots != set(expected["constructionOriginals"]))):
         _fail("Actual Creator roots or source-work groups contradict the independently frozen holdout")
     return receipt
+
+
+def acquired_request(binding, job, namespace, revision):
+    return {"method": "nativeCreator", "operation": "acquiredConstructionEvidence",
+            "hostBinding": binding["hostBinding"], "job": job, "namespace": namespace, "revision": revision}
+
+
+def check_acquired_partition(finish, record, scope, budget, expected=None, acquisition_job=None, package_sha=None):
+    """Match the native observation for the created revision, never prospective rows."""
+    binding, source = scope["acquiredLineage"], scope["source"]
+    receipt = record.get("result") if isinstance(record, dict) else None
+    observation = record.get("observation") if isinstance(record, dict) else None
+    if (not isinstance(finish, dict) or finish.get("protocol") != "asterion.native-creator/1"
+            or finish.get("phase") != "complete" or finish.get("derivative") != "E08"
+            or finish.get("status") != "independently_admitted_native_file" or finish.get("published") is not True
+            or not _sha(finish.get("revision"))
+            or not isinstance(receipt, dict) or receipt.get("schema") != "asterion.e08-acquired-construction-lineage/1"
+            or any(receipt.get(key) != finish.get(key) for key in ("job", "namespace", "revision"))
+            or not _sha(receipt.get("publicationSha256")) or receipt["publicationSha256"] != package_sha
+            or not _sha(receipt.get("constructionCommitment"))
+            or not _label(receipt.get("acquisitionJob")) or not _sha(receipt.get("acquisitionRequestDigest"))
+            or (acquisition_job is not None and receipt["acquisitionJob"] != acquisition_job)
+            or not isinstance(observation, dict) or observation.get("operation") != "nativeCreator"
+            or observation.get("nativeOperation") != "acquiredConstructionEvidence"
+            or observation.get("hostBinding") != binding["hostBinding"]
+            or observation.get("requestDigest") != digest(acquired_request(binding, finish["job"], finish["namespace"], finish["revision"]))):
+        _fail("Acquired E08 needs exact signed cohort observation for the captured Creator revision")
+    groups, cohort, auxiliary = (receipt.get(key) for key in ("protectedGroups", "cohort", "auxiliary"))
+    if (not isinstance(groups, list) or not 0 < len(groups) <= 4096
+            or any(not isinstance(group, str) or not 0 < len(group.encode("utf-8")) <= 1024 for group in groups)
+            or len(set(groups)) != len(groups)
+            or not isinstance(auxiliary, dict) or set(auxiliary) != {"proposalRows", "fittingRows"}
+            or any(type(n) is not int or not 0 <= n < 2**64 for n in auxiliary.values())
+            or not isinstance(cohort, dict) or cohort.get("schema") != "asterion.consumed-corpus-independence/1"
+            or not all(_sha(cohort.get(key)) for key in ("root", "checkpointDigest", "sampleBankCommitment", "schedulerCommitment"))
+            or type(cohort.get("steps")) is not int or not 0 < cohort["steps"] < 2**64
+            or type(cohort.get("verifiedPages")) is not int or not 0 < cohort["verifiedPages"] <= cohort["steps"]):
+        _fail("Acquired E08 is missing complete optimizer membership and protected roots")
+    budget.charge(work=len(groups) + sum(len(group) for group in groups))
+    if observation.get("resultDigest") != digest(receipt):
+        _fail("Retained acquisition observation changed after native inspection")
+    if not (set(source["workGroups"]) | {"native-measurement-root:" + source["sha256"]}) <= set(groups):
+        _fail("Acquired E08 did not independently protect the exact held-out byte root and work groups")
+    if expected is not None:
+        enrolled = expected["acquiredConstruction"]
+        if (receipt["acquisitionRequestDigest"] != enrolled["acquisitionRequestDigest"]
+                or any(cohort[key] != enrolled[key] for key in ("sampleBankCommitment", "schedulerCommitment"))):
+            _fail("Acquired E08 consumed lineage differs from the independently frozen acquisition")
+    return receipt
+
+
+def check_lineage(finish, records, scope, budget, expected=None, acquisition_job=None, package_sha=None):
+    if "acquiredLineage" in scope:
+        return check_acquired_partition(finish, records.get(scope["acquiredLineage"]["step"]),
+                                        scope, budget, expected, acquisition_job, package_sha)
+    return check_construction_partition(finish, scope, budget, expected)
 
 
 def _import(scope):
@@ -325,9 +394,10 @@ def execute_identification(runner, child_file, scope, deadline, artifacts):
 def observe_retained(outcome, route, budget):
     scope, truth = route["identification"], route["identificationTruth"]
     steps = outcome.native_state.get("steps", {})
-    check_construction_partition(steps.get(route["finish"], {}).get("result"), scope, budget, expected=truth)
     row = steps.get(route["clean"], {})
     created = steps.get(route["capture"], {}).get("result", {})
+    check_lineage(steps.get(route["finish"], {}).get("result"), steps, scope, budget,
+                  expected=truth, acquisition_job=route.get("acquisitionJob"), package_sha=created.get("sha256"))
     result, proof = row.get("result", {}), row.get("observation", {})
     actual, receipts = result.get("identificationObservation"), proof.get("invocations")
     revision, namespace = result.get("revision"), result.get("namespace")
