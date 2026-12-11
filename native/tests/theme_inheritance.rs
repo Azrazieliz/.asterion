@@ -174,7 +174,7 @@ fn parameter_only_refinement_inherits_an_admissible_alternative(){
 fn d27_signed_shared_theme_narrowing_cannot_publish_half_resolved_versions()->asterion_store::Result<()>{
     use asterion_store::{
         native_session::{native_value,PackageSnapshot},
-        native_transactions::publish_local,
+        native_transactions::{self,publish_local,publish_local_witnessed_bounded},
         neutral::{self,cbor,ChunkKind,container::{Writer,Reader,ReadLimits},
             identity::{AuthorityScope,DependencyClass,Digest,Export,Genesis,NamespaceId,Profile,
                 RevisionManifest,SemanticId,SignedManifest,TrustedKeys},merkle::MerkleMap},
@@ -263,5 +263,65 @@ fn d27_signed_shared_theme_narrowing_cannot_publish_half_resolved_versions()->as
     assert_eq!(read(repaired,"one")?["rules"]["light"]["parameters"]["ratio"],2.5);
     assert_eq!(read(repaired,"two")?["rules"]["light"]["parameters"]["ratio"],3.0);
     assert_eq!(read(initial,"two")?["rules"]["light"]["parameters"]["ratio"],3.5);
+
+    let coherent_request=|head:&asterion_store::operative::transactions::HeadVector|->asterion_store::Result<Value>{
+        let id=head.transaction.as_deref().ok_or("Theme publication transaction identity")?;
+        let path=root.path().join("publication");
+        let files=BTreeMap::from([(owner_text.clone(),package.clone())]);
+        let key_hex=key.verifying_key().to_bytes().iter().map(|value|format!("{value:02x}")).collect::<String>();
+        let keys=BTreeMap::from([(owner_text.clone(),vec![key_hex])]);
+        Ok(json!({"operation":"coherentState","journal":path,"participant":"D27","files":files,
+            "trustedKeys":keys,"coordinators":[owner_text],"transaction":id,"coordinatorJournal":path,
+            "budget":Limits{work:600_000_000,..Limits::default()},
+            "participants":{"D27":{"journal":path,"files":files}}}))
+    };
+    let mut repaired_request=coherent_request(&finished)?;
+    let repaired_current=native_transactions::request(&repaired_request,&cancel)?;
+    assert_eq!(repaired_current["status"],"coherent_current");
+    assert_eq!(repaired_current["heads"][&owner_text],repaired.to_string());
+    let repaired_digest=repaired_current["commonDecisionDigest"].clone();
+
+    let denied=publish(initial).err().ok_or("old Theme package head was repointed directly")?;
+    assert!(denied.to_string().contains("exact published head"));
+    assert_eq!(journal.current()?,finished);
+    // Retain every original operative root and add a fresh signed revision
+    // above the actual current head. No historical manifest is overwritten.
+    let mut restored=root_manifest;
+    restored.parents=vec![repaired,initial];
+    let mut writer=Writer::append(&package,ReadLimits::default(),repaired,|row|trust.authorize(row))?;
+    let signed=SignedManifest::sign(restored,AuthorityScope::publication(owner,0),&key)?;
+    let rollback=signed.manifest.digest()?;
+    writer.commit(signed,|row|trust.authorize(row),&cancel)?;drop(writer);
+    assert_ne!(rollback,repaired);assert_ne!(rollback,initial);
+
+    let submit_rollback=|ancestor:Digest|->asterion_store::Result<_>{
+        let mut budget=Budget::new(Limits{work:600_000_000,..Limits::default()},&cancel);
+        let path=BTreeMap::from([(owner_text.clone(),vec![repaired.to_string(),ancestor.to_string()])]);
+        publish_local_witnessed_bounded(&journal,"D27",journal.current()?,&owner_text,&rollback.to_string(),
+            BTreeMap::from([(owner_text.clone(),package.clone())]),trust.clone(),&key,
+            BTreeSet::from([profile.to_string()]),BTreeSet::new(),BTreeSet::new(),
+            vec![json!({"op":"eq","left":{"path":"/nativeRollback/verifiedPaths"},"right":{"literal":path}})],&mut budget)
+    };
+    // Physical storage ancestry is not published semantic ancestry.
+    let denied=submit_rollback(unresolved).err().ok_or("non-ancestor Theme stage incorrectly admitted as rollback source")?;
+    assert!(denied.to_string().contains("not a retained signed ancestry"));
+    assert_eq!(journal.current()?,finished);
+    let restored=submit_rollback(initial)?;
+    assert_eq!(restored.epoch,finished.epoch+1);
+    let verified=native_transactions::request(&coherent_request(&restored)?,&cancel)?;
+    assert_eq!(verified["heads"][&owner_text],rollback.to_string());
+    assert_eq!(verified["participants"]["D27"]["rollback"]["verifiedPaths"][&owner_text],
+        json!([repaired.to_string(),initial.to_string()]));
+    assert_eq!(read(rollback,"one")?["rules"]["light"]["parameters"]["ratio"],2.5);
+    assert_eq!(read(rollback,"two")?["rules"]["light"]["parameters"]["ratio"],3.5);
+
+    // Independent historical replay still selects the exact earlier decision
+    // and both version values, rather than relabeling the restored head.
+    repaired_request["operation"]=json!("coherentHistorical");
+    repaired_request["commonDecisionDigest"]=repaired_digest;
+    let historic=native_transactions::request(&repaired_request,&cancel)?;
+    assert_eq!(historic["status"],"coherent_historical");
+    assert_eq!(historic["heads"][&owner_text],repaired.to_string());
+    assert_eq!(read(repaired,"two")?["rules"]["light"]["parameters"]["ratio"],3.0);
     Ok(())
 }
