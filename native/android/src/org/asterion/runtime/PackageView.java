@@ -34,6 +34,8 @@ public final class PackageView extends View implements AutoCloseable {
     public interface FrameObserver {
         void drawn(long generation,String nativeState,String nativeTree,String audioState,int width,int height);
         void failed(String reason);
+        /** Real retained-slot sink counters, separate from the main view's transport. */
+        default void retainedWaveformPlayback(String actualCounters) {}
     }
     private final NativePackage file;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -1073,7 +1075,8 @@ public final class PackageView extends View implements AutoCloseable {
             resultPane=new NativeResultPane(getContext(),file,worker,this::taskError,
                 (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);},inputPicker,
                 ()->{resultPane=null;if(!closed)refresh();},textPane::show,
-                (variation,previous)->showTask(variation,true,previous),this::showTaskOutputs,this::editTask,value->showCreator(value,true));
+                (variation,previous)->showTask(variation,true,previous),this::showTaskOutputs,this::editTask,value->showCreator(value,true),
+                observed->{if(!closed&&frameObserver!=null)frameObserver.retainedWaveformPlayback(observed.toString());});
             resultPane.open(output,this::prepareNativeSceneSave);
         }catch(Exception e){if(resultPane!=null)resultPane.close();resultPane=null;taskError(e);}
     }

@@ -40,7 +40,7 @@ final class NativeResultPane {
     private final java.util.function.Consumer<JSONObject> openText;
     private final java.util.function.BiConsumer<JSONObject,JSONObject> startVariation;
     private final java.util.function.Consumer<JSONObject> openCorrection;
-    private final java.util.function.Consumer<JSONObject> openAudioForm,openPromotion;
+    private final java.util.function.Consumer<JSONObject> openAudioForm,openPromotion,observeRetainedAudio;
     private JSONObject currentOutput;
     private JSONObject exactResult(JSONObject handle){
         try{return retainedResults.get(key(handle,"object"));}catch(Exception e){return null;}
@@ -54,8 +54,8 @@ final class NativeResultPane {
     private boolean compareVisible=false;
 
     NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,PackageView.InputPicker inputPicker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText,
-                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection,java.util.function.Consumer<JSONObject> openAudioForm,java.util.function.Consumer<JSONObject> openPromotion){
-        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.inputPicker=inputPicker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;this.openAudioForm=openAudioForm;this.openPromotion=openPromotion;
+                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection,java.util.function.Consumer<JSONObject> openAudioForm,java.util.function.Consumer<JSONObject> openPromotion,java.util.function.Consumer<JSONObject> observeRetainedAudio){
+        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.inputPicker=inputPicker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;this.openAudioForm=openAudioForm;this.openPromotion=openPromotion;this.observeRetainedAudio=observeRetainedAudio;
     }
     private static JSONObject pin(JSONObject h,String method)throws Exception{
         JSONObject q=new JSONObject().put("method",method).put("namespace",h.getString("namespace"))
@@ -345,7 +345,7 @@ final class NativeResultPane {
         if(!open||!compareVisible||linked==null||!linked.isChecked()||slots.size()!=2||!source.playable){done.run();return;}
         Slot peer=slots.get(0)==source?slots.get(1):slots.get(0);
         if(peer.presentation==null||!peer.playable||peer.duration<=0||peer==playing){done.run();return;}
-        peer.position=Math.max(0,Math.min(peer.duration-1,source.position));peer.updateClock();
+        peer.nextWaveOrigin=null;peer.position=Math.max(0,Math.min(peer.duration-1,source.position));peer.updateClock();
         if(peer.audible){done.run();return;}
         peer.draw(false,done);
     }
@@ -401,6 +401,8 @@ final class NativeResultPane {
         final TextView audioSource=new TextView(context),waveLabel=new TextView(context),binLabel=new TextView(context),binEvidence=new TextView(context);
         final Spinner waveformBin=new Spinner(context);
         int waveformRate;
+        String waveformResource;
+        AudioTransport.WaveformOrigin nextWaveOrigin;
         final Button seekBin=action("Seek to selected waveform bin",()->seekWaveBin(waveformBin.getSelectedItemPosition()));
         final Button inspectAudio=action("Inspect audio structure",()->audioPage("panels",0));
         final Button mix=action("Listen to complete result",()->restoreMix());
@@ -560,7 +562,7 @@ final class NativeResultPane {
             AudioTransport old=transport;transport=null;if(old!=null)worker.execute(old::close);
         }
         void pauseTimelineSeek(){
-            pause();phraseRange=null;if(presentation!=null)generation++;
+            pause();phraseRange=null;nextWaveOrigin=null;if(presentation!=null)generation++;
             // Scrubbing either side owns the next linked elapsed time. Stop an
             // existing peer clock so it cannot overwrite the user's new frame.
             if(compareVisible&&linked!=null&&linked.isChecked()&&slots.size()==2){
@@ -577,7 +579,7 @@ final class NativeResultPane {
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");pickedMaterial.setVisibility(View.GONE);orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
-            audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
+            audioHandle=null;nextWaveOrigin=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
                 JSONObject info=new JSONObject(file.request(pin(handle,"resultPresentation").put("object",handle.getString("object")).toString()));
@@ -672,9 +674,9 @@ final class NativeResultPane {
             if(!open||!playable||duration<=0)return;
             if(playing==this){pause();return;}
             if(playing!=null)playing.pause();
-            if(position>=duration-1)position=0;
+            if(position>=duration-1&&nextWaveOrigin==null)position=0;
             playing=this;play.setText("Pause");anchorTime=SystemClock.elapsedRealtime();anchorPosition=position;
-            if(audible)transport=new AudioTransport(file,audioHandle==null?currentHandle:audioHandle);
+            if(audible){transport=new AudioTransport(file,audioHandle==null?currentHandle:audioHandle,nextWaveOrigin);nextWaveOrigin=null;}
             pump();
         }
         void pump(){
@@ -688,8 +690,9 @@ final class NativeResultPane {
             final int g=generation;final AudioTransport audio=transport;final long at=position;final JSONObject range=phraseRange;final boolean repeat=loop.isChecked()||range!=null;
             worker.execute(()->{try{
                 int tick=audio.advance((int)Math.min(Integer.MAX_VALUE,at/50),true,repeat,at,range);
-                boolean finished=audio.finished();
+                boolean finished=audio.finished();JSONObject witness=audio.waveformPlaybackObservation();
                 ui.post(()->{if(!open||playing!=this||g!=generation)return;
+                    if(witness!=null)observeRetainedAudio.accept(witness);
                     position=finished?duration-1:Math.min(duration-1,Math.max(0,(long)tick*50));updateClock();
                     if(finished){pause();syncPeer(this,()->{});return;}
                     syncPeer(this,()->{if(open&&playing==this&&g==generation)ui.postDelayed(next,30);});
@@ -701,7 +704,7 @@ final class NativeResultPane {
             binLabel.setVisibility(visibility);waveformBin.setVisibility(visibility);binEvidence.setVisibility(visibility);seekBin.setVisibility(visibility);
         }
         void resetWave(){
-            wave.ticket++;waveButton.setEnabled(true);waveStart=-1;waveEnd=0;waveformRate=0;wave.rows.clear();
+            wave.ticket++;waveButton.setEnabled(true);waveStart=-1;waveEnd=0;waveformRate=0;waveformResource=null;wave.rows.clear();
             waveformBin.setAdapter(null);binEvidence.setText("");waveControls(false);
             waveLabel.setText("Read a waveform window to inspect actual retained samples.");wave.invalidate();
         }
@@ -718,13 +721,16 @@ final class NativeResultPane {
             binEvidence.setText(report.toString());seekBin.setEnabled(true);
         }
         void seekWaveBin(int index){
-            if(!open||!audible||duration<=0||waveformRate<=0||index<0||index>=wave.rows.size())return;
-            pauseTimelineSeek();position=Math.max(0,Math.min(duration-1,wave.rows.get(index).optLong("startFrame")*1000/waveformRate));
-            updateClock();draw();
+            if(!open||!audible||audioHandle==null||duration<=0||waveformRate<=0||index<0||index>=wave.rows.size())return;
+            try{
+                AudioTransport.WaveformOrigin selected=new AudioTransport.WaveformOrigin(audioHandle,waveformResource,wave.rows.get(index),waveformRate);
+                pauseTimelineSeek();nextWaveOrigin=selected;position=Math.max(0,Math.min(duration-1,selected.first*1000/waveformRate));
+                updateClock();draw();
+            }catch(Exception error){failure.report(error);}
         }
         void restoreMix(){
             if(!audible||currentHandle==null)return;pause();
-            audioHandle=currentHandle;duration=mixDuration;position=0;phraseRange=null;mix.setEnabled(false);
+            audioHandle=currentHandle;duration=mixDuration;position=0;phraseRange=null;nextWaveOrigin=null;mix.setEnabled(false);
             audioSource.setText("Complete retained audio");resetWave();updateClock();
         }
         void loadWave(){
@@ -769,9 +775,9 @@ final class NativeResultPane {
                     long next=page.getLong("nextBin");if(next<=cursor||next!=rows.size()||next>=total)throw new IOException("E_INTEGRITY: waveform page cursor");cursor=next;
                 }while(rows.size()<192);
                 if(rows.size()!=total||nextFrame!=to)throw new IOException("E_INTEGRITY: incomplete waveform window");
-                final int confirmedRate=rate;final long first=from,last=to;
+                final int confirmedRate=rate;final long first=from,last=to;final String confirmedResource=resource;
                 ui.post(()->{if(open&&wave.ticket==token&&audioHandle==handle){
-                    wave.rows.addAll(rows);waveformRate=confirmedRate;waveStart=first*1000/confirmedRate;waveEnd=(last*1000+confirmedRate-1)/confirmedRate;
+                    wave.rows.addAll(rows);waveformRate=confirmedRate;waveformResource=confirmedResource;waveStart=first*1000/confirmedRate;waveEnd=(last*1000+confirmedRate-1)/confirmedRate;
                     waveLabel.setText(String.format(Locale.ROOT,"Actual PCM extrema · %.2f–%.2f s",first/(double)confirmedRate,last/(double)confirmedRate));
                     ArrayList<String> labels=new ArrayList<>();int active=0;
                     for(int i=0;i<rows.size();i++){
@@ -865,7 +871,7 @@ final class NativeResultPane {
                 JSONObject info=new JSONObject(file.request(pin(handle,"resultPresentation").put("object",handle.getString("object")).toString()));
                 if(!handle.getString("object").equals(info.getString("object"))||!handle.getString("revision").equals(info.getString("revision"))||!"audio".equals(info.optString("medium"))||!info.optBoolean("playable"))throw new IOException("E_INTEGRITY: independent playable component is unavailable");
                 long length=info.getLong("durationMs");if(length<=0)throw new IOException("E_RANGE: component duration");
-                ui.post(()->{if(open&&g==generation){audioHandle=handle;duration=length;position=row.optBoolean("sameTimeOrigin")?Math.min(previous,length-1):0;phraseRange=null;mix.setEnabled(true);audioSource.setText(row.optString("label")+" · independent retained component");resetWave();updateClock();toggle();}});
+                ui.post(()->{if(open&&g==generation){audioHandle=handle;duration=length;position=row.optBoolean("sameTimeOrigin")?Math.min(previous,length-1):0;phraseRange=null;nextWaveOrigin=null;mix.setEnabled(true);audioSource.setText(row.optString("label")+" · independent retained component");resetWave();updateClock();toggle();}});
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
         }
         void loopInterval(String panel,int index){

@@ -12,6 +12,7 @@ import org.json.JSONObject;
 final class AudioTransport implements AutoCloseable {
     private final NativePackage file;
     private final JSONObject pinned;
+    private final WaveformOrigin waveOrigin;
     private AudioTrack output;
     private ForeignMemory.Lease outputMemory,pendingMemory,loopMemory;
     private int rate, channels;
@@ -19,12 +20,27 @@ final class AudioTransport implements AutoCloseable {
     private long rangeStart,rangeEnd;
     private short[] pendingSamples;
     private short[] loopSamples;
-    private String sourceObject,sourceRevision;
+    private String sourceObject,sourceRevision,sourceResource;
+    private long pendingStart,firstSubmittedSourceFrame=-1;
     private int pendingOffset;
     private boolean checked;
-    private boolean finished;
+    private boolean finished,waveObserved;
+    /** Already verified PCM bin; this augments the existing exact source pin, not its rights. */
+    static final class WaveformOrigin{
+        final String namespace,revision,object,resource;
+        final int sampleRate,bin;
+        final long first,end;
+        WaveformOrigin(JSONObject handle,String resource,JSONObject measuredBin,int rate)throws Exception{
+            namespace=handle.getString("namespace");revision=handle.getString("revision");object=handle.getString("object");
+            this.resource=resource;sampleRate=rate;bin=measuredBin.getInt("index");
+            first=measuredBin.getLong("startFrame");end=measuredBin.getLong("endFrame");
+            if(resource==null||resource.isEmpty()||rate<=0||bin<0||first<0||end<=first)
+                throw new IOException("E_INTEGRITY: invalid verified waveform origin");
+        }
+    }
     AudioTransport(NativePackage file) { this(file,null); }
-    AudioTransport(NativePackage file,JSONObject pinned) { this.file=file;this.pinned=pinned; }
+    AudioTransport(NativePackage file,JSONObject pinned) { this(file,pinned,null); }
+    AudioTransport(NativePackage file,JSONObject pinned,WaveformOrigin waveOrigin) { this.file=file;this.pinned=pinned;this.waveOrigin=waveOrigin; }
     private String window(long start,int frames) throws Exception {
         if(pinned==null)return file.request("{\"method\":\"audio\",\"start\":"+start+",\"frames\":"+frames+"}");
         JSONObject request=new JSONObject().put("method","audio").put("object",pinned.getString("object"))
@@ -38,7 +54,7 @@ final class AudioTransport implements AutoCloseable {
     }
     private short[] decode(JSONObject packet,long start,int frames)throws Exception{
         if(packet.getInt("sampleRate")!=rate||packet.getInt("channels")!=channels||packet.getLong("lengthFrames")!=length||
-            packet.getLong("start")!=start||packet.getInt("frames")!=frames||!sourceObject.equals(packet.getString("object"))||!sourceRevision.equals(packet.getString("revision")))
+            packet.getLong("start")!=start||packet.getInt("frames")!=frames||!sourceObject.equals(packet.getString("object"))||!sourceRevision.equals(packet.getString("revision"))||!sourceResource.equals(packet.getString("resource")))
             throw new IOException("E_INTEGRITY: exact native audio window changed");
         JSONArray values=packet.getJSONArray("samples");if(values.length()!=Math.multiplyExact(frames,channels))throw new IOException("E_INTEGRITY: native audio window extent");
         short[] result=new short[values.length()];for(int i=0;i<result.length;i++){int sample=values.getInt(i);if(sample<Short.MIN_VALUE||sample>Short.MAX_VALUE)throw new IOException("E_INTEGRITY: PCM transport sample range");result[i]=(short)sample;}return result;
@@ -74,7 +90,7 @@ final class AudioTransport implements AutoCloseable {
                 }
                 pendingSamples=working;
             }else pendingSamples=readWindow(start,frames);
-            pendingMemory=reservation;reservation=null;pendingOffset=0;
+            pendingMemory=reservation;reservation=null;pendingOffset=0;pendingStart=start;
         } finally {if(reservation!=null)reservation.close();}
     }
     private void releasePending(){
@@ -98,6 +114,18 @@ final class AudioTransport implements AutoCloseable {
         }
         return value;
     }
+    JSONObject waveformPlaybackObservation() throws Exception{
+        if(waveOrigin==null||waveObserved||output==null||firstSubmittedSourceFrame<0)return null;
+        JSONObject actual=observation();
+        if(actual.getLong("playbackHeadFrames")<=0)return null;
+        if(firstSubmittedSourceFrame!=waveOrigin.first||origin!=waveOrigin.first)
+            throw new IOException("E_INTEGRITY: retained audio did not start at the selected PCM frame");
+        waveObserved=true;
+        return actual.put("schema","asterion.retained-waveform-seek/1")
+            .put("namespace",waveOrigin.namespace).put("revision",sourceRevision).put("object",sourceObject).put("resource",sourceResource)
+            .put("bin",waveOrigin.bin).put("selectedStartFrame",waveOrigin.first).put("selectedEndFrame",waveOrigin.end)
+            .put("firstSubmittedSourceFrame",firstSubmittedSourceFrame);
+    }
     int advance(int tick,boolean playing,boolean loop) throws Exception {return advance(tick,playing,loop,(long)tick*50);}
     int advance(int tick,boolean playing,boolean loop,long timeMs) throws Exception {
         return advance(tick,playing,loop,timeMs,null);
@@ -112,7 +140,11 @@ final class AudioTransport implements AutoCloseable {
             if(!"null".equals(descriptor)){
                 JSONObject m=new JSONObject(descriptor);
                 rate=m.getInt("sampleRate");channels=m.getInt("channels");length=m.getLong("lengthFrames");
-                sourceObject=m.getString("object");sourceRevision=m.getString("revision");
+                sourceObject=m.getString("object");sourceRevision=m.getString("revision");sourceResource=m.getString("resource");
+                if(waveOrigin!=null&&(pinned==null||!waveOrigin.namespace.equals(pinned.getString("namespace"))||
+                    !waveOrigin.object.equals(sourceObject)||!waveOrigin.revision.equals(sourceRevision)||
+                    !waveOrigin.resource.equals(sourceResource)||waveOrigin.sampleRate!=rate||waveOrigin.end>length||range!=null))
+                    throw new IOException("E_STALE: verified waveform origin differs from the actual retained PCM source");
                 if(length<=0||rate<=0||channels<1||channels>8)throw new IOException("E_CAPABILITY: Android conventional PCM playback");
                 rangeStart=0;rangeEnd=length;
                 if(range!=null&&m.getString("object").equals(range.optString("object"))){
@@ -141,7 +173,7 @@ final class AudioTransport implements AutoCloseable {
                 if(output.getState()!=AudioTrack.STATE_INITIALIZED)throw new IOException("E_CAPABILITY: audio device");
                 long actual=pcmBytes(output.getBufferCapacityInFrames(),channels);
                 if(actual>workspace)throw new IOException("E_RESOURCE_EXHAUSTED: Android audio track exceeds its admitted client capacity");
-                long requested=Math.multiplyExact(timeMs,rate)/1000;
+                long requested=waveOrigin==null?Math.multiplyExact(timeMs,rate)/1000:waveOrigin.first;
                 // A phrase request names an exact first sample; converting
                 // it through milliseconds may round immediately before it.
                 origin=requested<rangeStart||requested>=rangeEnd?rangeStart:requested;submitted=origin;output.play();
@@ -167,7 +199,9 @@ final class AudioTransport implements AutoCloseable {
             if(accepted==0)break;
             int completeBefore=pendingOffset/channels;
             pendingOffset+=accepted;
-            submitted+=pendingOffset/channels-completeBefore;
+            int complete=pendingOffset/channels-completeBefore;
+            if(complete>0&&firstSubmittedSourceFrame<0)firstSubmittedSourceFrame=pendingStart+completeBefore;
+            submitted+=complete;
             if(pendingOffset==pendingSamples.length)releasePending();
         }
         }
@@ -176,7 +210,7 @@ final class AudioTransport implements AutoCloseable {
     @Override public void close(){
         checked=false;finished=false;releasePending();
         loopSamples=null;if(loopMemory!=null){loopMemory.close();loopMemory=null;}
-        playbackEpoch=0;previousHead=0;
+        playbackEpoch=0;previousHead=0;firstSubmittedSourceFrame=-1;waveObserved=false;
         try{if(output!=null)output.release();}
         finally{output=null;if(outputMemory!=null){outputMemory.close();outputMemory=null;}}
     }

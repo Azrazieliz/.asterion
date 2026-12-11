@@ -39,7 +39,7 @@ import org.json.JSONObject;
  */
 public final class AndroidProductProbe implements AutoCloseable,PackageView.FrameObserver {
     private static final Set<String> READS=new HashSet<>(Arrays.asList("capabilities","inspect","viewState",
-        "derivativeDescribe","derivativeSelect","derivativeValidate","mediaInfo","nativeQuery","resourceInfo","nativeText"));
+        "derivativeDescribe","derivativeSelect","derivativeValidate","mediaInfo","mediaWaveform","nativeQuery","resourceInfo","nativeText"));
     private final Instrumentation instrumentation;
     private final NativePackage file;
     private final PackageView view;
@@ -49,7 +49,8 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
     private final boolean interaction;
     private final Object frameLock=new Object();
     private long generation,drawnAt,peakNative,peakJava,peakPss,samples,admittedLimit,admittedPeak;
-    private JSONObject frame;
+    private JSONObject frame,retainedWaveform;
+    private long retainedWaveformSerial;
     private String failure;
     private volatile boolean closed;
     private long written;
@@ -103,6 +104,45 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
         }
     }
     @Override public void failed(String reason){synchronized(frameLock){failure=reason;frameLock.notifyAll();}}
+    @Override public void retainedWaveformPlayback(String actualCounters){
+        synchronized(frameLock){
+            if(closed)return;
+            try{
+                if(actualCounters.length()>maximumTreeBytes)throw new IOException("E_RESOURCE_EXHAUSTED: retained waveform witness");
+                retainedWaveform=new JSONObject(actualCounters);retainedWaveformSerial++;
+            }catch(Exception error){failure=String.valueOf(error.getMessage());}
+            frameLock.notifyAll();
+        }
+    }
+    private JSONObject awaitRetainedWaveform(long after,JSONObject source,JSONObject selection,long deadline)throws Exception{
+        JSONObject request=source.getJSONObject("request"),measured=source.getJSONObject("result");
+        long index=selection.getLong("bin");JSONArray bins=measured.getJSONArray("bins");JSONObject bin=null;
+        if(!"mediaWaveform".equals(request.getString("method"))||!request.getString("revision").equals(measured.getString("revision"))
+            ||!request.getString("object").equals(measured.getString("object"))||bins.length()>4096)
+            throw new IOException("E_INTEGRITY: waveform trial lacks an exact pinned PCM observation");
+        for(int i=0;i<bins.length();i++){JSONObject row=bins.getJSONObject(i);
+            if(row.getLong("index")==index){if(bin!=null)throw new IOException("E_AMBIGUOUS: actual measured waveform bin");bin=row;}
+        }
+        if(bin==null)throw new IOException("E_UNAVAILABLE: observed waveform page does not contain this bin");
+        synchronized(frameLock){
+            while(retainedWaveformSerial<=after||retainedWaveform==null){
+                check(deadline);if(failure!=null)throw new IOException(failure);
+                frameLock.wait(Math.min(100,Math.max(1,deadline-SystemClock.elapsedRealtime())));
+            }
+            if(failure!=null)throw new IOException(failure);
+            JSONObject actual=retainedWaveform;long first=bin.getLong("startFrame"),end=bin.getLong("endFrame");
+            if(!"asterion.retained-waveform-seek/1".equals(actual.getString("schema"))||
+                !request.getString("namespace").equals(actual.getString("namespace"))||
+                !measured.getString("revision").equals(actual.getString("revision"))||
+                !measured.getString("object").equals(actual.getString("object"))||!measured.getString("resource").equals(actual.getString("resource"))||
+                actual.getInt("sampleRate")!=measured.getInt("sampleRate")||actual.getInt("channels")!=measured.getInt("channels")||
+                actual.getLong("bin")!=index||actual.getLong("selectedStartFrame")!=first||actual.getLong("selectedEndFrame")!=end||
+                actual.getLong("originFrame")!=first||actual.getLong("firstSubmittedSourceFrame")!=first||
+                actual.getLong("submittedFrames")<=0||actual.getLong("playbackHeadFrames")<=0||actual.getBoolean("audibleQualityObserved"))
+                throw new IOException("E_OBSERVATION: retained output did not submit and play from the independently measured native bin");
+            return new JSONObject(actual.toString()).put("observationSerial",retainedWaveformSerial);
+        }
+    }
     private JSONObject awaitFrame(long after,long deadline) throws Exception {
         synchronized(frameLock){
             while(generation<=after||frame==null){check(deadline);if(failure!=null)throw new IOException(failure);
@@ -287,7 +327,11 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
         JSONObject capabilities=new JSONObject(file.request("{\"method\":\"capabilities\"}"));
         if(!capabilities.getString("namespace").equals(plan.getString("namespace"))||!capabilities.getString("revision").equals(plan.getString("revision")))throw new IOException("E_STALE: actual device candidate differs");
         long deadline=deadline(),start=SystemClock.elapsedRealtimeNanos(),cpu=android.os.Process.getElapsedCpuTime();JSONArray observations=new JSONArray();
-        JSONObject actual=awaitFrame(0,deadline);sampleResources();
+        JSONObject actual=awaitFrame(0,deadline);sampleResources();long afterWaveform;
+        synchronized(frameLock){afterWaveform=retainedWaveformSerial;}
+        java.util.Map<String,JSONObject> waveformSources=new java.util.HashMap<>();
+        java.util.Map<String,Integer> seeks=new java.util.HashMap<>(),plays=new java.util.HashMap<>();
+        java.util.Map<String,Long> playFloors=new java.util.HashMap<>();
         for(int index=0;index<steps.length();index++){
             check(deadline);JSONObject step=steps.getJSONObject(index);require(actual,step.optJSONArray("before"));long previous;
             synchronized(frameLock){previous=generation;failure=null;}
@@ -296,11 +340,31 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
                 case "capture":main(view::refresh,deadline);break;
                 case "activate":activate(step,deadline);break;
                 case "touch":touch(step,deadline);break;
-                case "dialogText":case "dialogClick":dialog(step,deadline);break;
+                case "dialogText":case "dialogClick":{
+                    long waveformBeforeControl;
+                    synchronized(frameLock){waveformBeforeControl=retainedWaveformSerial;}
+                    dialog(step,deadline);
+                    if(kind.equals("dialogClick")&&"android.widget.Button".equals(step.getString("className"))){
+                        String label=step.getString("label"),id=step.getString("id");
+                        if("Seek to selected waveform bin".equals(label))seeks.put(id,index);
+                        if("Play".equals(label)){plays.put(id,index);playFloors.put(id,waveformBeforeControl);}
+                    }
+                    break;
+                }
+                case "retainedWaveform":{
+                    JSONObject source=waveformSources.get(step.getString("waveformStep"));
+                    Integer seek=seeks.get(step.getString("seekStep")),play=plays.get(step.getString("playStep"));
+                    if(source==null||seek==null||play==null||source.getInt("index")>=seek||seek>=play)
+                        throw new IOException("E_PERMISSION: waveform witness needs the actual PCM read, retained seek and Play controls");
+                    returned=awaitRetainedWaveform(Math.max(afterWaveform,playFloors.get(step.getString("playStep"))),source,step,deadline);afterWaveform=returned.getLong("observationSerial");break;
+                }
                 case "cancel":if(!interaction)throw new IOException("E_PERMISSION: device interruption not granted");file.cancel();break;
                 case "query":{
                     JSONObject request=step.getJSONObject("request");if(!READS.contains(request.getString("method")))throw new IOException("E_PERMISSION: a device observation cannot grant another native effect");
-                    returned=new JSONObject(file.request(request.toString()));break;
+                    returned=new JSONObject(file.request(request.toString()));
+                    if("mediaWaveform".equals(request.getString("method")))waveformSources.put(step.getString("id"),
+                        new JSONObject().put("request",request).put("result",returned).put("index",index));
+                    break;
                 }
                 default:throw new IOException("E_TYPE: actual device trial action");
             }
