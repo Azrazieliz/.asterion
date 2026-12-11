@@ -35,7 +35,7 @@ final class NativeResearchPane implements AutoCloseable {
     private boolean busy;
     private Bitmap displayed;
     private ImageView image;
-    private String viewedHash;
+    private String viewedHash,viewedReceipt;
     private Button includeChoice;
     private boolean previewPending;
     NativeResearchPane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> failure){
@@ -173,7 +173,7 @@ final class NativeResearchPane implements AutoCloseable {
         final AlertDialog current=dialog;
         current.setOnDismissListener(d->{if(dialog==current){displayGeneration++;retireChoices();clearImage();dialog=null;body=null;}});current.show();render();
     }
-    private void clearImage(){viewedHash=null;includeChoice=null;previewPending=false;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed=null;ForeignMemory.collect();}}
+    private void clearImage(){viewedHash=null;viewedReceipt=null;includeChoice=null;previewPending=false;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed=null;ForeignMemory.collect();}}
     private void send(String operation,JSONObject fields){
         if(closed||busy||state==null)return;
         if(("select".equals(operation)||"placement".equals(operation)||"submit".equals(operation))&&!reviewAllowed()){error(new IOException("E_AUTHORITY: owner review is not currently authorized"));return;}
@@ -373,6 +373,18 @@ final class NativeResearchPane implements AutoCloseable {
         }});
     }
 
+    private boolean exactBootstrap(JSONObject candidate,JSONObject witness,JSONObject identity){
+        JSONObject objective=obj(state,"objective"),anchor=obj(witness,"canonicalBootstrap");
+        JSONArray alternatives=rows(obj(candidate,"canonicalMatches"),"entries");
+        JSONObject entry=alternatives.length()==1?alternatives.optJSONObject(0):null;
+        return entry!=null&&"update-characters".equals(objective.optString("mode"))&&
+            "active".equals(entry.optString("lifecycle"))&&"unassociated".equals(entry.optString("associationStatus"))&&entry.isNull("character")&&
+            anchor.optString("series").equals(objective.optString("seriesScope"))&&
+            anchor.optString("canonicalId").equals(identity.optString("canonicalId"))&&
+            anchor.optString("canonicalId").equals(entry.optString("canonicalId"))&&
+            anchor.optString("entryDigest").equals(entry.optString("entryDigest"))&&
+            anchor.optString("object").equals(entry.optString("object"));
+    }
     private void chooseIdentity(JSONObject candidate,JSONObject portrait){
         JSONArray matches=rows(obj(candidate,"canonicalMatches"),"entries");ArrayList<String> labels=new ArrayList<>();ArrayList<JSONObject> choices=new ArrayList<>();
         try{
@@ -383,11 +395,15 @@ final class NativeResearchPane implements AutoCloseable {
             choices.add(new JSONObject().put("mode","new").put("distinctFromMatches",matches.length()>0));
             choose("Select exact identity",labels,index->{try{
                 JSONObject choice=choices.get(index);JSONObject witness=obj(portrait,"nativeIdentityWitness");JSONObject source=obj(portrait,"source");
-                boolean seen=portrait!=null&&source.optString("sha256").equals(viewedHash);
+                boolean seen=portrait!=null&&source.optString("sha256").equals(viewedHash)&&portrait.optString("receipt").equals(viewedReceipt);
+                boolean provisional="provisional-independent-reference".equals(witness.optString("verificationKind"))&&
+                    candidate.optString("key").equals(witness.optString("provisionalCandidate"))&&!witness.optBoolean("canonicalCharacterUsed",true)&&witness.isNull("identity");
+                boolean existing="existing".equals(choice.optString("mode"));
                 boolean compatible=seen&&portrait.optBoolean("identityVerified")&&witness.optBoolean("identityVerified")&&
-                    ("existing".equals(choice.optString("mode"))?choice.optString("canonicalId").equals(witness.optString("identity"))&&"independent-canonical-Character".equals(witness.optString("verificationKind")):
-                    "provisional-independent-reference".equals(witness.optString("verificationKind"))&&candidate.optString("key").equals(witness.optString("provisionalCandidate")));
-                if(portrait!=null)choice.put("portraitSha256",source.getString("sha256"));
+                    (existing?("independent-canonical-Character".equals(witness.optString("verificationKind"))&&
+                        choice.optString("canonicalId").equals(witness.optString("identity")))||(provisional&&exactBootstrap(candidate,witness,choice)):
+                        provisional&&witness.isNull("canonicalBootstrap"));
+                if(portrait!=null)choice.put("portraitSha256",source.getString("sha256")).put("portraitReceipt",portrait.get("receipt"));
                 if(seen)choice.put("portraitInspection",new JSONObject().put("state","owner-attested-original-preview")
                     .put("sha256",source.getString("sha256")).put("receipt",portrait.get("receipt")).put("resource",source.getJSONObject("resource")));
                 if(!compatible){choice.put("acknowledgeUnverifiedPortrait",true);
@@ -503,7 +519,7 @@ final class NativeResearchPane implements AutoCloseable {
             final Bitmap result=bitmap;final String reason=problem,actualHash=hash;
             view.post(()->{if(closed||generation!=displayGeneration||dialog==null||!dialog.isShowing()){if(result!=null)result.recycle();return;}
                 previewPending=false;if(includeChoice!=null)includeChoice.setEnabled(!busy);
-                if(result!=null){displayed=result;target.setImageBitmap(result);viewedHash=actualHash;status.setText("Actual original · "+actualHash);}
+                if(result!=null){displayed=result;target.setImageBitmap(result);viewedHash=actualHash;viewedReceipt=portrait.optString("receipt");status.setText("Actual original · "+actualHash);}
                 else status.setText("Original unavailable for preview: "+reason);});
         });
     }

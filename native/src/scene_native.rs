@@ -81,13 +81,34 @@ impl<'a> Textures<'a>{
     fn image(&mut self,source:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<usize>{
         let resource=source.as_str().or_else(||source["resource"].as_str());
         let encoded=source["bytes"]["nativeBytes"].as_array();
+        // An optional pin on an authorized resource is still an exact byte
+        // commitment. Embedded original bytes always require that commitment.
+        let expected=if resource.is_some()||encoded.is_some(){
+            match source.get("sha256"){
+                Some(pin)=>{
+                    check(c)?;self.charge(128)?;
+                    Some(pin.as_str().filter(|v|v.len()==64&&v.bytes().all(|b|
+                        b.is_ascii_digit()||matches!(b,b'a'..=b'f')))
+                        .ok_or("E_INTEGRITY: exact native texture source digest")?)
+                },
+                None if encoded.is_some()=>return Err("E_INTEGRITY: retained glTF image digest".into()),
+                None=>None,
+            }
+        }else{None};
         // This address is a disposable cache key within one immutable source
         // traversal only. Receipts below retain actual verified byte hashes.
         let key=if let Some(resource)=resource{format!("resource:{resource}")}else if encoded.is_some(){format!("encoded-source:{:p}",source)}else{
             let(_,encoded)=crate::native_program::canonical_extent(source,self.budget.decoded_bytes as u64,0)?;
             if encoded.checked_mul(8).is_none_or(|n|n>self.budget.decoded_bytes.saturating_sub(geometry_bytes+self.bytes)as u64){return Err("E_LIMIT: native texture identity scratch".into());}
             self.charge(encoded.checked_mul(4).ok_or("E_LIMIT: texture identity work")?)?;crate::operative::digest("native-material-pixels",source)?};
-        if let Some(index)=self.cache.get(&key){return Ok(*index);}
+        if let Some(&index)=self.cache.get(&key){
+            // The cache only shares decoded pixels. A later material's pin
+            // must match the raw hash observed by the first real resolve.
+            if expected.is_some_and(|pin|self.sources.get(index).and_then(|row|row["sha256"].as_str())!=Some(pin)){
+                return Err("E_INTEGRITY: cached native texture source digest".into());
+            }
+            return Ok(index);
+        }
         let allowance=self.budget.decoded_bytes.checked_sub(geometry_bytes+self.bytes).ok_or("E_LIMIT: native texture memory")?;
         let (width,height,rgba,receipt)=if resource.is_some()||encoded.is_some(){
             let raw=if let Some(resource)=resource{(self.resolve)(resource,self.budget.resource_bytes.min(allowance),c)?}else{
@@ -97,7 +118,10 @@ impl<'a> Textures<'a>{
             };
             if raw.capacity()>self.budget.resource_bytes.min(allowance){return Err("E_LIMIT: texture resolver extent".into());}
             check(c)?;self.charge((raw.len()as u64).checked_mul(4).ok_or("E_LIMIT: texture header and digest work")?)?;
-            let verified=hash(&raw);if encoded.is_some()&&source["sha256"].as_str()!=Some(verified.as_str()){return Err("E_INTEGRITY: retained glTF image digest".into());}
+            let verified=hash(&raw);
+            if expected.is_some_and(|pin|pin!=verified.as_str()){
+                return Err("E_INTEGRITY: resolved native texture source digest".into());
+            }
             let format=image::guess_format(&raw)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){return Err("E_CAPABILITY: native texture codec".into());}
             let(w,h)=image::ImageReader::with_format(Cursor::new(&raw),format).into_dimensions()?;
             let pixels=(w as usize).checked_mul(h as usize).filter(|n|*n>0&&*n<=self.budget.texture_pixels.saturating_sub(self.pixels)).ok_or("E_LIMIT: native texture dimensions")?;

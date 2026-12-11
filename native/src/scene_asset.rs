@@ -3358,6 +3358,40 @@ mod tests{
         Ok(())
     }
     #[test]
+    fn native_material_texture_checks_each_source_pin_even_with_warm_pixels()->Result<()>{
+        use image::ImageEncoder;
+        let mut png=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[210,72,48,255],1,1,image::ExtendedColorType::Rgba8)?;
+        let pinned=hash(&png);
+        let wrong=if pinned.starts_with('0'){"1".repeat(64)}else{"0".repeat(64)};
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let calls=Cell::new(0usize);
+        let resolve=|id:&str,limit:usize,_:&AtomicBool|->Result<Vec<u8>>{
+            assert_eq!(id,"material-original");assert!(png.len()<=limit);
+            calls.set(calls.get()+1);Ok(png.clone())
+        };
+        let draw=|material:Value|->Result<NativeAsset>{
+            let mut mesh=explicit_fixture_mesh();mesh["material"]=material;
+            NativeAsset::from_mesh_resources(&mesh,json!({}),&budget,&resolve,&c)
+        };
+        let source=json!({"resource":"material-original"});
+        let mut exact=source.clone();exact["sha256"]=json!(&pinned);
+        let mut other=source.clone();other["sha256"]=json!(&wrong);
+        let good=draw(json!({"baseTexture":source,"emissiveTexture":exact}))?;
+        assert_eq!(calls.get(),1,"matching pins reuse the already verified texture bytes");
+        assert_eq!(good.asset.images.len(),1);
+        assert!(draw(json!({"baseTexture":source,"emissiveTexture":other})).err()
+            .ok_or("warm pixels bypassed the second material source pin")?.to_string().contains("cached native texture source digest"));
+        assert_eq!(calls.get(),2,"a conflict on warmed pixels does not resolve a second time");
+        assert!(draw(json!({"baseTexture":other})).err().ok_or("cold resource ignored its source pin")?
+            .to_string().contains("resolved native texture source digest"));
+        assert_eq!(calls.get(),3);
+        assert!(draw(json!({"baseTexture":{"resource":"material-original","sha256":true}})).is_err());
+        assert_eq!(calls.get(),3,"malformed pins fail before source resolution");
+        Ok(())
+    }
+    #[test]
     fn cancelled_scene_resource_preserves_prepared_geometry_and_texture_debits()->Result<()>{
         use std::sync::atomic::Ordering;
         let material=json!({"baseTexture":{"rgba":[[[1,0,0,1]]]},"emissiveTexture":{"resource":"cancelled"}});

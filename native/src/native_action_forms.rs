@@ -60,6 +60,38 @@ fn refinement_candidate_wins(
     Ok(raw.checked_sub(candidate).is_some_and(|improvement| improvement >= minimum))
 }
 
+#[derive(Default)]
+struct RefinementRanking {
+    // All promoted alternatives must have measured the same immutable raw
+    // image on the exact same independently frozen sample domain.
+    baseline: Option<[u64; 3]>,
+    best: Option<(u64, usize)>,
+    tied: bool,
+}
+
+impl RefinementRanking {
+    fn observe(&mut self, index: usize, measurement: &Value) -> Result<()> {
+        let count = |key| measurement[key].as_u64().ok_or("E_EVIDENCE: exact reviewed refinement ranking");
+        let baseline = [count("rawError")?, count("editablePixels")?, count("referenceSamples")?];
+        if self.baseline.is_some_and(|previous| previous != baseline) {
+            return Err("E_EVIDENCE: independent candidate reviews disagree on the immutable raw measurement".into());
+        }
+        self.baseline = Some(baseline);
+        let score = count("candidateError")?;
+        match self.best {
+            None => self.best = Some((score, index)),
+            Some((best, _)) if score < best => { self.best = Some((score, index)); self.tied = false; }
+            Some((best, _)) if score == best => self.tied = true,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn winner(&self) -> Option<usize> {
+        self.best.filter(|_| !self.tied).map(|(_, index)| index)
+    }
+}
+
 fn visual_benchmark_baseline(offer:&Value,namespace:&str,current:&str,producer:&Value)->bool{
     offer["namespace"]==namespace&&offer["operation"]==*producer&&
         offer["revision"].as_str().is_some_and(|revision|revision!=current)
@@ -1129,6 +1161,73 @@ impl NativeSession{
         Ok(answer)
     }
 
+    // Reopen and verify each alternative through the ordinary pair producer.
+    // Reviewers must have used the one owner-signed immutable objective.
+    // This never applies a candidate or changes selection during verification.
+    fn select_independent_refinement_set(&mut self, q: &Value, b: &mut Budget<'_>, cancel: Arc<AtomicBool>) -> Result<Value> {
+        let candidates = q["refinementCandidates"].as_array().filter(|items| (2..=6).contains(&items.len()))
+            .ok_or("E_LIMIT: independently reviewed refinement alternatives must number from two through six")?;
+        let offered = crate::native_program::value_bytes(&q["refinementCandidates"], 98_304, 0)?;
+        let policy_bytes = crate::native_program::value_bytes(&q["refinementPolicy"], 16_384, 0)?;
+        let _scratch = self.reserve_external(offered.checked_add(policy_bytes).and_then(|n| n.checked_mul(4))
+            .and_then(|n| n.checked_add(32_768)).ok_or("E_LIMIT: refinement ranking scratch")?)?;
+        let mut seen = BTreeSet::new();
+        let mut ranking = RefinementRanking::default();
+        let mut baseline: Option<Value> = None;
+        let mut alternatives = Vec::with_capacity(candidates.len());
+        let policy = &q["refinementPolicy"];
+        let policy_digest = operative::digest(REFINEMENT_POLICY_DOMAIN, &policy["body"])?;
+        for (index, item) in candidates.iter().enumerate() {
+            if !item.as_object().is_some_and(|fields| fields.len() == 2) || !item["refinementReview"].is_object() {
+                return Err("E_TYPE: exact refinement candidate and review envelope required".into());
+            }
+            let candidate = operative::field(item, "candidateObject")?;
+            if !seen.insert(candidate) {
+                return Err("E_SCOPE: refinement alternatives must be distinct retained outputs".into());
+            }
+            let request = json!({"method":"nativeResultCorrection","operation":"selectIndependentRefinement",
+                "namespace":q["namespace"],"revision":q["revision"],"object":q["object"],
+                "candidateObject":candidate,"refinementPolicy":policy,"refinementReview":item["refinementReview"],
+                "updateViewSelection":false});
+            let verified = self.result_correction(&request, b, cancel.clone())?;
+            if verified["schema"] != "asterion.retained-raster-refinement-selection/1"
+                || verified["policyDigest"] != policy_digest || verified["candidate"]["object"] != candidate {
+                return Err("E_BINDING: refinement alternative did not yield an exact native verification".into());
+            }
+            match baseline.as_ref() {
+                Some(first) if first != &verified["rawBaseline"] =>
+                    return Err("E_BINDING: refinement alternatives do not share the exact retained raw image".into()),
+                None => baseline = Some(verified["rawBaseline"].clone()),
+                _ => {}
+            }
+            let admissible = verified["candidateSelected"] == true;
+            if admissible {
+                ranking.observe(index, &item["refinementReview"]["body"]["measurement"])?;
+            }
+            alternatives.push(json!({"candidate":verified["candidate"],"individuallyAdmissible":admissible,
+                "pairDigest":verified["pairDigest"],"reviewDigest":verified["reviewDigest"]}));
+        }
+        let raw = baseline.ok_or("E_INCOMPLETE: immutable raw ranking baseline")?;
+        let winner = ranking.winner();
+        let selected = match winner { Some(index) => &alternatives[index]["candidate"], None => &raw };
+        let selection = json!({"namespace":selected["namespace"],"revision":selected["revision"],"object":selected["object"]});
+        let answer = json!({"schema":"asterion.retained-raster-refinement-set-selection/1",
+            "selection":selection,"selected":selected,"rawBaseline":raw,"alternatives":alternatives,
+            "scope":"frozen-same-canvas-technical-restoration","candidateSelected":winner.is_some(),
+            "policyDigest":policy_digest,"reason":if winner.is_some() {"unique-best-measured-fidelity"}
+                else if ranking.tied {"tied-best-immutable-raw-fallback"} else {"immutable-raw-fallback"},
+            "canonicalPublication":false,"ownerAcceptance":"not-observed"});
+        b.output(&answer)?;
+        b.check()?;
+        if q["updateViewSelection"] != false && self.view_state["selected"] != selection {
+            for axis in ["detailScroll","imagePanX","imagePanY","palettePage","legendPage"] {
+                self.view_state[axis] = json!(0);
+            }
+            self.view_state["selected"] = selection;
+        }
+        Ok(answer)
+    }
+
     // The host chooses only an existing retained raster and a spatial scope.
     // The file's enrolled visual localization and production operations still
     // decide the actual edit; the explicit mask can only reduce their scope.
@@ -1141,6 +1240,9 @@ impl NativeSession{
             Some(Profile::Executable(1))=>"E01",Some(Profile::Executable(2))=>"E02",
             _=>return Ok(json!({"available":false,"reason":"no-enrolled-raster-correction-contract"})),
         };
+        if q["method"] == "nativeResultCorrection" && q["operation"] == "selectIndependentRefinementSet" {
+            return self.select_independent_refinement_set(q, b, cancel);
+        }
         let id=operative::field(q,"object")?;
         let Some(record)=self.generated.get(id)else{return Ok(json!({"available":false,"reason":"not-a-retained-result"}))};
         let native=&record["payload"];
@@ -1863,6 +1965,26 @@ mod retained_raster_tests{
         measured["preservesAlpha"] = json!(true);
         measured["candidateError"] = json!(2 * 3 * 65535 + 1);
         assert!(refinement_candidate_wins(&measured,3,1,false).is_err());
+    }
+
+    #[test]
+    fn independent_refinement_set_requires_unique_best_and_consistent_raw() -> Result<()> {
+        let review = |error| json!({"rawError":450,"editablePixels":2,"referenceSamples":2,"candidateError":error});
+        let mut rank = RefinementRanking::default();
+        assert_eq!(rank.winner(), None);
+        rank.observe(0, &review(90))?;
+        rank.observe(1, &review(30))?;
+        rank.observe(2, &review(60))?;
+        assert_eq!(rank.winner(), Some(1));
+        rank.observe(3, &review(30))?;
+        assert_eq!(rank.winner(), None);
+        rank.observe(4, &review(10))?;
+        assert_eq!(rank.winner(), Some(4));
+        let mut incompatible = review(1);
+        incompatible["rawError"] = json!(449);
+        assert!(rank.observe(5, &incompatible).is_err());
+        assert_eq!(rank.winner(), Some(4));
+        Ok(())
     }
 
     #[test]

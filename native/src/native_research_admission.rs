@@ -69,6 +69,18 @@ fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<V
     let portraits=array(row,"portraits",4096)?;
     let explicit=choice["portraitSha256"].as_str();
     if let Some(hash)=explicit{Digest::from_str(hash)?;}
+    let inspection=&choice["portraitInspection"];
+    // An inspected original is an occurrence, not merely a byte digest.
+    // Accept the receipt already carried by older clients' attestations.
+    let requested=match (choice["portraitReceipt"].as_str(),inspection["receipt"].as_str()){
+        (Some(a),Some(z)) if a!=z=>return Err("E_STALE: selected portrait receipt differs from the original preview".into()),
+        (Some(a),_)|(_,Some(a))=>Some(a),
+        _=>None,
+    };
+    if let Some(receipt)=requested{
+        Digest::from_str(receipt)?;
+        if explicit.is_none(){return Err("E_SCOPE: selected portrait receipt requires exact original digest".into());}
+    }
     let compatible=|p:&Value|{
         let witness=&p["nativeIdentityWitness"];let source=&p["source"];
         p["identityVerified"]==true&&witness["identityVerified"]==true&&witness["canonicalWrite"]==false&&
@@ -86,13 +98,16 @@ fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<V
         }
     };
     let selected=if let Some(hash)=explicit{
-        Some(portraits.iter().find(|p|p["source"]["sha256"]==hash).ok_or("E_SCOPE: selected portrait is not in the reviewed proposal")?)
+        let mut alternatives=portraits.iter().filter(|p|p["source"]["sha256"]==hash&&
+            requested.is_none_or(|receipt|p["receipt"]==receipt));
+        let exact=alternatives.next().ok_or("E_SCOPE: selected portrait is not in the reviewed proposal")?;
+        if alternatives.next().is_some(){return Err("E_AMBIGUOUS: select the exact retained portrait receipt".into());}
+        Some(exact)
     }else{None};
     // Native recognition and owner visual inspection are separate.
     // Never auto-select a compatible original which the owner did not
     // explicitly review. The attestation is an owner decision, not a
     // claim that the runtime can observe a person's visual attention.
-    let inspection=&choice["portraitInspection"];
     let inspected=selected.is_some_and(|p|
         inspection["state"]=="owner-attested-original-preview"&&inspection["sha256"]==p["source"]["sha256"]&&
         inspection["receipt"]==p["receipt"]&&inspection["resource"]==p["source"]["resource"]);
@@ -193,12 +208,36 @@ fn external_entry(taxonomy:&NativeSession,pending:&Value,authority:&Value,b:&mut
 }
 // Immutable selection identity is deliberately separate from volatile
 // resource handles, grant expiry and provider authorization receipts.
-fn construction_binding(original:&Value)->Result<Value>{
-    let s=&original["source"];let resource=&s["resource"];
+fn construction_binding_parts(s:&Value,media:&Value,receipt:&Value)->Result<Value>{
+    let resource=&s["resource"];
     for field in ["namespace","revision","object"]{operative::field(resource,field)?;}
-    Ok(json!({"sha256":s["sha256"],"bytes":s["bytes"],"mime":s["mime"],"modality":original["media"],
-        "groups":s["groups"],"researchReceipt":original["receipt"],"namespace":resource["namespace"],
+    Ok(json!({"sha256":s["sha256"],"bytes":s["bytes"],"mime":s["mime"],"modality":media,
+        "groups":s["groups"],"researchReceipt":receipt,"namespace":resource["namespace"],
         "revision":resource["revision"],"object":resource["object"]}))
+}
+fn construction_binding(original:&Value)->Result<Value>{
+    construction_binding_parts(&original["source"],&original["media"],&original["receipt"])
+}
+// The signed proposal retains the exact historical preview and receipt. After
+// submission, capture renewal updates current rights and leases only in the
+// acquired roster. Rebind the original occurrence, not its expired capability.
+fn reviewed_portrait_original<'a>(acquired:&'a [Value],portrait:&Value,b:&mut Budget<'_>)->Result<&'a Value>{
+    let receipt=&portrait["receipt"];
+    pin(portrait,"receipt")?;
+    let expected=construction_binding_parts(&portrait["source"],&json!("image"),receipt)?;
+    let mut matched=None;
+    for original in acquired{
+        b.branch()?;
+        if original["receipt"]!=*receipt{continue;}
+        if construction_binding(original)?!=expected ||
+            ["provenance","sourceGroup","sourceGroups"].iter().any(|field|original["source"][*field]!=portrait["source"][*field]){
+            return Err("E_INTEGRITY: restored portrait substituted the owner-reviewed original occurrence".into());
+        }
+        if matched.replace(original).is_some(){
+            return Err("E_INTEGRITY: duplicate accepted portrait receipt".into());
+        }
+    }
+    matched.ok_or_else(||"E_PENDING: restore the exact owner-reviewed original before construction handoff".into())
 }
 fn construction_sources(s:&Value,bindings:&Value,b:&mut Budget<'_>)->Result<(serde_json::Map<String,Value>,BTreeSet<String>)>{
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
@@ -599,14 +638,7 @@ impl NativeSession{
                         choice["canonicalBootstrap"]["canonicalId"]!=identity||choice["canonicalBootstrap"]["entryDigest"]!=row["entryDigest"])){
                     return Err("E_INTEGRITY: reviewed original differs from exact approved identity witness".into());
                 }
-                let mut exact=None;
-                for original in acquired{
-                    b.branch()?;
-                    if original["media"]=="image"&&original["receipt"]==visual["receipt"]&&original["source"]==portrait["source"]{
-                        exact=Some(original);break;
-                    }
-                }
-                let original=exact.ok_or("E_PENDING: restore the exact owner-reviewed original before construction handoff")?;
+                let original=reviewed_portrait_original(acquired,portrait,b)?;
                 bind_original(&hash,original)?;
                 roots.insert(hash);
             }
@@ -663,6 +695,60 @@ mod tests{
         let mut associated=row.clone();associated["character"]=json!({"object":"existing-graph"});
         assert!(bootstrap_anchor(&objective,&[associated]).is_none());
         assert!(bootstrap_anchor(&objective,&[row.clone(),row]).is_none());
+    }
+    #[test]
+    fn exact_owner_reviewed_portrait_rebinds_only_its_original_occurrence_after_grant_refresh(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{branches:100,..Default::default()},&cancel);
+        let mut original=json!({"media":"image","receipt":"cd".repeat(32),"source":{
+            "sha256":"ab".repeat(32),"bytes":367,"mime":"image/png","groups":["original-work"],"sourceGroup":"provider-work",
+            "sourceGroups":["provider-work"],"provenance":{"assetId":"original"},
+            "resource":{"namespace":"capture","revision":"exact-revision","object":"exact-portrait","lease":"old"},
+            "rightsReceipt":"former-research","notBefore":1,"expires":2,"purposes":["research"]}});
+        let portrait=json!({"source":original["source"],"receipt":original["receipt"],"identityVerified":true});
+        original["source"]["resource"]["lease"]=json!("renewed");
+        original["source"]["rightsReceipt"]=json!("fresh-construction");
+        original["source"]["notBefore"]=json!(3);original["source"]["expires"]=json!(9);
+        original["source"]["purposes"]=json!(["research","construct_owned_file"]);
+        let restored=reviewed_portrait_original(std::slice::from_ref(&original),&portrait,&mut b).unwrap();
+        assert_eq!(restored["source"]["resource"]["lease"],"renewed");
+        assert_eq!(portrait["source"]["resource"]["lease"],"old");
+        let mut other=original.clone();other["receipt"]=json!("ef".repeat(32));
+        assert!(reviewed_portrait_original(std::slice::from_ref(&other),&portrait,&mut b).unwrap_err().to_string().contains("E_PENDING"));
+        assert_eq!(reviewed_portrait_original(&[other,original.clone()],&portrait,&mut b).unwrap(),&original);
+        for (field,wrong) in [
+            ("resource",json!({"namespace":"capture","revision":"other-revision","object":"exact-portrait","lease":"renewed"})),
+            ("groups",json!(["other-work"])),
+            ("provenance",json!({"assetId":"other"})),
+            ("bytes",json!(368)),
+            ("mime",json!("image/jpeg"))]{
+            let mut other=original.clone();other["source"][field]=wrong;
+            assert!(reviewed_portrait_original(&[other],&portrait,&mut b).unwrap_err().to_string().contains("E_INTEGRITY"));
+        }
+        assert!(reviewed_portrait_original(&[original.clone(),original],&portrait,&mut b).unwrap_err().to_string().contains("duplicate"));
+    }
+    #[test]
+    fn exact_portrait_review_selects_by_signed_occurrence_when_original_bytes_are_equal(){
+        let hash="92".repeat(32);let first="a1".repeat(32);let selected="b2".repeat(32);
+        let source=json!({"sha256":hash,"resource":{"object":"second-original","revision":"exact","namespace":"native"},
+            "notBefore":1,"expires":20,"purposes":["research"]});
+        let original=json!({"receipt":selected,"source":source,"identityVerified":true,"nativeIdentityWitness":{
+            "identityVerified":true,"canonicalWrite":false,"originalSha256":hash,"source":source["resource"],
+            "verificationKind":"provisional-independent-reference","provisionalCandidate":"character","canonicalCharacterUsed":false}});
+        let mut other=original.clone();other["receipt"]=json!(first);
+        other["source"]["resource"]["object"]=json!("first-original");
+        other["identityVerified"]=json!(false);
+        let row=json!({"key":"character","portraits":[other,original]});
+        let identity=json!({"mode":"new"});
+        let mut choice=json!({"portraitSha256":hash,"portraitInspection":{"state":"owner-attested-original-preview",
+            "sha256":hash,"receipt":selected,"resource":source["resource"]}});
+        let reviewed=reviewed_portrait(&row,&choice,&identity,10).unwrap();
+        assert_eq!(reviewed["state"],"native-identity-verified");
+        assert_eq!(reviewed["receipt"],selected);
+        choice["portraitReceipt"]=json!(first);
+        assert!(reviewed_portrait(&row,&choice,&identity,10).unwrap_err().to_string().contains("E_STALE"));
+        let hash_only=json!({"portraitSha256":hash,"acknowledgeUnverifiedPortrait":true});
+        assert!(reviewed_portrait(&row,&hash_only,&identity,10).unwrap_err().to_string().contains("E_AMBIGUOUS"));
     }
     fn pending_external()->Value{
         json!({"phase":"admitting","id":"research-1","scope":"scope","owner":"owner","baseline":"revision",

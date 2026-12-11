@@ -371,6 +371,36 @@ def refinement_selection_request(outcome, policies, truth, identity, authorizati
             "refinementPolicy": authorization, "refinementReview": {"body": review, "proof": proof}}
 
 
+def refinement_set_selection_request(outcome, policies, truth, identities, authorization, *, measured_at,
+                                     sign_review, budget):
+    """Build the native best-valid request from independently reopened alternatives.
+
+    Each candidate is measured against the same frozen objective and raw pin.
+    The existing single-pair observer retains the original resource and admits
+    at most one pair of decoded artifacts at a time.
+    """
+    if (not isinstance(identities, (list, tuple)) or not 2 <= len(identities) <= 6
+            or any(not isinstance(value, str) or value not in policies for value in identities)
+            or len(set(identities)) != len(identities)):
+        fail("invalid_observation", "Select two to six distinct independently frozen alternative identities")
+    candidates, seen = [], set()
+    original = None
+    for identity in identities:
+        request = refinement_selection_request(outcome, policies, truth, identity, authorization,
+                                               measured_at=measured_at, sign_review=sign_review, budget=budget)
+        pin = tuple(request[key] for key in ("namespace", "revision", "object"))
+        candidate = request["candidateObject"]
+        if (original is not None and pin != original) or candidate in seen:
+            fail("stale_receipt", "Alternative reviews must share exactly one immutable raw and distinct retained candidates")
+        original = pin
+        seen.add(candidate)
+        candidates.append({"candidateObject": candidate, "refinementReview": request["refinementReview"]})
+    namespace, revision, raw_object = original
+    return {"method": "nativeResultCorrection", "operation": "selectIndependentRefinementSet",
+            "namespace": namespace, "revision": revision, "object": raw_object,
+            "refinementPolicy": authorization, "refinementCandidates": candidates}
+
+
 def observe_regions(frame, regions, budget):
     """Independently count exact/near palette incidence in registered regions.
 

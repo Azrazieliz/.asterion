@@ -67,6 +67,15 @@ def replay_content(result, decoded, visual=None):
         "conventional": decoded.records, "independentVisual": visual or {}}
 
 
+def bind_reopened_product(row, side, result, decoded, visual, budget, *, completed=False):
+    """Bind all pure observations of reopened output, including derived witnesses."""
+    fingerprint = observed_fingerprint(replay_content(result, decoded, visual), budget)
+    previous = row["actualOutputs"].get(side)
+    if (completed or side in row["actualOutputs"]) and previous != fingerprint:
+        fail("replay_changed", "Independent decoding of retained trial evidence changed")
+    row["actualOutputs"][side] = fingerprint
+
+
 def require_observation_binding(observation, frozen, binding):
     reason = validate_observation_binding(observation, frozen, binding)
     if reason is not None:
@@ -338,15 +347,15 @@ class FullProductValidation:
                             if side not in experiments:
                                 continue
                             experiment = experiments[side]
-                            needs_wp04_host = request.get("wp04Qualification") is not None or (
+                            needs_admitted_host = request.get("wp04Qualification") is not None or (
                                 side == "candidate" and any(binding is not None and binding is not False for binding in (
                                     wp04_scenario, wp04_g02_geometry, wp04_occluded_character, wp04_short_layer, wp04_g02_retained,
                                     wp04_g13_learned, wp04_g06_mechanics, wp04_character_bank, wp04_finite_hinge,
                                     wp04_finite_concurrent, wp04_finite_rig, wp04_nested_orientation, wp04_mixed_scene,
-                                    wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment,
+                                    wp04_stereo_semantic, wp04_k01_reuse, wp04_equipment, d13_writing,
                                 )))
-                            if needs_wp04_host and side in process_trials:
-                                fail("incompatible_host", "Scoped WP04 trials need the actual host's distinct file admission, not an unbound process trial")
+                            if needs_admitted_host and side in process_trials:
+                                fail("incompatible_host", "Scoped trials require the actual host's distinct file admission, not an unbound process trial")
                             evidence = row["executionEvidence"].get(side)
                             if evidence is not None:
                                 # Never rerun a completed creative or mutating
@@ -375,6 +384,8 @@ class FullProductValidation:
                                             session.close()
                                         fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
                                     actual_execution.enter_context(session)
+                                    if side == "candidate" and d13_writing is not None and session.primary != d13_writing["producer"]:
+                                        fail("incompatible_host", "D13 must invoke the exact frozen primary Writer")
                                     if shared_enrollment:
                                         verify_trial_runtime_independence(frozen["instruments"],session.files)
                                     if request.get("wp04Qualification") is not None:
@@ -429,7 +440,7 @@ class FullProductValidation:
                                             observe_g11(observed, g11_created, frozen, budget)
                                         elif observed.profile != frozen["profile"]:
                                             fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
-                                    if needs_wp04_host:
+                                    if needs_admitted_host:
                                         if side == "candidate" and wp04_finite_hinge is not None:
                                             validate_hinge_host(session, wp04_finite_hinge)
                                         admission = {
@@ -455,7 +466,7 @@ class FullProductValidation:
                                     fail("invalid_observation", "Actual retained trial omitted its bound native source files")
                                 verify_trial_runtime_independence(frozen["instruments"],actual_files)
                             primary = None
-                            if needs_wp04_host:
+                            if needs_admitted_host:
                                 admission = result.native_state.get("wp04HostAdmission")
                                 if (not isinstance(admission, dict)
                                         or set(admission) != {"schema", "taskDigest", "side", "primary"}
@@ -695,11 +706,6 @@ class FullProductValidation:
                                       "sets": observe_visual_sets(result, request.get("visualSetObservations", {}).get(side, {}), task["truth"], budget),
                                       "radiometry": observe_radiometry(result, request.get("radiometricObservations", {}).get(side, {}), task["truth"], budget)}
                             retained.claim(visual)
-                            fingerprint = observed_fingerprint(replay_content(result, decoded, visual), budget)
-                            previous = row["actualOutputs"].get(side)
-                            if (completed or side in row["actualOutputs"]) and previous != fingerprint:
-                                fail("replay_changed", "Independent decoding of retained trial evidence changed")
-                            row["actualOutputs"][side] = fingerprint
                             if created_witness is not None:
                                 if G11_OUTPUT in decoded.records:
                                     fail("invalid_observation", "An actual artifact cannot impersonate the independent G11 physical witness")
@@ -742,21 +748,21 @@ class FullProductValidation:
                                     clean_witness=observe_clean(result,g11_created,budget)
                                     evidence_owner.claim([created_witness,clean_witness])
                                     decoded.records[output_key]=clean_witness
+                            if side == "candidate" and d14_attribution is not None and "swappedCrops" in d14_attribution["binding"]:
+                                from .d14_swapped_crops import OUTPUT as D14_SWAP_OUTPUT, observe_swap
+                                if D14_SWAP_OUTPUT in decoded.records or "baseline" not in outputs:
+                                    fail("invalid_observation", "D14 swap must compare two actual independent native executions")
+                                candidate = ObservedProduct(effective_profile, result.native_state, result.outputs, result.receipts, decoded.records, visual)
+                                witness = observe_swap(outputs["baseline"], candidate, d14_attribution, budget)
+                                owner = lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[D14_SWAP_OUTPUT] = witness
+                            bind_reopened_product(row, side, result, decoded, visual, budget, completed=completed)
                             outputs[side] = ObservedProduct(effective_profile, result.native_state, result.outputs, result.receipts, decoded.records, visual)
                             if not completed:
                                 retained.claim(state)
                                 save_evaluation_record(self.journal, state, budget)
                         measurement_task,measured_product=task,outputs["candidate"]
-                        if d14_attribution is not None and "swappedCrops" in d14_attribution["binding"]:
-                            from .d14_swapped_crops import OUTPUT as D14_SWAP_OUTPUT,observe_swap
-                            if D14_SWAP_OUTPUT in measured_product.conventional or "baseline" not in outputs:
-                                fail("invalid_observation","D14 swap must compare two actual independent native executions")
-                            witness=observe_swap(outputs["baseline"],measured_product,d14_attribution,budget)
-                            owner=lifetime.enter_context(MemoryOwner(budget))
-                            observed={**measured_product.conventional,D14_SWAP_OUTPUT:witness}
-                            owner.claim(observed)
-                            measured_product=ObservedProduct(measured_product.profile,measured_product.native_state,measured_product.outputs,
-                                measured_product.receipts,observed,measured_product.independentVisual)
                         if request.get("wp04Qualification") is not None:
                             from .wp04_g02_geometry_qualification import SCHEMA as G02_BODY,g02_geometry_measurement_input
                             from .wp04_g06_occluded_character_qualification import SCHEMA as G06_OCCLUSION,measurement_input as occlusion_measurement_input

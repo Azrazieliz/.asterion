@@ -321,6 +321,31 @@ fn checked_trial(result:&Value,candidate:&Value,id:&str,request:&Value,partition
     for key in ["revision","sha256","manifestChunk"]{Digest::from_str(operative::field(produced,key)?)?;}
     Ok(())
 }
+// Replay checks the same independently frozen partition as live admission.
+fn retained_successor_lineage<'a>(trial:&'a Value,protected:&BTreeSet<&str>,independent:bool,
+    groups:&mut BTreeSet<&'a str>,roots:&mut BTreeSet<Digest>)->Result<()>{
+    let work=trial["heldOutWorkGroups"].as_array().filter(|v|!v.is_empty())
+        .ok_or("E_EVIDENCE: exact retained successor work lineage")?;
+    for group in work{
+        let name=group.as_str().ok_or("E_EVIDENCE: exact retained successor work group")?;
+        if !protected.contains(name){
+            return Err("E_EVALUATION: retained successor work is outside its independently frozen partition".into());
+        }
+        if independent&&!groups.insert(name){
+            return Err("E_EVIDENCE: independently held-out successor trials reuse a work group".into());
+        }
+    }
+    if independent{
+        let original=trial["heldOutOriginalRootClosure"].as_array().filter(|v|!v.is_empty())
+            .ok_or("E_EVIDENCE: exact retained successor original roots")?;
+        for root in original{
+            if !roots.insert(Digest::from_str(root.as_str().ok_or("E_EVIDENCE: exact retained successor original digest")?)?){
+                return Err("E_EVIDENCE: independently held-out successor trials reuse an original root".into());
+            }
+        }
+    }
+    Ok(())
+}
 pub(super) fn validate_successor_admission(state:&Value)->Result<()>{
     let requests=frozen_requests(&state["plan"])?;let result=&state["successor"];let candidate=&state["candidate"];
     check_retained_behavior(&state["plan"],candidate,&state["successorBehavior"])?;
@@ -331,10 +356,19 @@ pub(super) fn validate_successor_admission(state:&Value)->Result<()>{
     }
     let trials=result["trials"].as_object().filter(|m|m.len()==requests.len()).ok_or("E_INCOMPLETE: complete actual successor trial suite")?;
     let partition=held_out_partition(&state["plan"])?;
+    if result["trialCount"].as_u64()!=Some(u64::try_from(requests.len())?){
+        return Err("E_INTEGRITY: successor trial count differs from the frozen suite".into());
+    }
+    let protected=state["plan"]["protectedGroups"].as_array().ok_or("E_EVIDENCE: frozen successor partition")?
+        .iter().map(|value|value.as_str().filter(|name|!name.is_empty()).ok_or("E_EVIDENCE: exact frozen successor work group"))
+        .collect::<std::result::Result<BTreeSet<_>,_>>()?;
+    let independent=state["plan"]["successor"]["independentAcrossTrials"]==true;
+    let(mut groups,mut roots)=(BTreeSet::new(),BTreeSet::new());
     let mut targets=BTreeSet::new();
     for(id,request)in requests{
         let trial=trials.get(&id).ok_or("E_INCOMPLETE: actual independently reviewed successor trial")?;
         checked_trial(trial,candidate,&id,&request,&partition)?;
+        retained_successor_lineage(trial,&protected,independent,&mut groups,&mut roots)?;
         if !targets.insert(operative::field(&trial["produced"],"namespace")?){return Err("E_INTEGRITY: successor trials reuse a target identity".into());}
     }
     Ok(())
@@ -701,6 +735,23 @@ impl NativeSession{
         plan["successor"]["derivative"]=json!("K04");plan["successor"]["request"]["derivative"]=json!("K04");
         plan["successor"]["request"]["acquisitionJob"]=json!("predecessor-job");assert!(frozen_requests(&plan).is_err());
         plan["successor"]["request"].as_object_mut().unwrap().remove("acquisitionJob");assert!(frozen_requests(&plan).is_ok());
+    }
+    #[test]fn retained_successor_rechecks_partition_and_independent_originals(){
+        let protected=BTreeSet::from(["authoring-a","authoring-b"]);
+        let first=json!({"heldOutWorkGroups":["authoring-a"],"heldOutOriginalRootClosure":["1".repeat(64)]});
+        let second=json!({"heldOutWorkGroups":["authoring-b"],"heldOutOriginalRootClosure":["2".repeat(64)]});
+        let alias=json!({"heldOutWorkGroups":["authoring-b"],"heldOutOriginalRootClosure":["1".repeat(64)]});
+        let outside=json!({"heldOutWorkGroups":["other"],"heldOutOriginalRootClosure":["3".repeat(64)]});
+        let check=|other:&Value,independent|{
+            let(mut groups,mut roots)=(BTreeSet::new(),BTreeSet::new());
+            retained_successor_lineage(&first,&protected,independent,&mut groups,&mut roots).unwrap();
+            retained_successor_lineage(other,&protected,independent,&mut groups,&mut roots)
+        };
+        assert!(check(&second,true).is_ok());
+        assert!(check(&first,true).is_err());
+        assert!(check(&alias,true).is_err());
+        assert!(check(&alias,false).is_ok());
+        assert!(check(&outside,false).is_err());
     }
     #[test]fn frozen_suite_needs_every_required_derivative_and_distinct_trial_id(){
         let row=|id:&str,derivative:&str|json!({"id":id,"derivative":derivative,

@@ -234,17 +234,18 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             drop(image);numeric.release(rgba_bytes);
             return Err("E_INTEGRITY: authenticated original SHA-256 mismatch".into());
         }
-        let converted=(||->Result<Vec<f32>>{
+        let converted=(||->Result<Vec<Value>>{
             numeric.charge(elements,cancel)?;
             let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
-            for channel in 0..channels as usize{for pixel in image.pixels(){
-                values.push(f32::from(pixel[channel])/127.5-1.0);
+            for channel in 0..channels as usize{for (index,pixel) in image.pixels().enumerate(){
+                if index%4096==0{numeric.charge(0,cancel)?;}
+                values.push(Value::from(f32::from(pixel[channel])/127.5-1.0));
             }}
             Ok(values)
         })();
         drop(image);numeric.release(rgba_bytes);
         let values=converted?;
-        Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
+        let mut result=json!({"pixels":{"shape":[1,channels,output[1],output[0]]},
             "sourceSha256":digest,"native":{"mime":mime,"width":width,"height":height,
                 "originalResourcePreserved":true,"presentationOrientationApplied":true,
                 "colorSpace":if transform.is_some(){"sRGB from authenticated original complete color authority; linear-light premultiplied filtering"}else{"actual decoded source code values; original color-profile bytes retained"},
@@ -255,7 +256,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                     "globalOutputGrid":grid.map(|g|json!({"canvas":g.canvas,"origin":g.origin,"padding":"replicated-edge-outside-canvas"})),
                     "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
                     "fullOriginalCompressedProjectionRetained":false,"canonicalRepresentationReplaced":false,
-                    "compressedSyntaxCoverage":if codec=="tiff"{Some("intersecting-original-blocks; every block range and complete original digest verified")}else{None}}}}))
+                    "compressedSyntaxCoverage":if codec=="tiff"{Some("intersecting-original-blocks; every block range and complete original digest verified")}else{None}}}});
+        result["pixels"]["values"]=Value::Array(values);
+        Ok(result)
     })();
     b.limits.work=work_limit;
     b.record_observed(numeric.work,0,true)?;

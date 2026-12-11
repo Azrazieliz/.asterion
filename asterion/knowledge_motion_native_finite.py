@@ -70,8 +70,13 @@ def finite_motion_functions(policy):
     normalized=A("div",A("abs",A("sub",At(g(knot,"/value"),V("i")),At(V("prediction"),V("i")))),
                  A("max",g(knot,"/sigma"),g(segment,"/sigma")))
     residual=Fold(Range(C(0),Len(V("prediction"))),C(0.0),A("max",V("acc"),normalized),"i")
+    # Boundary observations are real independent evidence, including when
+    # their absolute binary64 time is indistinguishable from an interior key.
+    # A boundary contradiction must invalidate the interval, but cannot by
+    # itself supply the unseen between-knot coverage required for selection.
+    exact_key=lambda row:g(row,"/exactTime")
     selected_knots=Filter(g(V("work"),"/samples"),Both(
-        call("visible",V("item")),Q("gt",g(V("item"),"/exactTime"),start),Q("lt",g(V("item"),"/exactTime"),end)))
+        call("visible",V("item")),Q("ge",exact_key(V("item")),start),Q("le",exact_key(V("item")),end)))
     measured=L([("prediction",call("point",segment,g(knot,"/exactTime")))],
                R(work=g(V("work"),"/sourceWork"),time=g(knot,"/time"),exactTime=g(knot,"/exactTime"),kind=C("exact-original"),
                    maximumNormalizedError=T(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),
@@ -84,8 +89,9 @@ def finite_motion_functions(policy):
     rotation_authored=lambda row:Both(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),
         orientation_fit_call("authored",row))
     authored=lambda row:T(rotation_authored(row),C(True),affine_authored(row))
+    interior=Filter(V("checks"),Both(Q("gt",exact_key(V("item")),start),Q("lt",exact_key(V("item")),end)))
     ordinary=L([("checks",Map(selected_knots,measured,"knot"))],R(work=g(V("work"),"/sourceWork"),
-        scope=C("independently-visible-original-samples"),complete=Q("gt",Len(V("checks")),C(0)),checks=V("checks")))
+        scope=C("independently-visible-original-samples"),complete=Q("gt",Len(interior),C(0)),checks=V("checks")))
     # Keep contradictory visible source samples even if an authored source
     # interval has a gap or an ambiguous rotation; they cannot make that
     # incomplete original count as a complete selection work.

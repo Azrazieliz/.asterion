@@ -1,9 +1,10 @@
 """Future resume-integrity checks; not an empirical release gate."""
 import copy
+from types import SimpleNamespace
 import unittest
 
 from asterion.owned.contracts import Budget, OwnedFault
-from asterion.owned.full_product_validation import reobserve_measurement, validate_recovered_trial
+from asterion.owned.full_product_validation import bind_reopened_product, reobserve_measurement, validate_recovered_trial
 
 
 class RecoveredTrialTests(unittest.TestCase):
@@ -62,3 +63,17 @@ class RecoveredTrialTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 with self.assertRaises(OwnedFault):
                     reobserve_measurement({**actual, **changes}, actual, budget)
+
+    def test_pure_reopen_digest_covers_clean_use_and_paired_witnesses(self):
+        budget = Budget(1 << 20, 1 << 20, 1 << 20)
+        state = {"experiment": "frozen", "files": {}, "steps": {}, "receiversBefore": {}, "receiversAfter": {}}
+        result = SimpleNamespace(profile="E09", native_state=state, outputs={})
+        records = {"g11-clean-use": {"rgbaSHA": "observed"}, "d14-paired-swap": {"outsideSceneStable": True}}
+        row = {"actualOutputs": {}}
+        bind_reopened_product(row, "candidate", result, SimpleNamespace(records=records), {}, budget)
+        bind_reopened_product(row, "candidate", result, SimpleNamespace(records=records), {}, budget, completed=True)
+        for key in records:
+            with self.subTest(witness=key), self.assertRaises(OwnedFault) as raised:
+                changed = {**records, key: {"substituted": True}}
+                bind_reopened_product(row, "candidate", result, SimpleNamespace(records=changed), {}, budget, completed=True)
+            self.assertEqual(raised.exception.code, "replay_changed")

@@ -7,7 +7,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::io::{self,Read,Seek,SeekFrom};
 use std::sync::{atomic::AtomicBool,mpsc};
-use symphonia::core::{audio::SampleBuffer,codecs::{DecoderOptions,CODEC_TYPE_NULL},errors::Error,
+use symphonia::core::{audio::{AudioBuffer,AudioBufferRef,Signal},conv::IntoSample,sample::Sample,codecs::{DecoderOptions,CODEC_TYPE_NULL},errors::Error,
     formats::FormatOptions,io::{MediaSource,MediaSourceStream},meta::{Limit,MetadataOptions},probe::Hint};
 
 fn positive(v:&Value,key:&str)->Result<u64>{v[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: explicit bounded audio {key}").into())}
@@ -70,14 +70,13 @@ fn window_buffer(window:Option<Window>,b:&mut owned_inference::Budget,c:&AtomicB
 }
 
 const PCM_PACKET_ROSTER_BYTES:u64=128;
-fn append_complete_packet(packets:&mut Vec<Vec<f32>>,samples:&[f32],b:&mut owned_inference::Budget,c:&AtomicBool)->Result<()>{
-    if samples.is_empty(){return Ok(());}
-    let bytes=u64::try_from(product(samples.len(),std::mem::size_of::<f32>())?)?;
+fn reserve_complete_packet<'a>(packets:&'a mut Vec<Vec<f32>>,n:usize,b:&mut owned_inference::Budget)->Result<&'a mut [f32]>{
+    let bytes=u64::try_from(product(n,std::mem::size_of::<f32>())?)?;
     b.reserve(bytes.checked_add(PCM_PACKET_ROSTER_BYTES).ok_or("E_LIMIT: decoded audio packet storage")?)?;
     packets.try_reserve(1)?;
-    let mut retained=Vec::new();retained.try_reserve_exact(samples.len())?;
-    for block in samples.chunks(4096){b.charge(u64::try_from(block.len())?,c)?;retained.extend_from_slice(block);}
-    packets.push(retained);Ok(())
+    let mut retained=Vec::new();retained.try_reserve_exact(n)?;retained.resize(n,0.0);
+    packets.push(retained);
+    Ok(packets.last_mut().expect("just retained a packet").as_mut_slice())
 }
 fn settle_complete_packets(packets:Vec<Vec<f32>>,channels:usize,frames:usize,values:&mut [Value],
     b:&mut owned_inference::Budget,c:&AtomicBool)->Result<()>{
@@ -258,6 +257,36 @@ impl Seek for RangeSource{
 }
 impl MediaSource for RangeSource{fn is_seekable(&self)->bool{true}fn byte_len(&self)->Option<u64>{Some(self.size as u64)}}
 
+fn visit_packet<S:Sample+IntoSample<f32>>(source:&AudioBuffer<S>,c:&AtomicBool,
+    visit:&mut impl FnMut(usize,usize,f32))->Result<()>{
+    for channel in 0..source.spec().channels.count(){
+        let plane=source.chan(channel);
+        if plane.len()!=source.frames(){return Err("E_INVARIANT: actual decoded audio channels".into());}
+        for (frame,&sample) in plane.iter().enumerate(){
+            if frame%4096==0&&c.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED".into());}
+            let value:f32=sample.into_sample();
+            if !value.is_finite(){return Err("E_NUMERIC: actual decoded audio sample".into());}
+            visit(channel,frame,value);
+        }
+    }
+    Ok(())
+}
+fn visit_decoded_packet(decoded:AudioBufferRef<'_>,c:&AtomicBool,
+    mut visit:impl FnMut(usize,usize,f32))->Result<()>{
+    match decoded{
+        AudioBufferRef::U8(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::U16(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::U24(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::U32(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::S8(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::S16(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::S24(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::S32(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::F32(v)=>visit_packet(v.as_ref(),c,&mut visit),
+        AudioBufferRef::F64(v)=>visit_packet(v.as_ref(),c,&mut visit),
+    }
+}
+
 fn decode_compressed(source:RangeSource,profile:Profile,mut window:Option<Window>,track:Option<u32>,sha:&str,
     b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
     let mut values=Vec::new();let mut complete_packets=Vec::new();
@@ -309,21 +338,22 @@ fn decode_compressed(source:RangeSource,profile:Profile,mut window:Option<Window
         }
         if channels!=ch||rate!=spec.rate{return Err("E_TYPE: changing audio clock/channel layouts require distinct native segments".into());}
         let end=frames.checked_add(count).filter(|n|*n<=profile.frames).ok_or("E_BUDGET: actual original audio sample clock")?;
-        b.charge(product(count,channels)? as u64,c)?;
-        let mut samples=SampleBuffer::<f32>::new(capacity as u64,spec);
-        samples.copy_interleaved_ref(decoded);
-        if samples.samples().len()!=product(count,channels)?{return Err("E_INVARIANT: actual decoded audio channels".into());}
-        for (frame,row) in samples.samples().chunks_exact(channels).enumerate(){
-            if frame%4096==0{b.charge(0,c)?;}
-            let sample=frames+frame;
-            for (channel,value) in row.iter().enumerate(){
-                if !value.is_finite(){return Err("E_NUMERIC: actual decoded audio sample".into());}
-                if let Some(w)=window{if channel>=w.origin[0]&&channel-w.origin[0]<w.extent[0]&&sample>=w.origin[1]&&sample-w.origin[1]<w.extent[1]{
-                    values[(channel-w.origin[0])*w.extent[1]+sample-w.origin[1]]=Value::from(*value);
-                }}
+        let n=product(count,channels)?;
+        b.charge(u64::try_from(n)?,c)?;
+        // Validate the decoder's actual planes in place. Only a complete
+        // response whose clock is not yet known retains compact packet values.
+        let mut retained=if profile.complete&&window.is_none()&&n!=0{
+            Some(reserve_complete_packet(&mut complete_packets,n,b)?)
+        }else{None};
+        visit_decoded_packet(decoded,c,|channel,frame,value|{
+            if let Some(packet)=retained.as_deref_mut(){packet[frame*channels+channel]=value;}
+            if let Some(w)=window{
+                let sample=frames+frame;
+                if channel>=w.origin[0]&&channel-w.origin[0]<w.extent[0]&&sample>=w.origin[1]&&sample-w.origin[1]<w.extent[1]{
+                    values[(channel-w.origin[0])*w.extent[1]+sample-w.origin[1]]=Value::from(value);
+                }
             }
-        }
-        if profile.complete&&window.is_none(){append_complete_packet(&mut complete_packets,samples.samples(),b,c)?;}
+        })?;
         let ts=packet.ts();let dur=packet.dur();let ts_end=ts.checked_add(dur).ok_or("E_LIMIT: actual packet clock")?;
         if previous_end.is_some_and(|previous|ts!=previous){discontinuities+=1;}
         previous_end=Some(ts_end);packets=packets.checked_add(1).ok_or("E_LIMIT: actual packet count")?;
@@ -604,14 +634,33 @@ mod future_tests{
     use super::*;
     use crate::operative::Limits;
     #[test]
+    fn direct_decoded_planes_use_written_frames_and_validate_each_channel()->Result<()>{
+        use std::borrow::Cow;
+        use symphonia::core::audio::{Channels,SignalSpec};
+        let c=AtomicBool::new(false);
+        let spec=SignalSpec::new(8000,Channels::FRONT_LEFT|Channels::FRONT_RIGHT);
+        let mut source=AudioBuffer::<i16>::new(64,spec);
+        source.render_reserved(Some(2));
+        source.chan_mut(0).copy_from_slice(&[-16384,8192]);
+        source.chan_mut(1).copy_from_slice(&[0,16384]);
+        let mut observed=Vec::new();
+        visit_decoded_packet(AudioBufferRef::S16(Cow::Borrowed(&source)),&c,|channel,frame,value|observed.push((channel,frame,value)))?;
+        assert_eq!(observed,vec![(0,0,-0.5),(0,1,0.25),(1,0,0.0),(1,1,0.5)]);
+        let mut invalid=AudioBuffer::<f32>::new(64,spec);
+        invalid.render_reserved(Some(1));
+        invalid.chan_mut(0)[0]=0.0;invalid.chan_mut(1)[0]=f32::NAN;
+        assert!(visit_decoded_packet(AudioBufferRef::F32(Cow::Borrowed(&invalid)),&c,|_,_,_|{})
+            .unwrap_err().to_string().contains("E_NUMERIC"));
+        Ok(())
+    }
+
+    #[test]
     fn undeclared_audio_clock_moves_bounded_packet_samples_into_exact_planar_storage()->Result<()>{
         let cancel=AtomicBool::new(false);
         let mut budget=owned_inference::Budget::new(1<<20,1<<20);
         let mut packets=Vec::new();
-        append_complete_packet(&mut packets,&[],&mut budget,&cancel)?;
-        assert!(packets.is_empty());
-        append_complete_packet(&mut packets,&[0.25,-0.5],&mut budget,&cancel)?;
-        append_complete_packet(&mut packets,&[1.,0.,-1.,0.5],&mut budget,&cancel)?;
+        reserve_complete_packet(&mut packets,2,&mut budget)?.copy_from_slice(&[0.25,-0.5]);
+        reserve_complete_packet(&mut packets,4,&mut budget)?.copy_from_slice(&[1.,0.,-1.,0.5]);
         let mut out=window_buffer(Some(Window{origin:[0,0],extent:[2,3],exact:true}),&mut budget,&cancel)?;
         settle_complete_packets(packets,2,3,&mut out,&mut budget,&cancel)?;
         assert_eq!(Value::Array(out),json!([0.25,1.,-1.,-0.5,0.,0.5]));

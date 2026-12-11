@@ -500,6 +500,30 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.assertRaisesRegex(Fault,"finite-Motion-needs-separate"):
             fit([a,b,z])
 
+    def test_native_finite_motion_checks_shared_clock_observations_without_counting_them_as_interior(self):
+        from fractions import Fraction
+        p={**policy(),"minimumTrackSamples":3,"minimumFitWorks":2,"maximumInterpolationGap":1.01}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        def track(work,partition,keys,changed=None):
+            return {"sourceWork":work,"sourceRoots":[work],"partition":partition,"frame":"world",
+                "representation":"native-3d","units":["m"],"domain":{"quantity":"translation-displacement"},
+                "samples":[{"time":[Fraction(t).numerator,Fraction(t).denominator],
+                    "value":[float(t)+(1. if t==changed else 0.)],"visible":[True],"sigma":.01} for t in keys]}
+        a=track("fit-a","fit",[0,1,2])
+        b=track("fit-b","fit",[0,1,2])
+        program=Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions)
+        contract=ordinary_contract("fixture","finite-source-motion-shared-clock-observations",["tracks"],["finite"])
+        def fit(selection):
+            return self.invoke(program,{"tracks":[a,b,selection]},contract)["finite"]["segments"]
+        selection=[0,.5,1,1.5,2]
+        accepted=fit(track("independent-selection","selection",selection))
+        self.assertEqual([(x["start"],x["end"]) for x in accepted],[(0,1),(1,2)])
+        self.assertEqual([x["time"] for x in accepted[0]["selectionObservations"]],[0,.5,1])
+        contradicted=fit(track("independent-selection","selection",selection,changed=0))
+        self.assertEqual([(x["start"],x["end"]) for x in contradicted],[(1,2)])
+        with self.assertRaises(Fault):
+            fit(track("independent-selection","selection",[0,1,2]))
+
     def test_native_finite_original_curve_cannot_be_substituted_by_a_sampled_or_nonlinear_track(self):
         p={**policy(),"maximumInterpolationGap":1.01}
         functions={**common_functions(p,"K06"),**motion_functions(p)}
