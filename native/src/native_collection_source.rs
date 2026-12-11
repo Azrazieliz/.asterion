@@ -105,7 +105,7 @@ fn allocation(configuration:&Value,taxonomy:&str,identity:&str,b:&mut Budget<'_>
 }
 
 impl NativeSession{
-    fn live_linked_source_hint(&self,source:&Value,now:u64)->Result<bool>{
+    pub(in crate::native_session) fn live_linked_source_hint(&self,source:&Value,now:u64)->Result<bool>{
         if source["expires"].as_u64().is_none_or(|t|t<=now)||source["notBefore"].as_u64().is_none_or(|t|t>now){return Ok(false);}
         let handle=&source["resource"];
         let Some((owner,revision))=handle["namespace"].as_str().zip(handle["revision"].as_str())else{return Ok(false);};

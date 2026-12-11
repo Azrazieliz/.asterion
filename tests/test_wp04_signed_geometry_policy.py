@@ -75,6 +75,15 @@ class SignedGeometryPolicy(unittest.TestCase):
         value["continuousCapPoseChecks"]={"schema":"asterion.native-decoded-cap-directed-trs-path-proof/1",
             "maximumIntervalCells":128,"maximumPairIntervalCells":512,"maximumSubdivisionDepth":12,"maximumSweptPairs":32}
         self.assertEqual(skin_policy(value)["continuousCapPoseChecks"],value["continuousCapPoseChecks"])
+        from asterion.owned.geometry_skin_native import skin_schema,articulation_slot
+        from asterion.knowledge_motion_samples import sample_contract
+        limits={"label_bytes":32,"joints":4,"vertices":32,"components":8}
+        fields=skin_schema({"properties":{},"required":[]},value,limits)["properties"]["rigConstruction"]["properties"]
+        proposed=fields["poses"]["items"]["properties"]
+        self.assertEqual(proposed["partition"],{"const":"generated-stress"})
+        self.assertEqual(proposed["independent"],{"const":False})
+        self.assertEqual(proposed["evidence"]["maxItems"],0)
+        self.assertEqual(articulation_slot()["requiredContract"],sample_contract())
         value["continuousCapPoseChecks"]["maximumSweptPairs"]=33
         with self.assertRaisesRegex(Exception,"pair admission"):
             skin_policy(value)

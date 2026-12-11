@@ -80,9 +80,12 @@ def package(sdk, stage):
 # Reopen the linked exports rather than describing the consuming host's flags.
 RUNTIME_EXPORTS = {
     "libasterion_store.so": ("Java_org_asterion_runtime_NativeAcceleration_initialize0",
-                             {"Java_org_asterion_runtime_PhoneNativeAccelerationFixture_run0"}),
+                             {"Java_org_asterion_runtime_PhoneNativeAccelerationFixture_run0",
+                              "Java_org_asterion_runtime_D26LearnedColdCacheQualification_discardIdle0",
+                              "Java_org_asterion_runtime_D26LearnedColdCacheQualification_accepted0"}),
     "libasterion_accel.so": ("asterion_accel_dispatch_v1",
-                             {"asterion_accel_fixture_arm_v1", "asterion_accel_fixture_observed_v1"}),
+                             {"asterion_accel_fixture_arm_v1", "asterion_accel_fixture_observed_v1",
+                              "asterion_accel_fixture_discard_caches_v1"}),
 }
 
 def verify_fixture_exports(name, symbols, fixtures):

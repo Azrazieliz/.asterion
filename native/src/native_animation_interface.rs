@@ -2,6 +2,7 @@
 //! The producer owns the proposal and exact splice. This adapter cannot
 //! manufacture a correction contract or silently replace a Motion-bound result.
 use super::*;
+#[path="native_animation_study.rs"]pub(super) mod study;
 
 struct AnimationScope<'a>{
     record:&'a Value,
@@ -328,6 +329,10 @@ impl NativeSession{
             result["namespace"]=json!(self.source.namespace());result["revision"]=json!(self.source.revision());result["object"]=json!(id);
             result["frameCount"]=json!(frames);
             result["clock"]=retained_frame_clock(&scope.state["durations"][0],index,frames)?;
+            if q.get("studyTrack").is_some()&&scope.record["motionConstruction"]["solved"]["converged"]==true{
+                let _overlay=self.reserve_external(65536)?;
+                result["overlay"]=study::planar(q,scope.record,index,&scope.state["durations"][0],[width,height],b)?;
+            }
             b.output(&result)?;return Ok(result);
         }
         let operation=operative::field(scope.state,"operation")?;

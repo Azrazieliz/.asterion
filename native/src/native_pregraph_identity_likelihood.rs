@@ -334,7 +334,7 @@ pub(super) fn predict_page(page:&Value,fitted:&Value,b:&mut Budget,c:&AtomicBool
                 let state=if terms.iter().any(|term|canonical_terms.contains(term)){
                     "supported-alternative"
                 }else{"unresolved-disagreement"};
-                if cue["state"]!=state{break;}
+                if cue["state"]!=state||(state=="unresolved-disagreement"&&cue["rangeOverlap"]==true){break;}
                 pattern.push(json!({"family":family,"comparison":state,"calibration":calibration}));
             }
         }
@@ -420,6 +420,15 @@ mod authored_regression {
         assert_eq!(scores[0]["state"],"scored-within-exact-group-scope");
         assert_eq!(scores[1]["candidate"],"CH000002");
         assert!(scores[1]["logLikelihoodRatio"].is_null());
+        let mut ranged=page.clone();
+        let cue=&mut ranged["comparison"]["candidates"][0]["evidence"][1];
+        cue["rangeOverlap"]=json!(true);cue["state"]=json!("supported-range-overlap");
+        cue["canonical"]["values"]=Value::Null;
+        let unavailable=predict_page(&ranged,&fitted,&mut budget,&cancel).unwrap();
+        assert_eq!(unavailable[0]["reason"],"incomplete-supported-cue-group");
+        let cue=&mut ranged["comparison"]["candidates"][0]["evidence"][1];
+        cue["canonical"]["values"]=json!(["other-term"]);cue["state"]=json!("unresolved-disagreement");
+        assert_eq!(predict_page(&ranged,&fitted,&mut budget,&cancel).unwrap()[0]["reason"],"incomplete-supported-cue-group");
         page["producer"]["revision"]=json!("2".repeat(64));
         assert!(predict_page(&page,&fitted,&mut budget,&cancel).unwrap()[0]["logLikelihoodRatio"].is_null());
         page["carrier"]["namespace"]=json!("e08");

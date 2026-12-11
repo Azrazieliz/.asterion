@@ -85,8 +85,12 @@ final class NativeResearchPane implements AutoCloseable {
     private String pointerScope()throws Exception{
         return ResearchRunPointers.scope(scope.getString("namespace"),scope.getString("revision"));
     }
+    static boolean pendingOriginalRecovery(JSONObject report){
+        return rows(report,"sourceRecovery").length()!=0;
+    }
     private boolean reviewAllowed(){
-        return scope!=null&&scope.optBoolean("ownerSubmission")&&state!=null&&"review".equals(state.optString("phase"))&&!state.optBoolean("recoveryRequiresReplan");
+        return scope!=null&&scope.optBoolean("ownerSubmission")&&state!=null&&"review".equals(state.optString("phase"))&&
+            !state.optBoolean("recoveryRequiresReplan")&&!pendingOriginalRecovery(state);
     }
     void open(){open(null);}
     void open(JSONObject requested){
@@ -186,6 +190,17 @@ final class NativeResearchPane implements AutoCloseable {
         current.setOnDismissListener(d->{if(dialog==current){displayGeneration++;retireChoices();clearImage();dialog=null;body=null;}});current.show();render();
     }
     private void clearImage(){viewedHash=null;viewedReceipt=null;includeChoice=null;previewPending=false;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed=null;ForeignMemory.collect();}}
+    // A native checkpoint may already have advanced before the host transport
+    // or its response failed. Read back once; never replay a mutating request.
+    private JSONObject readBack(JSONObject checkpoint,int generation,boolean freezeProposal,Exception failure){
+        if(closed||generation!=displayGeneration)return checkpoint;
+        try{
+            JSONObject restored=request(new JSONObject().put("operation","inspect").put("run",checkpoint.getString("run"))
+                .put("expectedSequence",checkpoint.getLong("sequence")));
+            if(!freezeProposal||checkpoint.optString("proposalDigest").equals(restored.optString("proposalDigest")))return restored;
+        }catch(Exception readError){if(failure!=readError)failure.addSuppressed(readError);}
+        return checkpoint;
+    }
     private void send(String operation,JSONObject fields){
         if(closed||busy||state==null)return;
         if(("select".equals(operation)||"placement".equals(operation)||"submit".equals(operation))&&!reviewAllowed()){error(new IOException("E_AUTHORITY: owner review is not currently authorized"));return;}
@@ -194,12 +209,16 @@ final class NativeResearchPane implements AutoCloseable {
         try{q=fields==null?new JSONObject():copy(fields);q.put("operation",operation).put("run",state.getString("run"))
             .put("expectedSequence",state.getLong("sequence")).put("proposalDigest",state.opt("proposalDigest"));}
         catch(Exception e){error(e);return;}
-        final AlertDialog current=dialog;
-        busy=true;render();
+        final AlertDialog current=dialog;final JSONObject checkpoint=state;
+        busy=true;render();final int generation=displayGeneration;
         worker.execute(()->{try{
             JSONObject actual=request(q);
-            view.post(()->{busy=false;if(closed||dialog!=current||!current.isShowing())return;state=actual;render();});
-        }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog==current&&current.isShowing())render();});}});
+            view.post(()->{busy=false;if(closed||dialog!=current||!current.isShowing()||generation!=displayGeneration)return;state=actual;render();});
+        }catch(Exception e){
+            final JSONObject observed="inspect".equals(operation)?checkpoint:readBack(checkpoint,generation,false,e);
+            view.post(()->{busy=false;if(closed||dialog!=current||!current.isShowing()||generation!=displayGeneration)return;
+                state=observed;render();error(e);});
+        }});
     }
     private static boolean canContinueAdmission(JSONObject result){
         String phase=result.optString("phase");
@@ -219,10 +238,12 @@ final class NativeResearchPane implements AutoCloseable {
     private void continueApprovedAdmission(){
         if(closed||busy||dialog==null||state==null||scope==null||!scope.optBoolean("canonicalAdmission")||
             !canContinueAdmission(state)||!matchesReport(state,scope))return;
-        final JSONObject checkpoint=state;final AlertDialog active=dialog;final int generation=displayGeneration;
+        final JSONObject checkpoint=state;final AlertDialog active=dialog;
         final String run=checkpoint.optString("run"),proposal=checkpoint.optString("proposalDigest");
         if(!proposal.matches("[0-9a-f]{64}")){error(new IOException("E_INTEGRITY: exact reviewed proposal pin required"));return;}
-        busy=true;render();
+        // render() retires the prior owner choices and advances the generation.
+        // Fence the worker to the newly rendered busy view, not the retired one.
+        busy=true;render();final int generation=displayGeneration;
         worker.execute(()->{
             JSONObject latest=checkpoint;Exception failure=null;
             long deadline=android.os.SystemClock.elapsedRealtime()+8000;
@@ -236,7 +257,7 @@ final class NativeResearchPane implements AutoCloseable {
                     latest=accepted;
                     if(!canContinueAdmission(latest)||blockedAdmission(latest))break;
                 }
-            }catch(Exception e){failure=e;}
+            }catch(Exception e){failure=e;latest=readBack(latest,generation,true,e);}
             final JSONObject observed=latest;final Exception stopped=failure;
             view.post(()->{busy=false;if(closed||dialog!=active||!active.isShowing()||generation!=displayGeneration)return;
                 state=observed;render();if(stopped!=null)error(stopped);});
@@ -286,6 +307,12 @@ final class NativeResearchPane implements AutoCloseable {
             text(body,obj(admission,"characters").length()+" actual Character admission records; operational construction remains separate.");
         }
         if(busy){text(body,"Working on the next bounded native stage.");button(body,"Interrupt stage",file::cancel);return;}
+        if("review".equals(phase)&&pendingOriginalRecovery(state)){
+            text(body,"Restore the retained originals before reviewing portraits or changing the roster.");
+            action("Restore original source evidence",()->send("advance",null));
+            action("Refresh",()->send("inspect",null));
+            return;
+        }
         if("review".equals(phase)){
             JSONObject proposal=obj(state,"proposal");JSONArray candidates=rows(proposal,"candidates");
             if(candidates.length()>0){
@@ -345,7 +372,7 @@ final class NativeResearchPane implements AutoCloseable {
             boolean hasQueue=rows(obj(obj(obj(state,"admission"),"constructionQueue"),"body"),"identities").length()>0;
             if(state.optBoolean("constructionQueueRenewalRequired")||("admitted".equals(phase)&&hasQueue))
                 action("Restore or renew approved original grants",()->send("advance",null));
-            if(!state.optBoolean("constructionQueueRenewalRequired")&&"admitted".equals(phase)&&openApprovedCollection!=null&&hasQueue){
+            if(!pendingOriginalRecovery(state)&&!state.optBoolean("constructionQueueRenewalRequired")&&"admitted".equals(phase)&&openApprovedCollection!=null&&hasQueue){
                 action("Prepare approved Character collection",()->confirm("Prepare approved collection",
                     "Open only this finalized roster using the separate current construction and canonical collection grants. This does not start construction or publication.",
                     ()->prepareApprovedCollection(false)));
@@ -361,7 +388,7 @@ final class NativeResearchPane implements AutoCloseable {
             action("Restore research evidence",()->send("advance",null));
         }else if(!"cancelled".equals(phase)){
             action("Advance research",()->send("advance",null));
-            if("investigating".equals(phase)&&state.optJSONObject("proposal")!=null&&!state.optBoolean("recoveryRequiresReplan"))action("Review current proposal",()->send("review",null));
+            if("investigating".equals(phase)&&state.optJSONObject("proposal")!=null&&!state.optBoolean("recoveryRequiresReplan")&&!pendingOriginalRecovery(state))action("Review current proposal",()->send("review",null));
             if(!"submitted".equals(phase))action("Cancel research",()->confirm("Cancel research","Keep the durable history; cancel this unsubmitted investigation.",()->send("cancel",null)));
         }
         action("Refresh",()->send("inspect",null));

@@ -18,7 +18,8 @@ fn child_request(state:&Value,op:&str,sequence:Option<u64>)->Value{
 }
 
 fn review_pending(actual:&Value)->bool{
-    actual["phase"]=="review"&&(actual["proposalDigest"].as_str().is_none()||actual["recoveryRequiresReplan"]==true)
+    actual["phase"]=="review"&&(actual["proposalDigest"].as_str().is_none()||actual["recoveryRequiresReplan"]==true||
+        actual["sourceRecovery"].as_array().is_some_and(|rows|!rows.is_empty()))
 }
 
 fn transport_blocked(actual:&Value)->bool{
@@ -268,7 +269,10 @@ mod future_population_disposition{
         let recovery=json!({"phase":"investigating","sourceRecovery":["original-key"]});
         assert!(transport_blocked(&recovery));
         assert!(!transport_blocked(&json!({"phase":"investigating","sourceRecovery":[]})));
-        assert!(!transport_blocked(&json!({"phase":"review","sourceRecovery":["original-key"]})));
+        let mut stale=json!({"phase":"review","sourceRecovery":["original-key"],"proposalDigest":"current","recoveryRequiresReplan":false});
+        assert!(review_pending(&stale)); // explicit set-aside only; no automatic transport deferral
+        assert!(!transport_blocked(&stale));
+        stale["sourceRecovery"]=json!([]);assert!(!review_pending(&stale));
         let mut reviewed=pending;reviewed["decisions"]=json!({"candidate":"include"});
         assert!(!transport_blocked(&reviewed));
     }

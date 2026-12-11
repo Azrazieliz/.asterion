@@ -51,6 +51,14 @@ public final class NativeResearchResumeTest extends AndroidTestCase {
         assertFalse(NativeResearchPane.sameCheckpoint(original,altered,5,5));
     }
 
+    public void testExpiredOriginalBlocksReviewEvenBeforeReplanIsFlagged()throws Exception{
+        JSONObject observed=new JSONObject().put("phase","review").put("recoveryRequiresReplan",false)
+            .put("sourceRecovery",new JSONArray().put(ONE));
+        assertTrue(NativeResearchPane.pendingOriginalRecovery(observed));
+        observed.put("sourceRecovery",new JSONArray());
+        assertFalse(NativeResearchPane.pendingOriginalRecovery(observed));
+    }
+
     public void testNativeReportMustStillMatchCurrentProducerAuthority()throws Exception{
         JSONObject scope=new JSONObject().put("protocol","asterion.research-view/1").put("available",true)
             .put("namespace",PRODUCER).put("revision",ONE);

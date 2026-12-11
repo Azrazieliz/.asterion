@@ -1587,6 +1587,22 @@ def compile_selection(methodology):
     return Program(main, functions)
 
 
+def methodology_control_entries(methodology):
+    """X is no imposed target, not a random number or an implicit zero.
+
+    Preserve an existing explicit default (including retention=70). The
+    file-owned proposal sees each unconstrained property alongside its actual
+    selected bindings, inherited native design and context on every replay.
+    """
+    defaults = {}
+    for identity, control in keyed(methodology.get("controls", {})).items():
+        value = control.get("default", "X")
+        if value != "X" and not -100 <= finite(value) <= 100:
+            fail("invalid_creative_default", "A signed creative default is X or its exact local score", control=identity)
+        defaults[identity] = value
+    return Entries(Merge(C(defaults), I("/controls")))
+
+
 def compile_controls(controls):
     records = keyed(controls)
     functions = {}
@@ -1601,9 +1617,14 @@ def compile_controls(controls):
             origin = "source-pinned"
         else:
             fail("unrecovered_calibration", "Creative-control calibration has no recovered authority", control=identity)
-        functions[identity] = {"parameters": ["score"], "body": Require(Both(Q("ge", A("add", V("score"), C(0.0)), C(-100.0)), Q("le", A("add", V("score"), C(0.0)), C(100.0))),
+        # An unconstrained property is a distinct typed choice delivered to
+        # the same owned constructor, never fed through the numeric curve.
+        free = R(value=C("X"), input=C("X"), units=C(control.get("units")),
+            calibrationOrigin=C("autonomous-native-construction"), historicalCalibrationRecovered=C(False))
+        numeric = Require(Both(Q("ge", A("add", V("score"), C(0.0)), C(-100.0)), Q("le", A("add", V("score"), C(0.0)), C(100.0))),
             R(value=value, input=V("score"), units=C(control.get("units")), calibrationOrigin=C(origin),
-              historicalCalibrationRecovered=C(origin == "source-pinned")), "signed-creative-control-domain")}
+              historicalCalibrationRecovered=C(origin == "source-pinned")), "signed-creative-control-domain")
+        functions[identity] = {"parameters": ["score"], "body": T(Q("eq", V("score"), C("X")), free, numeric)}
     # Entry dispatch is compiled with exact own control names, never a dynamic
     # ambient function name or a silently shared calibration for all methods.
     body = Require(C(False), C(None), "unknown-methodology-control")
@@ -1612,14 +1633,8 @@ def compile_controls(controls):
     return Program(body, functions)
 
 
-def compile_methodology_population(methodology):
-    """Measure every candidate pair and the complete native design population."""
-    descriptors = keyed(methodology["differentiation"]["descriptors"])
-    if not descriptors:
-        fail("unacquired_differentiation", "A Methodology must own actual native differentiation measurements")
-    minimum = finite(methodology["differentiation"]["minimumDistance"])
-    if minimum < 0:
-        fail("invalid_differentiation", "Native differentiation threshold must be nonnegative")
+def methodology_measurements(descriptors):
+    """Lower the file's actual native scalar/vector/categorical measurements."""
     values, distances, weights = {}, {}, {}
     for identity, descriptor in sorted(descriptors.items()):
         weights[identity] = finite(descriptor.get("weight", 1))
@@ -1655,6 +1670,18 @@ def compile_methodology_population(methodology):
         else:
             fail("invalid_differentiation", "Native differentiation metric has no owned implementation", descriptor=identity)
         distances[identity] = T(Both(Q("ne", left, C(None)), Q("ne", right, C(None))), distance, C(None))
+    return values, distances, weights
+
+
+def compile_methodology_population(methodology):
+    """Measure every candidate pair and the complete native design population."""
+    descriptors = keyed(methodology["differentiation"]["descriptors"])
+    if not descriptors:
+        fail("unacquired_differentiation", "A Methodology must own actual native differentiation measurements")
+    minimum = finite(methodology["differentiation"]["minimumDistance"])
+    if minimum < 0:
+        fail("invalid_differentiation", "Native differentiation threshold must be nonnegative")
+    values, distances, weights = methodology_measurements(descriptors)
     total_weight = sum(weights.values())
     if total_weight <= 0:
         fail("invalid_differentiation", "At least one actual native measurement must contribute")
@@ -1993,13 +2020,16 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
     from .knowledge_methodology_archive import archive_functions
     functions = archive_functions(methodology, namespace, invoke, profile_id=profile_id)
     archive = lambda name, *args: Call("methodology.archive." + name, *args)
-    control_values = Obj(Map(Entries(I("/controls")), List(At(V("entry"), C(0)),
+    control_values = Obj(Map(methodology_control_entries(methodology), List(At(V("entry"), C(0)),
         G(invoke("methodology.controls", R(control=At(V("entry"), C(0)), score=At(V("entry"), C(1)))), "/result")), "entry"))
     bound = methodology_literal_bindings(invoke)
     functions["methodology.bind-literals"] = {"parameters": ["bindings", "candidateIndex"], "body": bound}
     native_context = Merge(I("/context"), R(instruction=I("/instruction"), selectedBindings=V("active"), controls=V("controls"),
         seed=V("constructionSeed"), frozenSlots=Map(V("bindings"), G(V("item"), "/slot")), previousNative=V("previous"), counterexamples=V("counterexamples"),
         variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
+    broad = methodology["selectionPolicy"].get("phaseOnePopulation") == 15
+    if broad:
+        native_context = Merge(native_context, R(replayDirection=V("replayDirection")))
     construct = invoke("methodology.construct", R(state=native_context))
     active = Filter(V("bindings"), Q("ne", Z("and", V("mask"), Z("shl", C(1), V("index"))), C(0)), "binding")
     subset_context = Merge(I("/context"), R(bindings=V("active"), controls=V("controls"),
@@ -2014,11 +2044,26 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
             subsetValidation=G(V("subset"), "/result"), fullConjunctionValidation=G(V("full"), "/result"),
             verificationReceipts=List(G(V("subset"), "/receipt"), G(V("full"), "/receipt")),
             state=T(Q("eq", G(V("subset"), "/result/valid"), C(True)), C("constructed"), C("invalid-subset-construction"))))
-    counterfactuals = Map(Range(C(0), Z("shl", C(1), Len(V("bindings")))), L([("active", active), ("call", construct),
+    subset_row = L([("active", active), ("call", construct),
         ("native", G(V("call"), "/result/native", C(None)))],
         T(Q("eq", V("native"), C(None)), R(mask=V("mask"), active=Map(V("active"), G(V("item"), "/identity")),
             native=C(None), receipt=G(V("call"), "/receipt"), seed=V("constructionSeed"), construction=G(V("call"), "/result"), state=C("unresolved-construction")),
-            observed_subset)), "mask")
+            observed_subset))
+    extent = Z("shl", C(1), Len(V("bindings")))
+    if broad:
+        arguments = ["mask", "bindings", "controls", "constructionSeed", "previous", "counterexamples", "replayDirection"]
+        functions["methodology.construct-intervention"] = {"parameters": arguments, "body": subset_row}
+        examine = lambda mask, replay: Call("methodology.construct-intervention", mask,
+            *(V(name) for name in arguments[1:-1]), replay)
+        # Decide only on the complete, frozen design. Preserve numeric mask
+        # order at the integration boundary despite evaluating full first.
+        counterfactuals = L([("completeMask", Z("sub", extent, C(1))),
+            ("completeRow", examine(V("completeMask"), C(None))),
+            ("winner", G(V("completeRow"), "/construction/preparation/direction", C(None)))],
+            Concat(Map(Range(C(0), V("completeMask")), examine(V("mask"), V("winner")), "mask"), List(V("completeRow"))))
+    else:
+        counterfactuals = Map(Range(C(0), extent), subset_row, "mask")
+    preparation = {"preparation": G(V("full"), "/construction/preparation", C(None))} if broad else {}
     functions["methodology.candidate"] = {"parameters": ["bindings", "candidateIndex", "controls", "repairIndex", "previous", "counterexamples"], "body": L([
         ("constructionSeed", R(seed=I("/seed"), candidate=V("candidateIndex"), repair=V("repairIndex"))),
         ("counterfactuals", counterfactuals), ("full", At(V("counterfactuals"), Z("sub", Len(V("counterfactuals")), C(1)))),
@@ -2026,10 +2071,10 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
         T(Q("ne", V("native"), C(None)), L([
             ("integration", invoke("methodology.integration", R(native=V("native"), counterfactuals=V("counterfactuals"), requiredConcepts=V("concepts"))))],
             R(index=V("candidateIndex"), native=V("native"), bindings=V("bindings"), controls=V("controls"), seed=V("constructionSeed"),
-              validation=G(V("full"), "/subsetValidation"), integrationEvidence=G(V("integration"), "/result"),
+              validation=G(V("full"), "/subsetValidation"), integrationEvidence=G(V("integration"), "/result"), **preparation,
               receipts=Concat(G(V("full"), "/verificationReceipts"), List(G(V("integration"), "/receipt"), G(V("full"), "/receipt"))))),
             R(index=V("candidateIndex"), native=C(None), bindings=V("bindings"), controls=V("controls"), seed=V("constructionSeed"),
-                validation=R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False), source=V("full")),
+                validation=R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False), source=V("full")), **preparation,
                 integrationEvidence=R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False), counterfactuals=V("counterfactuals")),
                 receipts=List(G(V("full"), "/receipt")))))}
     initial = Map(G(V("selection"), "/candidates"), L([("bindings", Call("methodology.bind-literals", G(V("candidate"), "/bindings"), V("index")))],
@@ -2955,6 +3000,19 @@ def compile_artist_audition(namespace, profile_id, compose_operation, extent_ope
             "actual-owned-Artist-grammar")), "explicit-positive-Artist-musical-clock"))
 
 
+def _taxonomy_interval(value):
+    """Check the same finite closed interval admitted by the native K07 reader."""
+    if value is None:
+        return False
+    def endpoint(n):
+        return type(n) is int and abs(n) <= 2**53 or type(n) is float and math.isfinite(n)
+    if (not isinstance(value, dict) or not all(endpoint(value.get(k)) for k in ("lower", "upper"))
+            or value["lower"] > value["upper"] or not all(isinstance(value.get(k), str) and
+                0 < len(value[k].encode("utf-8")) <= 4096 for k in ("unit", "frame"))):
+        fail("invalid_canonical_interval", "A canonical range requires ordered finite bounds, unit and frame")
+    return True
+
+
 def taxonomy_order(taxonomy, *, scenery=False):
     """Stable topological traversal, constrained by the owner's recognition slots."""
     families = keyed(taxonomy["families"])
@@ -3092,6 +3150,10 @@ def compile_taxonomy_page(taxonomy, profile_id=None, *, include_retired=False):
 def compile_taxonomy_compare(taxonomy, profile_id=None):
     """Evidence-preserving page comparison with explicit per-family unknowns."""
     family_records, terms = keyed(taxonomy["families"]), keyed(taxonomy["terms"])
+    overlap = Q("in", V("family"), At(G(V("frontier"), "/rangeSupport"),
+        G(V("candidate"), "/identity"))) if profile_id is not None else C(False)
+    canonical_values = T(Q("eq", G(V("canonical"), "/values", C(None)), C(None)),
+                         C([]), G(V("canonical"), "/values"))
     families = [name for name in taxonomy_order(taxonomy) if family_records[name]["scope"] == "subject"]
     live = V("liveTaxonomy") if profile_id is not None else None
     family_ids = Filter(G(live, "/subjectOrder"), Q("eq", G(At(G(live, "/families"), V("item")), "/scope"), C("subject"))) if live is not None else C(families)
@@ -3105,11 +3167,13 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
         ("canonical", T(Both(linked, Q("in", V("family"), {"op": "keys", "value": G(V("candidate"), "/attributes", C({}))})),
                         At(G(V("candidate"), "/attributes"), V("family")), C({"status": "unknown"})))],
         Require(_taxonomy_observation_guard(family_records, terms, V("family"), V("observed"), I("/subject"), live=live),
-            R(family=V("family"), observed=V("observed"), canonical=V("canonical"),
+            R(family=V("family"), observed=V("observed"), canonical=V("canonical"), rangeOverlap=overlap,
               state=T(Both(Q("eq", G(V("observed"), "/status"), C("accepted")),
                            Q("eq", G(V("canonical"), "/status"), C("known"))),
-                      T(Q("gt", Len(Filter(G(V("observed"), "/values"), Q("in", V("item"), G(V("canonical"), "/values")))), C(0)),
-                        C("supported-alternative"), C("unresolved-disagreement")), C("unknown-preserved"))), "no-cross-subject-comparison"))
+                      T(Q("gt", Len(Filter(G(V("observed"), "/values"), Q("in", V("item"), canonical_values))), C(0)),
+                        C("supported-alternative"), T(overlap, C("supported-range-overlap"),
+                            T(Q("gt", Len(canonical_values), C(0)),
+                              C("unresolved-disagreement"), C("unknown-preserved")))), C("unknown-preserved"))), "no-cross-subject-comparison"))
     # Current E08 observations share a subject aperture. Their individually
     # calibrated observation-support values are not candidate-conditioned
     # likelihoods and must not be added as independent evidence.
@@ -3117,7 +3181,7 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
     probability = G(cue, "/observed/support/probability", C(0.0))
     def is_kind(value, kind):
         return G({"op":"match","value":value,"pattern":{"$var":"typed","$type":kind}}, "/matched")
-    eligible = T(Both(Q("eq", G(cue, "/state"), C("supported-alternative")),
+    eligible = T(Both(Q("in", G(cue, "/state"), C(["supported-alternative", "supported-range-overlap"])),
         Q("eq", G(cue, "/canonical/applicability", C(None)), C("applicable")),
         is_kind(G(cue, "/canonical/evidence", C([])), "array"),
         is_kind(G(cue, "/observed/support/mask", C([])), "array"),
@@ -3146,7 +3210,7 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
     if live is not None:
         frontier={"op":"native.query","request":R(operation=C("candidatePostings"),revision=C("self"),
             subject=I("/subject"),observations=I("/observations"),candidates=I("/candidates"))}
-        compared=L([("compared",compared),("frontier",frontier)],Merge(V("compared"),R(
+        compared=L([("frontier",frontier),("compared",compared)],Merge(V("compared"),R(
             candidates=Filter(G(V("compared"),"/candidates"),Q("in",G(V("item"),"/identity"),G(V("frontier"),"/frontier"))),
             eliminated=G(V("frontier"),"/eliminated"))))
     return Program(_with_live_taxonomy(compared,profile_id))
@@ -4290,9 +4354,27 @@ class KnowledgeProvider:
             ordinary_contract("methodology", "activate-concepts", ["state"],
                 ["state", "available", "contributions", "unavailable", "taxonomyUnchanged", "canonicalMutation"]),
             dependencies=[profile_id, *[operation for operation, _ in leaf_operations.values()]])
-        specialist = assembly.program("methodology.specialist-construct", compile_specialist_constructor(activation, assembly.operation("methodology.construct")),
-            ordinary_contract("methodology", "specialist-construct", ["state"], ["native", "receiverModified", "concepts"]), creative=True,
-            dependencies=[profile_id, activation, assembly.operation("methodology.construct")])
+        broad = method["selectionPolicy"].get("phaseOnePopulation") == 15
+        core = assembly.operation("methodology.construct")
+        if broad:
+            from .knowledge_methodology_phase_one import compile_phase_one_preparation
+            raw = assembly.operation(proposal) if method.get("roleFitting") is not None else core
+            prepared_outputs = ["native", "receiverModified", "preparation"]
+            prepared = assembly.program("methodology.prepare-character", compile_phase_one_preparation(method, raw, profile_id),
+                ordinary_contract("methodology", "prepare-character", ["state"], prepared_outputs),
+                dependencies=[profile_id, raw], creative=True)
+            core = prepared
+            if method.get("roleFitting") is not None:
+                # The ordinary and checkpointed search share the same actual
+                # proposal, before their respective joint-fitting boundaries.
+                fitting = assembly.operation("methodology.fit-roles")
+                core = assembly.program("methodology.prepare-fit", compile_fitted_constructor(prepared, fitting, prepared=True),
+                    ordinary_contract("methodology", "prepare-fit", ["state"], prepared_outputs),
+                    dependencies=[profile_id, prepared, fitting], creative=True)
+        specialist = assembly.program("methodology.specialist-construct", compile_specialist_constructor(activation, core, prepared=broad),
+            ordinary_contract("methodology", "specialist-construct", ["state"],
+                ["native", "receiverModified", "concepts"] + (["preparation"] if broad else [])), creative=True,
+            dependencies=[profile_id, activation, core])
         # The existing core constructor remains independently owned. The full
         # specialist route invokes every selected leaf before using that core.
         method["specialistConstructionOperation"] = "methodology.specialist-construct"
@@ -4317,7 +4399,6 @@ class KnowledgeProvider:
             ordinary_contract("methodology", "discover-variables", ["counterfactuals", "requiredConcepts", "cursor"],
                 ["schema", "latticeDigest", "variables", "unmeasuredCandidates", "examinedPaths", "nextAfter", "complete",
                  "independentAcceptance", "canonicalMutation", "meaning"], nullable=["cursor"]))
-        broad = method["selectionPolicy"].get("phaseOnePopulation") == 15
         comparison_roles = ["candidates", "requested"] + (["comparisonHistory"] if broad else [])
         assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", comparison_roles,
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
@@ -4326,7 +4407,7 @@ class KnowledgeProvider:
         operation_ids["methodology.construct"] = specialist
         operation_ids["methodology.activate-concepts"] = activation
         if method.get("roleFitting") is not None:
-            operation_ids["methodology.propose-native"] = assembly.operation(proposal)
+            operation_ids["methodology.propose-native"] = prepared if broad else assembly.operation(proposal)
             operation_ids["methodology.fit-roles-stage"] = assembly.operation("methodology.fit-roles-stage")
         # Reusable search allocation lives in the same file and is exercised
         # by both the ordinary and checkpointed native production paths.
@@ -4349,6 +4430,7 @@ class KnowledgeProvider:
         request_contract = ordinary_contract("methodology", "produce-request", REQUEST_INPUTS,
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"])
         assembly.records["mechanisms"][laboratory_task]["payload"].update(continuationProtocol="asterion.continuation/1",
+            creativeInputPolicy="asterion.methodology-creative-input/1",
             requestDefaults=defaults, requestContract=request_contract)
         if broad:
             assembly.records["mechanisms"][laboratory_task]["payload"]["populationHistory"] = "asterion.character-broad-history/1"
@@ -4363,7 +4445,9 @@ class KnowledgeProvider:
             assembly.object("methodology/rule/" + identity, "methodology:production", {**rule,
                 "mechanism": specialist, "actions": {"Construct": deepcopy(task_action)}}, role="methodology.rules",
                 binding="/rules/" + pointer_segment(identity), preserve=["mechanism", "actions"])
-        assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"], "actions": {"Apply controls": "methodology.controls"}}, role="methodology.controls", binding="/controls", target_pointer="/payload/controls")
+        assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"],
+            "creativeInputPolicy": "asterion.methodology-creative-input/1", "actions": {"Apply controls": "methodology.controls"}},
+            role="methodology.controls", binding="/controls", target_pointer="/payload/controls")
         assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])
         assembly.object("methodology/laboratory", "methodology:laboratory", {"title": method["purpose"].get("title", "Construction"),
             "selectionPolicy": method["selectionPolicy"], "differentiation": method["differentiation"],
@@ -5063,6 +5147,7 @@ class KnowledgeProvider:
         for name, term in terms.items():
             if term["family"] not in families or term.get("canonicalID", name) != name:
                 fail("invalid_canonical_term", "Recognition term changed identity or lost its native family", term=name)
+            _taxonomy_interval(term.get("range"))
             term["canonicalID"] = name
             assembly.object("taxonomy/term/" + name, "taxonomy:term", term)
         candidates = keyed(taxonomy.pop("candidates"))
@@ -5081,11 +5166,17 @@ class KnowledgeProvider:
             for family, attribute in candidate.get("attributes", {}).items():
                 if family not in families:
                     fail("unknown_canonical_family", "Candidate attribute references an unadmitted family", family=family)
-                if attribute.get("status") == "known" and not attribute.get("evidence"):
-                    fail("unsupported_canonical_fact", "Canonical recognition attribute has no evidence")
+                has_range = _taxonomy_interval(attribute.get("range"))
+                if not isinstance(attribute.get("values", []), list):
+                    fail("invalid_canonical_attribute", "Canonical term alternatives must be a list", family=family)
+                if attribute.get("status") == "known" and (not isinstance(attribute.get("evidence"), list)
+                        or not attribute["evidence"] or not (attribute.get("values") or has_range)):
+                    fail("unsupported_canonical_fact", "Canonical recognition requires actual evidence and a value or range")
                 if families[family]["scope"] != "subject" or attribute.get("status") not in ("known", "unknown", "conflicted", "inapplicable"):
                     fail("invalid_canonical_attribute", "Character attributes require subject scope and a canonical evidence state", family=family)
-                if any(value not in terms or terms[value]["family"] != family for value in attribute.get("values", ())):
+                if any(value not in terms or terms[value]["family"] != family or
+                       (candidate.get("lifecycle") != "retired" and terms[value].get("lifecycle") == "retired")
+                       for value in attribute.get("values", ())):
                     fail("unknown_canonical_term", "Candidate attribute uses a term outside its canonical family", family=family)
             entry_state = {**candidate, "identity": name,
                 "associationStatus": status}

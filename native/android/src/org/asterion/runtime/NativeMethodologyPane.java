@@ -14,7 +14,9 @@ import java.io.IOException;
 final class NativeMethodologyPane {
     private static final class Choice {
         final String id, kind, label;
-        Choice(String id,String kind,String label){this.id=id;this.kind=kind;this.label=label;}
+        final boolean literal;
+        Choice(String id,String kind,String label){this(id,kind,label,false);}
+        Choice(String id,String kind,String label,boolean literal){this.id=id;this.kind=kind;this.label=label;this.literal=literal;}
     }
     private final Context context;
     private final JSONObject descriptor,fixed;
@@ -25,6 +27,7 @@ final class NativeMethodologyPane {
     private final EditText search;
     private final ArrayList<Choice> choices=new ArrayList<>(), visible=new ArrayList<>(), slots=new ArrayList<>();
     private final LinkedHashMap<String,Double> scores=new LinkedHashMap<>();
+    private final Set<String> autonomous=new HashSet<>();
 
     NativeMethodologyPane(Context context,JSONObject descriptor,JSONObject defaults,JSONObject fixedInputs)throws Exception{
         this.context=context;this.descriptor=descriptor;
@@ -42,7 +45,18 @@ final class NativeMethodologyPane {
         add.setOnClickListener(v->{int i=picker.getSelectedItemPosition();if(i>=0&&i<visible.size()){slots.add(visible.get(i));renderSelected();}});
         Button wildcard=new Button(context);wildcard.setAllCaps(false);wildcard.setText("Add wildcard ×");wildcard.setEnabled(!choices.isEmpty());
         wildcard.setOnClickListener(v->{slots.add(new Choice("X","wildcard","Wildcard ×"));renderSelected();});
-        if(!fixedSelections){root.addView(search);root.addView(picker);root.addView(add);root.addView(wildcard);}
+        if(!fixedSelections){
+            root.addView(search);root.addView(picker);root.addView(add);root.addView(wildcard);
+            if(descriptor.optBoolean("openLiteral",false)){
+                search.setHint("Find a branch or type a fixed concept");
+                Button literal=new Button(context);literal.setAllCaps(false);literal.setText("Add typed fixed concept");
+                literal.setOnClickListener(v->{
+                    String term=search.getText().toString().trim();
+                    if(term.isEmpty()){search.setError("Type the fixed concept first.");return;}
+                    slots.add(new Choice(term,"fixed",term+" · fixed input",true));renderSelected();
+                });root.addView(literal);
+            }
+        }
         count=new TextView(context);root.addView(count);root.addView(selected);
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -55,6 +69,10 @@ final class NativeMethodologyPane {
             JSONObject row=existing.getJSONObject(i);
             String kind=row.getString("kind"), id=row.getString("value");
             if("wildcard".equals(kind)&&"X".equals(id)){slots.add(new Choice(id,kind,"Wildcard ×"));continue;}
+            // A disappeared canonical ID must not turn into a new literal.
+            if("fixed".equals(kind)&&descriptor.optBoolean("openLiteral",false)&&row.optBoolean("openLiteral",false)&&!id.trim().isEmpty()){
+                slots.add(new Choice(id,kind,id+" · fixed input",true));continue;
+            }
             Choice retained=null;
             for(Choice choice:choices)if(choice.kind.equals(kind)&&choice.id.equals(id)){retained=choice;break;}
             if(retained==null){
@@ -76,11 +94,24 @@ final class NativeMethodologyPane {
             if(fixedControls){title.setText(label+" · "+values.get(id));continue;}
             if(!declaration.isNull("description")){TextView detail=new TextView(context);detail.setText(declaration.optString("description"));root.addView(detail);}
             SeekBar slider=new SeekBar(context);slider.setMax(2000);slider.setContentDescription(label);
-            double initialScore=initialScore(declaration,values,id);
+            boolean open=declaration.optBoolean("autonomous",false);
+            Object supplied=values!=null&&!values.isNull(id)?values.get(id):declaration.get("default");
+            boolean free=open&&"X".equals(supplied);
+            double initialScore=free?0.0:initialScore(declaration,values,id);
+            if(open){
+                if(free)autonomous.add(id);
+                CheckBox automate=new CheckBox(context);automate.setText("X · let the specialist decide");
+                automate.setChecked(free);slider.setEnabled(!free);
+                automate.setOnCheckedChangeListener((button,checked)->{
+                    if(checked)autonomous.add(id);else autonomous.remove(id);
+                    slider.setEnabled(!checked);title.setText(label+" · "+(checked?"X":String.valueOf(scores.get(id))));
+                });
+                root.addView(automate);
+            }
             // Preserve an existing fractional value exactly until a deliberate
             // slider movement. The display step is not a native constraint.
             slider.setProgress((int)Math.round((initialScore+100)*10));scores.put(id,initialScore);root.addView(slider);
-            title.setText(label+" · "+initialScore);
+            title.setText(label+" · "+(free?"X":String.valueOf(initialScore)));
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
                 public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user){double value=progress/10.0-100;scores.put(id,value);title.setText(label+" · "+value);}}
                 public void onStartTrackingTouch(SeekBar bar){}
@@ -132,9 +163,20 @@ final class NativeMethodologyPane {
     }
     void bind(JSONObject inputs)throws Exception{
         JSONArray selections=new JSONArray();
-        if(!fixedSelections)for(Choice choice:slots)selections.put(new JSONObject().put("kind",choice.kind).put("value",choice.id));
+        if(!fixedSelections){
+            int minimum=descriptor.optInt("minimumTerms",1);
+            if(slots.size()<minimum)throw new IOException("Select at least "+minimum+" concept slots, including any wildcards.");
+            for(Choice choice:slots){
+                JSONObject slot=new JSONObject().put("kind",choice.kind).put("value",choice.id);
+                if(choice.literal)slot.put("openLiteral",true);
+                selections.put(slot);
+            }
+        }
         JSONObject controls=new JSONObject();
-        if(!fixedControls)for(Map.Entry<String,Double> entry:scores.entrySet())controls.put(entry.getKey(),entry.getValue());
+        if(!fixedControls)for(Map.Entry<String,Double> entry:scores.entrySet()){
+            if(autonomous.contains(entry.getKey()))controls.put(entry.getKey(),"X");
+            else controls.put(entry.getKey(),entry.getValue());
+        }
         bindFields(inputs,fixed,selections,controls,descriptor.isNull("fixedCount")?null:descriptor.getLong("fixedCount"));
     }
 }

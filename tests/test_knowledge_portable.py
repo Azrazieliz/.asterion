@@ -1150,6 +1150,74 @@ class PortableKnowledgeTests(unittest.TestCase):
         selected = self.invoke(broad, inputs, outputs)
         self.assertEqual([x["identity"] for x in selected["candidates"][0]["bindings"]], ["A"] * 5)
 
+    def test_free_methodology_score_is_not_numeric_zero_or_forced_retention(self):
+        from asterion.knowledge_providers import compile_controls, methodology_control_entries
+        method = {"controls": {"power": {"units": "expression"}, "retention": {}, "legacy": {"default": 70}}}
+        prepared = Program(R(rows=methodology_control_entries(method)))
+        choices = dict(self.invoke(prepared, {"controls": {"power": 0}}, ["rows"])["rows"])
+        self.assertEqual(choices, {"power": 0, "retention": "X", "legacy": 70})
+        signed = compile_controls(method["controls"])
+        def calibrate(key, score):
+            return self.invoke(signed, {"control": key, "score": score},
+                ["value", "input", "units", "calibrationOrigin", "historicalCalibrationRecovered"])
+        automatic = calibrate("power", "X")
+        self.assertEqual(automatic["value"], "X")
+        self.assertEqual(automatic["calibrationOrigin"], "autonomous-native-construction")
+        self.assertFalse(automatic["historicalCalibrationRecovered"])
+        for score, expected in ((-100, -100), (-50, -25), (0, 0), (50, 25), (100, 100)):
+            self.assertEqual(calibrate("power", score)["value"], expected)
+        with self.assertRaises(Exception):
+            calibrate("undeclared", "X")
+
+    def test_broad_preparation_replays_the_actual_winning_direction_and_rejects_recolouring(self):
+        from asterion.knowledge_providers import T, Len, Concat
+        from asterion.knowledge_methodology_phase_one import ROLES, compile_phase_one_preparation
+        descriptors = {key: {"path": "/shape/" + key, "metric": "categorical"} for key in ROLES}
+        descriptors["chassis"].update(metric="normalized-l2", scale=1., minimumDifference=0.25,
+                                       mirrorPermutation=[0, 1], negatedCoordinates=[0])
+        method = {"selectionPolicy": {"phaseOnePopulation": 15},
+            "differentiation": {"minimumDistance": 0.1, "descriptors": descriptors},
+            "archiveSearch": {"axes": {"outline": {"path": "/shape/torso",
+                "kind": "native-signature", "family": "silhouette"}},
+                "quality": {"direction": "maximize", "expression": G(V("native"), "/measurement")}}}
+        mechanism = self.assembly.identity("mechanism/owned-branch")
+        program = compile_phase_one_preparation(method, mechanism, self.profile_id)
+        def setup(assembly):
+            stage = I("/state/phaseOne/stage")
+            direction = I("/state/phaseOne/direction")
+            form = T(I("/state/recolour"), C(0), direction)
+            prior = G(I("/state"), "/previousNative/trace", C([]))
+            trace = Concat(prior, List(stage))
+            fields = {key: form for key in ROLES}
+            fields.update(colourArchitecture=direction, chassis=List(form, C(1.)),
+                          identityFinish=Len(trace))
+            native = R(shape=R(**fields), trace=trace, active=Map(I("/state/selectedBindings"), G(V("item"), "/identity")),
+                       measurement=A("add", A("mul", form, C(10.)), Len(trace)))
+            assembly.program("owned-branch", Program(R(native=native, receiverModified=C(False))),
+                ordinary_contract("regression", "branch", ["state"], ["native", "receiverModified"]), creative=True)
+        state = {"frozenSlots": [0, 1], "seed": {"seed": 77, "candidate": 3, "repair": 0},
+            "selectedBindings": [{"slot": 0, "identity": "A"}, {"slot": 1, "identity": "B"}],
+            "controls": {}, "recolour": False}
+        def run():
+            return self.invoke(program, {"state": state}, ["native", "receiverModified", "preparation"],
+                               setup=setup, data={"methodology": method})
+        original = run()
+        proof = original["preparation"]
+        self.assertEqual((len(proof["directions"]), len(proof["comparisons"]), proof["direction"]), (3, 3, 2))
+        self.assertEqual(original["native"]["trace"],
+                         ["direction", "macro", "individual-identity", "material-composition", "polish"])
+        self.assertFalse(proof["independentAcceptance"])
+        full = state["selectedBindings"]
+        state.update(selectedBindings=full[1:], replayDirection=proof["direction"])
+        replay = run()
+        self.assertEqual(replay["native"]["active"], ["B"])
+        self.assertTrue(replay["preparation"]["replay"])
+        self.assertEqual([x["stream"] for x in replay["preparation"]["passes"]], [x["stream"] for x in proof["passes"]])
+        state.update(selectedBindings=full, recolour=True)
+        failed = run()
+        self.assertIsNone(failed["native"])
+        self.assertEqual(failed["preparation"]["state"], "unresolved-native-direction")
+
     def test_broad_specialist_local_floors_clusters_and_cross_sheet_reflection(self):
         from asterion.knowledge_methodology_phase_one import ROLES
         descriptors = {key: {"path": "/shape/" + key, "metric": "categorical"} for key in ROLES}

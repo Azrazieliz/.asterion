@@ -1160,12 +1160,48 @@ function inspectedCut(counts,position) {
   });
   return {total,indices,previous,next};
 }
-async function inspectAnimationSample({card,pin,spatial},index,signal) {
+function checkedMotionStudy(value,frame,track) {
+  if(value==null)return null;
+  if(value.schema!=="asterion.native-motion-overlay/1"||value.frame!==frame||value.track!==track||
+     !Number.isSafeInteger(value.trackCount)||value.trackCount<0||value.trackCount>2147483647||
+     !Array.isArray(value.strokes)||value.strokes.length>80||!Array.isArray(value.notes)||value.notes.length>4||
+     !value.notes.every(note=>typeof note==="string"&&note.length<=400)||
+     (track>=value.trackCount&&(value.strokes.length>0||value.notes.length>0))||
+     !value.strokes.every(s=>Array.isArray(s)&&s.length===5&&Number.isInteger(s[0])&&s[0]>=0&&s[0]<4&&
+       s.slice(1).every(n=>Number.isFinite(n)&&n>=0&&n<=1)))
+    throw Error("The overlay does not match the retained frame and track.");
+  return value;
+}
+function withMotionStudy(node,clock,data,index,track) {
+  if(track==null)return {...clock,node};
+  const study=checkedMotionStudy(data.overlay,index,track);
+  if(!study||track>=study.trackCount)
+    return {...clock,node,label:clock.label+" · No retained track here.",tracks:study?.trackCount||0};
+  const w=node.naturalWidth||node.width,h=node.naturalHeight||node.height;
+  const holder=el("div"),overlay=el("div",null,"overlay"),
+    scene=svg("svg",{viewBox:"0 0 "+w+" "+h,preserveAspectRatio:"xMidYMid meet","aria-hidden":"true"});
+  holder.style.position="relative";
+  Object.assign(node.style,{display:"block",width:"100%",height:"auto",objectFit:"contain"});
+  const colors=["#45f6f1","#ffae54","#bba4ff","#ffffff"];
+  for(const [kind,x,y,u,v] of study.strokes){
+    const dot=x===u&&y===v;
+    for(const border of [true,false]){
+      const weight=(dot?7:2)+(border?2:0);
+      scene.append(svg("line",{x1:x*w,y1:y*h,x2:u*w,y2:v*h,stroke:border?"#172333":colors[kind],
+        "stroke-width":weight,"stroke-linecap":"round","vector-effect":"non-scaling-stroke"}));
+    }
+  }
+  overlay.append(scene);holder.append(node,overlay);
+  return {...clock,node:holder,tracks:study.trackCount,
+    label:clock.label+" · "+(track+1)+" / "+study.trackCount+" · "+study.notes.join(" · ")};
+}
+async function inspectAnimationSample({card,pin,spatial},index,signal,track=null) {
+  const request=track==null?{}:{studyTrack:track};
   const v=card.native,edge=192;
   const data=spatial?
     await rpc("nativeRetainedSpatialAnimationCorrection",{namespace:pin.namespace,revision:pin.revision,
-      expected:pin.revision,operation:"inspect-frame",object:card.id,frame:index},signal):
-    await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"inspect-frame",object:card.id,frame:index,maxEdge:edge},signal);
+      expected:pin.revision,operation:"inspect-frame",object:card.id,frame:index,...request},signal):
+    await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"inspect-frame",object:card.id,frame:index,maxEdge:edge,...request},signal);
   if(data.available===false)throw Error(spatial?"This result has no independently retained spatial frame journal.":"This producer has no retained native source samples.");
   if(data.namespace!==pin.namespace||data.revision!==pin.revision||data.object!==card.id||data.frame!==index||
      data.frameCount!==v.frameCount||data.conventionalExport!==false)throw Error("Actual animation sample identity changed.");
@@ -1183,7 +1219,7 @@ async function inspectAnimationSample({card,pin,spatial},index,signal) {
       await image.decode();
       if(image.naturalWidth!==v.width||image.naturalHeight!==v.height)throw Error("Retained spatial frame extent changed.");
     }finally{signal.removeEventListener("abort",abort);}
-    return {...clock,node:image};
+    return withMotionStudy(image,clock,data,index,track);
   }
   if(data.sourceExtent?.[0]!==v.width||data.sourceExtent?.[1]!==v.height||
      !Number.isSafeInteger(data.width)||!Number.isSafeInteger(data.height)||data.width<1||data.height<1||data.width>edge||data.height>edge||
@@ -1196,7 +1232,7 @@ async function inspectAnimationSample({card,pin,spatial},index,signal) {
   });
   const canvas=el("canvas");canvas.style.maxWidth="100%";canvas.setAttribute("aria-label","Exact selected native animation source sample");
   canvas.width=data.width;canvas.height=data.height;canvas.getContext("2d").putImageData(new ImageData(pixels,data.width,data.height),0,0);
-  return {...clock,node:canvas};
+  return withMotionStudy(canvas,clock,data,index,track);
 }
 function retainedTimeline(arms,expanded) {
   const pair=arms.length===2,spatial=arms[0].spatial,counts=arms.map(a=>a.card.native.frameCount);
@@ -1205,15 +1241,20 @@ function retainedTimeline(arms,expanded) {
     stage=el("div",null,pair?"comparison":"media"),note=el("p","","caption");
   frame.type="range";frame.min=1;frame.max=counts[base];frame.value=1;
   frame.setAttribute("aria-label",pair?"Seek both native animations":spatial?"Inspect retained spatial frame":"Inspect native animation frame");
+  const show=el("input"),option=el("label"),tracks=el("span"),legend=el("p",null,"caption");
+  show.type="checkbox";option.append(show," Inspect motion overlays");
+  legend.textContent="Cyan: solved point trail or observed surface only. Amber: contact or interval impact. Violet: phase or mechanical coordinate history. The track number selects each list independently, not a correspondence.";
+  legend.hidden=tracks.hidden=true;
+  let track=0,available=0;
   let disposed=false,controller=null,timer,playing=false,current=0n,duration=null,shown=false;
-  const halt=()=>{playing=false;clearTimeout(timer);controller?.abort();play.textContent="Play together";};
+  const halt=()=>{playing=false;clearTimeout(timer);controller?.abort();play.textContent=pair?"Play together":"Play";};
   const seek=async position=>{
     if(disposed||position<0n||position>=total)return;
     clearTimeout(timer);controller?.abort();controller=new AbortController();
     const signal=controller.signal,cut=inspectedCut(counts,position);
     note.textContent="Reading exact native source samples…";
     try{
-      const samples=await Promise.all(arms.map((arm,i)=>inspectAnimationSample(arm,cut.indices[i],signal)));
+      const samples=await Promise.all(arms.map((arm,i)=>inspectAnimationSample(arm,cut.indices[i],signal,show.checked?track:null)));
       if(disposed||signal.aborted)return;
       const actual=duration||samples[0].duration;
       if(samples.some(s=>compareTime(s.duration,actual)!==0n))throw Error("Retained durations differ. No retiming has been applied.");
@@ -1224,6 +1265,8 @@ function retainedTimeline(arms,expanded) {
       // One display commit only after both exact samples have been decoded.
       stage.replaceChildren(...figures);current=position;duration=actual;shown=true;
       frame.value=cut.indices[base]+1;note.textContent="";
+      available=Math.max(...samples.map(s=>s.tracks||0));
+      previousTrack.disabled=track===0;nextTrack.disabled=track+1>=available;
       if(playing){
         if(cut.next===total){halt();return;}
         // Review can slow down on a busy host. Never skip or independently
@@ -1240,11 +1283,16 @@ function retainedTimeline(arms,expanded) {
   const manual=position=>{halt();seek(position);};
   const play=button("Play together",node=>{
     if(playing){halt();note.textContent="Paused.";return;}
-    playing=true;node.textContent="Pause both";
+    playing=true;node.textContent=pair?"Pause both":"Pause";
     seek(shown&&inspectedCut(counts,current).next===total?0n:current);
   });
   frame.oninput=()=>manual(BigInt(Number(frame.value)-1)*(total/BigInt(counts[base])));
-  if(pair)controls.append(play);
+  const previousTrack=button("Previous track",()=>{if(track>0){track--;manual(current);}});
+  const nextTrack=button("Next track",()=>{if(track+1<available){track++;manual(current);}});
+  tracks.append(previousTrack,nextTrack);
+  show.onchange=()=>{tracks.hidden=legend.hidden=!show.checked;track=0;manual(current);};
+  controls.append(play,option,tracks,legend);
+  if(!pair)play.textContent="Play";
   controls.append(button(pair?"Previous shared cut":spatial?"Previous spatial sample":"Previous source frame",
     ()=>manual(inspectedCut(counts,current).previous)),frame,
     button(pair?"Next shared cut":spatial?"Next spatial sample":"Next source frame",()=>{
@@ -1415,11 +1463,38 @@ function taxonomy(card) {
   }
   const render = () => tree.replaceChildren(...roots.map(id => branch(id, new Set(), search.value.toLocaleLowerCase().trim())).filter(Boolean)); search.oninput = render; render(); toolbar.append(button("Wildcard ×", () => { draft.selected = true; draft.selections.push({ kind: "wildcard", value: "X" }); status("A wildcard was added to the current construction request."); })); return box;
 }
+function methodologyControl(id, declaration, initial, open, onChange) {
+  const title = declaration.label || declaration.title || declaration.name || id;
+  const row = el("div", null, "control"), label = el("label", title), slider = el("input"), readout = el("output");
+  const free = open && initial === "X";
+  if (!free && (!Number.isFinite(initial) || initial < -100 || initial > 100)) throw new Error("Saved score is outside the signed visual control range.");
+  // A range thumb cannot represent X. Preserve the precise numeric value
+  // separately so an unedited saved 70 or a fractional score round-trips.
+  let manual = free ? 0 : initial;
+  slider.type = "range"; slider.min = -100; slider.max = 100; slider.step = 0.1; slider.value = manual;
+  slider.setAttribute("aria-label", title); slider.disabled = free; readout.textContent = String(initial);
+  row.append(label);
+  if (open) {
+    const automatic = el("input"), autoLabel = el("label", "X · let the specialist decide");
+    automatic.type = "checkbox"; automatic.checked = free;
+    automatic.onchange = () => {
+      slider.disabled = automatic.checked;
+      const next = automatic.checked ? "X" : manual;
+      readout.textContent = String(next); onChange(next);
+    };
+    autoLabel.prepend(automatic); row.append(autoLabel);
+  }
+  slider.oninput = () => { if (!slider.disabled) { manual = Number(slider.value); readout.textContent = slider.value; onChange(manual); } };
+  row.append(slider, readout);
+  return row;
+}
 function controls(card) {
   const draft = methodDraft(card);
   const source = Array.isArray(card.native) ? card.native : card.native.controls || [card.native]; const box = el("div", null, "card-body"); for (const control of Array.isArray(source) ? source : Object.entries(source).map(([id, value]) => ({ id, ...value }))) {
-    const row = el("div", null, "control"), label = el("label", control.title || control.name || control.id), input = el("input"), output = el("output"); input.type = "range"; input.min = -100; input.max = 100; input.step = 1; input.value = draft.controls[control.id] ?? 0; input.setAttribute("aria-label", label.textContent); output.textContent = input.value;
-    input.oninput = () => { draft.controls[control.id] = Number(input.value); output.textContent = input.value; }; row.append(label, input, output); box.append(row); if (control.description) box.append(el("p", control.description, "copy"));
+    const open = card.native.creativeInputPolicy === "asterion.methodology-creative-input/1";
+    const initial = draft.controls[control.id] ?? (open ? control.default ?? "X" : 0);
+    box.append(methodologyControl(control.id, control, initial, open, value => { draft.controls[control.id] = value; }));
+    if (control.description) box.append(el("p", control.description, "copy"));
   } return box;
 }
 function requirePinnedNativeText(request, reply) {
@@ -2906,9 +2981,12 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
   };
   for (const id of descriptor.roots) walk(id, "", new Set());
   const wildcard = { kind: "wildcard", value: "X", label: "Wildcard ×" };
+  const wireSlot = ({kind,value,openLiteral}) => ({kind,value,...(openLiteral ? {openLiteral:true} : {})});
   for (const row of (fixedSelections ? fixed.selections : defaults.selections) || []) {
     const choice = row.kind === "wildcard" && row.value === "X" ? wildcard : choices.find(c => c.kind === row.kind && c.value === row.value);
-    if (choice) slots.push(choice);
+    if (descriptor.openLiteral && row.openLiteral === true && row.kind === "fixed" && typeof row.value === "string" && row.value.trim())
+      slots.push({ kind: "fixed", value: row.value, label: row.value + " · fixed input", openLiteral: true });
+    else if (choice) slots.push(choice);
     else if (fixedSelections) slots.push({ kind: row.kind, value: row.value, label: row.value + " · " + row.kind });
     else throw new Error("A selected Methodology slot is unavailable at this exact revision: "+row.value);
   }
@@ -2922,7 +3000,7 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
   };
   const refresh = () => {
     count.textContent = slots.length + (fixedSelections ? " concept slots bound by this operation" : " selected concept slots");
-    if(draft&&!fixedSelections){draft.selected = true; draft.selections = slots.map(({kind,value}) => ({kind,value}));}
+    if(draft&&!fixedSelections){draft.selected = true; draft.selections = slots.map(wireSlot);}
     selected.replaceChildren(...slots.map((choice, index) => fixedSelections ? el("p", choice.label, "caption")
       : button(choice.label + " · Remove", () => { slots.splice(index, 1); refresh(); })));
   };
@@ -2933,6 +3011,14 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
     box.append(search, picker, button("Add selected concept or branch", () => {
       if (picker.value !== "" && visible[Number(picker.value)]) { slots.push(visible[Number(picker.value)]); refresh(); }
     }), addWildcard);
+    if (descriptor.openLiteral) {
+      search.placeholder = "Find a branch or type a fixed concept";
+      box.append(button("Add typed fixed concept", () => {
+        const value = search.value.trim();
+        if (!value) { search.focus(); status("Type the fixed concept first."); return; }
+        slots.push({kind:"fixed",value,label:value+" · fixed input",openLiteral:true}); refresh();
+      }));
+    }
     filter();
   }
   box.append(count, selected); refresh();
@@ -2942,20 +3028,18 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
       if(fixed.controls&&Object.hasOwn(fixed.controls,id))box.append(el("p",(declaration.label||id)+" · "+fixed.controls[id],"caption"));
       continue;
     }
-    const row = el("label", declaration.label || id, "control"), slider = el("input"), readout = el("output");
     const initial = defaults.controls?.[id] ?? declaration.default;
-    if (!Number.isFinite(initial) || initial < -100 || initial > 100) throw new Error("Saved score is outside the signed visual control range.");
-    slider.type = "range"; slider.min = -100; slider.max = 100; slider.step = 0.1; slider.value = initial;
-    slider.setAttribute("aria-label", declaration.label || id);
-    scores[id] = initial; readout.textContent = String(initial);
-    slider.oninput = () => { scores[id] = Number(slider.value); if(draft)draft.controls[id]=scores[id]; readout.textContent = slider.value; }; row.append(slider, readout); box.append(row);
+    scores[id] = initial;
+    box.append(methodologyControl(id, declaration, initial, declaration.autonomous === true,
+      value => { scores[id] = value; if (draft) draft.controls[id] = value; }));
     if (declaration.description) box.append(el("p", declaration.description, "copy"));
   }
   return { box, bind() {
-    if (!fixedSelections&&!slots.length) throw new Error("Select at least one concept, branch or wildcard.");
+    const minimum = descriptor.minimumTerms ?? 1;
+    if (!fixedSelections && slots.length < minimum) throw new Error("Select at least "+minimum+" concept slots, including any wildcards.");
     // Locked fields are injected by the exact prepared action, not rebuilt
     // from a displayed draft (which may contain default or extra slots).
-    return { ...(fixedSelections ? {} : {selections:slots.map(({kind,value}) => ({kind,value}))}),
+    return { ...(fixedSelections ? {} : {selections:slots.map(wireSlot)}),
       ...(fixedControls ? {} : {controls:{...scores}}),
       ...(descriptor.fixedCount == null || Object.hasOwn(fixed,"count") ? {} : {count:descriptor.fixedCount}) };
   }};

@@ -46,6 +46,24 @@ public final class NativeMethodologyLockedInputsTest extends InstrumentationTest
         }catch(Exception error){throw new AssertionError(error);}
     });}
 
+    public void testOpenLiteralAndFreeScoreDoNotChangeAnExplicitNumericZero()throws Throwable{runTestOnUiThread(()->{
+        try{
+            JSONObject form=descriptor().put("minimumTerms",2).put("openLiteral",true);
+            form.getJSONObject("controls").getJSONObject("A").put("autonomous",true).put("default","X");
+            form.getJSONObject("controls").getJSONObject("B").put("autonomous",true).put("default","X");
+            JSONObject defaults=new JSONObject().put("controls",new JSONObject().put("B",0)).put("selections",new JSONArray()
+                .put(new JSONObject().put("kind","fixed").put("value","c"))
+                .put(new JSONObject().put("kind","fixed").put("value","rain glass").put("openLiteral",true)));
+            NativeMethodologyPane pane=new NativeMethodologyPane(getInstrumentation().getTargetContext(),form,defaults,null);
+            JSONObject actual=new JSONObject();pane.bind(actual);
+            assertEquals("X",actual.getJSONObject("controls").getString("A"));
+            assertEquals(0,actual.getJSONObject("controls").getInt("B"));
+            JSONObject typed=actual.getJSONArray("selections").getJSONObject(1);
+            assertTrue(typed.getBoolean("openLiteral"));
+            assertEquals("rain glass",typed.getString("value"));
+        }catch(Exception error){throw new AssertionError(error);}
+    });}
+
     public void testUnavailableRetainedEditableSelectionIsNotSilentlyDropped()throws Throwable{runTestOnUiThread(()->{
         try{
             JSONObject defaults=new JSONObject("{\"selections\":[{\"kind\":\"fixed\",\"value\":\"not-on-the-exact-file\"}]}");

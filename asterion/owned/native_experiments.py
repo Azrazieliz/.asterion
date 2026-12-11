@@ -979,7 +979,33 @@ class NativeExperimentSession:
             reader.unchanged_source()
             return result
 
-    def closure_variant_observation(self, role, name, omitted, *, execution_role=None, owned_parameter=None):
+    def _observe_closure_step(self, step, steps):
+        # Recovery must rederive exactly the same signed witness as the first
+        # run, including D20's parameter selection and D26's producing action.
+        fields = {"id", "kind", "file", "variant", "omittedDigest"}
+        if set(step) not in (fields, fields | {"executionFileRole"}, fields | {"ownedParameter"}):
+            fail("invalid_experiment", "A closure variant may not replace its host allocation")
+        action = None
+        if (step["file"], step["variant"]) == ("visual-original", "missing-weight"):
+            starts = [row for row in steps if row.get("id") == "start"]
+            start = starts[0] if len(starts) == 1 else {}
+            request = start.get("request", {})
+            inputs = request.get("inputs", {})
+            if (start.get("file") != "visual" or start.get("kind", "request") != "request"
+                    or request.get("method") != "derivativeTask" or request.get("operation") != "start"
+                    or request.get("action") != "produce" or not isinstance(request.get("object"), str)
+                    or not isinstance(inputs, dict) or inputs.get("nativeInputs") != {}
+                    or inputs.get("nativeConstruction") is not None or inputs.get("nativeEdit") is not None
+                    or "visual" not in self.files or self.files["visual"].profile != "E01"
+                    or self.files["visual"].namespace != self.files["visual-original"].namespace
+                    or self.revisions["visual"] != self.revisions["visual-original"]):
+                fail("invalid_closure_variant", "D26 requires the actual source-free producing action of this same E01 revision")
+            action = request["object"]
+        return self.closure_variant_observation(step["file"], step["variant"], step["omittedDigest"],
+            execution_role=step.get("executionFileRole"), owned_parameter=step.get("ownedParameter"), visual_action=action)
+
+    def closure_variant_observation(self, role, name, omitted, *, execution_role=None, owned_parameter=None,
+                                    visual_action=None):
         """Read a separately allocated physical variant of the exact signed file.
 
         The independent owner prepares the deletion copy in the later test
@@ -1022,6 +1048,13 @@ class NativeExperimentSession:
                 fail("invalid_closure_variant", "Actual locator difference must be exactly the independently selected omission")
             with baseline.chunk(target) as payload:
                 kind, size = payload.kind, len(payload.data)
+            d26 = {("visual-original", "missing-weight"): "E01", ("style", "missing-style-body"): "K04"}.get((role, name))
+            omission = None
+            if d26 is not None:
+                from .d26_visual_omission import observe
+                if execution_role is not None or owned_parameter is not None or file.profile != d26:
+                    fail("invalid_closure_variant", "D26 required deletions must use the exact learned producer and Style roles")
+                omission = observe(baseline, d26, omitted, kind, size, action=visual_action)
             parameter_proof=None
             if owned_parameter is not None:
                 from .d20_weight_observation import proof
@@ -1040,6 +1073,8 @@ class NativeExperimentSession:
                 missing_required = False
                 if remaining["closureDigest"] != original["closureDigest"]:
                     fail("invalid_closure_variant", "A non-required omission changed the actual required closure")
+            if omission is not None and not missing_required:
+                fail("invalid_closure_variant", "The actual D26 learned byte must be required by the signed closure")
             baseline.unchanged_source()
             changed.unchanged_source()
             return {"namespace": before["namespace"], "revision": before["revision"],
@@ -1050,6 +1085,7 @@ class NativeExperimentSession:
                     "baselineClosureDigest": original["closureDigest"],
                     "variantClosureDigest": None if remaining is None else remaining["closureDigest"],
                     "executionFileRole": execution_role, "nativeExecutionObserved": False,
+                    **({"d26Omission": omission} if omission is not None else {}),
                     **({"ownedParameter":parameter_proof} if parameter_proof is not None else {})}
 
     def _recovery_plan(self, experiment, steps, store, binding):
@@ -1538,8 +1574,7 @@ class NativeExperimentSession:
                     for preparation in steps:
                         if preparation["id"] not in recovery["prefixOrder"] or preparation.get("kind") != "closureVariant":
                             continue
-                        actual = self.closure_variant_observation(preparation["file"], preparation["variant"],
-                            preparation["omittedDigest"], execution_role=preparation.get("executionFileRole"))
+                        actual = self._observe_closure_step(preparation, steps)
                         if actual != prefix.native_state["steps"][preparation["id"]]["result"]:
                             fail("stale_receipt", "Actual closure omission changed since the durable submission")
                     results.update(prefix.native_state["steps"])
@@ -1676,12 +1711,7 @@ class NativeExperimentSession:
                         result=native_reject_malformed(self,role,step["variant"],step["omittedDigest"],deadline)
                         observation={"operation":"actual_native_d21_prepreview_admission_rejection"}
                     elif kind == "closureVariant":
-                        fields = {"id", "kind", "file", "variant", "omittedDigest"}
-                        if set(step) not in (fields, fields | {"executionFileRole"}, fields | {"ownedParameter"}):
-                            fail("invalid_experiment", "A closure variant may not replace its host allocation")
-                        result = self.closure_variant_observation(role, step["variant"], step["omittedDigest"],
-                                                                  execution_role=step.get("executionFileRole"),
-                                                                  owned_parameter=step.get("ownedParameter"))
+                        result = self._observe_closure_step(step, steps)
                         observation = {"operation": "independent_physical_closure_omission", "executionEffectsObserved": False}
                     elif kind in {"d29AdmitPrivateEdit","d29CommitPrivateEdit","d29SignedPrivateEdit"}:
                         from .wp04_d29_equipment_edit import (ROLE,STEPS,admit_edit_host,admit_resolved_patch,

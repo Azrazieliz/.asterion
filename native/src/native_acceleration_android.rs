@@ -93,6 +93,29 @@ pub extern "system" fn Java_org_asterion_runtime_NativeAcceleration_assemble0(en
 
 #[cfg(feature="phone-qualification-fixtures")]
 #[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_D26LearnedColdCacheQualification_accepted0(
+    env:JNIEnv,_:JClass,slot:jint,
+)->jlong{boundary(env,|_|{
+    let counter=acceleration::D26_DEVICE_COUNTS.get(usize::try_from(slot)?)
+        .ok_or("E_RANGE: private D26 device counter")?;
+    Ok(i64::try_from(counter.load(std::sync::atomic::Ordering::Relaxed))?)
+})}
+
+#[cfg(feature="phone-qualification-fixtures")]
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_D26LearnedColdCacheQualification_discardIdle0(
+    env:JNIEnv,_:JClass,
+)->jint{boundary(env,|_|{
+    extern "C"{fn asterion_accel_fixture_discard_caches_v1()->jint;}
+    let _transfer=CACHE_TRANSFER.try_lock().map_err(|_|"E_UNAVAILABLE: accelerator cache transfer in progress")?;
+    if unsafe{asterion_accel_fixture_discard_caches_v1()}!=0{
+        return Err("E_UNAVAILABLE: private D26 cache state is not idle".into());
+    }
+    Ok(1)
+})}
+
+#[cfg(feature="phone-qualification-fixtures")]
+#[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_PhoneNativeAccelerationFixture_run0(
     env:JNIEnv,_:JClass,mode:JString,maximum:jlong,work:jlong,root:JString,
 )->jstring{boundary(env,|env|{

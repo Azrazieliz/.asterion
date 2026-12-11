@@ -126,12 +126,87 @@ fn sets(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option
     measured(if union==0{0.}else{1.-overlap as f64/union as f64},union.max(1),json!({"intersection":overlap,"union":union,
         "falseAttributions":a.difference(&t).count(),"missedIdentifiers":t.difference(&a).count()}))
 }
+fn d25_probes(formal:&Value)->Result<[&Value;3]>{
+    let probes=[&formal["botanical"],&formal["celestial"],&formal["ceremonial"]];
+    let mut ids=BTreeSet::new();let mut paths=BTreeSet::new();
+    for probe in probes{
+        let id=operative::field(probe,"identity")?;let path=operative::field(probe,"path")?;
+        if id.is_empty()||id.len()>1024||!ids.insert(id)||!path.starts_with('/')||path.len()>1024||!paths.insert(path)||
+            path.split('/').skip(1).any(|s|matches!(s,""|"active"|"bindings"|"seed"|"controls"|"receipt"|"conceptConstruction"|
+                "jointRoleConstruction"|"validation"|"integrationEvidence"|"colour"|"color"|"palette")){
+            return Err("E_EVIDENCE: distinct D25 formal coordinates, not role labels or cosmetics".into());
+        }
+        positive(&probe["minimumChange"])?;
+    }
+    Ok(probes)
+}
+
+// Compare actual, preregistered native coordinates. Never measure changes to
+// an active-role list, invocation receipt, producer score or raster palette.
+fn d25_projection(native:&Value,probe:&Value,maximum:usize,b:&mut Budget<'_>)->Result<Option<Vec<f64>>>{
+    let Some(value)=pointer(native,&probe["path"])?else{return Ok(None)};
+    if !value.is_array(){return Ok(None);}
+    let observed=values(value,maximum,b)?;
+    Ok((observed.len()>=2).then_some(observed))
+}
+fn d25_changed(a:&[f64],z:&[f64],minimum:f64,b:&mut Budget<'_>)->Result<bool>{
+    b.charge(u64::try_from(a.len())?.saturating_add(1),0)?;
+    Ok(a.len()==z.len()&&a.iter().zip(z).any(|(x,y)|{let d=(x-y).abs();d.is_finite()&&d>=minimum}))
+}
+
+// The derivative-task route exposes admitted nested handles; nativeInvoke
+// returns the invocation envelope. Require the actual K02 dispatch and the
+// three independently recaptured E01 realizations from that same result.
+fn d25_realizations(side:&Value,path:&str,formal:&Value,maximum:usize,b:&mut Budget<'_>)->Result<Option<Vec<Value>>>{
+    let Some(base)=path.strip_suffix("/population").and_then(|route|side.pointer(route))else{return Ok(None)};
+    let task_path=path.split('/').take(4).collect::<Vec<_>>().join("/");
+    let Some(step)=side.pointer(&task_path)else{return Ok(None)};
+    let witness=&step["observation"];
+    let receipt=if witness["operation"]=="completeDerivativeTask"{
+        let cp=&step["result"]["taskCheckpoint"];
+        if witness["actualCompletedTask"]!=true||cp["task"]!=witness["task"]||cp["recoveredActualBytes"]!=true||cp["newExecution"]!=false{return Ok(None);}
+        &witness["resultObservation"]
+    }else{witness};
+    let Some(files)=side["native_state"]["files"].as_object().filter(|v|v.len()<=maximum)else{return Ok(None)};
+    b.charge(u64::try_from(files.len())?.saturating_mul(4).saturating_add(1),0)?;
+    let pinned=|profile:&str,ns:&Value,rev:&Value|ns.is_string()&&rev.is_string()&&files.values().any(|file|
+        file["profile"]==profile&& &file["namespace"]==ns&& &file["revision"]==rev);
+    if receipt["actualNativeDispatch"]!=true||!pinned("K02",&receipt["sourceNamespace"],&receipt["sourceRevision"])||
+        !(matches!(receipt["nativeRequestMethod"].as_str(),Some("nativeInvoke"|"derivativeInvoke"))&&receipt["nativeOperation"]=="methodology.produce"||
+          receipt["nativeRequestMethod"]=="derivativeTask"&&receipt["nativeOperation"]=="result"&&
+          base["methodologyCandidates"].as_array().is_some_and(|v|v.len()==3))||
+        base["state"]!="constructed-native-population"||base["receiverModified"]!=false{
+        return Ok(None);
+    }
+    let Some(outputs)=base["outputs"].as_array().filter(|v|v.len()==3)else{return Ok(None)};
+    let roles=list(&formal["pngRoles"])?;
+    if roles.len()!=3{return Err("E_TYPE: exactly three D25 PNG roles".into());}
+    let mut bindings=Vec::new();let mut seen=BTreeSet::new();
+    for (i,output) in outputs.iter().enumerate(){
+        let role=roles[i].as_str().filter(|s|!s.is_empty()&&s.len()<=1024).ok_or("E_TYPE: D25 realization role")?;
+        let image=&side["conventional"][role];let production=&output["production"];
+        let body=production.get("result").unwrap_or(production);
+        let Some(artifacts)=body["artifacts"].as_array().filter(|v|v.len()<=maximum)else{return Ok(None)};
+        let Some(digest)=image["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit()))else{return Ok(None)};
+        b.charge(u64::try_from(artifacts.len())?.saturating_mul(64).saturating_add(1),0)?;
+        if !seen.insert(digest)||output["index"].as_u64()!=Some(i as u64)||
+            !pinned("E01",&production["namespace"],&production["revision"])||
+            production["invocation"].is_null()&&production["receipt"].is_null()||
+            image["identity"]!=role||image["mediaType"]!="image/png"||image["size"].as_u64().unwrap_or(0)==0||
+            !artifacts.iter().any(|a|a["mime"]=="image/png"&&a["sha256"]==digest&&
+                (a["size"]==image["size"]||a["bytes"]["nativeBytes"].as_array().is_some_and(|v|Some(v.len()as u64)==image["size"].as_u64()))){
+            return Ok(None);
+        }
+        bindings.push(json!({"role":role,"sha256":digest}));
+    }
+    Ok(Some(bindings))
+}
 // D25's worked scenario freezes the eight masks for each of three actual
 // constructions. Read the native rows directly, not a producer flag or a
 // list of unconnected factor masks. This is not a perceptual quality test.
-fn d25_intervention_lattice(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+fn d25_intervention_lattice(side:&Value,actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     if spec["kind"]!="exact"||spec["maximumLoss"].as_f64()!=Some(0.)||
-        count(&spec["maximumElements"])?<8||count(&spec["maximumChecks"])?<24{
+        count(&spec["maximumElements"])?<8||count(&spec["maximumChecks"])?<39{
         return Err("E_TYPE: exact D25 full-population lattice policy".into());
     }
     let path=operative::field(spec,"actual")?;
@@ -139,20 +214,27 @@ fn d25_intervention_lattice(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget
     let mut suffix=path.split('/').skip(5);
     let population=match suffix.next(){
         Some("population")=>suffix.next().is_none(),
-        Some("nativeState")=>suffix.next()==Some("population")&&suffix.next().is_none(),
+        Some("nativeState"|"result")=>suffix.next()==Some("population")&&suffix.next().is_none(),
         _=>false,
     };
-    if !path.starts_with("/native_state/steps/")||!population{
+    if path.len()>4096||!path.starts_with("/native_state/steps/")||!population{
         return Err("E_EVIDENCE: D25 requires actual executed native population rows".into());
     }
-    let masks=list(truth)?;
-    if masks.len()!=8||masks.iter().enumerate().any(|(i,mask)|mask.as_u64()!=Some(i as u64)){
-        return Err("E_EVIDENCE: independently frozen D25 factor masks".into());
+    let reference=list(truth)?;
+    match operative::field(spec,"d25Reference")?{
+        "masks" if reference.len()==8&&reference.iter().enumerate().all(|(i,mask)|mask.as_u64()==Some(i as u64))=>{},
+        "carriers" if reference.len()==1&&reference[0]==3=>{},
+        _=>return Err("E_EVIDENCE: independently frozen D25 factor masks or carrier count".into()),
     }
+    let formal=&spec["d25Formal"];
+    let probes=d25_probes(formal)?;
+    let maximum=count(&spec["maximumElements"])?;
+    let mut carriers:Vec<Vec<Vec<f64>>>=Vec::new();
     let candidates=list(actual)?;
     let reject=|reason:&str| measured(1.,1,json!({"d25SameSeedLattice":false,"reason":reason}));
     if candidates.len()!=3{return reject("three actual constructions required");}
-    for candidate in candidates{
+    let Some(realized)=d25_realizations(side,path,formal,maximum,b)?else{return reject("unbound K02/E01 realization")};
+    for (candidate_index,candidate) in candidates.iter().enumerate(){
         b.charge(1,0)?;
         let Some(bindings)=candidate["bindings"].as_array().filter(|v|v.len()==3)else{return reject("three actual role bindings required")};
         let identities=[bindings[0]["identity"].as_str(),bindings[1]["identity"].as_str(),bindings[2]["identity"].as_str()];
@@ -162,6 +244,11 @@ fn d25_intervention_lattice(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget
         }
         let seed=&candidate["seed"];
         if seed.is_null(){return reject("actual construction seed absent");}
+        if candidate["index"].as_u64()!=Some(candidate_index as u64)||bindings.iter().enumerate().any(|(slot,binding)|
+                binding["selection"]["requested"]["kind"]!="fixed"||binding["slot"].as_u64()!=Some(slot as u64)||
+                binding["identity"]!=candidates[0]["bindings"][slot]["identity"]){
+            return reject("changed factor, slot, or non-fixed selection across the population");
+        }
         let Some(rows)=candidate["integrationEvidence"]["counterfactuals"].as_array().filter(|v|v.len()==8)
             else{return reject("complete native intervention roster absent")};
         for(mask,row)in rows.iter().enumerate(){
@@ -198,8 +285,33 @@ fn d25_intervention_lattice(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget
                 if !resolved||native!=&candidate["native"]{return reject("full-mask state is not the selected native construction");}
             }
         }
+        let mut carrier=Vec::new();
+        for probe in probes{
+            let Some(slot)=bindings.iter().position(|binding|binding["identity"]==probe["identity"])else{
+                return reject("actual triad differs from the frozen local identities");
+            };
+            let removed=&rows[7usize^(1usize<<slot)];
+            // A typed infeasibility may remain evidence for other masks.
+            // It is not a measured outline, phase or hierarchy change.
+            if removed["state"]!="constructed"||removed["subsetValidation"]["valid"]!=true{return Ok(None);}
+            let Some(full)=d25_projection(&candidate["native"],probe,maximum,b)?else{return Ok(None)};
+            let Some(partial)=d25_projection(&removed["native"],probe,maximum,b)?else{return Ok(None)};
+            if !d25_changed(&full,&partial,positive(&probe["minimumChange"])?,b)?{
+                return reject("removal left its shared formal projection unchanged or incomparable");
+            }
+            carrier.push(full);
+        }
+        for earlier in &carriers{
+            let mut different=false;
+            for k in 0..3{
+                different|=d25_changed(&carrier[k],&earlier[k],positive(&probes[k]["minimumChange"])?,b)?;
+            }
+            if !different{return reject("repeated shared native carrier with superficial-only variation");}
+        }
+        carriers.push(carrier);
     }
-    measured(0.,24,json!({"d25SameSeedLattice":true,"actualCandidates":3,"observedRows":24,"objectiveArtisticProof":false}))
+    measured(0.,39,json!({"d25SameSeedLattice":true,"actualCandidates":3,"observedRows":24,
+        "d25FormalRemovals":9,"d25DistinctNativeCarriers":carriers.len(),"d25PngBindings":realized,"objectiveArtisticProof":false}))
 }
 fn points(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let maximum=count(&spec["maximumElements"])?;let a=list(actual)?;let t=list(truth)?;
@@ -452,7 +564,7 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
     }
     match operative::field(spec,"measure")?{
         "numeric"=>numeric(actual,truth,spec,b),"sequence-edits"=>sequence(actual,truth,spec,b),"canonical-set"=>sets(actual,truth,spec,b),
-        "d25-intervention-lattice"=>d25_intervention_lattice(actual,truth,spec,b),
+        "d25-intervention-lattice"=>d25_intervention_lattice(side,actual,truth,spec,b),
         "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
         "spectral-window"=>spectrum(actual,truth,spec,b),"acoustic-decay"=>audio::decay(actual,truth,spec,b),
         "acoustic-arrivals"=>audio::arrivals(actual,truth,spec,b),
@@ -515,27 +627,56 @@ mod tests{
         // Independently authored counterexamples: no claim of actual artistry.
         let mut spec=policy("d25-intervention-lattice");
         spec["actual"]=json!("/native_state/steps/produce/result/population");
-        spec["maximumChecks"]=json!(24);
+        spec["maximumChecks"]=json!(39);spec["d25Reference"]=json!("masks");
+        spec["d25Formal"]=json!({
+            "botanical":{"identity":"botanical","path":"/form/outline","minimumChange":0.1},
+            "celestial":{"identity":"celestial","path":"/form/phases","minimumChange":0.1},
+            "ceremonial":{"identity":"ceremonial","path":"/form/progression","minimumChange":0.1},
+            "pngRoles":["realization-a","realization-b","realization-c"]});
         let bindings=["celestial","botanical","ceremonial"];
-        let make=|i|{
+        let make=|i:usize|{
             let seed=json!({"seed":"frozen-study","candidate":i,"repair":0});
-            let rows=(0..8).map(|mask|{
+            let rows=(0usize..8).map(|mask|{
                 let active:Vec<_>=bindings.iter().enumerate().filter(|(index,_)|mask&(1<<*index)!=0)
                     .map(|(_,role)|*role).collect();
-                json!({"mask":mask,"active":active,"seed":seed,"native":{"panel":i,"active":active},"state":"constructed",
+                let native=json!({"panel":i,"form":{"outline":[i+1, mask&2],"phases":[2,mask&1],"progression":[4,mask&4]}});
+                json!({"mask":mask,"active":active,"seed":seed,"native":native,"state":"constructed",
                     "subsetValidation":{"valid":true},"receipt":"fixture-invocation"})
             }).collect::<Vec<_>>();
-            json!({"seed":seed,"bindings":bindings.map(|identity|json!({"identity":identity})),
-                "native":{"panel":i,"active":bindings},"integrationEvidence":{"counterfactuals":rows,"counterfactualIntegrity":true}})
+            let fixed:Vec<_>=bindings.iter().enumerate().map(|(slot,id)|json!({"slot":slot,"identity":id,"selection":{"requested":{"kind":"fixed"}}})).collect();
+            json!({"index":i,"seed":seed,"bindings":fixed,"native":rows[7]["native"],"integrationEvidence":{"counterfactuals":rows}})
         };
         let mut input=request(Value::Null,json!([0,1,2,3,4,5,6,7]));
-        input["candidate"]["native_state"]=json!({"steps":{"produce":{"result":{"population":[make(0),make(1),make(2)]}}}});
-        assert_eq!(observed(&spec,&input)?["verdict"],"true");
+        let mut outputs=Vec::new();
+        for (i,key) in ["realization-a","realization-b","realization-c"].iter().enumerate(){
+            let digest=format!("{:02x}",i+1).repeat(32);
+            input["candidate"]["conventional"][*key]=json!({"identity":key,"mediaType":"image/png","size":20,"sha256":digest});
+            outputs.push(json!({"index":i,"production":{"namespace":"drawing","revision":"r1","invocation":{"id":i},
+                "artifacts":[{"mime":"image/png","sha256":digest,"size":20}]}}));
+        }
+        input["candidate"]["native_state"]=json!({"files":{"designer":{"profile":"K02","namespace":"designer","revision":"r0"},
+            "drawing":{"profile":"E01","namespace":"drawing","revision":"r1"}},"steps":{"produce":{
+            "observation":{"actualNativeDispatch":true,"nativeRequestMethod":"derivativeInvoke","nativeOperation":"methodology.produce",
+                "sourceNamespace":"designer","sourceRevision":"r0"},
+            "result":{"state":"constructed-native-population","receiverModified":false,"population":[make(0),make(1),make(2)],"outputs":outputs}}}});
+        let measured=observed(&spec,&input)?;
+        assert_eq!(measured["verdict"],"true");assert_eq!(measured["measurementDetail"]["d25FormalRemovals"],9);
+        let mut carriers=spec.clone();carriers["d25Reference"]=json!("carriers");
+        let mut number=input.clone();number["truth"]["expected"]=json!([3]);
+        assert_eq!(observed(&carriers,&number)?["verdict"],"true");
+        let mut same=input.clone();
+        let repeated=&mut same["candidate"]["native_state"]["steps"]["produce"]["result"]["population"][2];
+        *repeated=make(0);repeated["index"]=json!(2);
+        assert_eq!(observed(&spec,&same)?["verdict"],"false");
+        let mut unbound=input.clone();
+        unbound["candidate"]["conventional"]["realization-b"]["sha256"]=json!("fe".repeat(32));
+        assert_eq!(observed(&spec,&unbound)?["verdict"],"false");
         for (pair,path,value) in [
             (0,"/integrationEvidence/counterfactuals/3/seed",json!("different-seed")),
             (1,"/integrationEvidence/counterfactuals/4/active",json!(["botanical"])),
             (2,"/integrationEvidence/counterfactuals/7/native/panel",json!(99)),
             (0,"/integrationEvidence/counterfactuals/0/receipt",Value::Null),
+            (0,"/integrationEvidence/counterfactuals/5/native/form/outline",json!([1,2])),
         ]{
             let mut corrupted=input.clone();
             *corrupted["candidate"]["native_state"]["steps"]["produce"]["result"]["population"][pair]

@@ -253,6 +253,21 @@ fn exact_handle(value:&Value)->Value{
 fn same_resource(a:&Value,b:&Value)->bool{
     a.is_object()&&b.is_object()&&["namespace","revision","object"].iter().all(|key|a[*key]==b[*key]&&!a[*key].is_null())
 }
+fn capture_reader<'a>(c:&'a Value,plan:&Value)->Option<&'a Value>{
+    match plan["action"]["media"].as_str(){
+        Some("text")=>c.get("linguisticProvider"),Some("image")=>c.get("portraitProvider"),_=>None,
+    }.filter(|v|!v.is_null())
+}
+pub(super) fn reader_resource(source:&Value)->Result<&Value>{
+    let owner=&source["resource"];
+    let Some(reader)=source.get("readerResource")else{return Ok(owner);};
+    if !same_resource(owner,reader)||reader["generation"]!=owner["generation"]||
+        reader["lease_epoch"]!=owner["lease_epoch"]||reader["selector"]!=""||owner["selector"]!=""||
+        reader["lease"]==owner["lease"]||reader["lease"].as_str().is_none_or(str::is_empty){
+        return Err("E_INTEGRITY: reader cannot substitute the signed original occurrence".into());
+    }
+    Ok(reader)
+}
 fn recovery_projection(key:&str,plan:&Value,keys_only:bool)->Value{
     if keys_only{return json!(key);}
     json!({"key":key,"pin":plan["pin"],"action":plan["action"],"restore":!plan["acceptedReceipt"].is_null(),
@@ -407,6 +422,22 @@ impl NativeSession{
             "source":null,"receipt":null,"acceptedReceipt":null}));
         Ok(())
     }
+    fn research_reader_live(&self,source:&Value,provider:&Value,now:u64)->Result<bool>{
+        // Old private captures have no recipient leaf. Restore the exact
+        // immutable source under current host rights rather than borrowing
+        // E09's clip in a different recipient.
+        if source.get("readerResource").is_none(){return Ok(false);}
+        let handle=reader_resource(source)?;
+        let caller=operative::field(provider,"namespace")?;
+        let key=(caller.to_owned(),operative::field(provider,"revision")?.to_owned(),
+            operative::field(handle,"namespace")?.to_owned(),operative::field(handle,"revision")?.to_owned());
+        let id=operative::field(handle,"lease")?;
+        let book=self.leases.lock().map_err(|_|"E_INTERNAL: original reader book")?;
+        if handle["generation"].as_u64()!=Some(book.generation())||
+            (book.usage(id).is_ok()&&book.authorize(id,caller,"query",now).is_err()){return Ok(false);}
+        let clips=self.clips.lock().map_err(|_|"E_INTERNAL: original reader clip")?;
+        Ok(clips.get(&key).is_some_and(|policy|policy["activeLease"]==id&&policy["object"]==handle["object"]))
+    }
     pub(super) fn research_capture_requirements(&self,s:&Value,b:&mut Budget<'_>)->Result<Value>{
         self.research_recovery_frontier(s,b,false)
     }
@@ -422,7 +453,7 @@ impl NativeSession{
                 b.branch()?;
                 let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key.as_str();
                 if !pending&&!restoring(s,plan){continue;}
-                let source=&plan["source"];let handle=&source["resource"];
+                let source=&plan["source"];
                 let configuration=self.task_runtime.as_ref().and_then(|v|v.get("research"));
                 let construction_needed=configuration.is_some_and(|c|construction_authorized(c,s,plan))&&
                     source["constructionGrantExpires"].as_u64().is_none_or(|n|n<=now);
@@ -430,18 +461,16 @@ impl NativeSession{
                 // native revocation or releasing an unrelated input fences
                 // all previous application handles. Announce the existing
                 // signed restore rather than stalling in the next consumer.
+                // Also bind the currently active clip: replacing the lease on
+                // the same mounted revision need not revoke the former ID.
                 let live=!construction_needed&&live_retained_handle(source,now,generation)&&
-                    handle["namespace"].as_str().zip(handle["revision"].as_str())
-                        .is_some_and(|(namespace,revision)|self.source_at(namespace,revision).is_ok());
-                let live=if live{
-                    let lease=operative::field(handle,"lease")?;
-                    let book=self.leases.lock().map_err(|_|"E_INTERNAL: original research handle registry")?;
-                    // Input registration installs signed clip authority before
-                    // the first query lazily admits it into the lease book.
-                    // An unqueried grant is not the same as a revoked grant.
-                    !book.usage(lease).is_ok_and(|report|report["revoked"]==true)
-                }else{false};
-                if !live{required.push(recovery_projection(key,plan,keys_only));}
+                    self.live_linked_source_hint(source,now)?;
+                let available=if live&&!post_submission(s){
+                    if let Some(reader)=configuration.and_then(|c|capture_reader(c,plan)){
+                        self.research_reader_live(source,reader,now)?
+                    }else{true}
+                }else{live};
+                if !available{required.push(recovery_projection(key,plan,keys_only));}
             }
         }
         Ok(json!(required))
@@ -556,7 +585,9 @@ impl NativeSession{
             expected_revision:plan["source"]["resource"]["revision"].as_str().map(str::to_owned)};
         let request=json!({"path":descriptor,"mime":pin["mime"],"filename":pin["assetId"],"maximumBytes":bytes,
             "expectedBytes":bytes,"expectedSha256":original_sha,"sourceReceipt":q["sourceReceipt"],"purpose":"Authenticated native research original"});
-        let actual=self.import_resource_capture(&request,b,cancel,Some(&capture))?;
+        // No specialist grant during post-submission construction renewal.
+        let reader=if post_submission(s){None}else{capture_reader(c,&plan)};
+        let actual=self.import_scoped_original(&request,b,cancel,Some(&capture),reader)?;
         let handle=exact_handle(&actual);
         let old=&plan["source"];
         if old.is_object()&&!same_resource(&old["resource"],&handle){return Err("E_INTEGRITY: restored original native identity changed".into());}
@@ -564,6 +595,10 @@ impl NativeSession{
             "sourceGroups":pin["sourceGroups"],"groups":groups(pin)?,"resource":handle,"rightsReceipt":challenge["body"]["grantDigest"],
             "notBefore":self.now,"expires":actual["sourceGrantExpires"],"purposes":["research"],"locale":s["objective"]["locale"],
             "provenance":pin,"metadataObject":actual["metadataObject"],"metadataDigest":actual["metadataDigest"]});
+        if reader.is_some(){
+            source["readerResource"]=actual["readerResource"].clone();
+            reader_resource(&source)?;
+        }
         if !q["constructionReceipt"].is_null(){
             let expiry=positive(&q["constructionReceipt"],"expiresAtEpochMs",u64::MAX)?/1000;
             let research_expiry=positive(&source,"expires",u64::MAX)?;
@@ -612,11 +647,11 @@ impl NativeSession{
             row["source"]=source.clone();
         }else{return Err("E_INTEGRITY: retained research originals".into());}
         if post_submission(s){s["constructionQueueRenewalRequired"]=json!(true);return Ok(());}
-        let changed_handle=previous!=&source["resource"];
+        let changed_handle=previous!=&source["resource"]||old["readerResource"]!=source["readerResource"];
         s["recoveryRequiresReplan"]=json!(true);
         if s["phase"]=="review"{s["phase"]=json!("investigating");}
         if changed_handle{
-            if let Some(windows)=s["windows"].as_array_mut(){for row in windows{b.branch()?;if same_resource(&row["source"],previous){row["source"]=source["resource"].clone();}}}
+            if let Some(windows)=s["windows"].as_array_mut(){for row in windows{b.branch()?;if same_resource(&row["source"],previous){row["source"]=reader_resource(source)?.clone();}}}
             let mut historical=Vec::new();
             if let Some(portraits)=s["portraits"].as_object_mut(){for rows in portraits.values_mut(){
                 if let Some(rows)=rows.as_array_mut(){for row in rows{

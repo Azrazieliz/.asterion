@@ -9,6 +9,13 @@ const ctx=vm.createContext({
   fetch(){return new Promise(()=>{});}
 });
 vm.runInContext(studio,ctx);
+test("motion inspection rejects another frame, another track and outside-image overlays",()=>{
+  const data={schema:"asterion.native-motion-overlay/1",frame:3,track:2,trackCount:4,
+    strokes:[[0,0.2,0.3,0.6,0.7],[1,0.3,0.8,0.3,0.8]],notes:["actual contact"]};
+  assert.equal(ctx.checkedMotionStudy(data,3,2),data);
+  for(const changed of [{frame:2},{track:1},{trackCount:2},{strokes:[[1,0,1.1,0,0]]},{strokes:[[4,0,0,0,0]]}])
+    assert.throws(()=>ctx.checkedMotionStudy({...data,...changed},3,2));
+});
 test("two and three frame sources step forward and back on the union of real cuts",()=>{
   const counts=[2,3],rows=[[0n,0,0],[2n,0,1],[3n,1,1],[4n,1,2]];
   for(const [i,[at,a,b]] of rows.entries()){

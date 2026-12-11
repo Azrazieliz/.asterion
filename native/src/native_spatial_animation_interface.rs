@@ -195,7 +195,7 @@ impl NativeSession{
         }
         if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|
             "object"|"sourceTask"|"productionObject"|"action"|"firstStep"|"lastStepExclusive"|"instruction"|"after"|"limit"|"budget")&&
-            !(frame_inspection&&matches!(key.as_str(),"frame"|"maxEdge")))){
+            !(frame_inspection&&matches!(key.as_str(),"frame"|"maxEdge"|"studyTrack")))){
             return Err("E_PERMISSION: spatial correction accepts actual retained selectors only".into());
         }
         let id=operative::field(q,"object")?;
@@ -241,6 +241,12 @@ impl NativeSession{
                 "resource":frame_resource,"mime":info["mime"],"sha256":info["sha256"],
                 "mechanicalInterval":selected,"mechanicalStart":pair(spatial_exact_clock(&clock["start"])?),
                 "mechanicalEnd":pair(spatial_exact_clock(&clock["end"])?),"conventionalExport":false});
+            if q.get("studyTrack").is_some(){
+                let _overlay=self.reserve_external(65536)?;
+                let width=usize::try_from(scope.native["width"].as_u64().filter(|w|*w>0).ok_or("E_TYPE: spatial source width")?)?;
+                let height=usize::try_from(scope.native["height"].as_u64().filter(|h|*h>0).ok_or("E_TYPE: spatial source height")?)?;
+                result["overlay"]=super::animation_interface::study::spatial(q,scope.retained,frame,selected,at,[width,height],b)?;
+            }
             if let Some(edge)=q.get("maxEdge"){
                 let edge=usize::try_from(edge.as_u64().ok_or("E_TYPE: spatial sample viewport")?)?;
                 let width=usize::try_from(scope.native["width"].as_u64().ok_or("E_TYPE: spatial source width")?)?;

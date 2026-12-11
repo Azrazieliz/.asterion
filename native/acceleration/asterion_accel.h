@@ -73,6 +73,8 @@ uint64_t asterion_accel_monotonic_ns_v1(void);
 #ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
 int asterion_accel_fixture_arm_v1(uint32_t mode);
 uint32_t asterion_accel_fixture_observed_v1(void);
+/* Private qualification only: drop process-owned compiled state iff idle. */
+int asterion_accel_fixture_discard_caches_v1(void);
 #endif
 /* Opaque caches are bounded host-owned bytes. No file-owned ambient path is
  * accepted. Imported bytes are disposable and may be rejected by the driver. */

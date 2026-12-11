@@ -206,25 +206,28 @@ fn retained_weights(component:&Value,n:usize,joints:usize,p:&Policy)->Result<Vec
 fn pose_component(mesh:&Mesh,weights:&[Vec<f64>],matrices:&[M4],duals:&[Dual],corrected:Option<&[Point]>,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if corrected.is_some_and(|v|v.len()!=mesh.positions.len()){return Err("E_BINDING: actual corrective skin source extent".into());}
     let mut linear=Vec::new();let mut nonlinear=Vec::new();let mut maximum_difference=0f64;
+    let mut maximum_displacement=0f64;
     for(i,point)in mesh.positions.iter().enumerate(){let indices=weights[i].iter().enumerate().filter(|(_,w)|**w>0.).map(|(j,_)|j).collect::<Vec<_>>();let values=indices.iter().map(|j|weights[i][*j]).collect::<Vec<_>>();
         let point=corrected.map_or(*point,|v|v[i]);
         let(dq,lbs)=blend(&indices,&values,matrices,duals,p,b,c)?;let a=affine(dq,point);let z=affine(lbs,point);
         if a.iter().chain(z.iter()).any(|v|!v.is_finite()){return Err("E_NUMERIC: actual skin deformation".into());}maximum_difference=maximum_difference.max(norm(sub(a,z)));nonlinear.push(a);linear.push(z);
+        maximum_displacement=maximum_displacement.max(finite(norm(sub(a,mesh.positions[i])))?);
     }
     if maximum_difference>p.maximum_skin_difference{return Err("E_UNACCEPTED: conventional exported skin differs from the native dual-quaternion pose beyond its contract".into());}
     let mut reports=Vec::new();for(name,positions)in [("dual-quaternion",&nonlinear),("conventional-linear",&linear)]{
         let mut min_edge=f64::INFINITY;let mut max_edge=0f64;let mut min_area=f64::INFINITY;let mut max_area=0f64;
         for &(a,z,_)in &mesh.edges{b.charge(16,c)?;let ratio=norm(sub(positions[a],positions[z]))/norm(sub(mesh.positions[a],mesh.positions[z]));
-            min_edge=min_edge.min(ratio);max_edge=max_edge.max(ratio);if !ratio.is_finite()||ratio<p.minimum_edge_ratio||ratio>p.maximum_edge_ratio{return Err("E_UNACCEPTED: actual heldout skin edge distortion".into());}}
+            min_edge=min_edge.min(ratio);max_edge=max_edge.max(ratio);if !ratio.is_finite()||ratio<p.minimum_edge_ratio||ratio>p.maximum_edge_ratio{return Err("E_UNACCEPTED: actual posed skin edge distortion".into());}}
         for face in &mesh.faces{b.charge(32,c)?;let area=norm(cross(sub(positions[face[1]],positions[face[0]]),sub(positions[face[2]],positions[face[0]])));
             let source=norm(cross(sub(mesh.positions[face[1]],mesh.positions[face[0]]),sub(mesh.positions[face[2]],mesh.positions[face[0]])));let ratio=area/source;
-            min_area=min_area.min(ratio);max_area=max_area.max(ratio);if !ratio.is_finite()||area<=p.minimum_area||ratio<p.minimum_area_ratio||ratio>p.maximum_area_ratio{return Err("E_UNACCEPTED: actual heldout skin face distortion".into());}}
+            min_area=min_area.min(ratio);max_area=max_area.max(ratio);if !ratio.is_finite()||area<=p.minimum_area||ratio<p.minimum_area_ratio||ratio>p.maximum_area_ratio{return Err("E_UNACCEPTED: actual posed skin face distortion".into());}}
         let tree=crate::native_geometry::Bvh::build(mesh.faces.len(),8,|i|Ok(mesh.faces[i].map(|j|positions[j])),b,c)?;
         let result=tree.surface_intersections(&mesh.faces,p.pairs,1,b,c);b.release(tree.resident_bytes());let(tested,findings)=result?;
-        if !findings.is_empty(){return Err("E_UNACCEPTED: actual heldout skin self-intersection".into());}
+        if !findings.is_empty(){return Err("E_UNACCEPTED: actual posed skin self-intersection".into());}
         reports.push(json!({"mode":name,"minimumEdgeRatio":min_edge,"maximumEdgeRatio":max_edge,"minimumAreaRatio":min_area,"maximumAreaRatio":max_area,"intersectionPairs":tested,"selfIntersection":false}));
     }
-    Ok(json!({"maximumDualLinearDifference":maximum_difference,"deformations":reports,"vertices":mesh.positions.len(),"faces":mesh.faces.len()}))
+    Ok(json!({"maximumDualLinearDifference":maximum_difference,"maximumDualDisplacement":maximum_displacement,
+        "deformations":reports,"vertices":mesh.positions.len(),"faces":mesh.faces.len()}))
 }
 
 pub(crate) fn native_proper_rotation_quaternion(rotation:[[f64;3];3],tolerance:f64)->Result<[f64;4]>{
@@ -484,12 +487,47 @@ pub(crate) fn observe_decoded_cap_poses_with_playback(component:&Value,rig:&Valu
     result
 }
 
+/// A sampled displacement in the explicitly matching local hinge chart.
+/// This is a geometric stress check, not a held-out observation or a solve.
+fn local_hinge_pose(joints:&[Value],supported:&[bool],rotations:&Value,p:&Policy,
+        b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let rows=array(rotations)?;
+    if rows.is_empty()||rows.len()>joints.len()||supported.len()!=joints.len(){
+        return Err("E_SCOPE: exact articulated hinge selection".into());
+    }
+    let mut pose=joints.iter().map(|j|json!({"translation":j["translation"],"rotation":j["rotation"],
+        "scale":j["scale"],"id":j["id"]})).collect::<Vec<_>>();
+    let mut seen=BTreeSet::new();
+    for row in rows{
+        b.charge(u64::try_from(joints.len())?.checked_add(128).ok_or("E_LIMIT: local hinge work")?,c)?;
+        let name=row["joint"].as_str().filter(|x|!x.is_empty()).ok_or("E_BINDING: exact hinge joint identity")?;
+        let i=joints.iter().position(|j|j["id"]==name).ok_or("E_BINDING: hinge joint absent from actual rig")?;
+        if !seen.insert(i)||!supported[i]{return Err("E_BINDING: hinge must move an actual skinned region exactly once".into());}
+        let axis=vector::<3>(&joints[i]["axis"])?;
+        let size=finite(norm(axis))?;
+        let [lo,hi]=vector::<2>(&joints[i]["limits"])?;
+        let angle=number(&row["radians"])?;
+        if size<=p.inverse_tolerance||lo>hi||angle<lo||angle>hi{
+            return Err("E_RIG: selected local hinge axis or measured sample violates joint limits".into());
+        }
+        let base=quaternion(&joints[i]["rotation"],p.quaternion_tolerance)?;
+        let (sine,cosine)=(0.5*angle).sin_cos();
+        let [x,y,z]=scale(axis,sine/size);
+        pose[i]["rotation"]=json!(qmul(base,[x,y,z,cosine]));
+    }
+    Ok(pose)
+}
+
 pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let p=Policy::read(policy)?;let source=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     let baseline=b.live_bytes;b.reserve(p.workspace(source)?)?;let result=(||->Result<Value>{
         b.charge(source.checked_add(1).ok_or("E_LIMIT: native rig source work")?,c)?;let mut output=asset.clone();
         let components=array(&output["components"])?;if components.len()>p.components{return Err("E_LIMIT: complete rig components".into());}
-        if array(&output["joints"])?.is_empty(){if !array(&requirements["components"])?.is_empty()||!array(&requirements["jointAnchors"])?.is_empty()||!array(&requirements["poses"])?.is_empty(){return Err("E_RIG: rig obligations require actual joints".into());}
+        let probes=match requirements.get("motionProbes"){None=>&[][..],Some(rows)=>array(rows)?.as_slice()};
+        if !probes.is_empty()&&(fit||probes.len()<2||probes.len()>p.poses){
+            return Err("E_SCOPE: bounded post-retopology compatibility checks only".into());
+        }
+        if array(&output["joints"])?.is_empty(){if !array(&requirements["components"])?.is_empty()||!array(&requirements["jointAnchors"])?.is_empty()||!array(&requirements["poses"])?.is_empty()||!probes.is_empty(){return Err("E_RIG: rig obligations require actual joints".into());}
             return Ok(json!({"asset":output,"state":"not-applicable","reason":"independent-unrigged-asset","canonicalWrite":false}));}
         let anchor=if fit&&!array(&requirements["jointAnchors"])?.is_empty(){anchor_joints(&mut output,requirements,&p,b,c)?}else{Value::Null};
         let joints=array(&output["joints"])?.clone();if joints.len()>p.joints{return Err("E_LIMIT: actual native joint palette".into());}
@@ -514,25 +552,67 @@ pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Bu
             correctives.push(field);
             reports.push(json!({"component":component["id"],"acquisition":witness}));meshes.push(Some(m));skin.push(Some(w));
         }
-        let poses=array(&requirements["poses"])?;if poses.is_empty()||poses.len()>p.poses{return Err("E_EVIDENCE: articulated acquisition requires its bounded independent pose bank".into());}
-        let mut pose_ids=BTreeSet::new();let mut pose_reports=Vec::new();for pose in poses{
-            let id=pose["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: heldout pose identity")?;
-            if !pose_ids.insert(id)||pose["partition"]!="heldout"||pose["independent"]!=true||array(&pose["evidence"])?.is_empty(){return Err("E_EVIDENCE: independent heldout pose source and partition required".into());}
-            let world=worlds(&joints,array(&pose["joints"])?,&p,b,c)?;let matrices=world.iter().zip(&inverses).map(|(w,i)|m4(*w,*i)).collect::<Vec<_>>();
+        let poses=array(&requirements["poses"])?;
+        if poses.is_empty()||poses.len()>p.poses{return Err("E_EVIDENCE: articulated acquisition requires a bounded pose bank".into());}
+        let check=|local:&[Value],b:&mut Budget|->Result<Vec<Value>>{
+            let world=worlds(&joints,local,&p,b,c)?;let matrices=world.iter().zip(&inverses).map(|(w,i)|m4(*w,*i)).collect::<Vec<_>>();
             let duals=matrices.iter().map(|m|polar_dual(*m,&p,b,c)).collect::<Result<Vec<_>>>()?;let mut checked=Vec::new();
             for(i,(m,w))in meshes.iter().zip(&skin).enumerate(){if let(Some(m),Some(w))=(m,w){
                 let observed=b.with_live_scope(|b|->Result<Value>{
-                    let corrected=correctives[i].as_ref().map(|field|field.corrected(&m.positions,array(&pose["joints"])?,b,c)).transpose()?;
+                    let corrected=correctives[i].as_ref().map(|field|field.corrected(&m.positions,local,b,c)).transpose()?;
                     pose_component(m,w,&matrices,&duals,corrected.as_deref(),&p,b,c)
                 })?;
                 let extent=crate::native_program::value_bytes(&observed,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-                b.reserve(extent.checked_add(256).ok_or("E_LIMIT: retained independent corrected rig pose")?)?;
+                b.reserve(extent.checked_add(256).ok_or("E_LIMIT: retained corrected rig pose")?)?;
                 checked.push(json!({"component":components[i]["id"],"observation":observed}));
             }}
-            pose_reports.push(json!({"pose":id,"evidence":pose["evidence"],"components":checked,"usedForFitting":false}));
+            Ok(checked)
+        };
+        let mut pose_ids=BTreeSet::new();
+        let(mut pose_reports,mut stress_reports,mut probe_reports)=(Vec::new(),Vec::new(),Vec::new());
+        for pose in poses{
+            let id=pose["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact pose identity")?;
+            if !pose_ids.insert(id){return Err("E_EVIDENCE: duplicate native pose identity".into());}
+            let evidence=array(&pose["evidence"])?;
+            let heldout=pose["partition"]=="heldout"&&pose["independent"]==true&&!evidence.is_empty();
+            let generated=pose["partition"]=="generated-stress"&&pose["independent"]==false&&evidence.is_empty();
+            if !heldout&&!generated{return Err("E_EVIDENCE: actual pose source and partition must agree".into());}
+            let checked=check(array(&pose["joints"])?,b)?;
+            if heldout{
+                pose_reports.push(json!({"pose":id,"evidence":evidence,"components":checked,"usedForFitting":false}));
+            }else{
+                stress_reports.push(json!({"pose":id,"independent":false,"components":checked,"usedForFitting":false}));
+            }
         }
-        let witness=json!({"anchors":anchor,"components":reports,"poses":pose_reports,"independentEmpiricalAcceptance":"pending","acquisitionPerformed":fit});
-        output["rigAcquisition"]=witness.clone();Ok(json!({"asset":output,"state":"native-rig-predicates-satisfied","witness":witness,"canonicalWrite":false}))
+        if !probes.is_empty(){
+            let mut supported=vec![false;joints.len()];
+            for weights in skin.iter().flatten(){
+                for row in weights{
+                    b.charge(u64::try_from(joints.len())?,c)?;
+                    for(i,w)in row.iter().enumerate(){supported[i]|=*w>0.;}
+                }
+            }
+            // worlds() has already verified the strict parent-before-child hierarchy.
+            for i in (0..joints.len()).rev(){
+                if supported[i]&&!joints[i]["parent"].is_null(){supported[count(&joints[i]["parent"])?]=true;}
+            }
+            let mut moved=false;
+            for probe in probes{
+                let local=local_hinge_pose(&joints,&supported,&probe["rotations"],&p,b,c)?;
+                let checked=check(&local,b)?;
+                moved|=checked.iter().any(|r|r["observation"]["maximumDualDisplacement"].as_f64()
+                    .is_some_and(|travel|travel>p.minimum_edge));
+                let report=json!({"clock":probe["clock"],"localPose":local,"components":checked,
+                    "independent":false,"usedForFitting":false,"continuousPathVerified":false});
+                let bytes=crate::native_program::value_bytes(&report,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(bytes)?;probe_reports.push(report);
+            }
+            if !moved{return Err("E_UNIDENTIFIED: sampled angles did not resolve actual skin travel".into());}
+        }
+        let witness=json!({"anchors":anchor,"components":reports,"poses":pose_reports,"generatedPoseChecks":stress_reports,
+            "motionProbeChecks":probe_reports,"independentEmpiricalAcceptance":"pending","acquisitionPerformed":fit});
+        let status=if pose_reports.is_empty(){"generated-rig-stress-only"}else{"native-rig-predicates-satisfied"};
+        output["rigAcquisition"]=witness.clone();Ok(json!({"asset":output,"state":status,"witness":witness,"canonicalWrite":false}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let size=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(size)?;b.charge(size.div_ceil(16)+1,c)?;}result
 }
 
@@ -543,6 +623,21 @@ mod future_native_skin_regressions{
         minimum_edge:1e-12,minimum_area:1e-12,minimum_scale:1e-9,maximum_scale:100.,weight_tolerance:1e-9,quaternion_tolerance:1e-9,
         matrix_tolerance:1e-9,inverse_tolerance:1e-12,polar_tolerance:1e-12,solver_tolerance:1e-10,minimum_edge_ratio:0.01,maximum_edge_ratio:100.,
         minimum_area_ratio:0.0001,maximum_area_ratio:10000.,maximum_skin_difference:100.}}
+    #[test]
+    fn sampled_local_hinge_uses_the_actual_axis_limits_and_skin_incidence()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(8<<20,1_000_000);let p=policy();
+        let base=vec![json!({"id":"fold","axis":[0.,0.,2.],"limits":[-1.,2.],
+            "translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]})];
+        let selected=json!([{"joint":"fold","radians":std::f64::consts::FRAC_PI_2}]);
+        let actual=local_hinge_pose(&base,&[true],&selected,&p,&mut b,&c)?;
+        let point=affine(trs(&actual[0],&p)?,[1.,0.,0.]);
+        assert!(norm(sub(point,[0.,1.,0.]))<1e-12);
+        assert_eq!(base[0]["rotation"],json!([0.,0.,0.,1.]));
+        assert!(local_hinge_pose(&base,&[false],&selected,&p,&mut b,&c).is_err());
+        assert!(local_hinge_pose(&base,&[true],&json!([{"joint":"fold","radians":2.1}]),&p,&mut b,&c).is_err());
+        assert!(local_hinge_pose(&base,&[true],&json!([selected[0],selected[0]]),&p,&mut b,&c).is_err());
+        Ok(())
+    }
     #[test]
     fn actual_harmonic_solution_matches_the_independent_symmetric_boundary_problem()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(8<<20,1_000_000);let p=policy();

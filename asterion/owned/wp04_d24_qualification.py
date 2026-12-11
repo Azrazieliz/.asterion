@@ -633,6 +633,40 @@ def seal_d24_task(compiled,*,identity,evidence,independent_group,stratum,annex_c
     return row,task
 
 
+def has_exact_d24_native_route(request, frozen, truth):
+    """Recognize the full literal trial without rejecting useful narrower D24 observations."""
+    if "D24" not in frozen.get("fixtures", ()) or request.get("wp04Qualification") != SCHEMA:
+        return False
+    binding = request.get("wp04Scenario")
+    native = binding.get("d24_native") if isinstance(binding, dict) else None
+    if not isinstance(native, dict):
+        _fail("complete D24 cannot substitute a legacy or partial visual recipe for signed native production")
+    validate_d24_native(native,binding.get("stages"))
+    enrolled=truth.get("wp04D24Enrollment")
+    expected_equations={"D24/"+name for name in numerical_references("D24")}
+    expected={**METRICS,**{key:key for key in expected_equations}}
+    bindings=frozen["instruments"]
+    expected_native={**deepcopy(native),"creationOperands":deepcopy(
+        binding["stages"]["new-flat"][0]["request"]["inputs"]["nativeConstruction"]),
+        "rawSelectors":{key:binding["exports"][key]["pointer"] for key in native["originalMedia"]}}
+    if (frozen["gate"]!="G14" or frozen["profile"]!="E04" or frozen.get("fixtures")!=["D24"]
+            or frozen.get("workedObservations")!={"D24":WORKED}
+            or set(frozen.get("workedEquations",()))!=expected_equations
+            or set(frozen.get("observables",()))!=set(OBSERVABLES)
+            or set(bindings)!=set(expected) or enrolled!=expected_native
+            or any(binding["identity"]!=expected[key] or binding["kind"]!="exact" for key,binding in bindings.items())):
+        _fail("D24 exact native source, laws, independent dispositions and artifact identities differ from the frozen full trial")
+    return True
+
+
+def exact_d24_succeeded(row):
+    measured=row.get("observations",{})
+    expected=set(METRICS)|{"D24/"+name for name in numerical_references("D24")}
+    return (row.get("complete") is True and row.get("finalFailure") is False
+            and set(measured)==expected and all(item.get("kind")=="exact" and item.get("verdict")=="true"
+                for item in measured.values()))
+
+
 def d24_measurement_input(task,frozen,observed):
     if (task["request"].get("wp04Qualification")!=SCHEMA or frozen.get("profile")!="E04"
             or frozen.get("gate")!="G14" or frozen.get("fixtures")!=["D24"] or frozen.get("workedObservations")!={"D24":WORKED}

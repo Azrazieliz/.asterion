@@ -11,7 +11,7 @@ from __future__ import annotations
 from .knowledge_providers import (
     C, V, I, G, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len, Merge,
     Concat, Both, Either, Require, Range, Entries, Obj, Program,
-    methodology_literal_bindings, native_request_scope, owned_profile_domain,
+    methodology_control_entries, methodology_literal_bindings, native_request_scope, owned_profile_domain,
 )
 from .knowledge_methodology import task_inputs
 
@@ -61,6 +61,21 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
 
     def append_counterfactual(row):
         next_mask = Z("add", G(V("current"), "/mask"), C(1))
+        if broad:
+            # The full intervention arrives first. Retain its decision in
+            # authenticated continuation state until mask 0..full-1 finish,
+            # then restore the canonical lattice ordering exactly once.
+            end = Z("sub", G(V("current"), "/subsetCount"), C(1))
+            first = Q("eq", G(V("current"), "/mask"), end)
+            last = Q("eq", next_mask, end)
+            prior = G(V("current"), "/completeRow", C(None))
+            rows = Concat(G(V("current"), "/counterfactuals"), List(V("finishedRow")))
+            return L([("finishedRow", row)], changed(phase=T(last, C("finish-candidate"), C("construct-subset")),
+                current=Merge(V("current"), R(mask=T(first, C(0), next_mask),
+                    completeRow=T(first, V("finishedRow"), T(last, C(None), prior)),
+                    counterfactuals=T(first, C([]), T(last, Concat(rows, List(prior)), rows)),
+                    pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None),
+                    proposedPreparation=C(None), fitReceipts=C([]), conceptMaterialization=C(None)))))
         return changed(phase=T(Q("eq", next_mask, G(V("current"), "/subsetCount")), C("finish-candidate"), C("construct-subset")),
             current=Merge(V("current"), R(mask=next_mask, counterfactuals=Concat(G(V("current"), "/counterfactuals"), List(row)),
                 pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([]), conceptMaterialization=C(None))))
@@ -77,7 +92,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
         population=C([]), validation=C(None), repair=C(0), targetIndices=C([]), candidateCursor=C(0), current=C(None),
         outputIndex=C(0), outputs=C([]), journal=C([]), archive=archive("initial"), selectionSearch=C(None))
 
-    controls = Map(Entries(I("/controls")), L([("call", invoke("methodology.controls", R(
+    controls = Map(methodology_control_entries(methodology), L([("call", invoke("methodology.controls", R(
         control=At(V("control"), C(0)), score=At(V("control"), C(1)))))],
         R(id=At(V("control"), C(0)), value=G(V("call"), "/result"), receipt=G(V("call"), "/receipt"))), "control")
     selection = L([("call", invoke("methodology.select", R(selections=I("/selections"), count=I("/count"), seed=I("/seed")))),
@@ -111,7 +126,8 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
                 counterexamples=T(Q("eq", V("prior"), C(None)), C([]), R(population=G(V("search"), "/population"),
                     failures=G(V("search"), "/validation/failures"), archiveReproduction=V("reproduction"),
                     observedVariableFrontier=G(V("prior"), "/integrationEvidence/variableDiscovery", C(None)))),
-                mask=C(0), subsetCount=Z("shl", C(1), Len(V("bindings"))), counterfactuals=C([]),
+                mask=Z("sub", Z("shl", C(1), Len(V("bindings"))), C(1)) if broad else C(0),
+                subsetCount=Z("shl", C(1), Len(V("bindings"))), counterfactuals=C([]),
                 pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([]), conceptMaterialization=C(None)),
             journal=journal(event("candidate-bindings-retained", index=V("candidateIndex"), bindings=V("bindings"), reproduction=V("reproduction")))),
             stopped("counterfactual-enumeration-resource-capacity", current=R(index=V("candidateIndex"), bindings=V("bindings")))))
@@ -122,11 +138,17 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
         previousNative=G(V("current"), "/previous"), counterexamples=G(V("current"), "/counterexamples"),
         variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
 
+    if broad:
+        construction_context = Merge(construction_context, R(
+            replayDirection=G(V("current"), "/completeRow/preparation/direction", C(None))))
+
     def subset_row(native, receipt, *, construction=None):
+        trace = {"preparation": G(construction if construction is not None else C({}), "/preparation",
+            G(V("current"), "/proposedPreparation", C(None)))} if broad else {}
         return R(mask=G(V("current"), "/mask"), active=Map(V("active"), G(V("item"), "/identity")),
             activeSlots=Map(V("active"), G(V("item"), "/slot")), seed=G(V("current"), "/seed"), native=native,
             receipt=receipt, construction=construction if construction is not None else C(None),
-            conceptMaterialization=G(V("current"), "/conceptMaterialization", C(None)),
+            conceptMaterialization=G(V("current"), "/conceptMaterialization", C(None)), **trace,
             state=T(Q("eq", native, C(None)), C("unresolved-construction"), C("constructed")))
 
     def pending(row):
@@ -137,7 +159,8 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
             T(Q("eq", V("native"), C(None)), append_counterfactual(subset_row(C(None), G(V("call"), "/receipt"), construction=G(V("call"), "/result"))),
                 changed(phase=C("fit-subset"), current=Merge(V("current"), R(
                     fitRequest=R(state=V("nativeContext"), native=V("native"), context=V("nativeContext")), fitting=C(None),
-                    proposalReceipt=G(V("call"), "/receipt"), fitReceipts=C([]))))))
+                    proposalReceipt=G(V("call"), "/receipt"), fitReceipts=C([]),
+                    **({"proposedPreparation": G(V("call"), "/result/preparation")} if broad else {}))))))
         if "methodology.activate-concepts" in operation_ids:
             proposal = L([("concepts", invoke("methodology.activate-concepts", R(state=V("nativeContext"))))],
                 T(G(V("concepts"), "/result/available"), L([
@@ -198,6 +221,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
         ("candidate", R(index=G(V("current"), "/index"), native=V("native"), bindings=G(V("current"), "/bindings"),
             controls=G(V("current"), "/controls"), seed=G(V("current"), "/seed"),
             reproduction=G(V("current"), "/reproduction"),
+            **({"preparation": G(V("full"), "/preparation")} if broad else {}),
             validation=G(V("full"), "/subsetValidation", R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False))),
             integrationEvidence=G(V("integration"), "/result"), receipts=List(G(V("full"), "/receipt"), G(V("integration"), "/receipt")),
             interventionReceipts=Map(G(V("current"), "/counterfactuals"), R(mask=G(V("item"), "/mask"),

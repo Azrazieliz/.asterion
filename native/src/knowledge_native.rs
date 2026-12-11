@@ -1186,6 +1186,20 @@ pub(crate) fn taxonomy_order(taxonomy:&Value,scenery:bool)->Result<Vec<String>>{
     if full.len()!=families.len(){return Err("E_CONFLICT: canonical traversal omitted registered family".into());}
     if scenery{traverse(image_slots(SCENERY_ORDER))}else{Ok(full)}
 }
+// Closed interval endpoints are compared only on explicitly identical axes.
+// Never silently round an integer endpoint outside the exact binary64 domain.
+pub(crate) fn taxonomy_range(range:&Value)->Result<Option<(f64,f64,&str,&str)>>{
+    if range.is_null(){return Ok(None);}
+    let endpoint=|v:&Value|->Result<f64>{
+        if v.as_u64().is_some_and(|n|n>(1u64<<53))||v.as_i64().is_some_and(|n|n< -(1i64<<53)){
+            return Err("E_RANGE: canonical interval requires exactly comparable endpoints".into());
+        }
+        number(v)
+    };
+    let lower=endpoint(&range["lower"])?;let upper=endpoint(&range["upper"])?;
+    if lower>upper{return Err("E_RANGE: reversed canonical interval".into());}
+    Ok(Some((lower,upper,text(range,"unit")?,text(range,"frame")?)))
+}
 fn validate_taxonomy_observation(observation:&Value,id:&str,subject:Option<&str>,terms:&BTreeMap<String,Value>)->Result<()>{
     if observation.is_null(){return Ok(());}
     if !observation.is_object(){return Err("E_TYPE: observation record".into());}
@@ -1196,7 +1210,7 @@ fn validate_taxonomy_observation(observation:&Value,id:&str,subject:Option<&str>
     if status!="missing-evidence"&&observation["subject"].as_str()!=subject{return Err("E_SCOPE: cross-subject observation leakage".into());}
     if let Some(family)=observation.get("family"){if family!=id{return Err("E_SCOPE: observation family mismatch".into());}}
     let observed=if observation["values"].is_null(){BTreeSet::new()}else{observation_values(observation)?};
-    if observed.iter().any(|term|terms.get(term).map_or(true,|entry|entry["family"]!=id)){
+    if observed.iter().any(|term|terms.get(term).is_none_or(|entry|entry["family"]!=id||entry["lifecycle"]=="retired")){
         return Err("E_SCOPE: observation term belongs to another or unregistered family".into());
     }
     if status=="accepted"&&(observed.is_empty()||observation["source"].is_null()||observation["support"].is_null()||
@@ -1241,7 +1255,7 @@ pub fn taxonomy_narrow(snapshot:&Value,q:&Value)->Result<Value>{
     }
     let mut states:BTreeMap<String,Value>=candidates.iter().map(|(id,c)|
         (id.clone(),json!({"identity":id,"character":c["character"],"score":0.,"state":"possible","evidence":[],
-            "comparisonKnowledge":if c["character"]["revision"].as_str().is_some(){"associated"}else{"unavailable"}}))).collect();
+            "comparisonKnowledge":if c["associationStatus"]=="associated"&&c["character"]["revision"].as_str().is_some(){"associated"}else{"unavailable"}}))).collect();
     let mut groups=BTreeSet::new();let mut trace=Vec::new();
     for family_id in taxonomy_order(taxonomy,false)?{
         let family=&families[&family_id];if family["scope"]!="subject"{continue;}
@@ -1260,10 +1274,11 @@ pub fn taxonomy_narrow(snapshot:&Value,q:&Value)->Result<Value>{
         for(id,candidate)in &candidates{
             let state=states.get_mut(id).ok_or("E_INVARIANT: candidate state")?;if state["state"]=="excluded"{continue;}
             let attribute=&candidate["attributes"][&family_id];
-            if attribute.is_null()||attribute["status"]!="known"{
+            if state["comparisonKnowledge"]!="associated"||attribute.is_null()||attribute["status"]!="known"||
+                attribute["evidence"].as_array().is_none_or(Vec::is_empty){
                 state["evidence"].as_array_mut().ok_or("E_TYPE: candidate evidence")?.push(json!({"family":family_id,"state":"unknown-preserved"}));continue;
             }
-            let canonical:BTreeSet<_>=strings(&attribute["values"])?.into_iter().collect();
+            let canonical:BTreeSet<_>=if attribute["values"].is_null(){BTreeSet::new()}else{strings(&attribute["values"])?.into_iter().collect()};
             if canonical.iter().any(|term|terms.get(term).map_or(true,|entry|entry["family"]!=family_id)){
                 return Err("E_SCOPE: candidate canonical attribute leaves its family".into());
             }
@@ -1272,7 +1287,13 @@ pub fn taxonomy_narrow(snapshot:&Value,q:&Value)->Result<Value>{
             // candidate in this family. Unbound receipts preserve disagreement.
             let bound=proof.is_some_and(|p|p["candidate"]==id.as_str()&&p["taxonomyRevision"]==snapshot["revision"]&&
                 p["source"]==observation["source"]&&p["observedValues"]==observation["values"]&&p["canonicalValues"]==attribute["values"]);
-            if exact&&bound&&!compatible&&!canonical.is_empty()&&!observed.is_empty(){
+            // A discrete incompatibility receipt says nothing about a range
+            // alternative, disputed link or an incomplete set of identities.
+            let discrete_only=attribute["range"].is_null()&&canonical.iter().chain(observed.iter())
+                .all(|id|terms.get(id).is_some_and(|t|t["range"].is_null()&&t["lifecycle"]!="retired"));
+            if exact&&bound&&discrete_only&&family["comparability"]["exactDiscreteDisjoint"]==true&&
+                attribute["complete"]==true&&attribute["evidenceGrade"]=="exact"&&attribute["applicability"]=="applicable"&&
+                !compatible&&!canonical.is_empty()&&!observed.is_empty(){
                 state["state"]=json!("excluded");state["exclusionProof"]=observation["exclusionProof"].clone();excluded.push(id.clone());continue;
             }
             if calibrated{

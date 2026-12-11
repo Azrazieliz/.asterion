@@ -151,6 +151,50 @@ def test_legacy_identification_admits_subject_families_before_candidate_pages(mo
     assert result["identity"] is None
 
 
+def test_unmounted_comparison_is_not_a_waiver_of_graph_authority(monkeypatch):
+    from types import SimpleNamespace
+    from asterion.owned import identification
+    from asterion.owned.contracts import NativeHandle
+
+    taxonomy = NativeHandle("taxonomy","pinned","root","taxonomy","asterion.profile","selected")
+    character = NativeHandle("owner","exact","profile","character-comparison","asterion.profile","approved")
+    link = {"namespace":"owner","revision":"exact","object":"profile"}
+    candidate = {"identity":"CH000001","associationStatus":"associated","character":link}
+    class Context:
+        handles = ()
+        offers = [SimpleNamespace(contract="page",input_roles=("revision","limit","cursor"))]
+        def invoke(self, contract, inputs):
+            if contract == "traverse":
+                return {"rows":[]}
+            if contract == "page":
+                return {"revision":taxonomy.revision,"entries":[candidate],"next_cursor":None}
+            assert contract == "compare"
+            return {"candidates":[candidate]}
+        def query(self, handle, request):
+            if request["operation"] == "get":
+                return {"complete":True,"records":[{"payload":{"operations":{},"data":{
+                    "character":{"identity":{"canonicalForm":"CH000001"}}}}}]}
+            raise OwnedFault("permission_denied","graph authority revoked")
+    policy={"revision":"fixture-only","minimum_identity_probability":0.9,
+            "maximum_unknown_probability":0.1,"minimum_margin":0.2,"projection":None,
+            "unmatched_cost":1,"relation_missing_cost":1,"relation_conflict_cost":1}
+    monkeypatch.setattr(identification,"require_calibration",lambda policy,_:policy)
+    request={"taxonomy_traverse_contract":"traverse","taxonomy_page_contract":"page",
+             "taxonomy_compare_contract":"compare","taxonomy_page_inputs":{},"taxonomy_compare_inputs":{},
+             "candidate_page_size":4,"maximum_candidate_pages":1,"graph_work_per_candidate":100}
+    subject={"identity":"subject-A","observations":{},"nodes":[],"relations":[],"source":{},
+             "knownness":{"openSetUnknown":False,"supported":False,"calibration":"fixture-knownness"}}
+    context=Context()
+    compare=lambda:identification.compare_collection(context,subject,taxonomy,request,{"identity_calibration":policy})
+    unresolved=compare()
+    assert unresolved["identity"] is None and not unresolved["complete"]
+    assert unresolved["candidates"][0]["comparisonSource"]["state"] == "no-selected-profile"
+    assert unresolved["candidates"][0]["probability"] is None
+    context.handles=(character,)
+    with pytest.raises(OwnedFault,match="graph authority revoked"):
+        compare()
+
+
 def test_pregraph_schedule_uses_read_only_cue_strength_and_keeps_canonical_ties():
     from asterion.owned.identification import _pregraph_cue_sort_key
 

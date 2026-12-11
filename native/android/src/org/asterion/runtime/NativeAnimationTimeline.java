@@ -3,6 +3,8 @@ package org.asterion.runtime;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.*;
@@ -110,12 +112,65 @@ final class NativeAnimationTimeline {
 
     // Verify the exact response independently of the conventional encoder's
     // frame count, rounded millisecond clock or any correction authorization.
+    static final class Overlay {
+        static final int[] COLORS={0xff45f6f1,0xffffae54,0xffbba4ff,0xffffffff};
+        final int count;
+        final float[][] strokes;
+        final String note;
+        Overlay(JSONObject data,int frame,int track)throws Exception{
+            if(!"asterion.native-motion-overlay/1".equals(data.opt("schema"))||
+                    integer(data.get("frame"))!=frame||integer(data.get("track"))!=track)
+                throw new IOException("The overlay is from a different frame or track.");
+            count=integer(data.get("trackCount"));
+            JSONArray lines=data.getJSONArray("strokes"),labels=data.getJSONArray("notes");
+            if(lines.length()>80||labels.length()>4||(track>=count&&(lines.length()>0||labels.length()>0)))
+                throw new IOException("Invalid retained track extent.");
+            StringBuilder description=new StringBuilder(track>=count?"No retained track here.":
+                    "Track "+(track+1L)+" / "+count);
+            for(int i=0;i<labels.length();i++){
+                if(!(labels.get(i) instanceof String)||labels.getString(i).length()>400)
+                    throw new IOException("Invalid retained track label.");
+                description.append("\n").append(labels.getString(i));
+            }
+            note=description.toString();
+            strokes=new float[lines.length()][5];
+            for(int i=0;i<lines.length();i++){
+                JSONArray line=lines.getJSONArray(i);
+                if(line.length()!=5||integer(line.get(0))>=COLORS.length)
+                    throw new IOException("Invalid retained track stroke.");
+                strokes[i][0]=integer(line.get(0));
+                for(int j=1;j<=4;j++){
+                    Object v=line.get(j);
+                    if(!(v instanceof Number))throw new IOException("Invalid overlay point.");
+                    double p=((Number)v).doubleValue();
+                    if(!(p>=0&&p<=1))throw new IOException("Out-of-range overlay point.");
+                    strokes[i][j]=(float)p;
+                }
+            }
+        }
+        void draw(Canvas target,int width,int height){
+            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            for(float[] row:strokes){
+                float x=row[1]*width,y=row[2]*height,u=row[3]*width,v=row[4]*height;
+                for(int pass=0;pass<2;pass++){
+                    p.setColor(pass==0?0xff172333:COLORS[(int)row[0]]);
+                    p.setStrokeWidth(pass==0?2.75f:1.35f);
+                    if(x==u&&y==v)target.drawCircle(x,y,pass==0?3.2f:2.4f,p);
+                    else target.drawLine(x,y,u,v,p);
+                }
+            }
+        }
+    }
+
     static final class Sample {
         final Time duration;
         final String label;
         final int width,height;
         final int[] pixels;
-        Sample(Source source,int frame,JSONObject response)throws Exception{
+        final Overlay overlay;
+        Sample(Source source,int frame,JSONObject response)throws Exception{this(source,frame,response,-1);}
+        Sample(Source source,int frame,JSONObject response,int track)throws Exception{
             if(Boolean.FALSE.equals(response.opt("available")))
                 throw new IOException("No retained source samples for this result. The conventional movie is still available.");
             if(!source.namespace.equals(response.opt("namespace"))||!source.revision.equals(response.opt("revision"))||
@@ -146,7 +201,8 @@ final class NativeAnimationTimeline {
                 if(!end.at(duration,frame+1,source.count))throw new IOException("Invalid source frame end.");
                 caption+="["+start+", "+end+")";
             }
-            label=caption;
+            overlay=track>=0&&response.has("overlay")?new Overlay(response.getJSONObject("overlay"),frame,track):null;
+            label=caption+(track<0?"":"\n"+(overlay==null?"No retained track here.":overlay.note));
             JSONArray extent=data.getJSONArray("sourceExtent"),argb=data.getJSONArray("argb");
             width=integer(data.get("width"));height=integer(data.get("height"));
             if(extent.length()!=2||integer(extent.get(0))!=source.width||integer(extent.get(1))!=source.height||
@@ -174,7 +230,9 @@ final class NativeAnimationTimeline {
     private final ImageView[] views;
     private final TextView[] captions;
     private final SeekBar seek;
-    private final Button play,back,forward;
+    private final Button play,back,forward,previousTrack,nextTrack;
+    private final CheckBox study;
+    private int track,trackCount;
     private final AlertDialog dialog;
     private final Runnable advance=this::advance;
     private Bitmap[] displayed;
@@ -215,6 +273,22 @@ final class NativeAnimationTimeline {
         forward=new Button(context);forward.setText(pair?"Next cut":"Next frame");
         steps.addView(back,new LinearLayout.LayoutParams(0,-2,1));
         steps.addView(forward,new LinearLayout.LayoutParams(0,-2,1));
+        study=new CheckBox(context);study.setText("Inspect motion overlays");form.addView(study);
+        LinearLayout tracks=new LinearLayout(context);form.addView(tracks);
+        previousTrack=new Button(context);previousTrack.setText("Previous track");
+        nextTrack=new Button(context);nextTrack.setText("Next track");
+        tracks.addView(previousTrack,new LinearLayout.LayoutParams(0,-2,1));
+        tracks.addView(nextTrack,new LinearLayout.LayoutParams(0,-2,1));
+        TextView legend=new TextView(context);form.addView(legend);
+        legend.setText("Cyan: solved point trail or observed surface only. Amber: contact or interval impact. "+
+                "Violet: phase or mechanical coordinate history. The track number selects each list independently, not a correspondence.");
+        tracks.setVisibility(android.view.View.GONE);legend.setVisibility(android.view.View.GONE);
+        study.setOnCheckedChangeListener((button,checked)->{
+            int visibility=checked?android.view.View.VISIBLE:android.view.View.GONE;
+            tracks.setVisibility(visibility);legend.setVisibility(visibility);track=0;manual(current.position);
+        });
+        previousTrack.setOnClickListener(v->{if(track>0){track--;manual(current.position);}});
+        nextTrack.setOnClickListener(v->{if(track+1<trackCount){track++;manual(current.position);}});
         TextView note=new TextView(context);
         note.setText("Native source samples, not exported frames. "+(pair?"Equal duration only. Each step follows either sequence’s next boundary. ":"")+
             "Review waits for decoding and can run slower than real time.");form.addView(note);
@@ -247,6 +321,9 @@ final class NativeAnimationTimeline {
         seek.setEnabled(!reading&&counts[base]>1);
         back.setEnabled(!reading&&current.position>0);
         forward.setEnabled(!reading&&current.next<current.total);
+        study.setEnabled(!reading);
+        previousTrack.setEnabled(!reading&&track>0);
+        nextTrack.setEnabled(!reading&&track+1<trackCount);
     }
     private void pause(){playing=false;ui.removeCallbacks(advance);controls();}
     private void manual(long position){pause();read(position);}
@@ -263,13 +340,16 @@ final class NativeAnimationTimeline {
         Cut cut=new Cut(counts,position);
         reading=true;controls();message.setText("Opening native frames…");
         Time expected=duration;
+        int selectedTrack=study.isChecked()?track:-1;
         worker.execute(()->{
             try{
                 Sample[] samples=new Sample[sources.length];
                 for(int i=0;i<samples.length;i++){
                     if(closed)return;
-                    String reply=file.request(sources[i].request(cut.indices[i]).toString());
-                    samples[i]=new Sample(sources[i],cut.indices[i],new JSONObject(reply));
+                    JSONObject request=sources[i].request(cut.indices[i]);
+                    if(selectedTrack>=0)request.put("studyTrack",selectedTrack);
+                    String reply=file.request(request.toString());
+                    samples[i]=new Sample(sources[i],cut.indices[i],new JSONObject(reply),selectedTrack);
                     if(samples[i].duration.compareTo(expected==null?samples[0].duration:expected)!=0)
                         throw new IOException("Native durations differ. No retiming has been applied.");
                 }
@@ -286,10 +366,16 @@ final class NativeAnimationTimeline {
     private void present(Cut cut,Sample[] samples){
         // No UI update between the two acquisitions. A failed arm cannot
         // advance its peer or leave a stale comparison on screen.
-        Bitmap[] next=new Bitmap[samples.length];
+        Bitmap[] next=new Bitmap[samples.length];trackCount=0;
         for(int i=0;i<samples.length;i++){
             Sample sample=samples[i];
-            next[i]=Bitmap.createBitmap(sample.pixels,sample.width,sample.height,Bitmap.Config.ARGB_8888);
+            // Only this disposable viewport is marked, never the source pixels.
+            next[i]=Bitmap.createBitmap(sample.width,sample.height,Bitmap.Config.ARGB_8888);
+            next[i].setPixels(sample.pixels,0,sample.width,0,0,sample.width,sample.height);
+            if(sample.overlay!=null){
+                sample.overlay.draw(new Canvas(next[i]),sample.width,sample.height);
+                trackCount=Math.max(trackCount,sample.overlay.count);
+            }
         }
         clear();displayed=next;
         for(int i=0;i<samples.length;i++){

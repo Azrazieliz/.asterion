@@ -116,6 +116,16 @@ public final class ExactAnimationComparisonTest {
         JSONObject flat=new JSONObject(pixels.toString()).put("namespace","owner").put("revision","exact")
             .put("object","before").put("frameCount",2).put("clock",clock);
         NativeAnimationTimeline.Sample a=new NativeAnimationTimeline.Sample(planar,1,flat);
+        JSONObject study=new JSONObject().put("schema","asterion.native-motion-overlay/1")
+            .put("frame",1).put("track",0).put("trackCount",1).put("notes",new JSONArray().put("signed phase"))
+            .put("strokes",new JSONArray().put(new JSONArray().put(0).put(0.1).put(0.2).put(0.3).put(0.4)));
+        NativeAnimationTimeline.Sample marked=new NativeAnimationTimeline.Sample(planar,1,new JSONObject(flat.toString()).put("overlay",study),0);
+        if(marked.overlay.count!=1||marked.overlay.strokes.length!=1||!Arrays.equals(marked.pixels,a.pixels))
+            throw new AssertionError("Inspection must not change actual decoded pixels.");
+        try{new NativeAnimationTimeline.Overlay(study,0,0);throw new AssertionError("A different frame passed.");}
+        catch(java.io.IOException expected){}
+        try{new NativeAnimationTimeline.Overlay(study,1,1);throw new AssertionError("A different track passed.");}
+        catch(java.io.IOException expected){}
         if(a.pixels[0]!=-1)throw new AssertionError("Unsigned ARGB sample was changed.");
         rejectSample(planar,flat.put("revision","other"));flat.put("revision","exact");
         rejectSample(planar,flat.put("conventionalExport",true));flat.put("conventionalExport",false);

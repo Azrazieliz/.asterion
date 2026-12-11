@@ -207,6 +207,13 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
     instruments = []
     for name in sorted(reference):
         selected = selectors[name]
+        if identity == "D25":
+            # Both D25 equations must read the real specialist population,
+            # never an integer carrier count assigned by its producer.
+            if not isinstance(selected, dict) or set(selected) != {"population", "formal"} or any(
+                    selected != selectors[key] for key in reference):
+                fail("Bind D25 to one actual population, three independent formal probes and their exact PNG roles")
+            selected = selected["population"]
         components = selected if isinstance(selected, list) else None
         if components is None:
             pointer(selected)
@@ -229,8 +236,10 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
                 "observationScope": "Checkpoint19 " + identity + " actual " + name + "; independent equation only, no empirical quality claim"}}
         if components is not None:
             descriptor["specification"]["actualComponents"] = deepcopy(components)
-        if name=="all_subset_factor_masks":
-            descriptor["specification"].update(measure="d25-intervention-lattice",maximumLoss=0)
+        if identity == "D25":
+            descriptor["specification"].update(measure="d25-intervention-lattice", maximumLoss=0,
+                d25Reference="masks" if name == "all_subset_factor_masks" else "carriers",
+                d25Formal=deepcopy(selectors[name]["formal"]))
             descriptor["specification"].pop("scale");descriptor["specification"].pop("aggregation")
         compile_instrument(descriptor)  # Source construction validates and connects the real algorithm, without running it.
         instruments.append(descriptor)
@@ -241,12 +250,16 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
         "fixtureAcceptance": "requires-complete-native-scenario-and-independent-observations"}
 
 
-def d25_blind_population_observed(row):
+def d25_blind_population_observed(row, intervention):
     # This detail comes from the independently pinned owner-review instrument
     # only after the actual allocation, artifact binding and approved display.
     detail = row.get("measurementDetail" if row.get("kind") == "exact" else "candidateDetail")
-    return (isinstance(detail, dict) and detail.get("blinded") is True
-            and detail.get("d25DistinctExactPngRoles") == 3 and bool(detail.get("judgmentDigest")))
+    measured = intervention.get("measurementDetail") if isinstance(intervention, dict) else None
+    reviewed = detail.get("d25PngBindings") if isinstance(detail, dict) else None
+    return (row.get("measurement") == "owner-review" and isinstance(detail, dict) and detail.get("blinded") is True
+            and detail.get("d25DistinctExactPngRoles") == 3 and detail.get("d25DistinctDecodedPngRoles") == 3
+            and isinstance(reviewed, list) and len(reviewed) == 3 and isinstance(measured, dict)
+            and reviewed == measured.get("d25PngBindings") and bool(detail.get("judgmentDigest")))
 
 
 def d27_focal_observed(row):
@@ -272,9 +285,11 @@ def require_complete_worked_observations(identity, observations):
         elif identity == "D25" and name == "all_subsets_same_seed" and (
                 row.get("kind") != "exact" or row.get("measurement") != "d25-intervention-lattice"
                 or not isinstance(row.get("measurementDetail"), dict)
-                or row["measurementDetail"].get("d25SameSeedLattice") is not True):
+                or row["measurementDetail"].get("d25SameSeedLattice") is not True
+                or row["measurementDetail"].get("d25FormalRemovals") != 9
+                or row["measurementDetail"].get("d25DistinctNativeCarriers") != 3):
             rejected.append({"observation": name, "verdict": "missing-exact-native-same-seed-role-interventions"})
-        elif identity == "D25" and name == "blinded_integration" and not d25_blind_population_observed(row):
+        elif identity == "D25" and name == "blinded_integration" and not d25_blind_population_observed(row, observations.get("all_subsets_same_seed")):
             rejected.append({"observation": name, "verdict": "missing-exact-three-blinded-png-observations"})
         elif identity == "D27" and name == "mandatory_visibility" and not d27_focal_observed(row):
             rejected.append({"observation": name, "verdict": "missing-two-reviewed-theme-focal-realizations"})

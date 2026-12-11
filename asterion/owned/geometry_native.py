@@ -13,7 +13,7 @@ def surface_program(namespace,plan,operations):
     from .geometry_reference_native import functions as reference_functions,reference_policy
     from .geometry_surface_native import surface_functions,surface_policy
     from .geometry_poisson_native import poisson_functions,poisson_policy
-    from .geometry_skin_native import skin_functions,skin_policy
+    from .geometry_skin_native import skin_functions,skin_policy,articulation_functions
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     if not {"context","construction_labels","construction_fields","reference_decode","reference_fields","reference_observation","rig_construction","structure","export","export_decode"}<=entries.keys():
         raise OwnedFault("incomplete_plan","Spatial construction lacks independent acquired visual reconstruction and native structure mechanisms")
@@ -31,6 +31,8 @@ def surface_program(namespace,plan,operations):
     functions.update(edit_source_functions(namespace,plan["operation"],staged_depth=staged if enabled else None,stereo=stereo,
         character=inherited,assembly=plan.get("axis_assembly_producers",[assembly])))
     functions.update(inherited_character_rig_functions(inherited))
+    from .visual_knowledge_native import production_theme_functions
+    functions.update(production_theme_functions())
     acquisition=reference_policy(plan["reference_acquisition"])
     bundle_policy=acquisition.get("bundle_adjustment")
     if bundle_policy is not None:
@@ -40,6 +42,7 @@ def surface_program(namespace,plan,operations):
     functions.update(style_functions(namespace,preparation))
     solid_policy=poisson_policy(plan["solid_reconstruction"])
     rig_policy=skin_policy(plan["rig_acquisition"])
+    functions.update(articulation_functions(namespace,rig_policy))
     inputs={"op":"input","path":""}
     profile=plan["reference_profile"]
     views,count,width=profile["maximum_views"],plan["reference_context_count"],plan["context_width"]
@@ -150,9 +153,13 @@ def surface_program(namespace,plan,operations):
         ("view_count",require(compare("le",length(var("handles")),const(views)),length(var("handles")),"complete-multiview-resource-profile-required")),
         ("calibration_count",require(and_(compare("le",length(get(inputs,"/referenceCameras",[])),var("view_count")),
             {"op":"or","items":[compare("eq",length(get(inputs,"/referenceCameras",[])),const(0)),compare("eq",length(get(inputs,"/referenceCameras",[])),var("view_count"))]}),const(True),"every-calibrated-source-has-one-actual-camera")),
+        ("theme_binding",call("construction.resolve-theme",inputs,
+            and_(compare("eq",edited,const(False)),compare("eq",direct_active,const(False))),
+            get(prior,"/themeBinding",None))),
+        ("design_request",call("construction.themed-input",inputs,var("theme_binding"))),
         ("construction_context",branch(direct_active,record(retained=direct),
             branch(var("non_position_edit"),record(retained=get(prior,"/nativeConstruction",None)),
-            call("construction.context",record(nativeConstruction=get(inputs,"/nativeConstruction",None),referenceCameras=get(inputs,"/referenceCameras",[]),
+            call("construction.context",record(nativeConstruction=get(var("design_request"),"/nativeConstruction",None),referenceCameras=get(inputs,"/referenceCameras",[]),
                 sourcePins=var("handles"),sourceGeometry=var("imported_geometry"),sourceDepth=get(var("depth_features"),"/metadata")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))))),
         ("references",branch(skip_proposal,const([]),
             map_(range_(const(views)),"view",branch(compare("lt",var("view"),var("view_count")),conditioned,absent)))),
@@ -213,6 +220,13 @@ def surface_program(namespace,plan,operations):
             get(var("surface_fit"),"/pointSupport",[])),const(None))),
         ("fitted_asset",branch(edited,get(var("native_edit"),"/asset"),
             branch(compare("eq",get(var("surface_fit"),"/state"),const("fitted")),get(var("surface_fit"),"/asset"),var("proposed_asset")))),
+        ("explicit_rig",get(inputs,"/rigAcquisition",None)),
+        ("rig_scope",require(branch(compare("ne",var("explicit_rig"),const(None)),and_(
+            compare("eq",edited,const(False)),compare("gt",length(get(var("fitted_asset"),"/joints")),const(0)),
+            compare("eq",get(var("explicit_rig"),"/motionProbes",None),const(None)),
+            compare("eq",length(filter_(get(var("explicit_rig"),"/poses"),"pose",
+                compare("ne",get(var("pose"),"/partition"),const("heldout")))),const(0))),
+            const(True)),const(True),"explicit-rig-needs-applicable-original-poses-not-an-injected-Motion-probe")),
         ("rig_requirements",branch(edited,
             branch(compare("in",get(scope,"/mode",None),const(["trim-halfspace","trim-convex-solid","subtract-contained-solid","boolean-rectilinear-solid","boolean-planar-solid"])),get(var("native_edit"),"/rigRequirements"),get(prior,"/rigRequirements")),
             branch(compare("eq",length(get(var("fitted_asset"),"/joints")),const(0)),const({"components":[],"jointAnchors":[],"poses":[]}),
@@ -291,9 +305,16 @@ def surface_program(namespace,plan,operations):
                 "sources":var("depth_sources"),"policy":const(solid_policy)},"/asset"),var("asset"))),
         ("retains_inherited_rig_material",branch(edited,call("surface.inherited-character-rig-material-applies",
             prior,var("asset"),var("native_edit"),scope),const(False))),
+        ("articulation_source",get(inputs,"/articulationMotion",None)),
+        ("articulation",branch(compare("eq",var("articulation_source"),const(None)),const(None),
+            require(compare("eq",var("retains_inherited_rig_material"),const(False)),
+                call("skin.articulation",var("articulation_source"),var("asset")),
+                "material-only-inherited-source-has-no-registered-E03-deformation-bank"))),
+        ("verification_requirements",merge(var("rig_requirements"),
+            record(motionProbes=get(var("articulation"),"/probes",[])))),
         ("rig_verification",branch(var("retains_inherited_rig_material"),
             call("surface.verify-unchanged-character-rig-material",prior,var("asset"),var("native_edit"),scope),
-            {"op":"geometry.verify-skin","asset":var("asset"),"requirements":var("rig_requirements"),"policy":const(rig_policy)})),
+            {"op":"geometry.verify-skin","asset":var("asset"),"requirements":var("verification_requirements"),"policy":const(rig_policy)})),
         ("encoded_output",get(native_invocation(namespace,entries["export"],record(media=var("asset"))),"/result")),
         ("decoded_output",get(native_invocation(namespace,entries["export_decode"],record(bytes=get(var("encoded_output"),"/bytes"))),"/result")),
         ("output_binding",require(compare("eq",get(var("decoded_output"),"/sourceSha256"),get(var("encoded_output"),"/sha256")),const(True),"actual-conventional-byte-digest-required")),
@@ -381,12 +402,14 @@ def surface_program(namespace,plan,operations):
         radialInterfaceVerification=var("radial_interface_verification"),
         measuredHingeBinding=get(var("measured_hinges"),"/hinges",None),
         rigAcquisition=var("rig_acquisition"),rigRequirements=var("rig_requirements"),postRetopologyRigVerification=var("rig_verification"),
+        articulationCompatibility=branch(compare("eq",var("articulation"),const(None)),const(None),merge(var("articulation"),
+            record(observations=get(var("rig_verification"),"/witness/motionProbeChecks")))),
         solidReconstruction=var("solid_reconstruction"),depthSources=var("depth_sources"),
         capturedAppearance=get(var("asset"),"/extras/asterionCapturedAppearance",None),
         automaticDepthSourcePlan=get(var("automatic_depth_plan"),"/sourcePlan",None),
         directOriginalDepthConstruction=direct_active,learnedProposalUsed=compare("eq",or_(edited,direct_active),const(False)),
         openDepthEvidence=var("open_depth_evidence"),closedDepthEvidence=var("closed_depth_evidence"),
-        importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
+        themeBinding=var("theme_binding"),importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     final=bind(preparation_values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True),reconstructionStatus=get(var("surface_fit"),"/state"),
         independentGeometryVerification=const("pending"))),
         construction=construction,encoded=var("encoded_output"),format_="glb",medium="media:mesh",

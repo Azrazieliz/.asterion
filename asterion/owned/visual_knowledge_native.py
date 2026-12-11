@@ -60,10 +60,76 @@ def visual_knowledge_controls():
     }
 
 
-def visual_knowledge_functions():
+def production_theme_controls():
+    """Reuse the ordinary visual version picker; this route consumes native
+    construction fields only, never drawing or physical-scene shortcuts."""
+    slot=next(slot for slot in visual_knowledge_slots() if slot["id"]=="themeSource")
+    return ({**slot,"requiredProfile":"K03","requiredOperation":"theme.construct","requiresQuery":True},
+            {"themeSelection":{**visual_knowledge_controls()["themeSelection"],
+                "directRealizationChoices":["conditioning"]}})
+
+
+def production_theme_functions():
+    """Bind the selected K03 once. Preserve that very result for temporal
+    checkpoints and localized corrections instead of re-running a creative
+    operation with the correction's seed or accepting a caller's solution."""
+    visual=visual_knowledge_functions(strict_theme=True)
+    functions={name:visual[name] for name in ("visual.knowledge.project","visual.knowledge.theme")}
+    request,prior=V("request"),V("prior")
+    handle=G(request,"/themeSource",C(None))
+    choice=G(request,"/themeSelection",C(None))
+    absent=Both(Q("eq",handle,C(None)),Q("eq",choice,C(None)))
+    fresh=L([
+        ("scope",Require(Both(V("allowed"),Q("ne",handle,C(None)),Q("ne",choice,C(None)),
+            Q("eq",G(handle,"/operation"),C("theme.construct")),Q("ne",G(handle,"/revision"),C("self")),
+            Q("eq",G(choice,"/directRealization",C("conditioning")),C("conditioning")),
+            Q("eq",G(choice,"/conditioningPaths",C([])),C([]))),
+            C(True),"selected-complete-native-Theme-needs-an-active-creative-construction")),
+        ("actual",Call("visual.knowledge.theme",handle,choice,request,C([]))),
+        ("selected",G(V("actual"),"/constructionEvidence/selected")),
+        ("origin",G(V("actual"),"/constructionEvidence/source")),
+        ("version",Require(Both(Q("eq",G(V("origin"),"/revision"),G(handle,"/revision")),
+            Q("eq",G(V("origin"),"/version"),G(choice,"/version")),
+            Q("ne",G(V("actual"),"/native"),C(None))),
+            G(choice,"/version"),"selected-Theme-version-belongs-to-the-signed-constructed-state")),
+    ],R(source=handle,selection=choice,base=G(request,"/nativeConstruction",C(None)),
+        invocation=G(V("actual"),"/invocation"),solutionIndex=G(V("actual"),"/solutionIndex"),
+        constructionEvidence=G(V("actual"),"/constructionEvidence"),
+        theme=R(native=G(V("actual"),"/native"),constraints=G(V("actual"),"/verification"),
+            retainedBindings=G(V("selected"),"/bindings"),nativeInputs=G(V("selected"),"/nativeInputs"),
+            support=G(V("selected"),"/support"),authority=G(V("actual"),"/authority"),
+            source=R(namespace=G(handle,"/namespace"),revision=G(handle,"/revision"),
+                version=V("version"),operation=G(handle,"/operation"),
+                mandatoryRules=G(V("origin"),"/mandatoryRules")))))
+    retain=Require(Either(absent,Both(Q("eq",handle,G(prior,"/source")),Q("eq",choice,G(prior,"/selection")))),
+        prior,"correction-cannot-reselect-the-original-Theme")
+    functions["construction.resolve-theme"]={"parameters":["request","allowed","prior"],
+        "body":T(Q("ne",prior,C(None)),retain,T(absent,C(None),fresh))}
+    binding=V("binding")
+    # Match the Theme-owned producer's native state, keeping proof of
+    # invocation and lease credentials outside the learned field encoder.
+    base=G(binding,"/base")
+    combined=T(Q("eq",base,C(None)),G(binding,"/theme"),R(base=base,theme=G(binding,"/theme")))
+    supplied=G(request,"/nativeConstruction",C(None))
+    functions["construction.themed-input"]={"parameters":["request","binding"],
+        "body":T(Q("eq",binding,C(None)),request,L([("design",combined)],
+            Require(Either(Q("eq",supplied,C(None)),Q("eq",supplied,base),Q("eq",supplied,V("design"))),
+                Merge(request,R(nativeConstruction=V("design"))),
+                "immutable-Theme-binding-cannot-hide-a-replacement-design")))}
+    return functions
+
+
+def visual_knowledge_functions(*,strict_theme=False):
     source = V("source")
     request = V("request")
     def invoke(handle, contract, inputs):
+        if strict_theme and contract=="asterion.theme.construct/1":
+            slot,_=production_theme_controls()
+            actual={"op":"native.invoke","request":scoped_request(handle,
+                operation=C("theme.construct"),expectedProfile=C("K03"),
+                expectedRequiredContract=C(slot["requiredContract"]),inputs=inputs)}
+            return L([("invoked",actual)],Require(same(V("invoked"),handle),V("invoked"),
+                "exact-independent-Theme-owner-revision"))
         return {"op": "native.invoke", "request": scoped_request(handle,
             operation=G(handle, "/operation"), expectedContract=C(contract), inputs=inputs)}
     def same(a,b):

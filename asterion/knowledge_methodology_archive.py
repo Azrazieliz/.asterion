@@ -136,29 +136,12 @@ def _inputs(expression, source):
     return {name: _inputs(value, source) for name, value in expression.items()}
 
 
-def archive_functions(methodology, namespace, invoke, *, profile_id=None):
-    """Compile actual native archive/graph algorithms into an owned closure."""
-    policy = validate_archive_policy(methodology)
-    if namespace is None:
-        fail("unbound_archive_namespace", "New internal graph identities require the actual owning file namespace")
-    bounds = policy["bounds"]
-    functions = random_functions()
-    prefix = "methodology.archive."
-    call = lambda name, *args: Call(prefix + name, *args)
-    define = lambda name, parameters, body: functions.update({prefix + name: {"parameters": parameters, "body": body}})
-    neg = lambda value: {"op": "not", "value": value}
-    keys = lambda value: {"op": "keys", "value": value}
-    unique = lambda value: {"op": "unique", "value": value}
-    take = lambda value, count: Filter(value, Q("lt", V("index"), count))
+def archive_measurement(policy):
+    """The same native measurement and calibrated cost in generation and MAP-Elites."""
     numeric = lambda value: G({"op": "match", "value": value, "pattern": {"$var": "value", "$type": "number"}}, "/matched")
     digest = lambda domain, value: {"op": "digest", "domain": "Methodology-archive-" + domain + "/1", "value": value}
     cohort = lambda candidate: digest("frozen-cohort", R(bindings=G(candidate, "/bindings"), controls=G(candidate, "/controls")))
     candidate_digest = lambda candidate: digest("native-design", R(native=G(candidate, "/native"), bindings=G(candidate, "/bindings"), controls=G(candidate, "/controls")))
-    for name, function in policy.get("functions", {}).items():
-        if name in functions or name.startswith(prefix):
-            fail("native_function_collision", "Archive laws cannot replace native search or sampling functions", function=name)
-        functions[name] = deepcopy(function)
-
     # Each observation derives both its cell and quality from the actual native
     # design. Missing/out-of-domain descriptors are retained as unavailable.
     measures = []
@@ -182,6 +165,29 @@ def archive_functions(methodology, namespace, invoke, *, profile_id=None):
                 key=digest("cell", R(cohort=cohort(V("candidate")), bins=Obj(Map(Entries(V("measurements")), List(At(V("item"), C(0)), G(At(V("item"), C(1)), "/bin")))))),
                 nativeDigest=candidate_digest(V("candidate")), nativeStateDigest=digest("native-state", V("native"))),
             "actual-observed-archive-descriptors-and-quality"))
+    return measure
+
+
+def archive_functions(methodology, namespace, invoke, *, profile_id=None):
+    """Compile actual native archive/graph algorithms into an owned closure."""
+    policy = validate_archive_policy(methodology)
+    if namespace is None:
+        fail("unbound_archive_namespace", "New internal graph identities require the actual owning file namespace")
+    bounds = policy["bounds"]
+    functions = random_functions()
+    prefix = "methodology.archive."
+    call = lambda name, *args: Call(prefix + name, *args)
+    define = lambda name, parameters, body: functions.update({prefix + name: {"parameters": parameters, "body": body}})
+    neg = lambda value: {"op": "not", "value": value}
+    keys = lambda value: {"op": "keys", "value": value}
+    unique = lambda value: {"op": "unique", "value": value}
+    take = lambda value, count: Filter(value, Q("lt", V("index"), count))
+    for name, function in policy.get("functions", {}).items():
+        if name in functions or name.startswith(prefix):
+            fail("native_function_collision", "Archive laws cannot replace native search or sampling functions", function=name)
+        functions[name] = deepcopy(function)
+
+    measure = archive_measurement(policy)
     define("measure", ["candidate", "context"], {"op": "attempt", "value": measure})
     define("initial", [], R(schema=C("asterion.methodology-archive/1"), cells=C([]), attempts=C(0), observations=C(0),
         accepted=C(0), unavailable=C([]), capacityReached=C(False)))
@@ -253,7 +259,8 @@ def archive_functions(methodology, namespace, invoke, *, profile_id=None):
     # The remaining functions below share this exact archive and graph scope.
     _crossover_functions(functions, methodology, namespace, call, define, policy)
     _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke, profile_id)
-    _selection_functions(functions, call, define, policy, invoke)
+    _selection_functions(functions, call, define, policy, invoke,
+                         broad=methodology.get("selectionPolicy", {}).get("phaseOnePopulation") == 15)
     return functions
 
 
@@ -461,7 +468,7 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
                 validationReceipt=C(None), canonicalMutation=C(False)))))
 
 
-def _selection_functions(functions, call, define, policy, invoke):
+def _selection_functions(functions, call, define, policy, invoke, *, broad=False):
     """Explore whole sets before quality comparison, retaining a real frontier."""
     bounds = policy["bounds"]
     digest = lambda domain, value: {"op": "digest", "domain": "Methodology-archive-" + domain + "/1", "value": value}
@@ -494,11 +501,21 @@ def _selection_functions(functions, call, define, policy, invoke):
     selected_digests = Map(V("node"), G(At(G(V("search"), "/pool"), V("item")), "/nativeDigest"))
     selected_native = Map(V("node"), G(At(G(V("search"), "/pool"), V("item")), "/nativeStateDigest"))
     costs = Map(V("node"), G(At(G(V("search"), "/pool"), V("item")), "/qualityCost"))
+    # Broad's weakest design cannot be hidden by stronger neighbours.
+    # Among admissible populations prefer the lowest worst predicted cost,
+    # then compare exact sums. No owner preference is manufactured here.
+    total_better = Q("lt", {"op": "numeric.compare-sums", "left": V("costs"),
+        "right": G(V("search"), "/best/qualityCosts")}, C(0))
+    prefer = total_better
+    if broad:
+        worst = lambda values: Fold(values, At(values, C(0)),
+            T(Q("gt", V("item"), V("acc")), V("item"), V("acc")))
+        prefer = L([("worst", worst(V("costs"))), ("baseline", worst(G(V("search"), "/best/qualityCosts")))],
+            Either(Q("lt", V("worst"), V("baseline")), Both(Q("eq", V("worst"), V("baseline")), total_better)))
     comparison = L([("population", selected),
         ("validation", invoke("methodology.population", R(candidates=V("population"), requested=G(V("search"), "/requested")))),
         ("admissible", Q("eq", G(V("validation"), "/result/state"), C("native-predicates-satisfied"))),
-        ("costs", costs), ("better", Both(V("admissible"), Either(Q("eq", G(V("search"), "/best"), C(None)),
-            Q("lt", {"op": "numeric.compare-sums", "left": V("costs"), "right": G(V("search"), "/best/qualityCosts")}, C(0)))))],
+        ("costs", costs), ("better", Both(V("admissible"), Either(Q("eq", G(V("search"), "/best"), C(None)), prefer)))],
         Merge(V("search"), R(frontier=V("remaining"), examined=Z("add", G(V("search"), "/examined"), C(1)),
             compared=Z("add", G(V("search"), "/compared"), C(1)), complete=Q("eq", Len(V("remaining")), C(0)),
             best=T(V("better"), R(population=V("population"), validation=G(V("validation"), "/result"),

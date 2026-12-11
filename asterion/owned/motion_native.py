@@ -1520,6 +1520,8 @@ def spatial_motion_program(namespace,plan,operations):
         record(motion=var("motion"),solved=const(None),converged=const(False),eventAssessment=const(None),admission=var("admission")))))
     from .spatial_style_visibility_native import style_sampling_functions
     functions.update(style_sampling_functions(namespace))
+    from .visual_knowledge_native import production_theme_functions
+    functions.update(production_theme_functions())
     from .spatial_retained_scene_native import source_functions,environment_function
     functions.update(source_functions(allow_native_optical=True))
     functions["retained-scene.environment"]=environment_function()
@@ -1560,8 +1562,13 @@ def spatial_motion_program(namespace,plan,operations):
         ("event_requirements",call("spatial.events.requirements",var("requested_events"),var("prior_spatial"))),
         ("encoded",branch(authored_native,const(None),
             get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction",""))),"/result"))),
-        ("base_encoded",var("encoded")),
-        *((key,branch(authored_native,const(None),value)) for key,value in condition_bindings(inputs)),
+        ("theme_binding",call("construction.resolve-theme",inputs,and_(
+            compare("eq",var("prior_spatial"),const(None)),compare("eq",get(inputs,"/nativeDynamics",None),const(None))),
+            get(var("prior_spatial"),"/themeBinding",None))),
+        ("design_request",call("construction.themed-input",inputs,var("theme_binding"))),
+        ("base_encoded",branch(or_(authored_native,compare("eq",var("theme_binding"),const(None))),var("encoded"),
+            merge(var("encoded"),record(retainedDesign=get(var("design_request"),"/nativeConstruction"))))),
+        *((key,branch(authored_native,const(None),value)) for key,value in condition_bindings(var("design_request"))),
         ("imported_geometry",branch(compare("eq",var("prior_spatial"),const(None)),
             call("geometry.import",get(inputs,"/nativeInputs/geometry",[]),get(inputs,"/sourcePose")),
             require(compare("eq",length(get(inputs,"/nativeInputs/geometry",[])),const(0)),const(None),
@@ -1597,7 +1604,7 @@ def spatial_motion_program(namespace,plan,operations):
                     require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation")))))),
         ("material_channels",call("spatial.materials.select",get(inputs,"/nativeSpatialMaterials",None),var("prior_spatial"),var("scene"))),
         ("observations",call("motion.observe-sources",get(inputs,"/motionSources",[]))),
-        ("scene_context",branch(authored_native,const(None),call("construction.context",merge(record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations"),
+        ("scene_context",branch(authored_native,const(None),call("construction.context",merge(record(scene=var("scene"),constraints=get(var("design_request"),"/nativeConstruction",None),motionSources=var("observations"),
             temporalCorrection=branch(compare("eq",var("prior_spatial"),const(None)),const(None),record(
                 initialPlan=get(var("prior_spatial"),"/mechanicalPlan"),firstStep=get(var("spatial_edit"),"/firstStep"),
                 lastStepExclusive=get(var("spatial_edit"),"/lastStepExclusive")))),
@@ -1611,13 +1618,17 @@ def spatial_motion_program(namespace,plan,operations):
     ]
     # The long-task entry uses the same admitted native proposal, but a
     # nonperiodic solve no longer has to complete before its first checkpoint.
-    spatial_setup=bind(values[:-1],record(scene=var("scene"),
+    spatial_setup=bind(values[:-1],record(scene=var("scene"),themeBinding=var("theme_binding"),
         motion=call("motion.apply-request-controls",var("motion"),var("observations"),var("prior_spatial")),observations=var("observations"),
         prior=var("prior_spatial"),edit=var("spatial_edit"),baseEncoded=var("base_encoded"),eventRequirements=var("event_requirements"),
         materialChannels=var("material_channels")))
+    correction_request={"op":"object","entries":filter_({"op":"entries","value":inputs},"design_field",
+        compare("eq",compare("in",at(var("design_field"),const(0)),const(["themeSource","themeSelection"])),const(False)))}
     functions["motion.correction-proposal"]=function(["scene","base_encoded","observations","search","iteration","eventRequirements","prior"],bind([
         ("context",call("construction.context",record(scene=var("scene"),previous=get(var("search"),"/current"),
-            sourceRequest=inputs,motionSources=var("observations"),ownedSpatialEvents=var("eventRequirements"),numericPolicy=const(profile["mechanics"])),
+            sourceRequest=branch(compare("eq",get(var("base_encoded"),"/retainedDesign",None),const(None)),correction_request,
+                merge(correction_request,record(nativeConstruction=get(var("base_encoded"),"/retainedDesign")))),
+            motionSources=var("observations"),ownedSpatialEvents=var("eventRequirements"),numericPolicy=const(profile["mechanics"])),
             get(var("base_encoded"),"/context"),get(var("base_encoded"),"/mask"))),
         ("decoded",get(native_invocation(namespace,entries["spatial_plan"],record(context_tensor=get(var("context"),"/context"),context_mask=get(var("context"),"/mask"))),"/result")),
         ("seed",record(original=get(inputs,"/seed"),stage=const("mechanical-correction"),iteration=var("iteration"),
@@ -1694,7 +1705,7 @@ def spatial_motion_program(namespace,plan,operations):
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),
         importedGeometry=var("imported_geometry"),retainedE03Scene=get(var("scene"),"/nativeRetainedScene",None),
-        sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
+        sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),themeBinding=var("theme_binding"),
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
         conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),spatialEvents=var("spatial_events"),
         nativeStyleObservations=var("style_samples"),nativeStyleBinding=var("style_binding"),

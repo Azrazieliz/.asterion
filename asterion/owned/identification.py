@@ -58,7 +58,8 @@ def admitted_handle(context, value, role):
                       and (handle.object_id == value.get("object", value.get("object_id")) if value.get("object", value.get("object_id")) else handle.representation == "asterion.profile")]
         if len(candidates) == 1:
             return candidates[0]
-        raise OwnedFault("unavailable_source", "Canonical association needs its actual uniquely attached Character handle")
+        raise OwnedFault("unavailable_source", "Canonical association needs its actual uniquely attached Character handle",
+                         selected_count=len(candidates))
     requested = handle_from_record(value, role=role)
     for actual in context.handles:
         if (actual.namespace, actual.revision, actual.object_id, actual.lease, actual.lease_epoch, actual.generation, actual.selector) == (requested.namespace, requested.revision, requested.object_id, requested.lease, requested.lease_epoch, requested.generation, requested.selector):
@@ -201,9 +202,24 @@ def compare_collection(context, subject, taxonomy, request, assets):
         for candidate in sorted(compared["candidates"], key=_pregraph_cue_sort_key):
             result = {**candidate, "graph": None, "probability": None, "status": "unresolved"}
             linked = candidate.get("character")
-            if linked and linked.get("revision"):
+            if linked is not None:
+                if (candidate.get("associationStatus") != "associated" or not isinstance(linked, dict)
+                        or not all(linked.get(key) for key in ("namespace", "revision", "object"))):
+                    raise OwnedFault("invalid_query", "Comparison requires the resolved canonical Character link")
                 try:
                     character = admitted_handle(context, linked, "character-comparison")
+                except OwnedFault as failure:
+                    # Only a missing or ambiguous selected profile abstains.
+                    # Denied authority, incomplete mounted data and graph faults
+                    # are not observations about an absent Character.
+                    if failure.code != "unavailable_source":
+                        raise
+                    result["status"] = "comparison-knowledge-unavailable"
+                    result["missing"] = {"code": failure.code, "details": failure.details}
+                    result["comparisonSource"] = {"schema": "asterion.recognition-character-profile-source/1",
+                        "state": "ambiguous-selected-profile" if failure.details["selected_count"] else "no-selected-profile",
+                        **{key: linked[key] for key in ("namespace", "revision", "object")}}
+                else:
                     native_inputs = {"observed": {"nodes": subject["nodes"], "relations": subject["relations"],
                         "source": subject["source"], "projectionPolicy": projection},
                         "unmatchedCost": policy["unmatched_cost"], "unmatchedRelationCost": policy["relation_missing_cost"],
@@ -250,13 +266,10 @@ def compare_collection(context, subject, taxonomy, request, assets):
                     else:
                         result["status"] = ("unresolved-articulated-projection" if not projection_supported else
                             "insufficient-comparable-evidence" if match.get("globalOptimumWithinTolerance") is True else "partial-graph-comparison")
-                except OwnedFault as failure:
-                    if failure.code not in ("permission_denied", "unavailable_source", "unavailable_dependency"):
-                        raise
-                    result["status"] = "comparison-knowledge-unavailable"
-                    result["missing"] = {"code": failure.code, "details": failure.details}
             else:
                 result["status"] = "comparison-knowledge-unavailable"
+                result["comparisonSource"] = {"schema": "asterion.recognition-character-profile-source/1",
+                    "state": "no-selected-profile", "namespace": None, "revision": None, "object": None}
             identity = candidate["identity"]
             if identity in page_results:
                 raise OwnedFault("invalid_query", "Duplicate surviving canonical candidate in the same page")

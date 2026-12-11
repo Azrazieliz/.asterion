@@ -130,7 +130,7 @@ class FullProductValidation:
     """
     def __init__(self, plan, *, task_reader, session_factory, instruments, journal,
                  output_authorities=None, scratch_root=None, process_host=None, d19_cutovers=None, d18_portable_hosts=None,
-                 d23_baseline_hosts=None):
+                 d23_baseline_hosts=None, d26_cache_hosts=None):
         if not isinstance(plan, CompleteProductPlan):
             fail("incomplete_validation", "The complete checkpoint scope must be frozen before execution")
         self.plan, self.task_reader, self.session_factory = plan, task_reader, session_factory
@@ -143,6 +143,7 @@ class FullProductValidation:
         self.d19_cutovers = {key:dict(value) for key,value in (d19_cutovers or {}).items()}
         self.d18_portable_hosts = dict(d18_portable_hosts or {})
         self.d23_baseline_hosts = dict(d23_baseline_hosts or {})
+        self.d26_cache_hosts = dict(d26_cache_hosts or {})
         # The independent journal's host-owned sibling is its durable
         # conventional evidence store, never a path supplied by a candidate.
         self.trial_store = RetainedTrialStore(self.journal)
@@ -195,6 +196,8 @@ class FullProductValidation:
             from .d18_impact_gate import (SUMMARY as D18_IMPACT_OUTPUT, requirements as d18_impact_requirements,
                 selection as d18_impact_selection, observe as d18_impact_observe, reconcile as d18_impact_reconcile)
             d18_allocations, d18_observations = {}, {}
+            exact_d24 = set()
+            from .wp04_d24_qualification import has_exact_d24_native_route, exact_d24_succeeded
             from .d23_bootstrap_join import (requirements as d23_requirements, reopen as d23_reopen,
                                              observe as d23_observe, reconcile as d23_reconcile,
                                              admit_fresh_theme_host as d23_admit_theme)
@@ -229,6 +232,8 @@ class FullProductValidation:
                 d20_dispatch=d20_dispatch_route(request,frozen,task["truth"])
                 from .d20_weight_observation import verify_route as verify_d20_owned_parameter
                 d20_owned_parameter=verify_d20_owned_parameter(request,frozen,task["truth"])
+                from .d26_visual_omission import verify_route as verify_d26_visual_omission
+                d26_cache = verify_d26_visual_omission(request, task["truth"], frozen)
                 from .d20_renderer_workspace import OUTPUT as D20_CPU_RENDERER_OUTPUT, observe as observe_d20_renderer, verify_route as d20_renderer_route
                 d20_renderer=d20_renderer_route(request,frozen,task["truth"])
                 d20_worked=frozen.get("workedObservations",{}).get("D20",{})
@@ -273,6 +278,8 @@ class FullProductValidation:
                 from .d14_identification_trials import verify_d14_request
                 d14_attribution=verify_d14_request(request,frozen,task["truth"],budget)
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
+                if has_exact_d24_native_route(request,frozen,task["truth"]):
+                    exact_d24.add(identity)
                 if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D01":
                     from .wp04_d01_qualification import SCHEMA as D01_SCHEMA
                     bound=request["wp04Scenario"].get("d01_attachment") is not None
@@ -690,6 +697,14 @@ class FullProductValidation:
                                 owner = lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[D18_OUTPUT] = witness
+                            if side == "candidate" and d26_cache is not None:
+                                from .d26_visual_omission import CACHE_OUTPUT, observe_cache
+                                if CACHE_OUTPUT in decoded.records:
+                                    fail("invalid_observation", "Candidate bytes cannot replace the independent phone cache receipt")
+                                witness = observe_cache(result, d26_cache, self.d26_cache_hosts.get(identity), budget)
+                                owner = lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[CACHE_OUTPUT] = witness
                             if side=="candidate" and d20_graph is not None:
                                 if D20_OUTPUT in decoded.records:
                                     fail("invalid_observation","Candidate bytes cannot impersonate the D20 graph observer")
@@ -1073,12 +1088,15 @@ class FullProductValidation:
             # D18's own executed row is genuinely retained. Its worked gate,
             # however, cannot count as complete before its linked independent
             # regression and unaffected-witness requirements have passed.
-            unverified = unverified_impact | unverified_bootstrap
+            actual_d24 = sorted(identity for identity in exact_d24 if exact_d24_succeeded(state["tasks"].get(identity, {})))
+            unverified_d24 = {identity for identity, task in expected.items() if "D24" in task.get("fixtures", ())} if not actual_d24 else set()
+            unverified = unverified_impact | unverified_bootstrap | unverified_d24
             rows = ({**row, "complete": False} if identity in unverified else row
                     for identity, row in state["tasks"].items())
             review = self.plan.reconcile_observations(rows)
             review["d18ReverseImpact"] = impacts
             review["d23Bootstrap"] = bootstrap
+            review["d24ExactNativeTrials"] = actual_d24
             review["completedTasks"] = sum(row["complete"] for identity, row in state["tasks"].items() if identity not in unverified)
             review["failedTasks"] = {identity: row["failure"] for identity, row in state["tasks"].items() if "failure" in row}
             review["sourceCompleteness"] = "requires_separate_source_reconciliation"

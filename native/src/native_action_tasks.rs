@@ -131,7 +131,7 @@ fn methodology_choices(value:&Value, branches:bool, excluded:&BTreeSet<&str>, b:
     }
     Ok(Value::Object(result))
 }
-fn methodology_form(method:&Value,b:&mut Budget<'_>)->Result<Value>{
+fn methodology_form(method:&Value,open:bool,b:&mut Budget<'_>)->Result<Value>{
     let taxonomy=&method["taxonomy"];
     let excluded: BTreeSet<&str>=taxonomy["excludedLeaves"].as_array().into_iter().flatten()
         .chain(method["selectionPolicy"]["excludedLeaves"].as_array().into_iter().flatten())
@@ -147,11 +147,18 @@ fn methodology_form(method:&Value,b:&mut Budget<'_>)->Result<Value>{
         else{return Err("E_TYPE: actual Methodology control registry".into());};
     for(id,row)in rows{
         let title=row["title"].as_str().or_else(||row["name"].as_str()).unwrap_or(id);
-        let control=json!({"label":title,"description":row["description"],"units":row["units"],"minimum":-100,"maximum":100,"default":0});
+        // Only a signed constructor that understands free controls can
+        // receive X. Existing numeric-only operations retain their old UI.
+        let initial=if open{row.get("default").cloned().unwrap_or(json!("X"))}else{json!(0)};
+        if initial!="X"&&!initial.as_f64().is_some_and(|n|n.is_finite()&&(-100.0..=100.0).contains(&n)){
+            return Err("E_TYPE: signed creative control default must be X or an exact score".into());
+        }
+        let control=json!({"label":title,"description":row["description"],"units":row["units"],"minimum":-100,"maximum":100,
+            "autonomous":open,"default":initial});
         b.charge(crate::native_program::value_bytes(&control,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
         if controls.insert(id.into(),control).is_some(){return Err("E_IDENTITY: duplicate Methodology control".into());}
     }
-    Ok(json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,
+    Ok(json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,"openLiteral":open,
         "minimumTerms":if method["selectionPolicy"]["phaseOnePopulation"]==15{2}else{1},
         "fixedCount":method["selectionPolicy"]["phaseOnePopulation"].as_u64().filter(|n|*n==15)}))
 }
@@ -784,7 +791,8 @@ impl NativeSession{
                 let profile=source.record("objects",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: Methodology profile record")?;
                 let profile_bytes=crate::native_program::value_bytes(&profile,b.limits.memory_bytes,0)?;
                 let _profile=self.reserve_external(profile_bytes)?;
-                method_form=methodology_form(&profile["payload"]["data"]["methodology"],b)?;
+                method_form=methodology_form(&profile["payload"]["data"]["methodology"],
+                    mechanism["payload"]["creativeInputPolicy"]=="asterion.methodology-creative-input/1",b)?;
                 if object["payload"]["producerRole"].is_null(){
                     let ids=profile["payload"]["content"]["methodology.laboratory"].as_array().filter(|ids|ids.len()==1)
                         .ok_or("E_INCOMPLETE: unique actual Methodology Laboratory")?;

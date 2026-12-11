@@ -194,8 +194,9 @@ fn validate_candidate(taxonomy:&Value,record:&Value,catalog:&Catalog)->Result<()
         }
         let empty=Vec::new();let values=if attribute["values"].is_null(){&empty}else{
             attribute["values"].as_array().filter(|values|values.len()<=MAX_LINKS).ok_or("E_TYPE: canonical Character values")?};
-        if attribute["status"]=="known"&&(values.is_empty()||attribute["evidence"].as_array().is_none_or(Vec::is_empty)){
-            return Err("E_EVIDENCE: known canonical Character attribute lacks values and evidence".into());
+        let range=crate::knowledge_native::taxonomy_range(&attribute["range"])?;
+        if attribute["status"]=="known"&&((values.is_empty()&&range.is_none())||attribute["evidence"].as_array().is_none_or(Vec::is_empty)){
+            return Err("E_EVIDENCE: known canonical Character attribute needs values or range and actual evidence".into());
         }
         for id in values{
             let id=id.as_str().ok_or("E_ID: canonical Character attribute ID")?;
@@ -222,6 +223,7 @@ fn validate_record(def:&Definition,record:&Value,namespace:NamespaceId)->Result<
         return Err("E_IDENTITY: canonical CH and native Character candidate identity".into());
     }
     if def.kind=="tag"&&(p["family"]!=def.code||p["canonicalID"]!=p["canonicalId"]){return Err("E_IDENTITY: canonical term and family identity".into());}
+    if def.kind=="tag"{let _=crate::knowledge_native::taxonomy_range(&p["range"])?;}
     if let Some(schema)=def.authority_contract.get("attributesSchema"){
         if !crate::owned_decode::valid(&p["attributes"],schema){return Err("E_TYPE: canonical attributes violate their authority-defined native schema".into());}
     }

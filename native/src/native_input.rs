@@ -240,6 +240,63 @@ fn read_original(input:&mut std::fs::File,target:&mut [u8],receipt:Option<&Value
     Ok(input.read(target)?)
 }
 
+// The source owner signs two nondelegating leaves at private capture time.
+// A shared, non-active parent accounts for the one original read allowance.
+// It belongs to the inert original namespace, never E09 or a specialist.
+fn research_reads(input:operative::leases::Lease,reader:&Value,object:&str)
+    ->Result<(operative::leases::Lease,operative::leases::Lease,operative::leases::Lease)>{
+    use operative::leases::{Lease,Selector};
+    let recipient=operative::field(reader,"namespace")?;
+    let revision=operative::field(reader,"revision")?;
+    let operation=operative::field(reader,"operation")?;
+    if recipient==input.caller||recipient==input.namespace||input.caller==input.namespace||
+        input.parent.is_some()||input.delegate||input.issuer!=input.namespace||input.operations!=BTreeSet::from([String::from("query")])||
+        !input.effects.is_empty()||!input.retention.contains("local"){
+        return Err("E_PERMISSION: private research source cannot widen an existing capability".into());
+    }
+    input.select(object,"")?;
+    let scope=operative::digest("native-research-original-reader",&json!({"origin":input,"object":object,
+        "reader":recipient,"revision":revision,"operation":operation}))?;
+    let parent=Lease{id:format!("research-shared:{scope}"),caller:input.namespace.clone(),
+        delegate:true,..input.clone()};
+    let owner=parent.attenuate(Lease{id:format!("research-owner:{scope}"),..input.clone()})?;
+    let specialist=parent.attenuate(Lease{id:format!("research-reader:{scope}"),caller:recipient.into(),
+        selectors:vec![Selector{object:object.into(),path:String::new()}],
+        retention:BTreeSet::from(["local".into()]),..input})?;
+    Ok((parent,owner,specialist))
+}
+
+#[cfg(test)]
+mod research_reader_fixtures{
+    use super::*;
+    #[test]fn named_specialist_and_researcher_share_one_revocable_nonexporting_read_frontier(){
+        use operative::leases::{Lease,LeaseBook,Selector};
+        let input=Lease{id:"one-occurrence".into(),namespace:"original".into(),revision:"original-r".into(),
+            issuer:"original".into(),caller:"creator".into(),purpose:"research".into(),operations:BTreeSet::from(["query".into()]),
+            selectors:["media","metadata"].into_iter().map(|object|Selector{object:object.into(),path:String::new()}).collect(),
+            effects:BTreeSet::new(),cost:12,not_before:10,expires:40,delegate:false,epoch:1,parent:None,
+            retention:BTreeSet::from(["local".into(),"export".into()])};
+        let reader=json!({"namespace":"perception","revision":"exact","operation":"inspect"});
+        assert!(research_reads(input.clone(),&reader,"other").is_err());
+        let(parent,owner,specialist)=research_reads(input,&reader,"media").unwrap();
+        assert!(!owner.delegate&&!specialist.delegate&&!specialist.retention.contains("export"));
+        assert!(specialist.select("metadata","").is_err());
+        let mut book=LeaseBook::default();
+        for lease in [&parent,&owner,&specialist]{
+            book.admit(lease.clone(),&Value::Null,|body,_|operative::digest("lease-authority",body)).unwrap();
+        }
+        assert!(book.authorize(&specialist.id,"other","query",20).is_err());
+        assert!(book.authorize(&specialist.id,"perception","invoke",20).is_err());
+        book.reserve(&owner.id,"creator","query",20,7).unwrap();
+        assert!(book.reserve(&specialist.id,"perception","query",20,6).is_err());
+        book.reserve(&specialist.id,"perception","query",20,5).unwrap();
+        assert!(book.authorize(&specialist.id,"perception","query",40).is_err());
+        book.revoke(&parent.id,"original").unwrap();
+        assert!(book.authorize(&owner.id,"creator","query",20).is_err());
+        assert!(book.authorize(&specialist.id,"perception","query",20).is_err());
+    }
+}
+
 impl NativeSession{
     pub(super) fn context_attachment_limit(&self)->u64{
         let explicit=self.task_runtime.as_ref().and_then(|host|host["contextAttachmentBytes"].as_u64()).unwrap_or(u64::MAX);
@@ -346,7 +403,29 @@ impl NativeSession{
         self.import_resource_capture(q,budget,cancel,None)
     }
     pub(super) fn import_resource_capture(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool,capture:Option<&Capture>)->Result<Value>{
+        self.import_scoped_original(q,budget,cancel,capture,None)
+    }
+    pub(super) fn import_scoped_original(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool,capture:Option<&Capture>,reader:Option<&Value>)->Result<Value>{
         let path=Path::new(operative::field(q,"path")?);let mime=operative::field(q,"mime")?;
+        if let Some(reader)=reader{
+            // The recipient is chosen only by the authenticated E09 capture
+            // call from the opening configuration. A public input request
+            // cannot supply another reader or create an invocation grant.
+            let (field,profile)=if research_text_mime(mime){("linguisticProvider",7)}
+                else if mime.starts_with("image/"){("portraitProvider",8)}
+                else{return Err("E_TYPE: no research reader for this original modality".into());};
+            let configuration=self.task_runtime.as_ref().and_then(|v|v.get("research")).ok_or("E_PERMISSION: named research reader")?;
+            if capture.is_none()||q["sourceReceipt"].is_null()||self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9))||
+                !self.compute||!self.edit||self.output_only||configuration["executionAuthorized"]!=true||
+                configuration["researchGrant"]!=true||configuration[field]!=*reader{
+                return Err("E_PERMISSION: original read must name the exact opening research provider".into());
+            }
+            let selected=self.source_at(operative::field(reader,"namespace")?,operative::field(reader,"revision")?)?;
+            if selected.authority()!=AuthorityState::Authorized||selected.manifest().manifest.profile!=Some(Profile::Executable(profile))||
+                !selected.manifest().manifest.exports.contains_key(operative::field(reader,"operation")?){
+                return Err("E_AUTHORITY: exact original research reader export required".into());
+            }
+        }
         if !admitted_input_mime(mime){return Err("E_TYPE: conventional input media type".into());}
         budget.charge(1,0)?;
         #[cfg(target_os="android")]
@@ -387,7 +466,7 @@ impl NativeSession{
             let observed_metadata=snapshot.record("objects",&capture.metadata.to_string(),budget)?.ok_or("E_INCOMPLETE: retained original metadata")?;
             if observed_metadata!=metadata_record(capture.metadata,receipt)?{return Err("E_STALE: retained paired source metadata changed".into());}
             let metadata_digest=json!(operative::digest("native-acquisition-native-record",&observed_metadata)?);original_live(original.as_ref())?;
-            return self.register_original(q,budget,capture.namespace,capture.object,source,trust,&signing,original.as_ref(),Some(capture),mime,expected,operative::field(q,"expectedSha256")?,metadata_digest,&capture.path,false);
+            return self.register_original(q,budget,capture.namespace,capture.object,source,trust,&signing,original.as_ref(),Some(capture),mime,expected,operative::field(q,"expectedSha256")?,metadata_digest,&capture.path,false,reader);
         }}
         admit_original_payload_read(expected,budget)?;
         let block_bytes=if let Some(capture)=capture{if capture.chunk_bytes>available/64{return Err("E_RESOURCE_EXHAUSTED: exact acquisition source chunk layout requires its declared working memory".into());}capture.chunk_bytes}else{(1u64<<20).min(available/64)};
@@ -475,11 +554,11 @@ impl NativeSession{
             }else{budget.check()?;std::fs::hard_link(&file,&capture.path)?;operative::durable::sync_directory(capture.path.parent().ok_or("E_PATH: acquisition source cache")?)?;}
             capture.path.clone()
         }else{file.clone()};
-        let result=self.register_original(q,budget,namespace,id,source,trust,&signing,original.as_ref(),capture,mime,size,&sha256,metadata_digest,&retained_path,true)?;
+        let result=self.register_original(q,budget,namespace,id,source,trust,&signing,original.as_ref(),capture,mime,size,&sha256,metadata_digest,&retained_path,true,reader)?;
         if let Some(directory)=directory{self.incoming.push(directory);}Ok(result)
     }
     fn register_original(&mut self,q:&Value,budget:&mut Budget<'_>,namespace:NamespaceId,id:SemanticId,source:Arc<Reader>,trust:TrustedKeys,signing:&ed25519_dalek::SigningKey,
-        original:Option<&Value>,capture:Option<&Capture>,mime:&str,size:u64,sha256:&str,metadata_digest:Value,retained_path:&Path,payload_read:bool)->Result<Value>{
+        original:Option<&Value>,capture:Option<&Capture>,mime:&str,size:u64,sha256:&str,metadata_digest:Value,retained_path:&Path,payload_read:bool,reader:Option<&Value>)->Result<Value>{
         let revision=source.revision();let available=budget.limits.memory_bytes.min(self.available_memory()?);let request_memory=crate::native_program::value_bytes(q,available,0)?.checked_mul(3).ok_or("E_LIMIT: input request workspace")?;
         budget.charge(6_400_000,0)?;
         let lease_suffix=if let Some(receipt)=original{operative::digest("nexus-source-live-grant",receipt)?}else{String::new()};
@@ -488,13 +567,31 @@ impl NativeSession{
             operations:BTreeSet::from(["query".into()]),selectors:std::iter::once(id.to_string()).chain(capture.map(|v|v.metadata.to_string())).map(|object|operative::leases::Selector{object,path:String::new()}).collect(),effects:BTreeSet::new(),
             not_before:if original.is_some(){0}else{self.now},expires:original.map(|receipt|receipt["expiresAtEpochMs"].as_u64().unwrap_or(0)/1000).unwrap_or(u64::MAX),cost:capture.map(|v|v.maximum_work).unwrap_or(u64::MAX),retention:BTreeSet::from(["local".into(),"export".into()]),delegate:false,epoch:0,parent:None,issuer:namespace.to_string()};
         if lease.expires<=self.now{return Err("E_REVOKED: selected original grant expired before native lease publication".into());}
-        let fingerprint=operative::digest("lease-authority",&lease.body()?)?;
-        let hex=|bytes:&[u8]|bytes.iter().map(|byte|format!("{byte:02x}")).collect::<String>();
-        let proof=json!({"publicKey":hex(&signing.verifying_key().to_bytes()),"signature":hex(&signing.sign(fingerprint.as_bytes()).to_bytes())});
-        let policy=json!({"title":q["filename"],"object":id.to_string(),"purpose":lease.purpose,"activeLease":lease.id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}});
+        let signed=|entry:&operative::leases::Lease|->Result<Value>{
+            let fingerprint=operative::digest("lease-authority",&entry.body()?)?;
+            let hex=|bytes:&[u8]|bytes.iter().map(|byte|format!("{byte:02x}")).collect::<String>();
+            let proof=json!({"publicKey":hex(&signing.verifying_key().to_bytes()),"signature":hex(&signing.sign(fingerprint.as_bytes()).to_bytes())});
+            Ok(json!({"lease":entry,"proof":proof}))
+        };
+        let policy_for=|active:&operative::leases::Lease,chain:Vec<Value>|json!({
+            "title":q["filename"],"object":id.to_string(),"purpose":active.purpose,"activeLease":active.id,"leases":chain,"bindings":{}});
+        let(lease,policy,reader_policy)=if let Some(reader)=reader{
+            budget.charge(12_800_000,0)?;
+            let(parent,owner,specialist)=research_reads(lease,reader,&id.to_string())?;
+            let shared=signed(&parent)?;
+            let owner_policy=policy_for(&owner,vec![shared.clone(),signed(&owner)?]);
+            let specialist_policy=policy_for(&specialist,vec![shared,signed(&specialist)?]);
+            let key=(specialist.caller.clone(),operative::field(reader,"revision")?.to_owned(),namespace.to_string(),revision.to_string());
+            (owner,owner_policy,Some((key,specialist,specialist_policy)))
+        }else{
+            let policy=policy_for(&lease,vec![signed(&lease)?]);
+            (lease,policy,None)
+        };
         let retained_source=source.resident_bytes()?.checked_add(registration::trust_bytes(&trust)?)
             .and_then(|bytes|bytes.checked_add(65536+retained_path.as_os_str().len()as u64)).ok_or("E_LIMIT: incoming source registry")?;
-        let policy_memory=crate::native_program::value_bytes(&policy,available,0)?.checked_mul(8).ok_or("E_LIMIT: incoming policy workspace")?;
+        let additional=if let Some((_,_,extra))=&reader_policy{crate::native_program::value_bytes(extra,available,0)?}else{0};
+        let policy_memory=crate::native_program::value_bytes(&policy,available,0)?.checked_add(additional)
+            .and_then(|bytes|bytes.checked_mul(8)).ok_or("E_LIMIT: incoming policy workspace")?;
         if retained_source.checked_add(policy_memory).and_then(|bytes|bytes.checked_add(request_memory)).is_none_or(|bytes|bytes>available){
             return Err("E_RESOURCE_EXHAUSTED: actual selected input native retention".into());
         }
@@ -506,7 +603,12 @@ impl NativeSession{
             "filename":q["filename"],"manifestChunk":source.manifest().chunk_digest()?.to_string(),"state":"observed_input","receiverUnchanged":true,
             "retainedNativeBytes":source.commit().committed_end,"originalPayloadBytesRead":if payload_read{size}else{0},
             "nativeInputPackageBuilt":payload_read,"metadataObject":capture.map(|v|v.metadata.to_string()),"metadataDigest":metadata_digest,"sourceGrantExpires":lease.expires});
+        if let Some((_,specialist,_))=&reader_policy{
+            result["readerResource"]=json!({"namespace":namespace.to_string(),"revision":revision.to_string(),
+                "object":id.to_string(),"lease":specialist.id,"lease_epoch":specialist.epoch,"generation":generation,"selector":""});
+        }
         budget.output(&result)?;budget.check()?;
+        if let Some((key,_,extra))=reader_policy{clips.insert(key,extra);}
         clips.insert((self.source.namespace().into(),self.source.revision().into(),namespace.to_string(),revision.to_string()),policy);drop(clips);drop(book);
         self.trust=Arc::new(trust);self.dependencies.insert(namespace.to_string(),source.clone());
         self.pinned_sources.insert((namespace.to_string(),revision.to_string()),source);self.dependency_paths.insert(namespace.to_string(),retained_path.to_owned());

@@ -133,11 +133,19 @@ def pregraph_case(trace_candidate,produced_candidate,member,mask,truth,producer,
             fail("D14 pregraph cue scope used another subject, mask or original")
         live_values=cue.get("values")
         canonical_values=canonical.get("values")
+        if not canonical_values and isinstance(canonical.get("range"),dict):
+            if row.get("state")!=("supported-range-overlap" if row.get("rangeOverlap") is True else "unknown-preserved"):
+                fail("D14 range-only evidence cannot be a discrete contradiction or confirmation")
+            continue
         if (not isinstance(live_values,list) or not live_values or not isinstance(canonical_values,list) or not canonical_values
                 or not all(isinstance(value,str) and value for value in live_values+canonical_values)):
             fail("D14 comparable cue requires actual observed and canonical terms")
         budget.charge(work=len(live_values)+len(canonical_values))
         state="supported-alternative" if set(live_values)&set(canonical_values) else "unresolved-disagreement"
+        if state=="unresolved-disagreement" and row.get("rangeOverlap") is True:
+            if row.get("state")!="supported-range-overlap":
+                fail("D14 overlapping intervals cannot supply negative discrete training evidence")
+            continue
         if row.get("state")!=state:
             fail("D14 pregraph category does not match the actual supported canonical alternatives")
         # No scores, postgraph quantities, reference labels or inferred absence enter the feature vector.
@@ -285,6 +293,8 @@ def observe_candidates(native,records,binding,annotation,output,members,matched,
         fail("D14 exhaustive comparator must independently open the same actual signed K07")
     catalog=[]
     eligible=[[],[]]
+    associations={}
+    interval_hits=[{},{}]
     used_cursors=set()
     with reserved(budget,4096+(policy["pageSize"]*policy["pageCount"]+policy["evidencePageCount"])*384):
         for index in range(policy["pageCount"]):
@@ -307,6 +317,12 @@ def observe_candidates(native,records,binding,annotation,output,members,matched,
                     fail("D14 direct native K07 enumeration repeated a canonical cursor")
                 used_cursors.add(cursor_digest)
             catalog.extend(_rows(rows))
+            for candidate in rows:
+                status=candidate.get("associationStatus","unknown")
+                link=candidate.get("character") if status=="associated" else None
+                if status=="associated" and not isinstance(link,dict):
+                    fail("D14 signed K07 association has no actual target")
+                associations[candidate["identity"]]=(status,link)
             for subject in range(2):
                 projections=[]
                 for mode in ("indexed","sequential"):
@@ -317,8 +333,13 @@ def observe_candidates(native,records,binding,annotation,output,members,matched,
                     projections.append(_projection(payload,rows,taxonomy["revision"]))
                 left=result[f"candidate-indexed-{index}-{subject}"]["result"]
                 right=result[f"candidate-sequential-{index}-{subject}"]["result"]
-                if projections[0]!=projections[1] or left.get("eliminated")!=right.get("eliminated") or left.get("families")!=right.get("families"):
+                if (projections[0]!=projections[1] or left.get("eliminated")!=right.get("eliminated")
+                        or left.get("families")!=right.get("families") or left.get("rangeSupport")!=right.get("rangeSupport")):
                     fail("D14 actual indexed and independent sequential projections disagree on frontier, exclusions or audit")
+                hits=right.get("rangeSupport")
+                if not isinstance(hits,dict) or set(hits)!=set(_rows(rows)) or not all(isinstance(v,list) for v in hits.values()):
+                    fail("D14 exhaustive K07 interval support must be bound to the exact page roster")
+                interval_hits[subject].update(hits)
                 eligible[subject].extend(projections[1])
         if len(set(catalog))!=len(catalog):
             fail("D14 authoritative canonical enumeration produced duplicate identities")
@@ -338,6 +359,19 @@ def observe_candidates(native,records,binding,annotation,output,members,matched,
                 pregraph_identity=selected_identity)
             if candidates!=set(eligible[position]):
                 fail("D14 actual E08 priority/fallback survivors differ from the independent exhaustive native projection")
+            for candidate in rows:
+                identity=candidate["identity"]
+                status,link=associations[identity]
+                if (candidate.get("associationStatus")!=status or candidate.get("character")!=link or
+                        (link is None and (candidate.get("probability") is not None or candidate.get("graph") is not None or
+                            candidate.get("status")!="comparison-knowledge-unavailable"))):
+                    fail("D14 graph comparison used a withdrawn, disputed or different canonical association")
+                cues=candidate.get("evidence")
+                if not isinstance(cues,list):
+                    fail("D14 retained comparison omitted its actual family evidence")
+                budget.charge(work=len(cues)+1)
+                if [cue.get("family") for cue in cues if cue.get("rangeOverlap") is True]!=interval_hits[position][identity]:
+                    fail("D14 retained E08 interval support differs from exhaustive signed K07 measurements")
             projected[label]=eligible[position]
             projected["observedE08PriorityPosting"]|=priority
             if selected_identity is not None:

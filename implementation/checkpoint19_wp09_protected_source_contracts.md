@@ -181,3 +181,29 @@ search bounds. The E01 receives the study, not the held-out answer data.
   reused measured original roots. Separate signed examiner authority, proper
   source lineage, and exact observed construction are required. No training
   quality, artistic quality, benchmark result or device acceptance is implied.
+
+## D26: signed image weight, Style body and disposable accelerator state
+
+- Freeze the E01 high-resolution producer with K01 and K04, a nonempty
+  protected feature selection, and independently prepared closure variants
+  missing one reachable acquired flow span or the exact style.apply dispatcher.
+  The original and executing E01 roles may both use the same immutable bytes.
+  optional_cache is only for a separately observed optional package locator;
+  it never establishes removal of a phone compiler cache.
+- Allocate E01/G13 worked observations owned_weight_deletion_rejected and
+  cache_deletion_survives to their exact D26/<name> instruments (for example
+  actual_parameters and portable_inference respectively). Before product use
+  freeze phone_cache = {backend, caseNonce, requestSha256, verificationKey}:
+  vulkan or qnn-htp, a fresh 32-byte case nonce, the ordinary same-profile
+  produce/<label> request digest from D26LearnedColdCacheQualification.requestDigest,
+  and the independent raw Ed25519 public key. Binary pins are lowercase hex.
+- Only after separate authorization use the isolated qualification APK with
+  ASTERION_PHONE_QUALIFICATION_FIXTURES=1. The independent host calls
+  D26LearnedColdCacheQualification.runSigned with its evaluator key and the
+  frozen plan. Preserve the returned bytes unchanged and allocate
+  d26_cache_hosts[task_id] = {path, verificationKey} on the full-product runner.
+  Each evaluation and recovery verifies the signed nonce, request, exact
+  production source/closure and mechanism, real backend use and identical
+  complete PNG digests before and after removing private disk and idle
+  app-owned process caches. This is not a claim about opaque vendor caches.
+  The fixture APK cannot supply D29's ordinary signed runtime evidence.

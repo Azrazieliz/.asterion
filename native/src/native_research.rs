@@ -97,6 +97,30 @@ fn admitted_collection_envelopes(s:&Value,id:&str,owner:&str,revision:&str,expec
     }
     Ok((queue.clone(),s["admission"]["constructionGrantRenewal"].clone()))
 }
+// Validate even an unmounted selection. Absence of the exact profile is
+// an E08 unresolved alternative, not a way to forgive an invalid grant.
+fn portrait_character_pin(h:&Value,producer:&str,provider:&str,taxonomy:&str)->Result<(String,String)>{
+    let owner=operative::field(h,"namespace")?;let revision=operative::field(h,"revision")?;
+    let namespace=NamespaceId::from_str(owner)?;Digest::from_str(revision)?;
+    let object=SemanticId::from_str(operative::field(h,"object")?)?;
+    if [producer,provider,taxonomy].contains(&owner)||object.namespace!=namespace||
+        h.get("lease").is_some_and(|id|id.as_str().is_none_or(str::is_empty))||
+        ["lease_epoch","generation"].iter().any(|key|h.get(*key).is_some_and(|n|n.as_u64().is_none())){
+        return Err("E_SCOPE: exact independent Character comparison pin required".into());
+    }
+    Ok((owner.into(),revision.into()))
+}
+fn needs_portrait_comparison(portrait:&Value,absent:&[u32])->bool{
+    if portrait["identityVerified"]==true{return false;}
+    let prior=&portrait["nativeIdentityWitness"];
+    if prior.is_null(){return true;}
+    // Positions refer to the unchanged, ordered, scope-pinned opening list.
+    // Retry an unresolved observation only when at least one of its exact
+    // previously unavailable inputs returned. Never loop on mere absence.
+    prior["verificationKind"]=="independent-canonical-Character"&&
+        prior["absentCharacterWords"].as_array().is_some_and(|words|words.len()==absent.len()&&
+            words.iter().zip(absent).any(|(old,now)|old.as_u64().is_some_and(|bits|bits&u64::from(!*now)!=0)))
+}
 fn owner_selected_distinct_portrait(s:&Value,candidate:&str)->bool{
     let choice=&s["identityChoices"][candidate];
     // This signed selection nominates a research route only. Renewed
@@ -174,7 +198,11 @@ impl NativeSession{
             let handle=&c["portraitTaxonomy"];
             if handle["namespace"]!=t["namespace"]||handle["revision"]!=t["revision"]||handle["object"]!=t["object"]{return Err("E_SCOPE: portrait identification must use the exact researched K07".into());}
             for h in array(c,"portraitCharacters",4096)?{
-                let reader=self.source_at(operative::field(h,"namespace")?,operative::field(h,"revision")?)?;
+                let key=portrait_character_pin(h,self.source.namespace(),operative::field(p,"namespace")?,operative::field(t,"namespace")?)?;
+                // Do not block unrelated research, inspect or K07 handoff on
+                // an absent optional K01. Pass its exact pin through to E08;
+                // mounted wrong profiles and inactive authority still fail.
+                let Some(reader)=self.pinned_sources.get(&key)else{continue;};
                 if reader.manifest().manifest.profile!=Some(Profile::Knowledge(1))||reader.authority()!=AuthorityState::Authorized||
                     reader.manifest().manifest.exports.get("asterion.profile").is_none_or(|e|h["object"]!=e.object.to_string()){
                     return Err("E_AUTHORITY: exact independent Character comparison handle required".into());
@@ -237,6 +265,12 @@ impl NativeSession{
     fn research_portrait(&self,c:&Value,s:&mut Value,plan:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<bool>{
         let Some(provider)=c.get("portraitProvider").filter(|v|!v.is_null())else{return Ok(false);};
         let characters=array(c,"portraitCharacters",4096)?;
+        let mut absent=vec![0u32;characters.len().div_ceil(32)];
+        for (i,h) in characters.iter().enumerate(){
+            b.charge(1,0)?;
+            let pin=(operative::field(h,"namespace")?.to_owned(),operative::field(h,"revision")?.to_owned());
+            if !self.pinned_sources.contains_key(&pin){absent[i/32]|=1u32<<(i%32);}
+        }
         for candidate in array(plan,"candidates",4096)?{
             b.branch()?;
             let key=label(candidate,"key",64)?;
@@ -261,7 +295,12 @@ impl NativeSession{
                 row["nativeIdentityWitness"]=Value::Null;row["identityVerified"]=json!(false);
                 return Ok(true);
             }
-            let Some(portrait)=candidate["portraits"].as_array().and_then(|rows|rows.iter().find(|r|r["identityVerified"]!=true&&r["nativeIdentityWitness"].is_null()))else{continue;};
+            let mut selected=None;
+            for row in array(candidate,"portraits",4096)?{
+                b.charge(1+u64::try_from(absent.len())?,0)?;
+                if needs_portrait_comparison(row,&absent){selected=Some(row);break;}
+            }
+            let Some(portrait)=selected else{continue;};
             let source=&portrait["source"];let hash=pin(source,"sha256")?;
             if source["expires"].as_u64().is_none_or(|n|n<=self.now)||source["notBefore"].as_u64().is_none_or(|n|n>self.now){continue;}
             let handle=&source["resource"];
@@ -273,17 +312,19 @@ impl NativeSession{
             // segmentation, partition and calibrated comparison mechanism.
             // Neither search metadata nor the requested name enters the
             // visual identity decision.
+            let reader=capture::reader_resource(source)?;
             let mut q=provider.clone();q["seed"]=json!(seed);q["inputs"]=json!({
                 "instruction":"Identify the individual depicted in this supplied image.","seed":seed,"revision":provider["revision"],
                 "namespace":provider["namespace"],"task":{},"selection":null,"deterministic":true,
-                "nativeInputs":{"source":[handle]},"taxonomy":c["portraitTaxonomy"],"characters":characters});
+                "nativeInputs":{"source":[reader]},"taxonomy":c["portraitTaxonomy"],"characters":characters});
+            if !c["pregraphFit"].is_null(){q["inputs"]["pregraphFit"]=c["pregraphFit"].clone();}
             let actual=self.invoke_metered(&q,b,cancel.clone())?;
             self.check_output_retention(&actual["dependencies"],"local",cancel)?;
             let result=&actual["result"];
             let objects=array(result,"objects",64)?;
             let retained=objects.iter().find(|row|row["id"]==result["construction"]&&row["type"]=="owned:E08-construction").ok_or("E_INTEGRITY: actual identification construction object")?;
             let data=&retained["payload"];
-            if data["source"]!=*handle||data["taxonomy"]!=c["portraitTaxonomy"]||data["canonical_write"]!=false{return Err("E_INTEGRITY: visual interpretation escaped exact original and taxonomy scope".into());}
+            if data["source"]!=*reader||data["taxonomy"]!=c["portraitTaxonomy"]||data["canonical_write"]!=false{return Err("E_INTEGRITY: visual interpretation escaped exact original and taxonomy scope".into());}
             let subjects=array(data,"subjects",4096)?;let decisions=array(data,"identifications",4096)?;
             let individual=subjects.len()==1&&decisions.len()==1&&data["interpretationState"]=="grounded-interpretation";
             let mut verified=false;let mut identity=Value::Null;
@@ -295,14 +336,19 @@ impl NativeSession{
                         member["calibration"].as_str().is_some_and(|v|!v.is_empty()))){
                     identity=decision["identity"].clone();
                     verified=matches.iter().any(|entry|entry["canonicalId"]==identity&&admission::portrait_match_in_scope(&s["objective"],entry)&&entry["associationStatus"]=="associated"&&
-                        characters.iter().any(|h|h["namespace"]==entry["character"]["namespace"]&&h["revision"]==entry["character"]["revision"]&&h["object"]==entry["character"]["object"]));
+                        characters.iter().enumerate().any(|(i,h)|absent[i/32]&(1u32<<(i%32))==0&&
+                            h["namespace"]==entry["character"]["namespace"]&&h["revision"]==entry["character"]["revision"]&&h["object"]==entry["character"]["object"]));
                 }
             }
-            let witness=json!({"schema":"asterion.research-portrait-witness/1","verificationKind":"independent-canonical-Character","originalSha256":hash,"source":handle,"provider":provider,
+            let witness=json!({"schema":"asterion.research-portrait-witness/1","verificationKind":"independent-canonical-Character","originalSha256":hash,"source":handle,"readerSource":reader,"provider":provider,
                 "taxonomy":c["portraitTaxonomy"],"resultDigest":operative::digest("native-research-portrait-result",result)?,
                 "receipt":actual["receipt"],"interpretationState":data["interpretationState"],"subjectCount":subjects.len(),
                 "identity":identity,"identityVerified":verified,"decision":if individual{decisions[0].clone()}else{Value::Null},
-                "canonicalWrite":false});
+                "absentCharacterWords":absent,"canonicalWrite":false});
+            if !portrait["nativeIdentityWitness"].is_null(){
+                if s["priorPortraitWitnesses"].is_null(){s["priorPortraitWitnesses"]=json!([]);}
+                append(s,"priorPortraitWitnesses",portrait.clone())?;
+            }
             let portraits=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).ok_or("E_INTEGRITY: durable portrait frontier")?;
             let row=portraits.iter_mut().find(|row|row["source"]["sha256"]==hash&&row["receipt"]==portrait["receipt"]).ok_or("E_STALE: actual portrait selection changed")?;
             row["nativeIdentityWitness"]=witness;row["identityVerified"]=json!(verified);
@@ -523,6 +569,9 @@ impl NativeSession{
                         return Err("E_EVIDENCE: exact durable native capture must precede the signed research handoff".into());
                     }
                 }
+                if s["capturePlans"].get(&capture_key).is_none()&&source.get("readerResource").is_some(){
+                    return Err("E_SCOPE: specialist read must come from the original capture itself".into());
+                }
                 let maximum=positive(c,"maximumOriginalBytes",1<<34)?;let bytes=positive(source,"bytes",maximum)?;
                 let mut total=bytes;for original in array(s,"acquired",4096)?{total=total.checked_add(positive(&original["source"],"bytes",maximum)?).ok_or("E_LIMIT: cumulative original extent")?;}
                 if total>maximum{return Err("E_RESOURCE: cumulative original-source grant exhausted".into());}
@@ -563,7 +612,7 @@ impl NativeSession{
                             }
                             context["sourceStructure"]=structure.clone();
                         }
-                        append(s,"windows",json!({"source":resource,"sourceSha256":hash,"locale":source["locale"],"startScalar":start,"endScalar":end,"linguisticContext":context}))?;
+                        append(s,"windows",json!({"source":capture::reader_resource(source)?,"sourceSha256":hash,"locale":source["locale"],"startScalar":start,"endScalar":end,"linguisticContext":context}))?;
                         prior_end=end;
                     }
                     if s["capturePlans"].get(&capture_key).is_none(){
@@ -589,6 +638,16 @@ impl NativeSession{
         object(s,"transportReceipts")?.insert(digest.clone(),receipt.clone());
         append(s,"history",json!({"kind":action["kind"],"goal":action["goal"],"locator":action["locator"],"continuation":action["continuation"],"previousDiscoveryPin":action["previousDiscoveryPin"],"receipt":digest,"status":body["status"]}))?;
         append(s,"receipts",json!(digest))?;s["pending"]=Value::Null;s["phase"]=json!("investigating");Ok(())
+    }
+    fn current_review_sources(&self,s:&mut Value,b:&mut Budget<'_>)->Result<()>{
+        // A live original may expire between display and the CAS. Recompute
+        // from the captured occurrences, never the saved sourceRecovery hint.
+        if s["recoveryRequiresReplan"]==true{return Err("E_PENDING: original evidence requires replanning".into());}
+        let required=self.research_capture_recovery_keys(s,b)?;
+        if !required.as_array().ok_or("E_INTEGRITY: original review frontier")?.is_empty(){
+            return Err("E_PENDING: restore exact original research evidence before owner review".into());
+        }
+        s["sourceRecovery"]=required;Ok(())
     }
     fn research_advance(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if matches!(s["phase"].as_str(),Some("awaiting-host"|"review"|"approved"|"admitting"|"admitted")){return Ok(());}
@@ -640,7 +699,7 @@ impl NativeSession{
         if s["decisionBindings"].is_null(){s["decisionBindings"]=json!({});}
         if s["staleSelections"].is_null(){s["staleSelections"]=json!([]);}
         if op=="inspect"{
-            if matches!(s["phase"].as_str(),Some("investigating"|"awaiting-host"|"review"|"admitted")){
+            if matches!(s["phase"].as_str(),Some("investigating"|"awaiting-host"|"review"|"submitted"|"approved"|"admitting"|"admitted")){
                 let live=crate::native_program::value_bytes(&s,b.limits.memory_bytes,0)?;
                 let _memory=self.reserve_external(live.saturating_mul(2).saturating_add(65536))?;
                 // The signed checkpoint is historical; a reopened session may
@@ -687,10 +746,12 @@ impl NativeSession{
             "start"=>{if q["mode"]!=s["objective"]["mode"]||q["locale"]!=s["objective"]["locale"]||(q["mode"]=="add-series"&&q["reference"]!=s["objective"]["reference"])||(q["mode"]=="update-characters"&&q["series"]!=s["objective"]["seriesScope"]){return Err("E_CONFLICT: research run already belongs to another request".into());}},
             "advance"=>{if s["phase"]=="submitted"{self.research_learn(&c,&s,b,&cancel)?;s["phase"]=json!("approved");}else{self.research_advance(&c,&mut s,b,&cancel)?;}},
             "handoff"=>self.research_handoff(&c,&mut s,&q["receipt"],b,&cancel)?,
-            "review"=>{if !matches!(s["phase"].as_str(),Some("investigating"|"review"))||s["proposal"].is_null()||s["recoveryRequiresReplan"]==true{return Err("E_STATE: no actual research proposal to review".into());}s["phase"]=json!("review");},
+            "review"=>{if !matches!(s["phase"].as_str(),Some("investigating"|"review"))||s["proposal"].is_null()||s["recoveryRequiresReplan"]==true{return Err("E_STATE: no actual research proposal to review".into());}
+                self.current_review_sources(&mut s,b)?;s["phase"]=json!("review");},
             "continueResearch"=>{if s["phase"]!="review"{return Err("E_STATE: review is not active".into());}s["phase"]=json!("investigating");},
             "select"=>{if s["phase"]!="review"||q["proposalDigest"]!=s["proposalDigest"]||c["ownerSubmissionGrant"]!=true{return Err("E_PERMISSION: exact owner roster review".into());}
                 let decision=label(q,"decision",32)?;if !matches!(decision.as_str(),"include"|"exclude"|"undecided"){return Err("E_TYPE: owner decision".into());}
+                if decision!="undecided"{self.current_review_sources(&mut s,b)?;}
                 let keys=array(q,"keys",positive(&c,"maximumCandidates",4096)?)?;
                 for key in keys{let key=key.as_str().ok_or("E_TYPE: candidate key")?;
                     let current=array(&s["proposal"],"candidates",4096)?.iter().find(|r|r["key"]==key);
@@ -720,12 +781,11 @@ impl NativeSession{
                 }
             },
             "placement"=>{if s["phase"]!="review"||q["proposalDigest"]!=s["proposalDigest"]||c["ownerSubmissionGrant"]!=true{return Err("E_PERMISSION: exact owner series placement review".into());}
+                self.current_review_sources(&mut s,b)?;
                 self.research_choose_placement(&c,&mut s,&q["placement"],b)?;
             },
             "submit"=>{if s["phase"]!="review"||q["proposalDigest"]!=s["proposalDigest"]||c["ownerSubmissionGrant"]!=true||s["placementDecision"].is_null()||s["recoveryRequiresReplan"]==true{return Err("E_PERMISSION: explicit owner submission of reviewed series and roster".into());}
-                if self.research_capture_requirements(&s,b)?.as_array().is_some_and(|rows|!rows.is_empty()){
-                    return Err("E_PENDING: restore exact original research evidence before owner submission".into());
-                }
+                self.current_review_sources(&mut s,b)?;
                 let decisions=self.research_frozen_decisions(&c,&s,b)?;
                 let body=json!({"protocol":"asterion.research-owner-submission/1","run":id,"producer":s["owner"],"revision":s["baseline"],"scope":scope,
                     "proposalDigest":s["proposalDigest"],"objective":s["objective"],"placement":s["placementDecision"],"decisions":decisions,
@@ -805,6 +865,20 @@ impl NativeSession{
 #[cfg(test)]
 mod future_research_effect_fixtures{
     use super::*;
+    #[test]fn optional_character_absence_retains_exact_pin_and_retries_only_after_restoration(){
+        let owner="92b24d28-f821-4a14-8df9-7aea5b2de1fc";
+        let mut h=json!({"namespace":owner,"revision":"a".repeat(64),
+            "object":format!("{owner}:b22d8e05-1c71-4040-8354-8e74397879dc"),"generation":0});
+        assert!(portrait_character_pin(&h,"E09","E08","K07").is_ok());
+        assert!(portrait_character_pin(&h,"E09",owner,"K07").is_err());
+        h["generation"]=json!("0");assert!(portrait_character_pin(&h,"E09","E08","K07").is_err());
+        let mut row=json!({"identityVerified":false,"nativeIdentityWitness":{
+            "verificationKind":"independent-canonical-Character","absentCharacterWords":[1,4]}});
+        assert!(!needs_portrait_comparison(&row,&[1,4]));
+        assert!(!needs_portrait_comparison(&row,&[3,4]));
+        assert!(needs_portrait_comparison(&row,&[1,0]));
+        row["identityVerified"]=json!(true);assert!(!needs_portrait_comparison(&row,&[0,0]));
+    }
     #[test]fn collection_handoff_requires_the_exact_admitted_owner_queue(){
         let mut state=json!({"id":"population-child-one","owner":"creator","baseline":"e09-pin","scope":"scope",
             "phase":"admitted","admission":{"submission":"scope-of-owner-review","constructionQueue":{"body":{

@@ -76,6 +76,7 @@ fn merge_support(components:&mut Vec<(BTreeSet<String>,BTreeSet<String>)>,mut gr
 fn actual_observation(data:&Value,source:&Value,producer:&Value,receipt:&Value,result_digest:&str,b:&mut Budget<'_>)->Result<Value>{
     let hash=pin(source,"sha256")?;
     let mut out=json!({"schema":"asterion.research-portrait-observation/1","originalSha256":hash,"source":source["resource"],
+        "readerSource":capture::reader_resource(source)?,
         "producer":producer,"receipt":receipt,"resultDigest":result_digest,"taxonomyRevision":data["ownedDefault"]["revision"],
         "state":"unresolved","feature":[],"visibleFamilies":{},"canonicalWrite":false});
     if data["interpretationState"]!="grounded-interpretation"||data["ownedDefault"]["revision"].as_str().is_none_or(str::is_empty){return Ok(out);}
@@ -111,7 +112,7 @@ fn actual_observation(data:&Value,source:&Value,producer:&Value,receipt:&Value,r
 }
 fn observe_region(data:&Value,source:&Value,group:&Value,subject:&Value,mut out:Value,b:&mut Budget<'_>)->Result<Value>{
     let region=subject["region"].as_u64().ok_or("E_EVIDENCE: actual E08 region index")?;
-    if group["regions"]!=json!([region])||group["members"]!=json!([subject])||subject["source"]!=source["resource"]||
+    if group["regions"]!=json!([region])||group["members"]!=json!([subject])||subject["source"]!=*capture::reader_resource(source)?||
         subject["canonical_write"]!=false{return Ok(out);}
     let features=&data["observations"]["features"];let shape=array(features,"shape",4)?;
     if shape.len()!=3||shape[0]!=1{return Ok(out);}
@@ -132,7 +133,7 @@ fn observe_region(data:&Value,source:&Value,group:&Value,subject:&Value,mut out:
     for (family,row) in observations{
         b.branch()?;
         if row["status"]!="accepted"||row["visibility"]!="visible"||row["applicability"]!="applicable"||
-            row["source"]!=source["resource"]||row["subject"]!=subject["identity"]||row["family"].as_str()!=Some(family.as_str())||
+            row["source"]!=*capture::reader_resource(source)?||row["subject"]!=subject["identity"]||row["family"].as_str()!=Some(family.as_str())||
             row["calibration"].as_str().is_none_or(str::is_empty)||row["values"].as_array().is_none_or(Vec::is_empty){continue;}
         visible.insert(family.clone(),json!({"values":row["values"],"calibration":row["calibration"],"supportProbability":row["support"]["probability"],
             "evidenceGroup":row["evidenceGroup"]}));
@@ -166,17 +167,18 @@ impl NativeSession{
         let info=self.query_metered(&query,b,cancel.clone())?["info"].clone();
         if info["sha256"]!=hash||info["size"]!=source["bytes"]||info["mime"]!=source["mime"]{return Err("E_STALE: original portrait resource changed".into());}
         let seed=operative::digest("research-provisional-perception-seed",&json!({"source":hash,"provider":provider}))?;
+        let reader=capture::reader_resource(source)?;
         let mut q=provider.clone();q["seed"]=json!(seed);q["inputs"]=json!({
             "instruction":"Inspect the depicted character and its observable features.","seed":seed,"revision":provider["revision"],
             "namespace":provider["namespace"],"task":{},"selection":null,"deterministic":true,
-            "nativeInputs":{"source":[handle]},"taxonomy":null,"characters":[]});
+            "nativeInputs":{"source":[reader]},"taxonomy":null,"characters":[]});
         let actual=self.invoke_metered(&q,b,cancel.clone())?;
         self.check_output_retention(&actual["dependencies"],"local",cancel)?;
         let result=&actual["result"];
         let objects=array(result,"objects",64)?;
         let retained=objects.iter().find(|row|row["id"]==result["construction"]&&row["type"]=="owned:E08-construction").ok_or("E_INTEGRITY: actual identification construction object")?;
         let data=&retained["payload"];
-        if data["source"]!=*handle||!data["taxonomy"].is_null()||data["canonical_write"]!=false{return Err("E_INTEGRITY: provisional perception escaped actual original scope".into());}
+        if data["source"]!=*reader||!data["taxonomy"].is_null()||data["canonical_write"]!=false{return Err("E_INTEGRITY: provisional perception escaped actual original scope".into());}
         let producer=json!({"namespace":provider["namespace"],"revision":provider["revision"],"mechanism":provider["operation"]});
         let digest=operative::digest("native-research-portrait-result",result)?;
         actual_observation(data,source,&producer,&actual["receipt"],&digest,b)

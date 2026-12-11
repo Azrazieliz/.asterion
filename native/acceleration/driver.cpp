@@ -298,6 +298,9 @@ class Vulkan {
     }
 public:
     ~Vulkan(){reset();}
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+    bool fixture_idle()const{return !busy;}
+#endif
     void device_lost(){reset();}
     void dispatch(const AstDispatchV1&r,AstReceiptV1&receipt){
         if(r.precision!=AST_F32)throw Failure(AST_UNSUPPORTED,"Vulkan kernel requires explicit float32 policy");
@@ -388,6 +391,9 @@ int qnn_dispatch(const AstDispatchV1&,AstReceiptV1&);
 int qnn_cache_read(void*,uint64_t,uint64_t*);
 int qnn_cache_write(const void*,uint64_t);
 void qnn_trim();
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+bool qnn_fixture_idle();
+#endif
 }
 extern "C" int asterion_accel_dispatch_v1(const AstDispatchV1*request,AstReceiptV1*receipt){
     if(!request||!receipt)return AST_INVALID;std::memset(receipt,0,sizeof(*receipt));receipt->abi=AST_ACCEL_ABI;std::strncpy(receipt->driver_digest,ASTERION_ACCELERATION_CODE_DIGEST,sizeof(receipt->driver_digest)-1);ast::hardware_identity(receipt->hardware_identity,sizeof(receipt->hardware_identity));receipt->backend=request->backend;receipt->precision=request->precision;receipt->thermal_status=ast::thermal_status();receipt->process_rss_before=ast::process_rss();receipt->system_available_bytes=ast::available_memory();
@@ -445,6 +451,19 @@ extern "C" void asterion_accel_thermal_v1(uint32_t status){if(status<=6)ast::the
 #ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
 extern "C" int asterion_accel_fixture_arm_v1(uint32_t mode){if(mode>3)return AST_INVALID;ast::fixture_armed=mode;ast::fixture_observed=0;return AST_OK;}
 extern "C" uint32_t asterion_accel_fixture_observed_v1(){return ast::fixture_observed;}
+extern "C" int asterion_accel_fixture_discard_caches_v1(){
+    // A replacement Java worker still shares the process's Vulkan pipelines,
+    // imported cache and HTP contexts. Never free a busy or cancelled driver.
+    try{
+        std::unique_lock<std::mutex> gpu(ast::vulkan_gate,std::try_to_lock);
+        std::unique_lock<std::mutex> htp(ast::qnn_gate,std::try_to_lock);
+        if(!gpu.owns_lock()||!htp.owns_lock()||(ast::vulkan&&!ast::vulkan->fixture_idle())||
+                !ast::qnn_fixture_idle())return AST_UNAVAILABLE;
+        ast::vulkan.reset();
+        ast::qnn_trim();
+        return AST_OK;
+    }catch(...){return AST_UNAVAILABLE;}
+}
 #endif
 extern "C" uint64_t asterion_accel_monotonic_ns_v1(){return ast::nanos();}
 extern "C" uint32_t asterion_accel_thermal_status_v1(){return ast::thermal_status();}

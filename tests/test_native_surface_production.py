@@ -67,6 +67,26 @@ def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_too
         assert construction["exportVerification"]["sourceSha256"]==artifact["sha256"]
         assert construction["exportVerification"]["state"]=="verified-structure"
         assert construction["empiricalAcceptance"]=="pending"
+        if case["inputs"].get("articulationMotion") is not None:
+            # The frozen external bank describes the expected local rotations,
+            # not a copy of the owner's generated poses or its own assertions.
+            frozen=case["truth"]["articulationCompatibility"]
+            check=construction["articulationCompatibility"]
+            assert check["source"]==frozen["source"]
+            assert check["independentEvidence"] is False and check["usedForFitting"] is False
+            assert check["continuousCycleVerified"] is False and check["canonicalWrite"] is False
+            assert len(check["observations"])==len(frozen["samples"])>=2
+            for observation,expected in zip(check["observations"],frozen["samples"]):
+                assert observation["clock"]==expected["clock"]
+                assert observation["independent"] is False
+                actual={row["id"]:np.asarray(row["rotation"],dtype=float) for row in observation["localPose"]}
+                for joint,rotation in expected["localRotations"].items():
+                    error=min(np.linalg.norm(actual[joint]-rotation),np.linalg.norm(actual[joint]+rotation))
+                    assert error<=frozen["maximumQuaternionChord"]
+                assert {r["component"] for r in observation["components"]}==set(frozen["articulatedComponents"])
+            witness=construction["postRetopologyRigVerification"]["witness"]
+            assert witness["motionProbeChecks"]==check["observations"]
+            assert {p["pose"] for p in witness["poses"]}==set(frozen["heldoutPoseIDs"])
         scene=trimesh.load(BytesIO(raw),file_type="glb",force="scene",process=False)
         assert set(scene.geometry)=={component["id"] for component in case["truth"]["components"]}
         for expected in case["truth"]["components"]:

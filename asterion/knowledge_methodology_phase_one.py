@@ -223,3 +223,125 @@ def phase_one_history():
             currentPairs=Len(V("pairs")), totalRequiredPairs=triangle(V("count")), rows=V("rows"),
             state=T(Q("eq", Len(V("failed")), C(0)), C("native-coverage-satisfied"), C("insufficient-native-coverage")))),
           failures=V("failed")))
+
+
+def compile_phase_one_preparation(methodology, proposal, profile_id):
+    """Run the actual owned designer, not three changes to rendered colour.
+
+    Character v3 §2.3.2 and owner's final §0. This is internal preparation,
+    never Artwork's rendering stages or an extra owner approval. Full design
+    chooses a direction; proper subsets replay the same branch and random
+    streams without carrying any inactive concept's native construction.
+    """
+    from copy import deepcopy
+    from .knowledge_methodology_archive import archive_measurement
+    from .knowledge_providers import Program, Require, keyed, methodology_measurements, owned_profile_domain, random_functions
+
+    policy = methodology["archiveSearch"]
+    descriptors = keyed(methodology["differentiation"]["descriptors"])
+    names, thresholds, _ = _mapping(descriptors)
+    macro = (*CENTRAL, *REGIME, "chassis", "coreSilhouette", "topology", "fusionArchitecture", "appendageRoots")
+    identity = ("head", "face", "eyes", "hair")
+    materials = ("materialArchitecture", "colourArchitecture", "skinArchitecture", "asymmetry")
+    polish = ("identityFinish", "silhouette", "cavity", "appendageForm", *identity, *materials)
+    passes = [{"stage": stage, "roles": list(roles)} for stage, roles in (
+        ("macro", macro), ("individual-identity", identity), ("material-composition", materials), ("polish", polish))]
+    required = tuple(dict.fromkeys((*macro, *identity, *materials, *polish)))
+    axes = {names[role]: descriptors[names[role]] for role in required}
+    values, distances, _ = methodology_measurements(axes)
+    functions = random_functions()
+    for name, function in policy.get("functions", {}).items():
+        if name in functions or name.startswith("methodology.prepare."):
+            fail("native_function_collision", "Cannot shadow the Broad preparation operations", function=name)
+        functions[name] = deepcopy(function)
+    prefix = "methodology.prepare."
+    call = lambda name, *args: Call(prefix + name, *args)
+    define = lambda name, args, body: functions.update({prefix + name: {"parameters": args, "body": body}})
+    state = I("/state")
+    frozen = G(state, "/frozenSlots")
+    bindings = G(state, "/selectedBindings")
+    slots = Map(bindings, G(V("item"), "/slot"))
+    full = Q("eq", slots, frozen)
+    stream = {"op": "digest", "domain": "Methodology-Character-direction-stage/1", "bytes": True,
+        "value": R(seed=G(state, "/seed"), direction=V("direction"), stage=G(V("step"), "/stage"))}
+    design = Merge(state, R(previousNative=V("previous"), phaseOne=Merge(V("step"), R(
+        direction=V("direction"), stream=V("stream")))))
+    invoke = {"op": "native.invoke", "request": R(operation=C(proposal), revision=C("self"),
+        inputs=R(state=design), seed=V("stream"))}
+    candidate = R(native=V("native"), bindings=bindings, controls=G(state, "/controls"),
+        index=G(state, "/seed/candidate", C(None)), seed=G(state, "/seed"))
+    # Reuse the specialist's filed, evidence-bound native ranking. Missing
+    # or unmeasurable proposals cannot win by default. Counterfactuals need
+    # not themselves satisfy the removed full-conjunction roles.
+    trial = L([("stream", stream), ("actual", invoke), ("native", G(V("actual"), "/result/native", C(None))),
+        ("candidate", candidate), ("context", state),
+        ("values", T(Both(V("assess"), Q("ne", V("native"), C(None))), R(**values), C({}))),
+        ("observed", Both(Q("ne", V("native"), C(None)), Q("eq", G(V("actual"), "/result/receiverModified"), C(False)))),
+        ("measurement", T(Both(V("assess"), V("observed")), {"op": "attempt", "value": archive_measurement(policy)}, C(None))),
+        ("valid", Both(V("observed"), T(V("assess"), Both(
+            Q("eq", G(V("measurement"), "/accepted", C(False)), C(True)),
+            Q("eq", Len(Filter(Entries(V("values")), Q("ne", At(V("item"), C(1)), C(None)))), C(len(axes)))), C(True))))],
+        R(native=V("native"), values=V("values"), valid=V("valid"), direction=V("direction"),
+          stage=G(V("step"), "/stage"), stream=V("stream"), receipt=G(V("actual"), "/receipt"),
+          predictionCost=G(V("measurement"), "/value/qualityCost", C(None)),
+          measurementFailure=G(V("measurement"), "/error", C(None)),
+          nativeDigest={"op": "digest", "domain": "Methodology-phase-one-design/1", "value": V("native")}))
+    define("design", ["direction", "step", "previous", "assess"], trial)
+    change = R(**{role: Q("ge", distances[names[role]], C(thresholds[role])) for role in required})
+    either = lambda roles: Either(*(At(V("changes"), C(role)) for role in roles))
+    # A new random stream or palette never earns a direction. The native
+    # chassis, macro organization and individual identity must all move.
+    contrast = L([("changes", change)], R(first=G(V("left"), "/direction"), second=G(V("right"), "/direction"),
+        changed=V("changes"), distinct=Both(At(V("changes"), C("chassis")),
+            either((*CENTRAL, *REGIME, "topology", "coreSilhouette", "fusionArchitecture")), either(identity))))
+    define("contrast", ["left", "right"], contrast)
+    direction = lambda index, assess: call("design", index, C({"stage": "direction", "roles": [*macro, *identity]}),
+        G(state, "/previousNative", C(None)), assess)
+    observed = lambda row: R(stage=G(row, "/stage"), direction=G(row, "/direction"),
+        stream=G(row, "/stream"), receipt=G(row, "/receipt"), valid=G(row, "/valid"),
+        predictionCost=G(row, "/predictionCost"), measurementFailure=G(row, "/measurementFailure"),
+        nativeDigest=G(row, "/nativeDigest"))
+    options = Map(C([0, 1, 2]), direction(V("item"), C(True)))
+    contrasts = List(*[call("contrast", At(V("options"), C(i)), At(V("options"), C(j)))
+                       for i, j in combinations(range(3), 2)])
+    strongest = Fold(V("options"), At(V("options"), C(0)),
+        T(Q("lt", G(V("option"), "/predictionCost"), G(V("best"), "/predictionCost")), V("option"), V("best")),
+        "option", "best")
+    search = L([("options", options), ("complete", Q("eq", Len(Filter(V("options"), G(V("item"), "/valid"))), C(3))),
+        ("pairs", T(V("complete"), contrasts, C([]))),
+        ("distinct", Q("eq", Len(Filter(V("pairs"), G(V("item"), "/distinct"))), C(3)))],
+        R(first=T(V("distinct"), strongest, C(None)), directions=Map(V("options"), observed(V("item"))), pairs=V("pairs")))
+    replay_index = G(state, "/replayDirection", C(None))
+    replay = R(first=T(Q("in", replay_index, C([0, 1, 2])), direction(replay_index, C(False)), C(None)),
+               directions=C([]), pairs=C([]))
+    previous = G(V("process"), "/last")
+    advance = L([("next", call("design", G(V("first"), "/direction"), V("step"), G(previous, "/native"), V("full"))),
+        ("targets", Map(G(V("step"), "/roles"), At(C(names), V("item")))),
+        ("changed", T(Both(V("full"), G(V("next"), "/valid")), Filter(V("targets"),
+            Q("ne", At(G(previous, "/values"), V("item")), At(G(V("next"), "/values"), V("item")))), C([])))],
+        R(last=V("next"), steps=Concat(G(V("process"), "/steps"),
+            List(Merge(observed(V("next")), R(revisedAxes=V("changed")))))))
+    chain = Fold(C(passes), R(last=V("first"), steps=C([])),
+        T(G(previous, "/valid", C(False)), advance, V("process")), "step", "process")
+    # Every pass must process the prior native result. Do not prescribe
+    # arbitrary movement of an already resolved feature. The final choice
+    # must improve the actual construction, not just its seed or receipts.
+    finished = G(V("chain"), "/last")
+    ready = Both(Q("eq", Len(G(V("chain"), "/steps")), C(4)), G(finished, "/valid", C(False)),
+        T(V("full"), Both(Q("ne", G(V("first"), "/values"), G(finished, "/values")),
+            Q("le", G(finished, "/predictionCost"), G(V("first"), "/predictionCost"))), C(True)))
+    body = L([("full", full), ("search", T(V("full"), search, replay)), ("first", G(V("search"), "/first")),
+        ("chain", chain), ("ready", ready)],
+        R(native=T(V("ready"), G(finished, "/native"), C(None)), receiverModified=C(False),
+          preparation=R(state=T(V("ready"), C("native-direction-prepared"), C("unresolved-native-direction")),
+            direction=G(V("first"), "/direction", C(None)), replay={"op": "not", "value": V("full")},
+            directions=G(V("search"), "/directions"), comparisons=G(V("search"), "/pairs"),
+            passes=G(V("chain"), "/steps"), ranking=C("internal-native-prediction-only"),
+            ownerAssessment=C(None), independentAcceptance=C(False))))
+    scope = Both(Q("ge", Len(frozen), C(2)), Q("eq", frozen, Range(C(0), Len(frozen))),
+        Q("eq", slots, Filter(frozen, Q("in", V("item"), slots))),
+        Q("eq", G(V("method"), "/archiveSearch"), C(policy)),
+        Q("eq", G(V("method"), "/differentiation"), C(methodology["differentiation"])),
+        Q("eq", G(V("method"), "/selectionPolicy/phaseOnePopulation"), C(15)))
+    return Program(L([("method", owned_profile_domain(profile_id, "methodology"))],
+        Require(scope, body, "pinned-Character-direction-and-active-roles")), functions)

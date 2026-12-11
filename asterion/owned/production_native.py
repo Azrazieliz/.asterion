@@ -426,6 +426,8 @@ def visual_program(profile, namespace, plan, operations):
         if not {"artwork_source", "artwork_plan", "artwork_cycle", "artwork_observe"} <= entries.keys():
             raise OwnedFault("incomplete_plan", "Direct artwork Motion needs the actual owned source perception and native correspondence path")
         functions.update(value_functions())
+        from .visual_knowledge_native import production_theme_functions
+        functions.update(production_theme_functions())
         functions.update(artwork_functions(namespace, plan, entries))
         functions.update(verification_functions())
         from .animation_correction_native import animation_correction_functions
@@ -514,7 +516,10 @@ def visual_program(profile, namespace, plan, operations):
                 get(var("prior_animation"),"/basisEditable"),"signed-original-short-animation-rendering-permissions"),const(None))),
            ("prior_original_recomposition", get(var("prior_animation"),"/originalRecomposition",None))]
           if profile == "E04" else []),
-        *condition_bindings(inputs,visual=profile in ("E01","E02")),
+        *([("theme_binding",call("construction.resolve-theme",inputs,compare("eq",var("time_edit"),const(None)),
+               get(var("prior_animation"),"/themeBinding",None))),
+           ("design_request",call("construction.themed-input",inputs,var("theme_binding")))] if profile=="E04" else []),
+        *condition_bindings(var("design_request") if profile=="E04" else inputs,visual=profile in ("E01","E02")),
         *([("direct_admission",require({"op":"and","items":[compare("eq",get(var("visual_knowledge"),"/drawing"),const(None)),
             compare("eq",get(var("visual_knowledge"),"/physical"),const(None))]},const(True),
             "direct-native-drawing-or-physical-realization-requires-its-actual-dedicated-operation"))] if profile in ("E01","E02") else []),
@@ -563,7 +568,7 @@ def visual_program(profile, namespace, plan, operations):
                             compare("ge",get(var("prior_animation"),"/motionOverlapFirstWeight",.5),get(inputs,"/motionOverlapFirstWeight",.5))),const(True))),
                     const(True),"short-correction-must-preserve-the-signed-Motion-overlap-and-balance"))),
            ("artwork_motion", branch(var("has_native_artwork"),
-                prepare_artwork(namespace, plan, entries, merge(inputs,record(**{FREE_ACTIONS:var("free_actions")})),
+                prepare_artwork(namespace, plan, entries, merge(var("design_request"),record(**{FREE_ACTIONS:var("free_actions")})),
                     get(var("prior_animation"),"/kinematicControls",[]),
                     var("prior_physical_state"),var("prior_animation_artwork")), const(None))),
            ("artwork_source", branch(var("short_kinematic"),merge(var("source_state"),record(
@@ -711,6 +716,7 @@ def visual_program(profile, namespace, plan, operations):
             motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),
             playback=var("loop"),
             animationSourceState=record(schema=const("asterion.native-animation-state/1"), operation=const(plan["operation"]),
+                themeBinding=var("theme_binding"),
                 media=var("media"), durations=var("durations"), motionBound=compare("ne",var("motion_signature"),const(None)),
                 motionSignature=var("motion_signature"),motionBoundary=var("motion_boundary"),sourceBinding=var("short_source_binding"),
                 originalRecomposition=var("verified_original_recomposition"),

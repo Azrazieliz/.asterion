@@ -70,10 +70,37 @@ def validate(specification):
     measure = spec["measure"]
     if measure == "d25-intervention-lattice":
         actual = spec["actual"].split("/")
-        if (spec["kind"] != "exact" or spec["maximumLoss"] != 0 or maximum < 8 or checks < 24
+        if (spec["kind"] != "exact" or spec["maximumLoss"] != 0 or maximum < 8 or checks < 39
                 or actual[:3] != ["", "native_state", "steps"] or len(actual) < 6
-                or not actual[3] or actual[4] != "result" or actual[5:] not in (["population"], ["nativeState", "population"])):
+                or not actual[3] or actual[4] != "result"
+                or actual[5:] not in (["population"], ["nativeState", "population"], ["result", "population"])
+                or spec.get("d25Reference") not in ("masks", "carriers")):
             fail("D25 requires a full exact observation over the actual native production population")
+        # These are the evaluator's *local* factor bindings and normalized
+        # shared-form probes, never new mandatory canonical taxonomy leaves.
+        formal = spec.get("d25Formal")
+        if not isinstance(formal, dict) or set(formal) != {"botanical", "celestial", "ceremonial", "pngRoles"}:
+            fail("Freeze the actual D25 outline, phase and hierarchy projections and matching PNG roles")
+        identities, paths = set(), set()
+        for role in ("botanical", "celestial", "ceremonial"):
+            probe = formal[role]
+            if not isinstance(probe, dict) or set(probe) != {"identity", "path", "minimumChange"}:
+                fail("D25 needs each pinned factor identity, registered native coordinates and material threshold")
+            pointer(probe["path"])
+            path, identity = probe["path"], probe["identity"]
+            if (not path or len(path) > 1024 or path in paths or not isinstance(identity, str)
+                    or not 0 < len(identity) <= 1024 or identity in identities
+                    or any(key in {"", "active", "bindings", "controls", "seed", "receipt", "conceptConstruction",
+                                   "jointRoleConstruction", "validation", "integrationEvidence", "colour", "color", "palette"}
+                           for key in path.split("/")[1:])):
+                fail("D25 requires distinct projections of actual shared form, not participation metadata or cosmetics")
+            positive(probe, "minimumChange")
+            paths.add(path)
+            identities.add(identity)
+        roles = formal["pngRoles"]
+        if (not isinstance(roles, list) or len(roles) != 3 or
+                any(not isinstance(role, str) or not 0 < len(role) <= 1024 for role in roles) or len(set(roles)) != 3):
+            fail("D25 needs the three independently named realization roles in candidate order")
     if measure == "process-observation":
         if (spec["kind"] != "exact" or spec["maximumLoss"] != 0
                 or spec["actual"] != "/native_state/processObservation" or spec["truth"] != "/processObservation"):

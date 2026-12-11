@@ -77,6 +77,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     ],R(schema=C("asterion.spatial-render-state/2"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
         solved=V("solved"),observations=G(V("prepared"),"/observations"),view=G(V("prepared"),"/view"),
         verifiedEdit=G(V("prepared"),"/verifiedEdit"),correctionSearch=G(V("prepared"),"/correctionSearch",C([])),frameCount=V("count"),
+        themeBinding=G(V("prepared"),"/themeBinding",C(None)),
         style=V("style"),spatialEvents=C(None),eventRequirements=V("eventRequirements"),eventProofs=C([]),
         eventsReady=Q("eq",V("eventRequirements"),C(None)),failed=C(None),
         retryProposal=G(V("prepared"),"/retryProposal",C(None)),delay=V("exactClock"),frames=C([]))))
@@ -125,6 +126,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     define("native-setup",["captured"],_request(setup,V("captured")))
     base=V("setup")
     setup_fields=R(scene=G(base,"/scene"),observations=G(base,"/observations"),prior=G(base,"/prior"),edit=G(base,"/edit"),
+        themeBinding=G(base,"/themeBinding",C(None)),
         eventRequirements=G(base,"/eventRequirements",C(None)),materialChannels=G(base,"/materialChannels",C(None)))
     solve_schema=C("asterion.spatial-solve-state/3")
     cycle_schema=C("asterion.spatial-cycle-state/1")
@@ -285,6 +287,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             Call("spatial.edit.verify",G(V("setup"),"/edit"),G(V("setup"),"/prior"),V("solved"),V("motion"),G(V("setup"),"/observations"),V("view")))),
     ],R(scene=G(V("setup"),"/scene"),observations=G(V("setup"),"/observations"),motion=V("motion"),solved=V("solved"),
         view=V("view"),verifiedEdit=V("edit"),eventRequirements=G(V("setup"),"/eventRequirements",C(None)),
+        themeBinding=G(V("setup"),"/themeBinding",C(None)),
         materialChannels=G(V("setup"),"/materialChannels",C(None)),converged=C(True))))
     def shared_solution(initial,frames,definitions,solution):
         return R(initial=initial,frames=Call("motion.flatten-solver-frames",frames),definitions=definitions,solution=solution,
@@ -392,6 +395,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     payload=R(width=C(width),height=C(height),frameCount=G(state,"/frameCount"),duration=G(state,"/motion/duration"),native3D=C(True),complete=C(True))
     construction=R(scene=G(state,"/animated"),retainedE03Scene=G(state,"/scene/nativeRetainedScene",C(None)),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
         view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),
+        themeBinding=G(state,"/themeBinding",C(None)),
         spatialEvents=G(state,"/spatialEvents",C(None)),nativeStyleObservations=V("styleObservations"),
         nativeStyleBinding=Call("spatial.style.binding",G(V("captured"),"/nativeSpatialStyle",C(None))),
         correctionSearch=G(state,"/correctionSearch",C([])),

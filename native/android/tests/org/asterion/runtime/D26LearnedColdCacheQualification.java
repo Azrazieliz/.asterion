@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
-import java.util.Iterator;
+import java.security.PrivateKey;
+import java.security.Signature;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -19,11 +21,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Future independently authorized D26 ordinary E03/E04 cache test.
+/** Future independently authorized D26 ordinary E01/E03/E04 private-fixture cache test.
  * No acquisition, installer, production cache, or package mutation. */
 public final class D26LearnedColdCacheQualification {
     private static final String[] CACHE_BACKENDS={"vulkan","qnn-htp"};
     private D26LearnedColdCacheQualification(){}
+    // Exported only by the explicit qualification build; never by the D29 runtime.
+    private static native int discardIdle0() throws IOException;
     private static final class LiveWorker extends IOException {
         LiveWorker(){super("E_RESOURCE_EXHAUSTED: private D26 worker did not stop; terminate its dedicated process");}
     }
@@ -65,7 +69,7 @@ public final class D26LearnedColdCacheQualification {
     private static JSONObject conventional(JSONObject result,String profile,long limit)throws Exception{
         JSONArray artifacts=result.getJSONObject("result").getJSONArray("artifacts");
         require(artifacts.length()>=1&&artifacts.length()<=16,"whole native ordinary production artifact population");
-        String mime="E03".equals(profile)?"model/gltf-binary":"image/apng";
+        String mime="E01".equals(profile)?"image/png":"E03".equals(profile)?"model/gltf-binary":"image/apng";
         JSONObject selected=null;
         for(int i=0;i<artifacts.length();i++){
             JSONObject item=artifacts.getJSONObject(i);
@@ -85,42 +89,22 @@ public final class D26LearnedColdCacheQualification {
             require(n>=0&&n<=255,"inline native octet escaped its admitted extent");
             digest.update((byte)n);
         }
+        if("E01".equals(profile)){
+            int[] png={137,80,78,71,13,10,26,10};
+            for(int i=0;i<png.length;i++)require(octets.getInt(i)==png[i],"invalid PNG signature");
+            require(octets.getInt(octets.length()-8)==73&&octets.getInt(octets.length()-7)==69
+                    &&octets.getInt(octets.length()-6)==78&&octets.getInt(octets.length()-5)==68,"missing PNG end");
+        }
         String actual=hex(digest.digest());
         require(actual.equals(selected.getString("sha256")),"ordinary conventional output bytes do not match actual native identity");
         return new JSONObject().put("mediaType",mime).put("sha256",actual).put("bytes",octets.length());
     }
-    private static long[] collectBackend(Object value,String backend,int depth)throws Exception{
-        if(depth>128)throw new IOException("E_RESOURCE_EXHAUSTED: D26 dispatch receipt tree depth");
-        long[] out=new long[2];
-        if(value instanceof JSONObject){
-            JSONObject object=(JSONObject)value;
-            if("asterion.actual-dispatch-receipt/1".equals(object.optString("schema"))){
-                JSONArray paths=object.getJSONArray("paths");
-                for(int i=0;i<paths.length();i++){
-                    JSONObject route=paths.getJSONObject(i);
-                    JSONObject device=route.optJSONObject("actualDevice");
-                    if(device!=null&&backend.equals(device.optString("backend"))&&route.getString("path").endsWith("/0")){
-                        out[0]=Math.addExact(out[0],route.getLong("calls"));
-                        out[1]=Math.addExact(out[1],route.getLong("cacheHits"));
-                    }
-                }
-            }else{
-                Iterator<String>keys=object.keys();
-                while(keys.hasNext()){
-                    long[] branch=collectBackend(object.get(keys.next()),backend,depth+1);
-                    out[0]=Math.addExact(out[0],branch[0]);out[1]=Math.addExact(out[1],branch[1]);
-                }
-            }
-        }else if(value instanceof JSONArray){
-            JSONArray array=(JSONArray)value;
-            // Never recursively walk a potentially large inline numeric/codec buffer.
-            if(array.length()>0&&(array.get(0) instanceof JSONObject||array.get(0) instanceof JSONArray))
-                for(int i=0;i<array.length();i++){
-                    long[] branch=collectBackend(array.get(i),backend,depth+1);
-                    out[0]=Math.addExact(out[0],branch[0]);out[1]=Math.addExact(out[1],branch[1]);
-                }
-        }
-        return out;
+    // Snapshot the isolated process's real, accepted numerical dispatches.
+    // The outer native request budget only contains generic work and I/O.
+    private static native long accepted0(int slot)throws IOException;
+    private static long[] acceptedBackend(String backend)throws IOException{
+        int slot="vulkan".equals(backend)?0:2;
+        return new long[]{accepted0(slot),accepted0(slot+1)};
     }
     private static JSONObject once(File source,JSONObject options,JSONObject owner,JSONObject request,String backend,
             boolean persist,long limit,long milliseconds)throws Exception{
@@ -130,14 +114,16 @@ public final class D26LearnedColdCacheQualification {
                 live.set(nativeFile);
                 JSONObject inspect=new JSONObject().put("method","verifyClosure").put("budget",request.getJSONObject("budget"));
                 checkPin(new JSONObject(nativeFile.request(inspect.toString())),owner);
+                long[] before=acceptedBackend(backend);
                 JSONObject response=new JSONObject(nativeFile.request(request.toString()));
+                long[] after=acceptedBackend(backend);
                 require(owner.getString("revision").equals(response.getString("revision"))
                         &&owner.getString("namespace").equals(response.getString("namespace"))
                         &&owner.getString("mechanism").equals(response.getString("mechanism")),
                         "ordinary signed production went through a different source");
                 JSONObject bytes=conventional(response,owner.getString("profile"),limit);
-                long[] dispatch=collectBackend(response.optJSONObject("budget"),backend,0);
-                require(dispatch[0]>0,"ordinary production did not run the requested actual phone backend");
+                long[] dispatch={Math.subtractExact(after[0],before[0]),Math.subtractExact(after[1],before[1])};
+                require(dispatch[0]>0&&dispatch[1]>=0,"ordinary production used no accepted dispatch on the selected backend");
                 if(persist)nativeFile.retainCompiledMechanisms();
                 checkPin(new JSONObject(nativeFile.request(inspect.toString())),owner);
                 return new JSONObject().put("actualOutput",bytes).put("actualAcceleratorCalls",dispatch[0])
@@ -159,8 +145,38 @@ public final class D26LearnedColdCacheQualification {
         }
     }
 
+    /** Enroll this exact ordinary request before the device run. No host paths,
+     * opening options, private key or original pixels enter the signed receipt. */
+    public static String requestDigest(JSONObject plan)throws Exception{
+        return hex(MessageDigest.getInstance("SHA-256").digest(
+            plan.getJSONObject("request").toString().getBytes(StandardCharsets.UTF_8)));
+    }
+    public static byte[] runSigned(Context isolated,File producer,JSONObject frozen,PrivateKey evaluator)throws Exception{
+        JSONObject plan=new JSONObject(frozen.toString());
+        String nonce=plan.getString("caseNonce"),request=requestDigest(plan);
+        require(nonce.matches("[a-f0-9]{64}")&&request.equals(plan.getString("requestSha256")),
+            "independently frozen case nonce and ordinary native request");
+        Signature signature=Signature.getInstance("Ed25519");
+        signature.initSign(evaluator);
+        JSONObject observed=run(isolated,producer,plan);
+        JSONObject selected=new JSONObject(),owner=observed.getJSONObject("signedSource");
+        for(String k:new String[]{"namespace","profile","revision","operation","mechanism","signedManifestChunk","closureDigest"})
+            selected.put(k,owner.getString(k));
+        byte[] raw=observed.put("signedSource",selected).put("caseNonce",nonce).put("requestSha256",request)
+            .toString().getBytes(StandardCharsets.UTF_8);
+        require(raw.length<=65536,"signed observation extent");
+        signature.update("ASTERION/d26-phone-cache/v1\0".getBytes(StandardCharsets.US_ASCII));
+        signature.update(raw);
+        byte[] signed=signature.sign();
+        require(signed.length==64,"exact independent Ed25519 signature extent");
+        byte[] envelope=new byte[64+raw.length];
+        System.arraycopy(signed,0,envelope,0,64);
+        System.arraycopy(raw,0,envelope,64,raw.length);
+        return envelope;
+    }
+
     /** Called only from a separately provisioned standalone instrumentation worker process. */
-    public static JSONObject run(Context isolated,File producer,JSONObject plan)throws Exception{
+    public static synchronized JSONObject run(Context isolated,File producer,JSONObject plan)throws Exception{
         require("asterion.wp04.d26-phone-cold-cache/1".equals(plan.getString("schema"))
             &&plan.getBoolean("executionAuthorized")&&plan.getBoolean("independentEvaluationAuthorized"),
             "later explicit independent product execution grant");
@@ -171,15 +187,15 @@ public final class D26LearnedColdCacheQualification {
         JSONObject owner=plan.getJSONObject("source"),request=plan.getJSONObject("request"),
                 options=new JSONObject(plan.getJSONObject("openingOptions").toString());
         String profile=owner.getString("profile"),backend=plan.getString("backend");
-        require(("E03".equals(profile)||"E04".equals(profile))&&("vulkan".equals(backend)||"qnn-htp".equals(backend)),
-                "independently enrolled ordinary 3D/Animation and phone accelerator");
+        require(("E01".equals(profile)||"E03".equals(profile)||"E04".equals(profile))&&("vulkan".equals(backend)||"qnn-htp".equals(backend)),
+                "independently enrolled ordinary Image/3D/Animation and phone accelerator");
         require("nativeInvoke".equals(request.getString("method"))&&request.getString("operation").equals(owner.getString("operation"))
-            &&request.getString("operation").matches("E03".equals(profile)?"produce/[a-zA-Z0-9._-]+":"produce/spatial/[a-zA-Z0-9._-]+")
+            &&request.getString("operation").matches("E04".equals(profile)?"produce/spatial/[a-zA-Z0-9._-]+":"produce/[a-zA-Z0-9._-]+")
             &&owner.getString("revision").equals(request.getJSONObject("inputs").getString("revision")),
             "exact original distinct ordinary native request and owner revision");
         JSONObject input=request.getJSONObject("inputs");
         for(String k:new String[]{"nativeScene","nativeDynamics","nativeSurfaceCorrection","nativeSpatialCorrection","nativeDepthReconstruction",
-                "nativeCharacterScene","nativeEditableCharacterScene","nativeConstruction","motionSources","nativeInputs"}){
+                "nativeCharacterScene","nativeEditableCharacterScene","nativeConstruction","nativeEdit","motionSources","nativeInputs"}){
             Object value=input.opt(k);
             require(value==null||value==JSONObject.NULL||value instanceof JSONArray&&((JSONArray)value).length()==0
                     ||value instanceof JSONObject&&((JSONObject)value).length()==0,
@@ -202,8 +218,10 @@ public final class D26LearnedColdCacheQualification {
             NativeAcceleration.initialize(privateCache);
             File realCache=new File(cacheRoot,backend+".cache");
             require(!realCache.exists(),"new private compiler cache directory already contains cache bytes");
+            require(discardIdle0()==1,"prior process backend state still active");
             JSONObject built=once(producer,options,owner,request,backend,true,artifactLimit,wait);
             JSONObject actualFile=actualCache(realCache,cap);
+            require(discardIdle0()==1,"new worker would reuse process pipelines instead of the retained file");
             JSONObject warm=once(producer,options,owner,request,backend,false,artifactLimit,wait);
             require(actualFile.toString().equals(actualCache(realCache,cap).toString()),"warm source's actual cache changed before deletion");
             for(String available:CACHE_BACKENDS){
@@ -211,12 +229,14 @@ public final class D26LearnedColdCacheQualification {
                 if(old.exists())require(old.delete(),"could not remove an actual private compiled cache before cold reopen");
                 require(!old.exists(),"compiled cache remains physically available before the cold worker");
             }
+            require(discardIdle0()==1,"process backend caches still available after disk deletion");
             JSONObject cold=once(producer,options,owner,request,backend,false,artifactLimit,wait);
             require(built.getJSONObject("actualOutput").toString().equals(warm.getJSONObject("actualOutput").toString())
                     &&warm.getJSONObject("actualOutput").toString().equals(cold.getJSONObject("actualOutput").toString()),
                     "cold ordinary production changed actual conventional output after deleting compiled acceleration state");
             return new JSONObject().put("schema","asterion.wp04.d26-phone-cold-cache-observation/1").put("actualRemovedCache",actualFile)
-                .put("backend",backend).put("signedSource",owner).put("warm",warm).put("cold",cold)
+                .put("backend",backend).put("signedSource",owner).put("built",built).put("warm",warm).put("cold",cold)
+                .put("processCachesDiscarded",true).put("cacheScope","app-owned Vulkan pipelines and HTP contexts; not opaque vendor caches")
                 .put("persistentCacheRequired",false).put("artisticAcceptanceEstablished",false);
         }catch(LiveWorker unfinished){
             // Do not race a native worker with fixture cache cleanup. The

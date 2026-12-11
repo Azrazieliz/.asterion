@@ -108,7 +108,7 @@ def compile_concept_materialization(methodology, profile_id, operations):
                 taxonomyUnchanged=C(True), canonicalMutation=C(False))), "current-owned-specialist-taxonomy")), functions)
 
 
-def compile_specialist_constructor(materialization, construction):
+def compile_specialist_constructor(materialization, construction, *, prepared=False):
     """Compose the complete specialist call over its retained core intelligence."""
     invoke = lambda operation, inputs: {"op": "native.invoke", "request": R(operation=C(operation), revision=C("self"), inputs=inputs,
         seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
@@ -119,7 +119,9 @@ def compile_specialist_constructor(materialization, construction):
                 bindings=G(V("materialized"), "/result/state/selectedBindings"),
                 contributions=G(V("materialized"), "/result/contributions"), materializationReceipt=G(V("materialized"), "/receipt"),
                 constructionReceipt=G(V("call"), "/receipt"), taxonomyUnchanged=C(True))))),
-            receiverModified=C(False), concepts=G(V("materialized"), "/result")))
+            receiverModified=C(False), concepts=G(V("materialized"), "/result"),
+            **({"preparation": G(V("call"), "/result/preparation")} if prepared else {})))
     return Program(L([("materialized", invoke(materialization, R(state=I("/state"))))],
         T(G(V("materialized"), "/result/available"), construct,
-            R(native=C(None), receiverModified=C(False), concepts=G(V("materialized"), "/result")))))
+            R(native=C(None), receiverModified=C(False), concepts=G(V("materialized"), "/result"),
+              **({"preparation": R(state=C("unavailable-concept-materialization"), direction=C(None))} if prepared else {})))))

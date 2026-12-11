@@ -7,6 +7,13 @@ use crate::{owned_inference::{self,Tensor,Budget,extent,integer,integers,number}
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,ffi::{c_char,c_int,c_void},sync::atomic::{AtomicBool,Ordering},time::Instant};
 
+// Private qualification process only. Count actual accepted forward receipts
+// where the numerical comparison or independently qualified policy succeeds.
+// An outer operation budget is not a nested tensor dispatch receipt.
+#[cfg(all(target_os="android", feature="phone-qualification-fixtures"))]
+pub(crate) static D26_DEVICE_COUNTS:[std::sync::atomic::AtomicU64;4]=
+    [const {std::sync::atomic::AtomicU64::new(0)};4];
+
 #[path="native_acceleration_wave.rs"]mod wave;
 pub(crate) use wave::{ForwardJob,execute_ready_wave};
 #[path="native_acceleration_reverse_wave.rs"]mod reverse_wave;
@@ -30,6 +37,13 @@ impl CostKey{
 }
 impl State{
     fn observe_cost(&mut self,op:&str,stage:u32,argument:usize,args:&[&Tensor],route:&Route,r:&Receipt,accepted:bool){
+        #[cfg(all(target_os="android", feature="phone-qualification-fixtures"))]
+        if accepted && stage==0 && !self.oracle && r.status==0 && matches!(r.backend,1|2) &&
+                r.backend==route.backend && r.submitted_work>0 && device(r).is_some(){
+            let slot=if r.backend==1{0}else{2};
+            D26_DEVICE_COUNTS[slot].fetch_add(1,Ordering::Relaxed);
+            D26_DEVICE_COUNTS[slot+1].fetch_add(r.cache_hits,Ordering::Relaxed);
+        }
         let key=CostKey::new(op,stage,argument,args,route);
         if !self.costs.contains_key(&key)&&self.costs.len()>=256{if let Some(old)=self.costs.keys().next().cloned(){self.costs.remove(&old);}}
         let value=self.costs.entry(key).or_default();

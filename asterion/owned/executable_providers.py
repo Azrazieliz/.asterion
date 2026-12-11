@@ -277,9 +277,15 @@ class ExecutableNativeConstructor:
                 visual_controls=visual_knowledge_controls()
             else:
                 visual_slots=[];visual_controls={}
+            if item.derivative in ("E03","E04"):
+                from .visual_knowledge_native import production_theme_controls
+                theme_slot,theme_controls=production_theme_controls()
+                defaults.update(themeSource=None,themeSelection=None)
             if item.derivative=="E03":
                 defaults["referenceCameras"]=[]
                 defaults["styleSource"]=None
+                defaults["rigAcquisition"]=None
+                defaults["articulationMotion"]=None
                 defaults["surfaceFit"]=None
                 defaults["nativeSurfaceCorrection"]=None
                 defaults["protectedSurfaceRaster"]=None
@@ -873,9 +879,10 @@ class ExecutableNativeConstructor:
                                     "continuationProtocol":"asterion.continuation/1"}},"actionLabels":{"produce":"Construct long 2D animation"},
                                 "inputSlots":[{"id":"source","label":"Original artwork","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
                                     "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
+                                "contextualOperations":theme_controls,
                                 "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
                                     "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
-                                    "multiple":True,"required":False}],
+                                    "multiple":True,"required":False},theme_slot],
                                 "parameterControls":[duration_control,{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
                                     "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),
                                     axis_overlap_control,overlap_balance_control,*timed_controls,*temporal_flow_controls],
@@ -1237,7 +1244,7 @@ class ExecutableNativeConstructor:
                         spatial_cooperation=[retained_3d_slot(allow_native_optical=True),*character_geometry_slots(),projector_slot(),
                             {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
                             "multiple":True,"required":False,"requiredContract":mechanical_fields_contract(),
-                            "requiredRelatedContracts":related_verifier()}]
+                            "requiredRelatedContracts":related_verifier()},theme_slot]
                         if extent[0]>=2:
                             from .spatial_finite_motion_native import KIND as FINITE_SPATIAL,clip_slot,defaults as finite_defaults
                             from .animation_exports import format_control
@@ -1369,14 +1376,14 @@ class ExecutableNativeConstructor:
                             assembly.object("production/spatial-long/"+label,"owned:production-interface",{
                                 "title":"Recoverable spatial animation","description":"Resume at the next retained frame of a verified native trajectory.",
                                 "actions":{"produce":spatial_action},"actionLabels":{"produce":"Render recoverable spatial animation"},
-                                "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
+                                "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,"contextualOperations":theme_controls,
                                 "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
                                     "maximum":long_render["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),*action_controls],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
                             "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},
-                            "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
+                            "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,"contextualOperations":theme_controls,
                             "parameterControls":[*controls,*action_controls,{"id":"loopPolicy","label":"Trajectory continuity","type":"choice","default":"native",
                                 "options":[{"value":"native","label":"Use native motion continuity"},{"value":"periodic","label":"Require closed loop"},{"value":"finite","label":"Finite trajectory"}]}],"inputDefaults":spatial_direct_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
@@ -2671,10 +2678,11 @@ class ExecutableNativeConstructor:
                     from ..knowledge_motion_samples import sample_contract
                     from .motion_verification_native import related_verifier
                     cooperation_slots=[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
-                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]
+                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False},theme_slot]
                 elif item.derivative=="E03":
                     from .geometry_style_native import style_slot
-                    cooperation_slots=[style_slot()]
+                    from .geometry_skin_native import articulation_slot
+                    cooperation_slots=[style_slot(),theme_slot,articulation_slot()]
                 elif item.derivative=="E06":
                     from ..knowledge_providers import character_voice_contract
                     cooperation_slots=[{"id":"voiceIdentity","label":"Acquired Character voice","semanticRole":"asterion:voice/performance",
@@ -2708,6 +2716,7 @@ class ExecutableNativeConstructor:
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
+                    **({"contextualOperations":theme_controls} if item.derivative in ("E03","E04") else {}),
                     **({"cooperationSlots":visual_slots,
                         "contextualOperations":{**visual_controls,"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[
                             {"id":"reconstruction","label":"Reconstruct from reference"},

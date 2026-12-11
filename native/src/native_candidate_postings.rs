@@ -4,19 +4,20 @@ use super::*;
 use serde::{de::DeserializeOwned,Deserialize,Serialize};
 use sha2::{Digest as HashDigest,Sha256};
 use std::io::Write;
+#[path="native_candidate_ranges.rs"] mod ranges;
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
 struct Posting{
     values:BTreeMap<String,Vec<u64>>,
     unknown:Vec<u64>,
     not_exact:Vec<u64>,
-    intervals:Vec<Value>,
+    intervals:Vec<ranges::Interval>,
 }
 // Canonical positive/interval postings and uncertainty postings are two
 // physical accelerators of the same signed roster. Neither is sufficient
 // alone to exclude a candidate; a missing half takes the exact cold path.
 #[derive(Serialize,Deserialize)]
-struct KnownPosting{values:BTreeMap<String,Vec<u64>>,intervals:Vec<Value>}
+struct KnownPosting{values:BTreeMap<String,Vec<u64>>,intervals:Vec<ranges::Interval>,index:ranges::Index}
 #[derive(Serialize,Deserialize)]
 struct UncertainPosting{unknown:Vec<u64>,not_exact:Vec<u64>}
 
@@ -265,33 +266,15 @@ fn proof(profile:&Value,snapshot:&PackageSnapshot,q:&Value,family:&str,observati
         }
     }Ok(matched)
 }
-fn interval(attribute:&Value,index:usize,held:&mut u64,cap:u64,intervals:&mut Vec<Value>)->Result<()> {
-    if let Some(range)=attribute.get("range").filter(|v|v.is_object()){
-        if let (Some(low),Some(high),Some(unit),Some(frame))=(range["lower"].as_f64(),range["upper"].as_f64(),range["unit"].as_str(),range["frame"].as_str()){
-            if low.is_finite()&&high.is_finite()&&low<=high{
-                add_bytes(held,(unit.len()+frame.len()+1024)as u64,cap)?;
-                intervals.push(json!({"lower":low,"upper":high,"unit":unit,"frame":frame,"index":index}));
-            }
-        }
-    }
-    Ok(())
-}
-fn sort_intervals(intervals:&mut [Value],b:&mut Budget<'_>)->Result<()>{
-    b.charge((intervals.len()as u64).saturating_mul(u64::from(usize::BITS-intervals.len().max(1).leading_zeros())+1),0)?;
-    intervals.sort_unstable_by(|a,c|a["lower"].as_f64().unwrap_or(0.0).total_cmp(&c["lower"].as_f64().unwrap_or(0.0))
-        .then_with(||a["upper"].as_f64().unwrap_or(0.0).total_cmp(&c["upper"].as_f64().unwrap_or(0.0)))
-        .then_with(||a["index"].as_u64().cmp(&c["index"].as_u64())));
-    Ok(())
-}
-fn sequential_intervals(rows:&[(String,Value)],cap:u64,b:&mut Budget<'_>)->Result<Vec<Value>>{
+fn sequential_intervals(rows:&[(String,Value)],family:&str,terms:&Value,cap:u64,b:&mut Budget<'_>)->Result<Vec<ranges::Interval>>{
     let mut held=0;let mut intervals=Vec::new();
     for(index,(_,attribute))in rows.iter().enumerate(){
         b.branch()?;
         if attribute["status"]=="known"&&attribute["evidence"].as_array().is_some_and(|v|!v.is_empty()){
-            interval(attribute,index,&mut held,cap,&mut intervals)?;
+            ranges::append(attribute,index,family,terms,&mut held,cap,&mut intervals,b)?;
         }
     }
-    sort_intervals(&mut intervals,b)?;Ok(intervals)
+    ranges::sort(&mut intervals,b)?;Ok(intervals)
 }
 fn derive(rows:&[(String,Value)],family:&str,terms:&Value,cap:u64,b:&mut Budget<'_>)->Result<Posting>{
     let words=rows.len().div_ceil(64);
@@ -306,13 +289,14 @@ fn derive(rows:&[(String,Value)],family:&str,terms:&Value,cap:u64,b:&mut Budget<
         // Exact full alternatives, applicable scope and evidence grade are
         // all required before a mismatch is allowed to exclude.
         if !known||attribute["complete"]!=true||attribute["applicability"]!="applicable"||
-            attribute["evidenceGrade"]!="exact"||values.is_none_or(Vec::is_empty){set(&mut posting.not_exact,index);}
+            attribute["evidenceGrade"]!="exact"||!attribute["range"].is_null()||values.is_none_or(Vec::is_empty){set(&mut posting.not_exact,index);}
         if known{
             if let Some(values)=values{
                 for term in values{
                     b.charge(1,0)?;let term=term.as_str().ok_or("E_TYPE: canonical discrete term")?;
                     if terms[term]["family"]!=family||terms[term]["lifecycle"]=="retired"{
                         set(&mut posting.not_exact,index);set(&mut posting.unknown,index);continue;}
+                    if !terms[term]["range"].is_null(){set(&mut posting.not_exact,index);}
                     if !posting.values.contains_key(term){
                         add_bytes(&mut held,(words as u64).checked_mul(8).and_then(|v|v.checked_add(term.len()as u64+512)).ok_or("E_LIMIT: discrete posting")?,cap)?;
                         posting.values.insert(term.into(),vec![0;words]);
@@ -320,10 +304,10 @@ fn derive(rows:&[(String,Value)],family:&str,terms:&Value,cap:u64,b:&mut Budget<
                     set(posting.values.get_mut(term).ok_or("E_INTERNAL: derived posting")?,index);
                 }
             }
-            interval(attribute,index,&mut held,cap,&mut posting.intervals)?;
+            ranges::append(attribute,index,family,terms,&mut held,cap,&mut posting.intervals,b)?;
         }
     }
-    sort_intervals(&mut posting.intervals,b)?;
+    ranges::sort(&mut posting.intervals,b)?;
     Ok(posting)
 }
 
@@ -341,7 +325,7 @@ fn sequential_words(rows:&[(String,Value)],family:&str,terms:&Value,ids:&BTreeSe
         let established=a["status"]=="known"&&a["evidence"].as_array().is_some_and(|e|!e.is_empty());
         let missing=!established||values.is_none_or(Vec::is_empty);
         let mut uncertain=missing;
-        let mut nonexact=missing||a["complete"]!=true||a["applicability"]!="applicable"||a["evidenceGrade"]!="exact";
+        let mut nonexact=missing||a["complete"]!=true||a["applicability"]!="applicable"||a["evidenceGrade"]!="exact"||!a["range"].is_null();
         let mut matches=false;
         if established{
             for t in values.into_iter().flatten(){
@@ -349,7 +333,10 @@ fn sequential_words(rows:&[(String,Value)],family:&str,terms:&Value,ids:&BTreeSe
                 let id=t.as_str().ok_or("E_TYPE: canonical discrete term")?;
                 if terms[id]["family"]!=family||terms[id]["lifecycle"]=="retired"{
                     uncertain=true;nonexact=true;
-                }else if ids.contains(id){matches=true;}
+                }else{
+                    if !terms[id]["range"].is_null(){nonexact=true;}
+                    if ids.contains(id){matches=true;}
+                }
             }
         }
         let viable=matches||uncertain||nonexact;
@@ -405,6 +392,11 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
     }
     let count=actual.len();let words=count.div_ceil(64);
     let mut live=vec![true;count];let mut excluded=Vec::new();let mut audit=Vec::new();let mut output_held=held;
+    let mut range_support=BTreeMap::<String,Vec<String>>::new();
+    for (id,_) in &actual{
+        b.charge(1,0)?;add_bytes(&mut output_held,2*id.len()as u64+768,cap/2)?;
+        range_support.insert(id.clone(),Vec::new());
+    }
     let order=taxonomy["subjectOrder"].as_array().ok_or("E_TYPE: authoritative recognition family order")?;
     // Term lifecycle/comparability changes must invalidate the affected
     // projections. Include the actual family term definitions in each key.
@@ -448,12 +440,14 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         let key=operative::digest("disposable-k07-postings/v1",&key_value)?;drop(key_value);
         let known_key=operative::digest("disposable-k07-known-bitmap/v1",&json!(key))?;
         let uncertain_key=operative::digest("disposable-k07-uncertainty-bitmap/v1",&json!(key))?;
-        let (supported,unknown,incomplete,possible,intervals)=if sequential{
-            let audit_bytes=(words as u64).checked_mul(32).ok_or("E_LIMIT: exhaustive audit words")?;
+        let queries=ranges::queries(&ids,terms,working/8,b)?;
+        let (supported,unknown,incomplete,possible,intervals,range_hits)=if sequential{
+            let audit_bytes=(words as u64).checked_mul(40).ok_or("E_LIMIT: exhaustive audit words")?;
             if audit_bytes>working/4{return Err("E_RESOURCE_EXHAUSTED: exhaustive audit words".into());}
             let(supported,unknown,incomplete,possible)=sequential_words(&rows,family,terms,&ids,b)?;
-            let intervals=sequential_intervals(&rows,working/4,b)?;
-            (supported,unknown,incomplete,possible,intervals)
+            let intervals=sequential_intervals(&rows,family,terms,working/4,b)?;
+            let hits=ranges::exhaustive(&intervals,&queries,words,b)?;
+            (supported,unknown,incomplete,possible,intervals,hits)
         }else{
             let cached=if let Some(cache)=cache{
                 if let Some(known)=cache.lookup::<KnownPosting>(POSTINGS,&known_key,working/4,b)?{
@@ -462,7 +456,8 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
             }else{None};
             let (known,uncertain)=if let Some(pair)=cached{pair}else{
                 let Posting{values,unknown,not_exact,intervals}=derive(&rows,family,terms,working/2,b)?;
-                let known=KnownPosting{values,intervals};
+                let index=ranges::Index::build(&intervals,b)?;
+                let known=KnownPosting{values,intervals,index};
                 let uncertain=UncertainPosting{unknown,not_exact};
                 if let Some(cache)=cache{
                     cache.retain(POSTINGS,&known_key,&known,working/4,b)?;
@@ -470,14 +465,28 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
                 }
                 (known,uncertain)
             };
+            let hits=known.index.overlaps(&known.intervals,&queries,words,b)?;
             let posting=Posting{values:known.values,intervals:known.intervals,unknown:uncertain.unknown,not_exact:uncertain.not_exact};
             if posting.unknown.len()!=words||posting.not_exact.len()!=words{return Err("E_INTEGRITY: attested posting word extent".into());}
             let mut supported=vec![0u64;words];for term in &ids{if let Some(values)=posting.values.get(term){union(&mut supported,values,b)?;}}
             let mut possible=supported.clone();union(&mut possible,&posting.unknown,b)?;union(&mut possible,&posting.not_exact,b)?;
-            (supported,posting.unknown,posting.not_exact,possible,posting.intervals)
+            (supported,posting.unknown,posting.not_exact,possible,posting.intervals,hits)
         };
         drop(rows);
-        let proof=proof(&profile,snapshot,q,family,observation,lease,b)?;
+        for (word,&bits) in range_hits.iter().enumerate(){
+            let mut pending=bits;
+            while pending!=0{
+                b.charge(1,0)?;
+                let pos=word*64+pending.trailing_zeros()as usize;
+                let id=&actual.get(pos).ok_or("E_INTEGRITY: canonical interval support index")?.0;
+                add_bytes(&mut output_held,2*family.len()as u64+256,cap/2)?;
+                range_support.get_mut(id).ok_or("E_INTEGRITY: canonical interval support identity")?.push(family.to_owned());
+                pending&=pending-1;
+            }
+        }
+        // The only enrolled exclusion predicate here is discrete disjointness.
+        // An observed interval cannot inherit that exclusion authority.
+        let proof=if queries.is_empty(){proof(&profile,snapshot,q,family,observation,lease,b)?}else{None};
         if let Some(proof)=&proof{
             for (index,(id,_)) in actual.iter().enumerate(){
                 b.charge(1,0)?;
@@ -492,7 +501,7 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
         let row=json!({"family":family,"key":key,
             "bitmapKeys":{"known":known_key,"uncertain":uncertain_key},"alternatives":alternatives,"supportedWords":supported,
             "unknownWords":unknown,"incompleteOrUncertifiedWords":incomplete,"viableWords":possible,
-            "intervalPostings":intervals,"wordOrder":"first-candidate-is-bit-zero",
+            "intervalPostings":intervals,"intervalSupportedWords":range_hits,"wordOrder":"first-candidate-is-bit-zero",
             "hardExclusionAuthorized":proof.is_some(),
             "semanticSource":"signed-K07-canonical-attributes"});
         add_bytes(&mut output_held,crate::native_program::value_bytes(&row,cap,0)?.checked_mul(2).ok_or("E_LIMIT: retained posting audit")?,cap/2)?;
@@ -500,7 +509,7 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
     }
     let frontier=actual.iter().zip(&live).filter(|(_,alive)|**alive).map(|((id,_),_)|id.clone()).collect::<Vec<_>>();
     let order=actual.into_iter().map(|(id,_)|id).collect::<Vec<_>>();
-    Ok(json!({"candidateOrder":order,"frontier":frontier,"eliminated":excluded,"families":audit,
+    Ok(json!({"candidateOrder":order,"frontier":frontier,"eliminated":excluded,"families":audit,"rangeSupport":range_support,
         "revision":snapshot.revision(),"canonicalAuthority":"pinned-signed-K07",
         "unknownKnowledgeDoesNotEliminate":true,"graphComparisonRequired":true}))
 }

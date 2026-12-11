@@ -201,9 +201,11 @@ class FrozenVisualRecipes(unittest.TestCase):
     def test_d26_cache_omission_is_the_actual_producing_file(self):
         trial = d26_learned_visual_trial("action", knowledge={"characterSources": ["character"],
                 "characterSelections": [{"id": "feature"}], "styleKnowledgeSource": {"id": "style"},
-                "styleSelection": {"id": "learned"}},
+                "styleSelection": {"id": "learned", "protectedFeatures": ["feature"]}},
             instruction="unfamiliar", seed=1, extent=[4, 4], regions={}, limits=LIMITS, maximum_bytes=4096,
             model_weight="a" * 64, style_body="b" * 64, optional_cache="c" * 64,
+            phone_cache={"backend": "vulkan", "caseNonce": "1" * 64,
+                         "requestSha256": "2" * 64, "verificationKey": "3" * 64},
             source_pins={"character": {"namespace": "character", "revision": "d" * 64},
                          "style": {"namespace": "style", "revision": "e" * 64}})
         exp = trial["request"]["experiments"]["candidate"]
@@ -214,6 +216,122 @@ class FrozenVisualRecipes(unittest.TestCase):
         self.assertIn("visual-original", exp["immutableReceivers"])
         self.assertEqual(steps["flow-coordinate"]["kind"], "flowTrainingCoordinate")
         self.assertEqual(steps["missing-style-body"]["omittedDigest"], "b" * 64)
+        from asterion.owned.d26_visual_omission import validate_d26_plan, verify_route
+        from asterion.owned.wp03_visual_trials import d26_visual_instruments
+        frozen = {"gate": "G13", "profile": "E01", "fixtures": ["D26"],
+                  "workedObservations": {"D26": {"owned_weight_deletion_rejected": "actual_parameters",
+                                                "cache_deletion_survives": "portable_inference"}},
+                  "instruments": {"actual_parameters": {"kind": "exact", "identity": "D26/owned_weight_deletion_rejected"},
+                                  "portable_inference": {"kind": "exact", "identity": "D26/cache_deletion_survives"}}}
+        validate_d26_plan([frozen])
+        self.assertEqual(verify_route(trial["request"], trial["truth"], frozen), trial["truth"]["D26PhoneCache"])
+        no_package_cache = deepcopy(trial)
+        no_package_cache["truth"]["D26Omissions"].pop("missing-cache")
+        no_package_cache["request"]["experiments"]["candidate"]["steps"].remove(steps["missing-cache"])
+        verify_route(no_package_cache["request"], no_package_cache["truth"], frozen)
+        no_package_cache["truth"].pop("D26PhoneCache")
+        with self.assertRaises(OwnedFault):
+            verify_route(no_package_cache["request"], no_package_cache["truth"], frozen)
+        substituted = deepcopy(frozen)
+        substituted["instruments"]["actual_parameters"]["identity"] = "D26/actual_complete_png"
+        with self.assertRaises(OwnedFault):
+            validate_d26_plan([substituted])
+        steps["missing-weight"]["variant"] = "missing-cache"
+        with self.assertRaises(OwnedFault):
+            verify_route(trial["request"], trial["truth"], frozen)
+        metrics = d26_visual_instruments(extent=[4, 4], regions={}, export_policy={},
+                                         max_input_bytes=1 << 20, maximum_elements=4096)
+        deletion = next(row["specification"] for row in metrics
+                        if row["specification"]["metric"] == "D26/owned_weight_deletion_rejected")
+        self.assertIn({"actual": "/native_state/steps/missing-style-body/result/d26Omission/bodySha256",
+                       "otherActual": "/native_state/steps/construction/result/records/0/payload/knowledgeCooperation/style/invocation/receipt/body",
+                       "relation": "equal"}, deletion["checks"])
+
+    def test_d26_only_reachable_flow_weights_and_real_typed_spans(self):
+        from asterion.owned.independent_package import Allocation, Node
+        from asterion.owned.wp04_g13_learned_closure import _outputs_use_owned_parameters, _project, _SignedChunk
+        meter = budget()
+        graph = {"origin": "asterion-developed", "inputs": {"state": {}, "time": {}, "native": {}},
+                 "nodes": [{"id": "velocity-result", "inputs": ["state", "time", "native", "active"]}],
+                 "parameters": {"active": {}, "unused": {}}, "outputs": {"velocity": "velocity-result"}}
+        with Allocation(meter) as scratch:
+            selected = _outputs_use_owned_parameters(graph, meter, scratch, output="velocity", required=("state", "native", "time"))
+            self.assertEqual(list(selected), ["active"])
+            graph["nodes"][0]["inputs"].remove("time")
+            with self.assertRaises(OwnedFault):
+                _outputs_use_owned_parameters(graph, meter, scratch, output="velocity", required=("state", "native", "time"))
+            node = lambda kind, value: Node(kind, value, 0, 0)
+            span = node("tag", (60003, node("array", [
+                node("tag", (60001, node("bytes", bytes(32)))), node("uint", 6), node("uint", 4)])))
+            actual = _project(node("array", [span]), meter, scratch)[0]
+            self.assertIsInstance(actual, _SignedChunk)
+            self.assertEqual(actual, {"chunk": "00" * 32, "kind": 6, "bytes": 4})
+            equivalent = node("map", [(node("text", key), node("text" if key == "chunk" else "uint", value))
+                                      for key, value in actual.items()])
+            self.assertNotIsInstance(_project(equivalent, meter, scratch), _SignedChunk)
+
+    def test_d26_readback_recovers_only_dispatch_bound_and_rejects_constant_invocations(self):
+        from asterion.owned.d26_visual_omission import _invocations
+        from asterion.owned.independent_package import Allocation
+        from asterion.owned.package import native_dispatch_body
+        from asterion.owned.wp04_g13_learned_closure import _signed_bound
+        for limit in (1, 63, 64, 127, 128, 65536, 8 << 20):
+            self.assertEqual(_signed_bound(native_dispatch_body("program", max_input_bytes=limit, kernel="tensor.flow")), limit)
+        call = {"op": "native.invoke", "request": {"op": "record", "fields": {
+            "operation": {"op": "const", "value": "flow"}, "revision": {"op": "const", "value": "self"}}}}
+        program = {"schema": "asterion.program/1", "body": {"op": "const", "value": call},
+                   "functions": {"not-called": {"body": call}}}
+        meter = budget()
+        with Allocation(meter) as scratch:
+            self.assertEqual(list(_invocations(program, "owner", meter, scratch)), [])
+            program["body"] = {"op": "call", "name": "not-called", "args": []}
+            self.assertEqual(list(_invocations(program, "owner", meter, scratch)), [("flow", None)])
+
+    def test_d26_cache_receipt_rejects_another_case_or_forged_bytes(self):
+        # Structural signature and observation binding only, never device evidence.
+        import json
+        from types import SimpleNamespace
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from asterion.owned.d26_visual_omission import observe_cache
+        signer = Ed25519PrivateKey.generate()
+        key = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+        scope = {"caseNonce": "1" * 64, "backend": "vulkan", "requestSha256": "2" * 64, "verificationKey": key}
+        source = {"namespace": "fixture", "revision": "3" * 64, "signedManifestChunk": "4" * 64, "closureDigest": "5" * 64}
+        phase = {"actualOutput": {"mediaType": "image/png", "sha256": "6" * 64, "bytes": 200},
+                 "actualAcceleratorCalls": 4, "sourceRevision": source["revision"]}
+        witness = {"schema": "asterion.wp04.d26-phone-cold-cache-observation/1",
+            "signedSource": {**source, "profile": "E01", "operation": "produce/visual", "mechanism": "signed"},
+            "processCachesDiscarded": True, "persistentCacheRequired": False,
+            "actualRemovedCache": {"sha256": "7" * 64, "bytes": 128}, "built": phase, "warm": phase, "cold": phase,
+            **{name: scope[name] for name in ("backend", "caseNonce", "requestSha256")}}
+        raw = json.dumps(witness).encode()
+        envelope = signer.sign(b"ASTERION/d26-phone-cache/v1\0" + raw) + raw
+        flow = {"producerKeys": [], "directOperation": "produce/visual", "directMechanism": "signed"}
+        result = SimpleNamespace(native_state={"steps": {
+            "missing-weight": {"result": {"d26Omission": flow}},
+            "missing-style-body": {"result": {"d26Omission": {"producerKeys": []}}},
+            "owned-visual": {"result": source}}})
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "independent.bin"
+            host = {"path": path, "verificationKey": key}
+            path.write_bytes(envelope)
+            self.assertEqual(observe_cache(result, scope, host, budget())["cold"], phase)
+            with self.assertRaises(OwnedFault):
+                observe_cache(result, {**scope, "caseNonce": "9" * 64}, host, budget())
+            path.write_bytes(envelope[:-1] + b" ")
+            with self.assertRaises(OwnedFault):
+                observe_cache(result, scope, host, budget())
+
+    def test_recovery_keeps_d20_parameter_selection(self):
+        session = object.__new__(NativeExperimentSession)
+        session.closure_variant_observation = Mock(return_value={})
+        selected = {"mechanism": "real", "parameter": "stem", "model": "a" * 64, "span": 0}
+        step = {"id": "omitted-weight", "kind": "closureVariant", "file": "recognition", "variant": "without",
+                "omittedDigest": "b" * 64, "ownedParameter": selected}
+        session._observe_closure_step(step, [step])
+        self.assertEqual(session.closure_variant_observation.call_args.kwargs["owned_parameter"], selected)
+
 
 
 class PublicationRecovery(unittest.TestCase):

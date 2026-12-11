@@ -18,7 +18,11 @@ def compile_fixture(identity, selectors=None):
     names=numerical_references(identity)
     defaults = {name:"/native_state/steps/actual/result/"+name for name in names}
     if identity == "D25":
-        defaults["all_subset_factor_masks"] = "/native_state/steps/actual/result/population"
+        defaults = {name: {"population": "/native_state/steps/actual/result/population",
+            "formal": {"botanical": {"identity": "leaf", "path": "/form/outline", "minimumChange": .1},
+                       "celestial": {"identity": "star", "path": "/form/phases", "minimumChange": .1},
+                       "ceremonial": {"identity": "rite", "path": "/form/progression", "minimumChange": .1},
+                       "pngRoles": ["realization-a", "realization-b", "realization-c"]}} for name in names}
     return compile_worked_fixture(identity,selectors=selectors or defaults,
         tolerances={name:1e-10 for name in names},export_policy={},max_input_bytes=32<<20,maximum_elements=10000,maximum_checks=100)
 
@@ -95,14 +99,21 @@ def test_d25_requires_actual_blind_review_of_the_three_exact_png_roles():
     rows = {name: {"kind":"exact","verdict":"true","receipt":{"scope":"unit-counterexample"},
         "inputDigest":"unit-input","instrumentOwner":"independent-owner","instrumentRevision":"independent-revision"}
         for name in REQUIRED_OBSERVATIONS["D25"]}
-    rows["all_subsets_same_seed"].update(measurement="d25-intervention-lattice",measurementDetail={"d25SameSeedLattice":True})
+    bindings = [{"role":f"realization-{i}","sha256":str(i)*64} for i in range(3)]
+    rows["all_subsets_same_seed"].update(measurement="d25-intervention-lattice",measurementDetail={
+        "d25SameSeedLattice":True,"d25FormalRemovals":9,"d25DistinctNativeCarriers":3,"d25PngBindings":bindings})
     outcome = require_complete_worked_observations("D25", rows)
     assert not outcome["exactComplete"]
     assert outcome["rejected"] == [{"observation":"blinded_integration",
         "verdict":"missing-exact-three-blinded-png-observations"}]
+    rows["blinded_integration"]["measurement"] = "owner-review"
     rows["blinded_integration"]["measurementDetail"] = {
-        "blinded":True,"d25DistinctExactPngRoles":3,"judgmentDigest":"unit-signed-envelope"}
+        "blinded":True,"d25DistinctExactPngRoles":3,"d25DistinctDecodedPngRoles":3,
+        "d25PngBindings":deepcopy(bindings),"judgmentDigest":"unit-signed-envelope"}
     assert require_complete_worked_observations("D25", rows)["exactComplete"]
+    switched = deepcopy(rows)
+    switched["blinded_integration"]["measurementDetail"]["d25PngBindings"].reverse()
+    assert not require_complete_worked_observations("D25", switched)["exactComplete"]
     rows["all_subsets_same_seed"].pop("measurement")
     assert require_complete_worked_observations("D25", rows)["rejected"] == [
         {"observation":"all_subsets_same_seed","verdict":"missing-exact-native-same-seed-role-interventions"}]

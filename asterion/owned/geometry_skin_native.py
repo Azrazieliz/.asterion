@@ -69,11 +69,13 @@ def skin_schema(base,policy,limits):
     anchor=object_schema({"joint":joint,"component":label,"samples":sequence(object_schema({"vertex":vertex,
         "weight":{**scalar,"exclusiveMinimum":0}}),limits["vertices"],1),"minimum":vec(3),"maximum":vec(3)})
     local=object_schema({"translation":vec(3),"rotation":vec(4),"scale":sequence({**scalar,"exclusiveMinimum":0},3,3)})
-    pose=object_schema({"id":label,"partition":{"const":"heldout"},"independent":{"const":True},
-        "evidence":sequence(label,limits["joints"],1),"joints":sequence(local,limits["joints"],1)})
+    # The learned decoder can propose stress cases. It cannot confer
+    # independence or fabricate a capture identifier for its own output.
+    pose=object_schema({"id":label,"partition":{"const":"generated-stress"},"independent":{"const":False},
+        "evidence":sequence({"type":"null"},0),"joints":sequence(local,limits["joints"],1)})
     out=deepcopy(base)
     out["properties"]["rigConstruction"]=object_schema({"components":sequence(component,limits["components"]),
-        "jointAnchors":sequence(anchor,limits["joints"]),"poses":sequence(pose,p["maximumPoses"])})
+        "jointAnchors":sequence(anchor,limits["joints"]),"poses":sequence(pose,p["maximumPoses"],1)})
     out["required"]=sorted([*out["required"],"rigConstruction"])
     return out
 
@@ -86,6 +88,11 @@ def skin_functions(policy,limits):
     """
     schema=skin_schema({"properties":{},"required":[]},policy,limits)["properties"]["rigConstruction"]
     component=schema["properties"]["components"]["items"]
+    poses=schema["properties"]["poses"]
+    pose=poses["items"]
+    pose_schema=merge(const(poses),record(items=merge(const(pose),record(properties=merge(
+        const(pose["properties"]),record(joints=merge(const(pose["properties"]["joints"]),
+            record(minItems=var("joint_count"),maxItems=var("joint_count")))))))))
     # This schema is derived from the actual post-reconstruction mesh. Decoder
     # proposals from an earlier vertex count cannot become skin incidence.
     dynamic=function(["asset"],bind([
@@ -99,7 +106,7 @@ def skin_functions(policy,limits):
             merge(const(component),record(properties=merge(const(component["properties"]),record(component=record(const=get(var("part"),"/id")),mode=record(const=const("rigid-independent")),
                 support=const({"type":"array","items":{"type":"null"},"maxItems":0}),seeds=const({"type":"array","items":{"type":"null"},"maxItems":0}))))),
         ]})))),
-    ],merge(const(schema),record(properties=merge(const(schema["properties"]),record(components=record(type=const("array"),
+    ],merge(const(schema),record(properties=merge(const(schema["properties"]),record(poses=pose_schema,components=record(type=const("array"),
         minItems=length(var("components")),maxItems=length(var("components")),items=record(oneOf=var("components")))))))))
     return {"skin.schema":dynamic,"skin.protect":function(["surface","rig"],merge(var("surface"),record(
         components=map_(get(var("surface"),"/components"),"component",bind([
@@ -107,3 +114,98 @@ def skin_functions(policy,limits):
             ("anchors",flat(map_(filter_(get(var("rig"),"/jointAnchors"),"r",compare("eq",get(var("r"),"/component"),get(var("component"),"/component"))),"r",get(var("r"),"/samples")))),
         ],merge(var("component"),record(protectedVertices={"op":"unique","value":concat(
             get(var("component"),"/protectedVertices"),map_(concat(var("seeds"),var("anchors")),"p",get(var("p"),"/vertex")))})))))))}
+
+
+def articulation_slot():
+    """The same read-only K06 clock as E04, with no animation dependency."""
+    from ..knowledge_motion_samples import sample_contract
+    return {"id":"articulationMotion","label":"Test local joint motion",
+        "semanticRole":"asterion:motion/sample-times","requiredProfile":"K06",
+        "requiredOperation":"motion.sample-fields","requiredContract":sample_contract(),
+        "requiresQuery":True,"multiple":False,"required":False}
+
+
+def articulation_functions(namespace,policy):
+    """Probe the real final E03 rig, not a decoded pose or a Character's identity.
+
+    Only direct matching local hinge offsets are admitted. This finite geometric
+    compatibility study is not animation, a physical solve or a cycle proof.
+    """
+    from ..knowledge_motion import _rational,_constructed_fraction
+    from ..knowledge_motion_samples import sample_contract
+    from ..knowledge_providers import At,Both,C,Filter,G,L,Len,List,Map,Q,R,Range,Require,V
+    from .production_native import scoped_request
+    handle,asset=V("handle"),V("asset")
+    zero=C({"numerator":0,"denominator":1})
+    unit=C({"numerator":1,"denominator":1})
+    count=min(8,policy["maximumPoses"])
+    def invoke(end,times):
+        return {"op":"native.invoke","request":scoped_request(handle,
+            operation=C("motion.sample-fields"),expectedProfile=C("K06"),
+            expectedRequiredContract=C(sample_contract()),inputs=R(
+                times=times,start=zero,end=end,receiver=C(None),correspondence=C(None),
+                receiverState=C(None),correspondenceState=C(None),
+                drivers=G(handle,"/drivers",C(None)),periods=G(handle,"/periods",C(None)),
+                intensities=G(handle,"/intensities",C(None))))}
+    def exact(reply,times,end):
+        return Both(Q("eq",G(reply,"/namespace"),G(handle,"/namespace")),
+            Q("eq",G(reply,"/revision"),G(handle,"/revision")),
+            Q("eq",G(reply,"/result/source"),V("pin")),
+            Q("eq",G(reply,"/result/state"),C("native-sampled-fields")),
+            Q("eq",G(reply,"/result/clock/start"),zero),
+            Q("eq",G(reply,"/result/clock/end"),end),
+            Q("eq",G(reply,"/result/clock/times"),times),
+            Q("eq",G(reply,"/result/sourceAuthorityUnchanged"),C(True)),
+            Q("eq",G(reply,"/result/receiverModified"),C(False)))
+    field,rows,sample=V("field"),V("rows"),V("sample")
+    driver=G(field,"/nativeDriver")
+    actual=G(V("called"),"/result/fields")
+    ids=lambda values:Map(values,G(V("item"),"/id"))
+    targets=Map(actual,G(V("item"),"/target"))
+    angles=Map(rows,At(G(sample,"/value"),C(0)),"sample")
+    compatible=Both(
+        Q("eq",G(field,"/source"),V("pin")),Q("eq",G(field,"/transfer"),C(None)),
+        Q("eq",G(field,"/effect"),C("displacement")),Q("eq",G(field,"/frame"),C("local")),
+        Q("in",G(field,"/units"),C(["rad",["rad"]])),Q("eq",G(driver,"/representation"),C("native-3d")),
+        Q("eq",G(driver,"/period"),V("period")),Q("eq",G(driver,"/retarget/valueKind"),C("scalar")),
+        Q("eq",G(driver,"/retarget/required",C(False)),C(False)),
+        Q("eq",G(driver,"/stateLaw",C(None)),C(None)),Q("eq",G(driver,"/weightKnots",C(None)),C(None)),
+        Q("eq",G(field,"/observationPlan",C(None)),C(None)),
+        Q("eq",Len(G(field,"/constraints")),C(0)),Q("eq",Len(G(field,"/forceExpressions")),C(0)),
+        Q("in",G(field,"/target"),ids(G(asset,"/joints"))),
+        Q("eq",Map(rows,G(sample,"/time"),"sample"),V("times")),
+        Q("eq",Len(Filter(rows,Both(Q("eq",Len(G(sample,"/value")),C(1)),
+            Q("eq",Len(G(sample,"/derivative")),C(1))),"sample")),C(count)),
+        Q("gt",Len({"op":"unique","value":angles}),C(1)))
+    track=L([("rows",G(field,"/samples"))],Require(compatible,
+        R(driver=G(field,"/id"),joint=G(field,"/target"),radians=angles),
+        "applicable-varying-native-local-joint-hinge-without-unresolved-dynamics"))
+    probe=R(clock=At(V("times"),V("ordinal")),rotations=Map(V("tracks"),
+        R(joint=G(V("item"),"/joint"),radians=At(G(V("item"),"/radians"),V("ordinal")))))
+    body=L([
+        ("scope",Require(Both(Q("ne",G(handle,"/namespace"),C(namespace)),
+            Q("ne",G(handle,"/revision"),C("self")),Q("eq",G(handle,"/operation"),C("motion.sample-fields")),
+            Q("gt",Len(G(asset,"/joints")),C(0)),Q("gt",C(count),C(1))),
+            C(True),"pinned-independent-Motion-and-actual-articulated-asset-required")),
+        ("initial",invoke(unit,List(zero))),("pin",G(V("initial"),"/result/source")),
+        ("population",Require(Both(exact(V("initial"),List(zero),unit),
+            Q("eq",G(V("pin"),"/namespace"),G(handle,"/namespace")),
+            Q("eq",G(V("pin"),"/revision"),G(handle,"/revision")),
+            Q("gt",Len(G(V("initial"),"/result/fields")),C(0)),
+            Q("le",Len(G(V("initial"),"/result/fields")),Len(G(asset,"/joints")))),
+            G(V("initial"),"/result/fields"),"exact-Motion-fields-on-the-selected-immutable-revision")),
+        ("period",G(At(V("population"),C(0)),"/nativeDriver/period")),
+        ("end",_rational(R(numerator=At(V("period"),C(0)),denominator=At(V("period"),C(1))))),
+        ("times",Map(Range(C(0),C(count)),_rational(V("end"),scale=_constructed_fraction(V("tick"),C(count))),"tick")),
+        ("called",invoke(V("end"),V("times"))),
+        ("tracks",Require(Both(exact(V("called"),V("times"),V("end")),
+            Q("eq",ids(actual),ids(V("population"))),
+            Q("eq",Len({"op":"unique","value":ids(actual)}),Len(actual)),
+            Q("eq",Len({"op":"unique","value":targets}),Len(actual))),
+            Map(actual,track,"field"),"exact-source-drivers-and-distinct-joint-targets")),
+    ],R(source=V("pin"),mechanism=G(V("called"),"/mechanism"),clock=G(V("called"),"/result/clock"),
+        tracks=V("tracks"),probes=Map(Range(C(0),C(count)),probe,"ordinal"),
+        scope=C("sampled-post-retopology-joint-and-skin-compatibility"),
+        usedForFitting=C(False),independentEvidence=C(False),continuousCycleVerified=C(False),
+        characterIdentityChanged=C(False),canonicalWrite=C(False)))
+    return {"skin.articulation":function(["handle","asset"],body)}

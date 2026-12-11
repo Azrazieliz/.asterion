@@ -210,6 +210,14 @@ def pregraph_score_program(namespace,decoder,maximum_page_bytes,pin):
         compare("gt",length(get(observed,"/evidenceGroup")),const(0)),
         compare("gt",length(get(observed,"/values")),const(0)),
         compare("gt",length(get(canonical,"/values")),const(0)))
+    # Only the approved discrete cohorts can enter the fitted ratio. An
+    # interval-only alternative need not have a /values array at all. Guard
+    # the whole discrete path before inspecting a missing or null array.
+    discrete=and_(compare("in",get(cue,"/state"),const(["supported-alternative","unresolved-disagreement"])),
+        compare("ne",get(canonical,"/values",None),const(None)),
+        branch(compare("eq",get(cue,"/rangeOverlap",False),const(True)),
+            compare("eq",get(cue,"/state"),const("supported-alternative")),const(True)))
+    supported=branch(discrete,supported,const(False))
     overlap=select(get(observed,"/values"),"term",compare("in",var("term"),get(canonical,"/values")))
     expected_comparison=branch(compare("gt",length(overlap),const(0)),
         const("supported-alternative"),const("unresolved-disagreement"))

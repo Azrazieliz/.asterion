@@ -1513,7 +1513,7 @@ def factorial_visual_trials(action_object, *, base_inputs, factor_levels, maximu
     return trials
 
 def d26_learned_visual_trial(action_object, *, knowledge, instruction, seed, extent, regions, limits,
-                            maximum_bytes, model_weight, style_body, optional_cache, source_pins):
+                            maximum_bytes, model_weight, style_body, source_pins, optional_cache=None, phone_cache=None):
     """Actual unfamiliar Knowledge through the owned global image-native model.
 
     The omission copies are independently host-allocated physical variants
@@ -1529,10 +1529,16 @@ def d26_learned_visual_trial(action_object, *, knowledge, instruction, seed, ext
         if (not isinstance(pin, dict) or set(pin) != {"namespace", "revision"} or not isinstance(pin["namespace"], str)
                 or not pin["namespace"] or not isinstance(pin["revision"], str) or not re.fullmatch(r"[0-9a-f]{64}", pin["revision"])):
             fail("D26 must select actual pinned unfamiliar Knowledge")
-    # Bind the actual producing role "visual" to the cache-omitted file;
-    # the complete original is separately opened as "visual-original".
-    omissions = (("missing-weight", "visual-original", model_weight), ("missing-style-body", "style", style_body),
-                 ("missing-cache", "visual-original", optional_cache))
+    selection = knowledge["styleSelection"]
+    protected = selection.get("protectedFeatures") if isinstance(selection, dict) else None
+    if (not isinstance(protected, list) or not protected
+            or any(not isinstance(value, str) or not value for value in protected) or len(set(protected)) != len(protected)):
+        fail("D26 learned Style must preserve a nonempty selection of distinct actual identity features")
+    # Android compiled caches are external to the file. An additional
+    # removable locator may be exercised, but is not cache evidence.
+    omissions = (("missing-weight", "visual-original", model_weight), ("missing-style-body", "style", style_body))
+    if optional_cache is not None:
+        omissions += (("missing-cache", "visual-original", optional_cache),)
     if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for _, _, value in omissions) or model_weight == optional_cache:
         fail("D26 requires actual independent learned-body, parameter and optional-cache digests")
     prefix = [{"id": "owned-" + role, "kind": "closure", "file": role}
@@ -1547,6 +1553,10 @@ def d26_learned_visual_trial(action_object, *, knowledge, instruction, seed, ext
                               regions=regions, limits=limits, maximum_bytes=maximum_bytes, knowledge=knowledge,
                               immutable=immutable, identity="D26", prefix=prefix)
     result["truth"]["D26Pins"] = deepcopy(source_pins)
+    result["truth"]["D26ProtectedFeatures"] = deepcopy(protected)
+    if phone_cache is not None:
+        from .d26_visual_omission import cache_scope
+        result["truth"]["D26PhoneCache"] = cache_scope(phone_cache)
     result["truth"]["D26Omissions"] = {key: value for key, _, value in omissions}
     result["truth"]["worked"] = {"D26": numerical_references("D26")}
     return result
@@ -1555,21 +1565,64 @@ def d26_learned_visual_trial(action_object, *, knowledge, instruction, seed, ext
 def d26_visual_instruments(*, extent, regions, export_policy, max_input_bytes, maximum_elements):
     """Independent byte-closure and actual learned visual observations only.
 
-    The optional-cache omission is bound to the exact file selected for the
-    completed signed visual action. Actual objective/acquisition lineage and
-    independent artistic evidence remain separate qualification observations.
+    The actual compiled-cache comparison uses a separately signed phone
+    observation of the same selected revision. The acquired parameter and signed Style
+    dispatcher must belong to that actual production, not unrelated required
+    bytes. Independent artistic quality remains a separate observation.
     """
     args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
+    weight = result_path("missing-weight", "/d26Omission")
+    style = result_path("missing-style-body", "/d26Omission")
+    entry = result_path("start", "/capturedEntry")
+    style_call = result_path("construction", "/records/0/payload/knowledgeCooperation/style/invocation")
+    parameter_checks = [
+        eq(weight + "/profile", "E01"), eq(weight + "/reachableParameter", True),
+        nonzero(weight + "/parameterBytes"),
+        truth_check(weight + "/removedDigest", "/D26Omissions/missing-weight"),
+        relative_equal(weight + "/producerOperation", entry + "/operation"),
+        relative_equal(weight + "/producerMechanism", entry + "/mechanism"),
+        relative_equal(result_path("missing-weight", "/namespace"), entry + "/namespace"),
+        relative_equal(result_path("missing-weight", "/revision"), entry + "/revision"),
+        relative_equal(result_path("missing-weight", "/signedManifestChunk"), result_path("owned-visual", "/signedManifestChunk")),
+        eq(result_path("start", "/capturedInputScope/nativeInputRoles"), []),
+        eq(result_path("start", "/capturedInputScope/spatialInputPresent"), False)]
+    deletion_checks = [*parameter_checks,
+        eq(style + "/profile", "K04"), eq(style + "/operation", "style.apply"),
+        eq(style + "/learnedStyle", True), nonzero(style + "/parameterBytes"),
+        truth_check(style + "/removedDigest", "/D26Omissions/missing-style-body"),
+        relative_equal(style + "/bodySha256", style_call + "/receipt/body"),
+        relative_equal(result_path("missing-style-body", "/signedManifestChunk"), result_path("owned-style", "/signedManifestChunk")),
+        *[truth_check(result_path("missing-style-body", "/" + pin), "/D26Pins/style/" + pin) for pin in ("namespace", "revision")],
+        *[truth_check(style_call + "/source/" + pin, "/D26Pins/style/" + pin) for pin in ("namespace", "revision")]]
     result = [exact_measure("D26/owned_global_learned_closure", "", [
-        eq(result_path("owned-visual", "/materialized"), True),
+        *parameter_checks, eq(result_path("owned-visual", "/materialized"), True),
         eq(result_path("owned-style", "/materialized"), True),
         eq(result_path("output", "/records/0/payload/native2D"), True)], **args),
+        exact_measure("D26/actual_parameters", "", parameter_checks, **args),
         exact_measure("D26/immutable_receiver", "/native_state", [eq("/receiverUnchanged", True)], **args)]
     for key in ("missing-weight", "missing-style-body"):
-        result.append(exact_measure("D26/" + key, result_path(key), [
-            truth_check("/omittedDigest", "/D26Omissions/" + key),
-            eq("/actualLocatorAbsent", True), eq("/requiredClosureRejected", True), nonzero("/omittedRawBytes")], **args))
+        root = result_path(key)
+        checks = [truth_check(root + "/omittedDigest", "/D26Omissions/" + key),
+            eq(root + "/actualLocatorAbsent", True), eq(root + "/requiredClosureRejected", True),
+            eq(root + "/omittedKind", 6), nonzero(root + "/omittedRawBytes")]
+        deletion_checks.extend(checks)
+        result.append(exact_measure("D26/" + key, "", checks, **args))
+    result.append(exact_measure("D26/owned_weight_deletion_rejected", "", deletion_checks, **args))
+    from .d26_visual_omission import CACHE_OUTPUT
+    physical = "/conventional/" + CACHE_OUTPUT
     result.append(exact_measure("D26/cache_deletion_survives", "", [
+        truth_check(physical + "/backend", "/D26PhoneCache/backend"),
+        truth_check(physical + "/caseNonce", "/D26PhoneCache/caseNonce"),
+        truth_check(physical + "/requestSha256", "/D26PhoneCache/requestSha256"),
+        eq(physical + "/processCachesDiscarded", True), eq(physical + "/persistentCacheRequired", False),
+        nonzero(physical + "/actualRemovedCache/bytes"), eq(physical + "/cold/actualOutput/mediaType", "image/png"),
+        relative_equal(physical + "/signedSource/revision", entry + "/revision"),
+        relative_equal(physical + "/signedSource/mechanism", weight + "/directMechanism"),
+        relative_equal(physical + "/built/actualOutput", physical + "/warm/actualOutput"),
+        relative_equal(physical + "/warm/actualOutput", physical + "/cold/actualOutput"),
+        *[nonzero(physical + "/" + phase + "/actualAcceleratorCalls") for phase in ("built", "warm", "cold")],
+        eq("/independentVisual/images/flat/extentMatches", True)], **args))
+    result.append(exact_measure("D26/optional_package_chunk_omission", "", [
         truth_check(result_path("missing-cache", "/omittedDigest"), "/D26Omissions/missing-cache"),
         eq(result_path("missing-cache", "/actualLocatorAbsent"), True),
         eq(result_path("missing-cache", "/requiredClosureUnchanged"), True),

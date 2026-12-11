@@ -311,7 +311,7 @@ def task_inputs(value):
     return {key: task_inputs(child) for key, child in value.items()}
 
 
-def compile_fitted_constructor(proposal, fitting):
+def compile_fitted_constructor(proposal, fitting, *, prepared=False):
     """Connect actual owned proposal intelligence to joint native correction."""
     invoke = lambda operation, inputs: {"op": "native.invoke", "request": R(operation=C(operation), revision=C("self"), inputs=inputs,
         seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
@@ -322,6 +322,8 @@ def compile_fitted_constructor(proposal, fitting):
         R(native=T(Q("eq", G(V("result"), "/state"), C("native-joint-role-obligations-satisfied")),
             Merge(G(V("result"), "/native"), R(jointRoleConstruction=R(result=V("result"), proposalReceipt=G(V("proposal"), "/receipt"),
                 fitReceipt=G(V("fitted"), "/receipt")))), C(None)), receiverModified=C(False)))
-    return Program(L([("proposal", source)], T(Q("eq", G(V("proposal"), "/result/native"), C(None)),
-        R(native=C(None), receiverModified=C(False)), result)))
+    fitted = T(Q("eq", G(V("proposal"), "/result/native"), C(None)), R(native=C(None), receiverModified=C(False)), result)
+    if prepared:
+        fitted = Merge(fitted, R(preparation=G(V("proposal"), "/result/preparation")))
+    return Program(L([("proposal", source)], fitted))
 

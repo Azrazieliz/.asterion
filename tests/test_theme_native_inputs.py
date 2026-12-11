@@ -125,6 +125,34 @@ class NativeThemeInputTests(unittest.TestCase):
         return Program(L([("source", source)], R(result=Call("measured-contact/solve", C({"native": {}}),
             R(namespace=G(V("source"), "/namespace"), revision=G(V("source"), "/revision"))))), functions)
 
+    def test_geometry_animation_theme_preserves_pinned_scene_and_does_not_repeat_the_solve(self):
+        # Exercise only projection of an authenticated predecessor and negative
+        # selectors. This is not a substitute for foreign K03 production.
+        from asterion.owned.visual_knowledge_native import production_theme_functions, production_theme_controls
+        slot,controls=production_theme_controls()
+        self.assertEqual((slot["requiredProfile"],slot["requiredOperation"]),("K03","theme.construct"))
+        self.assertEqual(controls["themeSelection"]["directRealizationChoices"],["conditioning"])
+        design={"parts":[{"id":"frame","width":2.5,"unit":"m"}]}
+        theme={"native":{"wind":[0.0,1.0,0.0]},"source":{"version":"autumn","revision":"r1"},
+               "constraints":{"hardValid":True},"retainedBindings":{"surface":"frame"}}
+        binding={"source":{"namespace":"owner","revision":"r1","operation":"theme.construct"},
+                 "selection":{"version":"autumn"},"base":design,"theme":theme}
+        plain={"nativeConstruction":design,"seed":5}
+        changed={"themeSource":binding["source"],"themeSelection":{"version":"spring"}}
+        selected=lambda request:Call("construction.resolve-theme",C(request),C(False),C(binding))
+        apply=lambda request,prior:Call("construction.themed-input",C(request),prior)
+        attempt=lambda body:{"op":"attempt","value":body}
+        result=self.invoke(Program(R(result=R(
+            noClip=apply(plain,Call("construction.resolve-theme",C(plain),C(True),C(None))),
+            retained=apply(plain,selected(plain)),
+            changed=attempt(selected(changed)),
+            swapped=attempt(apply({"nativeConstruction":{"width":9}},C(binding))))),
+            production_theme_functions()))
+        self.assertEqual(result["noClip"],plain)
+        self.assertEqual(result["retained"]["nativeConstruction"],{"base":design,"theme":theme})
+        self.assertFalse(result["changed"]["accepted"])
+        self.assertFalse(result["swapped"]["accepted"])
+
     def test_native_object_measurement_drives_actual_fitted_construction(self):
         result = self.invoke(self.native_construction())
         self.assertTrue(result["verification"]["hardValid"])

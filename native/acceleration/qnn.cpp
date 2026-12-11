@@ -294,5 +294,8 @@ std::unique_ptr<Driver,HostDelete<Driver>>qnn;
 int qnn_dispatch(const AstDispatchV1&r,AstReceiptV1&receipt){try{if(!qnn)qnn=make_host_unique<Driver>();auto lowered=lower_adjoint(r);return qnn->dispatch(lowered,receipt);}catch(const QFailure&e){std::strncpy(receipt.diagnostic,e.what(),sizeof(receipt.diagnostic)-1);return e.code;}}
 int qnn_cache_read(void*bytes,uint64_t capacity,uint64_t*written){return qnn?qnn->read(bytes,capacity,written):AST_UNAVAILABLE;}
 int qnn_cache_write(const void*bytes,uint64_t n){if(!qnn)qnn=make_host_unique<Driver>();if(qnn->current)return AST_UNAVAILABLE;return qnn->imported.replace(bytes,n);}
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+bool qnn_fixture_idle(){return !qnn||qnn->unsettled.expired();}
+#endif
 void qnn_trim(){if(qnn){qnn->imported.clear();qnn->evict();qnn->runtime.reset();}}
 }
