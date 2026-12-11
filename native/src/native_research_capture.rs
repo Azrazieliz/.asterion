@@ -195,6 +195,14 @@ fn exact_handle(value:&Value)->Value{
 fn same_resource(a:&Value,b:&Value)->bool{
     a.is_object()&&b.is_object()&&["namespace","revision","object"].iter().all(|key|a[*key]==b[*key]&&!a[*key].is_null())
 }
+fn live_retained_handle(source:&Value,now:u64,generation:u64)->bool{
+    let handle=&source["resource"];
+    source["notBefore"].as_u64().is_some_and(|value|value<=now)&&
+        source["expires"].as_u64().is_some_and(|value|value>now)&&
+        handle["generation"].as_u64()==Some(generation)&&
+        handle["lease"].as_str().is_some_and(|value|!value.is_empty())&&
+        handle["lease_epoch"].as_u64().is_some()
+}
 fn live_source(expiry:u64)->Result<()>{
     if std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()>=expiry{
         return Err("E_REVOKED: current original research grant expired".into());
@@ -337,7 +345,8 @@ impl NativeSession{
         Ok(())
     }
     pub(super) fn research_capture_requirements(&self,s:&Value,b:&mut Budget<'_>)->Result<Value>{
-        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let generation=self.leases.lock().map_err(|_|"E_INTERNAL: original research handle registry")?.generation();
         let mut required=Vec::new();
         if let Some(plans)=s["capturePlans"].as_object(){
             for(key,plan)in plans{
@@ -349,8 +358,21 @@ impl NativeSession{
                 let configuration=self.task_runtime.as_ref().and_then(|v|v.get("research"));
                 let construction_needed=configuration.is_some_and(|c|construction_authorized(c,s,plan))&&
                     source["constructionGrantExpires"].as_u64().is_none_or(|n|n<=now);
-                let live=!construction_needed&&source["expires"].as_u64().is_some_and(|v|v>now)&&handle["namespace"].as_str().zip(handle["revision"].as_str())
-                    .is_some_and(|(namespace,revision)|self.source_at(namespace,revision).is_ok());
+                // A still-mounted original is not necessarily usable:
+                // native revocation or releasing an unrelated input fences
+                // all previous application handles. Announce the existing
+                // signed restore rather than stalling in the next consumer.
+                let live=!construction_needed&&live_retained_handle(source,now,generation)&&
+                    handle["namespace"].as_str().zip(handle["revision"].as_str())
+                        .is_some_and(|(namespace,revision)|self.source_at(namespace,revision).is_ok());
+                let live=if live{
+                    let lease=operative::field(handle,"lease")?;
+                    let book=self.leases.lock().map_err(|_|"E_INTERNAL: original research handle registry")?;
+                    // Input registration installs signed clip authority before
+                    // the first query lazily admits it into the lease book.
+                    // An unqueried grant is not the same as a revoked grant.
+                    !book.usage(lease).is_ok_and(|report|report["revoked"]==true)
+                }else{false};
                 if !live{required.push(json!({"key":key,"pin":plan["pin"],"action":plan["action"],"restore":accepted,
                     "nativeIdentity":plan["identity"],"previousResource":handle}));}
             }
@@ -551,6 +573,19 @@ impl NativeSession{
 #[cfg(test)]
 mod future_capture_fixtures{
     use super::*;
+    #[test]fn unrelated_native_lease_change_reopens_retained_research_source_frontier(){
+        let mut book=operative::leases::LeaseBook::default();
+        let source=json!({"notBefore":20,"expires":40,"resource":{"namespace":"unchanged-owner",
+            "revision":"unchanged-revision","lease":"exact-signed-original","lease_epoch":0,"generation":0}});
+        assert!(live_retained_handle(&source,30,book.generation()));
+        book.invalidate_handles().unwrap();
+        assert!(!live_retained_handle(&source,30,book.generation()));
+        let mut restored=source.clone();
+        restored["resource"]["generation"]=json!(book.generation());
+        assert!(live_retained_handle(&restored,30,book.generation()));
+        assert!(!live_retained_handle(&restored,40,book.generation()));
+        assert!(!live_retained_handle(&restored,19,book.generation()));
+    }
     #[test]fn nexus_structured_location_is_not_independent_work_lineage(){
         let mut pin=json!({"contract":"asterion.nexus-corpus/1","sourceGroups":[
             {"collectionId":"collection","kind":"registry-all","sourceIdentity":"location"}]});

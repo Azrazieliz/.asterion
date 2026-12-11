@@ -14,6 +14,8 @@ use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},path::{Path,Pa
 #[path="tasks_vfs.rs"]mod bounded_store;
 #[path="tasks_stream.rs"]mod stream;
 #[path="tasks_collection.rs"]mod collection;
+#[path="tasks_live_projection.rs"]mod live_projection;
+#[path="tasks_projection_transition.rs"]mod projection_transition;
 pub use stream::StreamedOutput;
 pub(crate) use stream::{TaskOutputWriter,HistoricalBuffer};
 pub(crate) use collection::{CollectionLock,HOST_COLLECTION_PROTOCOL};
@@ -408,6 +410,11 @@ impl Journal{
                 CREATE TABLE IF NOT EXISTS calls(key TEXT PRIMARY KEY,scope TEXT NOT NULL,record TEXT NOT NULL) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS call_observations(key TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(key,record)) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS call_conflicts(key TEXT NOT NULL,prior TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(key,prior,record)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS live_projection_calls(key TEXT PRIMARY KEY,owner_file TEXT NOT NULL,target TEXT NOT NULL,record TEXT NOT NULL) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS live_projection_targets ON live_projection_calls(owner_file,target,key);
+                CREATE TABLE IF NOT EXISTS live_projection_observations(key TEXT PRIMARY KEY,record TEXT NOT NULL) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS live_projection_conflicts(key TEXT PRIMARY KEY,original TEXT NOT NULL,record TEXT NOT NULL) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS live_projection_transitions(transition TEXT PRIMARY KEY,record TEXT NOT NULL) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY,task TEXT NOT NULL,record TEXT NOT NULL);
                 INSERT OR IGNORE INTO meta(key,value) VALUES('schema','asterion.task-journal/1');
                 INSERT OR IGNORE INTO statistics(key,value) VALUES('bytes',0),('tasks',0),('next_ordinal',0);")?;

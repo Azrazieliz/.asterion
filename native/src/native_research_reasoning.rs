@@ -95,6 +95,22 @@ fn portrait_reference<'a>(edge:&Edge<'a>)->Option<(&'a str,Option<&'a str>)>{
     }else{(value,None)};
     if exact_digest(locator)||locator.starts_with("https://")||locator.starts_with("http://"){Some((locator,mask))}else{None}
 }
+fn attributed_portrait_hit(references:&BTreeSet<&str>,locator:&str,hit:&Value)->bool{
+    if references.contains(locator){return true;}
+    let pin=&hit["originalPin"];
+    // Only the exact digest already declared by the ordinary pinned source
+    // formats can prioritize a digest-based attribution. The capture still
+    // validates this pin against the actual signed source rights and bytes.
+    let digest=match (pin["contract"].as_str(),pin["sourceKind"].as_str()){
+        (Some("asterion.nexus-corpus/1"),Some("NEXUS"))=>pin["originalSha256"].as_str(),
+        (Some("asterion.web-original/1"),Some("HTTPS-PINNED"))=>pin["remoteSha256"].as_str(),
+        _=>None,
+    };
+    digest.is_some_and(|value|exact_digest(value)&&references.contains(value))
+}
+fn eligible_portrait_hit(attributed:bool,tried_anywhere:bool,tried_for_goal:bool)->bool{
+    !tried_for_goal&&(!tried_anywhere||attributed)
+}
 fn same_attributed_identity(member:&Edge<'_>,portrait:&Edge<'_>)->bool{
     // Cross-source co-reference is established only by an exact pinned
     // identity. Unpinned references must bind the same original mention.
@@ -394,6 +410,9 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     let acquired=rows(&input["acquired"],4096)?;
     let mut attempts=BTreeMap::<&str,usize>::new();
     let mut tried=BTreeSet::<&str>::new();
+    let portrait_goals=goals.iter().filter(|goal|goal["role"]=="portrait"&&goal["kind"]=="image")
+        .filter_map(|goal|goal["key"].as_str()).collect::<BTreeSet<_>>();
+    let mut portrait_tried=BTreeSet::<(&str,&str)>::new();
     let mut continued=BTreeSet::<(&str,&str)>::new();
     let mut pages=BTreeMap::<&str,Vec<&Value>>::new();
     let mut reuse=BTreeMap::<&str,usize>::new();
@@ -403,17 +422,28 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             *attempts.entry(goal).or_default()+=1;
             if row["kind"]=="discover"{if let Some(previous)=row["previousDiscoveryPin"].as_str(){continued.insert((goal,previous));}}
         }
-        if row["kind"]=="acquire"{if let Some(locator)=row["locator"].as_str(){tried.insert(locator);}}
+        if row["kind"]=="acquire"{if let Some(locator)=row["locator"].as_str(){
+            tried.insert(locator);
+            if let Some(goal)=row["goal"].as_str().filter(|goal|portrait_goals.contains(goal)){
+                portrait_tried.insert((goal,locator));
+            }
+        }}
     }
     for row in acquired{
         b.branch()?;
-        if let Some(locator)=row["locator"].as_str(){tried.insert(locator);}
+        if let Some(locator)=row["locator"].as_str(){
+            tried.insert(locator);
+            if let Some(goal)=row["goal"].as_str().filter(|goal|portrait_goals.contains(goal)){
+                portrait_tried.insert((goal,locator));
+            }
+        }
         if let Some(group)=row["sourceGroup"].as_str(){*reuse.entry(group).or_default()+=1;}
     }
     for row in discoveries{
         b.branch()?;
         if let Some(goal)=row["goal"].as_str(){pages.entry(goal).or_default().push(row);}
     }
+    drop(portrait_goals);
     let mut next=Value::Null;
     // Search metadata only guides retrieval, never contributes a source claim.
     goals.sort_by_key(|goal|attempts.get(goal["key"].as_str().unwrap_or("")).copied().unwrap_or(0));
@@ -436,11 +466,14 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                 for hit in rows(&page["hits"],maximum_hits)?{
                     b.charge(1,0)?;
                     let Some(locator)=label(&hit["locator"])else{continue;};
-                    if tried.contains(locator){continue;}
+                    let attributed=attributed_portrait_hit(&exact_refs,locator,hit);
+                    // An exact separately attributed group original may answer
+                    // two Character goals. Never retry its same goal, or
+                    // repeat a generic hit merely because its name appears.
+                    if !eligible_portrait_hit(attributed,tried.contains(locator),portrait_tried.contains(&(key,locator))){continue;}
                     let metadata=normalize(&format!("{} {}",hit["title"].as_str().unwrap_or(""),hit["snippet"].as_str().unwrap_or("")));
                     let relevance=subject_tokens.iter().filter(|token|metadata.contains(**token)).count();
                     let group=hit["sourceGroup"].as_str().unwrap_or("");
-                    let attributed=exact_refs.contains(locator);
                     let rank=(attributed,relevance,std::cmp::Reverse(reuse.get(group).copied().unwrap_or(0)),std::cmp::Reverse(locator));
                     if best.as_ref().is_none_or(|(current,_,_)|rank>*current){best=Some((rank,hit,*page));}
                 }
@@ -478,4 +511,23 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         "sourceAssertions":series.into_values().collect::<Vec<_>>(),"unresolved":unresolved,
         "inferredConclusions":evidence["inferredConclusions"],"canonicalWrite":false,"ownerAuthorized":false});
     super::value_bytes(&result,b.limits.memory_bytes,0)?;Ok(result)
+}
+
+#[cfg(test)]
+mod future_research_exact_shared_portrait{
+    use super::*;
+    #[test]fn second_candidate_can_select_only_an_exact_separately_attributed_group_original(){
+        let digest="7".repeat(64);
+        let references=BTreeSet::from([digest.as_str()]);
+        let locator="nexus://exact-group-original";
+        let exact=json!({"originalPin":{"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS",
+            "originalSha256":digest}});
+        let attributed=attributed_portrait_hit(&references,locator,&exact);
+        assert!(attributed);
+        assert!(eligible_portrait_hit(attributed,true,false));
+        assert!(!eligible_portrait_hit(attributed,true,true));
+        let metadata_only=json!({"title":digest,"originalPin":{"originalSha256":digest}});
+        assert!(!attributed_portrait_hit(&references,locator,&metadata_only));
+        assert!(!eligible_portrait_hit(false,true,false));
+    }
 }

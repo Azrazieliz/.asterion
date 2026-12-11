@@ -305,6 +305,11 @@ async function rasterCorrection(card,item,capability,box,expanded){
   if(capability.namespace!==pin.namespace||capability.revision!==pin.revision||capability.object!==card.id||
      !Number.isSafeInteger(width)||width<=0||!Number.isSafeInteger(height)||height<=0||
      typeof resource!=="string"||resource!==item.resource)throw Error("The displayed image does not bind the exact native correction result.");
+  const raw=capability.rawBaseline;
+  if(!sameRasterArtifact(raw,raw)||raw.replacement!=="not-authorized"||raw.object!==card.id||
+     raw.namespace!==pin.namespace||raw.revision!==pin.revision||raw.resource!==resource)
+    throw new Error("The native correction did not offer this exact retained original.");
+  const cohort=rasterCohortFor(box,raw);
   const dialog=el("dialog"),panel=el("div",null,"card-body"),image=el("img"),stage=el("div",null,"media"),circle=el("div"),
     note=el("p","Reading the retained source image…","caption");
   note.setAttribute("role","status");stage.style.position="relative";stage.style.overflow="hidden";
@@ -351,21 +356,27 @@ async function rasterCorrection(card,item,capability,box,expanded){
   const apply=button("Correct selected region",async ()=>{
     if(busy||!ready)return;const point=readPoint(),radiusPixels=readRadius(),requested=instruction.value.trim(),choice=capability.choices[Number(producer.value)];
     if(!point||!requested||!choice){note.textContent="Select a valid image column and row, then specify the change.";return;}
+    if(cohort.candidates.size>=MAX_WEB_RASTER_ALTERNATIVES){
+      note.textContent="This original already has six retained alternatives in the active view. Review those before opening a fresh comparison.";return;
+    }
     const feature=featureSupported()?acquiredFeature.value.trim():"";
     if(new TextEncoder().encode(feature).length>128){note.textContent="Use a shorter feature name.";return;}
     busy=true;refresh();
     try{const result=await rpc("nativeResultCorrection",{...pin,operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
       point,radius:radiusPixels,instruction:requested,...(feature?{acquiredFeature:feature}:{}),
       ...(choice.supportsPreserveSourceAlpha===true?{preserveSourceAlpha:preserveTransparency.checked}:{})}),receipt=result.correction;
-      if(receipt?.source!==card.id||receipt.resource!==resource||receipt.point?.length!==2||
-         receipt.point[0]!==point[0]||receipt.point[1]!==point[1]||receipt.radius!==radiusPixels||receipt.canonicalPublication!==false||
+      if(!exactRasterCorrectionBaseline(receipt)||!sameRasterArtifact(capability.rawBaseline,receipt.rawBaseline)||
+         receipt.source!==card.id||receipt.resource!==resource||receipt.point?.length!==2||
+         receipt.point[0]!==point[0]||receipt.point[1]!==point[1]||receipt.radius!==radiusPixels||
          (feature&&(receipt.localization!=="acquired-feature"||receipt.acquiredFeature!==feature)))
         throw Error("The returned native correction does not bind the selected source and region.");
-      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected candidate"));
+      const durable=result.protocol==="asterion.action-task/1"&&typeof result.task?.id==="string"&&result.task.id.length>0;
+      if(durable!==(choice.execution==="task")||receipt.scope!==(durable?"native-sparse-image-region-correction":"raster-samples"))
+        throw new Error("The returned correction does not match the enrolled execution path.");
+      close();const comparison=el("section",null,"operation-result");
       box.append(comparison);
-      if(result.protocol==="asterion.action-task/1"&&result.task?.id)await durableTask(result,comparison,card,expanded,true);
-      else if(choice.execution==="task")throw new Error("No actual durable correction task was admitted.");
-      else await operationOutputs(result,comparison,card,expanded);
+      if(durable)await durableTask(result,comparison,card,expanded,true,null,cohort);
+      else await operationOutputs(result,comparison,card,expanded,cohort);
     }catch(problem){busy=false;refresh();error(problem);}
   },"primary");
   const refresh=()=>{
@@ -2140,7 +2151,7 @@ function producerInputs(offer, task) {
   }
   return result;
 }
-async function durableTask(result, box, owner, expanded, automaticallyRun = true, comparisonOriginal = null) {
+async function durableTask(result, box, owner, expanded, automaticallyRun = true, comparisonOriginal = null, rasterCohort = null) {
   const id = result.task?.id; if (!id) throw new Error("The scheduler returned no actual task identity.");
   const section = el("section", null, "native-task"), heading = el("h3", "Retained production task"),
     stateText = el("p", null, "caption"), detail = el("p", null, "copy"), controls = el("div", null, "actions"), output = el("div", null, "operation-result"), pin = nativePin(owner);
@@ -2155,7 +2166,7 @@ async function durableTask(result, box, owner, expanded, automaticallyRun = true
     pause.disabled = !running && !["queued", "running"].includes(task.status); cancel.disabled = ["completed", "cancelled", "invalidated"].includes(task.status);
     if (task.status === "completed" && renderedCheckpoint !== task.checkpoint) {
       const restored = await request("result"); if (!live) return; output.replaceChildren();
-      const rendered = await operationOutputs(restored, output, owner, expanded); if (!rendered) output.append(valueView(restored));
+      const rendered = await operationOutputs(restored, output, owner, expanded, rasterCohort); if (!rendered) output.append(valueView(restored));
       if(comparisonOriginal&&restored.reinspection?.scope==="same-native-evidence-reinspection"){
         const originals=(comparisonOriginal.outputs||[]).filter(row=>row.object),alternatives=(restored.outputs||[]).filter(row=>row.object);
         for(const row of originals)output.append(button("Verify protected reinspection comparison",async()=>{const original=await resolveCard(row,owner);await protectedRecognitionReview(original,alternatives,0);}));
@@ -2177,7 +2188,7 @@ async function durableTask(result, box, owner, expanded, automaticallyRun = true
             const submitted=await request("variation");
             if(submitted.protocol!=="asterion.action-task/1"||!submitted.task?.id)throw new Error("No actual variation task was admitted.");
             // Preserve the original output alongside the new durable task.
-            await durableTask(submitted,box,owner,expanded,true);
+            await durableTask(submitted,box,owner,expanded,true,null,rasterCohort);
           }finally{if(live)node.disabled=false;}
         }));
       }
@@ -2332,10 +2343,199 @@ function retainedConsumption(value, owner, expanded) {
   return box;
 }
 
-async function operationOutputs(result, box, owner, expanded) {
+function sameRasterIdentity(left,right) {
+  return Boolean(left&&right&&["namespace","revision","object"].every(key=>typeof left[key]==="string"&&left[key]&&left[key]===right[key]));
+}
+function sameRasterArtifact(left,right) {
+  return sameRasterIdentity(left,right)&&["construction","resource","sha256"].every(key=>typeof left[key]==="string"&&left[key]&&left[key]===right[key]);
+}
+function exactRasterCorrectionBaseline(correction) {
+  const scope=correction?.scope, outside=correction?.outsideRegion, raw=correction?.rawBaseline;
+  const exactScope=scope==="native-sparse-image-region-correction"&&outside==="protected-exact-source-samples"||
+    scope==="raster-samples"&&outside==="protected-decoded-source-samples";
+  if(!exactScope||correction.canonicalPublication!==false||!sameRasterIdentity(raw,raw)||raw.replacement!=="not-authorized"||
+    typeof raw.sha256!=="string"||!/^[0-9a-f]{64}$/.test(raw.sha256)||typeof raw.resource!=="string"||!raw.resource||typeof raw.construction!=="string"||!raw.construction||
+    raw.object!==correction.source||raw.construction!==correction.construction||raw.resource!==correction.resource)return null;
+  return raw;
+}
+const MAX_WEB_RASTER_ALTERNATIVES=6;
+const webRasterCohorts=new WeakMap();
+function rasterCohortFor(box,raw) {
+  const prior=webRasterCohorts.get(box);
+  if(prior&&sameRasterArtifact(prior.raw,raw))return prior;
+  const cohort={raw,candidates:new Map(),retireReview:null};
+  webRasterCohorts.set(box,cohort);
+  return cohort;
+}
+
+async function retainedRasterComparison(result,box,owner,expanded,suppliedCohort=null) {
+  const raw=exactRasterCorrectionBaseline(result.correction), pin=nativePin(owner);
+  if(!raw||pin.hostView||pin.outputView||raw.namespace!==pin.namespace||raw.revision!==pin.revision||
+    raw.namespace!==state.file.namespace||raw.revision!==state.file.revision||
+    suppliedCohort&&!sameRasterArtifact(suppliedCohort.raw,raw))
+      throw new Error("The correction does not name this view's exact immutable original.");
+  const output=result.outputs?.length===1?result.outputs[0]:null;
+  if(!output||!sameRasterIdentity(output,output)||sameRasterIdentity(raw,output)||output.namespace!==raw.namespace||
+    output.revision!==raw.revision||output.hostView===true||output.outputView===true)
+      throw new Error("No distinct local retained correction candidate was returned.");
+  if(result.previousResult&&!result.previousResult.outputs?.some(member=>sameRasterIdentity(raw,member)))
+      throw new Error("The recovered original differs from the native correction baseline.");
+
+  const panel=el("section",null,"detail-section"), statusLine=el("p","Original is the default. No verified independent restoration review yet.","caption"),
+    main=el("figure"), primary=el("img"), mainCaption=el("figcaption"),
+    peer=el("figure"), secondary=el("img"), peerCaption=el("figcaption"), controls=el("div",null,"actions");
+  for(const image of [primary,secondary]){
+    image.className="media";
+    image.onerror=()=>{if(panel.isConnected)statusLine.textContent="The exact retained PNG could not be read.";};
+  }
+  statusLine.setAttribute("role","status");statusLine.setAttribute("aria-live","polite");
+  main.append(primary,mainCaption);peer.append(secondary,peerCaption);peer.hidden=true;
+  panel.append(el("h3","Retained restoration comparison"),statusLine,controls,main,peer);box.append(panel);
+  const localPin={namespace:raw.namespace,revision:raw.revision,expected:raw.revision,object:raw.object};
+  const sourceURL=member=>mediaURL({...member,mime:"image/png"},{handle:localPin});
+  let chosen=null,selected=raw,manual=false,verified=false,verifiedWinner=null,retired=false;
+  const title=member=>sameRasterIdentity(raw,member)?"Exact original · unchanged":
+    sameRasterIdentity(verifiedWinner,member)?"Independently selected correction":"Retained correction candidate · not independently selected";
+  const setImage=(image,caption,member)=>{const src=sourceURL(member);if(image.getAttribute("src")!==src)image.setAttribute("src",src);
+    image.alt=title(member);caption.textContent=image.alt;};
+  const paint=()=>{setImage(primary,mainCaption,selected);if(chosen&&!peer.hidden)setImage(secondary,peerCaption,sameRasterIdentity(raw,selected)?chosen:raw);};
+  paint();
+  const controller=new AbortController();
+  retain(()=>controller.abort(),expanded,owner?.viewScope);
+  const alive=()=>!controller.signal.aborted&&state.file?.namespace===raw.namespace&&state.file?.revision===raw.revision;
+  const activeReview=()=>panel.isConnected&&alive()&&!retired;
+  const request=(operation,extra={},signal=controller.signal)=>rpc("nativeResultCorrection",{...localPin,operation,...extra},signal);
+  const cohort=suppliedCohort&&
+    (suppliedCohort.candidates.size<MAX_WEB_RASTER_ALTERNATIVES||suppliedCohort.candidates.has(output.object))?
+      suppliedCohort:{raw,candidates:new Map(),retireReview:null};
+  let roster;
+  try{
+    const response=await request("prepareIndependentComparison",{candidateObject:output.object});
+    if(!alive())return;
+    if(response.schema!=="asterion.retained-raster-refinement-comparison/1"||response.canonicalPublication!==false||
+      response.candidatePromoted!==false||!sameRasterArtifact(raw,response.rawBaseline)||
+      response.rawBaseline.replacement!=="not-authorized"||!sameRasterIdentity(output,response.candidate)||
+      !sameRasterArtifact(response.candidate,response.candidate)||!/^[0-9a-f]{64}$/.test(response.candidate.sha256)||
+      response.candidate.resource===raw.resource||response.candidate.construction===raw.construction)
+        throw new Error("The native comparison did not reopen this exact retained pair.");
+    chosen=response.candidate;
+    const existing=cohort.candidates.get(chosen.object);
+    if(existing&&!sameRasterArtifact(existing,chosen))throw new Error("A retained alternative changed artifact.");
+    // The full cohort is fixed at native pair admission. A simultaneous task
+    // can fill the sixth slot while this candidate was being reopened.
+    if(!existing&&cohort.candidates.size>=MAX_WEB_RASTER_ALTERNATIVES){
+      roster=new Map([[chosen.object,chosen]]);
+    }else{
+      cohort.candidates.set(chosen.object,chosen);
+      roster=new Map(cohort.candidates);
+    }
+  }catch(problem){
+    if(alive())statusLine.textContent="Exact independent comparison is unavailable. The original remains displayed.";
+    return;
+  }
+  const enrolled=cohort.candidates.has(chosen.object), ranking=roster.size>1;
+  statusLine.textContent=ranking?"Original is the default. "+roster.size+" retained alternatives await independent comparison.":
+    suppliedCohort&&(!enrolled||cohort!==suppliedCohort)?"The previous cohort is full. This exact pair is separate; its original remains the default.":
+    "Original is the default. No verified independent restoration review yet.";
+
+  const picker=el("select");picker.setAttribute("aria-label","Exact retained restoration alternatives");picker.hidden=!ranking;
+  for(const member of roster.values()){
+    const option=el("option","Restoration "+member.sha256.slice(0,12)+" · "+member.object.slice(-10));
+    option.value=member.object;picker.append(option);
+  }
+  picker.value=chosen.object;
+  const original=button("Show exact original",()=>{manual=true;selected=raw;paint();});
+  const candidate=button("Inspect retained candidate",()=>{manual=true;selected=chosen;paint();});
+  const sideBySide=button("Compare both images",node=>{peer.hidden=!peer.hidden;node.textContent=peer.hidden?"Compare both images":"Hide second image";paint();});
+  picker.onchange=()=>{const member=roster.get(picker.value);if(!member)return;manual=true;chosen=member;
+    if(!sameRasterIdentity(raw,selected))selected=member;paint();};
+  controls.append(picker,original,candidate,sideBySide);
+  const readout=el("details",null,"native-details");
+  readout.append(el("summary","Exact retained review roster"),el("pre",JSON.stringify({rawBaseline:raw,candidates:[...roster.values()]},null,2)));
+  panel.append(readout,retainedConsumption(output,owner,expanded));
+
+  // The reviewer generates and signs this file independently. This view
+  // forwards only one bounded envelope over its exact retained roster.
+  const label=el("label",ranking?"Apply signed independent cohort review":"Apply signed independent review"),file=el("input");
+  file.type="file";file.accept=".json,application/json";label.append(file);controls.append(label);
+  let reviewRequest=null;
+  retain(()=>reviewRequest?.abort(),expanded,owner?.viewScope);
+  if(enrolled){
+    cohort.retireReview?.();
+    cohort.retireReview=()=>{
+      retired=true;file.disabled=true;reviewRequest?.abort();
+      verifiedWinner=null;if(!manual)selected=raw;
+      paint();statusLine.textContent="A newer comparison is open for this original. This view remains available for manual inspection.";
+    };
+  }
+  file.onchange=async()=>{
+    const chosenFile=file.files?.[0];file.value="";
+    if(!chosenFile||!activeReview())return;
+    file.disabled=true;
+    try{
+      if(chosenFile.size<2||chosenFile.size>(ranking?98304:24576))throw new Error("Invalid signed review size.");
+      const offered=JSON.parse(await chosenFile.text());
+      if(!activeReview())return;
+      const operation=ranking?"selectIndependentRefinementSet":"selectIndependentRefinement";
+      if(offered?.method!=="nativeResultCorrection"||offered.operation!==operation||
+        !sameRasterIdentity(raw,offered)||!offered.refinementPolicy)
+          throw new Error("This signed review names a different retained comparison.");
+      const fields={refinementPolicy:offered.refinementPolicy,updateViewSelection:false};
+      if(ranking){
+        if(!Array.isArray(offered.refinementCandidates)||offered.refinementCandidates.length!==roster.size)
+          throw new Error("Signed evidence is required for every retained alternative.");
+        const seen=new Set();
+        fields.refinementCandidates=offered.refinementCandidates.map(row=>{
+          const object=row?.candidateObject;
+          if(!roster.has(object)||seen.has(object)||!row.refinementReview)
+            throw new Error("A signed alternative is outside the visible retained roster.");
+          seen.add(object);return {candidateObject:object,refinementReview:row.refinementReview};
+        });
+      }else{
+        const object=roster.keys().next().value;
+        if(offered.candidateObject!==object||!offered.refinementReview)
+          throw new Error("This signed review names a different retained alternative.");
+        fields.candidateObject=object;fields.refinementReview=offered.refinementReview;
+      }
+      reviewRequest=new AbortController();
+      const review=await request(operation,fields,reviewRequest.signal);
+      if(!activeReview())return;
+      const schema=ranking?"asterion.retained-raster-refinement-set-selection/1":"asterion.retained-raster-refinement-selection/1";
+      if(review.schema!==schema||review.canonicalPublication!==false||typeof review.candidateSelected!=="boolean"||
+        !sameRasterArtifact(raw,review.rawBaseline)||review.rawBaseline.replacement!=="not-authorized")
+          throw new Error("The native signed comparison returned different original authority.");
+      const admitted=new Set(),reviewed=new Set();
+      const alternatives=ranking?review.alternatives:[{candidate:review.candidate,individuallyAdmissible:review.candidateSelected}];
+      if(!Array.isArray(alternatives)||alternatives.length!==roster.size)throw new Error("The verified ranking is incomplete.");
+      for(const row of alternatives){
+        const object=row?.candidate?.object;
+        if(reviewed.has(object)||!sameRasterArtifact(roster.get(object),row?.candidate)||typeof row.individuallyAdmissible!=="boolean")
+          throw new Error("The verified ranking substituted a retained candidate.");
+        reviewed.add(object);if(row.individuallyAdmissible)admitted.add(object);
+      }
+      const won=review.candidateSelected, expected=won?roster.get(review.selected?.object):raw;
+      const tied=ranking&&review.reason==="tied-best-immutable-raw-fallback"&&admitted.size>=2;
+      if((won?review.reason!==(ranking?"unique-best-measured-fidelity":"strict-measured-fidelity-improvement")||!admitted.has(expected?.object):
+        !tied&&(review.reason!=="immutable-raw-fallback"||admitted.size!==0))||
+        !sameRasterArtifact(expected,review.selected)||!sameRasterIdentity(expected,review.selection))
+          throw new Error("The native signed comparison did not select the original or an exact independently admitted alternative.");
+      verified=true;verifiedWinner=won?expected:null;
+      if(!manual)selected=expected;
+      paint();statusLine.textContent=won?(ranking?"Independent comparison selected the uniquely best measured restoration. Original retained.":
+        "Independent comparison verified restoration improvement. Original retained."):tied?
+        "Best measured alternatives tied. Original remains the default.":
+        "No restoration met the independent comparison criteria. Original retained.";
+    }catch(problem){
+      if(activeReview())statusLine.textContent=verified?
+        "That review did not verify; the previous verified comparison is unchanged.":
+        "The independent review could not be verified. The original remains the default.";
+    }finally{if(activeReview())file.disabled=false;}
+  };
+}
+async function operationOutputs(result, box, owner, expanded, rasterCohort = null) {
   if (result.protocol === "asterion.native-collection/1") { await durableCollection(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
-  if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded); return 1; }
+  if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded, true, null, rasterCohort); return 1; }
   let count = 0;
   if(result.recognitionCorrection){
     const correction=result.recognitionCorrection,report=el("section",null,"detail-section");
@@ -2349,14 +2549,16 @@ async function operationOutputs(result, box, owner, expanded) {
   if(result.spatialCorrectionEvidence){
     const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned spatial correction verification"),valueView(result.spatialCorrectionEvidence));box.append(evidence);
   }
-  for (const value of result.outputs || []) {
+  const rasterComparison=["native-sparse-image-region-correction","raster-samples"].includes(result.correction?.scope);
+  if(rasterComparison){await retainedRasterComparison(result,box,owner,expanded,rasterCohort);count++;}
+  if(!rasterComparison) for (const value of result.outputs || []) {
     if (value.production) { const section = el("section", null, "native-population-result"); section.append(el("h3", `Candidate ${Number(value.index) + 1}`));
       const retained=(result.methodologyCandidates||[]).find(handle=>handle.index===value.index);
       if(retained)section.append(retainedMethodologyInspection(retained,owner,expanded));
       count += await operationOutputs(value.production, section, owner, expanded); box.append(section);
     } else { const card=await resolveCard(value,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));if(value.object)box.append(retainedConsumption(value,owner,expanded));count++; }
   }
-  if (!result.outputs?.length && result.objects?.length) for (const object of result.objects) {
+  if (!rasterComparison && !result.outputs?.length && result.objects?.length) for (const object of result.objects) {
     if (object.namespace && object.revision && object.object) { const card=await resolveCard(object,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded),retainedConsumption(object,owner,expanded));count++; }
   }
   const saveOffer = result.nativeSceneSaveOffer;

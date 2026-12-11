@@ -499,6 +499,13 @@ def full_file_program(namespace, plan, operations):
     rows = {}
     for name, kind in zip(groups[:3], ("Object", "Assertion", "Relation")):
         rows[name] = map_(get(proposal, "/" + name), "row", call("closure.record", var("row"), const(kind), var("ids")))
+    preview_key="creator-private-editable-body-preview"
+    preview_field="creatorEditableBodyPreview"
+    preview_result=var("creator_editable_attachment")
+    preview_body=var("creator_editable_body")
+    preview_mesh=get(preview_body,"/asset")
+    preview_state=const("unaccepted-editable-native-body-preview")
+    preview_digest=lambda value:{"op":"digest","domain":"K01-creator-private-editable-preview/v1","value":value}
     values = [
         ("target_namespace", get(inputs, "/objective/namespace")),
         ("retained_voice",call("closure.retained-voice")),
@@ -686,6 +693,32 @@ def full_file_program(namespace, plan, operations):
                                 rigCatalogDigest=get(var("metric_scene"),"/actualRigCatalogDigest"),
                                 requiresExactClippedRevision=const(True)),const(None))))))))),
                 "retain-exact-K01-metric-acquisition-without-replacing-other-exports"),proposal))] if derivative=="K01" else []),
+        *([("creator_preview_authority",require(and_(
+                compare("eq",get(proposal,"/data/"+preview_field,None),const(None)),
+                all_(get(proposal,"/objects"),"candidate_object",compare("ne",get(var("candidate_object"),"/key"),const(preview_key)))),
+                const(True),"only-real-K01-fit-may-install-its-diagnostic-editable-body-preview")),
+            ("creator_editable_attachment",get(var("metric_frozen_candidate"),"/hiddenEditableBodyAttachment",None)),
+            ("creator_editable_body",get(preview_result,"/completion/diagnostics/independentBodyCompletionCandidate/editableBody",None)),
+            ("proposal",branch(compare("eq",get(preview_result,"/state",None),const("editable-hidden-body-attachment-unaccepted")),
+                require(and_(
+                    compare("eq",get(preview_body,"/state"),const("editable-original-bound-inferred-native-body")),
+                    compare("eq",get(preview_body,"/canonicalMutation"),const(False)),
+                    compare("eq",get(preview_body,"/claimsWholeBodyCoverage"),const(False)),
+                    compare("eq",get(preview_mesh,"/space"),const("world")),compare("eq",get(preview_mesh,"/lengthUnit"),const("m")),
+                    compare("gt",length(get(preview_mesh,"/components")),const(0))),
+                    merge(proposal,record(objects=concat(get(proposal,"/objects"),array(record(
+                        key=const(preview_key),type=const("native:representation"),payload=preview_mesh))),
+                        data=merge(get(proposal,"/data"),record(**{preview_field:record(
+                            schema=const("asterion.creator-private-editable-body-preview/1"),state=preview_state,
+                            object=record(nativeRef=const(preview_key)),meshDigest=preview_digest(preview_mesh),
+                            editableBodyDigest=get(preview_body,"/editableDigest"),
+                            measuredCompositionDigest=get(preview_result,"/measuredCompositionDigest"),
+                            bindingGeometryDigest=get(preview_body,"/bindingGeometryDigest"),
+                            attachmentCorrespondenceDigest=get(preview_body,"/attachmentCorrespondenceDigest"),
+                            officialCharacterRepresentation=const(False),canonicalMutation=const(False),
+                            empiricalAcceptance=const(False))})))),
+                    "editable-preview-must-be-the-actual-partial-original-bound-native-body"),
+                proposal))] if derivative=="K01" else []),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
         ("induction_catalog",call("closure.induction-catalog")),
         ("induction_coverage",require(all_(var("induction_catalog"),"observed",

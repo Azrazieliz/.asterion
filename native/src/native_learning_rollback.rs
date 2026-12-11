@@ -33,6 +33,9 @@ pub(super) fn restore(session:&mut NativeSession,work:&Work,configuration:&Value
         state["review"]["review"]["body"]["decision"]["status"]!="eligible_for_authorized_atomic_promotion"{
         return Err("E_EVIDENCE: exact previously authorized learned publication is required".into());
     }
+    let projection_fence=if projection_execution::transition_enabled(configuration)&&learned_projector::requires_d18(&state["plan"]){
+        Some(projection_head::exclusive_transition(&session.path)?)
+    }else{None};
     let baseline=operative::field(state,"baseline")?.to_owned();
     let historic=Digest::from_str(&baseline)?;
     if historic==replaced{return Err("E_INTEGRITY: duplicate historical and released learning identities".into());}
@@ -112,6 +115,10 @@ pub(super) fn restore(session:&mut NativeSession,work:&Work,configuration:&Value
             .ok_or("E_LIMIT: guarded rollback locator work")?,0)?;
         crate::native_storage::commit_in_workspace(&mut writer,signed,&session.trust,b,available,u64::MAX)?;
     }
+    let cache_transition=if let Some(fence)=&projection_fence{
+        let targets=projection_targets.as_ref().ok_or("E_INTEGRITY: actual D18 rollback changed target roster")?;
+        Some(projection_execution::transition(session,fence,"rollback",previous,&revision_text,targets,b)?)
+    }else{None};
     // The durable file head was verified or moved above. Do not serve the
     // replaced operative context if the live owner's view cannot be rebound.
     let active_owner=session.source.namespace().to_owned();
@@ -145,6 +152,7 @@ pub(super) fn restore(session:&mut NativeSession,work:&Work,configuration:&Value
         "historicalReplayPinsRetained":true,"restoredExactOperativeRoots":true,
         "recoveredAfterPublication":recovered,"sessionState":session_state});
     if let Some(targets)=projection_targets{state["rollback"]["projectionCacheTargetDelta"]=targets;}
+    if let Some(observation)=cache_transition{state["rollback"]["projectionCacheTransition"]=observation;}
     state["pending"]=Value::Null;
     Ok(())
 }

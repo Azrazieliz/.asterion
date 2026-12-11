@@ -25,6 +25,28 @@ def test_freeze_binds_authorized_behavior_without_claiming_execution():
             host_authority={"behaviorProbeGrant":False,"behaviorDelta":probe,"request":request})
 
 
+def test_trace_distinguishes_native_knowledge_access_from_external_executable_calls():
+    from copy import deepcopy
+    from asterion.owned.d23_successor_qualification import verify_production_trace
+    root="11111111-1111-4111-8111-111111111111"
+    child="22222222-2222-4222-8222-222222222222"
+    revision="1"*64
+    operation="construct/file/K02"
+    trace={"schema":"asterion.native-successor-construction-trace/1","namespace":root,"revision":revision,
+           "operation":operation,"exportClosure":"2"*64,"receiptDigest":"3"*64,
+           "foreignCalls":[{"namespace":child,"revision":"4"*64,"profile":"K03","caller":root,
+                            "consumerRevision":revision,"access":"invoke","operation":"theme-constraints"}]}
+    budget=Budget(max_bytes=1<<20,max_work=1<<20,max_outputs=1<<20)
+    assert verify_production_trace(trace,root,revision,operation,budget=budget)==trace
+    for profile in (None,"E09","E01"):
+        wrong=deepcopy(trace)
+        wrong["foreignCalls"][0]["profile"]=profile
+        with pytest.raises(OwnedFault,match="foreign executable work"):
+            verify_production_trace(wrong,root,revision,operation,budget=budget)
+    with pytest.raises(OwnedFault,match="dispatch trace"):
+        verify_production_trace(trace,root,revision,"different-operation",budget=budget)
+
+
 def test_actual_d23_successor_review_reads_changed_behavior_and_clean_new_file():
     locator=os.environ.get("ASTERION_WP09_D23_SUCCESSOR_CASE")
     if not locator:

@@ -12,6 +12,19 @@ pub(crate) fn reader(path:&Path,limits:ReadLimits,revision:Option<Digest>,trust:
     Reader::open_metered(path,limits,revision,state,|manifest|match trust{
         Some(trust)=>trust.authorize_metered(manifest,&crypto),None=>manifest.verify_origin_metered(&crypto)},maximum,cancel,&charge)
 }
+// The stable lock fences replacements; the shared physical lock fences
+// in-place appends to the currently opened owner file.
+pub(crate) fn publication_lock_path(path:&Path)->Result<std::path::PathBuf>{
+    let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut name=path.file_name().ok_or("E_PATH: final file name")?.to_os_string();
+    name.push(".publication.lock");Ok(parent.join(name))
+}
+pub(super) fn reader_current_locked(path:&Path,limits:ReadLimits,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
+    b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
+    let budget=RefCell::new(b);let charge=|work,read|budget.borrow_mut().charge(work,read);
+    Reader::open_metered_with_physical_lock(path,limits,None,AuthorityState::Authorized,
+        |manifest|trust.authorize_metered(manifest,&|work|charge(work,0)),maximum,cancel,&charge,true)
+}
 pub(crate) fn reader_preserved(path:&Path,limits:ReadLimits,revision:Digest,expected:Digest,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
     let mut reader={
         b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();

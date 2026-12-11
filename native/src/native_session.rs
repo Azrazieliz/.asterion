@@ -19,6 +19,8 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_spatial_animation_interface.rs"]mod spatial_animation_interface;
 #[path="native_surface_interface.rs"]mod surface_interface;
 #[path="native_task_cache.rs"]mod task_cache;
+#[path="native_projection_head.rs"]mod projection_head;
+#[path="native_projection_cache.rs"]mod projection_execution;
 #[path="native_candidate_postings.rs"]mod candidate_postings;
 #[path="native_memory.rs"]mod memory;
 #[path="native_registration.rs"]mod registration;
@@ -1397,6 +1399,8 @@ impl NativeSession {
         NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),projection_cache:self.projection_cache.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
+            active_projection_source:None,
+            projection_cache_enabled:false,projection_execution:None,
             consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,mechanism_continuations:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None,acquisition_context:None,embedded_library:self.embedded_library.clone()}
     }
     fn issue_clip(&self,q:&Value)->Result<Value>{
@@ -2018,6 +2022,9 @@ struct NativeRouter {
     inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
     projection_cache:Option<Arc<candidate_postings::ProjectionCache>>,
     mechanism:Option<String>,cancel:Arc<AtomicBool>,
+    active_projection_source:Option<Arc<projection_head::ActiveProjectionSource>>,
+    projection_cache_enabled:bool,
+    projection_execution:Option<Arc<projection_execution::Execution>>,
     clips:Arc<Mutex<BTreeMap<(String,String,String,String),Value>>>,
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
     live_clock:bool,
@@ -2086,13 +2093,19 @@ impl NativeRouter {
         let mut log=self.consumption.lock().map_err(|_|"E_INTERNAL: retained original resource consumption")?;
         for receipt in receipts.as_array().into_iter().flatten(){
             b.check()?;
-            let key=operative::digest("native-consumption",receipt)?;
+            // Historical resource provenance cannot carry forward an
+            // earlier request's live-head observation.
+            let mut receipt=std::borrow::Cow::Borrowed(receipt);
+            if receipt.get("liveProjectionHead").is_some(){
+                receipt.to_mut().as_object_mut().ok_or("E_TYPE: inherited native consumption record")?.remove("liveProjectionHead");
+            }
+            let key=operative::digest("native-consumption",&receipt)?;
             if !log.entries.contains_key(&key){
-                let size=crate::native_program::value_bytes(receipt,available,0)?.checked_add(512)
+                let size=crate::native_program::value_bytes(&receipt,available,0)?.checked_add(512)
                     .ok_or("E_LIMIT: inherited resource consumption receipt")?;
                 log.bytes=log.bytes.checked_add(size).filter(|n|*n<=available/8)
                     .ok_or("E_RESOURCE_EXHAUSTED: inherited source authority retention")?;
-                log.entries.insert(key,receipt.clone());
+                log.entries.insert(key,receipt.into_owned());
             }
         }
         Ok(())
@@ -2290,6 +2303,8 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         let mut limits=self.resources.clone();limits.work=maximum_work;limits.memory_bytes=maximum_memory;
         let mut b=Budget::with_reads(limits,cancel,self.reads.clone());
         let mut charge=LeaseCharge{book:self.leases.clone(),reservation:None};
+        let mut live_projection:Option<projection_head::HeadGuard>=None;
+        let mut projected_kernel:Option<Arc<projection_execution::Execution>>=None;
         let outcome=(||->Result<Vec<u8>>{
         b.check()?;
         let decoding_work=(input.len()as u64).checked_mul(8).and_then(|work|work.checked_add(1)).filter(|work|*work<=maximum_work)
@@ -2513,9 +2528,46 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         return Err("E_INCOMPATIBLE: actual source contract differs from the selected native cooperation contract".into());
                     }
                 }
+                // This is a separate host-observed live head status, never a
+                // replacement for the existing clipped invocation authority.
+                if foreign.is_some()&&operation==projection_head::PROJECTOR{
+                    if let Some(active)=self.active_projection_source.as_deref(){
+                        let receiver=self.source(&self.root,&self.root_revision)?;
+                        if receiver.manifest().manifest.profile==Some(Profile::Executable(4))&&active.owns(&snapshot){
+                            let export=snapshot.reader.manifest().manifest.exports.get(operation)
+                                .ok_or("E_INTEGRITY: exact leased projection export")?;
+                            let mechanism=snapshot.record("mechanisms",&export.object.to_string(),&mut b)?
+                                .ok_or("E_INTEGRITY: exact leased projection mechanism")?;
+                            if mechanism["payload"]["contract"]["id"]==projection_head::CONTRACT{
+                                live_projection=active.try_current(&snapshot,&self.trust,&mut b)?;
+                            }
+                            if let Some(head)=&live_projection{
+                                available=available.checked_sub(head.resident_bytes()?).filter(|n|*n>=65536)
+                                    .ok_or("E_RESOURCE_EXHAUSTED: active head guard and ordinary native invocation")?;
+                                b.limits.memory_bytes=available;b.limits.output_bytes=b.limits.output_bytes.min(available/4);
+                            }
+                        }
+                    }
+                }
+                if self.projection_cache_enabled{
+                    if let (Some(head),Some(lease))=(&live_projection,&foreign){
+                        projected_kernel=projection_execution::with_allowance(&mut b,|b|
+                            projection_execution::Execution::select(self,&snapshot,head,lease,&q["inputs"],b))?;
+                    }
+                }
+                if projected_kernel.is_some(){
+                    available=available.checked_sub(256<<10).filter(|n|*n>=65536)
+                        .ok_or("E_RESOURCE_EXHAUSTED: exact live projector retained kernel workspace")?;
+                    b.limits.memory_bytes=available;b.limits.output_bytes=b.limits.output_bytes.min(available/4);
+                }
                 let work=maximum_work.saturating_sub(b.work);
-                self.invoke_metered_work(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),
-                    self.cancel.clone(),work,available,&mut b)?
+                let previous=std::mem::replace(&mut self.projection_execution,projected_kernel.clone());
+                let invocation=self.invoke_metered_work(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),
+                    self.cancel.clone(),work,available,&mut b);
+                self.projection_execution=previous;
+                let invocation=invocation?;
+                if let Some(projected)=&projected_kernel{projected.wrapper_result(&invocation["result"])?;}
+                invocation
             },
             2=>{
                 let mechanism_id=self.mechanism.clone().ok_or("E_CONTEXT: invoking mechanism")?;
@@ -2525,11 +2577,23 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     if q["program"]!=program_id{return Err("E_PERMISSION: substitution of owned symbolic program".into());}
                     let record=snapshot.record("objects",program_id,&mut b)?.ok_or("E_INCOMPLETE: owned symbolic program")?;
                     let program=record.get("payload").ok_or("E_TYPE: symbolic program body")?;
-                    let live_cancel=self.cancel.clone();
-                    let mut nested=|kind:u32,input:&Value,maximum:u64,memory:u64|->Result<(Value,u64)>{
-                        self.call_value_bounded(kind,input,maximum,memory,&live_cancel)
-                    };
-                    crate::native_program::execute(program,&q["inputs"],&mut b,&mut nested)?
+                    let execution=self.projection_execution.clone();
+                    let eligible=if let Some(execution)=&execution{
+                        projection_execution::with_allowance(&mut b,|b|
+                            Ok(Some(execution.matches_kernel(self,&mechanism_id,program,&q["inputs"],b)?)))?.unwrap_or(false)
+                    }else{false};
+                    let cached=if let Some(execution)=execution.as_ref().filter(|_|eligible){
+                        projection_execution::with_allowance(&mut b,|b|execution.lookup(b))?
+                    }else{None};
+                    if let Some(cached)=cached{b.output(&cached)?;cached}else{
+                        let live_cancel=self.cancel.clone();
+                        let mut nested=|kind:u32,input:&Value,maximum:u64,memory:u64|->Result<(Value,u64)>{
+                            self.call_value_bounded(kind,input,maximum,memory,&live_cancel)
+                        };
+                        let value=crate::native_program::execute(program,&q["inputs"],&mut b,&mut nested)?;
+                        if let Some(execution)=execution.as_ref().filter(|_|eligible){execution.cold(&value,&mut b)?;}
+                        value
+                    }
                 }else{
                     let acquisition=self.acquisition_scope.as_ref().is_some_and(|(namespace,revision,mechanism)|
                         namespace==&self.root&&revision==&self.root_revision&&mechanism==&mechanism_id);
@@ -2545,10 +2609,14 @@ impl operative::sandbox::NativeCalls for NativeRouter {
             let book=self.leases.lock().map_err(|_|"E_INTERNAL: lease accounting")?;
             book.authorize(&lease.id,&self.root,operation,self.observed_authority_time()?)?;
             if observed_generation!=Some(book.generation()){return Err("E_PERMISSION: native task handle generation changed before result promotion".into());}
-            let receipt=json!({"namespace":lease.namespace,"revision":lease.revision,"caller":self.root,"consumerRevision":self.root_revision,"lease":lease.id,"lease_epoch":lease.epoch,
+            let mut receipt=json!({"namespace":lease.namespace,"revision":lease.revision,"caller":self.root,"consumerRevision":self.root_revision,"lease":lease.id,"lease_epoch":lease.epoch,
                 "generation":book.generation(),"leaseOperation":operation,"operation":q["operation"],"object":q["id"],"selector":q["pointer"],
                 "retention":lease.retention,"consistency":"historically_verified"});
             drop(book);
+            if let Some(head)=&live_projection{receipt["liveProjectionHead"]=head.observation();}
+            if projected_kernel.as_ref().is_some_and(|kernel|kernel.retained_kernel_used()){
+                receipt["liveProjectionHead"]["retainedSymbolicResult"]=json!(true);
+            }
             let key=operative::digest("native-consumption",&receipt)?;
             let mut log=self.consumption.lock().map_err(|_|"E_INTERNAL: native consumption receipt")?;
             if !log.entries.contains_key(&key){
@@ -2573,7 +2641,17 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         // admitted lease spend even when decoding, execution, revocation or
         // result promotion returned an error; no result is released on error.
         let settled=charge.finish(b.work);
-        let outcome=match outcome{Ok(bytes)=>settled.map(|()|bytes),Err(error)=>match settled{Ok(())=>Err(error),Err(error)=>Err(error)}};
+        let mut outcome=match outcome{Ok(bytes)=>settled.map(|()|bytes),Err(error)=>match settled{Ok(())=>Err(error),Err(error)=>Err(error)}};
+        if outcome.is_ok(){
+            if let Some(kernel)=&projected_kernel{
+                // The ordinary foreign result and lease have already
+                // succeeded. Optional durable bookkeeping is host work, not
+                // another use or extension of the foreign lease allowance.
+                if let Err(error)=projection_execution::with_allowance(&mut b,|b|{kernel.settled(b)?;Ok(Some(()))}){
+                    outcome=Err(error);
+                }
+            }
+        }
         outcome.map(|bytes|(bytes,b.work)).map_err(|error|
             operative::sandbox::with_failed_work(error,b.work,self.reads.used().saturating_sub(read_start)))
     }

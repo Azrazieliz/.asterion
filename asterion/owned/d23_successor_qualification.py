@@ -76,6 +76,54 @@ def freeze_d23_successor_scope(*, reviewer_plan, successor_plan, behavior_delta,
     return plan
 
 
+def verify_production_trace(trace, namespace, revision, operation=None, *, budget):
+    """Check the actual mediated constructor trace, not registered-source claims."""
+    import re
+    from uuid import UUID
+
+    def identity(value):
+        try:
+            return isinstance(value, str) and str(UUID(value)) == value
+        except ValueError:
+            return False
+
+    def pin(value):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+    fields = {"schema", "namespace", "revision", "operation", "exportClosure", "receiptDigest", "foreignCalls"}
+    if (not isinstance(trace, dict) or set(trace) != fields
+            or trace["schema"] != "asterion.native-successor-construction-trace/1"
+            or (trace["namespace"], trace["revision"]) != (namespace, revision)
+            or not identity(namespace) or not pin(revision)
+            or not isinstance(trace["operation"], str) or not 1 <= len(trace["operation"]) <= 256
+            or operation is not None and trace["operation"] != operation
+            or not pin(trace["exportClosure"]) or not pin(trace["receiptDigest"])
+            or not isinstance(trace["foreignCalls"], list) or len(trace["foreignCalls"]) > 1024):
+        _fail("unproved_successor", "No actual signed scoped constructor dispatch trace for this held-out result")
+    from .conformance import reserved
+    with reserved(budget, (len(trace["foreignCalls"]) + 1) * 768):
+        seen = set()
+        for row in trace["foreignCalls"]:
+            budget.charge(work=64)
+            if (not isinstance(row, dict) or set(row) != {"namespace", "revision", "profile", "caller",
+                                                        "consumerRevision", "access", "operation"}
+                    or not identity(row["namespace"]) or not identity(row["caller"])
+                    or not pin(row["revision"]) or not pin(row["consumerRevision"])
+                    or row["access"] not in ("query", "invoke")
+                    or row["operation"] is not None and
+                        (not isinstance(row["operation"], str) or not 1 <= len(row["operation"]) <= 256)
+                    or row["access"] == "invoke" and (row["operation"] is None or row["profile"] is None)
+                    or row["profile"] != "E09" and row["profile"] is not None and
+                        (not isinstance(row["profile"], str) or not re.fullmatch(r"K0[1-7]", row["profile"]))
+                    or row["profile"] == "E09" and (row["namespace"], row["revision"]) != (namespace, revision)):
+                _fail("unproved_successor", "Actual trace contains unbound or foreign executable work")
+            key = tuple(row[name] for name in ("namespace", "revision", "profile", "caller", "consumerRevision", "access", "operation"))
+            if key in seen:
+                _fail("unproved_successor", "Duplicate mediated call in the retained constructor trace")
+            seen.add(key)
+    return trace
+
+
 def read_d23_successor_witness(session, job, plan, *, approval_digest, budget):
     """Observe the actual native signed work, never a caller-provided result."""
     if not isinstance(job, str) or not job:
@@ -95,7 +143,8 @@ def read_d23_successor_witness(session, job, plan, *, approval_digest, budget):
             or any(behavior.get(name,{}).get("value") != expected[name] for name in ("predecessor","successor"))
             or behavior["predecessor"].get("namespace") == behavior["successor"].get("namespace")):
         _fail("unproved_successor", "Actual successor code, behavioral contrast and clean held-out authoring do not match the independently frozen D23 scope")
-    expected_trials = plan["successor"].get("trials") or [{"id":"single", "derivative":plan["successor"]["derivative"]}]
+    expected_trials = plan["successor"].get("trials") or [{"id":"single", "derivative":plan["successor"]["derivative"],
+                                                            "request":plan["successor"]["request"]}]
     trials = _mapping(actual.get("trials"), "actual independently reviewed held-out derivative roster")
     if len(trials) != len(expected_trials) or actual.get("actualTrialCount") != len(expected_trials):
         _fail("unproved_successor", "D23 needs the complete exact held-out suite")
@@ -107,4 +156,6 @@ def read_d23_successor_witness(session, job, plan, *, approval_digest, budget):
                 or review.get("actualExecution") is not True or review.get("candidateRevision") != produced.get("revision")
                 or review.get("candidateSha256") != produced.get("sha256")):
             _fail("unproved_successor", "No independent native readback of the exact newly authored file")
+        verify_production_trace(trial.get("productionTrace"), behavior["successor"]["namespace"],
+                                behavior["successor"]["revision"], expected_trial["request"]["operation"], budget=budget)
     return actual

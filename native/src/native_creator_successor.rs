@@ -618,6 +618,9 @@ impl NativeSession{
             return Err("E_PERMISSION: clean successor receives only its separately granted native sources and Creator runtime".into());
         }
         let mut options=host.clone();options["edit"]=json!(true);options["signingKeyFile"]=target(configuration,&state["request"])?["signingKeyFile"].clone();
+        // Internal host selection for the clean child. The production request
+        // does not acquire a new capability or decide what its trace says.
+        options["taskRuntime"]["creator"]["successorProductionTrace"]=json!(true);
         let(mut child,_memory)=self.creator_child(Path::new(operative::field(&candidate,"candidateFile")?),operative::field(&candidate,"revision")?,configuration,b,Some(&options))?;
         if child.source.namespace()!=candidate["namespace"]||child.source.reader.manifest().chunk_digest()?.to_string()!=candidate["manifestChunk"]{
             return Err("E_STALE: actual successor trial opened a different private E09 file".into());
@@ -656,6 +659,7 @@ impl NativeSession{
         }
         let operation=if state["successorProgress"].is_null(){"start"}else{"advance"};
         let result=child.creator(&json!({"operation":operation,"job":job,"request":request}),b,cancel.clone())?;
+        executable_sources_absent(&child,self.source.namespace(),&forbidden)?;
         state["successorAdvances"]=json!(steps);state["successorProgress"]=result.clone();
         state["successorSummary"]=json!({"candidateNamespace":candidate["namespace"],"candidateRevision":candidate["revision"],"derivative":request["derivative"],
             "phase":result["phase"],"predecessorRegistered":false,"seedExecutablesRegistered":false,"complete":false});
@@ -676,10 +680,26 @@ impl NativeSession{
         if result["verification"]["candidateRevision"]!=revision||result["verification"]["candidateSha256"]!=hash||result["verification"]["independent"]!=true{
             return Err("E_EVALUATION: actual newly authored derivative lacks its own exact independent admission".into());
         }
+        let trace=&result["successorProductionTrace"];
+        let operation=operative::field(request,"operation")?;
+        let export=child.source.reader.manifest().manifest.exports.get(operation)
+            .ok_or("E_EVIDENCE: held-out Creator actual owned export")?;
+        // A previously admitted child can remain valid without inventing
+        // a retroactive transcript. The independent D23 gate requires an
+        // actual trace before granting its newer optional-call coverage.
+        if !trace.is_null(){
+            if trace["schema"]!="asterion.native-successor-construction-trace/1"||trace["namespace"]!=candidate["namespace"]||
+                trace["revision"]!=candidate["revision"]||trace["operation"]!=operation||trace["exportClosure"]!=export.closure.to_string()||
+                trace["foreignCalls"].as_array().is_none(){
+                return Err("E_EVIDENCE: actual independently admitted held-out file has a mismatched constructor call trace".into());
+            }
+            Digest::from_str(operative::field(trace,"receiptDigest")?)?;
+        }
         let observed_sources=child.pinned_sources.keys().map(|(namespace,revision)|json!({"namespace":namespace,"revision":revision})).collect::<Vec<_>>();
         state["successor"]=json!({"complete":true,"trialId":trial_id,"requestDigest":operative::digest("native-successor-request",request)?,"creator":candidate_binding(&candidate),
             "produced":{"namespace":child_target["namespace"],"revision":revision,"profile":request["derivative"],"manifestChunk":actual.manifest().chunk_digest()?.to_string(),"sha256":hash,"bytes":size},
             "independentReview":result["verification"],"actualOwnedProviderCatalog":catalog,"actualRegisteredSources":observed_sources,
+            "productionTrace":trace,
             "heldOutOriginalSources":trial_sources,"heldOutOriginalRootClosure":trial.roots,"heldOutPartition":partition,
             "heldOutWorkGroups":trial.groups,"parentConstructionGroups":parent.groups,
             "predecessorAbsent":true,"seedExecutableAbsent":true,"actualNewDerivativeConstruction":true});

@@ -55,6 +55,36 @@ pub(super) fn inspect(session:&NativeSession,work:&Work,configuration:&Value,q:&
         rollback["projectionCacheTargetDelta"]!=rollback_targets{
         return Err("E_INTEGRITY: independently reopened native projection target deltas differ from signed promotion and rollback state".into());
     }
+    let mut cache_transitions=Value::Null;
+    let promotion_cache=&state["publication"]["projectionCacheTransition"];
+    let rollback_cache=&rollback["projectionCacheTransition"];
+    if !promotion_cache.is_null()||!rollback_cache.is_null(){
+        let manifest=&session.source.reader.manifest().manifest;
+        let owner_file=projection_head::owner_file_key(&session.path,manifest.namespace,manifest.genesis,b)?;
+        let mut observed=serde_json::Map::new();
+        for (phase,from,to,receipt,delta) in [("promotion",old,candidate,promotion_cache,&promotion_targets),
+            ("rollback",candidate,revision,rollback_cache,&rollback_targets)]{
+            if receipt["scope"]!=json!({"ownerFileKey":owner_file,"namespace":owner,"fromRevision":from,"toRevision":to,"phase":phase}){
+                return Err("E_INTEGRITY: exact native D18 cache transition does not belong to both actual owner heads".into());
+            }
+            let mut expected=BTreeSet::new();let mut successor=BTreeSet::new();
+            for row in delta["targets"].as_array().ok_or("E_INTEGRITY: actual D18 cache transition target roster")?{
+                b.branch()?;expected.insert(operative::field(row,"oldKey")?.to_owned());
+                successor.insert(operative::field(row,"newKey")?.to_owned());
+            }
+            if receipt["targets"]!=json!(expected)||receipt["successorTargets"]!=json!(successor){
+                return Err("E_INTEGRITY: cache transition inputs differ from actual affected signed export set".into());
+            }
+            if receipt["unaffected"]["kind"]=="live-affine"&&receipt["unaffected"]["ownerFileKey"]==owner_file{
+                let target=operative::field(&receipt["unaffected"],"target")?;
+                if expected.contains(target)||successor.contains(target){
+                    return Err("E_INTEGRITY: replaced or successor projection is not an unrelated witness".into());
+                }
+            }
+            observed.insert(phase.into(),projection_execution::reopen_transition(session,receipt,b)?);
+        }
+        cache_transitions=Value::Object(observed);
+    }
     let batch=observation::batch(&plan,&state,b)?;
     if batch["exact_results"][CHECK]!=true{return Err("E_EVIDENCE: D18 release lacks actual protected fixed and adaptive branch observations".into());}
     let batch:operative::evolution::EvaluationBatch=serde_json::from_value(batch)?;
@@ -99,6 +129,7 @@ pub(super) fn inspect(session:&NativeSession,work:&Work,configuration:&Value,q:&
         "activeManifestChunk":session.source.reader.commit().manifest_digest.to_string(),"replays":replays,
         "adverseAllocation":adverse_id,"adverseRevision":adverse_revision,"adverseReviewDigest":adverse_digest,
         "projectionCacheTargetDeltas":{"promotion":promotion_targets,"rollback":rollback_targets},
+        "projectionCacheTransitions":cache_transitions,
         "protectedReleaseReopened":true,"historicalAndCurrentServiceObserved":true,"sealedDetailsExposed":false,"canonicalWrite":false});
     b.output(&observed)?;observed["budget"]=b.receipt();
     Ok(observed)

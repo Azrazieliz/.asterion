@@ -361,6 +361,10 @@ impl NativeSession{
     pub(super) fn learning_promote(&mut self,_work:&Work,configuration:&Value,plan:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
         if configuration["automaticPublication"]!=true{state["pending"]=json!("Independent review completed; the exact candidate awaits its owner publication grant.");return Ok(());}
         let projection_targets=learned_projector::d18_candidate(self,configuration,plan,state,b)?;
+        let transition=if projection_execution::transition_enabled(configuration)&&projection_targets.is_some(){
+            if self.publication.is_some(){return Err("E_PERMISSION: active projection transition uses standalone D18 owner publication".into());}
+            projection_targets.as_ref()
+        }else{None};
         let candidate=state["candidate"].clone();let owner=self.source.namespace().to_owned();let baseline=operative::field(state,"baseline")?.to_owned();
         let revision=operative::field(&candidate,"revision")?.to_owned();let key=self.signing.as_ref().ok_or("E_AUTHORITY: actual owner publication signer")?.clone();
         let body=json!({"namespace":owner,"baseline":baseline,"candidate":revision,"policyDigest":operative::digest("release-policy",&plan["releasePolicy"])?,
@@ -418,7 +422,13 @@ impl NativeSession{
             if current.manifest().chunk_digest()?.to_string()!=operative::field(&candidate,"manifestChunk")?{return Err("E_INTEGRITY: recovered promoted manifest identity".into());}
             let(hash,bytes)=file_digest(&self.path,maximum,b)?;
             if hash!=path_hash||bytes!=path_bytes{return Err("E_INTEGRITY: recovered publication differs from the independently reviewed bytes".into());}
-            json!({"published":true,"revision":revision,"namespace":owner,"recoveredAfterPublication":true,"byteIdenticalToReviewedCandidate":true})
+            let mut receipt=json!({"published":true,"revision":revision,"namespace":owner,"recoveredAfterPublication":true,"byteIdenticalToReviewedCandidate":true});
+            if let Some(targets)=transition{
+                drop(current);
+                let fence=projection_head::exclusive_transition(&self.path)?;
+                receipt["projectionCacheTransition"]=projection_execution::transition(self,&fence,"promotion",&baseline,&revision,targets,b)?;
+            }
+            receipt
         }else{
             if current.revision().to_string()!=baseline{return Err("E_CONFLICT: independently reviewed owner baseline moved before publication".into());}
             drop(current);
@@ -426,7 +436,10 @@ impl NativeSession{
             let mut request=json!({"construct":true,"edit":true,"publicationGrant":true,"candidateFile":candidate["candidateFile"],"path":self.path,
                 "namespace":owner,"revision":revision,"manifestChunk":candidate["manifestChunk"],"candidateSha256":path_hash,
                 "expectedRevision":baseline,"maximumCandidateBytes":maximum,"review":witness,"budget":limits});self.learning_trust(&mut request);
-            crate::native_construct::publish_candidate_metered(&request,cancel,b)?
+            if let Some(targets)=transition{
+                crate::native_construct::publish_candidate_metered_then(&request,cancel,b,|fence,b|
+                    Ok(Some(projection_execution::transition(self,fence,"promotion",&baseline,&revision,targets,b)?)))?
+            }else{crate::native_construct::publish_candidate_metered(&request,cancel,b)?}
         }};
         state["phase"]=json!("published");state["canonicalPublication"]=json!(true);state["publication"]=published;
         if let Some(targets)=projection_targets{state["publication"]["projectionCacheTargetDelta"]=targets;}

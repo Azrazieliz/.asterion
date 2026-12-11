@@ -140,6 +140,8 @@ impl NativeRouter{
         let calls=NativeRouter{sources:self.sources.clone(),root:namespace.into(),root_revision:revision.into(),path,now:self.now,caller:self.caller.clone(),
             trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),projection_cache:self.projection_cache.clone(),clips:self.clips.clone(),mechanism:Some(id.clone()),cancel:cancel.clone(),continuations:self.continuations.clone(),live_clock:self.live_clock,
             consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),
+            active_projection_source:self.active_projection_source.clone(),
+            projection_cache_enabled:self.projection_cache_enabled,projection_execution:self.projection_execution.clone(),
             task_read:self.task_read.as_ref().filter(|binding|binding.owned_by(namespace,revision)).cloned(),mechanism_continuations:self.mechanism_continuations.clone(),staged_reads:self.staged_reads.clone(),acquisition_scope:self.acquisition_scope.clone(),acquisition_storage:self.acquisition_storage.clone(),acquisition_context:self.acquisition_context.clone(),
             embedded_library:if namespace==self.root&&revision==self.root_revision{self.embedded_library.clone()}else{None}};
         use sha2::Digest as _;

@@ -601,12 +601,17 @@ pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let mut budget=operative::Budget::new(limits,cancel);publish_candidate_standalone_metered(q,cancel,&mut budget)
 }
 pub(crate) fn publish_candidate_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
-    accounting::run(q,budget,|budget|publish_candidate_inner(q,cancel,budget))
+    accounting::run(q,budget,|budget|publish_candidate_inner(q,cancel,budget,|_,_|Ok(None)))
+}
+pub(crate) fn publish_candidate_metered_then<'a>(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'a>,
+    after:impl FnOnce(&std::fs::File,&mut operative::Budget<'a>)->Result<Option<Value>>)->Result<Value>{
+    accounting::run(q,budget,|budget|publish_candidate_inner(q,cancel,budget,after))
 }
 pub(crate) fn publish_candidate_standalone_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
-    accounting::run_report(q,budget,Some(crate::host::WireEffect::PublishCandidate),|budget|publish_candidate_inner(q,cancel,budget))
+    accounting::run_report(q,budget,Some(crate::host::WireEffect::PublishCandidate),|budget|publish_candidate_inner(q,cancel,budget,|_,_|Ok(None)))
 }
-fn publish_candidate_inner(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
+fn publish_candidate_inner<'a>(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'a>,
+    after:impl FnOnce(&std::fs::File,&mut operative::Budget<'a>)->Result<Option<Value>>)->Result<Value>{
     use std::io::Write;use fs2::FileExt;
     if q["construct"]!=true||q["edit"]!=true||q["publicationGrant"]!=true{return Err("E_PERMISSION: host candidate publication capability".into());}
     let source=Path::new(operative::field(q,"candidateFile")?);let target=Path::new(operative::field(q,"path")?);
@@ -626,9 +631,8 @@ fn publish_candidate_inner(q:&Value,cancel:&AtomicBool,budget:&mut operative::Bu
     crate::native_storage::plan(&reader,&reader.manifest().manifest.required_roots(true),neutral::closure::Limits{
         bytes:maximum,memory_bytes:closure_memory,include_replay:true,..Default::default()},budget)?;
     let parent=target.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let filename=target.file_name().ok_or("E_PATH: final file name")?;
-    let mut lock_name=filename.to_os_string();lock_name.push(".publication.lock");
-    let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(parent.join(lock_name))?;
+    let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(crate::native_open::publication_lock_path(target)?)?;
     FileExt::try_lock_exclusive(&lock)?;
     let expected=q["expectedRevision"].as_str().map(Digest::from_str).transpose()?;
     let target_lock=match std::fs::symlink_metadata(target){
@@ -676,8 +680,13 @@ fn publish_candidate_inner(q:&Value,cancel:&AtomicBool,budget:&mut operative::Bu
         let (file,temporary)=staged.keep()?;drop(file);let outcome=operative::durable::replace(&temporary,target);
         if outcome.is_err(){let _=std::fs::remove_file(&temporary);}outcome?;
     }else{staged.persist_noclobber(target)?;operative::durable::sync_directory(parent)?;}
-    drop(target_lock);
-    Ok(json!({"path":target,"namespace":namespace.to_string(),"revision":revision.to_string(),"object":object,
-        "manifestChunk":reader.commit().manifest_digest.to_string(),"sha256":digest,"bytes":bytes,"published":true,
-        "byteIdenticalToReviewedCandidate":true,"empiricalReleaseVerified":false,"review":q["review"]}))
+    let manifest=reader.commit().manifest_digest.to_string();
+    let mut result=json!({"path":target,"namespace":namespace.to_string(),"revision":revision.to_string(),"object":object,
+        "manifestChunk":manifest,"sha256":digest,"bytes":bytes,"published":true,
+        "byteIdenticalToReviewedCandidate":true,"empiricalReleaseVerified":false,"review":q["review"]});
+    // A noncanonical host cache transition may fail after the exact source
+    // head commits. The owner learning path then recovers this same head and
+    // resumes the transition under this identical stable fence.
+    if let Some(value)=after(&lock,budget)?{result["projectionCacheTransition"]=value;}
+    drop(target_lock);Ok(result)
 }

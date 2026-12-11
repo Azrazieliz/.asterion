@@ -68,8 +68,13 @@ def seal_case(truth, frozen, scope, preceding_steps, producer, job):
         _fail("Read only the existing native successor evidence for the frozen outer Creator job")
     truth = truth.get(TRUTH) if isinstance(truth, dict) else None
     profiles = {f"K{i:02}" for i in range(1, 8)} | {f"E{i:02}" for i in range(1, 9)}
-    if (not isinstance(truth, dict) or set(truth) != {"evidence", "planDigest", "trialId", "grandchildNamespace",
-                        "grandchildProfile", "predecessorOperation", "expected"}
+    trace_required = "D23" in frozen.get("fixtures", ())
+    fields = {"evidence", "planDigest", "trialId", "grandchildNamespace", "grandchildProfile",
+              "predecessorOperation", "expected"}
+    if trace_required:
+        fields.add("heldOutConstructor")
+    if (not isinstance(truth, dict) or set(truth) != fields
+            or trace_required and not _token(truth["heldOutConstructor"])
             or not frozen.get("evidence") or truth["evidence"] != frozen["evidence"]
             or not _pin(truth["planDigest"]) or truth["trialId"] != scope["trialId"]
             or not _token(truth["grandchildNamespace"]) or not isinstance(truth["grandchildProfile"], str)
@@ -78,7 +83,8 @@ def seal_case(truth, frozen, scope, preceding_steps, producer, job):
             or set(truth["expected"]) != {"predecessor", "successor"}
             or truth["expected"]["predecessor"] == truth["expected"]["successor"]):
         _fail("G11 E09 needs a separately frozen D23 behavioral contrast, scoped approval and distinct child")
-    return {**truth, "nativeRequestDigest": digest(call), "hostBinding": call["hostBinding"]}
+    return {**truth, "nativeRequestDigest": digest(call), "hostBinding": call["hostBinding"],
+            "productionTraceRequired": trace_required}
 
 
 def request(scope, revision):
@@ -196,11 +202,18 @@ def capture_successor(dispatched, scope, runner, role, results, physical, artifa
         _fail("Fresh E09 replay failed to reproduce the actual changed held-out behavior")
     child = _exact_child(runner, creator, scope, trial["produced"], trial["independentReview"], physical,
                          artifacts, child_artifact_identity(clean_step), deadline)
-    return {"planDigest": evidence["planDigest"], "requestDigest": receipt["requestDigest"],
-            "hostBinding": receipt["hostBinding"], "recordedEvidenceDigest": receipt["resultDigest"],
-            "predecessorOperation": behavior["operations"]["predecessor"], "creatorManifestChunk": child_pin["manifestChunk"],
-            "expectedWitness": {"predecessor": predecessor["value"], "successor": value},
-            "childTrial": scope["trialId"], "child": child, "creatorAbsent": True}
+    trace = trial.get("productionTrace")
+    if trace is not None:
+        from .d23_successor_qualification import verify_production_trace
+        verify_production_trace(trace, physical.namespace, physical.revision, budget=runner.budget)
+    observed = {"planDigest": evidence["planDigest"], "requestDigest": receipt["requestDigest"],
+                "hostBinding": receipt["hostBinding"], "recordedEvidenceDigest": receipt["resultDigest"],
+                "predecessorOperation": behavior["operations"]["predecessor"], "creatorManifestChunk": child_pin["manifestChunk"],
+                "expectedWitness": {"predecessor": predecessor["value"], "successor": value},
+                "childTrial": scope["trialId"], "child": child, "creatorAbsent": True}
+    if trace is not None:
+        observed["productionTrace"] = trace
+    return observed
 
 
 def require_retained_child(outputs, child, clean_step):
@@ -239,5 +252,10 @@ def observe_retained(outcome, route, budget):
             or any(not _pin(child.get(key)) for key in ("revision", "sha256", "signedManifestChunk", "requiredClosureDigest"))):
         _fail("The admitted actual child or clean E09 replay differs from the independently frozen successor case")
     require_retained_child(outcome.outputs, child, route["clean"])
+    if truth.get("productionTraceRequired"):
+        from .d23_successor_qualification import verify_production_trace
+        verify_production_trace(actual.get("productionTrace"), route["namespace"], revision,
+                                truth["heldOutConstructor"], budget=budget)
     return {**result, "dispatch": proof, "independentSuccessionAndBehaviorReplayEstablished": True,
+            **({"heldOutNativeCallTraceObserved": True} if actual.get("productionTrace") is not None else {}),
             "completeCreatorCompetenceEstablished": False}

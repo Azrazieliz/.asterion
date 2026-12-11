@@ -311,33 +311,6 @@ impl NativeSession{
             }
             Ok(true)
         };
-                let Some(row)=actual["records"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
-                    else{return Ok(false);};
-                return Ok(actual["revision"]==revision&&source["digest"]==operative::digest("native-creator-evidence-record",row)?&&
-                    row.pointer(pointer).is_some_and(|schedule|!schedule.is_null()));
-            }
-            if source["kind"]=="retained-methodology-candidate"{return Ok(creator_retained_methodology_allowed(configuration,request,source));}
-            if source["kind"]!="original-media"{return Ok(true);}
-            if source["bytes"].as_u64().is_none_or(|bytes|bytes==0||bytes>configuration["maximumEvidenceBytes"].as_u64().unwrap_or(0)){
-                return Ok(false);
-            }
-            let modality=source["modality"].as_str().unwrap_or("");
-            if modality=="character-calibrated-original"{
-                if derivative!="K01"||!matches!(source["mime"].as_str(),Some("application/json"|"image/png")){return Ok(false);}
-                let identity=operative::field(request,"identity")?;
-                let mut matching=0usize;
-                for row in data["characterMetricOriginalInputs"][identity].as_array().into_iter().flatten(){
-                    b.branch()?;
-                    if row["sha256"]==source["sha256"]&&["namespace","revision","object"].into_iter()
-                        .all(|key|row["handle"][key]==source["resource"][key]){matching+=1;}
-                }
-                return Ok(matching==1);
-            }
-            let Some(enrollment)=data["observationOperations"][modality].as_array()else{return Ok(false);};
-            let selected=source["observationOperation"].as_str().filter(|name|enrollment.iter().any(|entry|entry==*name))
-                .or_else(||if source["observationOperation"].is_null()&&enrollment.len()==1{enrollment[0].as_str()}else{None});
-            Ok(selected.is_some_and(|name|self.source.reader.manifest().manifest.exports.contains_key(name)))
-        };
         Ok(creator_auto_selection(configuration,recipe,derivative,now,observable,b)?.into_iter().map(str::to_owned).collect())
     }
 }
@@ -876,6 +849,64 @@ impl NativeSession{
         Ok((Value::Array(observed),Value::Object(media)))
     }
 
+    // Retain the actual constructor's mediated foreign call trace for a
+    // clean successor trial. Registration/absence checks alone cannot tell
+    // which optional callable sources were exercised by the held-out work.
+    fn creator_successor_production_trace(&self,operation:&str,output:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let export=self.source.reader.manifest().manifest.exports.get(operation)
+            .ok_or("E_INTEGRITY: exact signed held-out Creator export")?;
+        let owner=self.source.namespace();let revision=self.source.revision();
+        if output["namespace"]!=owner||output["revision"]!=revision||output["mechanism"]!=export.object.to_string()||
+            output["validatedPure"]!=true||output["acquisitionGranted"]!=false||
+            output["receipt"]["fuel"].as_u64().is_none_or(|fuel|fuel==0)||!output["receipt"]["hostWork"].is_u64(){
+            return Err("E_EVIDENCE: clean held-out production requires an actual ordinary owned native call".into());
+        }
+        let rows=output["dependencies"].as_array().filter(|v|v.len()<=1024)
+            .ok_or("E_EVIDENCE: actual bounded mediated constructor dependency trace")?;
+        let trace_memory=(rows.len() as u64).checked_mul(1024).and_then(|n|n.checked_add(8192))
+            .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: bounded successor constructor trace")?;
+        let _memory=self.reserve_external(trace_memory)?;
+        let mut calls=Vec::new();calls.try_reserve_exact(rows.len())?;
+        let mut seen=BTreeSet::new();
+        for row in rows{
+            b.branch()?;
+            let namespace=operative::field(row,"namespace")?;let pin=operative::field(row,"revision")?;
+            let caller=operative::field(row,"caller")?;let consumer=operative::field(row,"consumerRevision")?;
+            NamespaceId::from_str(namespace)?;Digest::from_str(pin)?;
+            NamespaceId::from_str(caller)?;Digest::from_str(consumer)?;
+            let access=operative::field(row,"leaseOperation")?;
+            if !matches!(access,"query"|"invoke"){
+                return Err("E_PERMISSION: unexpected effect in clean held-out constructor trace".into());
+            }
+            let source=self.source_at(namespace,pin)?;let calling=self.source_at(caller,consumer)?;
+            if calling.authority()!=AuthorityState::Authorized||matches!(calling.manifest().manifest.profile,Some(Profile::Executable(_)))&&
+                (caller!=owner||consumer!=revision){
+                return Err("E_EVIDENCE: unexpected calling authority in clean held-out constructor trace".into());
+            }
+            let profile=source.manifest().manifest.profile;
+            if source.authority()!=AuthorityState::Authorized||matches!(profile,Some(Profile::Executable(_)))&&
+                (namespace!=owner||pin!=revision)||access=="invoke"&&profile.is_none(){
+                return Err("E_EVIDENCE: actual held-out constructor invoked or accessed foreign executable authority".into());
+            }
+            let role=row["operation"].as_str().filter(|value|!value.is_empty()&&value.len()<=256);
+            if access=="invoke"&&role.is_none(){
+                return Err("E_EVIDENCE: actual optional held-out invocation must identify its operation".into());
+            }
+            let call=json!({"namespace":namespace,"revision":pin,"profile":profile.map(|p|p.to_string()),
+                "caller":caller,"consumerRevision":consumer,"access":access,"operation":role});
+            let key=operative::digest("native-successor-production-call/1",&call)?;
+            if seen.insert(key){calls.push(call);}
+        }
+        let receipt_extent=crate::native_program::value_bytes(&output["receipt"],b.limits.memory_bytes/8,0)?;
+        b.charge(receipt_extent.checked_mul(4).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: exact constructor receipt digest work")?,0)?;
+        let trace=json!({"schema":"asterion.native-successor-construction-trace/1","namespace":owner,"revision":revision,
+            "operation":operation,"exportClosure":export.closure.to_string(),
+            "receiptDigest":operative::digest("native-production-receipt",&output["receipt"])?,
+            "foreignCalls":calls});
+        let extent=crate::native_program::value_bytes(&trace,b.limits.memory_bytes/8,0)?;
+        b.charge(extent.div_ceil(16)+1,0)?;Ok(trace)
+    }
+
     pub(super) fn creator_source(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         self.creator_capture_retained_voice(configuration,state,b,cancel)?;
         let request=state["request"].clone();let target=target(configuration,&request)?;let derivative=operative::field(&request,"derivative")?;
@@ -953,6 +984,9 @@ impl NativeSession{
             state["originalSpecialistExportRoots"]=specialist_roots;
             for row in observed.as_array().into_iter().flatten().filter(|row|row["epistemic"]=="retained-original-native-construction"){
                 retain_original_methodology_root(&mut native,work,row,b)?;
+            }
+            if configuration["successorProductionTrace"]==true{
+                state["successorProductionTrace"]=self.creator_successor_production_trace(operation,&output,b)?;
             }
             state["sourceEvidence"]=observed;state["productionReceipt"]=output["receipt"].clone();state["productionOperation"]=json!(operation);native
         };

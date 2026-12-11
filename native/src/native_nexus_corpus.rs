@@ -180,14 +180,25 @@ struct IndexCursor{
     name:String,work:Work,state:Value,digest:String,bytes:u64,_held:memory::Reservation,
     page:Option<(u64,Value,u64,memory::Reservation)>,
 }
-fn checked_page(value:&Value,pin:&str,index:&Value,first:u64,count:u64,size:u64)->Result<()>{
-    if size==0||first>=count||value["schema"]!="asterion.nexus-acquisition-page/1"||value.get("index")!=Some(index)||value["first"]!=first||
-        operative::digest("native-nexus-corpus-page",value)?!=pin{
-        return Err("E_INTEGRITY: signed Nexus metadata page changed".into());
+fn read_index_page(root:&std::path::Path,pin:&str,maximum:u64,index:&Value,first:u64,count:u64,size:u64,b:&mut Budget<'_>)
+    ->Result<(Value,u64)>{
+    Digest::from_str(pin)?;
+    let path=root.join(format!("corpus-page-{pin}.json"));
+    b.check()?;
+    if !std::fs::symlink_metadata(&path)?.file_type().is_file(){return Err("E_INTEGRITY: immutable Nexus metadata page file kind".into());}
+    // Authenticate the same canonical bytes the publisher named, while they
+    // are read under this caller's grants. Do not retain or hash a second
+    // full canonical encoding beside the parsed signed index and page.
+    let value=operative::transactions::read_pinned_json_bounded(&path,maximum,"native-nexus-corpus-page",pin,b)?;
+    if size==0||first>=count||value["schema"]!="asterion.nexus-acquisition-page/1"||
+        value.get("index")!=Some(index)||value["first"]!=first{
+        return Err("E_INTEGRITY: signed Nexus metadata page identity changed".into());
     }
     let rows=value["rows"].as_array().ok_or("E_INTEGRITY: actual Nexus metadata rows")?;
     if rows.len()as u64!=(count-first).min(size){return Err("E_INTEGRITY: exact Nexus page coverage".into());}
-    Ok(())
+    let bytes=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;
+    b.charge(bytes.div_ceil(16)+1,0)?;
+    Ok((value,bytes))
 }
 impl IndexRead{
     pub(super) fn sample(&mut self,session:&NativeSession,configuration:&Value,name:&str,ordinal:u64,b:&mut Budget<'_>)->Result<Value>{
@@ -208,17 +219,11 @@ impl IndexRead{
             cursor.page=None;
             let pin=cursor.state["pages"].get(usize::try_from(ordinal/size)?).and_then(Value::as_str)
                 .ok_or("E_INTEGRITY: exact signed Nexus page roster")?;
-            Digest::from_str(pin)?;
             let available=b.limits.memory_bytes.checked_sub(cursor.bytes)
                 .ok_or("E_RESOURCE_EXHAUSTED: signed Nexus index and metadata page")?;
-            let(value,bytes)=b.with_memory_cap(available,|b|{
-                let value=operative::transactions::read_json_bounded(&cursor.work.root.join(format!("corpus-page-{pin}.json")),
-                    configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: exact metadata page grant")?,b)?;
-                let bytes=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;
-                b.charge(bytes.div_ceil(16)+1,0)?;
-                checked_page(&value,pin,&cursor.state["id"],first,count,size)?;
-                Ok((value,bytes))
-            })?;
+            let maximum=configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: exact metadata page grant")?;
+            let(value,bytes)=b.with_memory_cap(available,|b|
+                read_index_page(&cursor.work.root,pin,maximum,&cursor.state["id"],first,count,size,b))?;
             let held=session.reserve_external(bytes)?;
             cursor.page=Some((first,value,bytes,held));
         }
@@ -988,14 +993,31 @@ mod future_source_and_recovery_cases{
         assert_eq!(state["originalWindowRelease"],true);
         assert_eq!(state["capturedOriginals"].as_object().unwrap().len(),2);
     }
-    #[test]fn cached_metadata_page_requires_exact_index_pin_first_and_extent(){
+    #[test]fn cached_metadata_page_requires_exact_original_bytes_index_pin_first_and_extent()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits{work:10_000_000,..Default::default()},&cancel);
         let mut page=json!({"schema":"asterion.nexus-acquisition-page/1","index":"pinned","first":4,"rows":[{"ordinal":4}]});
-        let digest=operative::digest("native-nexus-corpus-page",&page).unwrap();
-        assert!(checked_page(&page,&digest,&json!("pinned"),4,5,4).is_ok());
-        assert!(checked_page(&page,&digest,&json!("other"),4,5,4).is_err());
-        assert!(checked_page(&page,&digest,&json!("pinned"),4,6,4).is_err());
+        let digest=operative::digest("native-nexus-corpus-page",&page)?;
+        let file=dir.path().join(format!("corpus-page-{digest}.json"));
+        let canonical=operative::canonical(&page)?;
+        std::fs::write(&file,&canonical)?;
+        let before=budget.read_bytes;
+        let (reopened,held)=read_index_page(dir.path(),&digest,1<<20,&json!("pinned"),4,5,4,&mut budget)?;
+        assert_eq!(reopened,page);assert!(held>0);
+        assert_eq!(budget.read_bytes-before,u64::try_from(canonical.len())?);
+        assert!(read_index_page(dir.path(),&digest,1<<20,&json!("other"),4,5,4,&mut budget).is_err());
+        assert!(read_index_page(dir.path(),&digest,1<<20,&json!("pinned"),4,6,4,&mut budget).is_err());
         page["rows"][0]["ordinal"]=json!(7);
-        assert!(checked_page(&page,&digest,&json!("pinned"),4,5,4).is_err());
+        let corrupt=operative::canonical(&page)?;
+        assert_eq!(corrupt.len(),canonical.len());
+        std::fs::write(&file,&corrupt)?;
+        assert!(read_index_page(dir.path(),&digest,1<<20,&json!("pinned"),4,5,4,&mut budget)
+            .unwrap_err().to_string().contains("immutable journal content changed"));
+        std::fs::remove_file(&file)?;std::fs::create_dir(&file)?;
+        assert!(read_index_page(dir.path(),&digest,1<<20,&json!("pinned"),4,5,4,&mut budget)
+            .unwrap_err().to_string().contains("metadata page file kind"));
+        Ok(())
     }
     fn declared()->Value{json!({"kind":"nexus-snapshot","source":{"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false,
         "providerPackage":"org.asterion.test.nexus","providerSigner":"0000000000000000000000000000000000000000000000000000000000000000","snapshotId":"held-out-fixture","snapshotRevision":"fixture-revision","taxonomyRevision":"fixture-taxonomy","canonicalAuthority":"fixture-core","authorityEpoch":"fixture-epoch","queryDigest":"1111111111111111111111111111111111111111111111111111111111111111","assetCount":1},

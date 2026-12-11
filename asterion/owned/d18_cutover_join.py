@@ -83,6 +83,79 @@ def admit(host, binding):
         fail("D18 cutover observation requires a separate exact read-only rollback replay capability")
 
 
+def observe_projection_transitions(result, binding, budget):
+    """Require actual physical cache transitions, never cold misses or target lists."""
+    transitions = result.get("projectionCacheTransitions")
+    deltas = result.get("projectionCacheTargetDeltas")
+    directions = ("promotion", "rollback")
+    if (not isinstance(transitions, dict) or set(transitions) != set(directions)
+            or not isinstance(deltas, dict) or set(deltas) != set(directions)):
+        fail("D18 requires the actual promotion and rollback cache-transition readback")
+    revisions = {"promotion": (binding["baseline"], binding["candidate"]),
+                 "rollback": (binding["candidate"], binding["revision"])}
+    seen_receipts = set()
+    owner_file = None
+    counts = {}
+    for direction in directions:
+        receipt = transitions[direction]
+        delta = deltas[direction]
+        if (not isinstance(delta, dict) or delta.get("protocol") != "asterion.native-live-projection-target-delta/1"
+                or delta.get("namespace") != binding["namespace"] or not isinstance(delta.get("targets"), list)
+                or not 1 <= len(delta["targets"]) <= 4096):
+            fail("D18 cache transition has no verified signed dependency delta")
+        old_keys = set()
+        revised_keys = set()
+        for row in delta["targets"]:
+            budget.charge(work=64)
+            if (not isinstance(row, dict) or not _pin(row.get("oldKey")) or not _pin(row.get("newKey"))
+                    or row["oldKey"] == row["newKey"] or row["oldKey"] in old_keys):
+                fail("D18 cache transition has a malformed or repeated signed target")
+            old_keys.add(row["oldKey"])
+            revised_keys.add(row["newKey"])
+        if (not isinstance(receipt, dict) or receipt.get("protocol") != "asterion.native-live-projection-transition/1"
+                or not _pin(receipt.get("transition")) or receipt["transition"] in seen_receipts
+                or receipt.get("evictionObserved") is not True or receipt.get("selectiveRetentionObserved") is not True
+                or not isinstance(receipt.get("targets"), list) or not all(_pin(key) for key in receipt["targets"])
+                or len(receipt["targets"]) != len(old_keys) or set(receipt["targets"]) != old_keys
+                or not isinstance(receipt.get("successorTargets"), list)
+                or not all(_pin(key) for key in receipt["successorTargets"])
+                or len(receipt["successorTargets"]) != len(revised_keys)
+                or set(receipt["successorTargets"]) != revised_keys):
+            fail("D18 must physically evict actual affected rows and observe unrelated cache retention")
+        seen_receipts.add(receipt["transition"])
+        scope = receipt.get("scope")
+        if (not isinstance(scope, dict) or set(scope) != {"ownerFileKey", "namespace", "fromRevision", "toRevision", "phase"}
+                or not _pin(scope["ownerFileKey"]) or scope["namespace"] != binding["namespace"]
+                or (scope["fromRevision"], scope["toRevision"]) != revisions[direction] or scope["phase"] != direction
+                or owner_file is not None and owner_file != scope["ownerFileKey"]):
+            fail("D18 physical cache transitions must concern the same exact standalone signed owner")
+        owner_file = scope["ownerFileKey"]
+        affected = receipt.get("affected")
+        if not isinstance(affected, list) or not 1 <= len(affected) <= 4096:
+            fail("D18 cannot infer physical eviction from an empty index or a historical-key miss")
+        rows = set()
+        for row in affected:
+            budget.charge(work=64)
+            if (not isinstance(row, dict) or not _pin(row.get("key")) or row["key"] in rows
+                    or not _pin(row.get("target")) or row["target"] not in old_keys
+                    or not _pin(row.get("originalRecord")) or row.get("removed") is not True
+                    or row.get("historicalObservationRetained") is not True):
+                fail("D18 removed a row outside its signed targets or lost immutable history")
+            rows.add(row["key"])
+        unaffected = receipt.get("unaffected")
+        if (not isinstance(unaffected, dict) or any(not _pin(unaffected.get(name)) for name in ("key", "record"))
+                or unaffected["key"] in rows or unaffected.get("retained") is not True):
+            fail("D18 lacks a physically retained unrelated cache record")
+        if unaffected.get("kind") == "live-affine":
+            if (not _pin(unaffected.get("ownerFileKey")) or not _pin(unaffected.get("target"))
+                    or unaffected["ownerFileKey"] == owner_file and unaffected["target"] in (old_keys | revised_keys)):
+                fail("D18 lacks a physically retained unrelated cache record")
+        elif unaffected.get("kind") != "retained-pure-call" or not _pin(unaffected.get("scope")):
+            fail("D18 lacks a physically retained unrelated cache record")
+        counts[direction] = len(rows)
+    return counts
+
+
 def observe(outcome, binding, budget):
     native = outcome.native_state
     role, fork = binding["role"], binding["adverseRole"]
@@ -124,7 +197,9 @@ def observe(outcome, binding, budget):
     near = replays["near-singular"].get("publicNearSingularSolution")
     if not isinstance(near, list) or len(near) != 2 or any(abs(_number(v) - .1) > 1e-4 for v in near):
         fail("D18 actual repaired near-singular value did not meet the independent position limit")
+    cache_transitions = observe_projection_transitions(result, binding, budget)
     return {"schema": "asterion.d18-independent-projector-cutover/1", "adverse": adverse, "replays": replays,
+            "selectiveLiveProjectionEvictionObserved": True, "physicallyEvictedRows": cache_transitions,
             "near_singular_solution_metres": list(near), "rank_drop_position_error_metres": [abs(v) for v in adverse["independentReference"]],
             "reviewDigest": result["reviewDigest"], "adverseReviewDigest": result["adverseReviewDigest"],
             "historicReplayObserved": True, "actualRestoredService": True}

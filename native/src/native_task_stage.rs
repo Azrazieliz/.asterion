@@ -207,6 +207,8 @@ impl NativeSession{
         let direct=super::direct_experience::is_direct(&call.spec);
         let seed=match super::direct_experience::operation_seed(call)?{Some(seed)=>seed,None=>call.operation_seed(stream)?};
         let mut calls=self.router(cancel.clone());calls.restrict(limits.clone());calls.reads=stage_reads;
+        calls.active_projection_source=projection_head::ActiveProjectionSource::for_task(self,host)?;
+        calls.projection_cache_enabled=host["activeProjectionCache"]==true&&calls.active_projection_source.is_some();
         let mut restored_input_work=0;
         // Original media selected in the current host may be transient. The
         // authorized action submission captured its complete immutable bytes

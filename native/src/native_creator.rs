@@ -27,6 +27,60 @@ fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{
     }
     Ok(target)
 }
+fn creator_reopen_editable_body_preview(child:&NativeSession,state:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if state["candidate"]["profile"]!="K01"{return Ok(None);}
+    let actual=&state["fitting"]["fittedKnowledge"]["character.measuredMetricSurface"]["value"]["hiddenEditableBodyAttachment"];
+    if actual["state"]!="editable-hidden-body-attachment-unaccepted"{return Ok(None);}
+    let body=&actual["completion"]["diagnostics"]["independentBodyCompletionCandidate"]["editableBody"];
+    let asset=&body["asset"];
+    if child.source.reader.authority()!=AuthorityState::Authorized||body["state"]!="editable-original-bound-inferred-native-body"
+        ||body["canonicalMutation"]!=false||body["claimsWholeBodyCoverage"]!=false||asset["lengthUnit"]!="m"||
+        asset["space"]!="world"||asset["components"].as_array().is_none_or(Vec::is_empty){
+        return Err("E_EVIDENCE: editable body preview needs actual independently constructed partial fit geometry".into());
+    }
+    let available=b.limits.memory_bytes.min(child.available_memory()?);
+    b.with_memory_cap(available,|b|{
+        let profile_id=operative::field(&state["candidate"],"object")?;
+        let profile=child.source.record("objects",profile_id,b)?.ok_or("E_INCOMPLETE: actual K01 preview profile")?;
+        let registration=&profile["payload"]["data"]["creatorEditableBodyPreview"];
+        let object=operative::field(registration,"object")?;
+        let id=SemanticId::from_str(object)?;
+        for key in ["meshDigest","editableBodyDigest","bindingGeometryDigest","attachmentCorrespondenceDigest","measuredCompositionDigest"]{
+            Digest::from_str(operative::field(registration,key)?)?;
+        }
+        if id.namespace.to_string()!=child.source.namespace()||object==profile_id||
+            registration["schema"]!="asterion.creator-private-editable-body-preview/1"||
+            registration["state"]!="unaccepted-editable-native-body-preview"||
+            registration["editableBodyDigest"]!=body["editableDigest"]||
+            registration["bindingGeometryDigest"]!=body["bindingGeometryDigest"]||
+            registration["attachmentCorrespondenceDigest"]!=body["attachmentCorrespondenceDigest"]||
+            registration["measuredCompositionDigest"]!=actual["measuredCompositionDigest"]||
+            registration["officialCharacterRepresentation"]!=false||registration["canonicalMutation"]!=false||
+            registration["empiricalAcceptance"]!=false{
+            return Err("E_INTEGRITY: preview registration is not the exact read-only independently constructed body scope".into());
+        }
+        let profile_bytes=crate::native_program::value_bytes(&profile,available,0)?;
+        let remaining=available.checked_sub(profile_bytes).ok_or("E_RESOURCE_EXHAUSTED: concurrent editable preview profile and representation")?;
+        let opened=b.with_memory_cap(remaining,|b|child.source.record("objects",object,b))?
+            .ok_or("E_INCOMPLETE: actual reopened independently fitted editable native body")?;
+        let (live,encoded)=crate::native_program::canonical_extent(&opened["payload"],remaining,0)?;
+        if live.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>remaining){
+            return Err("E_RESOURCE_EXHAUSTED: exact editable-body preview comparison and digest scratch".into());
+        }
+        b.charge(encoded.checked_mul(4).ok_or("E_LIMIT: actual editable preview comparison and digest")?,0)?;
+        if opened["id"]!=object||opened["kind"]!="Object"||opened["type"]!="native:representation"||opened["payload"]!=*asset||
+            registration["meshDigest"]!=operative::digest("K01-creator-private-editable-preview/v1",&opened["payload"])?{
+            return Err("E_INTEGRITY: candidate preview geometry changed from the actual original-bound editable fit".into());
+        }
+        Ok(Some(json!({"schema":registration["schema"],"state":registration["state"],"namespace":child.source.namespace(),
+            "revision":child.source.revision(),"object":object,"meshDigest":registration["meshDigest"],
+            "editableBodyDigest":registration["editableBodyDigest"],"attachmentCorrespondenceDigest":registration["attachmentCorrespondenceDigest"],
+            "observedSemanticState":state["fitting"]["fittedKnowledge"]["character.measuredMetricSurface"]["value"]["editableSemanticObservation"]["state"],
+            "nativeRenderer":"scenePick","privateCandidate":true,"readOnly":true,"published":false,
+            "officialCharacterRepresentation":false,"empiricalAcceptance":false})))
+    })
+}
+
 fn trust_options(trust:&TrustedKeys)->Value{
     json!({"trustedKeys":trust.keys.iter().map(|(owner,keys)|(owner.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
         "revokedKeys":trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),
@@ -34,6 +88,9 @@ fn trust_options(trust:&TrustedKeys)->Value{
 }
 fn authority_scope(configuration:&Value)->Result<String>{
     let mut scope=configuration.clone();
+    // Recording bounded readback from already authorized calls does not
+    // change construction authority or the identity of an existing work item.
+    if let Some(fields)=scope.as_object_mut(){fields.remove("successorProductionTrace");}
     // Live lease refresh can restore the same immutable originals. It cannot
     // change evidence identity, rights, target, policy or any host effect.
     if let Some(evidence)=scope["evidence"].as_object_mut(){for source in evidence.values_mut(){
@@ -173,6 +230,11 @@ fn summary(state:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
     if !draining&&state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
     if let Some(evidence)=direct_e08_evidence_receipt(state,configuration,b)?{result["directConstructionLineage"]=evidence;}
+    if !draining&&published&&state["phase"]=="complete"&&configuration["successorProductionTrace"]==true{
+        if state["successorProductionTrace"].is_object(){
+            result["successorProductionTrace"]=state["successorProductionTrace"].clone();
+        }
+    }
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
 
@@ -278,14 +340,20 @@ impl NativeSession{
             // Discard the previous ephemeral preview before admitting a new
             // reader; never modify the registered/published file map or leases.
             self.candidate_preview=None;
-            let (child,reservation)=self.creator_child(path,revision,configuration,b,Some(&json!({"compute":false,"edit":false,"caller":"private-candidate-inspection"})))?;
+            let (mut child,reservation)=self.creator_child(path,revision,configuration,b,Some(&json!({"compute":false,"edit":false,"caller":"private-candidate-inspection"})))?;
             let manifest=child.source.reader.manifest();
             if child.source.namespace()!=namespace||manifest.chunk_digest()?.to_string()!=candidate["manifestChunk"]||manifest.manifest.profile.map(|p|p.to_string())!=candidate["profile"].as_str().map(str::to_owned)||
                 manifest.manifest.exports.get("asterion.profile").map(|v|v.object.to_string())!=candidate["object"].as_str().map(str::to_owned){
                 return Err("E_INTEGRITY: preview reader differs from the exact candidate profile".into());
             }
-            let result=json!({"namespace":namespace,"revision":revision,"object":candidate["object"],"profile":candidate["profile"],
+            let mut result=json!({"namespace":namespace,"revision":revision,"object":candidate["object"],"profile":candidate["profile"],
                 "hostView":true,"privateCandidate":true,"readOnly":true,"published":false});
+            if let Some(preview)=creator_reopen_editable_body_preview(&child,&state,b)?{
+                // Same object selection as the ordinary native mesh viewer;
+                // do not touch the live Character or replace its profile root.
+                child.view_state["selected"]=json!({"object":preview["object"]});
+                result["editableBodyPreview"]=preview;
+            }
             b.output(&result)?;b.check()?;
             drop(reservation);self.candidate_preview=Some(Box::new(child));return Ok(result);
         }
@@ -350,7 +418,8 @@ impl NativeSession{
                 "behavior":state["successor"]["changedProviderBehavior"],"actualTrialCount":trials.len(),
                 "predecessorAbsent":state["successor"]["predecessorAbsent"],"seedExecutableAbsent":state["successor"]["seedExecutableAbsent"],
                 "actualNewDerivativeConstruction":state["successor"]["actualNewDerivativeConstruction"],
-                "trials":trials.iter().map(|(id,trial)|(id,json!({"produced":trial["produced"],"independentReview":trial["independentReview"]}))).collect::<BTreeMap<_,_>>()});
+                "trials":trials.iter().map(|(id,trial)|(id,json!({"produced":trial["produced"],"independentReview":trial["independentReview"],
+                    "productionTrace":trial["productionTrace"]}))).collect::<BTreeMap<_,_>>()});
             b.output(&report)?;report["budget"]=b.receipt();return Ok(report);
         }
         if operation=="inspect"{
