@@ -181,6 +181,10 @@
         {
           "sha": "7d8b213db5d6fa02b91e40433421a5e36aa103cd",
           "scope": "Independently match E03 conventional active parent forest and TRS or affine rest maps against the editable native asset."
+        },
+        {
+          "sha": "42b051506a8af54be50f230275ffe3aad09861f9",
+          "scope": "Optional G11 K01 separately reopens the existing signed clinical drawing and physical PNG, checking its actual editable paths, distinct enrolled fit and held-out views, exact metric body correspondence and selected independent opaque footprint. Unobserved/inferred labels do not pass the observed landmark criterion; this does not add a mandatory canonical plate type, qualify inferred anatomy, or establish whole-illustration quality or generation."
         }
       ]
     },
@@ -459,6 +463,10 @@
         {
           "sha": "fff9ba00facb53e7ed7b413dc153290cbb483a3f",
           "scope": "Actual E07 source-assertion precondition independently makes the original bridge unavailable at departure; checking a counterfactual planner dispatch remains separate."
+        },
+        {
+          "sha": "42b051506a8af54be50f230275ffe3aad09861f9",
+          "scope": "Optional G11 K01 separately reopens the existing signed clinical drawing and physical PNG, checking its actual editable paths, distinct enrolled fit and held-out views, exact metric body correspondence and selected independent opaque footprint. Unobserved/inferred labels do not pass the observed landmark criterion; this does not add a mandatory canonical plate type, qualify inferred anatomy, or establish whole-illustration quality or generation."
         }
       ]
     }
@@ -873,7 +881,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "fff9ba00facb53e7ed7b413dc153290cbb483a3f",
+    "reviewedSourceAnchor": "42b051506a8af54be50f230275ffe3aad09861f9",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -1613,7 +1621,7 @@
       "scope": "Exact acquired E08 membership-to-publication source path; independent Writing exports; native clip selection and bounded decoder/digest improvements."
     },
     "sixLaneSourcePass20261211_0914": {
-      "sourceAnchor": "fff9ba00facb53e7ed7b413dc153290cbb483a3f",
+      "sourceAnchor": "42b051506a8af54be50f230275ffe3aad09861f9",
       "reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "finalSourceComplete": false,
       "scope": "Signed journal streaming, authenticated audio/video, E03 static placement, D13 original rescue clock, and Android run/input lifecycle."
