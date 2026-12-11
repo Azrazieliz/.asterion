@@ -20,6 +20,8 @@ from .conformance import decode_document, reserved
 
 KIND = "g11CleanWriting"
 OUTPUT = "g11-independent-clean-writing"
+DOCUMENT_MIME = {"txt": "text/plain", "markdown": "text/markdown",
+                 "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 
 
 def _fail(message):
@@ -40,9 +42,10 @@ def validate_step(step, capture, producer):
             or not isinstance(inputs.get("instruction"), str) or not inputs["instruction"].strip()
             or "revision" in inputs or "namespace" in inputs or "seed" in inputs
             or inputs.get("realizationMode","learned")!="learned" or inputs.get("documentAction","create")!="create"
-            or inputs.get("outputFormat","txt")!="txt" or any(inputs.get(field) is not None for field in
+            or not isinstance(inputs.get("outputFormat","txt"),str)
+            or inputs.get("outputFormat","txt") not in DOCUMENT_MIME or any(inputs.get(field) is not None for field in
                 ("originalText","documentSource","memoryHandle","factualSources","documentPlan","writingPlanChoice"))):
-        _fail("Clean Writer must use its ordinary learned standalone creation path and plaintext codec")
+        _fail("Clean Writer must use its ordinary learned standalone creation path and selected conventional codec")
     return writing
 
 
@@ -71,13 +74,19 @@ def _copy_verified(artifact, source_path, destination, maximum, runner, deadline
             _fail("The ordinary clean copy differs from the independently retained package bytes")
 
 
+def document_artifact(clean_step):
+    return clean_step + ":document"
+
+
 def _request(writing, revision):
     return {"method":"nativeInvoke","operation":writing["operation"],"revision":revision,"seed":writing["seed"],
-        "inputs":{**writing["inputs"],"revision":revision,"seed":writing["seed"],"outputFormat":"txt",
+        "inputs":{**writing["inputs"],"revision":revision,"seed":writing["seed"],"outputFormat":writing["inputs"].get("outputFormat","txt"),
             "realizationMode":"learned","documentAction":"create"}}
 
 
-def _observe_text(native, maximum, budget):
+def _capture_text(native, writing, identity, runner, role, artifacts, source_pin):
+    budget = runner.budget
+    maximum = min(runner.grant.output_bytes, runner.grant.read_bytes)
     value = native.get("result")
     if not isinstance(value,dict) or value.get("state")!="unaccepted-candidate":
         _fail("No actual ordinary E07 discourse construction was returned")
@@ -94,8 +103,17 @@ def _observe_text(native, maximum, budget):
     text, body = output["payload"], construction["payload"]
     encoded = art.get("bytes", {})
     octets = encoded.get("nativeBytes") if isinstance(encoded,dict) else None
-    if (art.get("mime")!="text/plain" or art.get("construction")!=construction["id"]
-            or text.get("construction")!=construction["id"] or text.get("resource")!=art.get("id")
+    selected = writing["inputs"].get("outputFormat","txt")
+    mime = DOCUMENT_MIME[selected]
+    exports = text.get("exports")
+    literal = text.get("text")
+    if (art.get("mime")!=mime or art.get("construction")!=construction["id"]
+            or not isinstance(art.get("id"),str) or not art["id"]
+            or text.get("construction")!=construction["id"] or text.get("resource")!=art["id"]
+            or not isinstance(exports,list) or len(exports)!=1 or not isinstance(exports[0],dict)
+            or exports[0].get("format")!=selected or exports[0].get("resource")!=art["id"]
+            or not isinstance(literal,str) or not literal or len(literal)>maximum
+            or literal!=body.get("text") or identity in artifacts
             or not isinstance(octets,list) or not 0<len(octets)<=maximum
             or not isinstance(body.get("causalTrace"),dict) or not isinstance(body.get("plan"),dict)
             or not isinstance(body.get("tokens"),list) or not body["tokens"]):
@@ -103,18 +121,20 @@ def _observe_text(native, maximum, budget):
     budget.charge(work=len(octets))
     if any(type(octet) is not int or not 0<=octet<=255 for octet in octets):
         _fail("Ordinary E07 returned a malformed conventional text byte stream")
-    with reserved(budget,len(octets)*8+4096):
+    with reserved(budget,len(octets)*2+len(literal)*8+4096):
         raw=bytes(octets)
         fingerprint=sha256(raw).hexdigest()
-        decoded=decode_document(raw,"text/plain",budget,maximum_decoded_bytes=maximum)
-        literal=decoded.get("text")
-        if (not isinstance(literal,str) or not literal.strip() or fingerprint!=art.get("sha256")
-                or literal!=text.get("text") or literal!=body.get("text")):
-            _fail("Independently decoded text bytes differ from the actual native document and discourse construction")
-        return {"text":literal,"textSha256":fingerprint,"textBytes":len(raw),
+        native_text=literal.encode("utf-8")
+        budget.charge(work=len(native_text))
+        if (not literal.strip() or len(native_text)>maximum or fingerprint!=art.get("sha256")):
+            _fail("The exact authored document is empty, oversized, or differs from its export digest")
+        physical=runner._capture(raw,identity=identity,role=role,media_type=mime)
+        artifacts[identity]=replace(physical,namespace=source_pin[0],revision=source_pin[1])
+        return {"text":literal,"textSha256":sha256(native_text).hexdigest(),"textBytes":len(native_text),
             "documentId":output["id"],"constructionId":construction["id"],
-            "eventPlan":body["plan"],"causalTrace":body["causalTrace"],
-            "qualityEstablished":False}
+            "eventPlan":body["plan"],"causalTrace":body["causalTrace"],"qualityEstablished":False,
+            "export":{"artifact":identity,"resource":art["id"],"mime":mime,"format":selected,
+                      "sha256":fingerprint,"bytes":len(raw)}}
 
 
 def execute(runner, role, step, results, artifacts, deadline):
@@ -270,7 +290,8 @@ def execute(runner, role, step, results, artifacts, deadline):
                     observed_output={"voiceObservation":g11_clean_voice.capture_voice(dispatched["result"],operation,
                         runner,role,artifacts,(namespace,revision))}
                 else:
-                    observed_output={"textObservation":_observe_text(dispatched["result"],grant.output_bytes,runner.budget)}
+                    observed_output={"textObservation":_capture_text(dispatched["result"],operation,
+                        document_artifact(step["id"]),runner,role,artifacts,(namespace,revision))}
                 result={"namespace":namespace,"revision":revision,"profile":desired_profile,"sourceSha256":physical.sha256,
                     "creatorActive":False,"ordinaryReadOnlyOpening":True,**observed_output}
                 proof={"operation":kind,"source":capture,"requestDigest":observation["requestDigest"],
@@ -293,12 +314,51 @@ def observe_retained(outcome, route, budget):
             or proof.get("requestDigest")!=digest(_request(route["writing"],result["revision"]))
             or text.get("qualityEstablished") is not False):
         _fail("Retained clean Writer output differs from its actual captured file and held-out operation")
-    literal=text.get("text")
-    if not isinstance(literal,str) or not literal.strip() or not isinstance(text.get("eventPlan"),dict) or not isinstance(text.get("causalTrace"),dict):
-        _fail("Retained Writer result has no actual independently observed text and causal state")
-    with reserved(budget,len(literal)*4+1024):
-        raw=literal.encode("utf-8")
+    identity=document_artifact(route["clean"])
+    document=outcome.outputs.get(identity)
+    selected=route["writing"]["inputs"].get("outputFormat","txt")
+    mime=DOCUMENT_MIME[selected]
+    export=text.get("export")
+    if (document is None or document.identity!=identity or document.media_type!=mime
+            or (document.namespace,document.revision)!=(route["namespace"],result["revision"])
+            or not isinstance(export,dict) or set(export)!={"artifact","resource","mime","format","sha256","bytes"}
+            or export["artifact"]!=identity or export["mime"]!=mime or export["format"]!=selected
+            or not isinstance(export["resource"],str) or not export["resource"]
+            or export["sha256"]!=document.sha256 or export["bytes"]!=document.size or document.size<=0):
+        _fail("Retained Writer export must be the exact physical artifact from the freshly opened revision")
+    if not isinstance(text.get("eventPlan"),dict) or not isinstance(text.get("causalTrace"),dict):
+        _fail("Retained Writer result has no actual operative learned causal state")
+    with outcome.sources.read(document,budget) as raw:
+        comparison=independently_observe_text(raw,mime,text,budget)
+    return {**result,"dispatch":proof,"independentDocument":comparison}
+
+
+def independently_observe_text(raw, mime, native, budget):
+    # Reopen the actual frozen conventional bytes after closing the producing session;
+    # DOCX observes Unicode body content, not application layout or artistic quality.
+    literal=native.get("text")
+    if not isinstance(literal,str) or not literal:
+        _fail("Retained Writer result has no actual native text")
+    if mime in ("text/plain","text/markdown"):
+        # The shared plain-text decoder returns the decoded string beyond its
+        # own decoding call, so admit that copy through the comparison.
+        memory=len(raw)*4+4096
+    else:
+        memory=len(literal)*4+4096
+    with reserved(budget,memory):
+        try:
+            decoded=decode_document(raw,mime,budget)
+        except UnicodeError as error:
+            raise OwnedFault("invalid_g11_clean_writing", "The actual conventional text is not UTF-8") from error
+        text=decoded.get("text")
+        if not isinstance(text,str) or text!=literal or not text.strip():
+            _fail("The independently reopened conventional document differs from the native rendered text")
+        with reserved(budget,len(text)*4+4096):
+            observed=text.encode("utf-8")
+            budget.charge(work=len(observed))
+            if native.get("textBytes")!=len(observed) or native.get("textSha256")!=sha256(observed).hexdigest():
+                _fail("Retained Writer text digest differs from its independently reopened document")
         budget.charge(work=len(raw))
-        if text.get("textBytes")!=len(raw) or text.get("textSha256")!=sha256(raw).hexdigest():
-            _fail("Retained Writer presentation does not match the independently observed bytes")
-    return {**result,"dispatch":proof}
+        return {"format":mime,"textBytes":native["textBytes"],"textSha256":native["textSha256"],
+                "rawBytes":len(raw),"rawSha256":sha256(raw).hexdigest()}
+

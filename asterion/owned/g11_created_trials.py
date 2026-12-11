@@ -112,7 +112,8 @@ def frozen_route(request, frozen, *, truth=None):
         media_label = {"voice": "wavArtifact", "sound": "wavArtifact", "animation": "apngArtifact",
                        "geometry": "glbArtifact", "visual": "pngArtifact"}.get(key)
         if (media_label is not None and operation[media_label]==route["artifact"]
-                or key=="voice" and g11_clean_voice.flac_artifact(operation)==route["artifact"]):
+                or key=="voice" and g11_clean_voice.flac_artifact(operation)==route["artifact"]
+                or key=="writing" and g11_clean_writing.document_artifact(clean_steps[0]["id"])==route["artifact"]):
             _fail("Clean playback and physical package must have distinct output identities")
         sealed.update({"clean":clean_steps[0]["id"],key:operation})
         if key=="taxonomy":
