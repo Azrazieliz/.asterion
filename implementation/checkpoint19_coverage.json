@@ -7975,6 +7975,13 @@
         "runtimeVerified": false,
         "connected": "Actual E09 measured construction and selection can now refute a simple penalty law and emit a portable typed inverse-cost coupled affine law with one shared bounded solve.",
         "remaining": "Broader SPD and rank/consistent-redundancy conflict/fallback producer applicability, exact independent protected ordinary case enrollment and reusable release remain separate."
+      },
+      "connectedSourceCorrections20261211_1442": {
+        "sourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
+        "connected": "Actual measured affine terms can now select a guarded row-space alternative after a withheld rank case distinguishes it. Its pure operator has explicit redundancy, conflict and original residual observations.",
+        "remaining": "Full trained/induced protected worked enrollment, exact applicability breadth and released successor demonstration remain open.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8480,6 +8487,13 @@
         "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
         "connected": "The independent portable oracle binds exact immutable E01 entry and source roster and excludes imported input/spatial bindings on both native 2D productions.",
         "remaining": "Full authorized isolated CPU process, all readers and empirical observations remain unexecuted.",
+        "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1442": {
+        "sourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
+        "connected": "Native package admission now verifies actual closure before preview, and the negative fixture identifies a missing essential digest on the exact enrolled physical variant.",
+        "remaining": "The normal gate still needs actual authorized donor-to-portable materialization/transfer rather than only activity on pre-existing materialized bytes.",
         "sourceComplete": false,
         "runtimeVerified": false
       }
@@ -22035,6 +22049,22 @@
         "ASRC-012",
         "ASRC-013"
       ]
+    },
+    "connectedSourceCorrections20261211_1442": {
+      "sourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 84,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
     }
   },
   "last_remote_preservation": {
@@ -22813,7 +22843,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+    "reviewedSourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -22959,6 +22989,16 @@
       "closedWorkedSource": [
         "D19@629"
       ],
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1442": {
+      "sourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 84,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },

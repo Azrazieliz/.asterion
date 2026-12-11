@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+  "sourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4424,6 +4424,65 @@
           "asterion/owned/full_product_validation.py",
           "tests/test_wp04_d19_qualification.py",
           "asterion/owned/d19_protected_gate_join.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1442": {
+    "sourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
+    "baseline": "4e0f97510364af67810e8fa639e9e616b45b17dc",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Three changed Python files parsed as source AST and one Java file parsed as Java 8 source. Native edits and exact Git ancestry inspected without compiling or executing authored tests.",
+    "partial": {
+      "requirements": 84,
+      "architectureDecisions": 75,
+      "annexA": 77
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "Existing range and materialized VP8 decoders now reserve/charge the real 16-by-16 macroblock coding axes before invoking the pinned decoder, while the signed visible image bounds remain unchanged. Actual retained off-window frame tags use the pinned version range.",
+        "limit": "No new codec and no empirical throughput or complete source-media closure.",
+        "source": [
+          "native/src/owned_video.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Native E04 localized spatial-edit checks now preserve operative native observation laws in unaffected controls, not only force/constraint records. Native E02 periodic material addressing keeps fine phase and mirror normal parity under large signed translations.",
+        "limit": "Existing field/renderer refinements, not empirical appearance, full material fidelity or general contact certification.",
+        "source": [
+          "native/src/owned_spatial_edit.rs",
+          "native/src/owned_transport_fields.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "From an exact already signed owner submission, native and foreground Android admission advance the existing governed proposal path within a bounded slice, checkpointing verified approval before any K07 write and preserving the same proposal, sequence, grant and authority receipts.",
+        "limit": "No automatic owner approval, construction, provider call or execution. Complete per-derivative autonomy and original corpus qualification remain open.",
+        "source": [
+          "native/src/native_research.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "The fitted pure affine grammar now also tests a guarded weighted rank-aware row-space alternative on actual measured fit and withheld observations. Its existing native runtime connects consistent redundant relation solving, numerical conflict witness, exact original-equation readback, and same portable closure. D21 ordinary pre-preview native verification binds the exact closure and the actual precisely missing digest on the negative physical copy.",
+        "limit": "Full D17 protected worked cohort and release, D21 actual donor-to-portable materialization/transfer link, and other D/G source remain separate.",
+        "source": [
+          "native/src/native_affine_row_projection.rs",
+          "native/src/native_mechanism_affine.rs",
+          "native/src/native_mechanism_induction.rs",
+          "asterion/owned/d21_portable_trials.py",
+          "asterion/owned/native_experiments.py",
+          "native/src/native_conformance.rs",
+          "native/src/neutral/container.rs",
+          "tests/test_d21_portable_trials.py"
         ]
       }
     ]
