@@ -4,7 +4,7 @@
   "sourceAnchor": "fc2694fc80ddd5e43225d671e4d08518e2bdf79b",
   "partnerRepository": "Azrazieliz/AsterionNexus",
   "partnerBranch": "work/nexus-production-correction-20261206",
-  "partnerObservedCommit": "07bcf5a36bd5651c6e1d4da3a528854e245d3298",
+  "partnerObservedCommit": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
   "status": "wp04-integrated-wp09-audit-open; partner-provisional-pin-and-qualification-open",
   "required": [
     {
@@ -246,5 +246,13 @@
     "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
     "mayAdvancePin": false,
     "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1329": {
+    "sourceAnchor": "1603b8b5baa84d05bbf69905bdb1e42f3485b474",
+    "partnerObservedCommit": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
+    "observedVendorGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "scope": "Read-only partner pin verification; provisional phone work is separate from WP09 closure."
   }
 }
