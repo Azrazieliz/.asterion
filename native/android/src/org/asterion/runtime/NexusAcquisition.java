@@ -36,7 +36,9 @@ public final class NexusAcquisition {
     }
     /** Fill actual source pins from retained Nexus snapshots. Existing owner
      * rights, exclusions, preparation recipes and computation grants stay in
-     * the supplied opening options; the phone performs the complete handoff. */
+     * the supplied opening options; the phone performs the complete handoff.
+     * A mixed snapshot may declare mimePreparations instead of preparations;
+     * the signed native index chooses the route from the immutable asset MIME. */
     public static JSONObject openingOptions(JSONObject ownerOptions,NexusCorpusStore store,JSONObject corpusSnapshots,
             String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,long maximumCacheBytes,long maximumSourceWork)throws IOException {
         return openingOptions(ownerOptions,store,corpusSnapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,false);
@@ -47,7 +49,10 @@ public final class NexusAcquisition {
             NexusCorpusClient.digest(providerSigner);JSONObject options=NexusCorpusClient.copy(ownerOptions);
             JSONObject acquisition=options.getJSONObject("taskRuntime").getJSONObject("acquisition"),corpora=acquisition.getJSONObject("corpora");
             for(String corpus:keys(corpusSnapshots)){JSONObject snapshot=store.snapshot(corpusSnapshots.getString(corpus));JSONObject declaration=corpora.getJSONObject(corpus);
-                NexusCorpusClient.require(declaration.getJSONArray("preparations").length()>0&&declaration.getLong("expires")>System.currentTimeMillis()/1000,
+                boolean legacy=declaration.has("preparations"),byMime=declaration.has("mimePreparations");
+                NexusCorpusClient.require(legacy!=byMime&&
+                    (legacy?declaration.getJSONArray("preparations").length()>0:declaration.getJSONObject("mimePreparations").length()>0)&&
+                    declaration.getLong("expires")>System.currentTimeMillis()/1000,
                     "E_PERMISSION: current owner acquisition rights and owned source-preparation recipe required");
                 JSONObject source=new JSONObject().put("contract",NexusCorpusClient.CONTRACT).put("sourceKind","NEXUS").put("providerPackage",providerPackage).put("providerSigner",providerSigner)
                     .put("snapshotId",snapshot.getString("id")).put("snapshotRevision",snapshot.getString("revision")).put("taxonomyRevision",snapshot.getString("taxonomyRevision"))

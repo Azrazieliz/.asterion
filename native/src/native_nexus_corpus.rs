@@ -16,7 +16,12 @@ fn declaration<'a>(configuration:&'a Value,name:&str)->Result<&'a Value>{let val
     let source=&value["source"];if source["contract"]!="asterion.nexus-corpus/1"||source["sourceKind"]!="NEXUS"||source["claimsCanonicalTruth"]!=false{return Err("E_AUTHORITY: exact observed Nexus source contract".into());}
     for key in ["providerPackage","snapshotId","snapshotRevision","taxonomyRevision","canonicalAuthority","authorityEpoch"]{if operative::field(source,key)?.is_empty(){return Err("E_IDENTITY: immutable Nexus source identity".into());}}
     decode_hex::<32>(operative::field(source,"providerSigner")?)?;decode_hex::<32>(operative::field(source,"queryDigest")?)?;
-    if value["count"].as_u64().is_none_or(|v|v==0)||value["count"]!=source["assetCount"]||value["pageSize"].as_u64().is_none_or(|v|v==0||v>512)||value["sourceChunkBytes"].as_u64().is_none_or(|v|v<4096)||value["preparations"].as_array().is_none_or(Vec::is_empty){return Err("E_RESOURCE: exact nonempty Nexus corpus, page and source chunk layout".into());}
+    if value["count"].as_u64().is_none_or(|v|v==0)||value["count"]!=source["assetCount"]||value["pageSize"].as_u64().is_none_or(|v|v==0||v>512)||value["sourceChunkBytes"].as_u64().is_none_or(|v|v<4096){return Err("E_RESOURCE: exact nonempty Nexus corpus, page and source chunk layout".into());}
+    match (value.get("preparations"),value.get("mimePreparations")){
+        (Some(recipes),None) if recipes.as_array().is_some_and(|rows|!rows.is_empty())=>{},
+        (None,Some(routes)) if routes.as_object().is_some_and(|map|!map.is_empty())=>{},
+        _=>return Err("E_SCHEMA: supply exactly one nonempty Nexus preparation plan or exact MIME route map".into()),
+    }
     if value["rightsReceipt"].as_str().is_none_or(str::is_empty)||value["purposes"].as_array().is_none_or(|v|!v.iter().any(|v|v=="train_owned_candidate")){return Err("E_PERMISSION: native acquisition needs an explicit original-source construction grant".into());}
     let transport=transport_purpose(source)?;
     if let Some(selected)=source.get("observedSelection"){
@@ -39,7 +44,63 @@ fn observed_selection_step(previous:&str,asset:&Value)->Result<String>{
         asset["metadataRevision"].as_str().ok_or("E_SCHEMA")?,asset["originalSha256"].as_str().ok_or("E_SCHEMA")?,operative::field(asset,"assetId")?);
     Ok(format!("{:x}",Sha256::digest(input.as_bytes())))
 }
-fn index_identity(value:&Value)->Result<Value>{Ok(json!({"source":value["source"],"count":value["count"],"pageSize":value["pageSize"],"sourceChunkBytes":value["sourceChunkBytes"],"preparations":value["preparations"],"rightsReceipt":value["rightsReceipt"],"purposes":value["purposes"]}))}
+fn index_identity(value:&Value)->Result<Value>{
+    let mut identity=json!({"source":value["source"],"count":value["count"],"pageSize":value["pageSize"],
+        "sourceChunkBytes":value["sourceChunkBytes"],"preparations":value["preparations"],
+        "rightsReceipt":value["rightsReceipt"],"purposes":value["purposes"]});
+    if let Some(routes)=value.get("mimePreparations"){
+        let fields=identity.as_object_mut().ok_or("E_INTERNAL: Nexus index identity object")?;
+        fields.remove("preparations");
+        fields.insert("mimePreparations".into(),routes.clone());
+    }
+    Ok(identity)
+}
+fn exact_mime(value:&str)->bool{
+    let token=|part:&str|!part.is_empty()&&part.bytes().all(|c|c.is_ascii_alphanumeric()||
+        matches!(c,b'!'|b'#'|b'$'|b'%'|b'&'|b'\''|b'+'|b'-'|b'.'|b'^'|b'_'|b'`'|b'|'|b'~'));
+    value.split_once('/').is_some_and(|(family,subtype)|token(family)&&token(subtype))
+}
+fn validate_mime_preparations(declared:&Value,b:&mut Budget<'_>)->Result<()>{
+    let Some(routes)=declared.get("mimePreparations") else {return Ok(());};
+    let mut expected=None::<BTreeSet<&str>>;
+    for(mime,route)in routes.as_object().ok_or("E_TYPE: exact MIME recipe map")?{
+        b.branch()?;
+        if !exact_mime(mime){return Err("E_SCHEMA: exact original MIME token required, not a pattern or default".into());}
+        let mut fields=BTreeSet::new();
+        let mut original=false;
+        for recipe in route.as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: nonempty MIME preparation route")?{
+            b.branch()?;
+            match operative::field(recipe,"source")?{
+                "original"=>original=true,
+                "metadata"=>{},
+                _=>return Err("E_TYPE: MIME preparation must consume original or exact paired metadata".into()),
+            }
+            if operative::field(recipe,"operation")?.is_empty(){
+                return Err("E_SCHEMA: exact preparation operation on each MIME route".into());
+            }
+            for(name,pointer)in recipe["fields"].as_object().filter(|map|!map.is_empty()).ok_or("E_EVIDENCE: MIME preparation field bindings")?{
+                b.branch()?;
+                if name.is_empty()||!pointer.as_str().is_some_and(|p|p.starts_with('/'))||!fields.insert(name.as_str()){
+                    return Err("E_CONFLICT: MIME route needs unique named output fields and exact pointers".into());
+                }
+            }
+        }
+        // This is one corpus. Switching decoders must not silently change
+        // the input field roster consumed by its scheduled curriculum.
+        if !original||expected.as_ref().is_some_and(|earlier|earlier!=&fields){
+            return Err("E_EVIDENCE: MIME routes must consume their original and bind the same curriculum fields".into());
+        }
+        expected=Some(fields);
+    }
+    Ok(())
+}
+fn preparations_for_mime<'a>(declared:&'a Value,mime:&str)->Result<&'a Value>{
+    if let Some(routes)=declared.get("mimePreparations"){
+        routes.get(mime).ok_or_else(||"E_EVIDENCE: exact original MIME has no authorized preparation route".into())
+    }else{
+        Ok(&declared["preparations"])
+    }
+}
 fn index_job(value:&Value)->Result<String>{Ok(format!("nexus-{}",operative::digest("native-nexus-index-identity",&index_identity(value)?)?))}
 fn index_payload(state:&Value)->Value{json!({"schema":"asterion.nexus-acquisition-index/1","identity":state["identity"],"count":state["count"],"pageSize":state["pageSize"],"pages":state["pages"],"complete":state["complete"],"claimsCanonicalTruth":false})}
 fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value,String)>{let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
@@ -140,6 +201,8 @@ fn asset_receipt(source:&Value,asset:&Value)->Result<Value>{
 }
 fn source_key(pin:&Value,identity:&Value)->Result<String>{operative::digest("native-nexus-original-identity",&json!({"pin":pin,"nativeIdentity":identity}))}
 fn row(declared:&Value,asset:&Value,ordinal:u64)->Result<Value>{let pin=asset_receipt(&declared["source"],asset)?;
+    let route=preparations_for_mime(declared,operative::field(&pin,"mime")?)?;
+    let recipes=route.as_array().ok_or("E_TYPE: declared preparation recipes")?;
     let namespace=NamespaceId::mint()?;let original=SemanticId::mint(namespace)?;let metadata=SemanticId::mint(namespace)?;
     let identity=json!({"namespace":namespace.to_string(),"object":original.to_string(),"metadata":metadata.to_string(),"chunkBytes":declared["sourceChunkBytes"]});
     let groups=pin.get("groups").unwrap_or(&pin["sourceGroups"]);
@@ -147,10 +210,10 @@ fn row(declared:&Value,asset:&Value,ordinal:u64)->Result<Value>{let pin=asset_re
     let mut source=json!({"pin":pin,"key":source_key(&pin,&identity)?,"nativeIdentity":identity,"sha256":pin["originalSha256"],"bytes":pin["originalBytes"],"mime":pin["mime"],"canonicalAssetId":pin["assetId"],"provenance":provenance,"groups":groups});
     if let Some(rights)=pin.get("memoryRights"){source["memoryRights"]=rights.clone();}
     let mut sources=serde_json::Map::new();let mut original=source.clone();original["kind"]=json!("nexus-original");sources.insert("original".into(),original);
-    if declared["preparations"].as_array().ok_or("E_TYPE: declared preparation recipes")?.iter().any(|recipe|recipe["source"]=="metadata"){
+    if recipes.iter().any(|recipe|recipe["source"]=="metadata"){
         let mut metadata=source;metadata["kind"]=json!("nexus-metadata");sources.insert("metadata".into(),metadata);}
-    for preparation in declared["preparations"].as_array().ok_or("E_TYPE: declared preparation recipes")?{if preparation["source"]!="original"&&preparation["source"]!="metadata"{return Err("E_TYPE: Nexus recipe must consume its actual original or actual paired metadata".into());}}
-    let mut row=json!({"ordinal":ordinal,"partition":"construction","rightsReceipt":declared["rightsReceipt"],"groups":groups,"provenance":provenance,"sources":sources,"preparations":declared["preparations"]});
+    for preparation in recipes{if preparation["source"]!="original"&&preparation["source"]!="metadata"{return Err("E_TYPE: Nexus recipe must consume its actual original or actual paired metadata".into());}}
+    let mut row=json!({"ordinal":ordinal,"partition":"construction","rightsReceipt":declared["rightsReceipt"],"groups":groups,"provenance":provenance,"sources":sources,"preparations":route});
     if let Some(rights)=pin.get("memoryRights"){row["memoryRights"]=rights.clone();}Ok(row)
 }
 pub(super) fn resolved_sample(row:&Value,configuration:&Value)->Result<Value>{let mut actual=row.clone();let sources=actual["sources"].as_object_mut().ok_or("E_TYPE: Nexus original-source declarations")?;
@@ -261,7 +324,9 @@ fn retiring_capture<'a>(key:&str,row:&'a Value)->Result<(&'a str,&'a str,Namespa
 impl NativeSession{
     pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
         let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
-        let current=work.load(self.source.namespace(),&self.trust,b)?;let existed=current.is_some();let identity=index_identity(declared)?;
+        let current=work.load(self.source.namespace(),&self.trust,b)?;let existed=current.is_some();
+        if operation=="index-start"&&!existed{validate_mime_preparations(declared,b)?;}
+        let identity=index_identity(declared)?;
         if current.as_ref().is_some_and(|state|state["identity"]!=identity||state["baseline"]!=self.source.revision()||state["schema"]!="asterion.nexus-acquisition-index-state/1"){return Err("E_REBASE_REQUIRED: immutable Nexus index source or recipe changed".into());}
         let mut state=if let Some(current)=current{current}else if operation=="index-start"{json!({"schema":"asterion.nexus-acquisition-index-state/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"identity":identity,"count":declared["count"],"pageSize":declared["pageSize"],"nextOrdinal":0,"pages":[],"complete":false,"sequence":0})}else{return Err("E_PENDING: start the actual Nexus metadata index first".into());};
         if operation=="index-page"{
@@ -455,6 +520,51 @@ mod future_source_and_recovery_cases{
         "count":1,"pageSize":1,"sourceChunkBytes":4096,"rightsReceipt":"independent-fixture-rights","purposes":["train_owned_candidate"],"preparations":[{"source":"original","operation":"owned-fixture-preparation","selection":{},"fields":{"value":"/value"}},{"source":"metadata","operation":"owned-fixture-record","selection":{},"fields":{"metadata":"/native"}}]})}
     fn asset()->Value{json!({"assetId":"actual-fixture-asset","assetRevision":"actual-fixture-media-revision","metadataRevision":"actual-fixture-metadata-revision","originalSha256":"2222222222222222222222222222222222222222222222222222222222222222","originalBytes":17,"mime":"image/png","metadata":{"native_name":"fixture"},
         "canonicalAssociations":[{"canonicalNamespace":"CH","canonicalId":"CH000017"},{"canonicalNamespace":"SE","canonicalId":"SE0017"}],"observations":[{"scope":"image","visible":true}],"ratings":[],"corrections":[],"sourceGroups":["fixture-source-group"]})}
+    #[test]fn mixed_snapshot_indexes_each_exact_original_with_only_its_pinned_recipe(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let mut mixed=declared();
+        mixed["count"]=json!(2);mixed["source"]["assetCount"]=json!(2);
+        mixed.as_object_mut().unwrap().remove("preparations");
+        mixed["mimePreparations"]=json!({
+            "image/png":[{"source":"original","operation":"prepare-image","selection":{},"fields":{"value":"/pixels"}},
+                {"source":"metadata","operation":"prepare-metadata","selection":{},"fields":{"context":"/native"}}],
+            "text/plain":[{"source":"original","operation":"prepare-text","selection":{},"fields":{"value":"/tokens","context":"/documentContext"}}]});
+        let configuration=json!({"corpora":{"mixed":mixed}});
+        let mixed=declaration(&configuration,"mixed").unwrap();
+        validate_mime_preparations(mixed,&mut b).unwrap();
+        let image=row(mixed,&asset(),0).unwrap();
+        let mut document=asset();
+        document["assetId"]=json!("distinct-text-asset");
+        document["originalSha256"]=json!("33".repeat(32));
+        document["mime"]=json!("text/plain");
+        let text=row(mixed,&document,1).unwrap();
+        assert_eq!(image["preparations"][0]["operation"],"prepare-image");
+        assert_eq!(text["preparations"][0]["operation"],"prepare-text");
+        assert_eq!(image["sources"]["metadata"]["pin"],image["sources"]["original"]["pin"]);
+        assert_eq!(image["preparations"].as_array().unwrap().len(),2);
+        assert_eq!(text["preparations"].as_array().unwrap().len(),1);
+        assert_eq!(text["sources"]["original"]["pin"]["assetId"],document["assetId"]);
+        assert_eq!(text["sources"]["original"]["sha256"],document["originalSha256"]);
+        assert!(text["sources"].get("metadata").is_none());
+        assert_eq!(text["ordinal"],1);
+        assert_eq!(index_identity(&declared()).unwrap()["preparations"],declared()["preparations"]);
+        assert!(index_identity(mixed).unwrap().get("preparations").is_none());
+        let mut changed=mixed.clone();
+        changed["mimePreparations"]["text/plain"][0]["operation"]=json!("different-text-mechanism");
+        assert_ne!(index_job(&changed).unwrap(),index_job(mixed).unwrap());
+        document["mime"]=json!("text/html");
+        assert!(row(mixed,&document,1).is_err());
+        let mut mismatched=mixed.clone();
+        mismatched["mimePreparations"]["text/plain"][0]["fields"]=json!({"different":"/tokens"});
+        assert!(validate_mime_preparations(&mismatched,&mut b).is_err());
+        let mut wildcard=mixed.clone();
+        wildcard["mimePreparations"]["image/*"]=mixed["mimePreparations"]["image/png"].clone();
+        assert!(validate_mime_preparations(&wildcard,&mut b).is_err());
+        let mut ambiguous=mixed.clone();
+        ambiguous["preparations"]=declared()["preparations"].clone();
+        assert!(declaration(&json!({"corpora":{"ambiguous":ambiguous}}),"ambiguous").is_err());
+    }
     #[test]fn repeated_required_original_retains_both_windows_but_rejects_rebinding(){
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
