@@ -83,14 +83,10 @@ pub fn digest(domain: &str, value: &Value) -> Result<String> {
     digest_metered(domain,value,&mut |_|Ok(()))
 }
 pub(crate) fn digest_metered(domain:&str,value:&Value,charge:&mut impl FnMut(u64)->Result<()>)->Result<String>{
-    struct Count(u64);impl std::io::Write for Count{
-        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{self.0=self.0.checked_add(bytes.len()as u64).ok_or_else(||std::io::Error::other("E_LIMIT: canonical byte extent"))?;Ok(bytes.len())}
-        fn flush(&mut self)->std::io::Result<()>{Ok(())}
-    }
-    struct Hash<'a>(&'a mut Sha256);impl std::io::Write for Hash<'_>{
-        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{self.0.update(bytes);Ok(bytes.len())}
-        fn flush(&mut self)->std::io::Result<()>{Ok(())}
-    }
+    let bytes=canonical_count_metered(value,charge)?;
+    digest_write_metered(domain,value,bytes,std::io::sink(),charge)
+}
+fn canonical_write_metered<W:std::io::Write,F:FnMut(u64)->Result<()>>(value:&Value,writer:W,charge:&mut F)->Result<()>{
     struct Meter<'a,W,F>{inner:W,charge:&'a mut F,pending:u64}
     impl<W:std::io::Write,F:FnMut(u64)->Result<()>> std::io::Write for Meter<'_,W,F>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
@@ -108,17 +104,41 @@ pub(crate) fn digest_metered(domain:&str,value:&Value,charge:&mut impl FnMut(u64
         }
         fn flush(&mut self)->std::io::Result<()>{self.inner.flush()}
     }
-    fn pass<W:std::io::Write,F:FnMut(u64)->Result<()>>(value:&Value,writer:W,charge:&mut F)->Result<()>{
-        let mut writer=Meter{inner:writer,charge,pending:0};
-        write_canonical(value,&mut writer)?;
-        (writer.charge)(writer.pending)?;Ok(())
+    let mut writer=Meter{inner:writer,charge,pending:0};
+    write_canonical(value,&mut writer)?;
+    (writer.charge)(writer.pending)?;Ok(())
+}
+pub(crate) fn canonical_count_metered(value:&Value,charge:&mut impl FnMut(u64)->Result<()>)->Result<u64>{
+    #[derive(Default)]
+    struct Count(u64);
+    impl std::io::Write for Count{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            self.0=self.0.checked_add(bytes.len()as u64).ok_or_else(||std::io::Error::other("E_LIMIT: canonical byte extent"))?;Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
     }
-    let mut count=Count(0);pass(value,&mut count,charge)?;
-    let mut h = Sha256::new();
-    h.update(b"ASTERION/request/v1\0");
-    h.update((domain.len() as u64).to_le_bytes()); h.update(domain.as_bytes());
-    h.update(count.0.to_le_bytes());pass(value,Hash(&mut h),charge)?;
-    Ok(format!("{:x}", h.finalize()))
+    let mut count=Count::default();
+    canonical_write_metered(value,&mut count,charge)?;Ok(count.0)
+}
+/// Hash and transfer the same exact canonical bytes in one pass. Callers
+/// writing persistent output must stage it privately until this returns.
+pub(crate) fn digest_write_metered<W:std::io::Write>(domain:&str,value:&Value,extent:u64,output:W,
+    charge:&mut impl FnMut(u64)->Result<()>)->Result<String>{
+    struct HashWrite<W>{hash:Sha256,output:W,left:u64}
+    impl<W:std::io::Write> std::io::Write for HashWrite<W>{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            let left=self.left.checked_sub(bytes.len()as u64).ok_or_else(||std::io::Error::other("E_LIMIT: admitted canonical extent"))?;
+            self.output.write_all(bytes)?;self.hash.update(bytes);self.left=left;Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{self.output.flush()}
+    }
+    let mut hash=Sha256::new();
+    hash.update(b"ASTERION/request/v1\0");
+    hash.update((domain.len() as u64).to_le_bytes());hash.update(domain.as_bytes());hash.update(extent.to_le_bytes());
+    let mut writer=HashWrite{hash,output,left:extent};
+    canonical_write_metered(value,&mut writer,charge)?;
+    if writer.left!=0{return Err("E_INTEGRITY: canonical output did not match its admitted extent".into());}
+    Ok(format!("{:x}", writer.hash.finalize()))
 }
 pub fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().ok_or_else(|| format!("E_TYPE: expected {key}").into())

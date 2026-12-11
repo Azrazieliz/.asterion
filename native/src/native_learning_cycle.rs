@@ -4,14 +4,14 @@
 use super::*;
 use ed25519_dalek::Signer;
 use fs2::FileExt;
-use std::fs::{File,OpenOptions};
+use std::{fs::{File,OpenOptions},io::{BufWriter,Read,Seek,SeekFrom,Write}};
 
 #[path="native_learning_observation.rs"]mod observation;
 #[path="native_learning_candidate.rs"]mod candidate;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
-fn proof(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value)->Result<Value>{
-    let digest=operative::digest(domain,body)?;
+fn proof(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let digest=operative::digest_metered(domain,body,&mut |work|b.charge(work,0))?;
     Ok(json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}))
 }
 fn identifier(text:&str)->Result<()> {
@@ -20,6 +20,42 @@ fn identifier(text:&str)->Result<()> {
     }Ok(())
 }
 fn finite(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite frozen learning measure".into())}
+
+// The complete canonical signed checkpoint may be many MiB. A retry
+// against the same immutable name compares exact bytes in bounded blocks,
+// without loading either file into a second owned buffer.
+fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Path,bytes:u64,b:&mut Budget<'_>)->Result<()>{
+    pending.as_file_mut().sync_all()?;
+    b.check()?;
+    let parent=path.parent().ok_or("E_INVARIANT: learning journal parent")?;
+    match pending.persist_noclobber(path){
+        Ok(_)=>operative::durable::sync_directory(parent),
+        Err(mut conflict)if conflict.error.kind()==std::io::ErrorKind::AlreadyExists=>{
+            let metadata=std::fs::symlink_metadata(path)?;
+            if !metadata.file_type().is_file()||metadata.len()!=bytes{
+                return Err("E_CONFLICT: immutable signed journal extent or type changed".into());
+            }
+            let mut retained=File::open(path)?;
+            let staged=conflict.file.as_file_mut();
+            staged.seek(SeekFrom::Start(0))?;
+            let mut a=[0u8;8192];let mut z=[0u8;8192];let mut remaining=bytes;
+            while remaining!=0{
+                let n=remaining.min(a.len() as u64);
+                b.charge(n*3,n*2)?;
+                let k=n as usize;
+                retained.read_exact(&mut a[..k])?;staged.read_exact(&mut z[..k])?;
+                if a[..k]!=z[..k]{return Err("E_CONFLICT: immutable signed journal bytes changed".into());}
+                remaining-=n;
+            }
+            if retained.metadata()?.len()!=bytes||staged.metadata()?.len()!=bytes{
+                return Err("E_CONFLICT: immutable signed journal extent changed during retry".into());
+            }
+            b.check()?;
+            operative::durable::sync_directory(parent)
+        }
+        Err(error)=>Err(error.error.into()),
+    }
+}
 
 pub(super) struct Work{pub(super) root:PathBuf,_lock:File,maximum:u64,pub(super) storage:u64}
 impl Work{
@@ -78,14 +114,14 @@ impl Work{
     }
     fn load_pin(&self,pin:&str,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
         if Digest::from_str(pin)?.to_string()!=pin{return Err("E_ENCODING: exact learning state digest".into());}
-        let envelope=operative::transactions::read_json_bounded(&self.root.join(format!("state-{pin}.json")),self.maximum,b)?;
+        let mut envelope=operative::transactions::read_json_bounded(&self.root.join(format!("state-{pin}.json")),self.maximum,b)?;
         let extent=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
         b.charge(extent.checked_mul(4).and_then(|n|n.checked_add(6_400_000)).ok_or("E_LIMIT: signed checkpoint admission work")?,0)?;
         if operative::digest("learning-cycle-envelope",&envelope)?!=pin||envelope["body"]["owner"]!=owner{
             return Err("E_INTEGRITY: learning checkpoint authority or content changed".into());
         }
         verify_statement(trust,owner,"learning-cycle-state",&envelope["body"],&envelope["proof"])?;
-        Ok(envelope["body"].clone())
+        Ok(envelope["body"].take())
     }
     /// An explicitly granted host retention policy may retire old numerical
     /// checkpoint payloads, not signed state envelopes or accepted revisions.
@@ -183,21 +219,42 @@ impl Work{
         let sequence=state["sequence"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: learning checkpoint sequence")?;
         state["sequence"]=json!(sequence);state["lastResources"]=b.receipt();
         b.charge(6_400_000,0)?;
-        let signature=proof(key,"learning-cycle-state",state)?;
-        let envelope=json!({"body":&*state,"proof":signature});
-        let memory=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
-        if memory>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: signed learning checkpoint retention".into());}
-        let bytes=operative::canonical(&envelope)?;
-        if bytes.len()as u64>self.maximum{return Err("E_RESOURCE_EXHAUSTED: signed learning checkpoint size".into());}
-        b.charge((bytes.len()as u64).checked_mul(4).ok_or("E_LIMIT: signed checkpoint work")?,0)?;
-        self.admit_growth((bytes.len()as u64).checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: immutable checkpoint staging extent")?,b)?;
-        let digest=operative::digest("learning-cycle-envelope",&envelope)?;
-        let pointer=operative::canonical(&json!({"state":digest}))?;
-        input_store::retain_output(b,(bytes.len()as u64).checked_add(pointer.len()as u64).ok_or("E_LIMIT: actual retained signed checkpoint bytes")?)?;
-        operative::durable::create_immutable(&self.root.join(format!("state-{digest}.json")),&bytes)?;
-        let temporary=self.root.join(format!("pointer-{sequence}-{digest}.pending"));
-        operative::durable::create_immutable(&temporary,&pointer)?;
-        operative::durable::replace(&temporary,&self.root.join("CURRENT"))?;Ok(())
+        let body_scratch=operative::canonical_scratch(state,&mut |work|b.charge(work,0))?;
+        if body_scratch.checked_add(held).and_then(|n|n.checked_add(32768)).is_none_or(|n|n>b.limits.memory_bytes/4){
+            return Err("E_RESOURCE_EXHAUSTED: signed checkpoint canonical scratch".into());
+        }
+        let signature=proof(key,"learning-cycle-state",state,b)?;
+        // Move the existing authoritative body instead of making a second
+        // full tree. Return it to the caller on all coherent Result paths.
+        let mut records=serde_json::Map::new();
+        records.insert("body".into(),state.take());records.insert("proof".into(),signature);
+        let mut envelope=Value::Object(records);
+        let result=(||->Result<()>{
+            let scratch=operative::canonical_scratch(&envelope,&mut |work|b.charge(work,0))?;
+            let resident=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
+            if scratch.checked_add(resident).and_then(|n|n.checked_add(32768)).is_none_or(|n|n>b.limits.memory_bytes/4){
+                return Err("E_RESOURCE_EXHAUSTED: signed checkpoint streaming workspace".into());
+            }
+            let extent=operative::canonical_count_metered(&envelope,&mut |work|b.charge(work,0))?;
+            if extent==0||extent>self.maximum{return Err("E_RESOURCE_EXHAUSTED: signed learning checkpoint size".into());}
+            // A private staged write is installed with no-clobber; the
+            // envelope itself is never accumulated in a second byte buffer.
+            self.admit_growth(extent.checked_add(8192).ok_or("E_LIMIT: immutable checkpoint staging extent")?,b)?;
+            let mut staged=tempfile::NamedTempFile::new_in(&self.root)?;
+            let digest={
+                let mut writer=BufWriter::with_capacity(8192,staged.as_file_mut());
+                let digest=operative::digest_write_metered("learning-cycle-envelope",&envelope,extent,&mut writer,&mut |work|b.charge(work,0))?;
+                writer.flush()?;digest
+            };
+            let pointer=operative::canonical(&json!({"state":digest}))?;
+            input_store::retain_output(b,extent.checked_add(pointer.len()as u64).ok_or("E_LIMIT: actual retained signed checkpoint bytes")?)?;
+            persist_work_envelope(staged,&self.root.join(format!("state-{digest}.json")),extent,b)?;
+            b.check()?;
+            let temporary=self.root.join(format!("pointer-{sequence}-{digest}.pending"));
+            operative::durable::create_immutable(&temporary,&pointer)?;
+            operative::durable::replace(&temporary,&self.root.join("CURRENT"))?;Ok(())
+        })();
+        *state=envelope["body"].take();result
     }
 }
 
@@ -494,6 +551,44 @@ mod numerical_rollback_fixture{
     use super::*;
     use crate::owned_training::{acquire,tests::{Parents,parse,acquisition_fixture}};
     use crate::owned_inference::Budget as NumericBudget;
+    #[test]
+    fn streamed_signed_checkpoint_keeps_exact_legacy_bytes_and_domain(){
+        use sha2::{Digest as HashDigest,Sha256};
+        let root=tempfile::tempdir().unwrap();
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{memory_bytes:64<<20,read_bytes:32<<20,work:200_000_000,output_bytes:32<<20,..Limits::default()},&c);
+        let cfg=json!({"journal":root.path(),"maximumStateBytes":2<<20,"maximumJournalBytes":64<<20});
+        let work=Work::open(&cfg,"streaming-journal-fixture",true).unwrap();
+        let key=ed25519_dalek::SigningKey::from_bytes(&[39u8;32]);
+        let namespace=crate::neutral::identity::NamespaceId([0x42,0x70,0x56,0x99,0x11,0x12,0x43,0x00,0x8a,0x22,0x33,0x45,0x66,0x77,0x88,0x99]);
+        let owner=namespace.to_string();let mut trust=TrustedKeys::default();
+        trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let mut state=json!({"owner":owner,"sequence":0,"acquisitionCheckpoint":{
+            "label":"a\u{301}","evidence":(0..4096).map(|i|format!("{i:064x}")).collect::<Vec<_>>()}});
+        work.save(&mut state,&key,&cfg,&mut b).unwrap();
+        let pin=work.current_pin(&mut b).unwrap().unwrap();
+        let path=work.root.join(format!("state-{pin}.json"));
+        let actual=std::fs::read(&path).unwrap();
+        let envelope:Value=serde_json::from_slice(&actual).unwrap();
+        assert_eq!(operative::canonical(&envelope).unwrap(),actual);
+        let mut digest=Sha256::new();
+        let domain=b"learning-cycle-envelope";
+        digest.update(b"ASTERION/request/v1\0");digest.update((domain.len()as u64).to_le_bytes());digest.update(domain);
+        digest.update((actual.len()as u64).to_le_bytes());digest.update(&actual);
+        assert_eq!(format!("{:x}",digest.finalize()),pin);
+        let reopened=work.load(&owner,&trust,&mut b).unwrap().unwrap();
+        assert_eq!(operative::canonical(&reopened).unwrap(),operative::canonical(&state).unwrap());
+
+        let write_staging=|bytes:&[u8]|{
+            let mut staged=tempfile::NamedTempFile::new_in(&work.root).unwrap();
+            staged.write_all(bytes).unwrap();staged
+        };
+        persist_work_envelope(write_staging(&actual),&path,actual.len()as u64,&mut b).unwrap();
+        let mut different=actual.clone();different[8193]^=1;
+        assert!(persist_work_envelope(write_staging(&different),&path,actual.len()as u64,&mut b).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),actual);
+        assert_eq!(work.current_pin(&mut b).unwrap().unwrap(),pin);
+    }
     #[test]
     fn signed_current_rollback_restores_actual_optimizer_and_sampler_then_resumes(){
         let root=tempfile::tempdir().unwrap();
