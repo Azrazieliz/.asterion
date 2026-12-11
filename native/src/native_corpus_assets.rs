@@ -469,8 +469,7 @@ impl NativeSession{
         if profile["payload"]["data"]["portableProviderOperations"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|name|name==operation)){
             return Err("E_PERMISSION: actual complete derivative compiler is not owned by File Creator".into());
         }
-        let(_,enrollment)=self.corpus_enrollment(profile,operative::field(request,"acquisitionOperation")?,b)?;let proposal=&state["proposal"]["result"]["architectureProposal"];let parents=self.corpus_parents(profile,proposal,b)?;
-        let checked=crate::owned_graph::admit(proposal,&enrollment,&configuration["graphAcquisition"],&parents,b)?;
+        let(_,enrollment)=self.corpus_enrollment(profile,operative::field(request,"acquisitionOperation")?,b)?;let proposal=&state["proposal"]["result"]["architectureProposal"];let checked=self.admit_corpus_proposal(configuration,profile,&enrollment,proposal,b)?;
         if state["acquisitionCheckpoint"]["step"]!=checked.recipe["steps"]||state["acquisition"]["result"]["complete"]!=true{return Err("E_INCOMPLETE: actual acquisition curriculum has not completed".into());}
         let(assets,graphs)=self.acquired_input(work,state,&checked.parameters,b,cancel)?;let mut media=state["mediaAssets"].clone();
         for value in media.as_object_mut().ok_or("E_TYPE: actual original source inputs")?.values_mut(){value["resource"]=scoped(&value["resource"],configuration)?;}
