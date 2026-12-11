@@ -241,5 +241,10 @@
     "mayAdvancePin": false,
     "finalPin": null,
     "sourcePrerequisite": "Nexus can wire the granted population and signed research-to-collection routes only from the genuinely closed upstream pin. No separate host integration performed."
+  },
+  "connectedSourceCorrections20261211_1324": {
+    "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
+    "mayAdvancePin": false,
+    "finalPin": null
   }
 }

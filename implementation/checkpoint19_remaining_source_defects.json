@@ -142,6 +142,16 @@
           "native/src/owned_video_packet_window.rs"
         ],
         "limit": "APNG still uses a full native composition canvas; final selected decode and independent measured media/corpus scale remain separate."
+      },
+      "connectedSourceCorrections20261211_1324": {
+        "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
+        "scope": "ASRC-007",
+        "outcome": "APNG clock queries allocate no raster canvas; exact crop composition uses only the oriented viewport and selected times, while validating the complete PNG/Adam7 entropy and clock of every timed animation frame.",
+        "source": [
+          "native/src/owned_video_animation_window.rs",
+          "native/src/owned_video_packet_window.rs"
+        ],
+        "limit": "FLAC host packet admission still occurs after the pinned dependency may allocate its framing buffer. This is a genuine missing deterministic bounded source guarantee, separate from media performance measurements."
       }
     },
     {
@@ -320,6 +330,16 @@
           "native/src/owned_mechanics_step.rs"
         ],
         "limit": "No general friction/impulse closure, physical qualification, or independently originated clinical Character artwork claim."
+      },
+      "connectedSourceCorrections20261211_1324": {
+        "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
+        "scope": "ASRC-008",
+        "outcome": "Explicit signed mixed finite contact can use the existing independent Coulomb/geometry observer on directed physical inertia plus viscous force through exact support handoffs.",
+        "source": [
+          "native/src/owned_mechanics_viscous.rs",
+          "native/src/owned_mechanics_manifold.rs"
+        ],
+        "limit": "Unadmitted changing/deforming supports and independent clinical artwork generation remain substantive source gaps; no physical or artistic qualification."
       }
     },
     {
@@ -542,6 +562,17 @@
           "native/android/src/org/asterion/runtime/NativeCollectionPane.java"
         ],
         "limit": "The action prepares only; actual independent construction, publication, association, and full autonomous population have not been executed."
+      },
+      "connectedSourceCorrections20261211_1324": {
+        "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
+        "scope": "ASRC-012",
+        "outcome": "An exact linked approved roster can read a later signed original-grant renewal from the same admitted Research journal, with explicit host grants retaining precedence and actual predecessor/evidence checks intact.",
+        "source": [
+          "native/src/native_collection.rs",
+          "native/src/native_collection_source.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+        ],
+        "limit": "No provider requests, construction, publication, association or full population executed; generalized autonomous-source reconciliation remains open."
       }
     },
     {
@@ -743,6 +774,17 @@
           "asterion/owned/full_product_validation.py"
         ],
         "limit": "No factorial Knowledge, qualitative or empirical gate claim; complete independent D/G source remains open."
+      },
+      "connectedSourceCorrections20261211_1324": {
+        "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
+        "scope": "ASRC-013",
+        "outcome": "D16 now runs immutable two-version K03 Theme study and retained real nested E01 before/after PNG outputs. Signed source verifies original manifest, separate native rendered pixels, role and controlled scope, actual gaze/contact and computed illuminance.",
+        "source": [
+          "asterion/owned/d16_theme_trials.py",
+          "tests/test_d16_theme_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "limit": "This is a read-only held-out route. D16 original file authorship and canonical publication acceptance remain separate; no artistic or empirical qualification."
       }
     }
   ],
@@ -1946,6 +1988,11 @@
     },
     "connectedSourceCorrections20261211_1320": {
       "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1324": {
+      "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

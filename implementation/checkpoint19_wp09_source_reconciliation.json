@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+  "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3769,6 +3769,76 @@
           "tests/test_initial_seed_authority.py"
         ],
         "limit": "Private staging is not acquisition, operative competency, authorization to start the Creator, validation, publication or delivery. No initial files were staged."
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1324": {
+    "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
+    "baseline": "20deab7275479a97d73d62c315c585bb2d1608ce",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Parsed eight Python and one Java source (Java 8 source mode); exact unique edit anchors and Git tree verified. No product modules imported, compiled or executed.",
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "APNG clock queries allocate no raster canvas; exact crop composition uses only the oriented viewport and selected times, while validating the complete PNG/Adam7 entropy and clock of every timed animation frame.",
+        "source": [
+          "native/src/owned_video_animation_window.rs",
+          "native/src/owned_video_packet_window.rs"
+        ],
+        "limit": "FLAC host packet admission still occurs after the pinned dependency may allocate its framing buffer. This is a genuine missing deterministic bounded source guarantee, separate from media performance measurements."
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Explicit signed mixed finite contact can use the existing independent Coulomb/geometry observer on directed physical inertia plus viscous force through exact support handoffs.",
+        "source": [
+          "native/src/owned_mechanics_viscous.rs",
+          "native/src/owned_mechanics_manifold.rs"
+        ],
+        "limit": "Unadmitted changing/deforming supports and independent clinical artwork generation remain substantive source gaps; no physical or artistic qualification."
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "An exact linked approved roster can read a later signed original-grant renewal from the same admitted Research journal, with explicit host grants retaining precedence and actual predecessor/evidence checks intact.",
+        "source": [
+          "native/src/native_collection.rs",
+          "native/src/native_collection_source.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+        ],
+        "limit": "No provider requests, construction, publication, association or full population executed; generalized autonomous-source reconciliation remains open."
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "D16 now runs immutable two-version K03 Theme study and retained real nested E01 before/after PNG outputs. Signed source verifies original manifest, separate native rendered pixels, role and controlled scope, actual gaze/contact and computed illuminance.",
+        "source": [
+          "asterion/owned/d16_theme_trials.py",
+          "tests/test_d16_theme_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "limit": "This is a read-only held-out route. D16 original file authorship and canonical publication acceptance remain separate; no artistic or empirical qualification."
+      },
+      {
+        "scope": "E01/E02 native acquisition",
+        "outcome": "Authorized low-resolution and target originals can share one exactly proportional target-grid source window, reusing native scaled projection and the untouched target. Corpus checks reciprocal original bindings, observed window and padding geometry, and both retained sample fields.",
+        "source": [
+          "asterion/owned/preparation_native.py",
+          "asterion/owned/image_window_native.py",
+          "native/src/native_corpus_acquisition.rs"
+        ],
+        "limit": "Geometry does not prove empirical image registration or learned enhancement. Actual paired cohorts, owned recipe and device acquisition remain separate."
+      },
+      {
+        "scope": "Initial noncircular materialization",
+        "outcome": "The complete private roster can now independently reopen and verify every declared existing initial file, including its whole-file digest, signature and closure, before staging any missing derivative. It cannot replace a preserved baseline or adopt an undeclared file.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "tests/test_initial_seed_authority.py"
+        ],
+        "limit": "No actual initial file, fitting, benchmark, publication, or handoff performed."
       }
     ]
   }
