@@ -2,7 +2,7 @@
 //! strips, the shared destination projection and bounded entropy metadata
 //! are retained. The immutable compressed original is never replaced.
 //! Arithmetic and lossless coding processes are not advertised as supported.
-use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation_details,ExactPngTile}};
+use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation_details,ExactPngTile,RasterExtent}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -358,6 +358,22 @@ fn digest(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<
     }
     Ok(format!("{:x}",hash.finalize()))
 }
+pub(crate) fn probe_jpeg_extent(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<RasterExtent>{
+    b.with_live_scope(|b|{
+        b.reserve(SCRATCH)?;
+        let mut terminal=[0u8;2];
+        let last=source.len().checked_sub(terminal.len()).ok_or("E_TRUNCATED: original JPEG terminal marker")?;
+        b.charge(1,c)?;source.read_at(last,&mut terminal)?;
+        if terminal!=[0xff,0xd9]{return Err("E_TYPE: actual complete JPEG terminal marker".into());}
+        let hash=digest(source,b,c)?;
+        let mut reader=Reader::new(source);let frame=parse(&mut reader,maximum,b,c)?;
+        let(width,height)=if frame.orientation>=5{(frame.height,frame.width)}else{(frame.width,frame.height)};
+        Ok(RasterExtent{extent:[u32::try_from(width)?,u32::try_from(height)?],depth:8,
+            digest:hash,srgb_intent:frame.srgb_intent,icc_present:frame.icc_present,
+            png_color:None,other_color_metadata:frame.other_color_metadata})
+    })
+}
+
 #[path="owned_jpeg_replay.rs"]
 mod replay;
 use replay::{replay_conditioning,visit_replayed_strips};

@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,image_color},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,probe_png_extent,probe_jpeg_extent,image_color},operative::Budget,Result};
 use serde_json::{json,Value};
 
 #[path="owned_image_region_measurements.rs"]mod region_measurements;
@@ -84,6 +84,10 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let exact=mode=="exact-source-tile";
     let source_window=mode=="native-source-window";
     let artwork_canvas=mode=="native-artwork-canvas";
+    let header_probe=mode=="native-source-extent";
+    if header_probe&&(!matches!(codec,"png"|"jpeg")||output!=[1,1]||window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
+        return Err("E_TYPE: authenticated PNG/JPEG source extent without any raster projection".into());
+    }
     if artwork_canvas&&(window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
         return Err("E_TYPE: actual artwork canvas is the whole original oriented raster".into());
     }
@@ -100,7 +104,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         if canvas.contains(&0)||area>u64::try_from(maximum)?||origin[0]>=canvas[0]||origin[1]>=canvas[1]||window.is_some(){
             return Err("E_SCOPE: actual global reference output tile and canvas".into());}
         Some(ProjectionGrid{canvas,origin})
-    }else if native_tile||artwork_canvas||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
+    }else if native_tile||artwork_canvas||header_probe||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
     let origin=if native_tile{Some(extent::<2>(&q["origin"],"oriented native source tile origin")?)}else{None};
     if native_tile&&window.is_some(){return Err("E_TYPE: native source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
@@ -132,14 +136,27 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             read_cap,budget:b,read};
         let profile=if artwork_codes{None}else{image_color::read_profile(&mut source,codec,&mut numeric,cancel)?};
         let png_color=if !artwork_codes&&codec=="png"&&profile.is_none(){image_color::read_png_color(&mut source,&mut numeric,cancel)?}else{None};
+        let profile_digest=profile.as_ref().map(|raw|{
+            use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))
+        });
+        if header_probe{
+            let header=if codec=="png"{probe_png_extent(&mut source,maximum,&mut numeric,cancel)?}
+                else{probe_jpeg_extent(&mut source,maximum,&mut numeric,cancel)?};
+            if !header.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: authenticated image extent digest mismatch".into());}
+            if header.icc_present!=profile.is_some()||header.png_color!=png_color{
+                return Err("E_CONFLICT: actual source header and admitted color metadata differ".into());
+            }
+            return Ok(json!({"sourceSha256":header.digest,"native":{"mime":mime,"width":header.extent[0],"height":header.extent[1],
+                "sourceBitDepth":header.depth,"srgbIntent":header.srgb_intent,"otherColorMetadata":header.other_color_metadata,
+                "iccProfileSha256":profile_digest,"pngColorSha256":png_color.map(|value|value.digest()),
+                "originalResourcePreserved":true,"extentPresentationOrientationApplied":true,
+                "extentObservation":"authenticated-original-container-header","rasterSamplesDecoded":false}}));
+        }
         let transform=if let Some(raw)=&profile{
             numeric.reserve(image_color::PROFILE_WORKSPACE)?;
             numeric.charge(u64::try_from(raw.len())?.checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: actual ICC initialization work")?,cancel)?;
             Some(image_color::ColorTransform::new(raw)?)
         }else if let Some(color)=png_color{numeric.charge(4096,cancel)?;Some(image_color::ColorTransform::new_png(color)?)}else{None};
-        let profile_digest=profile.as_ref().map(|raw|{
-            use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))
-        });
         if let Some(origin)=origin{
             let tile=if codec=="png"{decode_png_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
                 else if codec=="jpeg"{decode_jpeg_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
@@ -315,6 +332,57 @@ mod future_tests{
         assert!(condition(&q,&wrong,&mut b,read).is_err());
         Ok(())
     }
+    #[test]
+    fn authenticated_extent_cannot_substitute_for_raster_observation()->Result<()>{
+        use image::ImageEncoder;
+        let mut png=crate::owned_codec::png(&[200,30,10,255,1,2,3,200],2,1)?;
+        let mut jpeg=Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .write_image(&[200,30,10,1,2,3],2,1,image::ExtendedColorType::Rgb8)?;
+        let cancel=AtomicBool::new(false);
+        let budget=||Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:8<<20,depth:32,branches:1000},&cancel);
+        let mut q=json!({"codec":"png","mode":"native-source-extent","maximumSourceBytes":65536,
+            "maximumPixels":2,"conditioningExtent":[1,1],"conditioningChannels":4,"window":null});
+        let query=|bytes:&[u8],mime:&str,request:&Value|->Result<Value>{
+            let info=json!({"size":bytes.len(),"mime":mime,"sha256":format!("{:x}",Sha256::digest(bytes))});
+            condition(request,&info,&mut budget(),|a,z,b|{
+                b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+            })
+        };
+        for (codec,mime,raw) in [("png","image/png",png.as_slice()),("jpeg","image/jpeg",jpeg.as_slice())]{
+            q["codec"]=json!(codec);
+            let result=query(raw,mime,&q)?;
+            assert_eq!(result["native"]["width"],2);assert_eq!(result["native"]["height"],1);
+            assert_eq!(result["sourceSha256"],json!(format!("{:x}",Sha256::digest(raw))));
+            assert_eq!(result["native"]["rasterSamplesDecoded"],false);assert!(result.get("pixels").is_none());
+        }
+        // An EXIF quarter turn changes only the presentation extent.
+        let exif=b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let mut segment=vec![0xff,0xe1];
+        segment.extend_from_slice(&u16::try_from(exif.len()+2)?.to_be_bytes());segment.extend_from_slice(exif);
+        drop(jpeg.splice(2..2,segment));
+        q["codec"]=json!("jpeg");
+        let rotated=query(&jpeg,"image/jpeg",&q)?;
+        assert_eq!(rotated["native"]["width"],1);assert_eq!(rotated["native"]["height"],2);
+        // Keep the original container and CRCs exact but make its compressed
+        // image data invalid. A probe must not hand out invented pixels.
+        let chunk=png.windows(4).position(|bytes|bytes==b"IDAT").ok_or("E_TEST: encoded PNG IDAT")?;
+        let size=u32::from_be_bytes(png[chunk-4..chunk].try_into()?)as usize;
+        png[chunk+4..chunk+6].copy_from_slice(&[0,0]);
+        let end=chunk+4+size;let mut crc=!0u32;
+        for &byte in &png[chunk..end]{
+            crc^=u32::from(byte);
+            for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32&0u32.wrapping_mul(crc&1));}
+        }
+        png[end..end+4].copy_from_slice(&(!crc).to_be_bytes());
+        q["codec"]=json!("png");
+        assert_eq!(query(&png,"image/png",&q)?["native"]["rasterSamplesDecoded"],false);
+        q["mode"]=json!("native-source-window");q["origin"]=json!([0,0]);
+        assert!(query(&png,"image/png",&q).is_err());
+        Ok(())
+    }
+
     #[test]
     fn exact_range_only_and_forged_source_digest()->Result<()>{
         use image::ImageEncoder;

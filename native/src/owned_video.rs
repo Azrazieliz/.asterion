@@ -500,10 +500,10 @@ pub(crate) fn decode_image(raw:&[u8],format:image::ImageFormat,maximum_frame:usi
 pub(crate) mod image_color;
 #[path="owned_png_conditioning.rs"]
 mod png_conditioning;
-pub(crate) use png_conditioning::{ImageByteSource,ProjectionGrid,decode_png_conditioning,decode_png_conditioning_source,decode_png_projection,decode_png_managed_projection,decode_png_exact_tile,visit_ordered_png_codes,SliceSource};
+pub(crate) use png_conditioning::{ImageByteSource,ProjectionGrid,decode_png_conditioning,decode_png_conditioning_source,decode_png_projection,decode_png_managed_projection,decode_png_exact_tile,probe_png_extent,visit_ordered_png_codes,SliceSource};
 #[path="owned_jpeg_conditioning.rs"]
 mod jpeg_conditioning;
-pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source,decode_jpeg_projection,decode_jpeg_managed_projection,decode_jpeg_exact_tile,visit_ordered_jpeg_codes};
+pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source,decode_jpeg_projection,decode_jpeg_managed_projection,decode_jpeg_exact_tile,probe_jpeg_extent,visit_ordered_jpeg_codes};
 #[path="owned_webp_conditioning.rs"]
 mod webp_conditioning;
 pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source,decode_webp_projection,decode_webp_managed_projection,decode_webp_exact_tile,visit_ordered_webp_codes};

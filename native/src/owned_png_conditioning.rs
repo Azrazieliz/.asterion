@@ -647,6 +647,24 @@ pub(crate) fn visit_ordered_png_codes(source:&mut impl ImageByteSource,maximum:u
     })
 }
 
+/// Presentation extent and source commitments only, not decoded entropy or
+/// a sample/raster verification. The existing pixel route must still admit
+/// the actual codec payload before returning training observations.
+pub(crate) struct RasterExtent{
+    pub extent:[u32;2],pub depth:u8,pub digest:String,pub srgb_intent:Option<u8>,
+    pub icc_present:bool,pub png_color:Option<PngColor>,pub other_color_metadata:bool,
+}
+pub(crate) fn probe_png_extent(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<RasterExtent>{
+    b.with_live_scope(|b|{
+        b.reserve(128<<10)?;
+        let header=Header::parse(source,maximum,b,c)?;
+        let(width,height)=header.display_extent();
+        Ok(RasterExtent{extent:[u32::try_from(width)?,u32::try_from(height)?],depth:header.depth as u8,
+            digest:header.digest,srgb_intent:header.srgb_intent,icc_present:header.icc_present,
+            png_color:header.png_color,other_color_metadata:header.other_color_metadata})
+    })
+}
+
 /// A bounded, exact unsigned RGBA tile, in presentation-oriented coordinates.
 /// Right/bottom model padding is replicated from the actual source boundary;
 /// the published canvas excludes padding. Source bit depth and color tagging
