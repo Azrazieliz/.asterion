@@ -369,7 +369,8 @@ class ExecutableNativeConstructor:
                         native_entries["tile_retain"]=codec(prefix+"retained-native-image-tile","asterion-image-tile",layout="native-image-tile",maximumTilePixels=math.prod(extent))
                         native_entries["edit_tile_retain"]=codec(prefix+"retained-exact-source-and-correction-tile","asterion-image-tile",layout="native-image-tile",sampleFormat="exact-source-and-candidate-rgba16",maximumTilePixels=math.prod(extent),editCalibration=assets["edit_calibration"])
                         native_entries["tiles_export"]=codec(prefix+"complete-stream-image","png",layout="image-tiles",
-                            maximumTilePixels=math.prod(extent),preserveExactSourceBitDepth=True,**high)
+                            maximumTilePixels=math.prod(extent),preserveExactSourceBitDepth=True,
+                            localGrade="asterion.local-raster-grade/1",**high)
                         native_entries["hires_source_decode"]=codec(prefix+"source-image-overview","image",kernel="media.decode",
                             conditioningChannels=spec.input_channels,conditioningExtent=[extent[1],extent[0]],maximumPixels=high["maximumPixels"])
                         image_task="produce/high-resolution-task/"+label
@@ -398,6 +399,10 @@ class ExecutableNativeConstructor:
                                  "localization":{"default":"explicit","choices":["explicit","acquired-feature"],"feature":"typed selected feature/role/anchor; required for acquired-feature","ambiguity":"block publication until resolved"},
                                  "sourceRole":"source","requiresOriginalExtent":True,"preserveSourceAlpha":True,
                                  "preserveExactSourceBitDepth":True,
+                                 "retainedEnlargement":{"tileExtent":[extent[1],extent[0]],"overlap":high["overlapPixels"],
+                                    "maximumTiles":high["maximumTiles"],"maximumPixels":high["maximumPixels"]},
+                                 "localGrade":{"schema":"asterion.local-raster-grade/1","paintPercent":[1,100],
+                                    "gain":[-100,100],"contrast":[-100,100],"saturation":[-100,100]},
                                  "promptRequired":False}}},role="executable.production")
                     if item.derivative=="E01":
                         from .illustration_native import drawing_profile,drawing_schema

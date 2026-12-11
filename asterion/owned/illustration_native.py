@@ -310,6 +310,38 @@ def drawing_functions(profile,extent):
     return functions
 
 
+def _clinical_pigment_attachments(native):
+    """Card-ready, author-owned color keys, without an inferred identity promotion.
+
+    Use the actual solved planar curves and material bands, not an image
+    histogram or an external reference drawing. Keep unquantized sRGB and
+    opacity as well as the fixed atlas' 8-bit display swatches.
+    """
+    curve, material, band = V("clinicalCurve"), V("clinicalMaterial"), V("clinicalBand")
+    def swatch(kind, source, role, rgba, feature, opacity):
+        def display(channel):
+            quantized = A("floor", A("add", C(.5), A("mul", C(255.), At(rgba, C(channel)))))
+            return G({"op":"rational", "value":quantized}, "/numerator")
+        return R(source=source, kind=C(kind), label=role, rgba=rgba, opacity=opacity,
+                 proposedFeature=feature, rgb=List(*(display(channel) for channel in range(3))))
+
+    curves = G(native, "/nativeConstruction/independentPlanarCurves")
+    def ink(key):
+        return swatch(key, G(curve,"/id"), G(curve,"/role"), G(curve,"/"+key), G(curve,"/feature",C(None)), C(1.))
+    fills = Map(Filter(curves, Both(G(curve,"/closed"), Q("gt",G(curve,"/fill/3"),C(0.))), "clinicalCurve"),
+                ink("fill"), "clinicalCurve")
+    strokes = Map(Filter(curves, Both(Q("gt",G(curve,"/width"),C(0.)), Q("gt",G(curve,"/strokeColor/3"),C(0.))), "clinicalCurve"),
+                  ink("strokeColor"), "clinicalCurve")
+    bands = Fold(G(native,"/materials"), C([]), Concat(V("acc"), Map(G(material,"/bands"),
+        swatch("material-band", G(material,"/id"), G(band,"/role"), G(band,"/color"), C(None), G(material,"/opacity")),
+        "clinicalBand")), "clinicalMaterial")
+    key = V("clinicalKey")
+    return L([("clinicalSwatches",Concat(fills,strokes,bands))], Merge(native,
+        R(palette=R(swatches=V("clinicalSwatches"), colorSpace=C("srgb")),
+          legend=R(entries=Map(V("clinicalSwatches"), R(text=G(key,"/label"), source=G(key,"/source"),
+              kind=G(key,"/kind"), proposedFeature=G(key,"/proposedFeature")), "clinicalKey")))))
+
+
 def drawing_program(namespace,plan,operations):
     from .production_native import uuid_functions,value_functions,native_invocation,native_result,scoped_request
     from .construction_native import native_functions,condition_bindings
@@ -380,6 +412,7 @@ def drawing_program(namespace,plan,operations):
         ("native",T(Q("eq",V("styled"),C(None)),V("native"),Require(Both(
             Q("eq",G(V("styled"),"/result/receiverModified"),C(False)),Q("eq",G(V("styled"),"/result/protectedFeatures"),protected)),
             G(V("styled"),"/result/native"),"actual-native-Art-Style-protected-feature-cooperation"))),
+        ("native",T(Q("eq",V("clinicalMorphology"),C(None)),V("native"),_clinical_pigment_attachments(V("native")))),
         ("authority",Map(G(inputs,"/authorityChecks",C([])),L([("reply",{"op":"native.invoke","request":scoped_request(G(V("check"),"/source"),
             operation=G(V("check"),"/source/operation"),inputs=R(native=V("native"),construction=G(V("chosen"),"/solution"),protectedFeatures=protected))})],
             R(source=G(V("check"),"/source"),reply=V("reply"),accepted=Q("eq",At(G(V("reply"),"/result"),G(V("check"),"/acceptedRole")),C(True)))),"check")),

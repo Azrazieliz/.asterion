@@ -56,12 +56,42 @@ pub(super) fn refinement_uses_raw_baseline(raw:&Value,candidate:&Value,construct
     construction["schema"]=="asterion.retained-tiled-visual-construction/1"&&
         construction["revision"]==raw["revision"]&&
         construction["editSelection"]["schema"]=="asterion.image-region-correction/1"&&
+        construction["editSelection"].get("localGrade")==construction["exportVerification"]["exactCorrection"].get("localGrade")&&
+        construction["editSelection"].get("localGrade").is_none_or(|grade|
+            crate::owned_image_stream::local_grade(grade).is_ok()&&
+            construction["exportVerification"]["exactCorrection"]["gradeScope"]=="generated-paint-before-protected-compositing")&&
         baseline["replacement"]=="not-authorized"&&baseline["sha256"]==raw["sha256"]&&
         handle["object"]==raw["resource"]&&handle["namespace"]==raw["namespace"]&&handle["revision"]==raw["revision"]&&
         construction["source"]["handle"]==*handle&&construction["source"]["sha256"]==raw["sha256"]
 }
 
-fn proportional_enlargement_grid(source:[u64;2],target:[u64;2])->Result<Value>{
+// Ordinary one-step enlargement aims for 2x, or the largest strictly
+// larger exact-aspect canvas fitting the signed producer below that.
+// No arbitrary rounding, aspect stretch or increase in the resource grant.
+fn retained_enlargement_target(source:[u64;2],limits:&Value)->Option<[u64;2]>{
+    let [w,h]=source;
+    if w==0||h==0||w>u64::from(u32::MAX)||h>u64::from(u32::MAX){return None;}
+    let overlap=limits["overlap"].as_u64()?;
+    let dx=limits["tileExtent"][0].as_u64()?.checked_sub(overlap)?;
+    let dy=limits["tileExtent"][1].as_u64()?.checked_sub(overlap)?;
+    let pixels=limits["maximumPixels"].as_u64()?;
+    let tiles=limits["maximumTiles"].as_u64()?;
+    if dx==0||dy==0{return None;}
+    let(mut a,mut b)=(w,h);
+    while b!=0{(a,b)=(b,a%b);}
+    let mut lo=a;let mut hi=a*2;
+    while lo<hi{
+        let n=lo+(hi-lo).div_ceil(2);
+        let x=(w/a)*n;let y=(h/a)*n;
+        let cols=x.saturating_sub(overlap).max(1).div_ceil(dx);
+        let rows=y.saturating_sub(overlap).max(1).div_ceil(dy);
+        if x.max(y)<=u64::from(u32::MAX)&&x.checked_mul(y).is_some_and(|v|v<=pixels)&&
+            cols.checked_mul(rows).is_some_and(|v|v<=tiles){lo=n;}else{hi=n-1;}
+    }
+    (lo>a).then_some([(w/a)*lo,(h/a)*lo])
+}
+
+pub(super) fn proportional_enlargement_grid(source:[u64;2],target:[u64;2])->Result<Value>{
     let [sw,sh]=source;let [tw,th]=target;
     if sw==0||sh==0||tw<=sw||th<=sh||tw>u64::from(u32::MAX)||th>u64::from(u32::MAX)||
         sw.checked_mul(th).zip(sh.checked_mul(tw)).is_none_or(|(a,z)|a!=z){
@@ -71,7 +101,7 @@ fn proportional_enlargement_grid(source:[u64;2],target:[u64;2])->Result<Value>{
         "rawProjection":"source-centre-nearest","candidateProjection":"identity-oriented-rgba16"}))
 }
 
-fn retained_enlargement_uses_raw(raw:&Value,candidate:&Value,construction:&Value,grid:&Value)->bool{
+pub(super) fn retained_enlargement_uses_raw(raw:&Value,candidate:&Value,construction:&Value,grid:&Value)->bool{
     let source=&construction["source"];
     let handle=&source["handle"];
     let canvas=&construction["reconstructionCanvas"];
@@ -1499,6 +1529,8 @@ impl NativeSession{
                     if source_slot.and_then(|slot|slot["maxBytes"].as_u64()).is_none_or(|maximum|info["size"].as_u64().is_none_or(|size|size>maximum)){continue;}
                     choices.push(json!({"object":object,"action":action,"title":payload["title"],"execution":"task",
                         "scope":"native-sparse-image-region-correction","supportsPreserveSourceAlpha":tiled["preserveSourceAlpha"]==true,
+                        "enlargementTarget":retained_enlargement_target([width,height],&tiled["retainedEnlargement"]),
+                        "supportsLocalGrade":tiled["localGrade"]["schema"]==crate::owned_image_stream::LOCAL_GRADE,
                         "supportsAcquiredFeature":tiled["localization"]["choices"].as_array().is_some_and(|values|
                             values.iter().any(|mode|mode=="acquired-feature"))}));
                 }
@@ -1529,6 +1561,28 @@ impl NativeSession{
         if !self.compute{return Err("E_PERMISSION: native compute grant".into());}
         let choice=choices.iter().find(|choice|choice["object"]==q["productionObject"]&&choice["action"]==q["action"])
             .ok_or("E_PERMISSION: correction action was not enrolled by the actual producer")?;
+        if let Some(target)=q.get("enlargeTo"){
+            if choice["execution"]!="task"||!target.is_array()||target!=&choice["enlargementTarget"]||
+                ["point","radius","acquiredFeature","localGrade","preserveSourceAlpha","nativeEdit","nativeProtection"]
+                    .iter().any(|key|q.get(*key).is_some()){
+                return Err("E_SCOPE: whole-image reconstruction requires the enrolled enlargement without local edits".into());
+            }
+            let extent:[u64;2]=serde_json::from_value(target.clone())?;
+            let grid=proportional_enlargement_grid([width,height],extent)?;
+            let instruction=operative::field(q,"instruction")?.trim();
+            if instruction.is_empty(){return Err("E_TYPE: specify the requested reconstruction".into());}
+            let request=json!({"operation":"start","namespace":self.source.namespace(),"revision":self.source.revision(),
+                "object":choice["object"],"action":choice["action"],
+                "selection":{"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"comparisonGrid":grid},
+                "inputs":{"instruction":instruction,"width":extent[0],"height":extent[1],"nativeReferenceMode":"reconstruction",
+                    "nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
+                    "nativeEdit":null,"nativeProtection":null,"nativeConstruction":retained_visual_correction_base(retained)}});
+            let scope=json!({"source":id,"construction":construction,"resource":resource,
+                "scope":"native-proportional-raster-reconstruction","comparisonGrid":grid,
+                "rawBaseline":raw_baseline,"canonicalPublication":false});
+            let mut result=self.action_task_with_raster_correction(&request,Some(&scope),b,cancel)?;
+            result["correction"]=scope;b.output(&result)?;return Ok(result);
+        }
         let point=q["point"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: select a point in the actual retained image")?;
         let x=point[0].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<width as f64).ok_or("E_RANGE: native image x")?;
         let y=point[1].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<height as f64).ok_or("E_RANGE: native image y")?;
@@ -1540,6 +1594,13 @@ impl NativeSession{
         // single-frame metadata. Carry its base into the new candidate.
         let retained_input=retained_visual_correction_base(retained);
         let preserve_alpha=retained_raster_preserve_alpha(q,choice["supportsPreserveSourceAlpha"]==true)?;
+        let grade=q.get("localGrade");
+        if let Some(value)=grade{
+            if choice["execution"]!="task"||choice["supportsLocalGrade"]!=true{
+                return Err("E_SCOPE: selected correction producer has no enrolled local adjustment".into());
+            }
+            crate::owned_image_stream::local_grade(value)?;
+        }
         let feature_label=match q.get("acquiredFeature"){
             None=>None,
             Some(input)=>{
@@ -1591,16 +1652,18 @@ impl NativeSession{
                 "protectedRuns":[],"featherPixels":0,"localization":locality,"feature":feature});
             let mut edit=edit;
             if preserve_alpha{edit["preserveSourceAlpha"]=json!(true);}
+            if let Some(value)=grade{edit["localGrade"]=value.clone();}
             let selection_digest=operative::digest("owned-native-image-selection/v1",&edit)?;
             let request=json!({"operation":"start","namespace":self.source.namespace(),"revision":self.source.revision(),
                 "object":choice["object"],"action":choice["action"],"selection":{"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"point":[x,y]},
                 "inputs":{"instruction":instruction,"width":width,"height":height,"nativeReferenceMode":"reconstruction",
                     "nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
                     "nativeEdit":edit,"nativeProtection":null,"nativeConstruction":retained_input}});
-            let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
+            let mut provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
                 "selectionDigest":selection_digest,"scope":"native-sparse-image-region-correction","outsideRegion":"protected-exact-source-samples",
                 "preserveSourceAlphaRequested":preserve_alpha,"localization":locality,"acquiredFeature":feature_label,
                 "rawBaseline":raw_baseline,"canonicalPublication":false});
+            if let Some(value)=grade{provenance["localGrade"]=value.clone();}
             let mut result=self.action_task_with_raster_correction(&request,Some(&provenance),b,cancel)?;
             result["correction"]=provenance;b.output(&result)?;return Ok(result);
         }
@@ -2137,6 +2200,13 @@ mod retained_raster_tests{
 
     #[test]
     fn proportional_enlargement_admits_only_actual_raw_provenance()->Result<()>{
+        let mut policy=json!({"maximumPixels":96,"maximumTiles":6,"tileExtent":[5,5],"overlap":1});
+        assert_eq!(retained_enlargement_target([6,4],&policy),Some([12,8]));
+        policy["maximumPixels"]=json!(95);
+        assert_eq!(retained_enlargement_target([6,4],&policy),Some([9,6]));
+        policy["maximumTiles"]=json!(3);
+        assert_eq!(retained_enlargement_target([6,4],&policy),None);
+        assert_eq!(retained_enlargement_target([6,4],&Value::Null),None);
         let grid=proportional_enlargement_grid([2,1],[4,2])?;
         assert!(proportional_enlargement_grid([2,1],[4,3]).is_err());
         assert!(proportional_enlargement_grid([2,1],[2,1]).is_err());

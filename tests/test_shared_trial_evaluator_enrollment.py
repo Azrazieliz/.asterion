@@ -89,6 +89,48 @@ def test_d28_instrument_distinguishes_decoded_pixels_and_replays_same_raster():
     assert {"actual": "/conventional/study-1-3/decoded/frames/0/width", "literal": 18, "relation": "equal"} in check
 
 
+def test_d28_replay_requires_real_worker_cold_clarification_and_stale_dispatch():
+    from asterion.owned.wp09_shared_trials import d28_context_trial, verify_d28_route
+    spec = d28_context_trial(
+        character={"namespace": "4c4c4c4c-4c4c-4c4c-8c4c-4c4c4c4c4c4c", "revision": "a" * 64},
+        equipment=["a", "b"], locale="en", units={"length": "m"},
+        material_answer={"pointer": "/answer/result/records/0/value/family", "value": "metal"},
+        alloy_answer={"pointer": "/answer/result/records/0/value/alloy", "value": None},
+        answer_support={"kind": "objects", "id": "a", "pointer": "/material", "subjectPointer": None},
+        changed_fields=[{"kind": "objects", "id": "a", "pointer": "/colour", "before": "red", "after": "blue"}],
+        protected_fields=[{"kind": "objects", "id": "b", "pointer": "/colour", "value": "red"}],
+        correspondence_fields=[{"kind": "relations", "id": "r", "pointer": "/colour", "before": "red", "after": "blue"}],
+        patch_targets=[{"id": "a", "pointer": "/colour"}], export_policy={},
+        max_input_bytes=1 << 20, maximum_elements=8192)
+    budget = Budget(1 << 26, 1 << 26, 1 << 26)
+    # Route-level negative test only. The actual host separately reopens the
+    # signed observer programs; these digests are not executable evidence.
+    request = deepcopy(spec["request"])
+    request[TRIAL_ENROLLMENT_KEY] = {key: {"descriptorSha256": observed_fingerprint(value, budget)}
+                                     for key, value in spec["instruments"].items()}
+    frozen = {"profile": "K01", "gate": "G16", "workedObservations": {"D28": spec["workedObservations"]},
+              "observables": sorted(spec["instruments"]),
+              "instruments": {key: {"identity": key, "kind": "exact"} for key in spec["instruments"]}}
+    verify_d28_route(request, spec["truth"], frozen, budget)
+    steps = {step["id"]: step for step in request["experiments"]["candidate"]["steps"]}
+    assert steps["patch-cold"]["kind"] == "reopen"
+    assert steps["choose-cold"]["targets"] == ["b", "a"]
+    assert steps["choose-cold"]["reverseParses"] is True
+    assert any(row["actual"].endswith("/choose/result/parseOrder/1")
+               and row["otherActual"].endswith("/choose-cold/result/parseOrder/0")
+               for row in spec["instruments"]["ambiguity"]["specification"]["checks"])
+    assert steps["confirmed-cold"]["request"]["clarification"]["choice"]["observedStep"] == "choose-cold"
+    assert any(row["actual"].endswith("/stale-context/observation/actualNativeDispatch")
+               for row in spec["instruments"]["revision_guard"]["specification"]["checks"])
+    steps["confirmed-repeat"].pop("dispatch")
+    with pytest.raises(OwnedFault, match="complete pinned"):
+        verify_d28_route(request, spec["truth"], frozen, budget)
+    steps["confirmed-repeat"]["dispatch"] = "d28-alternate"
+    request[TRIAL_ENROLLMENT_KEY]["same_patch"]["descriptorSha256"] = "0" * 64
+    with pytest.raises(OwnedFault, match="exact authored"):
+        verify_d28_route(request, spec["truth"], frozen, budget)
+
+
 def test_shared_evaluator_authoring_does_not_copy_protected_truth_into_the_file():
     native = {"content": {}, "data": {}, "operations": {}, "records": {}, "namespace": "observer"}
     metric = descriptor()

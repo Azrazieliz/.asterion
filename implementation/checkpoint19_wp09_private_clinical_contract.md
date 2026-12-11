@@ -13,7 +13,9 @@ The existing nativeCreator operations are:
   actual retained PNG, under exact owner-approved K01 clip and independent
   conformance authority.
 - clinicalCandidatePanel: under the separately granted
-  privateClinicalPanelStageGrant, run both existing study invocations and
+  privateClinicalPanelStageGrant in the original Creator opening scope, run
+  both existing study invocations with two distinct independently issued
+  fit and heldout entries in attachments and
   stage a signed private child of the exact unpublished K01. It writes no
   canonical file/role or relationship and does not change the Creator work
   checkpoint. It retains both native editable scene representations,
@@ -37,3 +39,5 @@ visible feature support and whole-panel artistic/clinical acceptance must
 remain pending until those separately signed observations exist. These
 operations do not imply canonical authority, quality, training or device
 qualification. A draft can be refused, rebuilt or independently edited.
+
+The approved private K01 candidate includes character.surface.observe-private-clinical-landmark as an effect-free output. The independently clipped reviewer-authorized existing original-to-study registration must name the exact new signed study revision, editable path and actual PNG SHA-256. A distinct actual held-out calibrated original ray, separate from both producer camera-conditioning originals, verifies the common body feature. The protected native experiment can retain the real newly staged panel file only under its exact independently granted private journal and artifact scope, never from a path supplied in a reply. This still does not declare automatic landmark inference or bless a clinical/artistic palette.

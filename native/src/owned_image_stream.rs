@@ -139,6 +139,40 @@ fn mask_at(runs:&[MaskRun],x:usize,y:usize)->u16{
     if at==0{return 0;}
     let r=runs[at-1];if r.y==y&&x<r.end{r.weight}else{0}
 }
+pub(crate) const LOCAL_GRADE:&str="asterion.local-raster-grade/1";
+
+// No free-form filter names or arbitrary coefficients from the host. The
+// signed exporter and its ordinary producer must both enroll this operator.
+pub(crate) fn local_grade(value:&Value)->Result<[f64;4]>{
+    if value["schema"]!=LOCAL_GRADE||value.as_object().is_none_or(|fields|fields.len()!=5){
+        return Err("E_TYPE: expected one exact local raster adjustment".into());
+    }
+    let amount=|name:&str,lo:i64|->Result<f64>{
+        let n=value[name].as_i64().filter(|n|(lo..=100).contains(n))
+            .ok_or("E_RANGE: bounded integer local adjustment")?;
+        Ok(n as f64/100.)
+    };
+    Ok([amount("paintPercent",1)?,2.0_f64.powf(amount("gain",-100)?),
+        1.+amount("contrast",-100)?,1.+amount("saturation",-100)?])
+}
+
+// Apply the grade once after all overlapping generated tiles agree, before
+// mask/feather compositing. Never grade the retained raw or its protected
+// samples. Untagged pixels stay in code space, not invented linear light.
+fn grade_paint(color:&mut [f64;4],coverage:&mut f64,grade:[f64;4],managed:bool){
+    let [strength,gain,contrast,saturation]=grade;
+    *coverage*=strength;
+    let a=color[3];
+    if a<=0.||gain==1.&&contrast==1.&&saturation==1.{return;}
+    let pivot=if managed{0.18}else{0.5};
+    let rgb=[color[0]/a,color[1]/a,color[2]/a];
+    let neutral=0.2126*rgb[0]+0.7152*rgb[1]+0.0722*rgb[2];
+    for i in 0..3{
+        let channel=neutral+(rgb[i]-neutral)*saturation;
+        color[i]=(pivot+(channel*gain-pivot)*contrast).clamp(0.,1.)*a;
+    }
+}
+
 struct EditSelection{regions:Vec<Rect>,protected:Vec<Rect>,mask:Vec<MaskRun>,protected_mask:Vec<MaskRun>,
     feather:usize,source_depth:usize,srgb_intent:Option<u8>,profile:Option<(Vec<u8>,image_color::ColorTransform)>,png_color:Option<(image_color::PngColor,image_color::ColorTransform)>,feature:bool,preserve_source_alpha:bool,reserved:u64}
 impl EditSelection{
@@ -283,6 +317,11 @@ fn compress(compressor:&mut flate2::Compress,input:&[u8],finish:bool,writer:&mut
 }
 pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     let value=&inputs["media"];if value["schema"]!="asterion.image-tiles/1"||program["format"]!="png"||program["layout"]!="image-tiles"{return Err("E_TYPE: actual complete native image tile export".into());}
+    let grade=if let Some(row)=value["edit"].get("localGrade"){
+        if program["localGrade"]!=LOCAL_GRADE{return Err("E_SCOPE: local adjustment not enrolled in this exporter".into());}
+        b.charge(256,0)?;
+        Some(local_grade(row)?)
+    }else{None};
     let generated_bitdepth=count(&program["bitDepth"])?;
     if !matches!(generated_bitdepth,8|16){return Err("E_TYPE: actual PNG precision".into());}
     let preserve=match program.get("preserveExactSourceBitDepth"){
@@ -348,6 +387,11 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         }
         if exact.is_none(){for v in &mut color{*v/=total;}}if values.len()>1{for rgba in &values{for i in 0..4{let delta=(rgba[i]-color[i]).abs();max_error=max_error.max(delta);error+=delta*delta;compared=compared.checked_add(1).ok_or("E_LIMIT: actual overlap measurements")?;}}}
         if let(Some(edit),Some(base))=(&edit,original){
+            if let Some(settings)=grade.filter(|_|exact.is_none()){
+                b.charge(40,0)?;
+                grade_paint(&mut color,&mut coverage,settings,
+                    edit.profile.is_some()||edit.png_color.is_some()||edit.srgb_intent.is_some());
+            }
             if exact.is_none()&&coverage<1.{
                 let mut rgba=base.map(|n|f64::from(n)/65535.);
                 if let Some(transform)=edit.profile.as_ref().map(|(_,t)|t).or_else(||edit.png_color.as_ref().map(|(_,t)|t)){
@@ -404,7 +448,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     chunk(b"IEND",&[],&mut writer,b)?;let extent=source.extent;
     let reserved=source.reserved.checked_add(edit.as_ref().map_or(0,|e|e.reserved)).ok_or("E_LIMIT: image stream memory settlement")?;
     let blend=if edit.as_ref().is_some_and(|e|e.profile.is_some()){"ICC-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.png_color.is_some()){"PNG-color-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"};
-    let edit_metadata=edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,
+    let mut edit_metadata=edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,
         "iccProfileSha256":e.profile.as_ref().map(|(raw,_)|{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))}),
         "pngColorSha256":e.png_color.as_ref().map(|(v,_)|v.digest()),
         "localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,
@@ -414,6 +458,10 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         "preserveSourceAlphaRequested":e.preserve_source_alpha,"changedRgbaPixels":affected,"changedAlphaPixels":alpha_changed,
         "changedHiddenRgbPixels":hidden_rgb_changed,"measurementScope":"actual-written-sample-codes",
         "overlappingSourceCodesCheckedExactly":true,"independentOriginalComparison":"pending"}));
+    if let Some(metadata)=edit_metadata.as_mut().filter(|_|grade.is_some()){
+        metadata["localGrade"]=value["edit"]["localGrade"].clone();
+        metadata["gradeScope"]=json!("generated-paint-before-protected-compositing");
+    }
     drop(source);drop(edit);drop(buffer);drop(compressor);
     b.limits.memory_bytes=b.limits.memory_bytes.checked_add(reserved).ok_or("E_LIMIT: restored image stream memory grant")?;
     let reference=writer.finish(b)?;

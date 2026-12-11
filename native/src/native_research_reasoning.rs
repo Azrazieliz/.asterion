@@ -250,6 +250,15 @@ fn portrait_comparison(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Val
     Ok(result)
 }
 
+// The ordinary E09 caller derives these hints from its signed journal and
+// rechecks the exact selected hit before any effect. Earlier callers without
+// a remaining grant projection retain their previous planning behaviour.
+fn original_fits(hit:&Value,remaining:Option<u64>)->bool{
+    match (remaining,hit["originalPin"]["originalBytes"].as_u64()){
+        (Some(room),Some(bytes))=>bytes<=room,
+        _=>true,
+    }
+}
 pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
     if input["operation"]=="comparePortrait"{return portrait_comparison(policy,input,b);}
     let maximum_claims=bounded(policy,"maximumClaims",32768)?;
@@ -422,7 +431,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             *attempts.entry(goal).or_default()+=1;
             if row["kind"]=="discover"{if let Some(previous)=row["previousDiscoveryPin"].as_str(){continued.insert((goal,previous));}}
         }
-        if row["kind"]=="acquire"{if let Some(locator)=row["locator"].as_str(){
+        if row["kind"]=="acquire"||row["kind"]=="reuse-image"{if let Some(locator)=row["locator"].as_str(){
             tried.insert(locator);
             if let Some(goal)=row["goal"].as_str().filter(|goal|portrait_goals.contains(goal)){
                 portrait_tried.insert((goal,locator));
@@ -445,11 +454,14 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     }
     drop(portrait_goals);
     let mut next=Value::Null;
+    let mut blocked=Value::Null;
+    let room=input["remainingOriginalBytes"].as_u64();
     // Search metadata only guides retrieval, never contributes a source claim.
     goals.sort_by_key(|goal|attempts.get(goal["key"].as_str().unwrap_or("")).copied().unwrap_or(0));
     'goals:for goal in &goals{
         b.branch()?;
         let key=goal["key"].as_str().unwrap_or("");
+        let text_blocked=goal["kind"]=="text"&&input["textWindowsAvailable"]==false;
         if let Some(retained)=pages.get(key){
             let result=*retained.last().ok_or("E_INTEGRITY: empty indexed discovery frontier")?;
             let subject=normalize(goal["subject"].as_str().unwrap_or(""));
@@ -471,6 +483,12 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                     // two Character goals. Never retry its same goal, or
                     // repeat a generic hit merely because its name appears.
                     if !eligible_portrait_hit(attributed,tried.contains(locator),portrait_tried.contains(&(key,locator))){continue;}
+                    if text_blocked||!original_fits(hit,room){
+                        if blocked.is_null(){
+                            blocked=json!({"kind":"acquire","goal":goal["key"],"media":goal["kind"],"locator":hit["locator"],"discoveryPin":page["pin"],"hit":hit["id"]});
+                        }
+                        continue;
+                    }
                     let metadata=normalize(&format!("{} {}",hit["title"].as_str().unwrap_or(""),hit["snippet"].as_str().unwrap_or("")));
                     let relevance=subject_tokens.iter().filter(|token|metadata.contains(**token)).count();
                     let group=hit["sourceGroup"].as_str().unwrap_or("");
@@ -491,13 +509,24 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             if can_continue{
                 next=json!({"kind":"discover","goal":goal["key"],"media":goal["kind"],"query":goal["query"],"locale":objective["locale"],
                     "continuation":result["continuation"],"previousDiscoveryPin":result["pin"]});
+                if text_blocked{
+                    if blocked.is_null(){blocked=next;}
+                    next=Value::Null;continue;
+                }
                 break 'goals;
             }
         }else if attempts.get(key).copied().unwrap_or(0)==0{
             next=json!({"kind":"discover","goal":goal["key"],"media":goal["kind"],"query":goal["query"],"locale":objective["locale"]});
+            if text_blocked{
+                if blocked.is_null(){blocked=next;}
+                next=Value::Null;continue;
+            }
             break 'goals;
         }
     }
+    // Keep an exact blocked action for the host's bounded review stop,
+    // never report false EOF when the remaining grant is insufficient.
+    if next.is_null(){next=blocked;}
     let series_matches=catalog.get("series").cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
     let related_matches=catalog.get("relatedSeries").cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
     let placement=json!({"names":names,"canonicalMatches":series_matches,"relatedCanonicalMatches":related_matches,"relations":related.into_values().collect::<Vec<_>>(),
@@ -516,6 +545,13 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
 #[cfg(test)]
 mod future_research_exact_shared_portrait{
     use super::*;
+    #[test]fn selection_filters_only_known_unaffordable_originals(){
+        let hit=json!({"originalPin":{"originalBytes":12}});
+        assert!(original_fits(&hit,None));
+        assert!(original_fits(&hit,Some(12)));
+        assert!(!original_fits(&hit,Some(11)));
+        assert!(original_fits(&json!({"locator":"other-authorized-transport"}),Some(11)));
+    }
     #[test]fn second_candidate_can_select_only_an_exact_separately_attributed_group_original(){
         let digest="7".repeat(64);
         let references=BTreeSet::from([digest.as_str()]);

@@ -545,6 +545,8 @@ class NativeExperimentSession:
             fail("invalid_experiment", "A frozen native sequence cannot create a new host capability", method=method)
         if method=="nativeResultCorrection":
             _admit_refinement_selection(request)
+        if method == "nativeCreator" and request.get("operation") == "clinicalCandidatePanel":
+            self._private_clinical_panel_path(role, request.get("job"))
         if method=="nativeMaterializePortable" and "portable_materialization" not in self.phase_grants:
             fail("execution_not_authorized","D21 portable materialization requires its own separate later host grant")
         forbidden = HOST_FIELDS - {"dependencies"} if method in {"nativeConstruct", "nativeStageCandidate"} else HOST_FIELDS
@@ -667,6 +669,10 @@ class NativeExperimentSession:
             if binding is not None:
                 observation["hostBinding"] = binding
                 observation["nativeOperation"] = request.get("operation")
+            if method == "nativeCreator" and request.get("operation") == "clinicalCandidatePanel":
+                observation.update(actualNativeDispatch=True, nativeRequestMethod=method, file=role,
+                    sourceNamespace=self.files[role].namespace, sourceRevision=self.revisions[role],
+                    privateClinicalJob=request["job"])
             own_construct = method in {"nativeConstruct", "nativePublishCandidate"} and call.get("path") == str(self.paths[role])
             memory_publication = result.get("operationalMemory", {}).get("publication", {})
             own_memory = (method in {"nativeExperience", "nativeLearningCycle"} and result.get("published") is True) or memory_publication.get("published") is True
@@ -793,6 +799,66 @@ class NativeExperimentSession:
         return retained, {"artifact": identity, "sha256": retained.sha256, "size": retained.size,
                           "mediaType": retained.media_type, "namespace": retained.namespace,
                           "revision": retained.revision, "resource": artifact.resource}
+
+    def _private_clinical_panel_path(self, role, job, panel_pin=None):
+        """Resolve only a native-derived name inside the separately granted private journal."""
+        file = self.files[role]
+        runtime = file.options.get("taskRuntime")
+        creator = runtime.get("creator") if isinstance(runtime, dict) else None
+        if (not isinstance(creator, dict) or creator.get("privateClinicalPanelStageGrant") is not True
+                or creator.get("privateClinicalStudyGrant") is not True or file.writable_root is None
+                or not isinstance(creator.get("journal"), str)
+                or type(creator.get("maximumCandidateBytes")) is not int or creator["maximumCandidateBytes"] <= 0
+                or not isinstance(job, str) or not 1 <= len(job) <= 128 or not job.isascii()
+                or not all(c.isalnum() or c in "-_" for c in job)):
+            fail("permission_denied", "Clinical panel staging requires the exact separately granted private Creator work")
+        journal = Path(creator["journal"])
+        root = file.writable_root.resolve(strict=True)
+        if (not journal.is_absolute() or journal.resolve(strict=True) != journal or not journal.is_dir()
+                or not journal.is_relative_to(root)):
+            fail("permission_denied", "Clinical panel journal escapes the protected disposable Creator scope")
+        work = journal / job
+        if (work.resolve(strict=True) != work or not work.is_dir()
+                or not any(work.is_relative_to(allowed) for allowed in self.artifact_roots)):
+            fail("permission_denied", "Exact existing Creator job is not under the independent artifact grant")
+        if panel_pin is None:
+            return work, creator
+        if not isinstance(panel_pin, str) or len(panel_pin) != 64 or any(c not in "0123456789abcdef" for c in panel_pin):
+            fail("invalid_artifact", "Actual Creator panel omitted its exact deterministic retention identity")
+        return work / f"clinical-panel-{panel_pin}.asterion", creator
+
+    def _capture_private_clinical_panel(self, role, step, results, deadline):
+        """Independently reopen the exact newly staged copy; no candidate path grants."""
+        if set(step) != {"id", "file", "kind", "artifact", "source"}:
+            fail("invalid_experiment", "Private clinical capture requires an exact preceding native stage")
+        source = step["source"]
+        if (not isinstance(source, dict) or set(source) != {"observedStep", "pointer"} or source["pointer"] != ""
+                or not isinstance(source["observedStep"], str) or source["observedStep"] not in results):
+            fail("invalid_experiment", "Private clinical capture requires the complete actual signed staging response")
+        prior = results[source["observedStep"]]
+        issued, dispatch = prior["result"], prior["observation"]
+        if (not isinstance(issued, dict) or dispatch.get("actualNativeDispatch") is not True
+                or dispatch.get("nativeRequestMethod") != "nativeCreator"
+                or dispatch.get("nativeOperation") != "clinicalCandidatePanel" or dispatch.get("file") != role
+                or dispatch.get("resultDigest") != digest(issued)
+                or not isinstance(issued.get("panelPin"), str) or dispatch.get("privateClinicalJob") != issued.get("job")):
+            fail("invalid_observation", "Private clinical capture was not produced by its actual separately granted Creator stage")
+        path, creator = self._private_clinical_panel_path(role, issued["job"], issued["panelPin"])
+        if time.monotonic() >= deadline:
+            fail("resource_exhausted", "Private clinical capture exceeded its wall grant")
+        mounted = self.files[role].options
+        trust = {key: mounted[key] for key in ("trustedKeys", "revokedKeys", "minimumEpochs") if key in mounted}
+        maximum = min(self.grant.read_bytes, creator["maximumCandidateBytes"])
+        from .creator_clinical_panel_observation import inspect_private_clinical_panel
+        observed = inspect_private_clinical_panel(path, issued, open_options=trust,
+            maximum_package_bytes=maximum, maximum_image_bytes=maximum, maximum_pixels=16_777_216,
+            budget=self.budget, grants=self.phase_grants)
+        if time.monotonic() >= deadline:
+            fail("resource_exhausted", "Private clinical physical readback exceeded its wall grant")
+        artifact = Artifact(step["artifact"], "application/x-asterion", issued["candidateSha256"],
+                            issued["candidateBytes"], issued["namespace"], issued["revision"], path=str(path))
+        observed["artifact"] = artifact.identity
+        return artifact, observed
 
     def _created_package(self, role, step, results, deadline):
         """Read an actual admitted Creator result and its physical destination.
@@ -1522,6 +1588,9 @@ class NativeExperimentSession:
                                 transient.claim([request, stage_request])
                                 result, observation = self._resume_publication(role, request, results[previous_step["id"]]["result"],
                                     stage_request, deadline, owner)
+                            elif "dispatch" in step:
+                                from .wp09_shared_trials import dispatch_d28_replay
+                                result, observation = dispatch_d28_replay(self, role, step, request, results, deadline, owner)
                             else:
                                 result, observation = self._invoke(role, request, deadline, owner, rejected_dispatch=rejected_dispatch)
                             request = None
@@ -1675,6 +1744,14 @@ class NativeExperimentSession:
                                 self.budget,self.grant.read_bytes,deadline)
                             owner.claim(result)
                             observation={"operation":"independent_signed_character_history","implementation":"asterion.independent-python-reader/1"}
+                    elif kind == "observePrivateClinicalPair":
+                        from .creator_clinical_panel_observation import observe_private_pair
+                        result = observe_private_pair(self, step, steps, results, fixed)
+                        if time.monotonic() >= deadline:
+                            fail("resource_exhausted", "Independent paired clinical observation exceeded its wall grant")
+                        owner.claim(result)
+                        observation = {"operation": "independent_private_clinical_pair", "file": role,
+                                       "implementation": "asterion.independent-python-reader/1"}
                     elif kind == "d29SignedEquipment":
                         if set(step)!={"id","kind","file","objects"} or role!="character" or self.primary!=role or role not in fixed:
                             fail("invalid_experiment", "D29 signed equipment read cannot replace the immutable actual K01 authority")
@@ -1789,6 +1866,15 @@ class NativeExperimentSession:
                         owner.claim(artifacts)
                         observation = {"operation": "independent_native_byte_capture", "file": role,
                                        "implementation": "asterion.actual-artifact-reader/1"}
+                    elif kind == "capturePrivateClinicalPanel":
+                        identity = step.get("artifact")
+                        if not isinstance(identity, str) or not identity or identity in artifacts:
+                            fail("invalid_artifact", "Each actual private clinical package capture needs its exact unique identity")
+                        artifact, result = self._capture_private_clinical_panel(role, step, results, deadline)
+                        artifacts[identity] = artifact
+                        owner.claim(artifacts)
+                        observation = {"operation": "independent_private_clinical_package", "file": role,
+                                       "source": step["source"], "implementation": "asterion.independent-python-reader/1"}
                     elif kind == "captureCreatedPackage":
                         identity = step.get("artifact")
                         if not isinstance(identity,str) or not identity or identity in artifacts:

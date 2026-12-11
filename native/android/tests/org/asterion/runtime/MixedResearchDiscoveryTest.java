@@ -35,6 +35,26 @@ public final class MixedResearchDiscoveryTest extends AndroidTestCase {
         NexusResearch.MixedDiscovery afterWeb=NexusResearch.MixedDiscovery.open(QUERY,new JSONObject((String)retry.advance(null)));
         assertNull(afterWeb.peer());
     }
+    public void testPeerPageUsesNativeReceiptKeysAndPreservesFailedCursor()throws Exception{
+        NexusResearch.MixedDiscovery start=NexusResearch.MixedDiscovery.open(QUERY,nexus(8,900));
+        JSONObject page=NexusResearch.discoverAuthorizedPage(start,side->{
+            if("web".equals(side.active))throw new java.net.SocketTimeoutException();
+            return new JSONObject().put("status","ok").put("hits",new org.json.JSONArray().put("real-peer-hit"))
+                .put("expires",123).put("continuation",side.advance(nexus(8,964)));
+        });
+        assertEquals(5,page.length());assertEquals("ok",page.getString("status"));assertEquals(123,page.getLong("expires"));
+        assertEquals("real-peer-hit",page.getJSONArray("hits").getString(0));
+        assertEquals("deferred-discovery:web",page.getString("reason"));
+        NexusResearch.MixedDiscovery retry=NexusResearch.MixedDiscovery.open(QUERY,new JSONObject(page.getString("continuation")));
+        assertEquals("web",retry.active);assertEquals(964,retry.nexus.getLong("ordinal"));
+        assertEquals(NexusCorpusClient.canonicalJson(start.web),NexusCorpusClient.canonicalJson(retry.web));
+        for(String error:new String[]{"E_INTEGRITY: original changed","E_SCOPE: wrong cursor","E_CANCELLED: paused"}){
+            java.io.IOException denied=new java.io.IOException(error);int[] calls={0};
+            try{NexusResearch.discoverAuthorizedPage(start,side->{calls[0]++;throw denied;});fail(error);}
+            catch(java.io.IOException actual){assertSame(denied,actual);}
+            assertEquals(1,calls[0]);
+        }
+    }
     public void testCursorCannotRetargetOrRepeatOneSource()throws Exception{
         NexusResearch.MixedDiscovery start=NexusResearch.MixedDiscovery.open(QUERY,null);
         try{start.advance(nexus(0,1));fail("Web slice accepted a local continuation");}

@@ -44,6 +44,7 @@ final class NativeResultPane {
     private JSONObject currentOutput;
     private static final int MAX_RESTORATION_ALTERNATIVES=6;
     private JSONObject restorationRaw,restorationCandidate;
+    private String restorationGrid="local";
     private final Map<String,JSONObject> restorationMembers=new LinkedHashMap<>();
     private int restorationRawIndex=-1,restorationCandidateIndex=-1,restorationAutomaticIndex=-1,restorationPeerAutomaticIndex=-1;
     private TextView restorationStatus;
@@ -152,7 +153,11 @@ final class NativeResultPane {
         JSONObject raw=correction.optJSONObject("rawBaseline");
         // Both actual producers protect the retained source. Refuse generic
         // images and metadata shells that do not name that same raw artifact.
-        return (sparse||fixed)&&raw!=null&&"not-authorized".equals(raw.optString("replacement"))&&
+        JSONObject grid=correction.optJSONObject("comparisonGrid");
+        boolean larger="native-proportional-raster-reconstruction".equals(scope)&&grid!=null&&
+            "asterion.retained-raster-evaluation-grid/1".equals(grid.optString("schema"))&&
+            grid.optJSONArray("targetExtent")!=null&&grid.optJSONArray("targetExtent").length()==2;
+        return (sparse||fixed||larger)&&raw!=null&&"not-authorized".equals(raw.optString("replacement"))&&
             raw.optString("sha256").matches("[0-9a-f]{64}")&&!raw.optString("namespace").isEmpty()&&
             !raw.optString("revision").isEmpty()&&!raw.optString("object").isEmpty()&&
             !raw.optString("construction").isEmpty()&&!raw.optString("resource").isEmpty()&&
@@ -206,10 +211,12 @@ final class NativeResultPane {
         // Only previously produced candidates carried by this pane's own
         // repeated correction action may join. A signed delivery cannot add
         // handles, and each member is independently reopened by native code.
+        if("native-proportional-raster-reconstruction".equals(correction.optString("scope")))
+            restorationGrid=correction.getJSONObject("comparisonGrid").getJSONArray("targetExtent").toString();
         JSONObject prior=previous.optJSONObject("retainedRasterCohort");
         if(prior!=null){
             JSONArray rows=prior.optJSONArray("candidates");
-            if(!exactRestorationArtifact(raw,prior.optJSONObject("rawBaseline"))||
+            if(!restorationGrid.equals(prior.optString("grid","local"))||!exactRestorationArtifact(raw,prior.optJSONObject("rawBaseline"))||
                 rows==null||rows.length()<1||rows.length()>=MAX_RESTORATION_ALTERNATIVES)
                 throw new IOException("The retained restoration alternatives do not share this exact original.");
             Map<String,JSONObject> cohort=new LinkedHashMap<>();
@@ -227,12 +234,12 @@ final class NativeResultPane {
         restorationRaw=raw;restorationCandidate=candidate;
         restorationRawIndex=originalIndex;restorationCandidateIndex=candidateIndex;restorationAutomaticIndex=originalIndex;
     }
-    private JSONObject restorationComparisonBase(JSONObject handle,JSONObject base)throws JSONException{
-        if(!sameRetainedResult(restorationRaw,handle)||restorationMembers.isEmpty())return base;
+    private JSONObject restorationComparisonBase(JSONObject handle,JSONObject base,String grid)throws JSONException{
+        if(!sameRetainedResult(restorationRaw,handle)||!restorationGrid.equals(grid)||restorationMembers.isEmpty())return base;
         JSONObject original=new JSONObject();
         for(String field:new String[]{"outputs","objects","artifacts","taskCheckpoint"})
             if(base.has(field))original.put(field,base.get(field));
-        return original.put("retainedRasterCohort",new JSONObject().put("rawBaseline",restorationRaw)
+        return original.put("retainedRasterCohort",new JSONObject().put("grid",grid).put("rawBaseline",restorationRaw)
             .put("candidates",new JSONArray(restorationMembers.values())));
     }
     /** The opening host can read only the presently visible comparison
@@ -613,6 +620,7 @@ final class NativeResultPane {
         final Button read=action("Read actual written work",()->readText());
         final Button consumption=action("Knowledge used for this result",()->inspectConsumption(currentHandle,0));
         final Button correct=action("Correct selected image region",()->correctRegion());
+        final Button enlarge=action("Enlarge from the retained original",()->enlargeRaster());
         final Button structure=action("Correct native feature",()->correctStructure());
         final Button animationEdit=action("Correct selected frames and region",()->correctAnimation());
         final Button surfaceEdit=action("Correct selected native surface",()->correctSurface());
@@ -664,7 +672,7 @@ final class NativeResultPane {
             root.addView(detail);root.addView(selectedTarget);pickedMaterial.setTextIsSelectable(true);
             pickedMaterial.setVisibility(View.GONE);root.addView(pickedMaterial);read.setVisibility(View.GONE);root.addView(read);
             consumption.setVisibility(View.GONE);root.addView(consumption);
-            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);recognitionReview.setVisibility(View.GONE);root.addView(recognitionReview);
+            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);enlarge.setVisibility(View.GONE);root.addView(enlarge);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);recognitionReview.setVisibility(View.GONE);root.addView(recognitionReview);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -822,6 +830,7 @@ final class NativeResultPane {
             closePixelDialog();pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
             pickCoordinates.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");pickedMaterial.setVisibility(View.GONE);orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
+            enlarge.setVisibility(View.GONE);
             correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;nextWaveOrigin=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
@@ -861,6 +870,7 @@ final class NativeResultPane {
                 final JSONObject available=prepared,structuralAvailable=structuralOffer,animationAvailable=animationOffer,surfaceAvailable=surfaceOffer,spatialAvailable=spatialOffer;final String unavailableCorrection=correctionError;
                 ui.post(()->{if(!open||g!=generation)return;
                     correction=available;correct.setVisibility(available!=null&&available.optBoolean("available")?View.VISIBLE:View.GONE);
+                    if(!enlargements().isEmpty())enlarge.setVisibility(View.VISIBLE);
                     structural=structuralAvailable;structure.setVisibility(structural!=null&&structural.optBoolean("available")?View.VISIBLE:View.GONE);
                     animationCorrection=animationAvailable;animationEdit.setVisibility(animationAvailable!=null&&animationAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     surfaceCorrection=surfaceAvailable;surfaceEdit.setVisibility(surfaceAvailable!=null&&surfaceAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
@@ -1710,16 +1720,65 @@ final class NativeResultPane {
                 }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);failure.report(e);}});}});
             }));edit.show();
         }
+        ArrayList<JSONObject> enlargements(){
+            ArrayList<JSONObject> rows=new ArrayList<>();
+            JSONArray choices=correction==null?null:correction.optJSONArray("choices");
+            if(choices!=null)for(int i=0;i<choices.length();i++){
+                JSONObject row=choices.optJSONObject(i);
+                if(row!=null&&row.optJSONArray("enlargementTarget")!=null)rows.add(row);
+            }
+            return rows;
+        }
+        void enlargeRaster(){
+            ArrayList<JSONObject> choices=enlargements();if(!open||choices.isEmpty())return;
+            final JSONObject handle=currentHandle,offer=correction;
+            LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
+            TextView guidance=new TextView(context);guidance.setText("Reconstruct the whole image. New detail is inferred. The original stays available and remains the default until independent review.");panel.addView(guidance);
+            Spinner producer=new Spinner(context);ArrayList<String> labels=new ArrayList<>();
+            for(JSONObject row:choices){
+                JSONArray target=row.optJSONArray("enlargementTarget");
+                labels.add(row.optString("title")+" · "+target.optLong(0)+" × "+target.optLong(1));
+            }
+            producer.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));panel.addView(producer);
+            EditText instruction=new EditText(context);instruction.setText("Reconstruct detail while preserving the original composition and identity.");panel.addView(instruction);
+            AlertDialog edit=new AlertDialog.Builder(context).setTitle("Enlarge original").setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Enlarge",null).create();
+            edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                String requested=instruction.getText().toString().trim();
+                if(requested.isEmpty()){instruction.setError("Specify the requested reconstruction");return;}
+                if(!open||currentHandle!=handle||correction!=offer){edit.dismiss();return;}
+                JSONObject choice=choices.get(producer.getSelectedItemPosition());
+                JSONArray target=choice.optJSONArray("enlargementTarget");String grid=target.toString();
+                if(grid.equals(restorationGrid)&&sameRetainedResult(restorationRaw,handle)&&restorationMembers.size()>=MAX_RESTORATION_ALTERNATIVES){
+                    instruction.setError("Compare the six retained alternatives before creating more.");return;
+                }
+                final JSONObject retained=exactResult(handle),base;
+                try{base=restorationComparisonBase(handle,retained==null?currentOutput:retained,grid);}
+                catch(JSONException invalid){failure.report(invalid);return;}
+                edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                worker.execute(()->{try{
+                    JSONObject request=pin(handle,"nativeResultCorrection").put("operation","invoke").put("object",handle.getString("object"))
+                        .put("productionObject",choice.getString("object")).put("action",choice.getString("action"))
+                        .put("enlargeTo",target).put("instruction",requested);
+                    JSONObject result=new JSONObject(file.request(request.toString())),receipt=result.getJSONObject("correction");
+                    if(!"asterion.action-task/1".equals(result.optString("protocol"))||result.optJSONObject("task")==null||
+                        !rasterRestoration(receipt)||!"native-proportional-raster-reconstruction".equals(receipt.optString("scope"))||
+                        !exactRestorationArtifact(offer.getJSONObject("rawBaseline"),receipt.getJSONObject("rawBaseline"))||
+                        !grid.equals(receipt.getJSONObject("comparisonGrid").getJSONArray("targetExtent").toString()))
+                        throw new IOException("The reconstruction did not bind the exact original and enlarged extent.");
+                    ui.post(()->{edit.dismiss();if(open){close();startVariation.accept(result,base);}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);failure.report(e);}});}});
+            }));edit.show();
+        }
         void correctRegion(){
             if(!open||correction==null||!correction.optBoolean("available")||nativeTarget==null||nativeTarget.optJSONArray("point")==null)return;
             pause();
             final JSONObject descriptor=correction,handle=currentHandle;
-            if(sameRetainedResult(restorationRaw,handle)&&restorationMembers.size()>=MAX_RESTORATION_ALTERNATIVES){
+            if("local".equals(restorationGrid)&&sameRetainedResult(restorationRaw,handle)&&restorationMembers.size()>=MAX_RESTORATION_ALTERNATIVES){
                 failure.report(new IOException("This comparison already contains six retained alternatives. Compare these before opening a fresh comparison from the original."));
                 return;
             }
             final JSONObject retainedBase=exactResult(handle),comparisonBase;
-            try{comparisonBase=restorationComparisonBase(handle,retainedBase==null?currentOutput:retainedBase);}
+            try{comparisonBase=restorationComparisonBase(handle,retainedBase==null?currentOutput:retainedBase,"local");}
             catch(JSONException invalid){failure.report(invalid);return;}
             final JSONArray point=nativeTarget.optJSONArray("point");
             JSONArray choices=descriptor.optJSONArray("choices");if(choices==null||choices.length()==0)return;
@@ -1740,10 +1799,32 @@ final class NativeResultPane {
             preserveTransparency.setText("Keep original transparency");preserveTransparency.setChecked(true);panel.addView(preserveTransparency);
             final EditText acquiredFeature=new EditText(context);
             acquiredFeature.setSingleLine(true);acquiredFeature.setHint("Narrow to a named feature (optional)");panel.addView(acquiredFeature);
+            final LinearLayout gradeBox=new LinearLayout(context);gradeBox.setOrientation(1);panel.addView(gradeBox);
+            final String[] gradeNames={"paintPercent","gain","contrast","saturation"};
+            final String[] gradeLabels={"Generated paint (%)","Gain","Contrast","Saturation"};
+            final int[] gradeMinimum={1,-100,-100,-100},gradeDefaults={100,0,0,0};
+            final SeekBar[] sliders=new SeekBar[gradeNames.length];
+            for(int i=0;i<sliders.length;i++){
+                final int k=i;
+                TextView caption=new TextView(context);gradeBox.addView(caption);
+                SeekBar slider=new SeekBar(context);sliders[k]=slider;gradeBox.addView(slider);
+                slider.setMax(100-gradeMinimum[k]);slider.setProgress(gradeDefaults[k]-gradeMinimum[k]);
+                Runnable describe=()->{String value=gradeLabels[k]+": "+(slider.getProgress()+gradeMinimum[k]);
+                    caption.setText(value);slider.setContentDescription(value);};
+                slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                    public void onProgressChanged(SeekBar bar,int progress,boolean user){describe.run();}
+                    public void onStartTrackingTouch(SeekBar bar){}
+                    public void onStopTrackingTouch(SeekBar bar){}
+                });describe.run();
+            }
+            Button resetGrade=new Button(context);resetGrade.setText("Reset paint adjustments");
+            resetGrade.setOnClickListener(v->{for(int i=0;i<sliders.length;i++)sliders[i].setProgress(gradeDefaults[i]-gradeMinimum[i]);});
+            gradeBox.addView(resetGrade);
             java.util.function.IntConsumer showTransparency=position->{
                 JSONObject choice=choices.optJSONObject(position);
                 preserveTransparency.setVisibility(choice!=null&&choice.optBoolean("supportsPreserveSourceAlpha")?View.VISIBLE:View.GONE);
                 acquiredFeature.setVisibility(choice!=null&&choice.optBoolean("supportsAcquiredFeature")?View.VISIBLE:View.GONE);
+                gradeBox.setVisibility(choice!=null&&choice.optBoolean("supportsLocalGrade")?View.VISIBLE:View.GONE);
             };
             producer.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onItemSelected(AdapterView<?> parent,View item,int position,long id){showTransparency.accept(position);}
@@ -1751,7 +1832,8 @@ final class NativeResultPane {
             });
             showTransparency.accept(producer.getSelectedItemPosition());
             EditText instruction=new EditText(context);instruction.setHint("Precise change to the selected region");instruction.setMinLines(2);panel.addView(instruction);
-            AlertDialog edit=new AlertDialog.Builder(context).setTitle("Localized correction").setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Correct",null).create();
+            ScrollView scroll=new ScrollView(context);scroll.addView(panel);
+            AlertDialog edit=new AlertDialog.Builder(context).setTitle("Localized correction").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Correct",null).create();
             edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 String requested=instruction.getText().toString().trim();if(requested.isEmpty()){instruction.setError("Specify the precise change");return;}
                 JSONObject choice=choices.optJSONObject(producer.getSelectedItemPosition());
@@ -1759,6 +1841,8 @@ final class NativeResultPane {
                 final String feature=choice.optBoolean("supportsAcquiredFeature")?acquiredFeature.getText().toString().trim():"";
                 if(feature.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>128){acquiredFeature.setError("Use a shorter feature name");return;}
                 final boolean keepTransparency=preserveTransparency.isChecked();
+                final int[] settings=gradeDefaults.clone();
+                if(choice.optBoolean("supportsLocalGrade"))for(int i=0;i<settings.length;i++)settings[i]=sliders[i].getProgress()+gradeMinimum[i];
                 final double pixels=Math.max(1.,extent*(radius.getProgress()+1)/100.);
                 edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
                 worker.execute(()->{try{
@@ -1767,11 +1851,24 @@ final class NativeResultPane {
                         .put("point",point).put("radius",pixels).put("instruction",requested);
                     if(choice.optBoolean("supportsPreserveSourceAlpha"))request.put("preserveSourceAlpha",keepTransparency);
                     if(!feature.isEmpty())request.put("acquiredFeature",feature);
+                    if(!Arrays.equals(settings,gradeDefaults)){
+                        JSONObject grade=new JSONObject().put("schema","asterion.local-raster-grade/1");
+                        for(int i=0;i<settings.length;i++)grade.put(gradeNames[i],settings[i]);
+                        request.put("localGrade",grade);
+                    }
                     JSONObject result=new JSONObject(file.request(request.toString()));
                     JSONObject receipt=result.optJSONObject("correction");
                     if(receipt==null||!feature.isEmpty()&&(!"acquired-feature".equals(receipt.optString("localization"))
                         ||!feature.equals(receipt.optString("acquiredFeature"))))
                         throw new IOException("The native operation did not confirm the requested correction scope.");
+                    if(request.has("localGrade")!=receipt.has("localGrade"))throw new IOException("Unexpected paint adjustment scope.");
+                    if(request.has("localGrade")){
+                        JSONObject control=receipt.getJSONObject("localGrade");
+                        if(!"asterion.local-raster-grade/1".equals(control.getString("schema"))||control.length()!=5)
+                            throw new IOException("Invalid paint adjustment receipt.");
+                        for(int i=0;i<settings.length;i++)if(control.getInt(gradeNames[i])!=settings[i])
+                            throw new IOException("The native correction changed the selected paint adjustments.");
+                    }
                     JSONObject comparison=new JSONObject().put("previousResult",comparisonBase).put("currentResult",result);
                     boolean durable="asterion.action-task/1".equals(result.optString("protocol"))&&result.optJSONObject("task")!=null;
                     if("task".equals(choice.optString("execution"))&&!durable)throw new IOException("No actual durable correction task was admitted.");

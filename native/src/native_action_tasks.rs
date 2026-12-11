@@ -1109,16 +1109,26 @@ impl NativeSession{
         let edit_extent=crate::native_program::value_bytes(edit,b.limits.memory_bytes/4,0)?;
         let _edit=self.reserve_external(edit_extent.checked_mul(4).ok_or("E_LIMIT: restored raster selection verification")?)?;
         b.charge(edit_extent.div_ceil(16)+1,0)?;
+        let enlargement=scope["scope"]=="native-proportional-raster-reconstruction";
         if self.output_only||spec.entry.namespace!=namespace||spec.entry.revision!=revision||
             raw["namespace"]!=namespace||raw["revision"]!=revision||raw["replacement"]!="not-authorized"||
             id==construction||id==resource||construction==resource||
-            scope["scope"]!="native-sparse-image-region-correction"||scope["outsideRegion"]!="protected-exact-source-samples"||
             scope["canonicalPublication"]!=false||scope["source"]!=id||scope["resource"]!=resource||scope["construction"]!=construction||
-            spec.context["selection"]["object"]!=id||spec.context["selection"]["point"]!=scope["point"]||
-            source["object"]!=resource||source["namespace"]!=namespace||source["revision"]!=revision||
-            spec.request["nativeReferenceMode"]!="reconstruction"||edit["schema"]!="asterion.image-region-correction/1"||
+            spec.context["selection"]["object"]!=id||spec.context["selection"]["namespace"]!=namespace||
+            spec.context["selection"]["revision"]!=revision||source["object"]!=resource||source["namespace"]!=namespace||
+            source["revision"]!=revision||spec.request["nativeReferenceMode"]!="reconstruction"||!spec.request["nativeProtection"].is_null(){
+            return Err("E_BINDING: recovered raster differs from its authorized retained request".into());
+        }
+        if enlargement{
+            if !edit.is_null()||scope.get("localGrade").is_some()||scope.get("selectionDigest").is_some()||
+                scope["comparisonGrid"]!=spec.context["selection"]["comparisonGrid"]{
+                return Err("E_BINDING: whole-image reconstruction cannot masquerade as a protected local repair".into());
+            }
+        }else if scope["scope"]!="native-sparse-image-region-correction"||scope["outsideRegion"]!="protected-exact-source-samples"||
+            spec.context["selection"]["point"]!=scope["point"]||edit["schema"]!="asterion.image-region-correction/1"||
             scope["selectionDigest"]!=operative::digest("owned-native-image-selection/v1",edit)?||
             scope["localization"]!=edit["localization"]||scope["acquiredFeature"]!=edit["feature"]["label"]||
+            scope.get("localGrade")!=edit.get("localGrade")||
             scope["preserveSourceAlphaRequested"].as_bool()!=Some(edit["preserveSourceAlpha"]==true){
             return Err("E_BINDING: recovered raster correction differs from its authorized retained request".into());
         }
@@ -1135,7 +1145,7 @@ impl NativeSession{
         let size=raw_body["size"].as_u64().filter(|size|*size>0).ok_or("E_TYPE: captured original raster extent")?;
         if image["type"]!="media:image"||image_body["role"]!="executable.results"||image_body["mime"]!="image/png"||
             image_body["construction"]!=construction||image_body["resource"]!=resource||
-            image_body["width"]!=spec.request["width"]||image_body["height"]!=spec.request["height"]||
+            (!enlargement&&(image_body["width"]!=spec.request["width"]||image_body["height"]!=spec.request["height"]))||
             !super::action_forms::retained_raster_construction(origin,profile,revision)||
             raw_record["type"]!="native:resource"||raw_body["mime"]!="image/png"||raw_body["construction"]!=construction||
             raw_body["sha256"]!=digest||raw_body["originRevision"]!=revision{
@@ -1148,15 +1158,24 @@ impl NativeSession{
         let candidate_construction=operative::field(candidate_body,"construction")?;
         let candidate_resource=operative::field(candidate_body,"resource")?;
         let candidate_origin=self.generated.get(candidate_construction).ok_or("E_INCOMPLETE: retained corrected construction")?;
+        let lineage=if enlargement{
+            let dimension=|v:&Value|v.as_u64().ok_or("E_TYPE: exact reconstruction dimension");
+            let grid=super::action_forms::proportional_enlargement_grid(
+                [dimension(&image_body["width"])?,dimension(&image_body["height"])?],
+                [dimension(&spec.request["width"])?,dimension(&spec.request["height"])?])?;
+            grid==scope["comparisonGrid"]&&super::action_forms::retained_enlargement_uses_raw(
+                raw,candidate_body,&candidate_origin["payload"],&grid)
+        }else{super::action_forms::refinement_uses_raw_baseline(raw,candidate_body,&candidate_origin["payload"])};
         if candidate_id==id||candidate_construction==construction||candidate_resource==resource||
             outputs[0]["namespace"]!=namespace||outputs[0]["revision"]!=revision||outputs[0]["outputView"]!=false||
             candidate["type"]!="media:image"||candidate_body["role"]!="executable.results"||candidate_body["mime"]!="image/png"||
-            candidate_body["width"]!=image_body["width"]||candidate_body["height"]!=image_body["height"]||
+            candidate_body["width"]!=spec.request["width"]||candidate_body["height"]!=spec.request["height"]||
             !self.artifacts.contains_key(candidate_resource)||
             !super::action_forms::retained_raster_construction(candidate_origin,profile,revision)||
             candidate_origin["payload"]["schema"]!="asterion.retained-tiled-visual-construction/1"||
-            !super::action_forms::refinement_uses_raw_baseline(raw,candidate_body,&candidate_origin["payload"]){
-            return Err("E_INTEGRITY: recovered correction is not a separate same-canvas candidate from the exact raw result".into());
+            &candidate_origin["payload"]["editSelection"]!=edit||
+            !lineage{
+            return Err("E_INTEGRITY: recovered candidate does not match the retained raw, requested canvas and operation".into());
         }
 
         let maximum=b.limits.memory_bytes.min(self.available_memory()?)/2;

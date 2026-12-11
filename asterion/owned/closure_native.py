@@ -355,7 +355,8 @@ def full_file_program(namespace, plan, operations):
         from ..knowledge_character_plate_fit import plate_assembly_functions
         functions.update(plate_assembly_functions())
         from ..knowledge_character_semantic_publication import (GENESIS_CLINICAL_READ,GENESIS_CLINICAL_SCHEMA,
-            GENESIS_CLINICAL_HASH,GENESIS_CLINICAL_STATE,creator_clinical_contract,creator_clinical_port_program)
+            GENESIS_CLINICAL_HASH,GENESIS_CLINICAL_STATE,creator_clinical_contract,creator_clinical_port_program,
+            GENESIS_CLINICAL_OBSERVE,creator_clinical_registration_contract,creator_clinical_registration_program)
     inputs = {"op": "input", "path": ""}
     # The durable host continuation is not a new decoder feature or a
     # candidate-provided law. Only the exact native finalizer consumes it.
@@ -505,6 +506,7 @@ def full_file_program(namespace, plan, operations):
     preview_field="creatorEditableBodyPreview"
     clinical_key="creator-private-original-semantic-observation"
     clinical_reader="creator-private-clinical-observation-reader"
+    clinical_registrar="creator-private-clinical-registration-observer"
     clinical_field="creatorClinicalObservation"
     clinical=var("creator_clinical_observation")
     report=get(clinical,"/report")
@@ -729,9 +731,13 @@ def full_file_program(namespace, plan, operations):
         *([("creator_clinical_authority",require(and_(
                 compare("eq",get(proposal,"/data/"+clinical_field,None),const(None)),
                 all_(get(proposal,"/objects"),"candidate_object",compare("ne",get(var("candidate_object"),"/key"),const(clinical_key))),
-                all_(get(proposal,"/mechanisms"),"candidate_mechanism",compare("ne",get(var("candidate_mechanism"),"/key"),const(clinical_reader))),
+                all_(get(proposal,"/mechanisms"),"candidate_mechanism",and_(
+                    compare("ne",get(var("candidate_mechanism"),"/key"),const(clinical_reader)),
+                    compare("ne",get(var("candidate_mechanism"),"/key"),const(clinical_registrar)))),
                 {"op":"not","value":compare("in",const(GENESIS_CLINICAL_READ),keys(get(proposal,"/operations")))},
-                {"op":"not","value":compare("in",const(GENESIS_CLINICAL_READ),keys(get(proposal,"/exports")))}),
+                {"op":"not","value":compare("in",const(GENESIS_CLINICAL_READ),keys(get(proposal,"/exports")))},
+                {"op":"not","value":compare("in",const(GENESIS_CLINICAL_OBSERVE),keys(get(proposal,"/operations")))},
+                {"op":"not","value":compare("in",const(GENESIS_CLINICAL_OBSERVE),keys(get(proposal,"/exports")))}),
                 const(True),"only-actual-K01-fit-observation-can-bind-unaccepted-clinical-source")),
             ("creator_clinical_observation",get(var("metric_frozen_candidate"),"/editableSemanticObservation",None)),
             ("creator_clinical_available",compare("eq",get(clinical,"/state",None),const(GENESIS_CLINICAL_STATE))),
@@ -746,8 +752,11 @@ def full_file_program(namespace, plan, operations):
                     objects=concat(get(proposal,"/objects"),array(record(key=const(clinical_key),
                         type=const("character:unaccepted-original-semantic-observation"),payload=report))),
                     mechanisms=concat(get(proposal,"/mechanisms"),array(record(key=const(clinical_reader),kernel=const("native.program"),
-                        mode=const("deterministic"),program=const(creator_clinical_port_program()),contract=const(creator_clinical_contract())))),
-                    operations=merge(get(proposal,"/operations"),record(**{GENESIS_CLINICAL_READ:record(nativeRef=const(clinical_reader))})),
+                        mode=const("deterministic"),program=const(creator_clinical_port_program()),contract=const(creator_clinical_contract())),
+                        record(key=const(clinical_registrar),kernel=const("native.program"),mode=const("deterministic"),
+                            program=const(creator_clinical_registration_program()),contract=const(creator_clinical_registration_contract())))),
+                    operations=merge(get(proposal,"/operations"),record(**{GENESIS_CLINICAL_READ:record(nativeRef=const(clinical_reader)),
+                        GENESIS_CLINICAL_OBSERVE:record(nativeRef=const(clinical_registrar))})),
                     data=merge(get(proposal,"/data"),record(**{clinical_field:record(schema=const(GENESIS_CLINICAL_SCHEMA),
                         operation=const(GENESIS_CLINICAL_READ),state=const(GENESIS_CLINICAL_STATE),object=record(nativeRef=const(clinical_key)),
                         digest={"op":"digest","domain":GENESIS_CLINICAL_HASH,"value":report},
@@ -879,7 +888,13 @@ def full_file_program(namespace, plan, operations):
                 closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),const(clinical_reader))),
                     record(table=const("objects"),id=var("profile_id")),
                     record(table=const("objects"),id=at(var("ids"),const(clinical_key))),
-                    record(table=const("objects"),id=at(var("ids"),const(preview_key)))))}),const({}))))]
+                    record(table=const("objects"),id=at(var("ids"),const(preview_key))))),
+                GENESIS_CLINICAL_OBSERVE:record(object=at(var("ids"),const(clinical_registrar)),
+                    contract=const(creator_clinical_registration_contract()),policy=get(inputs,"/objective/export_policy"),
+                    closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),const(clinical_registrar))),
+                        record(table=const("objects"),id=var("profile_id")),
+                        record(table=const("objects"),id=at(var("ids"),const(clinical_key))),
+                        record(table=const("objects"),id=at(var("ids"),const(preview_key)))))}),const({}))))]
             if derivative=="K01" else []),
         *([("exports",merge(var("exports"),branch(var("metric_frozen_bound"),
             record(**{METRIC_FROZEN_OPERATION:record(object=at(var("ids"),var("metric_frozen_read_role")),contract=const(metric_frozen_contract()),

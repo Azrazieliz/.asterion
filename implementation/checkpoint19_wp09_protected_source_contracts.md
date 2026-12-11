@@ -29,6 +29,47 @@ a route or by freezing its expected observations.
   observations. Protected decision, device performance and owner review are
   not inferred from selective eviction.
 
+## Authoring inputs and immutable comparison
+
+- Independent acquisition is not first-file assembly. Before staging, supply
+  the owner-authorized original evidence, grouped disjoint fitting and holdout
+  sources, and the separately acquired Asterion-owned model revisions actually
+  required by the plans. A resolver model may be acquired before the E07
+  **file** exists. The first K files do not call E07 or E09 to produce themselves.
+- Each `initial_seed` plan binds `item` (original, no prior revision), `evidence`
+  (FileEvidenceResolver), `materializer` (private OwnedNeutralMaterializer),
+  `resolver`, `maximum_signed_bytes` and independently trusted read-only
+  `open_options`. Provide distinct namespaces, staging and publication paths;
+  supply the actual E07 request resolver closure for each human-facing profile.
+  K07 is machine-facing. For K01–K07 supply the authored derivative proposal
+  and exact representations. Where it selects `owned_models`, bind an
+  AcquiredModelResolver as `model_registry`; each selector contains
+  `model`, `revision` and `entries`. These are scoped acquired components
+  (E01–E08 profiles), not mounted Executables. A K plan never takes an
+  `acquired_model` as its primary file. E01–E09 each require `model_registry`
+  and a matching primary `acquired_model` with real parameter update lineage.
+- Keep the original signed packages, not just pins. Independently deliver the
+  manifest digest separately from the roster. Reopen with
+  `initial_seed.reopen_initial_baselines` and a receiver-selected
+  InitialBaselineObservation for each of the sixteen paths. A complete closure
+  and owned program inspection do not certify domain behavior. Run protected
+  cold comparisons using the returned byte-pinned ExperimentFile objects.
+- Only after separate authorization for limited fitting, use the native
+  `nativeLearningCycle` operation `startExperiment` with a fresh `cycle` and
+  distinct consented `episodes`. In the separately granted `taskRuntime.evolution`
+  bind `initialBenchmarkBaseline` to the reopened original's absolute `path`,
+  `revision` and `sha256` (whole-file candidateSha256); keep it separate from
+  the current work file, which may differ only by operational memory. Supply
+  `initialMatchedExperiment` with `authorized` true and positive finite
+  `maximumEpisodes`, `maximumDevelopmentCases`, `maximumProtectedCases`
+  (each at most 64) and `maximumOwnedSteps` (at most 1,000,000). These are
+  upper bounds, not suggested workloads or permission. The normal signed
+  evaluator, sealed allocation, rights and runtime budgets still apply.
+  Use `advance` and `inspect` on that cycle; retain the signed independent
+  review of matched cases, including no improvement or regression. No
+  promotion is permitted. Broader learning and later evolution require a
+  separate allocation, evidence, authorization and release decision.
+
 ## D23 ordered direct roster, first E09 and successor
 
 - Independently freeze the actual standalone K06 seed task using the existing

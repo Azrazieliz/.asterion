@@ -38,7 +38,8 @@ def select_clarification(step, observations, budget):
     patch footprints. Do not select an arbitrary language parse or synthesize
     a clarification ID from an expected answer.
     """
-    if set(step) != {"id", "kind", "file", "source", "targets", "selected"}:
+    if (set(step) - {"reverseParses"} != {"id", "kind", "file", "source", "targets", "selected"}
+            or type(step.get("reverseParses", False)) is not bool):
         fail("Clarification requires its exact actual ambiguity result and independent target allocation")
     source = step["source"]
     if (not isinstance(source, dict) or set(source) != {"observedStep", "pointer"}
@@ -58,8 +59,14 @@ def select_clarification(step, observations, budget):
             or not isinstance(response.get("resolution"), str)
             or not isinstance(response.get("alternatives"), list)):
         fail("The actual response did not expose a selection-free material ambiguity")
-    by_target, seen = {}, set()
-    for alternative in response["alternatives"]:
+    # The producer's actual grounded parses, not independent expected labels,
+    # are consumed in opposed orders on the original and reopened sessions.
+    parses = response["alternatives"]
+    if (len(parses) != 2 or not all(isinstance(row, dict) for row in parses)
+            or [row.get("intent") for row in parses] != response["record"].get("alternatives")):
+        fail("The offered alternatives differ from the actual typed language record")
+    by_target, seen, consumed = {}, set(), []
+    for alternative in (reversed(parses) if step.get("reverseParses") else parses):
         budget.charge(work=1)
         if not isinstance(alternative, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(alternative.get("id", ""))):
             fail("Actual alternative lacks its recorded operation identity")
@@ -80,11 +87,12 @@ def select_clarification(step, observations, budget):
         if target in by_target:
             fail("Multiple unresolved operations remain for the chosen equipment; further clarification required")
         by_target[target] = identity
+        consumed.append(identity)
     if set(by_target) != set(targets):
         fail("The actual ambiguity omitted an independently allocated plausible antecedent")
     return {"resolution": response["resolution"], "choice": by_target[step["selected"]],
             "selected": step["selected"], "targets": sorted(by_target),
-            "alternatives": by_target}
+            "alternatives": by_target, "parseOrder": consumed}
 
 
 def _scope(locale, units):
@@ -105,6 +113,66 @@ def _query_field(row, *, effect=False):
     return deepcopy(row)
 
 
+def dispatch_d28_replay(session, role, step, request, prior, deadline, owner):
+    """Run one actual pinned replay on a different live thread.
+
+    The native handle is serialized. Join before any further use of its
+    budget, session or retained owner. Do not fork another grant, copy a
+    cached reply, or pass evaluator truth to the resolver.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import get_ident
+    from .conformance import reserved
+
+    context = step["request"].get("context")
+    if (step.get("dispatch") != "d28-alternate" or role != "character"
+            or session.files[role].profile != "K01" or step.get("expectedError") is not None
+            or request.get("method") != "conversationResolve"
+            or set(request) - {"method", "namespace", "revision", "context", "clarification"}
+            or request.get("namespace") != session.files[role].namespace
+            or request.get("revision") != session.revisions[role]
+            or not isinstance(context, dict) or set(context) != {"observedStep", "pointer"}
+            or context["pointer"] != "/record/context"
+            or prior.get(context["observedStep"], {}).get("observation", {}).get("operation") != "conversationResolve"
+            or request["context"].get("creative_authorization") is not None):
+        fail("D28 thread variation accepts only an actual captured factual or clarification replay")
+    controller = get_ident()
+
+    def run():
+        if get_ident() == controller:
+            fail("D28 replay did not cross a real thread boundary")
+        return session._invoke(role, request, deadline, owner)
+
+    # Admit one additional worker; all ABI limits, wall deadline, cancellation
+    # and retained-output accounting still run through the ordinary host.
+    with reserved(session.budget, (16 << 20) + (128 << 10)):
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="d28-replay") as pool:
+            result, observation = pool.submit(run).result()
+    from .native_evaluation import observed_fingerprint
+    # Compare canonical bytes, not Python equality (e.g. True == 1). Exclude
+    # only ABI counters and timing, never a similarly named nested field.
+    source = "confirmed" if "clarification" in request else context["observedStep"]
+    previous = prior.get(source, {})
+    if previous.get("observation", {}).get("operation") != "conversationResolve":
+        fail("D28 strict replay lost its original native resolution")
+    def fingerprint(reply):
+        semantic = {key: value for key, value in reply.items() if key not in {"receipt", "budget"}}
+        return observed_fingerprint(semantic, session.budget)
+    actual = fingerprint(result)
+    if actual != fingerprint(previous["result"]):
+        fail("D28 canonical answer, alternative set or patch changed under replay")
+    observation.update(alternateDispatchThread=True, canonicalReplayOf=source, canonicalReplaySha256=actual)
+    return result, observation
+
+
+def _worker(call):
+    return {**call, "dispatch": "d28-alternate"}
+
+
+def _observed(identity, field):
+    return "/native_state/steps/" + identity + "/observation/" + field
+
+
 def d28_context_trial(*, character, equipment, locale, units, material_answer, alloy_answer, answer_support,
                       changed_fields, protected_fields, correspondence_fields, patch_targets,
                       export_policy, max_input_bytes, maximum_elements, guard_error="E_STALE"):
@@ -119,6 +187,8 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
     if (not isinstance(equipment, list) or len(equipment) != 2
             or len(set(equipment)) != 2):
         fail("D28 requires two separately enrolled equipment identities")
+    if guard_error != "E_STALE":
+        fail("D28 requires the actual changed-head guard, not an arbitrary native error")
     a, b = map(name, equipment)
     scope = _scope(locale, units)
     truth = {"changed": [_query_field(row, effect=True) for row in changed_fields],
@@ -143,6 +213,9 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
                 or not isinstance(value["pointer"], str) or not value["pointer"].startswith("/answer/result/")):
             fail("Grounding and uncertainty must address actual typed answer fields, not free prose")
         truth[label] = deepcopy(value)
+    truth["d28Replay"] = {"case": "context", "character": character, "equipment": list(equipment),
+        **scope, "answer_support": deepcopy(answer_support), "export_policy": deepcopy(export_policy),
+        "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
     if truth["material"]["value"] != "metal":
         fail("D28 independently allocates the authoritative metal family")
     material_path, alloy_path = (truth[key]["pointer"] for key in ("material", "alloy"))
@@ -172,7 +245,7 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
         q("select-a", "viewSelect", object=a),
         q("question", "conversationResolve", utterance="What material is this?",
           selection=selected, context=scope),
-        q("question-warm", "conversationResolve", context=ref("question", "/record/context")),
+        _worker(q("question-warm", "conversationResolve", context=ref("question", "/record/context"))),
         q("answer-support", "nativeQuery", operation="get", kind=answer_support["kind"],
           id=support_id, pointer=answer_support["pointer"]),
         {"id": "cold", "kind": "reopen", "file": role},
@@ -184,8 +257,18 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
          "source": ref("ambiguity"), "targets": [a, b], "selected": a},
         q("confirmed", "conversationResolve", context=ref("ambiguity", "/record/context"),
           clarification={"resolution": ref("choose", "/resolution"), "choice": ref("choose", "/choice")}),
-        q("confirmed-repeat", "conversationResolve", context=ref("ambiguity", "/record/context"),
-          clarification={"resolution": ref("choose", "/resolution"), "choice": ref("choose", "/choice")}),
+        _worker(q("confirmed-repeat", "conversationResolve", context=ref("ambiguity", "/record/context"),
+          clarification={"resolution": ref("choose", "/resolution"), "choice": ref("choose", "/choice")})),
+        # Discard both the resolved-alternative table and the staged edit.
+        # Repopulate ambiguity *before* asking the captured factual question,
+        # and reverse the independent target enumeration without changing the choice.
+        {"id": "patch-cold", "kind": "reopen", "file": role},
+        _worker(q("ambiguity-cold", "conversationResolve", context=ref("ambiguity", "/record/context"))),
+        {"id": "choose-cold", "kind": "selectClarification", "file": role,
+         "source": ref("ambiguity-cold"), "targets": [b, a], "selected": a, "reverseParses": True},
+        _worker(q("question-interleaved", "conversationResolve", context=ref("question", "/record/context"))),
+        _worker(q("confirmed-cold", "conversationResolve", context=ref("ambiguity-cold", "/record/context"),
+          clarification={"resolution": ref("choose-cold", "/resolution"), "choice": ref("choose-cold", "/choice")})),
     ]
     if subject_pointer is not None:
         steps.insert(4, q("assertion-subject", "nativeQuery", operation="get", kind="assertions",
@@ -226,6 +309,29 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
             expected(result_path("confirmed", "/patch/targets"), "/patchTargets"),
             compare(result_path("confirmed", "/patch"), result_path("confirmed-repeat", "/patch"))],
     }
+    checks["strict_repetition"].extend([
+        eq(_observed("cold", "actualSessionReplaced"), True),
+        eq(_observed("patch-cold", "actualSessionReplaced"), True),
+        *[eq(_observed(identity, "alternateDispatchThread"), True) for identity in
+          ("question-warm", "confirmed-repeat", "ambiguity-cold", "question-interleaved")],
+        compare(_observed("question-warm", "canonicalReplaySha256"), _observed("question-interleaved", "canonicalReplaySha256")),
+        compare(result_path("question", "/answer"), result_path("question-interleaved", "/answer")),
+        compare(result_path("question", "/record"), result_path("question-interleaved", "/record"))])
+    checks["ambiguity"].extend([
+        eq(result_path("ambiguity-cold", "/state"), "ambiguous"),
+        compare(result_path("ambiguity", "/record"), result_path("ambiguity-cold", "/record")),
+        compare(result_path("ambiguity", "/alternatives"), result_path("ambiguity-cold", "/alternatives")),
+        *[compare(result_path("choose", "/" + key), result_path("choose-cold", "/" + key))
+          for key in ("resolution", "choice", "selected", "targets", "alternatives")],
+        compare(result_path("choose", "/parseOrder/0"), result_path("choose-cold", "/parseOrder/1")),
+        compare(result_path("choose", "/parseOrder/1"), result_path("choose-cold", "/parseOrder/0"))])
+    checks["same_patch"].extend([
+        eq(result_path("confirmed-cold", "/state"), "awaiting-authorization"),
+        eq(_observed("confirmed-cold", "canonicalReplayOf"), "confirmed"),
+        compare(_observed("confirmed-repeat", "canonicalReplaySha256"), _observed("confirmed-cold", "canonicalReplaySha256")),
+        compare(result_path("confirmed", "/record"), result_path("confirmed-repeat", "/record")),
+        compare(result_path("confirmed", "/record"), result_path("confirmed-cold", "/record")),
+        compare(result_path("confirmed", "/patch"), result_path("confirmed-cold", "/patch"))])
     if subject_pointer is not None:
         checks["grounded_answer"].extend([
             eq(result_path("assertion-subject", "/records/0/present"), True),
@@ -247,7 +353,10 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
     checks["revision_guard"] = [
         eq(result_path("commit", "/status"), "committed"),
         {"actual": result_path("commit", "/revision"), "literal": character["revision"], "relation": "different"},
-        eq(result_path("stale-context", "/actualError"), guard_error)]
+        eq(result_path("stale-context", "/actualError"), guard_error),
+        eq(_observed("stale-context", "actualNativeDispatch"), True),
+        eq(_observed("stale-context", "nativeRequestMethod"), "conversationResolve"),
+        compare(_observed("stale-context", "sourceRevision"), result_path("commit", "/revision"))]
     for key in ("changed", "protected", "correspondence"):
         for i, row in enumerate(truth[key]):
             identity = f"{key}-{i}-after"
@@ -338,7 +447,8 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
                 eq(result_path(identity, "/creativeTask/objective"), objective),
                 compare(result_path(identity, "/creativeTask/task"), result_path(state, "/task/id"))])
             seeds.append(result_path(identity, "/creativeTask/seed"))
-        steps.append(q(f"question-after-{group}", "conversationResolve", context=ref("question-before", "/record/context")))
+        replay_question = q(f"question-after-{group}", "conversationResolve", context=ref("question-before", "/record/context"))
+        steps.append(_worker(replay_question) if group == 1 else replay_question)
         schedule_checks.extend([compare(result_path("question-before", "/record"), result_path(f"question-after-{group}", "/record")),
             compare(result_path("question-before", "/answer"), result_path(f"question-after-{group}", "/answer"))])
     checks.extend(compare(a, b, "different") for a, b in combinations(ids, 2))
@@ -374,7 +484,11 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
                 eq(result_path(replay, "/taskCheckpoint/newExecution"), False),
                 eq(result_path(replay, "/taskCheckpoint/recoveredActualBytes"), True),
                 compare(result_path(identity, "/taskCheckpoint/checkpoint"), result_path(replay, "/taskCheckpoint/checkpoint"))])
-    steps.append(q("question-reopened", "conversationResolve", context=ref("question-before", "/record/context")))
+    steps.append(_worker(q("question-reopened", "conversationResolve", context=ref("question-before", "/record/context"))))
+    schedule_checks.extend([eq(_observed("question-after-1", "alternateDispatchThread"), True),
+        eq(_observed("creative-cold", "actualSessionReplaced"), True),
+        compare(_observed("question-after-1", "canonicalReplaySha256"), _observed("question-reopened", "canonicalReplaySha256")),
+        eq(_observed("question-reopened", "alternateDispatchThread"), True)])
     schedule_checks.extend([compare(result_path("question-before", "/record"), result_path("question-reopened", "/record")),
         compare(result_path("question-before", "/answer"), result_path("question-reopened", "/answer"))])
     instruments = {
@@ -387,10 +501,57 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
         "result": ExperimentCapability("derivativeTask", "result", {}, 8),
         "replay": ExperimentCapability("derivativeTask", "result", {}, 8)}
     return {"fixture": "D28", "request": {"experiments": {"candidate": recipe(steps, [role])},
-        "outputObservations": {"candidate": outputs}}, "truth": {"objective": objective, "equipment": equipment},
+        "outputObservations": {"candidate": outputs}}, "truth": {"objective": objective, "equipment": equipment,
+            "d28Replay": {"case": "creative", "character": character, "equipment": equipment,
+                "authorizations": deepcopy(authorizations), **scope, "limits": deepcopy(limits),
+                "extent": list(extent), "maximum_bytes": maximum_bytes, "artifact_pointer": artifact_pointer,
+                "export_policy": deepcopy(export_policy), "max_input_bytes": max_input_bytes,
+                "maximum_elements": maximum_elements}},
         "capabilities": capabilities, "instruments": instruments, "workedObservations": {
             "creative_variants": "creative_replay", "retained_creative_replay": "creative_replay",
             "scheduling_cache_repetition": "cache_scheduling_variants"}}
+
+
+def verify_d28_route(request, truth, frozen, budget):
+    """Reject old serial-only or relabelled D28 recipes before execution or recovery.
+
+    Use the separately frozen allocation, not any returned reply or a
+    candidate-authored assertion, to regenerate both the call sequence and
+    the exact independent predicates. Do not send this truth to the producer.
+    """
+    from .native_evaluation import observed_fingerprint
+    from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+    if not isinstance(truth, dict) or not isinstance(truth.get("d28Replay"), dict):
+        fail("D28 must bind its actual strict-replay allocation")
+    allocation = dict(truth["d28Replay"])
+    case = allocation.pop("case", None)
+    try:
+        if case == "context":
+            rebuilt = d28_context_trial(**allocation, material_answer=truth["material"], alloy_answer=truth["alloy"],
+                changed_fields=truth["changed"], protected_fields=truth["protected"],
+                correspondence_fields=truth["correspondence"], patch_targets=truth["patchTargets"])
+        elif case == "creative":
+            rebuilt = d28_creative_trial(**allocation)
+        else:
+            fail("D28 requires an actual contextual or creative allocation")
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        fail("Malformed D28 acceptance allocation", reason=str(error))
+    enrollment = request.get(TRIAL_ENROLLMENT_KEY)
+    clean = {key: value for key, value in request.items() if key != TRIAL_ENROLLMENT_KEY}
+    authored = rebuilt["instruments"]
+    bindings = frozen.get("instruments", {})
+    if (frozen.get("profile") != "K01" or frozen.get("gate") != "G16"
+            or frozen.get("workedObservations", {}).get("D28") != rebuilt["workedObservations"]
+            or observed_fingerprint(clean, budget) != observed_fingerprint(rebuilt["request"], budget)
+            or observed_fingerprint(truth, budget) != observed_fingerprint(rebuilt["truth"], budget)
+            or not isinstance(enrollment, dict) or set(enrollment) != set(authored)
+            or set(bindings) != set(authored) or set(frozen.get("observables", ())) != set(authored)):
+        fail("D28 requires the complete pinned native schedule and its exact independent observations")
+    for metric, descriptor in authored.items():
+        if (bindings[metric].get("identity") != metric or bindings[metric].get("kind") != "exact"
+                or not isinstance(enrollment[metric], dict)
+                or enrollment[metric].get("descriptorSha256") != observed_fingerprint(descriptor, budget)):
+            fail("D28 evaluator did not bind its exact authored replay checks", metric=metric)
 
 
 def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, observations,
@@ -575,6 +736,8 @@ def freeze_shared_task(trial, *, identity, profile, gate, evidence, independent_
         "workedObservations": {fixture: deepcopy(worked)}, "annexClauses": list(annex_clauses),
         "instruments": deepcopy(instrument_pins), "requestDigest": observed_fingerprint(request, budget),
         "truthDigest": observed_fingerprint(trial["truth"], budget)}
+    if fixture == "D28":
+        verify_d28_route(request, trial["truth"], task, budget)
     return {"frozenTask": task, "executionTask": {
         **{key: task[key] for key in ("identity", "profile", "evidence", "independent_group", "stratum")},
         "request": deepcopy(request), "truth": deepcopy(trial["truth"])}}

@@ -69,7 +69,8 @@ OPERATIONS = {
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
     "nativeLearningCycle": {"start", "advance", "inspect", "cancel", "verifyWorkedD17Reuse", "verifyWorkedD18Rollback", "rollback-publication"},
     "nativeReview": {"result"},
-    "nativeCreator": {"start", "advance", "inspect", "preview", "cancel", "successorEvidence", "acquiredConstructionEvidence"},
+    "nativeCreator": {"start", "advance", "inspect", "preview", "cancel", "successorEvidence", "acquiredConstructionEvidence",
+        "clinicalCandidateStudy", "clinicalCandidatePanel"},
     "nativeOriginalCharacter": {"prepare", "start", "inspect", "advance", "cancel", "preview"},
     "nativeCollection": {"start", "inspect", "enumerate", "advance", "list", "pause", "resume", "cancel", "recover", "retry", "inspectEntry", "sweep"},
     # Canonical submission/admission is intentionally excluded from the
@@ -91,7 +92,7 @@ READ_ONLY = {
     "nativeImport": {None},
     "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect", "verifyWorkedD17Reuse", "verifyWorkedD18Rollback"},
     "nativeReview": {"result"},
-    "nativeCreator": {"inspect", "preview", "successorEvidence", "acquiredConstructionEvidence"},
+    "nativeCreator": {"inspect", "preview", "successorEvidence", "acquiredConstructionEvidence", "clinicalCandidateStudy"},
     "nativeOriginalCharacter": {"prepare", "inspect", "preview"},
     "nativeCollection": {"inspect", "list"},
     "nativeResearch": {"inspect", "sourceRequirements"},

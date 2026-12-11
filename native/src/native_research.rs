@@ -52,6 +52,37 @@ fn validate_research_action(s:&Value,action:&Value)->Result<()>{
     }
     Ok(())
 }
+// Check the signed cumulative grant before publishing a host effect. A
+// proposal whose next original cannot fit is still reviewable; it is not
+// evidence that the underlying provider has run out of sources.
+struct ResearchRoom{sources:u64,bytes:u64,windows:u64}
+impl ResearchRoom{
+    fn remaining(c:&Value,s:&Value,b:&mut Budget<'_>)->Result<Self>{
+        let sources=positive(c,"maximumSources",4096)?;
+        let maximum=positive(c,"maximumOriginalBytes",1<<34)?;
+        let windows=positive(c,"maximumWindows",4096)?;
+        let originals=array(s,"acquired",sources)?;
+        let mut bytes=maximum;
+        for row in originals{
+            b.charge(1,0)?;
+            bytes=bytes.checked_sub(positive(&row["source"],"bytes",maximum)?)
+                .ok_or("E_INTEGRITY: retained research originals exceed grant")?;
+        }
+        Ok(Self{sources:sources-originals.len()as u64,bytes,windows:windows-array(s,"windows",windows)?.len()as u64})
+    }
+    fn stop(&self,s:&Value,next:&Value)->Result<Option<&'static str>>{
+        if self.sources==0{return Ok(Some("maximumSources"));}
+        if self.bytes==0{return Ok(Some("maximumOriginalBytes"));}
+        if next["media"]=="text"&&self.windows==0{return Ok(Some("maximumWindows"));}
+        if next["kind"]=="acquire"{
+            let original=&selected_discovery(s,next)?["originalPin"];
+            if original.get("originalBytes").is_some()&&positive(original,"originalBytes",1<<34)? > self.bytes{
+                return Ok(Some("maximumOriginalBytes"));
+            }
+        }
+        Ok(None)
+    }
+}
 fn admitted_collection_envelopes(s:&Value,id:&str,owner:&str,revision:&str,expected_scope:&str)->Result<(Value,Value)>{
     if s["id"]!=id||s["owner"]!=owner||s["baseline"]!=revision||s["scope"]!=expected_scope||s["phase"]!="admitted"{
         return Err("E_PERMISSION: an exact admitted research run is required for collection handoff".into());
@@ -282,9 +313,11 @@ impl NativeSession{
     fn research_plan(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let preferences=self.research_preferences(c,b)?;
         let excluded=preferences["exclusions"].as_object().ok_or("E_INTEGRITY: exclusion history")?;
+        let room=ResearchRoom::remaining(c,s,b)?;
         let request=json!({"operation":"plan","objective":s["objective"],"reconciliation":s["reconciliation"],"canonicalMatches":s["canonicalMatches"],
             "priorExclusions":excluded,"preferences":preferences["model"],"portraits":s["portraits"],"history":s["history"],
-            "discoveries":s["discoveries"],"acquired":s["acquired"]});
+            "discoveries":s["discoveries"],"acquired":s["acquired"],
+            "remainingOriginalBytes":room.bytes,"textWindowsAvailable":room.windows>0});
         let p=self.research_invoke("reason",json!({"request":request}),b,cancel)?["plan"].clone();
         if p["schema"]!="asterion.native-research-plan/1"||p["canonicalWrite"]!=false||p["ownerAuthorized"]!=false{return Err("E_INTEGRITY: actual E09 investigation result".into());}
         array(&p,"candidates",positive(c,"maximumCandidates",4096)?)?;
@@ -359,6 +392,14 @@ impl NativeSession{
         }
         let next=s["proposal"]["next"].clone();
         validate_research_action(s,&next)?;
+        if next["kind"]=="acquire"&&next["media"]=="image"{
+            let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+            if capture::reuse_research_image(c,s,&next,now,b)?{return Ok(());}
+        }
+        if let Some(reason)=room.stop(s,&next)?{
+            s["phase"]=json!("review");s["frontierExhausted"]=json!(false);
+            s["boundedStop"]=json!(reason);return Ok(());
+        }
         let body=json!({"protocol":"asterion.nexus-research/1","run":s["id"],"producer":s["owner"],"revision":s["baseline"],
             "scope":c["networkScope"],"ordinal":array(s,"history",16384)?.len(),"action":next});
         let digest=operative::digest("native-research-request",&body)?;
@@ -806,6 +847,21 @@ mod future_research_effect_fixtures{
         assert!(portrait_transport_candidate(&state,&action,&mut b).unwrap().is_none());
         state["proposal"]["candidates"].as_array_mut().unwrap().pop();
         assert_eq!(portrait_transport_candidate(&state,&action,&mut b).unwrap().as_deref(),Some(first.as_str()));
+    }
+    #[test]fn signed_source_budget_is_checked_before_requesting_the_next_original(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let mut c=json!({"maximumSources":2,"maximumWindows":1,"maximumOriginalBytes":17});
+        let mut s=json!({"acquired":[{"source":{"bytes":10}}],"windows":[{}],
+            "discoveries":[{"pin":"p","goal":"g","hits":[{"id":"h","locator":"l","originalPin":{"originalBytes":8}}]}]});
+        let mut a=json!({"kind":"acquire","media":"image","goal":"g","hit":"h","locator":"l","discoveryPin":"p"});
+        let room=ResearchRoom::remaining(&c,&s,&mut b).unwrap();
+        assert_eq!(room.stop(&s,&a).unwrap(),Some("maximumOriginalBytes"));
+        s["discoveries"][0]["hits"][0]["originalPin"]["originalBytes"]=json!(7);
+        assert_eq!(room.stop(&s,&a).unwrap(),None);
+        a["media"]=json!("text");assert_eq!(room.stop(&s,&a).unwrap(),Some("maximumWindows"));
+        c["maximumSources"]=json!(1);
+        assert_eq!(ResearchRoom::remaining(&c,&s,&mut b).unwrap().stop(&s,&a).unwrap(),Some("maximumSources"));
+        c["maximumOriginalBytes"]=json!(9);assert!(ResearchRoom::remaining(&c,&s,&mut b).is_err());
     }
     #[test]fn acquisition_requires_exact_retained_hit_and_locator(){
         let pin="ab".repeat(32);

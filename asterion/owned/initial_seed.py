@@ -126,6 +126,105 @@ def _initial_program_parameters(program, parameters, budget):
     return actual
 
 
+def _verify_initial_learned_route(reader, identity, revision, budget):
+    budget.charge(work=1)
+    with reader.semantic_record("mechanisms", identity) as mechanism:
+        if mechanism is None or expect(mechanism.field("type"), "text") != "owned:learned-closure":
+            fail("Initial owned operation is not an actual learned mechanism")
+        body = mechanism.field("payload")
+        if (expect(body.field("nativeModelRevision"), "text") != revision
+                or expect(body.field("acquisitionState"), "text") not in {"trained_candidate", "accepted"}
+                or expect(body.field("origin"), "text") != "asterion-developed"
+                or not expect(body.field("evidence"), "array")):
+            fail("Initial owned mechanism lacks its exact acquired source and evidence")
+        history = expect(body.field("parameterAcquisition"), "map")
+        descriptors = expect(body.field("parameters"), "map")
+        with reserved(budget, (len(history) + len(descriptors) + 1) * 512):
+            parameters = {expect(key, "text"): value for key, value in descriptors}
+            acquired = set()
+            for key, value in history:
+                budget.charge(work=1)
+                parameter = expect(key, "text")
+                if (parameter not in parameters or not uint(value.field("updates"))
+                        or not expect(value.field("evidence"), "array")
+                        or not expect(value.field("objectives"), "array")):
+                    fail("Initial owned inference parameter has no real acquisition evidence")
+                acquired.add(parameter)
+            program_id = expect(body.field("program"), "text")
+            with reader.semantic_record("objects", program_id) as program:
+                if program is None or expect(program.field("type"), "text") not in {
+                        "owned:sequence-program", "owned:tensor-program"}:
+                    fail("Initial owned operation lacks its actual owned inference program")
+                actual = _initial_program_parameters(program.field("payload"), parameters, budget)
+            if actual != acquired:
+                fail("Initial owned acquired parameter evidence differs from its actual inference program")
+            return bool(actual)
+
+
+# Ordinary direct-authoring entry guaranteed by each Knowledge builder. This
+# is a structural witness, not a substitute for actually calling the file.
+_INITIAL_KNOWLEDGE_ENTRY = {
+    "K01": "character.correspondence", "K02": "methodology.produce",
+    "K03": "theme.construct", "K04": "style.apply", "K05": "artist.develop",
+    "K06": "motion.evaluate", "K07": "taxonomy.traverse",
+}
+
+
+def _verify_initial_knowledge(reader, profile, profile_object, budget, expected_specialists):
+    name = _INITIAL_KNOWLEDGE_ENTRY[profile]
+    with reader.semantic_record("objects", profile_object) as root:
+        if root is None or expect(root.field("type"), "text") != "asterion:profile":
+            fail("Initial Knowledge requires the actual signed profile object")
+        payload = root.field("payload")
+        data = payload.field("data")
+        if not expect(data.field(name.partition(".")[0]), "map"):
+            fail("Initial Knowledge has no native domain content")
+        operations = payload.field("operations")
+        identity = expect(operations.field(name), "text")
+        export = reader.selected.info["exports"].get(name)
+        if export is None or identity != f"{UUID(bytes=export[0][:16])}:{UUID(bytes=export[0][16:])}":
+            fail("Initial Knowledge domain operation differs from its signed public export")
+        with reader.semantic_record("mechanisms", identity) as mechanism:
+            if mechanism is None or expect(mechanism.field("type"), "text") != "owned:knowledge-closure":
+                fail("Initial Knowledge domain operation lacks its file-owned mechanism")
+            body = mechanism.field("payload")
+            chunk, kind, size = chunk_ref(body.field("body"))
+            if (expect(body.field("contract").field("id"), "text") != f"asterion.{name}/1"
+                    or expect(body.field("origin"), "text") != "asterion-developed"
+                    or expect(body.field("abi"), "text") != "asterion.native/1"
+                    or kind != 6 or not size):
+                fail("Initial Knowledge has no operative body for the requested native contract")
+            with reader.chunk(chunk) as actual:
+                budget.charge(work=len(actual.data))
+                if (actual.kind != kind or len(actual.data) != size
+                        or sha256(actual.data).hexdigest() != expect(body.field("bodySha256"), "text")):
+                    fail("Initial Knowledge dispatch bytes differ from the actual signed mechanism")
+            with reader.semantic_record("objects", expect(body.field("program"), "text")) as program:
+                if (program is None or expect(program.field("type"), "text") != "owned:native-program"
+                        or expect(program.field("payload").field("schema"), "text") != "asterion.program/1"
+                        or not expect(program.field("payload").field("body"), "map")):
+                    fail("Initial Knowledge has no actual domain program")
+        rows = next((expect(value, "map") for key, value in expect(data, "map")
+                     if expect(key, "text") == "initialOwnedSpecialists"), ())
+        with reserved(budget, (len(rows) + 1) * 512):
+            budget.charge(work=(len(rows) + 1) * (1 + len(expect(operations, "map"))))
+            declared = {expect(key, "text"): expect(value, "text") for key, value in rows}
+            if expected_specialists is not None and declared != expected_specialists:
+                fail("The signed Knowledge operations differ from the selected acquired specialists")
+            weighted, seen = set(), set()
+            for operation, revision in declared.items():
+                target = expect(operations.field(operation), "text")
+                if not pin(revision) or target in seen:
+                    fail("Initial Knowledge specialist identity or acquired revision is not exact")
+                seen.add(target)
+                if _verify_initial_learned_route(reader, target, revision, budget):
+                    weighted.add(revision)
+            if set(declared.values()) != weighted:
+                fail("Each initial Knowledge specialist needs actual acquired inference parameters")
+            return {"domainOperation": name, "specialistOperations": len(declared),
+                    "weightedSpecialists": len(weighted), "qualityAccepted": False}
+
+
 def _verify_initial_executable(reader, profile, profile_object, budget, expected_model):
     with reader.semantic_record("objects", profile_object) as root:
         if root is None or expect(root.field("type"), "text") != "asterion:profile":
@@ -150,45 +249,15 @@ def _verify_initial_executable(reader, profile, profile_object, budget, expected
                 fail("Initial executable primary operations cannot share a substituted mechanism")
             weighted = 0
             for name in names:
-                budget.charge(work=1)
-                with reader.semantic_record("mechanisms", routes[name]) as mechanism:
-                    if mechanism is None or expect(mechanism.field("type"), "text") != "owned:learned-closure":
-                        fail("Initial executable operation is not an actual learned mechanism")
-                    body = mechanism.field("payload")
-                    if (expect(body.field("nativeModelRevision"), "text") != revision
-                            or expect(body.field("acquisitionState"), "text") not in {"trained_candidate", "accepted"}
-                            or expect(body.field("origin"), "text") != "asterion-developed"
-                            or not expect(body.field("evidence"), "array")):
-                        fail("Initial executable mechanism lacks its exact acquired source and evidence")
-                    history = expect(body.field("parameterAcquisition"), "map")
-                    descriptors = expect(body.field("parameters"), "map")
-                    with reserved(budget, (len(history) + len(descriptors) + 1) * 512):
-                        parameters = {expect(key, "text"): value for key, value in descriptors}
-                        acquired = set()
-                        for key, value in history:
-                            budget.charge(work=1)
-                            parameter = expect(key, "text")
-                            if (parameter not in parameters or not uint(value.field("updates"))
-                                    or not expect(value.field("evidence"), "array")
-                                    or not expect(value.field("objectives"), "array")):
-                                fail("Initial executable inference parameter has no real acquisition evidence")
-                            acquired.add(parameter)
-                        program_id = expect(body.field("program"), "text")
-                        with reader.semantic_record("objects", program_id) as program:
-                            if program is None or expect(program.field("type"), "text") not in {
-                                    "owned:sequence-program", "owned:tensor-program"}:
-                                fail("Initial executable operation lacks its actual owned inference program")
-                            actual = _initial_program_parameters(program.field("payload"), parameters, budget)
-                        if actual != acquired:
-                            fail("Initial executable acquired parameter evidence differs from its actual inference program")
-                        weighted += bool(actual)
+                weighted += _verify_initial_learned_route(reader, routes[name], revision, budget)
             if not weighted:
                 fail("Initial executable has no operative owned inference parameters")
             return {"modelRevision": revision, "checkedPrimaryOperations": len(names),
                     "weightedPrimaryOperations": weighted, "qualityAccepted": False}
 
 
-def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget, *, expected_model=None):
+def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget, *,
+                          expected_model=None, expected_specialists=None):
     with open_regular(path) as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= maximum_signed_bytes:
@@ -231,6 +300,9 @@ def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options
             if item.derivative.startswith("E"):
                 closure["initialOwnedExecutable"] = _verify_initial_executable(
                     reader, item.derivative, profile_object, budget, expected_model)
+            else:
+                closure["initialOwnedKnowledge"] = _verify_initial_knowledge(
+                    reader, item.derivative, profile_object, budget, expected_specialists)
         if (header["profile"] != item.derivative or header["authority"] != "authorized-for-observation"
                 or header["namespace"] != item.authority or header["signedManifestChunk"] != signed["manifestChunk"]
                 or header["ignoredTailBytes"] != 0 or closure.get("complete") is not True):
@@ -252,13 +324,27 @@ def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed
     native = candidate.get("native") if isinstance(candidate, dict) else None
     if not isinstance(native, dict) or not isinstance(native.get("profile_id"), str):
         fail("The direct author must provide actual native profile content and operations")
-    model = None
+    model, specialists = None, None
     if item.derivative.startswith("E"):
         model = candidate.get("owned_model_revision")
         acquisition = native.get("data", {}).get("initialOwnedAcquisition")
         if (not pin(model) or not isinstance(acquisition, dict) or acquisition.get("modelRevision") != model
                 or acquisition.get("primaryOperations") != _initial_primary_operations(native)):
             fail("Private executable staging requires the admitted primary model and its exact lowered operations")
+    else:
+        specialists = {}
+        for descriptor in native.get("owned_models", ()):
+            if descriptor.get("profile") not in INITIAL_SEED_ORDER[7:-1] or not pin(descriptor.get("revision")):
+                fail("A directly authored Knowledge file cannot import Creator competence")
+            for operation in _initial_primary_operations({"native_entries": descriptor["entries"]}):
+                if operation in specialists:
+                    fail("Multiple acquired specialists cannot replace the same Knowledge operation")
+                specialists[operation] = descriptor["revision"]
+        if "initialOwnedSpecialists" in native["data"]:
+            fail("Only the initial writer may bind acquired Knowledge operations")
+        if specialists:
+            native = {**native, "data": {**native["data"], "initialOwnedSpecialists": specialists}}
+            candidate = {**candidate, "native": native}
     prepared = materializer.prepare(item, candidate, budget)
     signed = prepared["candidate"]
     path = Path(signed["candidateFile"])
@@ -267,7 +353,8 @@ def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed
             or signed.get("published") is not False
             or not all(pin(signed.get(k)) for k in ("revision", "manifestChunk", "candidateSha256"))):
         fail("The private initial seed write did not retain the exact new owned candidate")
-    closure = _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget, expected_model=model)
+    closure = _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget,
+                                    expected_model=model, expected_specialists=specialists)
     return PreparedInitialSeed(ExperimentFile(path, item.authority, signed["revision"], item.derivative, deepcopy(open_options),
                                                preserved_baseline_sha256=signed["candidateSha256"]),
                                signed, prepared["candidateDigest"], closure)
@@ -313,6 +400,37 @@ def _initial_executable_tokenizer(native, registered, vocabulary, budget):
         return digest({"version": 1, "kind": "literal-byte-bpe", "merges": expected})
 
 
+def _initial_knowledge_resolver(registry):
+    """Allow owned acquired specialist components, never a Creator or a host model path."""
+    from ..knowledge_providers import AcquiredModelResolver
+    if registry is None:
+        return None
+    if type(registry) is not AcquiredModelResolver:
+        fail("Initial Knowledge requires the authorized immutable specialist registry")
+
+    def resolve(selector, item, context, budget):
+        if (type(selector) is not dict or set(selector) != {"model", "revision", "entries"}
+                or type(selector["model"]) is not str or not pin(selector["revision"])
+                or not isinstance(selector["entries"], (list, tuple)) or not selector["entries"]):
+            fail("Initial Knowledge must name an exact specialist revision and its inference entries")
+        admitted = registry.models.get(selector["model"])
+        if (not admitted or admitted.get("profile") not in INITIAL_SEED_ORDER[7:-1]
+                or admitted.get("revision") != selector["revision"]):
+            fail("Initial Knowledge cannot depend on E09 or a substituted specialist revision")
+        if admitted.get("entries") is not None and digest(admitted["entries"]) != digest(selector["entries"]):
+            fail("Initial Knowledge cannot replace the registered specialist operation contracts")
+        result = registry(selector, item, context, budget, include_registered_tokenizer=True)
+        tokenizer = result.pop("registeredTokenizer")
+        for entry in result["entries"]:
+            if entry["entry"] == "sequence.tokenize":
+                if not tokenizer or entry.get("tokenizer", tokenizer) != tokenizer:
+                    fail("Initial Knowledge tokenizer differs from the registered specialist")
+                entry["tokenizer"] = deepcopy(tokenizer)
+        return result
+
+    return resolve
+
+
 def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximum_signed_bytes,
                                open_options, budget, phase_grants, model_registry=None, acquired_model=None):
     """Direct K01..K07 / E01..E09 authoring through existing owner mechanisms.
@@ -329,9 +447,10 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
     if type(evidence) is not FileEvidenceResolver:
         fail("Ordinary seed creation requires the exact host-authorized local evidence resolver")
     if item.derivative.startswith("K"):
-        if acquired_model is not None or model_registry is not None:
+        if acquired_model is not None:
             fail("Direct Knowledge must be explicitly authored, not substituted with a foreign executable")
-        candidate = KnowledgeProvider(item.derivative, evidence, resolver=deepcopy(resolver)).construct(item, None, budget)
+        candidate = KnowledgeProvider(item.derivative, evidence, resolver=deepcopy(resolver),
+            model_resolver=_initial_knowledge_resolver(model_registry)).construct(item, None, budget)
     else:
         if (type(model_registry) is not AcquiredModelResolver or not isinstance(acquired_model, dict)
                 or not pin(acquired_model.get("revision"))):
@@ -598,7 +717,12 @@ def iter_prepared_initial_owned_roster(plans, *, budget, phase_grants, retained=
     for profile in INITIAL_SEED_ORDER:
         budget.charge(work=1)
         plan = plans[profile]
-        expected = fields if profile.startswith("K") else fields | {"model_registry", "acquired_model"}
+        expected = fields | {"model_registry", "acquired_model"}
+        if profile.startswith("K"):
+            expected = fields
+            if isinstance(plan, dict) and "model_registry" in plan:
+                _initial_knowledge_resolver(plan["model_registry"])
+                expected = fields | {"model_registry"}
         if not isinstance(plan, dict) or set(plan) != expected or type(plan["evidence"]) is not FileEvidenceResolver:
             fail("The roster requires exact per-derivative recognized authoring, evidence and output plans")
         if profile.startswith("E") and (type(plan["model_registry"]) is not AcquiredModelResolver or

@@ -168,6 +168,40 @@ fn colour_only_correction_keeps_exact_alpha_and_hidden_rgb()->Result<()>{
     Ok(())
 }
 #[test]
+fn retained_grade_blends_only_authorized_paint_before_png16_quantization()->Result<()>{
+    let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+    let(mut journal,lease,binding,mut input,namespace,revision)=retained_fixture_with(
+        directory.path(),originals.path(),"graded-local-paint",&mut b,|i|explicit_candidate_fixture(i*2,true))?;
+    let mut edit=explicit_edit();
+    edit["regions"]=json!([[0,0,4,2]]);
+    edit["preserveSourceAlpha"]=json!(true);
+    let grade=json!({"schema":LOCAL_GRADE,"paintPercent":25,"gain":0,"contrast":0,"saturation":-100});
+    edit["localGrade"]=grade.clone();
+    input["media"]["edit"]=edit;
+    assert!(encode(&profile(),&input,&binding,&namespace,&revision,&mut b).is_err());
+    let mut program=profile();program["localGrade"]=json!(LOCAL_GRADE);
+    for invalid in [json!({"gain":12}),json!(101),json!(false),json!(1.5)]{
+        let mut bad=grade.clone();bad["gain"]=invalid;
+        assert!(local_grade(&bad).is_err());
+    }
+    let result=encode(&program,&input,&binding,&namespace,&revision,&mut b)?;
+    let proof=&result["metadata"]["exactCorrection"];
+    assert_eq!(proof["localGrade"],grade);assert_eq!(proof["selectedPixels"],5);
+    assert_eq!(proof["changedAlphaPixels"],0);assert_eq!(proof["changedHiddenRgbPixels"],0);
+    let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
+    let decoded=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+    let grey=65535.0*0.2126+12345.0*0.0722;
+    for y in 0..3{for x in 0..5{
+        let mut expected=original_code(x,y);
+        if (1..4).contains(&x)&&y<2&&(x,y)!=(2,1){
+            for code in &mut expected[..3]{*code=(0.75*f64::from(*code)+0.25*grey).round()as u16;}
+        }
+        assert_eq!(decoded.get_pixel(x as u32,y as u32).0,expected);
+    }}
+    Ok(())
+}
+#[test]
 fn original_tile_disagreement_or_reduced_source_precision_never_publishes()->Result<()>{
     let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
     let(_journal,_lease,binding,mut input,namespace,revision)=retained_fixture_with(directory.path(),originals.path(),"correction-source-rejection",&mut b,|i|authored_edit_tile(i*2,i==1))?;

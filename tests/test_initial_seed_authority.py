@@ -26,6 +26,42 @@ class InitialSeedAuthorityTests(unittest.TestCase):
         self.assertIsNone(_initial_executable_tokenizer(
             {"native_entries": [{"entry": "tensor"}]}, None, 266, budget))
 
+    def test_direct_knowledge_resolves_exact_owned_specialist_without_creator(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from asterion.knowledge_providers import AcquiredModelResolver
+        from asterion.owned.contracts import Budget, digest
+        from asterion.owned.initial_seed import _initial_knowledge_resolver
+
+        # Registry admission only. This small manifest cannot pass materialization
+        # or prove that a trained parameter exists.
+        with TemporaryDirectory() as directory:
+            manifest = {"origin": "asterion-developed", "architecture": {"profile": "E06"},
+                        "state": "trained_candidate", "steps": 1, "parameters": {"x": {}},
+                        "lineage": ["fixture"], "evidence_roots": ["b" * 64]}
+            (Path(directory) / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            revision = digest(manifest)
+            entries = [{"entry": "tensor.program", "operation": "character.vocal-state"}]
+            binding = {"profile": "E06", "owned_model": directory, "revision": revision, "entries": entries}
+            calls = []
+            registry = AcquiredModelResolver({"voice": binding, "creator": {**binding, "profile": "E09"}},
+                lambda grant, record, use: calls.append((grant, use)))
+            select = _initial_knowledge_resolver(registry)
+            item = SimpleNamespace(grant="independent-source")
+            budget = Budget(1 << 20, 1 << 20, 1 << 20)
+            request = {"model": "voice", "revision": revision, "entries": entries}
+            actual = select(request, item, None, budget)
+            self.assertEqual((actual["profile"], actual["revision"], actual["entries"]), ("E06", revision, entries))
+            for change in ({"model": "creator"}, {"owned_model": directory}, {"revision": "0" * 64},
+                           {"entries": [{"entry": "tensor.program", "operation": "unregistered"}]}):
+                with self.assertRaises(OwnedFault):
+                    select({**request, **change}, item, None, budget)
+            self.assertEqual(calls, [("independent-source", "knowledge-owned-intelligence")])
+            self.assertEqual(budget.reservations, 0)
+            self.assertIsNone(_initial_knowledge_resolver(None))
+
     def test_primary_operations_are_distinct_lowered_routes(self):
         from asterion.owned.initial_seed import _initial_primary_operations
         entries = [{"operation": "model.second"}, {"operation": "model.first"}]

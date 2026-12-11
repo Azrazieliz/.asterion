@@ -187,6 +187,64 @@ fn check_pin(c:&Value,action:&Value,hit:&Value,pin:&Value)->Result<()>{
     }
     Ok(())
 }
+// A separately attributed Character can use the same captured image. Reuse
+// only its exact accepted occurrence, never an identity, observation, mask,
+// approval or score associated with the other candidate.
+fn reusable_image<'a>(s:&'a Value,candidate:&Value,hit:&Value,now:u64,b:&mut Budget<'_>)->Result<Option<&'a Value>>{
+    if !hit["originalPin"].is_object()||candidate["portraitAttributionConflicts"].as_array().is_none_or(|v|!v.is_empty()){
+        return Ok(None);
+    }
+    let references=array(candidate,"portraitAttributions",32768)?;
+    let mut found=None;
+    for row in array(s,"acquired",4096)?{
+        b.branch()?;
+        let source=&row["source"];
+        if row["media"]!="image"||row["locator"]!=hit["locator"]||source["sourceGroup"]!=hit["sourceGroup"]||
+            source["provenance"]!=hit["originalPin"]||source["notBefore"].as_u64().is_none_or(|n|n>now)||
+            source["expires"].as_u64().is_none_or(|n|n<=now)||
+            source["purposes"].as_array().is_none_or(|p|!p.iter().any(|v|v=="research")){continue;}
+        if found.is_some(){return Ok(None);}
+        found=Some(row);
+    }
+    let Some(row)=found else{return Ok(None);};
+    let hash=pin(&row["source"],"sha256")?;
+    for prior in array(candidate,"portraits",4096)?{
+        b.branch()?;
+        if prior["receipt"]==row["receipt"]{return Ok(None);}
+    }
+    for claim in references{
+        b.branch()?;
+        if claim["role"]=="portraitAttribution"&&claim["contested"]==false&&claim["lineage"]["status"]=="pinned"&&
+            matches!(claim["identityBinding"].as_str(),Some("pinned-correspondence"|"exact-original-mention"))&&
+            (claim["exactReference"]==row["locator"]||claim["exactReference"]==hash){
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
+}
+pub(super) fn reuse_research_image(c:&Value,s:&mut Value,action:&Value,now:u64,b:&mut Budget<'_>)->Result<bool>{
+    if action["kind"]!="acquire"||action["media"]!="image"||!action["candidateKey"].is_string()||
+        s["sourceRecovery"].as_array().is_none_or(|rows|!rows.is_empty()){return Ok(false);}
+    let Some(key)=portrait_transport_candidate(s,action,b)? else{return Ok(false);};
+    let candidate=array(&s["proposal"],"candidates",4096)?.iter().find(|row|row["key"]==key)
+        .ok_or("E_INTEGRITY: retained image candidate disappeared")?;
+    let hit=selected_discovery(s,action)?;
+    let Some(row)=reusable_image(s,candidate,hit,now,b)? else{return Ok(false);};
+    let receipt=pin(row,"receipt")?;
+    let capture=&s["transportReceipts"][&receipt]["body"];
+    let Some(plan)=capture["requestDigest"].as_str().and_then(|id|s["capturePlans"].get(id))else{return Ok(false);};
+    if capture["status"]!="ok"||plan["acceptedReceipt"]!=receipt||plan["source"]!=row["source"]||plan["pin"]!=hit["originalPin"]{
+        return Err("E_INTEGRITY: retained research image differs from the accepted capture".into());
+    }
+    check_pin(c,action,hit,&plan["pin"])?;
+    b.charge(crate::native_program::value_bytes(&row["source"],b.limits.memory_bytes,0)?,0)?;
+    let item=json!({"source":row["source"],"receipt":receipt,"identityVerified":false});
+    let list=object(s,"portraits")?.entry(key).or_insert_with(||json!([]));
+    list.as_array_mut().ok_or("E_INTEGRITY: portrait reference frontier")?.push(item);
+    append(s,"history",json!({"kind":"reuse-image","goal":action["goal"],"locator":action["locator"],
+        "hit":action["hit"],"discoveryPin":action["discoveryPin"],"originalReceipt":receipt}))?;
+    Ok(true)
+}
 fn exact_handle(value:&Value)->Value{
     let mut handle=serde_json::Map::new();
     for key in ["namespace","revision","object","lease","lease_epoch","generation","selector"]{handle.insert(key.into(),value[key].clone());}
@@ -581,6 +639,26 @@ impl NativeSession{
 #[cfg(test)]
 mod future_capture_fixtures{
     use super::*;
+    #[test]fn shared_portrait_reuse_requires_exact_live_original_and_distinct_attribution(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let hash="cd".repeat(32);
+        let hit=json!({"locator":"https://example.test/original","sourceGroup":"work","originalPin":{"assetRevision":"first"}});
+        let s=json!({"acquired":[{"media":"image","locator":hit["locator"],"receipt":"prior",
+            "source":{"sourceGroup":"work","provenance":hit["originalPin"],"sha256":hash,
+            "notBefore":9,"expires":12,"purposes":["research"]}}]});
+        let mut candidate=json!({"portraits":[],"portraitAttributionConflicts":[],"portraitAttributions":[
+            {"role":"portraitAttribution","contested":false,"lineage":{"status":"pinned"},
+            "identityBinding":"exact-original-mention","exactReference":hash}]});
+        assert!(reusable_image(&s,&candidate,&hit,10,&mut b).unwrap().is_some());
+        assert!(reusable_image(&s,&candidate,&hit,12,&mut b).unwrap().is_none());
+        let mut changed=hit.clone();changed["originalPin"]["assetRevision"]=json!("second");
+        assert!(reusable_image(&s,&candidate,&changed,10,&mut b).unwrap().is_none());
+        candidate["portraitAttributions"][0]["exactReference"]=json!("similar title");
+        assert!(reusable_image(&s,&candidate,&hit,10,&mut b).unwrap().is_none());
+        candidate["portraitAttributions"][0]["exactReference"]=hit["locator"].clone();
+        candidate["portraits"]=json!([{"receipt":"prior"}]);
+        assert!(reusable_image(&s,&candidate,&hit,10,&mut b).unwrap().is_none());
+    }
     #[test]fn read_only_recovery_status_binds_exactly_the_full_capture_requirement_key(){
         let mut plan=json!({"pin":{"originalSha256":"retained-exact"},"action":{"media":"image"},
             "identity":{"object":"original-object"},"source":{"resource":{"lease":"historical"}}});

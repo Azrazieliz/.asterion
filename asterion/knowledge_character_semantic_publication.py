@@ -1,5 +1,5 @@
 """Publish the actual original-bound K01 feature projection using native CAS."""
-from .knowledge_providers import (At, Both, C, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
+from .knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
     Range, Require, T, V, ordinary_contract)
 from .owned.knowledge_reconstruction_native import G as optional_get
 from .knowledge_character_study_binding import EDITABLE_STUDY_DOMAIN
@@ -155,6 +155,117 @@ def creator_clinical_port_program():
             correspondence=C(None),nativeGeometry=C(None),
             source=R(record=G(registry,"/object"),digest=G(registry,"/digest")),
             receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+
+
+GENESIS_CLINICAL_OBSERVE="character.surface.observe-private-clinical-landmark"
+
+
+def creator_clinical_registration_contract():
+    return ordinary_contract("character","surface-observe-private-clinical-landmark",["request"],
+        ["state","panel","study","feature","bodyLocator","barycentricEnclosure","registration",
+         "visibleContribution","retainedPng","canonicalMutation","empiricalAcceptance"])
+
+
+def creator_clinical_registration_program():
+    """Observe one newly produced private path using an independent signed registration."""
+    from .knowledge_character_study_binding import study_binding_functions
+    from .owned.production_native import resource_functions, scoped_request
+
+    # These are production-canvas admission bounds, not clinical acceptance
+    # thresholds. The signed annotation retains its actual measured error.
+    # Work, repository reads, rendering and actual PNG reopening are metered.
+    functions=study_binding_functions("",{"bindings":{},"maximumBindings":1,"maximumMappedRaysPerBinding":1,
+        "maximumPatchRadiusPixels":16384,"maximumRegisteredErrorPixels":16384.,
+        "minimumAbsoluteDeterminant":0.})
+    functions.update(resource_functions())
+    request=I("/request")
+    target=V("target"); panel=V("panel"); view=V("view"); art=V("art"); source=G(panel,"/source")
+    pin=G(request,"/registration")
+    report=V("report"); registry=V("registry"); reg=V("registration")
+    original=V("original"); anchor=V("anchor"); resource=V("resource")
+    one=lambda rows,code:At(Require(Q("eq",Len(rows),C(1)),rows,code),C(0))
+    read=lambda obj:{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),
+        revision=C("self"),id=obj,limit=C(1))}
+    page=V("page")
+    functions["creator.clinical.exact-object"]={"parameters":["page"],"body":
+        one(Require(G(page,"/complete"),G(page,"/records"),"actual-complete-private-K01-read"),
+            "exact-local-private-K01-object")}
+    record=lambda value:Call("creator.clinical.exact-object",value)
+    panel_pin=R(namespace=G(V("panelPage"),"/namespace"),revision=G(V("panelPage"),"/revision"),
+        object=G(request,"/panel"))
+    planar=R(**{key:G(art,"/"+key) for key in ("width","height","frame","units","background","colorSpace","regions","paths","layers")})
+    digest=lambda domain,value:{"op":"digest","domain":domain,"value":value}
+    return Program(L([
+        ("panelPage",read(G(request,"/panel"))),
+        ("panelRecord",record(V("panelPage"))),
+        ("panel",Require(Both(Q("eq",G(V("panelRecord"),"/type"),C("character:unaccepted-native-clinical-panel")),
+            Q("eq",G(V("panelRecord"),"/authority"),G(V("panelPage"),"/namespace")),
+            Q("eq",G(V("panelRecord"),"/payload/canonical"),C(False)),
+            Q("eq",Len(G(V("panelRecord"),"/payload/studies")),C(2)),
+            Q("in",G(request,"/role"),C(["fit","heldout"]))),G(V("panelRecord"),"/payload"),
+            "ordinary-private-editable-clinical-panel-not-canonical")),
+        ("view",one(Filter(G(panel,"/studies"),Q("eq",G(V("item"),"/role"),G(request,"/role"))),
+            "one-actual-produced-clinical-view")),
+        ("target",Merge(panel_pin,R(object=G(view,"/study")))),
+        ("artRecord",record(read(G(target,"/object")))),
+        ("art",Require(Both(Q("eq",G(V("artRecord"),"/type"),C("character:unaccepted-native-clinical-view")),
+            Q("eq",G(V("artRecord"),"/authority"),G(target,"/namespace")),
+            Q("eq",G(V("artRecord"),"/payload/sourceCandidate"),source),
+            Q("eq",G(V("artRecord"),"/payload/resource"),G(view,"/resource")),
+            Q("eq",G(V("artRecord"),"/payload/units"),C("px")),
+            Q("eq",G(V("artRecord"),"/payload/empiricalAcceptance"),C(False))),
+            G(V("artRecord"),"/payload"),"exact-unaccepted-new-editable-illustration")),
+        ("registry",G(record(read(C({"nativeRef":"$profile"}))),"/payload/data/creatorClinicalObservation")),
+        ("reportRecord",record(read(G(registry,"/object")))),
+        ("report",Require(Both(Q("eq",G(registry,"/schema"),C(GENESIS_CLINICAL_SCHEMA)),
+            Q("eq",G(registry,"/officialCharacterRepresentation"),C(False)),
+            Q("eq",G(V("reportRecord"),"/type"),C("character:unaccepted-original-semantic-observation")),
+            Q("eq",G(V("reportRecord"),"/authority"),G(target,"/namespace")),
+            Q("eq",G(registry,"/digest"),G(source,"/semanticDigest")),
+            Q("eq",G(registry,"/digest"),digest(GENESIS_CLINICAL_HASH,G(V("reportRecord"),"/payload")))),
+            G(V("reportRecord"),"/payload"),"actual-original-body-observation-of-the-exact-new-panel")),
+        ("reviewPage",{"op":"native.query","request":scoped_request(pin,operation=C("get"),
+            kind=C("objects"),id=G(pin,"/object"),limit=C(1))}),
+        ("reviewRecord",record(V("reviewPage"))),
+        ("registration",Require(Both(Q("eq",G(V("reviewPage"),"/namespace"),G(pin,"/namespace")),
+            Q("eq",G(V("reviewPage"),"/revision"),G(pin,"/revision")),Q("ne",G(pin,"/revision"),C("self")),
+            Q("eq",G(V("reviewRecord"),"/authority"),G(pin,"/namespace")),
+            Q("ne",G(pin,"/namespace"),G(target,"/namespace")),
+            Q("ne",G(pin,"/namespace"),G(art,"/producer/namespace")),
+            Q("eq",G(V("reviewRecord"),"/payload/schema"),C("asterion.character-original-to-study-registration/1")),
+            Q("eq",G(V("reviewRecord"),"/payload/studyRevision"),G(target,"/revision")),
+            Q("eq",G(V("reviewRecord"),"/payload/studyObject"),G(target,"/object")),
+            Q("eq",G(V("reviewRecord"),"/payload/evidenceRoot"),G(pin,"/evidenceRoot"))),
+            G(V("reviewRecord"),"/payload"),"exact-separately-signed-post-production-registration")),
+        ("anchor",G(one(Filter(G(report,"/regions"),Q("eq",G(V("item"),"/feature"),G(reg,"/feature"))),
+            "one-actual-original-bound-character-region"),"/independent2DTo3DAnchor")),
+        ("anchor",Require(Both(Q("eq",G(anchor,"/state"),C("source-localized-feature-anchor-with-independent-heldout-containment")),
+            Q("eq",G(anchor,"/nominalPointSubstituted"),C(False)),Q("eq",Len(G(anchor,"/barycentricEnclosure")),C(3))),
+            anchor,"actual-original-bound-locus-not-invented-correspondence")),
+        ("original",one(Filter(G(anchor,"/heldoutOriginals"),Q("eq",G(V("item"),"/evidenceRoot"),G(reg,"/captureRoot"))),
+            "one-actual-held-out-original-ray-for-the-registered-landmark")),
+        ("independentOriginal",Require(Both(
+            Q("ne",G(original,"/evidenceRoot"),G(report,"/creatorClinicalCameras/fit/capture")),
+            Q("ne",G(original,"/evidenceRoot"),G(report,"/creatorClinicalCameras/heldout/capture")),
+            Q("ne",G(original,"/evidenceRoot"),G(reg,"/evidenceRoot"))),
+            C(True),"annotation-original-must-be-distinct-from-both-construction-camera-captures")),
+        ("rays",Call("hull.study.map-view",R(root=G(original,"/evidenceRoot"),
+            sourceMediaSha256=G(original,"/sourceMediaSha256"),partition=C("heldout"),
+            observation=R(matchedCornerRays=List(G(original,"/ray")))),
+            R(pathId=G(reg,"/studyPathId"),feature=G(reg,"/feature"),frame=G(art,"/frame")),target,pin)),
+        ("planar",planar),
+        ("visible",{"op":"media.verify-plate-coverage","request":R(width=G(art,"/width"),height=G(art,"/height"),
+            editableStudyLandmark=R(study=V("planar"),path=G(reg,"/studyPath"),pathId=G(reg,"/studyPathId"),witnesses=V("rays")))}),
+        ("png",Call("read_resource",Merge(target,R(object=G(view,"/resource"))))),
+        ("resource",Require(Both(Q("eq",G(V("png"),"/metadata/mime"),C("image/png")),
+            Q("eq",G(reg,"/studyPngSha256"),G(V("png"),"/resourcePin/sha256"))),
+            G(V("png"),"/resourcePin"),"actual-reopened-generated-PNG-used-in-signed-annotation")),
+    ],R(state=T(G(V("visible"),"/complete"),C("independently-observed-new-native-clinical-landmark"),
+        C("unresolved-new-native-clinical-landmark")),panel=panel_pin,study=target,feature=G(reg,"/feature"),
+        bodyLocator=G(anchor,"/nativeBodyLocator"),barycentricEnclosure=G(anchor,"/barycentricEnclosure"),
+        registration=R(namespace=G(pin,"/namespace"),revision=G(pin,"/revision"),object=G(pin,"/object"),
+            path=G(reg,"/studyPath"),pathId=G(reg,"/studyPathId"),footprints=V("rays")),
+        visibleContribution=V("visible"),retainedPng=resource,canonicalMutation=C(False),empiricalAcceptance=C(False))),functions)
 
 
 def _prepare_observation(assembly, layer, witnesses, revision):

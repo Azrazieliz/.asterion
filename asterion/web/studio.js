@@ -262,7 +262,18 @@ async function illustration(card, expanded) {
     const pin=nativePin(card);
     if(card.native.role==="executable.results"&&item.mime==="image/png"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision&&["E01","E02"].includes(state.file.profile)){
       try{const capability=await rpc("nativeResultCorrection",{...pin,operation:"prepare",object:card.id});
-        if(capability.available)box.append(button("Correct a selected region",()=>rasterCorrection(card,item,capability,box,expanded)));
+        if(capability.available){
+          box.append(button("Correct a selected region",()=>rasterCorrection(card,item,capability,box,expanded)));
+          const byExtent=new Map();
+          for(const choice of capability.choices){
+            const target=choice.enlargementTarget;
+            if(!Array.isArray(target)||target.length!==2||!target.every(Number.isSafeInteger))continue;
+            const key=target.join(" × ");
+            if(!byExtent.has(key)){const group=el("div",null,"actions");byExtent.set(key,group);box.append(group);}
+            const group=byExtent.get(key);
+            group.append(button("Enlarge to "+key+" · "+choice.title,()=>retainedEnlargement(card,item,capability,choice,group,box,expanded)));
+          }
+        }
       }catch(error){box.append(el("p","Correction unavailable: "+error.message,"caption"));}
     }
     if(state.file.profile==="E01"&&card.native.analyticConstruction===true&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
@@ -300,6 +311,38 @@ async function structuralCorrection(card,item,offer,box,expanded){
   panel.append(el("h2","Protected structural correction"),images,el("p","Select an actual feature and an existing compatible native alternative. The owned drawing solver rechecks the combined state."),feature,alternate,producer,note,apply,button("Close",close));
   dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});document.body.append(dialog);dialog.showModal();
 }
+async function retainedEnlargement(card,item,offer,choice,group,box,expanded){
+  const pin=nativePin(card),raw=offer.rawBaseline,target=choice.enlargementTarget;
+  if(!sameRasterIdentity({...pin,object:card.id},raw)||raw.object!==card.id||raw.resource!==item.resource||raw.resource!==card.native.resource||
+    raw.replacement!=="not-authorized"||!sameRasterArtifact(raw,raw))throw Error("The enlargement does not bind this retained original.");
+  const cohort=rasterCohortFor(group,raw);
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),instruction=el("textarea");
+  instruction.value="Reconstruct detail while preserving the original composition and identity.";
+  instruction.setAttribute("aria-label","Reconstruction instruction");
+  const close=()=>{dialog.close();dialog.remove();};
+  const apply=button("Enlarge original",async node=>{
+    if(!instruction.value.trim()||cohort.candidates.size>=MAX_WEB_RASTER_ALTERNATIVES){
+      instruction.setCustomValidity(!instruction.value.trim()?"Specify a reconstruction.":"This comparison already has six retained alternatives.");
+      instruction.reportValidity();return;
+    }
+    node.disabled=true;
+    try{
+      const result=await rpc("nativeResultCorrection",{...pin,operation:"invoke",object:card.id,
+        productionObject:choice.object,action:choice.action,enlargeTo:target,instruction:instruction.value.trim()});
+      const receipt=result.correction;
+      if(result.protocol!=="asterion.action-task/1"||!result.task?.id||
+        !sameRasterArtifact(raw,exactRasterCorrectionBaseline(receipt))||receipt.scope!=="native-proportional-raster-reconstruction"||
+        !target.every((n,i)=>receipt.comparisonGrid.targetExtent[i]===n))throw Error("The task did not bind the exact raw and enlarged extent.");
+      close();const comparison=el("section",null,"operation-result");box.append(comparison);
+      await durableTask(result,comparison,card,expanded,true,null,cohort);
+    }catch(problem){node.disabled=false;error(problem);}
+  },"primary");
+  instruction.oninput=()=>instruction.setCustomValidity("");
+  panel.append(el("h2","Reconstruct at "+target.join(" × ")),el("p","New detail is inferred. The retained original remains the default until independent comparison."),
+    instruction,apply,button("Close",()=>{if(!apply.disabled)close();}));
+  dialog.addEventListener("cancel",e=>{e.preventDefault();if(!apply.disabled)close();});
+  dialog.append(panel);document.body.append(dialog);dialog.showModal();
+}
 async function rasterCorrection(card,item,capability,box,expanded){
   const pin=nativePin(card),width=capability.width,height=capability.height,resource=card.native.resource;
   if(capability.namespace!==pin.namespace||capability.revision!==pin.revision||capability.object!==card.id||
@@ -327,7 +370,20 @@ async function rasterCorrection(card,item,capability,box,expanded){
   const acquiredFeature=el("input");acquiredFeature.type="text";acquiredFeature.maxLength=128;
   const featureLabel=el("label","Narrow to a named feature (optional)");featureLabel.append(acquiredFeature);
   const featureSupported=()=>capability.choices[Number(producer.value)]?.supportsAcquiredFeature===true;
-  producer.onchange=()=>{alphaLabel.hidden=!alphaSupported();featureLabel.hidden=!featureSupported();};producer.onchange();
+  const gradeBox=el("fieldset"),gradeSliders=[];
+  gradeBox.append(el("legend","Adjust generated paint before compositing"));
+  for(const [key,title,minimum,initial] of [["paintPercent","Generated paint (%)",1,100],["gain","Gain",-100,0],
+      ["contrast","Contrast",-100,0],["saturation","Saturation",-100,0]]){
+    const label=el("label",title+" "),slider=el("input"),display=el("output");
+    slider.type="range";slider.min=minimum;slider.max=100;slider.step=1;slider.value=initial;
+    slider.oninput=()=>{display.textContent=slider.value;};slider.oninput();
+    label.append(slider,display);gradeBox.append(label);gradeSliders.push({key,slider,initial});
+  }
+  gradeBox.append(button("Reset paint adjustments",()=>{
+    for(const {slider,initial} of gradeSliders){slider.value=initial;slider.oninput();}
+  }));
+  const gradeSupported=()=>capability.choices[Number(producer.value)]?.supportsLocalGrade===true;
+  producer.onchange=()=>{alphaLabel.hidden=!alphaSupported();featureLabel.hidden=!featureSupported();gradeBox.hidden=!gradeSupported();};producer.onchange();
   const coordinates=el("div",null,"view-controls"),axis=(label,extent)=>{
     const row=el("label",label),input=el("input");input.type="number";input.min=0;input.max=extent-1;input.step=1;
     row.append(input);coordinates.append(row);return input;
@@ -360,14 +416,18 @@ async function rasterCorrection(card,item,capability,box,expanded){
       note.textContent="This original already has six retained alternatives in the active view. Review those before opening a fresh comparison.";return;
     }
     const feature=featureSupported()?acquiredFeature.value.trim():"";
+    const localGrade=gradeSupported()&&gradeSliders.some(({slider,initial})=>slider.valueAsNumber!==initial)
+      ?{schema:"asterion.local-raster-grade/1",...Object.fromEntries(gradeSliders.map(({key,slider})=>[key,slider.valueAsNumber]))}:null;
     if(new TextEncoder().encode(feature).length>128){note.textContent="Use a shorter feature name.";return;}
     busy=true;refresh();
     try{const result=await rpc("nativeResultCorrection",{...pin,operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
-      point,radius:radiusPixels,instruction:requested,...(feature?{acquiredFeature:feature}:{}),
+      point,radius:radiusPixels,instruction:requested,...(feature?{acquiredFeature:feature}:{}),...(localGrade?{localGrade}:{}),
       ...(choice.supportsPreserveSourceAlpha===true?{preserveSourceAlpha:preserveTransparency.checked}:{})}),receipt=result.correction;
       if(!exactRasterCorrectionBaseline(receipt)||!sameRasterArtifact(capability.rawBaseline,receipt.rawBaseline)||
          receipt.source!==card.id||receipt.resource!==resource||receipt.point?.length!==2||
          receipt.point[0]!==point[0]||receipt.point[1]!==point[1]||receipt.radius!==radiusPixels||
+         (localGrade?(!receipt.localGrade||Object.keys(receipt.localGrade).length!==5||
+           Object.entries(localGrade).some(([key,value])=>receipt.localGrade[key]!==value)):receipt.localGrade!==undefined)||
          (feature&&(receipt.localization!=="acquired-feature"||receipt.acquiredFeature!==feature)))
         throw Error("The returned native correction does not bind the selected source and region.");
       const durable=result.protocol==="asterion.action-task/1"&&typeof result.task?.id==="string"&&result.task.id.length>0;
@@ -380,7 +440,7 @@ async function rasterCorrection(card,item,capability,box,expanded){
     }catch(problem){busy=false;refresh();error(problem);}
   },"primary");
   const refresh=()=>{
-    for(const node of [apply,column,row,center,radius,producer,instruction,preserveTransparency,acquiredFeature])node.disabled=!ready||busy;
+    for(const node of [apply,column,row,center,radius,producer,instruction,preserveTransparency,acquiredFeature,gradeBox])node.disabled=!ready||busy;
     update();
   };
   image.onload=()=>{ready=image.naturalWidth===width&&image.naturalHeight===height;
@@ -390,7 +450,7 @@ async function rasterCorrection(card,item,capability,box,expanded){
   image.onerror=()=>{ready=false;note.textContent="The retained source image could not be read.";refresh();};
   const controls=el("div",null,"actions");controls.append(apply,button("Close",()=>{if(!busy)close();}));
   dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});
-  panel.append(el("h2","Localized raster correction"),stage,note,coordinates,producer,radius,amount,instruction,featureLabel,alphaLabel,
+  panel.append(el("h2","Localized raster correction"),stage,note,coordinates,producer,radius,amount,instruction,featureLabel,alphaLabel,gradeBox,
     el("p","The original result remains unchanged. Native protection applies to decoded samples outside the selected region, not an asserted structural identity guarantee.","caption"),controls);
   dialog.append(panel);document.body.append(dialog);refresh();image.src=mediaURL(item,card);dialog.showModal();
 }
@@ -1058,88 +1118,188 @@ async function retainedSpatialAnimationCorrection(card, offer, box, expanded) {
 }
 // Inspect actual source samples, independently of conventional player/codec
 // timing and without requiring an enrolled correction action.
-function retainedAnimationFrameInspector(card, pin, expanded) {
-  const count=card.native.frameCount,width=card.native.width,height=card.native.height,edge=192;
-  const panel=el("section",null,"native-form"),controls=el("div",null,"view-controls"),wrap=el("div",null,"media");
-  const frame=el("input"),canvas=el("canvas"),clock=el("output"),note=el("p","","caption");
-  frame.type="range";frame.min=1;frame.max=count;frame.value=1;frame.setAttribute("aria-label","Inspect native animation frame");
-  canvas.hidden=true;canvas.setAttribute("aria-label","Exact selected native animation source sample");
-  let disposed=false,request=0,controller=null;
-  const seconds=value=>{
-    if(!Array.isArray(value)||value.length!==2||value.some(n=>typeof n!=="string"||!/^(0|[1-9][0-9]*)$/.test(n))||value[1]==="0")throw Error("Invalid exact retained source clock.");
-    return value[1]==="1"?value[0]+" s":value.join("/")+" s";
-  };
-  const seek=async index=>{
-    if(disposed||!Number.isSafeInteger(index)||index<0||index>=count)return;
-    const generation=++request;controller?.abort();controller=new AbortController();
-    frame.value=index+1;clock.textContent="";canvas.hidden=true;note.textContent="Reading exact native source sample…";
-    try{
-      const data=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"inspect-frame",object:card.id,frame:index,maxEdge:edge},controller.signal);
-      if(disposed||generation!==request)return;
-      if(data.namespace!==pin.namespace||data.revision!==pin.revision||data.object!==card.id||data.frame!==index||data.frameCount!==count||
-         data.sourceExtent?.[0]!==width||data.sourceExtent?.[1]!==height||data.conventionalExport!==false||
-         !Number.isSafeInteger(data.width)||!Number.isSafeInteger(data.height)||data.width<1||data.height<1||data.width>edge||data.height>edge||
-         !Array.isArray(data.argb)||data.argb.length!==data.width*data.height)
-        throw Error(data.available===false?"This producer has no retained native source samples.":"Actual animation sample identity changed.");
-      const start=seconds(data.clock?.start),end=seconds(data.clock?.end),duration=seconds(data.clock?.duration);
-      const pixels=new Uint8ClampedArray(data.argb.length*4);
-      data.argb.forEach((value,i)=>{pixels[i*4]=(value>>>16)&255;pixels[i*4+1]=(value>>>8)&255;pixels[i*4+2]=value&255;pixels[i*4+3]=value>>>24;});
-      canvas.width=data.width;canvas.height=data.height;canvas.getContext("2d").putImageData(new ImageData(pixels,data.width,data.height),0,0);
-      canvas.hidden=false;clock.textContent="Frame "+(index+1)+" of "+count+" · ["+start+", "+end+") of "+duration;note.textContent="";
-    }catch(problem){if(!disposed&&generation===request&&problem.name!=="AbortError")note.textContent=problem.message;}
-  };
-  frame.oninput=()=>seek(Number(frame.value)-1);
-  controls.append(button("Previous source frame",()=>seek(Number(frame.value)-2)),frame,
-    button("Next source frame",()=>seek(Number(frame.value))),clock);
-  wrap.append(canvas);
-  const open=button("Inspect native animation frames",node=>{node.disabled=true;controls.hidden=false;seek(0);});
-  controls.hidden=true;panel.append(open,controls,wrap,note);
-  retain(()=>{disposed=true;controller?.abort();},expanded,card.viewScope);return panel;
+// Rational cuts come directly from the native journal. Use integer arithmetic
+// for admission, frame selection and alignment; milliseconds only pace display.
+function inspectedTime(parts) {
+  if(!Array.isArray(parts)||parts.length!==2||parts.some(n=>typeof n!=="string"||!/^(0|[1-9][0-9]{0,19})$/.test(n))||parts[1]==="0")
+    throw Error("Invalid exact retained source clock.");
+  return {n:BigInt(parts[0]),d:BigInt(parts[1]),label:(parts[1]==="1"?parts[0]:parts.join("/"))+" s"};
 }
-// The durable spatial producer already provides both the exact original
-// rendered PNG and its solved physical interval. Never re-render for review.
-function retainedSpatialFrameInspector(card,pin,expanded){
-  const count=card.native.frameCount,panel=el("section",null,"native-form"),controls=el("div",null,"view-controls"),
-    stage=el("div",null,"media"),frame=el("input"),clock=el("output"),note=el("p","","caption");
-  frame.type="range";frame.min=1;frame.max=count;frame.value=1;frame.setAttribute("aria-label","Inspect retained spatial frame");
-  const seconds=value=>{
-    if(!Array.isArray(value)||value.length!==2||value.some(n=>typeof n!=="string"||!/^(0|[1-9][0-9]*)$/.test(n))||value[1]==="0")throw Error("Invalid exact retained spatial time.");
-    return value[1]==="1"?value[0]+" s":value.join("/")+" s";
-  };
-  let disposed=false,generation=0,controller=null;
-  const seek=async index=>{
-    if(disposed||!Number.isSafeInteger(index)||index<0||index>=count)return;
-    const g=++generation;controller?.abort();controller=new AbortController();
-    frame.value=index+1;clock.textContent="";stage.replaceChildren();note.textContent="Reopening retained spatial sample…";
+function compareTime(a,b) { return a.n*b.d-b.n*a.d; }
+function inspectedClock(data,spatial) {
+  const count=BigInt(data.frameCount),index=BigInt(data.frame);
+  const duration=inspectedTime(spatial?data.sourceDuration:data.clock?.duration);
+  const start=inspectedTime(spatial?data.sourceTime:data.clock?.start);
+  const cut=i=>({n:duration.n*i,d:duration.d*count});
+  if(duration.n===0n||compareTime(start,cut(index))!==0n)throw Error("Retained sample is off its exact source clock.");
+  let label="Frame "+(data.frame+1)+" of "+data.frameCount;
+  if(spatial){
+    const a=inspectedTime(data.mechanicalStart),b=inspectedTime(data.mechanicalEnd);
+    if(compareTime(a,start)>0n||compareTime(start,b)>=0n||compareTime(b,duration)>0n)
+      throw Error("Retained spatial sample lies outside the solved interval.");
+    label+=" at "+start.label+" · solved interval "+(data.mechanicalInterval+1)+" ["+a.label+", "+b.label+")";
+  }else{
+    const end=inspectedTime(data.clock?.end);
+    if(compareTime(end,cut(index+1n))!==0n)throw Error("Retained sample end differs from its source clock.");
+    label+=" · ["+start.label+", "+end.label+")";
+  }
+  return {duration,label:label+" of "+duration.label};
+}
+// Merge actual half-open source intervals. Neither rate is rounded onto
+// the other. The terminal cut is not another retained sample.
+function inspectedCut(counts,position) {
+  const total=counts.reduce((p,n)=>p*BigInt(n),1n);
+  if(position<0n||position>=total)throw Error("Outside the retained interval.");
+  let previous=0n,next=total;
+  const indices=counts.map(n=>{
+    const step=total/BigInt(n),index=position/step;
+    const before=position===0n?0n:((position-1n)/step)*step,after=(index+1n)*step;
+    if(before>previous)previous=before;
+    if(after<next)next=after;
+    return Number(index);
+  });
+  return {total,indices,previous,next};
+}
+async function inspectAnimationSample({card,pin,spatial},index,signal) {
+  const v=card.native,edge=192;
+  const data=spatial?
+    await rpc("nativeRetainedSpatialAnimationCorrection",{namespace:pin.namespace,revision:pin.revision,
+      expected:pin.revision,operation:"inspect-frame",object:card.id,frame:index},signal):
+    await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"inspect-frame",object:card.id,frame:index,maxEdge:edge},signal);
+  if(data.available===false)throw Error(spatial?"This result has no independently retained spatial frame journal.":"This producer has no retained native source samples.");
+  if(data.namespace!==pin.namespace||data.revision!==pin.revision||data.object!==card.id||data.frame!==index||
+     data.frameCount!==v.frameCount||data.conventionalExport!==false)throw Error("Actual animation sample identity changed.");
+  const clock=inspectedClock(data,spatial);
+  if(spatial){
+    if(data.width!==v.width||data.height!==v.height||data.mime!=="image/png"||!data.resource||
+       !/^[a-f0-9]{64}$/.test(data.sha256)||!Number.isSafeInteger(data.mechanicalInterval)||data.mechanicalInterval<0)
+      throw Error("Actual retained spatial image or mechanical interval identity changed.");
+    const image=el("img");image.alt="Retained spatial frame "+(index+1);
+    if(signal.aborted)throw Error("Sample read was cancelled.");
+    const abort=()=>image.removeAttribute("src");
+    signal.addEventListener("abort",abort,{once:true});
     try{
-      const data=await rpc("nativeRetainedSpatialAnimationCorrection",{namespace:pin.namespace,revision:pin.revision,
-        expected:pin.revision,operation:"inspect-frame",object:card.id,frame:index},controller.signal);
-      if(disposed||g!==generation)return;
-      if(data.available===false){note.textContent="This result has no independently retained spatial frame journal.";return;}
-      if(data.namespace!==pin.namespace||data.revision!==pin.revision||data.object!==card.id||data.frame!==index||data.frameCount!==count||
-         data.width!==card.native.width||data.height!==card.native.height||data.conventionalExport!==false||data.mime!=="image/png"||
-         !data.resource||!/^[a-f0-9]{64}$/.test(data.sha256)||!Number.isSafeInteger(data.mechanicalInterval)||data.mechanicalInterval<0)
-        throw Error("Actual retained spatial image or mechanical interval identity changed.");
-      const at=seconds(data.sourceTime),duration=seconds(data.sourceDuration),
-        begin=seconds(data.mechanicalStart),end=seconds(data.mechanicalEnd);
-      const image=el("img");image.alt="Retained spatial frame "+(index+1);
-      image.onload=()=>{
-        if(disposed||g!==generation)return;
-        if(image.naturalWidth!==data.width||image.naturalHeight!==data.height){note.textContent="Retained spatial frame extent changed.";return;}
-        stage.replaceChildren(image);note.textContent="";
-        clock.textContent="Frame "+(index+1)+" of "+count+" at "+at+" of "+duration+
-          " · solved interval "+(data.mechanicalInterval+1)+" ["+begin+", "+end+")";
-      };
-      image.onerror=()=>{if(!disposed&&g===generation)note.textContent="Could not reopen the exact retained spatial frame.";};
       image.src=mediaURL({resource:data.resource,mime:data.mime},card);
-    }catch(problem){if(!disposed&&g===generation&&problem.name!=="AbortError")note.textContent=problem.message;}
+      await image.decode();
+      if(image.naturalWidth!==v.width||image.naturalHeight!==v.height)throw Error("Retained spatial frame extent changed.");
+    }finally{signal.removeEventListener("abort",abort);}
+    return {...clock,node:image};
+  }
+  if(data.sourceExtent?.[0]!==v.width||data.sourceExtent?.[1]!==v.height||
+     !Number.isSafeInteger(data.width)||!Number.isSafeInteger(data.height)||data.width<1||data.height<1||data.width>edge||data.height>edge||
+     !Array.isArray(data.argb)||data.argb.length!==data.width*data.height)
+    throw Error("Actual retained source sample extent changed.");
+  const pixels=new Uint8ClampedArray(data.argb.length*4);
+  data.argb.forEach((value,i)=>{
+    if(!Number.isSafeInteger(value)||value<0||value>4294967295)throw Error("Invalid retained pixel.");
+    pixels[i*4]=(value>>>16)&255;pixels[i*4+1]=(value>>>8)&255;pixels[i*4+2]=value&255;pixels[i*4+3]=value>>>24;
+  });
+  const canvas=el("canvas");canvas.style.maxWidth="100%";canvas.setAttribute("aria-label","Exact selected native animation source sample");
+  canvas.width=data.width;canvas.height=data.height;canvas.getContext("2d").putImageData(new ImageData(pixels,data.width,data.height),0,0);
+  return {...clock,node:canvas};
+}
+function retainedTimeline(arms,expanded) {
+  const pair=arms.length===2,spatial=arms[0].spatial,counts=arms.map(a=>a.card.native.frameCount);
+  const base=counts.indexOf(Math.max(...counts)),total=inspectedCut(counts,0n).total;
+  const panel=el("section",null,"native-form"),controls=el("div",null,"view-controls"),frame=el("input"),
+    stage=el("div",null,pair?"comparison":"media"),note=el("p","","caption");
+  frame.type="range";frame.min=1;frame.max=counts[base];frame.value=1;
+  frame.setAttribute("aria-label",pair?"Seek both native animations":spatial?"Inspect retained spatial frame":"Inspect native animation frame");
+  let disposed=false,controller=null,timer,playing=false,current=0n,duration=null,shown=false;
+  const halt=()=>{playing=false;clearTimeout(timer);controller?.abort();play.textContent="Play together";};
+  const seek=async position=>{
+    if(disposed||position<0n||position>=total)return;
+    clearTimeout(timer);controller?.abort();controller=new AbortController();
+    const signal=controller.signal,cut=inspectedCut(counts,position);
+    note.textContent="Reading exact native source samples…";
+    try{
+      const samples=await Promise.all(arms.map((arm,i)=>inspectAnimationSample(arm,cut.indices[i],signal)));
+      if(disposed||signal.aborted)return;
+      const actual=duration||samples[0].duration;
+      if(samples.some(s=>compareTime(s.duration,actual)!==0n))throw Error("Retained durations differ. No retiming has been applied.");
+      const figures=samples.map((sample,i)=>{
+        const figure=el("figure"),caption=el("figcaption",(pair?(arms[i].card.title||arms[i].card.id)+" · ":"")+sample.label);
+        const wrap=el("div",null,"media");wrap.append(sample.node);figure.append(wrap,caption);return figure;
+      });
+      // One display commit only after both exact samples have been decoded.
+      stage.replaceChildren(...figures);current=position;duration=actual;shown=true;
+      frame.value=cut.indices[base]+1;note.textContent="";
+      if(playing){
+        if(cut.next===total){halt();return;}
+        // Review can slow down on a busy host. Never skip or independently
+        // advance either sequence to approximate a conventional movie clock.
+        const ms=Number((cut.next-position)*duration.n*1000n)/Number(total*duration.d);
+        if(ms>2147483647){halt();note.textContent="Interval exceeds the playback timer. Step to the next source sample.";return;}
+        timer=setTimeout(()=>seek(cut.next),ms);
+      }
+    }catch(problem){
+      if(disposed||signal.aborted)return;
+      halt();stage.replaceChildren();shown=false;note.textContent=problem.message;
+    }
   };
-  frame.oninput=()=>seek(Number(frame.value)-1);
-  controls.append(button("Previous spatial sample",()=>seek(Number(frame.value)-2)),frame,
-    button("Next spatial sample",()=>seek(Number(frame.value))),clock);
-  const open=button("Inspect spatial frames and solved time",node=>{node.disabled=true;controls.hidden=false;seek(0);});
+  const manual=position=>{halt();seek(position);};
+  const play=button("Play together",node=>{
+    if(playing){halt();note.textContent="Paused.";return;}
+    playing=true;node.textContent="Pause both";
+    seek(shown&&inspectedCut(counts,current).next===total?0n:current);
+  });
+  frame.oninput=()=>manual(BigInt(Number(frame.value)-1)*(total/BigInt(counts[base])));
+  if(pair)controls.append(play);
+  controls.append(button(pair?"Previous shared cut":spatial?"Previous spatial sample":"Previous source frame",
+    ()=>manual(inspectedCut(counts,current).previous)),frame,
+    button(pair?"Next shared cut":spatial?"Next spatial sample":"Next source frame",()=>{
+      const next=inspectedCut(counts,current).next;if(next<total)manual(next);
+    }));
+  const open=button(pair?"Compare synchronized native frames":spatial?"Inspect spatial frames and solved time":"Inspect native animation frames",
+    node=>{node.disabled=true;controls.hidden=false;seek(0n);});
   controls.hidden=true;panel.append(open,controls,stage,note);
-  retain(()=>{disposed=true;controller?.abort();},expanded,card.viewScope);return panel;
+  if(pair)panel.append(el("p","Equal-duration sources only. Steps follow both source clocks. Review waits for both samples and can play slower than real time.","caption"));
+  retain(()=>{disposed=true;halt();},expanded,arms[0].card.viewScope);return panel;
+}
+function retainedAnimationFrameInspector(card,pin,expanded){
+  return retainedTimeline([{card,pin,spatial:false}],expanded);
+}
+function retainedSpatialFrameInspector(card,pin,expanded){
+  return retainedTimeline([{card,pin,spatial:true}],expanded);
+}
+function animationPair(cards,box,expanded){
+  if(cards.length!==2||state.file.profile!=="E04"||cards[0].id===cards[1].id)return;
+  const arms=[];
+  for(const card of cards){
+    const v=card.native,pin=nativePin(card);
+    if(!card.id||v?.role!=="executable.results"||v.native3D!==true&&v.native2D!==true||
+       ![v.frameCount,v.width,v.height].every(n=>Number.isSafeInteger(n)&&n>0)||
+       pin.outputView||pin.hostView||pin.namespace!==state.file.namespace||pin.revision!==state.file.revision)return;
+    arms.push({card,pin,spatial:v.native3D===true});
+  }
+  box.append(retainedTimeline(arms,expanded));return true;
+}
+// The correction receipt, not the current selection, identifies the baseline.
+// A durable task can be reopened before its original has been restored.
+function retainedCorrectionPair(result,owner,box,expanded){
+  const receipt=result.correction,output=result.outputs?.length===1?result.outputs[0]:null,pin=nativePin(owner);
+  if(!receipt?.source||!receipt.construction||!receipt.resource||receipt.canonicalPublication!==false||!output||
+     pin.hostView||pin.outputView||pin.namespace!==state.file.namespace||pin.revision!==state.file.revision||state.file.profile!=="E04")return;
+  const target=typeof output==="string"?output:output.object;
+  if(!target||target===receipt.source||output.hostView||output.outputView||
+     output.namespace&&output.namespace!==pin.namespace||output.revision&&output.revision!==pin.revision)return;
+  const panel=el("section",null,"detail-section"),note=el("p","","caption");
+  const open=button("Review original and corrected motion together",async node=>{
+    node.disabled=true;note.textContent="";
+    try{
+      const [before,after]=await Promise.all([receipt.source,target].map(object=>resolveCard({...pin,object},owner)));
+      if(owner.viewScope?.disposed||!panel.isConnected)return;
+      if(before.id!==receipt.source||before.native?.resource!==receipt.resource||
+         before.native.construction!==receipt.construction||after.id!==target||
+         after.native?.construction!==result.construction)throw Error("Original or corrected construction changed.");
+      if(!animationPair([{...before,title:"Original"},{...after,title:"Correction"}],panel,expanded))
+        throw Error("The pair is not retained by this local Animation revision.");
+      node.remove();
+    }catch(problem){
+      node.disabled=false;note.textContent="Reopen the original result in this exact revision, then retry. "+problem.message;
+    }
+  });
+  panel.append(open,note);box.append(panel);
 }
 async function animation(card, expanded) {
   const box = el("div"), wrap = el("div", null, "media"), v = card.native, video = items(card).find(m => m.mime?.startsWith("video/")), apng = items(card).find(m => ["image/apng", "image/png"].includes(m.mime));
@@ -1454,8 +1614,9 @@ async function resolveCard(value, owner) {
 }
 async function studies(card, expanded) {
   const box = el("div", null, "card-body"), v = card.native; if (v.role || v.status) box.append(el("div", words(v.role || v.status), "study-label")); if (v.brief) box.append(el("p", display(v.brief), "copy"));
-  for (const pair of v.comparisons || []) { const row = el("div", null, "comparison"), group = {};
-    for (const value of [pair.before || pair.reference, pair.after || pair.generated].filter(Boolean)) { const item = { ...await resolveCard(value, card), viewGroup: group }, figure = el("figure"); figure.append(await renderNative(item, expanded), el("figcaption", item.title)); row.append(figure); }
+  for (const pair of v.comparisons || []) { const row = el("div", null, "comparison"), group = {}, compared = [];
+    for (const value of [pair.before || pair.reference, pair.after || pair.generated].filter(Boolean)) { const item = { ...await resolveCard(value, card), viewGroup: group }, figure = el("figure"); figure.append(await renderNative(item, expanded), el("figcaption", item.title)); row.append(figure); compared.push(item); }
+    if(!pair.alignment||pair.alignment.offsetSeconds===0)animationPair(compared,box,expanded);
     box.append(row); if (group.audio?.size === 2) { const tracks = [...group.audio], controls = el("div", null, "view-controls");
       controls.append(button("Hear reference", async () => { tracks[1].pause(); await tracks[0].play(); }), button("Hear construction", async () => { tracks[0].pause(); await tracks[1].play(); }), button("Pause comparison", () => tracks.forEach(track => track.pause())));
       if (pair.alignment?.offsetSeconds != null) { const seek = button("Compare at the same passage", () => { tracks[1].currentTime = Math.max(0, tracks[0].currentTime + pair.alignment.offsetSeconds); }); controls.append(seek); }
@@ -2441,7 +2602,9 @@ function sameRasterArtifact(left,right) {
 function exactRasterCorrectionBaseline(correction) {
   const scope=correction?.scope, outside=correction?.outsideRegion, raw=correction?.rawBaseline;
   const exactScope=scope==="native-sparse-image-region-correction"&&outside==="protected-exact-source-samples"||
-    scope==="raster-samples"&&outside==="protected-decoded-source-samples";
+    scope==="raster-samples"&&outside==="protected-decoded-source-samples"||
+    scope==="native-proportional-raster-reconstruction"&&correction.comparisonGrid?.schema==="asterion.retained-raster-evaluation-grid/1"&&
+      Array.isArray(correction.comparisonGrid.targetExtent)&&correction.comparisonGrid.targetExtent.length===2;
   if(!exactScope||correction.canonicalPublication!==false||!sameRasterIdentity(raw,raw)||raw.replacement!=="not-authorized"||
     typeof raw.sha256!=="string"||!/^[0-9a-f]{64}$/.test(raw.sha256)||typeof raw.resource!=="string"||!raw.resource||typeof raw.construction!=="string"||!raw.construction||
     raw.object!==correction.source||raw.construction!==correction.construction||raw.resource!==correction.resource)return null;
@@ -2505,7 +2668,10 @@ async function retainedRasterComparison(result,box,owner,expanded,suppliedCohort
       response.candidatePromoted!==false||!sameRasterArtifact(raw,response.rawBaseline)||
       response.rawBaseline.replacement!=="not-authorized"||!sameRasterIdentity(output,response.candidate)||
       !sameRasterArtifact(response.candidate,response.candidate)||!/^[0-9a-f]{64}$/.test(response.candidate.sha256)||
-      response.candidate.resource===raw.resource||response.candidate.construction===raw.construction)
+      response.candidate.resource===raw.resource||response.candidate.construction===raw.construction||
+      (result.correction.scope==="native-proportional-raster-reconstruction"?
+        !result.correction.comparisonGrid.targetExtent.every((n,i)=>response.comparisonGrid?.targetExtent?.[i]===n):
+        response.comparisonGrid!==undefined))
         throw new Error("The native comparison did not reopen this exact retained pair.");
     chosen=response.candidate;
     const existing=cohort.candidates.get(chosen.object);
@@ -2638,7 +2804,8 @@ async function operationOutputs(result, box, owner, expanded, rasterCohort = nul
   if(result.spatialCorrectionEvidence){
     const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned spatial correction verification"),valueView(result.spatialCorrectionEvidence));box.append(evidence);
   }
-  const rasterComparison=["native-sparse-image-region-correction","raster-samples"].includes(result.correction?.scope);
+  if(result.animationCorrectionEvidence||result.spatialCorrectionEvidence)retainedCorrectionPair(result,owner,box,expanded);
+  const rasterComparison=["native-sparse-image-region-correction","raster-samples","native-proportional-raster-reconstruction"].includes(result.correction?.scope);
   if(rasterComparison){await retainedRasterComparison(result,box,owner,expanded,rasterCohort);count++;}
   if(!rasterComparison) for (const value of result.outputs || []) {
     if (value.production) { const section = el("section", null, "native-population-result"); section.append(el("h3", `Candidate ${Number(value.index) + 1}`));

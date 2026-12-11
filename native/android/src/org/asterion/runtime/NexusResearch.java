@@ -338,17 +338,25 @@ public final class NexusResearch {
             NexusCorpusClient.require(cursor==null||!cursor.has("transport"),"E_PERMISSION: retained web discovery grant unavailable");
             return discoverNexus(action,queryDigest,cursor,signal,token);
         }
-        MixedDiscovery mixed=MixedDiscovery.open(queryDigest,cursor);
-        try{return discoverMixedPage(action,queryDigest,mixed,signal,token);}
+        return discoverAuthorizedPage(MixedDiscovery.open(queryDigest,cursor),
+            side->discoverMixedPage(action,queryDigest,side,signal,token));
+    }
+    @FunctionalInterface interface DiscoveryPage{JSONObject fetch(MixedDiscovery side)throws Exception;}
+    static JSONObject discoverAuthorizedPage(MixedDiscovery mixed,DiscoveryPage page)throws Exception{
+        try{return page.fetch(mixed);}
         catch(Exception unavailable){
-            check(token,signal);
+            // Integrity, scope, cancellation and malformed results must not
+            // activate the peer. Each actual fetch rechecks cancellation.
+            if(!sourceTransportCanBeDeferred(unavailable))throw unavailable;
             MixedDiscovery peer=mixed.peer();
             if(peer==null)throw unavailable;
-            // Keep the failed side's exact cursor for a later activation.
-            // One successful real peer page may be attested. Never turn a
-            // provider failure into an empty successful page or source EOF.
-            try{return discoverMixedPage(action,queryDigest,peer,signal,token).put("deferredDiscoveryTransport",mixed.active);}
-            catch(Exception alsoUnavailable){alsoUnavailable.addSuppressed(unavailable);throw alsoUnavailable;}
+            // The peer advances only its own cursor. Use the existing signed
+            // receipt field: extra host keys are rejected by receiptDigest.
+            try{return page.fetch(peer).put("reason","deferred-discovery:"+mixed.active);}
+            catch(Exception alsoUnavailable){
+                if(alsoUnavailable!=unavailable)alsoUnavailable.addSuppressed(unavailable);
+                throw alsoUnavailable;
+            }
         }
     }
     private JSONObject discoverMixedPage(JSONObject action,String queryDigest,MixedDiscovery mixed,CancellationSignal signal,long token)throws Exception{

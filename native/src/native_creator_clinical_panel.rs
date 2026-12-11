@@ -2,6 +2,42 @@
 //! Study registration/qualification is independent and never implied here.
 use super::*;
 
+const PIXEL_FIELDS:[&str;7]=["width","height","background","colorSpace","regions","paths","layers"];
+
+fn drawn_native<'a>(capture:&'a Value,construction:&str)->Result<&'a Value>{
+    let rows=capture["result"]["objects"].as_array().ok_or("E_TYPE: actual editable drawing rows")?;
+    let row=rows.iter().find(|r|r["id"]==construction&&r["type"]=="owned:E01-construction")
+        .ok_or("E_EVIDENCE: actual editable clinical construction is unavailable")?;
+    Ok(&row["payload"]["native"])
+}
+
+fn drawing_digest(native:&Value,b:&mut Budget<'_>)->Result<String>{
+    operative::digest_metered("native-private-clinical-editable-drawing",native,&mut |n|{b.charge(n.max(1),0)?;b.check()})
+}
+
+fn editable_canvas(native:&Value,art:&Value)->Result<(u64,u64)>{
+    if native["nativeConstruction"]["schema"]!="asterion.analytic-drawing-state/1"||
+        !native["nativeConstruction"]["state"].is_object()||native["background"].is_null()||
+        native["colorSpace"]!="srgb"||["regions","paths","layers"].iter().any(|key|!native[*key].is_array())||
+        ["regions","paths","layers"].iter().all(|key|native[*key].as_array().is_none_or(|rows|rows.is_empty())){
+        return Err("E_EVIDENCE: actual finished E01 analytic drawing and editable canvas are required".into());
+    }
+    let width=native["width"].as_u64().filter(|n|*n>0&&*n<=16384).ok_or("E_MEDIA: native clinical canvas width")?;
+    let height=native["height"].as_u64().filter(|n|*n>0&&*n<=16384).ok_or("E_MEDIA: native clinical canvas height")?;
+    let header=art["bytes"]["nativeBytes"].as_array().and_then(|bytes|bytes.get(..24))
+        .ok_or("E_MEDIA: actual E01 PNG header is unavailable")?;
+    let mut png=[0u8;24];
+    for (out,value) in png.iter_mut().zip(header){
+        *out=value.as_u64().and_then(|n|u8::try_from(n).ok()).ok_or("E_TYPE: actual E01 PNG header octet")?;
+    }
+    if &png[..16]!=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"||
+        u64::from(u32::from_be_bytes(png[16..20].try_into()?))!=width||
+        u64::from(u32::from_be_bytes(png[20..24].try_into()?))!=height{
+        return Err("E_INTEGRITY: actual finished E01 editable canvas differs from its PNG IHDR".into());
+    }
+    Ok((width,height))
+}
+
 struct TemporaryStudy(PathBuf);
 impl Drop for TemporaryStudy{
     fn drop(&mut self){let _=std::fs::remove_file(&self.0);}
@@ -19,7 +55,7 @@ impl NativeSession{
             b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if configuration["privateClinicalPanelStageGrant"]!=true||
             q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
-                "method"|"operation"|"job"|"attachment"|"seed"|"budget"|"maximumReplyBytes"))){
+                "method"|"operation"|"job"|"attachments"|"seed"|"budget"|"maximumReplyBytes"))){
             return Err("E_PERMISSION: separately owner-granted private clinical study staging".into());
         }
         let candidate=&state["candidate"];
@@ -34,8 +70,17 @@ impl NativeSession{
         }
         let maximum=configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: native clinical panel extent")?;
         let seed=q["seed"].as_i64().ok_or("E_TYPE: exact common independently constructed study seed")?;
+        let clips=q["attachments"].as_object().filter(|rows|rows.len()==2&&
+                rows.get("fit").is_some_and(Value::is_object)&&rows.get("heldout").is_some_and(Value::is_object))
+            .ok_or("E_PERMISSION: separately signed fit and held-out clinical clip attachments required")?;
+        let lease_id=|clip:&Value|clip["policy"]["activeLease"].as_str().filter(|id|!id.is_empty()).map(str::to_owned);
+        let fit_lease=lease_id(&clips["fit"]).ok_or("E_PERMISSION: exact fit clinical clip lease")?;
+        let hold_lease=lease_id(&clips["heldout"]).ok_or("E_PERMISSION: exact held-out clinical clip lease")?;
+        if fit_lease==hold_lease{
+            return Err("E_PERMISSION: independent clinical production cannot reuse one grant across two isolated sessions".into());
+        }
         let step=|view:&str|json!({"method":"nativeCreator","operation":"clinicalCandidateStudy",
-            "job":q["job"],"seed":seed,"view":view,"attachment":q["attachment"]});
+            "job":q["job"],"seed":seed,"view":view,"attachment":clips[view]});
         // Each perspective is authored by its own actual owned drawing
         // invocation, never a bitmap projection of the fitted body.
         let mut fit=self.creator_clinical_candidate_study(work,configuration,state,&step("fit"),b,cancel)?;
@@ -63,7 +108,15 @@ impl NativeSession{
             fit["cameraProvenance"]["capture"]==held["cameraProvenance"]["capture"]||images[0]==images[1]{
             return Err("E_EVIDENCE: independently authored clinical views must use the same body and two distinct actual cameras and results".into());
         }
-        let bind=json!({"source":lineage,"producer":authority,"images":images,"seed":seed,
+        let construction_ids=[operative::field(&fit["result"],"construction")?.to_owned(),
+            operative::field(&held["result"],"construction")?.to_owned()];
+        let fit_drawing=drawn_native(&fit,&construction_ids[0])?;
+        let held_drawing=drawn_native(&held,&construction_ids[1])?;
+        let canvases=[editable_canvas(fit_drawing,&fit["result"]["artifacts"][0])?,
+            editable_canvas(held_drawing,&held["result"]["artifacts"][0])?];
+        let drawing_pins=[drawing_digest(fit_drawing,b)?,drawing_digest(held_drawing,b)?];
+        let bind=json!({"source":lineage,"producer":authority,"images":images,
+            "editableDrawings":drawing_pins,"producerConstructions":construction_ids,"seed":seed,
             "originalCameras":[fit["cameraProvenance"],held["cameraProvenance"]]});
         let pin=operative::digest("native-private-clinical-panel",&bind)?;
         let panel_id=study_id(ns,&pin,"panel")?;
@@ -82,16 +135,12 @@ impl NativeSession{
             let mut objects=serde_json::Map::new();let mut views=Vec::new();
             for (index,capture) in [&mut fit,&mut held].into_iter().enumerate(){
                 let role=["fit","heldout"][index];
-                let construction=operative::field(&capture["result"],"construction")?.to_owned();
+                let construction=&construction_ids[index];
                 let rows=capture["result"]["objects"].as_array_mut().ok_or("E_TYPE: actual editable drawing rows")?;
-                let row=rows.iter_mut().find(|r|r["id"]==construction&&r["type"]=="owned:E01-construction")
+                let row=rows.iter_mut().find(|r|r["id"]==construction.as_str()&&r["type"]=="owned:E01-construction")
                     .ok_or("E_EVIDENCE: actual editable clinical construction is unavailable")?;
                 let mut native=row["payload"]["native"].take();
-                if native.as_object().is_none_or(|r|r.get("nativeConstruction").is_none()){
-                    return Err("E_EVIDENCE: clinical panel does not accept a flattened study in place of its native drawing".into());
-                }
-                let width=native["width"].as_u64().filter(|n|*n>0&&*n<=16384).ok_or("E_MEDIA: native clinical canvas width")?;
-                let height=native["height"].as_u64().filter(|n|*n>0&&*n<=16384).ok_or("E_MEDIA: native clinical canvas height")?;
+                let (width,height)=canvases[index];
                 b.charge(width.checked_mul(height).ok_or("E_LIMIT: retained clinical canvas")?.div_ceil(64),0)?;
                 let art=&mut capture["result"]["artifacts"][0];
                 let values=art["bytes"]["nativeBytes"].take();
@@ -121,8 +170,6 @@ impl NativeSession{
                 objects.insert(resource.clone(),json!({"id":resource,"kind":"Object","type":"media:image","authority":ns,
                     "payload":{"mime":"image/png","size":raw.len(),"sha256":images[index],"chunks":spans,
                         "width":width,"height":height,"origin":"asterion-developed-unaccepted-clinical-study"}}));
-                let pose=native["nativeConstruction"].get("state").is_some();
-                if !pose{return Err("E_EVIDENCE: clinical editable construction state is absent".into());}
                 // These are the already materialized image-plane primitives
                 // of this new drawing. Do not relabel its 3D analytic state
                 // or project the original body to manufacture a study path.
@@ -130,7 +177,22 @@ impl NativeSession{
                     "width":width,"height":height,"background":native["background"],"colorSpace":native["colorSpace"],
                     "regions":native["regions"],"paths":native["paths"],"layers":native["layers"]});
                 let mut editable=visible;
+                // The normal native card reader consumes per-view attachments
+                // directly. Do not copy the other perspective's pigment key.
+                let colors=native["palette"]["swatches"].as_array().filter(|v|!v.is_empty())
+                    .ok_or("E_EVIDENCE: ordinary clinical drawing has no authored pigment roles")?;
+                if native["legend"]["entries"].as_array().is_none_or(|rows|rows.len()!=colors.len()){
+                    return Err("E_EVIDENCE: original clinical drawing has no matching pigment legend".into());
+                }
+                for key in ["palette","legend"]{
+                    let extent=crate::native_program::value_bytes(&native[key],stage_memory,0)?;
+                    projected_bytes=projected_bytes.checked_add(extent).filter(|n|*n<=stage_memory/2)
+                        .ok_or("E_RESOURCE_EXHAUSTED: clinical pigment attachment workspace")?;
+                    b.charge(extent.max(1),0)?;
+                    editable[key]=native[key].clone();
+                }
                 editable["native"]=native.take();editable["resource"]=json!(resource);
+                editable["editableDrawingDigest"]=json!(drawing_pins[index]);
                 editable["camera"]=capture["cameraProvenance"].clone();
                 editable["sourceCandidate"]=lineage.clone();editable["producer"]=authority.clone();
                 editable["producerConstruction"]=json!(construction);
@@ -140,7 +202,8 @@ impl NativeSession{
                 objects.insert(object.clone(),json!({"id":object,"kind":"Object","type":"character:unaccepted-native-clinical-view","authority":ns,
                     "payload":editable}));
                 views.push(json!({"role":role,"study":object,"resource":resource,
-                    "bounds":[if index==0{10}else{512},10,478,980],"canvas":[width,height]}));
+                    "bounds":[if index==0{10}else{512},10,478,980],"canvas":[width,height],
+                    "editableDrawingDigest":drawing_pins[index]}));
             }
             objects.insert(panel_id.clone(),json!({"id":panel_id,"kind":"Object","type":"character:unaccepted-native-clinical-panel",
 
@@ -179,8 +242,22 @@ impl NativeSession{
         for (i,view) in panel["payload"]["studies"].as_array().unwrap().iter().enumerate(){
             let resource=read.record("objects",operative::field(view,"resource")?,b)?.ok_or("E_INCOMPLETE: retained clinical bytes")?;
             let art=read.record("objects",operative::field(view,"study")?,b)?.ok_or("E_INCOMPLETE: retained editable clinical object")?;
-            if resource["payload"]["sha256"]!=images[i]||art["payload"]["resource"]!=view["resource"]||
-                art["payload"]["sourceCandidate"]!=lineage||art["payload"]["empiricalAcceptance"]!=false{
+            let payload=&art["payload"];
+            let native=&payload["native"];
+            let role=["fit","heldout"][i];
+            let (width,height)=canvases[i];
+            if art["type"]!="character:unaccepted-native-clinical-view"||view["role"]!=role||
+                native["palette"]["swatches"].as_array().is_none_or(|rows|rows.is_empty())||
+                payload["palette"]!=native["palette"]||payload["legend"]!=native["legend"]||
+                payload["frame"]!=format!("native-private-clinical-{role}-pixels")||payload["units"]!="px"||
+                resource["payload"]["sha256"]!=images[i]||payload["resource"]!=view["resource"]||
+                payload["sourceCandidate"]!=lineage||payload["producer"]!=authority||
+                payload["producerConstruction"]!=construction_ids[i]||
+                payload["empiricalAcceptance"]!=false||
+                view["canvas"]!=json!([width,height])||view["editableDrawingDigest"]!=drawing_pins[i]||
+                payload["editableDrawingDigest"]!=drawing_pins[i]||drawing_digest(native,b)?!=drawing_pins[i]||
+                PIXEL_FIELDS.iter().any(|key|payload.get(*key)!=native.get(*key)){
+
                 return Err("E_INTEGRITY: private clinical panel changed its exact editable views or native artifact lineage".into());
             }
         }
@@ -188,7 +265,7 @@ impl NativeSession{
         let result=json!({"schema":"asterion.native-creator-private-clinical-panel/1","job":state["id"],
             "candidateFile":stable,"candidateSha256":sha,"candidateBytes":bytes,"namespace":ns,
             "revision":read.revision(),"manifestChunk":read.reader.manifest().chunk_digest()?.to_string(),
-            "object":panel_id,"sourceCandidate":lineage,"views":panel["payload"]["studies"],
+            "object":panel_id,"panelPin":pin,"sourceCandidate":lineage,"views":panel["payload"]["studies"],
             "published":false,"canonicalMutation":false,"independentAnatomicalAndPaletteAcceptance":"pending"});
         b.output(&result)?;b.check()?;
         Ok(result)

@@ -5958,7 +5958,7 @@
       "id": "E09.4",
       "requirement": "Independent Creator and noncircular bootstrap and succession",
       "source_line": 761,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/owned/closure_native.py",
@@ -6035,18 +6035,27 @@
         "native/src/owned_inference.rs",
         "native/src/owned_training.rs",
         "tests/test_native_creator_conversation.py",
-        "tests/test_native_creator_experience.py"
+        "tests/test_native_creator_experience.py",
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/d23_ordered_bootstrap.py",
+        "asterion/owned/d23_bootstrap_join.py",
+        "asterion/owned/g11_created_trials.py",
+        "asterion/owned/g11_clean_creator.py",
+        "asterion/owned/full_product_validation.py",
+        "implementation/checkpoint19_wp09_protected_source_contracts.md"
       ],
       "future_tests": [
         "tests/test_knowledge_retention.py",
         "tests/test_native_corpus_acquisition.py",
         "tests/test_owned_collection_native.py",
         "tests/test_owned_graph_acquisition.py",
-        "tests/test_portable_acquisition.py"
+        "tests/test_portable_acquisition.py",
+        "tests/test_initial_seed_authority.py",
+        "tests/test_d23_bootstrap_join.py",
+        "tests/test_d23_successor_qualification.py",
+        "tests/test_wp09_g11_created_trials.py"
       ],
-      "omissions": [
-        "Ordinary authoring/acquisition seeds and isolated native successor authoring are connected without predecessor/seed executable registrations in the child. Full all16 domain construction breadth and independent actual held-out succession acceptance remain; no run or acquired competence is claimed."
-      ],
+      "omissions": [],
       "key": "E09.4@761",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -6064,13 +6073,20 @@
         "C19-FINAL-13",
         "C19-FINAL-15"
       ],
-      "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
+      "source_review_scope": "Checkpoint 19 §9, E09.4 and D23 bootstrap and independent succession only.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "asterion/owned/initial_seed.py::{prepare_initial_owned_roster,prepare_initial_owned_seed,_inspect_initial_seed} -> owned neutral private materializer -> IndependentPackageReader; native_creator::{creator,advance_creator} -> native_creator_source::{creator_evidence,creator_fit,creator_source,creator_reconstruction_consumed} -> native_creator_store::{creator_materialize,creator_publish,creator_recover_publication} -> native_creator_verify::{creator_plan,creator_inspect,creator_task,creator_review} -> register_constructed and existing Android/web viewer; native_creator_successor isolates a fresh E09 and requires its actual new derivative publication; native_session::nativeLearningCycle -> native_learning_cycle::startExperiment -> independent protected allocation and signed review without promotion.",
-        "conclusion": "All sixteen initial profiles have an exact direct private staging and independent retained-baseline readback route. Knowledge uses explicit owner-authored construction; executables require exact independently acquired owned registry bundles and E09 is last, without foreign executable competence. Baseline readback verifies complete signed package semantics, not artistic or operational quality. Bounded matched learning preserves its baseline and does not promote. Full per-domain Creator breadth and actual held-out succession acceptance are not established.",
-        "source_complete": false,
-        "runtime_verified": false
+        "method": "Static direct-authoring, ordered measurement, signed readback and clean-use source trace",
+        "entrypoint_trace": "initial_seed.prepare_initial_owned_seed → KnowledgeProvider._owned_models / ExecutableNativeConstructor → OwnedNeutralMaterializer.prepare → IndependentPackageReader and _inspect_initial_seed → d23_ordered_bootstrap.prepare_ordered_roster → d23_bootstrap_join.reopen / reconcile → g11_created_trials / g11_clean_creator → native_creator_successor → FullProductValidation",
+        "conclusion": "Direct seed assembly and ordered pre-Creator measurement now connect to first-E09 production on disjoint D15 and D16 originals. Protected G11 requires fresh post-capture use for the selected derivative, including separate E09 succession. The successor must carry the changed guarded provider and independently author a different held-out target without predecessor or seed Library sources. This closes the bootstrap and succession mechanism, not the general performance or empirical acceptance of the sixteen domains.",
+        "source_complete": true,
+        "runtime_verified": false,
+        "independent_verification_route": [
+          "tests/test_initial_seed_authority.py",
+          "tests/test_d23_bootstrap_join.py",
+          "tests/test_d23_successor_qualification.py",
+          "tests/test_wp09_g11_created_trials.py"
+        ],
+        "source_anchor": "da374666b660c0b69da5af76f421e80f3bef374f"
       },
       "latestConnectedSourceReadback": {
         "sourceAnchor": "db5f8fe05d9078124f1a02e0da4172b7355657e3",
@@ -11762,9 +11778,19 @@
         "asterion/owned/host.py",
         "asterion/owned/observations.py",
         "asterion/owned/resolver.py",
-        "asterion/owned/training.py"
+        "asterion/owned/training.py",
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/package.py",
+        "asterion/owned/d23_ordered_bootstrap.py",
+        "asterion/owned/d23_bootstrap_join.py",
+        "asterion/owned/g11_created_trials.py",
+        "asterion/owned/g11_clean_creator.py",
+        "native/src/native_creator_successor.rs",
+        "asterion/owned/full_product_validation.py",
+        "native/src/native_learning_cycle.rs",
+        "implementation/checkpoint19_wp09_protected_source_contracts.md"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-09",
@@ -11779,15 +11805,22 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "asterion/owned/networks.py; asterion/owned/training.py; asterion/owned/native_corpus.py; native/src/native_corpus_acquisition.rs; native/src/owned_graph.rs",
-        "conclusion": "Noncircular engineering-owned seed/model/curriculum and initial-corpus topology/parameter acquisition paths are written. Phone-native final Creator admission, all per-K construction routes and predecessor-free succession remain under implementation; no training was run.",
-        "source_complete": false,
+        "method": "Static direct-authoring, ordered measurement, signed readback and clean-use source trace",
+        "entrypoint_trace": "initial_seed.prepare_initial_owned_seed → KnowledgeProvider._owned_models / ExecutableNativeConstructor → OwnedNeutralMaterializer.prepare → IndependentPackageReader and _inspect_initial_seed → d23_ordered_bootstrap.prepare_ordered_roster → d23_bootstrap_join.reopen / reconcile → g11_created_trials / g11_clean_creator → native_creator_successor → FullProductValidation",
+        "conclusion": "The independently authored Knowledge route can now admit exact separately acquired E01–E08 specialist components before E09. It reopens each actual K domain mechanism and any selected embedded acquired parameters. E01–E08 primary model evidence is required, not inferred from a seed list. No completed Creator is needed to prepare any predecessor.",
+        "source_complete": true,
         "runtime_verified": false,
         "dependent_requirement_keys": [
           "F26@727"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
+        "independent_verification_route": [
+          "tests/test_initial_seed_authority.py",
+          "tests/test_d23_bootstrap_join.py",
+          "tests/test_d23_successor_qualification.py",
+          "tests/test_wp09_g11_created_trials.py"
+        ],
+        "source_anchor": "da374666b660c0b69da5af76f421e80f3bef374f"
       }
     },
     {
@@ -12905,9 +12938,19 @@
         "asterion/owned/host.py",
         "asterion/owned/observations.py",
         "asterion/owned/resolver.py",
-        "asterion/owned/training.py"
+        "asterion/owned/training.py",
+        "asterion/owned/initial_seed.py",
+        "asterion/owned/package.py",
+        "asterion/owned/d23_ordered_bootstrap.py",
+        "asterion/owned/d23_bootstrap_join.py",
+        "asterion/owned/g11_created_trials.py",
+        "asterion/owned/g11_clean_creator.py",
+        "native/src/native_creator_successor.rs",
+        "asterion/owned/full_product_validation.py",
+        "native/src/native_learning_cycle.rs",
+        "implementation/checkpoint19_wp09_protected_source_contracts.md"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-09",
@@ -12922,15 +12965,22 @@
         "C19-RESUME-40"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "asterion/owned/networks.py; asterion/owned/training.py; asterion/owned/native_corpus.py; native/src/native_corpus_acquisition.rs; native/src/owned_graph.rs",
-        "conclusion": "Noncircular engineering-owned seed/model/curriculum and initial-corpus topology/parameter acquisition paths are written. Phone-native final Creator admission, all per-K construction routes and predecessor-free succession remain under implementation; no training was run.",
-        "source_complete": false,
+        "method": "Static direct-authoring, ordered measurement, signed readback and clean-use source trace",
+        "entrypoint_trace": "initial_seed.prepare_initial_owned_seed → KnowledgeProvider._owned_models / ExecutableNativeConstructor → OwnedNeutralMaterializer.prepare → IndependentPackageReader and _inspect_initial_seed → d23_ordered_bootstrap.prepare_ordered_roster → d23_bootstrap_join.reopen / reconcile → g11_created_trials / g11_clean_creator → native_creator_successor → FullProductValidation",
+        "conclusion": "Independent K01–K07 and E01–E08 staging, actual pre-Creator garment loop measurement, E09-last construction and receiver-selected signed full-closure reopening are connected. The global D23 route rejects predecessor-dependent authoring. No runtime quality or successful independent operation is inferred from portable byte identity.",
+        "source_complete": true,
         "runtime_verified": false,
         "dependent_requirement_keys": [
           "F26@727"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
+        "independent_verification_route": [
+          "tests/test_initial_seed_authority.py",
+          "tests/test_d23_bootstrap_join.py",
+          "tests/test_d23_successor_qualification.py",
+          "tests/test_wp09_g11_created_trials.py"
+        ],
+        "source_anchor": "da374666b660c0b69da5af76f421e80f3bef374f"
       }
     },
     {
