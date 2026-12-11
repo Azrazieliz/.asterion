@@ -235,8 +235,20 @@ def cache_scope(scope):
 
 def verify_route(request, truth, frozen):
     allocated = _allocated(frozen)
-    if not allocated:
+    claims = frozen.get("workedObservations", {}).get("D26", {})
+    if not allocated and (frozen.get("profile") != "E01" or not claims):
         return
+    if "heldout_quality" in claims:
+        from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
+        review = truth.get("ProtectedReview", {})
+        policy = review.get("reviewPolicy", {})
+        if (not isinstance(request.get(TRIAL_ENROLLMENT_KEY), dict)
+                or policy.get("blinded") is not True
+                or policy.get("requiredArtifactIds") != ["produced"]
+                or policy.get("metric") != "D26/heldout_quality"
+                or policy.get("task") != frozen["identity"] or policy.get("evidence") != frozen["evidence"]
+                or policy.get("independentGroup") != frozen["independent_group"]):
+            fail("held-out quality needs independent blinded presentation of the actual produced PNG")
     experiment = request.get("experiments", {}).get("candidate", {})
     steps = experiment.get("steps", [])
     ordered = ["owned-visual", "owned-visual-original", "owned-character", "owned-style", "flow-coordinate",

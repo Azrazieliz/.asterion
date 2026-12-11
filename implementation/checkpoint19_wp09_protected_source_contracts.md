@@ -230,9 +230,26 @@ search bounds. The E01 receives the study, not the held-out answer data.
   lacking exactly the named locator. No damaged file is executed. Allocate
   d26_cache_hosts[task_id][take] = {path, verificationKey}; the retained
   built/warm/cold digest and length must equal the actual reopened master.
-- Independently bind D26/trainable_creator_output to G11 learned_closures
-  on a real all_sixteen_original or all_sixteen_reconstruction trial for
-  E05, E06 or E07 using only {heldOutRoots} as D26Domain. Include the
+- For E03 and E04 retain the existing ordinary unclipped G13 enrollments
+  (`seal_g13_learned_task`, fixtures=[]). Neither an unrelated G13 scalar
+  nor a Motion-conditioned substitute covers the ordinary production.
+- For the E01 D26 learned visual trial, keep the original named technical
+  instruments and bind heldout_quality to G13 independent_quality using
+  `paired_visual_quality` with metric D26/heldout_quality. Enroll via
+  `seal_trial_request` and `freeze_visual_task`. ProtectedReview must
+  contain the independently frozen reviewPolicy and policyDigest for this
+  task, evidence, group and metric, blinded with requiredArtifactIds
+  ["produced"]. The actual signed presentations and judgments, including
+  both sides for paired ratings, stay separate from technical validity.
+- Use `technical_measurement("E07", ...)` for the exact G09 long_document
+  admission alongside the ordinary D13 truth and route. For a separate G13
+  trainable_creator_output use `technical_measurement(profile, creator=True,
+  ...)` and `seal_creator` on the ordinary E09 request (E05, E06 or E07
+  target). It reuses the real G11 start, publication, package capture and
+  clean operation route; its construction mode comes from the frozen start
+  request and never counts toward either mandatory G11 all-sixteen track.
+  G11 learned_closures may also carry the same readback via `bind_domain`
+  using only {heldOutRoots} as D26Domain. Include the
   captured .asterion in outputObservations.candidate with readerLimits,
   trusted owner keys and separate scratch storage. Recovery reopens its
   signed program, the clean ordinary dispatch and its own enrolled

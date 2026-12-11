@@ -29,6 +29,85 @@ LEARNERS = {
 ACQUIRE = "asterion.acquire.parameters"
 
 
+def g13_creator(task):
+    # G11's two all-sixteen tracks stay mandatory and distinct. G13 may
+    # independently qualify a real new target via precisely the same E09
+    # publication/clean-use reader without claiming credit for either track.
+    return (task.get("gate")=="G13" and task.get("profile") in ROUTES
+            and task.get("workedObservations",{}).get("D26",{}).get(CREATED)==CREATED
+            and task.get("instruments",{}).get(CREATED,{}).get("identity")=="D26/"+CREATED
+            and "D26" in task.get("fixtures",()) and task.get("constructionMode") is None)
+
+
+def _spatial(task):
+    """Signed existing G13 production; its fixture roster intentionally stays empty."""
+    profile=task.get("profile")
+    if task.get("gate")!="G13" or profile not in ("E03","E04"):
+        return None
+    from .wp04_g13_learned_qualification import _metric, _observables
+    scope={"profile":profile,"sources":{}}
+    keys=set(_observables(scope))
+    if (task.get("fixtures")!=[] or set(task.get("observables",()))!=keys or
+            any(task.get("instruments",{}).get(key,{}).get("identity")!=_metric(scope,key)
+                or task["instruments"][key].get("kind")!="exact" for key in keys)):
+        return None
+    return profile
+
+
+def require_companion_request(task, binding):
+    expected=_spatial(task)
+    if expected and (not binding or binding.get("profile")!=expected or "motion" in binding["sources"]):
+        fail("ordinary G13 spatial coverage requires its own signed, unclipped execution and recovered reader")
+
+
+def validate_companions(tasks):
+    # Existing G13 mandatory routes cannot be replaced by unrelated numeric
+    # tasks. E03 / E04 remain their own original, separately qualified gates.
+    if not {"E03","E04"} <= {_spatial(task) for task in tasks}:
+        fail("the ordinary signed E03 and E04 unclipped G13 qualification cases are both required")
+    if not any(g13_creator(task) for task in tasks):
+        fail("G13 requires its own actual E09 creation and independently reopened callable target")
+    visual={"owned_global_learned_closure","actual_parameters","unfamiliar_knowledge","immutable_receiver"}
+    for task in tasks:
+        named=task.get("workedObservations",{}).get("D26",{})
+        for claim in (visual|{"heldout_quality"}).intersection(named):
+            observable=named[claim]
+            instrument=task["instruments"][observable]
+            if (task["profile"]!="E01" or task["gate"]!="G13"
+                    or instrument["identity"]!="D26/"+claim
+                    or (observable!="independent_quality" if claim=="heldout_quality" else instrument["kind"]!="exact")):
+                fail("technical ownership and held-out artistic judgment need separate independent observations")
+
+
+def technical_measurement(profile, *, export_policy, max_input_bytes, creator=False):
+    """Exact host readback for the G13 target or G09 ordinary text admission."""
+    from .independent_metrics import compile_instrument
+    if profile not in ROUTES or not creator and profile!="E07":
+        fail("Sound and Voice already use their original independently signed domain measures")
+    label=CREATED if creator else "long_document"
+    root="/conventional/"+OUTPUT
+    if creator:
+        witness=root+"/actualCallableTrainingGraph"
+        checks=[
+            {"actual":root+"/targetSha256","relation":"equal","otherActual":"/conventional/g11-independent-created-package/sha256"},
+            {"actual":witness+"/profile","relation":"equal","literal":profile},
+            {"actual":witness+"/trainingOperation","relation":"equal","literal":ACQUIRE},
+            {"actual":witness+"/parameterBytes","relation":"greater-or-equal","literal":4},
+            {"actual":witness+"/reachableTrainableEdges","relation":"greater-or-equal","literal":1},
+            {"actual":witness+"/trainingExecuted","relation":"equal","literal":False}]
+    else:
+        artifact=root+"/independentTakes/document/actualOutput"
+        checks=[{"actual":artifact+"/mediaType","relation":"equal","literal":"text/plain"},
+                {"actual":artifact+"/bytes","relation":"greater-or-equal","truth":"/minimumTextBytes"}]
+    descriptor={"operation":"evaluation.measure/D26/"+label,"export_policy":export_policy,
+        "max_input_bytes":max_input_bytes,"specification":{"schema":"asterion.independent-measurement/1",
+        "metric":"D26/"+label,"measure":"assertions","kind":"exact","actual":"","truth":"/D26Domain",
+        "maximumElements":4096,"maximumChecks":len(checks),"maximumLoss":0,"checks":checks,
+        "observationScope":"Independently reopened actual operative target or complete long document; not a quality or training result"}}
+    compile_instrument(descriptor)
+    return descriptor
+
+
 def allocation(task):
     named = task.get("workedObservations",{}).get("D26",{})
     selected = set(named).intersection((DOMAIN, CREATED))
@@ -46,9 +125,9 @@ def allocation(task):
                 or profile=="E05" and "nonmusic_impulses" not in dimensions
                 or profile=="E06" and "notes" not in dimensions):
             fail("the actual paired Sound, Character speech/singing or long Writer observation is required")
-    elif (task.get("gate")!="G11" or actual!="learned_closures" or not
+    elif not g13_creator(task) and (task.get("gate")!="G11" or actual!="learned_closures" or not
             {"all_sixteen_original","all_sixteen_reconstruction"}.intersection(dimensions)):
-        fail("the trainable output must be the independently captured and cleanly operated G11 file")
+        fail("the trainable output must be an actual independently captured and cleanly operated E09 target")
     if kind==DOMAIN and profile in ("E05","E06"):
         if profile=="E05":
             from .d11_sound_trials import GATES
@@ -68,6 +147,28 @@ def validate_domains(tasks):
         fail("missing actual music/acoustic, speech/singing, long writing or independent trainable construction")
 
 
+def seal_creator(request, *, identity, profile, stratum, independent_group, evidence, held_out_roots,
+                 annex_clauses, export_policy, max_input_bytes, instrument, budget):
+    """Seal a separate G13 target using the existing real E09 start, finish,
+    physical capture and clean native operation request. No G11 mode credit."""
+    from .native_evaluation import observed_fingerprint
+    from .wp04_instrument_enrollment import seal_trial_request
+    from .g11_created_trials import frozen_route
+    descriptor=technical_measurement(profile,creator=True,export_policy=export_policy,max_input_bytes=max_input_bytes)
+    metric=descriptor["specification"]["metric"]
+    binding={CREATED:{"identity":metric,"kind":"exact","owner":instrument.owner,"revision":instrument.revision}}
+    sealed=seal_trial_request(request,[descriptor],instruments={metric:instrument},bindings=binding,budget=budget)
+    fields={"identity":identity,"profile":profile,"stratum":stratum,"independent_group":independent_group,"evidence":evidence}
+    truth={"D26Domain":{"heldOutRoots":list(held_out_roots)}}
+    frozen={**fields,"gate":"G13","fixtures":["D26"],"observables":[CREATED],
+        "workedObservations":{"D26":{CREATED:CREATED}},"annexClauses":list(annex_clauses),
+        "instruments":binding,"requestDigest":observed_fingerprint(sealed,budget),
+        "truthDigest":observed_fingerprint(truth,budget)}
+    created=frozen_route(sealed,frozen,truth=truth)
+    freeze(frozen,truth,sealed,None,None,None,created)
+    return frozen,{**fields,"request":sealed,"truth":truth}
+
+
 def bind_domain(frozen, trial, scope, *, budget):
     """Compose with an original ordinary enrollment *before* freezing the cohort.
 
@@ -81,7 +182,8 @@ def bind_domain(frozen, trial, scope, *, budget):
             or observed_fingerprint(trial["request"],budget)!=frozen["requestDigest"]
             or observed_fingerprint(trial["truth"],budget)!=frozen["truthDigest"]):
         fail("only an intact, distinct original enrollment can be paired with the D26 readback")
-    name,actual=(CREATED,"learned_closures") if frozen["gate"]=="G11" else (DOMAIN,ROUTES[profile][2])
+    name,actual={"G11":(CREATED,"learned_closures"),"G13":(CREATED,CREATED)}.get(
+        frozen["gate"],(DOMAIN,ROUTES[profile][2]))
     truth={**trial["truth"],"D26Domain":scope}
     merged={**frozen,"fixtures":[*frozen["fixtures"],"D26"],
             "workedObservations":{**frozen.get("workedObservations",{}),"D26":{name:actual}},

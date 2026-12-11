@@ -34,11 +34,13 @@ def frozen_route(request, frozen, *, truth=None):
     mode = frozen.get("constructionMode")
     names = set(frozen["observables"]) & set(TRACKS.values())
     route = request.get(REQUEST)
-    if not names:
+    from .d26_domain_omission import g13_creator
+    training_target = g13_creator(frozen)
+    if not names and not training_target:
         if REQUEST in request:
             _fail("An unrelated trial cannot borrow the G11 created package route")
         return None
-    if frozen["gate"] != "G11" or names != {TRACKS.get(mode) if isinstance(mode,str) else None}:
+    if not training_target and (frozen["gate"] != "G11" or names != {TRACKS.get(mode) if isinstance(mode,str) else None}):
         _fail("An all-derivative G11 observation must name its exact construction track")
     if (not isinstance(route, dict) or set(route) != {"producer","namespace","artifact","start","finish","capture"}
             or not all(_token(value) for value in route.values())):
@@ -66,6 +68,12 @@ def frozen_route(request, frozen, *, truth=None):
 
     started, finished = native(start, {"start"}), native(finish, {"advance","inspect"})
     objective = started.get("request")
+    if training_target:
+        # A G13 case is never a G11 track allocation. Its mode belongs to
+        # the independently frozen actual construction request itself.
+        mode = objective.get("mode") if isinstance(objective,dict) else None
+        if names or not isinstance(mode,str) or mode not in TRACKS:
+            _fail("The separate G13 target needs its own real original or reconstruction request")
     if (not isinstance(objective, dict) or not isinstance(objective.get("objective"), dict)
             or objective.get("derivative") != frozen["profile"] or objective.get("mode") != mode
             or objective["objective"].get("namespace") != route["namespace"]

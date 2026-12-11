@@ -6,6 +6,7 @@ native search journal can also establish an actually rejected bridge proposal.
 Reading the export checks the literal result, not whether its narration is licensed;
 the latter still needs the separate semantic instrument.
 """
+from copy import deepcopy
 from fractions import Fraction
 from hashlib import sha256
 import re
@@ -14,10 +15,21 @@ from uuid import UUID
 from .contracts import OwnedFault, digest
 from .conformance import reserved
 from .g11_clean_writing import independently_observe_text
+from .native_evaluation import observed_fingerprint
 
 
 REQUEST = "d13WritingRoute"
 TRUTH = "D13IndependentWriting"
+POLICY = "D13TechnicalPolicy"
+NARRATION = "D13IndependentNarration"
+REREAD = "d13-independent-reread"
+CONTRAST = "d13-independent-before"
+BEFORE = "Mara folded the map before Ivo saw the ferry mark."
+GATES = {key: "G09/D13/" + key for key in (
+    "chronology", "source_grounding", "viewpoint", "disclosure", "incremental_contradictions")}
+WORKED = {"semantic_event_graph": "chronology", "causal_preconditions": "source_grounding",
+          "scoped_beliefs": "viewpoint", "licensed_narration": "disclosure",
+          "incremental_repair": "incremental_contradictions", "decoded_document": "chronology"}
 OUTPUT = "d13-independent-native-document"
 SCHEMA = "asterion.d13-independent-writing-observation/1"
 MIME = {"txt": "text/plain", "markdown": "text/markdown",
@@ -45,6 +57,128 @@ def _owner(value):
         return str(UUID(value)) == value
     except (ValueError, TypeError, AttributeError):
         return False
+
+
+def _reader_step(route, production, reader, step):
+    inputs = production["inputs"]
+    result = {"observedStep": route["step"]}
+    call = {"method": "nativeInvoke", "operation": reader["operation"], "revision": reader["revision"],
+            "inputs": {"originalText": BEFORE if step == CONTRAST else
+                       {**result, "pointer": "/result/objects/0/payload/text"},
+                       "nativeMemory": {**result, "pointer": "/result/objects/1/payload/narrativeMemory"},
+                       "narrativePerspective": deepcopy(inputs["narrativePerspective"]),
+                       "writingLocale": inputs.get("writingLocale"), "memoryHandle": None,
+                       "memoryPointer": "/payload/data/narrative", "nativeInputs": {},
+                       "permittedAmbiguities": [], "interpretationFocus": "", "factualSources": None}}
+    return {"file": reader["file"], "id": step, "request": call}
+
+
+def compile_route(*, route, enrolled, production, changed, reader, narration, export_policy, max_input_bytes):
+    """Compile a fresh Writer, changed-clue study and separate protected E07 reader."""
+    from .checkpoint19_worked_fixtures import compile_worked_fixture, numerical_references
+    from .independent_metrics import compile_instrument
+    if (not isinstance(route, dict) or route.get("format") not in MIME or not _token(route.get("changedStep"))
+            or not isinstance(enrolled, dict) or "attemptEvent" not in enrolled.get("bridge", {})
+            or not {"flashback", "focalization", "changedClue"} <= set(enrolled)
+            or "availability" not in enrolled["changedClue"] or not isinstance(production, dict)
+            or not isinstance(production.get("inputs"), dict) or not isinstance(changed, dict)):
+        _fail("D13 technical work needs the actual bridge attempt, perspective, flashback and later ferry authority")
+    if (not isinstance(reader, dict) or set(reader) != {"file", "namespace", "revision", "mechanism", "operation"}
+            or not _token(reader["file"]) or reader["file"] == route["producer"]
+            or not _owner(reader["namespace"]) or reader["namespace"] == enrolled["namespace"]
+            or not _pin(reader["revision"]) or not _token(reader["mechanism"])
+            or not _token(reader["operation"]) or not re.fullmatch(r"interpret/retained-reading/[A-Za-z0-9_.-]{1,160}", reader["operation"])
+            or len({route["step"], route["changedStep"], REREAD, CONTRAST}) != 4):
+        _fail("D13 requires a separate independently pinned read-only Writer")
+    cap = enrolled["focalization"]["maximumClaims"]
+    if (not isinstance(narration, dict) or set(narration) != {"producerNamespace", "requiredCommitments", "forbiddenCommitments"}
+            or narration["producerNamespace"] != enrolled["namespace"]
+            or not all(isinstance(narration[key], list) and narration[key] for key in ("requiredCommitments", "forbiddenCommitments"))
+            or len(narration["requiredCommitments"]) + len(narration["forbiddenCommitments"]) > cap):
+        _fail("D13 requires bounded independently held positive and excluded narrated commitments")
+    for rows in (narration["requiredCommitments"], narration["forbiddenCommitments"]):
+        if not all(isinstance(row, dict) and set(row) == {"claim", "commitment", "speaker"}
+                   and row["commitment"] == "asserted" and row["speaker"] is None
+                   and isinstance(row["claim"], dict) and row["claim"].get("polarity") == "positive"
+                   and row["claim"].get("kind") in {"event", "state", "belief", "causal"} for row in rows):
+            _fail("D13 held-out commitments must name actual typed narrator assertions")
+    if (not any(row["claim"]["kind"] == "event" and row["claim"].get("participants")
+                for row in narration["requiredCommitments"])
+            or not any(row["claim"]["kind"] in {"state", "event"} for row in narration["forbiddenCommitments"])
+            or any(row in narration["forbiddenCommitments"] for row in narration["requiredCommitments"])):
+        _fail("D13 must admit the intended act and independently exclude the unsupported sight implication")
+    steps = [{"id": route["step"], "file": route["producer"], "request": deepcopy(production),
+              "artifacts": [{"id": route["artifact"], "pointer": "/result/artifacts/0", "kind": "inline-codec",
+                             "mediaTypes": [MIME[route["format"]]], "maximumBytes": route["maximumBytes"]}]},
+             {"id": route["changedStep"], "file": route["producer"], "request": deepcopy(changed)},
+             _reader_step(route, production, reader, REREAD), _reader_step(route, production, reader, CONTRAST)]
+    request = {REQUEST: deepcopy(route), "experiments": {"candidate": {"schema": "asterion.native-experiment/1",
+               "immutableReceivers": [route["producer"], reader["file"]], "steps": steps}}}
+    base = "/conventional/" + OUTPUT
+    references = numerical_references("D13")
+    reference = compile_worked_fixture("D13", selectors={key: base + "/" + key for key in references},
+        tolerances={key: 0 for key in references}, export_policy=export_policy, max_input_bytes=max_input_bytes,
+        maximum_elements=5, maximum_checks=5)
+    instruments = reference["independent_measurements"]
+    rules = {
+        "chronology": [("/storyClock/replayedDependenciesVerified", True), ("/storyClock/bridgeClosureMinutes", 960),
+                       ("/flashback/inverseStoryAndDocumentOrderObserved", True), ("/document/textBytes", 1)],
+        "source_grounding": [("/bridgeRejection/actualAttemptRejectionEstablished", True),
+                             ("/unsupportedBeforeRejected", True)],
+        "viewpoint": [("/focalization/storyMinute", 984), ("/focalization/rivalKnowledgeStoryMinute", 988),
+                      ("/focalization/independentlyComparedNativeReadings", 1)],
+        "incremental_contradictions": [("/changedClueNegativeBranch/changedClueMinutes", 978),
+                                       ("/changedClueNegativeBranch/rejectedFirstFerryMinutes", 977),
+                                       ("/changedClueNegativeBranch/unchangedDeadlineMinutes", 995),
+                                       ("/changedClueNegativeBranch/laterDeparture/actualNativeFeasibleAlternative", True)]}
+    for observable, metric in GATES.items():
+        spec = {"schema": "asterion.independent-measurement/1", "metric": metric, "kind": "exact",
+                "maximumLoss": 0, "observationScope": "D13 actual independently observed " + observable}
+        if observable == "disclosure":
+            spec.update(measure="writing-commitments", actual=base + "/independentReading", truth="/" + NARRATION,
+                        maximumElements=route["maximumBytes"], maximumChecks=cap,
+                        semanticObserverNamespace=reader["namespace"], semanticObserverRevision=reader["revision"],
+                        semanticObserverMechanism=reader["mechanism"])
+        else:
+            checks = [{"actual": path, "literal": expected, "relation": "greater-or-equal" if path in {
+                "/document/textBytes", "/focalization/independentlyComparedNativeReadings"} else "equal"}
+                for path, expected in rules[observable]]
+            spec.update(measure="assertions", actual=base, truth="/" + TRUTH,
+                        maximumElements=len(checks), maximumChecks=len(checks), checks=checks)
+        descriptor = {"operation": "evaluation.measure/" + metric, "export_policy": deepcopy(export_policy),
+                      "max_input_bytes": max_input_bytes, "specification": spec}
+        compile_instrument(descriptor)
+        instruments.append(descriptor)
+    policy = {"reader": deepcopy(reader), "export_policy": deepcopy(export_policy), "max_input_bytes": max_input_bytes}
+    return {"request": request, "truth": {TRUTH: deepcopy(enrolled), POLICY: policy,
+            NARRATION: deepcopy(narration), **reference["protectedTruth"]}, "independent_measurements": instruments}
+
+
+def seal_task(compiled, *, identity, independent_group, stratum, annex_clauses, instruments, budget):
+    """Seal the actual reopened signed D13 instrument definitions and route."""
+    from .wp04_instrument_enrollment import seal_trial_request
+
+    if not all(_token(value) for value in (identity, independent_group, stratum)):
+        _fail("D13 seal needs an independent allocated trial identity, cohort and stratum")
+    descriptors = compiled["independent_measurements"]
+    names = {row["specification"]["metric"] for row in descriptors}
+    equations = sorted(names - set(GATES.values()))
+    assignments = {**GATES, **{name: name for name in equations}}
+    if not isinstance(instruments, dict) or set(instruments) != names or set(assignments.values()) != names:
+        _fail("D13 exact signed native evaluator allocation is incomplete")
+    bindings = {key: {"identity": name, "owner": instruments[name].owner,
+                      "revision": instruments[name].revision, "kind": "exact"} for key, name in assignments.items()}
+    request = seal_trial_request(compiled["request"], descriptors, instruments=instruments, bindings=bindings, budget=budget)
+    truth = compiled["truth"]
+    evidence = truth[TRUTH]["evidence"]
+    frozen = {"identity": identity, "evidence": evidence, "independent_group": independent_group,
+              "stratum": stratum, "profile": "E07", "gate": "G09", "fixtures": ["D13"],
+              "observables": list(GATES), "workedObservations": {"D13": dict(WORKED)}, "workedEquations": equations,
+              "annexClauses": list(annex_clauses), "instruments": bindings,
+              "requestDigest": observed_fingerprint(request, budget), "truthDigest": observed_fingerprint(truth, budget)}
+    freeze_route(request, frozen, truth, budget)
+    return frozen, {**{key: frozen[key] for key in ("identity", "evidence", "independent_group", "stratum", "profile")},
+                    "request": request, "truth": truth}
 
 
 def freeze_route(request, frozen, truth, budget):
@@ -125,6 +259,20 @@ def freeze_route(request, frozen, truth, budget):
     binding = {**route, "truth": enrolled, "method": call["operation"], "requestDigest": digest(call)}
     if "changedStep" in route or "changedClue" in enrolled:
         binding["change"] = freeze_changed_clue(route,enrolled,call,steps,budget)
+    if (frozen.get("workedObservations", {}).get("D13")
+            or any(key.startswith("D13/") for key in frozen.get("workedEquations", ()))):
+        from .worked_technical_trials import require_enrollment
+        policy = truth.get(POLICY)
+        if (not isinstance(policy, dict) or set(policy) != {"reader", "export_policy", "max_input_bytes"}
+                or len(steps) != 4 or "change" not in binding or not isinstance(steps[1], dict)):
+            _fail("D13 technical acceptance requires production, changed clue, independent reading and contrast")
+        compiled = compile_route(route=route, enrolled=enrolled, production=call, changed=steps[1].get("request"),
+                                 narration=truth.get(NARRATION), **policy)
+        require_enrollment("D13", compiled, frozen, request, truth, budget)
+        if any(item["owner"] in {enrolled["namespace"], policy["reader"]["namespace"]}
+               for item in frozen["instruments"].values()):
+            _fail("Neither the Writer nor its semantic reader may own the independent measurements")
+        binding.update(technical=True, reader=policy["reader"], readSteps=steps[2:], narration=truth[NARRATION])
     return binding
 
 
@@ -966,6 +1114,77 @@ def flashback_witness(body, truth, budget):
             "independentNaturalLanguageParser":False,"separateRevisionEquivalenceEstablished":False}
 
 
+def _read_actual(state, route, step, literal, budget):
+    """Use the dispatched interpretation, never a reader envelope supplied by the producer."""
+    from .native_experiments import resolve_observed
+    from .ownership import inventory
+    reader = route["reader"]
+    row = state.get("steps", {}).get(step["id"], {})
+    proof, value = row.get("observation", {}), row.get("result")
+    pin = {key: reader[key] for key in ("namespace", "revision")}
+    if (state.get("files", {}).get(reader["file"]) != {**pin, "profile": "E07"}
+            or not isinstance(value, dict) or not isinstance(proof, dict)
+            or any(value.get(key) != reader[key] for key in ("namespace", "revision", "mechanism"))
+            or proof.get("nativeRequestMethod") != "nativeInvoke" or proof.get("actualNativeDispatch") is not True
+            or proof.get("sourceNamespace") != reader["namespace"] or proof.get("sourceRevision") != reader["revision"]
+            or proof.get("nativeOperation") != reader["operation"] or not proof.get("nativeReceipt")
+            or proof["nativeReceipt"] != value.get("receipt")):
+        _fail("D13 independent interpretation lacks its own actual pinned invocation")
+    body = value.get("result")
+    size = sum(inventory(value).values()) + len(literal) * 4
+    with reserved(budget, size * 3 + 4096):
+        budget.charge(work=size)
+        if (not isinstance(body, dict) or body.get("canonicalWrite") is not False
+                or body.get("executedRequestedOperation") is not False
+                or body.get("literalSha256") != sha256(literal.encode("utf-8")).hexdigest()
+                or proof.get("resultDigest") != digest(value)):
+            _fail("D13 retained interpretation substituted its literal, dispatch or read-only scope")
+        receipt = digest(proof["nativeReceipt"])
+    memory = state["steps"][route["step"]]["result"]["result"]["objects"][1]["payload"]["narrativeMemory"]
+    size = sum(inventory((memory, step["request"])).values()) + len(literal) * 4
+    with reserved(budget, size * 5 + 4096):
+        budget.charge(work=size)
+        request = resolve_observed(step["request"], state["steps"], budget)
+        if request["inputs"]["originalText"] != literal or proof.get("requestDigest") != digest(request):
+            _fail("D13 reader did not receive the actual document and the same story world")
+    # The semantic evaluator requires a stable receipt key. The original
+    # complete host receipt remains in the retained native trial.
+    return {**pin, "mechanism": reader["mechanism"], "receipt": receipt, "result": body}
+
+
+def _challenge(observation, route, budget):
+    result = observation["result"]
+    interpretation = result.get("interpretation", {})
+    readings = interpretation.get("readings")
+    scope = route["truth"]["focalization"]
+    if (result.get("status") != "insufficient-compatible-evidence"
+            or interpretation.get("complete") is not True or interpretation.get("compatible") is not False
+            or not isinstance(readings, list) or not 1 <= len(readings) <= scope["maximumReadings"]):
+        _fail("D13 before/sight counterexample has no independently rejected grounded reading")
+    def normalize(claim):
+        if not isinstance(claim, dict):
+            _fail("D13 independent reader returned an untyped claim")
+        item = {key: value for key, value in claim.items() if key != "reference"}
+        if "participants" in item:
+            if not isinstance(item["participants"], list) or not all(_token(v) for v in item["participants"]):
+                _fail("D13 malformed participant scope")
+            item["participants"] = sorted(set(item["participants"]))
+        return digest(item)
+    excluded = {normalize(row["claim"]) for row in route["narration"]["forbiddenCommitments"]}
+    remaining = scope["maximumClaims"]
+    for row in readings:
+        check = row.get("check", {})
+        errors = check.get("counterexamples")
+        if (row.get("supportedInterpretation") is not True or check.get("completeLiteralCoverage") is not True
+                or check.get("compatible") is not False or not isinstance(errors, list) or not 1 <= len(errors) <= remaining):
+            _fail("D13 cannot use a partial, unsupported or ambiguous contrast reading")
+        remaining -= len(errors)
+        budget.charge(work=len(errors))
+        if not any(isinstance(item, dict) and item.get("code") in {"unsupported-native-state", "unsupported-native-event"}
+                   and normalize(item.get("claim")) in excluded for item in errors):
+            _fail("D13 rejection was not the independently excluded sight assertion")
+
+
 def observe_trial(outcome, route, budget):
     state = outcome.native_state
     truth = route["truth"]
@@ -1037,4 +1256,25 @@ def observe_trial(outcome, route, budget):
     if "flashback" in truth:
         with reserved(budget,4096+truth["maximumEvents"]*32):
             observed["flashback"] = flashback_witness(body,truth,budget)
+    if route.get("technical"):
+        before = state.get("receiversBefore")
+        changed = observed["changedClueNegativeBranch"]
+        later = changed.get("laterDeparture")
+        if (not isinstance(before, dict) or set(before) != {route["producer"], route["reader"]["file"]}
+                or before != state.get("receiversAfter")
+                or not isinstance(later, dict) or later.get("actualNativeFeasibleAlternative") is not True
+                or failed_bridge.get("actualAttemptRejectionEstablished") is not True):
+            _fail("D13 needs immutable sources, actual bridge rejection and a feasible independently checked later ferry")
+        actual, contrast = route["readSteps"]
+        reread = _read_actual(state, route, actual, shown["text"], budget)
+        rejected = _read_actual(state, route, contrast, BEFORE, budget)
+        with reserved(budget, 4096 + truth["focalization"]["maximumClaims"] * 512):
+            _challenge(rejected, route, budget)
+        observed.update(engineer_timeline_minutes=clock["engineerTimelineMinutes"],
+                        rival_knowledge_minutes=[observed["focalization"]["rivalKnowledgeStoryMinute"]],
+                        changed_clue_earliest_finish_minutes=[later["retrievalCompleteMinutes"]],
+                        independentReading={"text": shown["text"], "observer": reread},
+                        unsupportedBeforeRejected=True, contrastReceipt=rejected["receipt"])
+        # Positive licensing remains for the separately signed commitments
+        # evaluator. Producing a document or reading it is never its own verdict.
     return observed

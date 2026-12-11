@@ -1149,6 +1149,8 @@ class CompleteProductPlan:
                 worked_coverage[fixture].update(mapping)
             from .d16_original_publication import validate_original_allocation
             validate_original_allocation(task)
+            from .worked_technical_trials import validate_allocation as validate_voice_writing
+            validate_voice_writing(task)
             for name in ("requestDigest", "truthDigest"):
                 value = task.get(name)
                 if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
@@ -1185,8 +1187,9 @@ class CompleteProductPlan:
         validate_d21_plan(tasks)
         from .d26_visual_omission import validate_d26_plan
         validate_d26_plan(tasks)
-        from .d26_domain_omission import validate_domains
+        from .d26_domain_omission import validate_companions, validate_domains
         validate_domains(tasks)
+        validate_companions(tasks)
         validate_frozen_strata(tasks, applicable_strata, plan.get("stratumScope"))
         from .wp08_g17_allocation import validate_g17_plan_tasks
         validate_g17_plan_tasks(tasks, annex_clauses=annex_clauses)

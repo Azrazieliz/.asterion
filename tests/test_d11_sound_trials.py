@@ -5,7 +5,8 @@ import pytest
 
 from asterion.owned.contracts import Budget, OwnedFault, digest
 from asterion.owned.d11_sound_trials import (
-    MODES, TRUTH, DEVELOPMENT_WORKED, compile_route, compile_development, freeze_route, _logical_motif, _measure_return)
+    MODES, TRUTH, GATES, WORKED, PHYSICAL_EQUATIONS, DEVELOPMENT_WORKED, compile_route,
+    compile_development, freeze_route, _logical_motif, _measure_return)
 from asterion.owned.wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
 
 
@@ -16,7 +17,7 @@ def _case():
               "audio":[[float((i%3)-1)/8] for i in range(1024)]}
     enrolled={"evidence":"held-out-sound-original","source":source,
               "stems":{"music":["motif","harmony"],"acoustic":["impulse"]},
-
+              "pluckStem":"motif","impulseStem":"impulse",
               "truePeak":{"phases":[[0,1],[.5,.5]],"ceiling":.98},
               "arrivals":{"referenceSha256":digest(response),"response":response,
                           "windows":[{"startFrame":32,"endFrame":64},{"startFrame":512,"endFrame":544}]}}
@@ -31,9 +32,14 @@ def _case():
 
 def _admission(compiled):
     request = deepcopy(compiled["request"])
-    request[TRIAL_ENROLLMENT_KEY] = {}  # Dispatch verifies the actual live enrolled definitions, not this source fixture.
+    equations={"D11/"+k for k in PHYSICAL_EQUATIONS}
+    bindings={**GATES, **{k:k for k in equations}}
+    request[TRIAL_ENROLLMENT_KEY]={d["specification"]["metric"]:{"descriptorSha256":digest(d)}
+                                   for d in compiled["independent_measurements"]}
     frozen = {"profile":"E05","gate":"G07","evidence":compiled["truth"][TRUTH]["evidence"],
-              "fixtures":["D11"],"instruments":{"measure":{"owner":"independent-once-opened"}}}
+              "fixtures":["D11"],"workedEquations":sorted(equations),"workedObservations":{"D11":WORKED},
+              "instruments":{k:{"identity":v,"kind":"exact","owner":"independent-once-opened"}
+                             for k,v in bindings.items()}}
     return request,frozen
 
 
@@ -50,11 +56,14 @@ def test_d11_frozen_route_connects_original_modes_full_stems_and_independent_wav
     specs={item["specification"]["metric"]:item["specification"] for item in compiled["independent_measurements"]}
     actual=specs["G07/D11/nonmusic_impulses"]
     assert actual["measure"]=="acoustic-arrivals" and actual["actual"].endswith("/acousticArrivalInput")
-    assert "worked" not in compiled["truth"]
+    assert set(compiled["truth"]["worked"]["D11"]) == set(PHYSICAL_EQUATIONS)
+    for field in PHYSICAL_EQUATIONS:
+        assert specs["D11/"+field]["actual"] == "/conventional/d11-independent-sound/"+field
     assert not {"D11/motif_onsets_seconds","D11/inverted_midi_notes"} & set(specs)
 
 
-@pytest.mark.parametrize("defect",("missing-stem","reader-substitution","arrival-substitution","self-rating","supplied-score"))
+@pytest.mark.parametrize("defect",("missing-stem","reader-substitution","arrival-substitution","self-rating",
+                                  "changed-instrument","missing-equation","changed-reference","supplied-score"))
 def test_d11_rejects_altered_scope_before_production(defect):
     compiled=compile_route(**_case())
     request,frozen=_admission(compiled)
@@ -66,7 +75,13 @@ def test_d11_rejects_altered_scope_before_production(defect):
     elif defect=="arrival-substitution":
         truth[TRUTH]["arrivals"]["response"]["audio"][0]=[0.5]
     elif defect=="self-rating":
-        frozen["instruments"]["measure"]["owner"]="sound-owner"
+        frozen["instruments"]["stems"]["owner"]="sound-owner"
+    elif defect=="changed-instrument":
+        request[TRIAL_ENROLLMENT_KEY]["D11/pluck_period_samples"]["descriptorSha256"]="0"*64
+    elif defect=="missing-equation":
+        frozen["workedEquations"].pop()
+    elif defect=="changed-reference":
+        truth["worked"]["D11"]["reflection_seconds"]=[0]
     else:
         request["experiments"]["candidate"]["steps"][0]["request"]["inputs"]["nativeScore"]={"score":"supplied"}
     with pytest.raises(OwnedFault):
@@ -128,3 +143,45 @@ def test_d11_rejects_a_single_inverted_triple_and_undoubled_return():
     score["events"][4]["duration"]["numerator"] = 5
     with pytest.raises(OwnedFault):
         _measure_return(score,head,back,roles,budget)
+
+
+def test_d11_measures_delayed_loop_samples_and_rejects_a_retained_label_over_changed_audio():
+    import math
+    import numpy as np
+    from asterion.owned.d11_physical_sound import _period
+    omega = math.tau*440/48000
+    delay = 48000/440-108.5
+    ratio = math.tan(delay*omega/2)/math.tan(omega/2)
+    a = (1-ratio)/(1+ratio)
+    # A finite impulse attack with three traversals. The reference expresses
+    # the loop as a second-order difference equation, independent of Rust state.
+    attack = np.zeros((1,324))
+    attack[0,0] = 1.
+    signal = attack.copy()
+    for k in range(108,324):
+        tap = lambda j: signal[0,j] if j>=0 else 0.
+        signal[0,k] = .95/2*(a*tap(k-108)+(1+a)*tap(k-109)+tap(k-110))
+        if k>108:
+            signal[0,k] -= a*signal[0,k-1]
+    receipt = {"integerDelay":108,"averagingPhaseSamples":.5,"allpassBypassed":False,"allpass":a,"retention":.95}
+    event = {"amplitude":1.,"kind":"note","frequency_hz":440}
+    assert _period(signal,attack,event,{"retention":.95},receipt) == pytest.approx(48000/440)
+    signal[0,215] += .001
+    with pytest.raises(OwnedFault):
+        _period(signal,attack,event,{"retention":.95},receipt)
+
+
+def test_d11_reopens_a_wall_response_and_refuses_missing_delayed_energy():
+    import math
+    import numpy as np
+    from asterion.owned.d11_physical_sound import _reflection
+    room = {"source":[1.715,2,2],"dimensions":[5,5,5],"receivers":[[2.058,2,2]],
+            "walls":[.5,0,0,0,0,0],"soundSpeed":343,"reflectionOrder":1,"airAbsorption":0}
+    impulse = np.zeros(1024)
+    impulse[56] = 1/(4*math.pi*.343)
+    impulse[536] = .5/(4*math.pi*3.773)
+    windows = _case()["enrolled"]["arrivals"]["windows"]
+    assert _reflection(room,impulse,8,0,windows,Budget(1<<20,1<<20,0)) == pytest.approx(.01)
+    impulse[536] = 0.
+    with pytest.raises(OwnedFault):
+        _reflection(room,impulse,8,0,windows,Budget(1<<20,1<<20,0))

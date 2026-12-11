@@ -203,6 +203,7 @@ class FullProductValidation:
                                              observe as d23_observe, reconcile as d23_reconcile,
                                              admit_fresh_theme_host as d23_admit_theme)
             d23_allocations, d23_observations = {}, {}
+            technical_voice_writing = {"D12": set(), "D13": set()}
             for task in self.task_reader(self.plan.identity):
                 budget.charge(work=1)
                 identity = task.get("identity")
@@ -264,6 +265,9 @@ class FullProductValidation:
                 from .d12_voice_trials import (OUTPUT as D12_OUTPUT, freeze_route as d12_route,
                                                observe_trial as observe_d12, validate_session as validate_d12_session)
                 d12_voice = d12_route(request, frozen, task["truth"], budget)
+                for fixture, technical_route in (("D12", d12_voice), ("D13", d13_writing)):
+                    if technical_route and technical_route.get("technical"):
+                        technical_voice_writing[fixture].add(identity)
                 from .d11_sound_trials import (OUTPUT as D11_OUTPUT, freeze_route as d11_route,
                                                 observe_trial as observe_d11, validate_session as validate_d11_session)
                 d11_sound = d11_route(request, frozen, task["truth"], budget)
@@ -326,6 +330,8 @@ class FullProductValidation:
                 wp04_g02_retained=validate_retained_character_request(request,frozen,task["truth"])
                 from .wp04_g13_learned_qualification import validate_g13_learned_request
                 wp04_g13_learned=validate_g13_learned_request(request,frozen,task["truth"])
+                from .d26_domain_omission import require_companion_request
+                require_companion_request(frozen, wp04_g13_learned)
                 from .wp04_g06_mechanics_qualification import validate_g06_mechanics_request
                 wp04_g06_mechanics=validate_g06_mechanics_request(request,frozen,task["truth"])
                 from .wp04_character_chart_bank_qualification import validate_character_bank
@@ -1099,6 +1105,10 @@ class FullProductValidation:
                             instrument = self.instruments[binding["identity"]]
                             observation = instrument.measure(measurement_task, outputs.get("baseline"), measured_product, budget)
                             require_observation_binding(observation, frozen, binding)
+                            if frozen.get("workedObservations",{}).get("D26",{}).get("heldout_quality")==observable:
+                                from .checkpoint19_worked_fixtures import d26_quality_observed
+                                if not d26_quality_observed(observation, task["truth"]["ProtectedReview"]["policyDigest"]):
+                                    fail("invalid_verifier","D26 quality requires the frozen independent presentation and judgment")
                             if observable in process_observables and observation.get("measurement") != "process-observation":
                                 fail("invalid_verifier", "Offline/resource acceptance must measure the actual protected process, not candidate flags")
                             if previous is not None:
@@ -1159,6 +1169,9 @@ class FullProductValidation:
                     missing_protected[fixture] = missing
                     unverified_protected.update(relevant)
                 protected_rows[fixture] = proven
+            from .worked_technical_trials import reconcile as reconcile_voice_writing
+            reconcile_voice_writing(technical_voice_writing, expected, state["tasks"],
+                                    protected_rows, missing_protected, unverified_protected)
             unverified = unverified_impact | unverified_bootstrap | unverified_d24 | unverified_protected
             rows = ({**row, "complete": False} if identity in unverified else row
                     for identity, row in state["tasks"].items())

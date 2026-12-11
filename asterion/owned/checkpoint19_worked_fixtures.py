@@ -262,6 +262,17 @@ def d25_blind_population_observed(row, intervention):
             and reviewed == measured.get("d25PngBindings") and bool(detail.get("judgmentDigest")))
 
 
+def d26_quality_observed(row, policy=None):
+    if row.get("measurement")!="owner-review" or row.get("metric")!="D26/heldout_quality":
+        return False
+    keys=("candidateDetail","baselineDetail") if row.get("kind")=="empirical" else ("measurementDetail",)
+    details=[row.get(key) for key in keys]
+    return (all(isinstance(item,dict) and item.get("blinded") is True and item.get("judgmentDigest")
+                and item.get("policyDigest") and item.get("criterion") for item in details)
+            and len({item["judgmentDigest"] for item in details})==len(details)
+            and all(item["policyDigest"]==(details[0]["policyDigest"] if policy is None else policy) for item in details))
+
+
 def d27_focal_observed(row):
     detail = row.get("measurementDetail")
     return (row.get("kind") == "exact" and isinstance(detail, dict)
@@ -297,6 +308,8 @@ def require_complete_worked_observations(identity, observations):
             rejected.append({"observation": name, "verdict": "missing-exact-three-carrier-blind-review"})
         elif identity == "D25" and name == "blinded_integration" and not d25_blind_population_observed(row, observations.get("all_subsets_same_seed")):
             rejected.append({"observation": name, "verdict": "missing-exact-three-blinded-png-observations"})
+        elif identity == "D26" and name == "heldout_quality" and not d26_quality_observed(row):
+            rejected.append({"observation":name,"verdict":"missing-authenticated-blinded-held-out-quality"})
         elif identity == "D27" and name == "mandatory_visibility" and not d27_focal_observed(row):
             rejected.append({"observation": name, "verdict": "missing-two-reviewed-theme-focal-realizations"})
         elif row.get("kind") == "exact":

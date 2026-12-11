@@ -566,7 +566,8 @@ def voice_program(namespace, plan, operations):
         ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=branch(compare("eq",requested_locale,const(None)),
             capture,merge(capture,record(locale=requested_locale))))), "/result")),
         ("pronunciationRoute", pronunciation_decode),
-        ("pronunciation", get(call("choose",get(var("pronunciationRoute"),"/decoded"),get(inputs,"/seed"),const(True)),"/value")),
+        ("pronunciationChoice", call("choose",get(var("pronunciationRoute"),"/decoded"),get(inputs,"/seed"),const(True))),
+        ("pronunciation", get(var("pronunciationChoice"),"/value")),
         ("pronunciationAuthority",record(requestedLocale=var("requestedLocale"),effectiveLocale=get(var("pronunciation"),"/language"),
             route=get(var("pronunciationRoute"),"/authority"),fallback=get(var("pronunciationRoute"),"/latticeFallback"),
             sourceRevision=get(var("pronunciationRoute"),"/sourceRevision"))),
@@ -665,6 +666,8 @@ def voice_program(namespace, plan, operations):
             const({"state":"calibrated-instrument-available-not-requested"}))
     values.append(("pitchVerification",pitch_observation))
     retained = record(transcript=var("text"), pronunciation=var("pronunciation"),pronunciationAuthority=var("pronunciationAuthority"),
+        # Preserve actual decoder evidence without interpreting a path cost as a calibrated probability.
+        pronunciationChoice=var("pronunciationChoice"),
         deliveryMode=var("deliveryMode"), score=var("score"), timeline=var("timeline"),
         performance=var("typed_performance"), acousticPerformance=var("performance"), realization=var("realized"), source=var("source"),
         pitchVerification=var("pitchVerification"),seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))

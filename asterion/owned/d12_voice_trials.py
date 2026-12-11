@@ -23,9 +23,10 @@ PCM_DOMAIN = b"ASTERION/D12/independent-voice-pcm24/v1\0"
 PINS = ("namespace", "revision")
 FIELDS = ("producer", "character", "maximumFrames", "maximumAudioBytes")
 RATE = 48000
-GATES = {"notes": "G08/D12/notes", "character_identity_invoked": "G08/D12/character-invocation",
+POLICY = "D12TechnicalPolicy"
+GATES = {"phones": "G08/D12/phones", "notes": "G08/D12/notes", "character_identity_invoked": "G08/D12/character-invocation",
          "receiver_unchanged": "G08/D12/immutable-receiver"}
-WORKED = {"speech_singing": "notes", "native_character_call": "character_identity_invoked",
+WORKED = {"actual_phones_alignment": "phones", "speech_singing": "notes", "native_character_call": "character_identity_invoked",
           "decoded_audio": "character_identity_invoked", "immutable_receiver": "receiver_unchanged"}
 
 
@@ -144,6 +145,9 @@ def compile_route(*, route, enrolled, takes, tolerances, pitch_policy, export_po
 
     _scope(route, enrolled, enrolled.get("evidence") if isinstance(enrolled, dict) else None)
     request = _request(route, enrolled, takes)
+    if (enrolled["phones"] != [{"index": 0, "symbol": "s"}, {"index": 1, "symbol": "iː"}]
+            or any(take["inputs"]["transcript"] != "see the light" for take in takes.values())):
+        fail("The worked branch requires the literal phrase and its initial s and iː, not two arbitrary phones")
     exact = {"selected_phone_duration_seconds", "tract_reflection_coefficient"}
     pitch = {"speech_frequency_endpoints_hz": "speech", "singing_frequency_hz": "singing",
              "singing_period_samples": "singing"}
@@ -163,7 +167,7 @@ def compile_route(*, route, enrolled, takes, tolerances, pitch_policy, export_po
         name = "D12/" + equation
         description = "Independent actual reopened " + mode + " PCM periodicity, not identity or intelligibility"
         if equation == "singing_period_samples":
-            description += "; rates imply periods via the registered exact 48000 samples/s clock"
+            description += "; absolute sample-period error at the independently reopened 48000 samples/s clock"
         row = {"operation": "evaluation.measure/" + name, "export_policy": deepcopy(export_policy),
                "max_input_bytes": max_input_bytes,
                "specification": {"schema": "asterion.independent-measurement/1", "metric": name,
@@ -181,6 +185,7 @@ def compile_route(*, route, enrolled, takes, tolerances, pitch_policy, export_po
             compile_instrument(gate)
             instruments.append(gate)
     for observable, checks in (
+            ("phones", ("/actualVoiceModes/speech/phoneticAlignment", "/actualVoiceModes/singing/phoneticAlignment")),
             ("character_identity_invoked", ("/actualReadOnlyCharacterInvocation",
              "/actualVoiceModes/speech/exactConventionalPlayback", "/actualVoiceModes/singing/exactConventionalPlayback")),
             ("receiver_unchanged", ("/actualReadOnlySourceClosure",))):
@@ -194,7 +199,9 @@ def compile_route(*, route, enrolled, takes, tolerances, pitch_policy, export_po
                           "checks": [{"actual": path, "relation": "equal", "literal": True} for path in checks]}}
         compile_instrument(descriptor)
         instruments.append(descriptor)
-    return {"request": request, "truth": {TRUTH: deepcopy(enrolled), **reference["protectedTruth"]},
+    policy = {"tolerances": deepcopy(tolerances), "pitch_policy": deepcopy(pitch_policy),
+              "export_policy": deepcopy(export_policy), "max_input_bytes": max_input_bytes}
+    return {"request": request, "truth": {TRUTH: deepcopy(enrolled), POLICY: policy, **reference["protectedTruth"]},
             "independent_measurements": instruments}
 
 
@@ -257,7 +264,16 @@ def freeze_route(request, frozen, truth, budget):
     expected = _request(route, enrolled, {step["id"]: step.get("request") for step in steps})
     if any(request.get(key) != expected[key] for key in ("experiments", "outputObservations")):
         fail("D12 sealed native sequence or exact conventional readers were substituted")
-    return {"route": route, "enrolled": enrolled, "steps": steps}
+    technical = (bool(set(frozen.get("workedObservations", {}).get("D12", ())) & set(WORKED))
+                 or any(key.startswith("D12/") for key in frozen.get("workedEquations", ())))
+    if technical:
+        from .worked_technical_trials import require_enrollment
+        policy = truth.get(POLICY)
+        if not isinstance(policy, dict) or set(policy) != {"tolerances", "pitch_policy", "export_policy", "max_input_bytes"}:
+            fail("D12 actual technical trace needs the independently frozen calibration policy")
+        compiled = compile_route(route=route, enrolled=enrolled, takes={s["id"]: s["request"] for s in steps}, **policy)
+        require_enrollment("D12", compiled, frozen, request, truth, budget)
+    return {"route": route, "enrolled": enrolled, "steps": steps, "technical": technical}
 
 
 def validate_session(session, binding):
@@ -297,7 +313,7 @@ def _phone_duration(performance, phones, budget):
     return observed
 
 
-def _tract_reflection(realized, selector, budget):
+def _tract_reflection(realized, selector, budget, *, worked=False):
     state = realized.get("vocalState")
     frames = state.get("frames") if isinstance(state, dict) else None
     if (not isinstance(frames, list) or selector["frame"] >= len(frames)
@@ -312,7 +328,75 @@ def _tract_reflection(realized, selector, budget):
     budget.charge(work=8)
     a, b = areas[left], areas[left + 1]
     scale = max(a, b)
-    return ((b / scale) - (a / scale)) / ((a / scale) + (b / scale))
+    if worked:
+        unit = 10000 if state["areaUnit"] == "m2" else 1
+        if not (math.isclose(a * unit, 3.0) and math.isclose(b * unit, 1.5)):
+            fail("D12 worked left-to-right junction is not the actual 3.0 to 1.5 cm² area pair")
+    return ((a / scale) - (b / scale)) / ((a / scale) + (b / scale))
+
+
+def _alignment(mode, con, perf, realized, enrolled, budget):
+    """Bind literal spans, articulated gestures, acoustic windows and the actual score."""
+    units = perf["units"]
+    if mode == "singing":
+        _phone_duration(perf, enrolled["phones"], budget)
+    pronunciation, selected = con.get("pronunciation"), con.get("pronunciationChoice")
+    trajectory = perf.get("articulatoryTrajectory")
+    timeline = con.get("timeline")
+    if (not isinstance(selected, dict) or selected.get("value") != pronunciation
+            or not isinstance(pronunciation, dict) or perf.get("pronunciation") != pronunciation
+            or not isinstance(pronunciation.get("units"), list) or len(pronunciation["units"]) != 7
+            or not isinstance(timeline, dict) or perf.get("nativeTimeline") != timeline
+            or not isinstance(trajectory, dict) or trajectory.get("schema") != "asterion.articulatory-trajectory/1"
+            or trajectory.get("sampleRate") != RATE or trajectory.get("sampleCount") != perf["sampleCount"]
+            or not trajectory.get("frames") or not perf.get("pitch") or not perf.get("effort")
+            or not perf.get("register") or len(units) != 7):
+        fail("D12 requires the actual selected pronunciation, articulated gestures and timed K01 controls")
+    words = ((0, 3), (0, 3), (4, 7), (4, 7), (8, 13), (8, 13), (8, 13))
+    for index, symbol in enumerate(("s", "iː", "ð", "ə", "l", "aɪ", "t")):
+        budget.charge(work=1)
+        row, selected_unit = units[index], pronunciation["units"][index]
+        a, b = words[index]
+        if (not isinstance(selected_unit, dict) or row.get("phonologicalUnit") != index
+                or row.get("symbol") != symbol or row.get("phone") != selected_unit.get("phone")
+                or type(selected_unit.get("start")) is not int or type(selected_unit.get("end")) is not int
+                or row.get("literalSpan") != [selected_unit["start"], selected_unit["end"]]
+                or not a <= selected_unit["start"] < selected_unit["end"] <= b):
+            fail("D12 selected IPA sequence is absent or not aligned to its actual literal words")
+    windows = enrolled["pitch"][mode]["windows"]
+    if mode == "speech":
+        if any(not units[1]["startSample"] <= w["startFrame"] < w["endFrame"] <= units[1]["endSample"] for w in windows):
+            fail("D12 speech endpoints are not independently measured within the actual long vowel")
+        turbulence = False
+        for frame in realized["vocalState"]["frames"]:
+            budget.charge(work=1)
+            if (isinstance(frame, dict) and type(frame.get("sample")) is int
+                    and units[0]["startSample"] <= frame["sample"] < units[0]["endSample"]
+                    and isinstance(frame.get("noise"), dict) and _number(frame["noise"].get("amplitude"))
+                    and frame["noise"]["amplitude"] > 0):
+                turbulence = True
+                break
+        if not turbulence:
+            fail("D12 speech s lacks actual articulatory constriction noise")
+    else:
+        segments = timeline.get("segments")
+        if not isinstance(segments, list) or not 1 <= len(segments) <= perf["sampleCount"]:
+            fail("D12 singing needs an actual bounded timeline")
+        budget.charge(work=len(segments))
+        held = [row for row in segments if isinstance(row, dict) and row.get("phone_index") == 5]
+        if (len(held) != 2 or held[0].get("note") == held[1].get("note")
+                or held[0].get("start_sample") != units[5]["startSample"]
+                or held[0].get("end_sample") != held[1].get("start_sample")
+                or held[1].get("end_sample") != units[5]["endSample"]
+                or units[5]["endSample"] != units[6]["startSample"] or units[6]["endSample"] != perf["sampleCount"]):
+            fail("D12 must preserve the sung nucleus across notes and release t after it")
+        for note, window in zip(held, windows, strict=True):
+            if (note.get("frequency_hz") != window["frequencyHz"] or not note.get("note")
+                    or type(note.get("start_sample")) is not int or type(note.get("end_sample")) is not int
+                    or not note["start_sample"] <= window["startFrame"] < window["endFrame"] <= note["end_sample"]):
+                fail("D12 sung acoustic windows do not cover the actual A4 and C5 nucleus segments")
+    return {"phoneticAlignment": True, "units": units, "selectedPronunciationEvidence":
+            {key: value for key, value in selected.items() if key != "value"}}
 
 
 def observe_trial(outcome, records, binding, budget):
@@ -376,7 +460,7 @@ def observe_trial(outcome, records, binding, budget):
             fail("D12 native take lost its bound actual Character performance, delivery mode or clock")
         if mode == "speech":
             durations = _phone_duration(perf, enrolled["phones"], budget)
-            reflection = _tract_reflection(realized, enrolled["tract"], budget)
+            reflection = _tract_reflection(realized, enrolled["tract"], budget, worked=binding.get("technical"))
         frames = perf["sampleCount"]
         if any(row["endFrame"] > frames for row in enrolled["pitch"][mode]["windows"]):
             fail("D12 actual take does not span the independently annotated pitch windows")
@@ -407,6 +491,8 @@ def observe_trial(outcome, records, binding, budget):
             fail("D12 independently decoded WAV and FLAC differ from the actual native Character waveform")
         reports[mode] = {"sampleRate": RATE, "sampleCount": frames, "pcm24Sha256": pcm["wav"],
                          "characterOperation": identity, "exactConventionalPlayback": True}
+        if binding.get("technical"):
+            reports[mode].update(_alignment(mode, con, perf, realized, enrolled, budget))
     return {"schema": "asterion.d12-independent-voice/1", "actualVoiceModes": reports,
             "selected_phone_duration_seconds": durations, "tract_reflection_coefficient": [reflection],
             "actualReadOnlyCharacterInvocation": True, "actualReadOnlySourceClosure": True,

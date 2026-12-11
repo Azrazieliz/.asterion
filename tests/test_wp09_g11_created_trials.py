@@ -79,6 +79,47 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
         with self.assertRaises(OwnedFault):
             frozen_route(request, frozen, truth=truth)
 
+    def test_g13_uses_real_creator_and_does_not_receive_g11_credit(self):
+        from asterion.owned.d26_domain_omission import CREATED, allocation, technical_measurement
+        request, _ = self.fixture()
+        metric = technical_measurement("E07", creator=True, export_policy={}, max_input_bytes=4096)
+        frozen = {"gate":"G13","profile":"E07","fixtures":["D26"],"observables":[CREATED],
+            "workedObservations":{"D26":{CREATED:CREATED}},"instruments":{
+                CREATED:{"identity":metric["specification"]["metric"],"kind":"exact"}}}
+        self.assertEqual(allocation(frozen), CREATED)
+        self.assertEqual(frozen_route(request, frozen)["clean"], "write")
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, {**frozen,"constructionMode":"original"})
+        request["experiments"]["candidate"]["steps"].pop()
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, frozen)
+
+    def test_g13_requires_both_ordinary_spatial_readers_and_independent_review(self):
+        from asterion.owned.d26_domain_omission import CREATED, validate_companions, require_companion_request
+        from asterion.owned.wp04_g13_learned_qualification import _metric, _observables
+        from asterion.owned.checkpoint19_worked_fixtures import d26_quality_observed
+        rows=[{"gate":"G13","profile":"E07","fixtures":["D26"],"observables":[CREATED],
+            "workedObservations":{"D26":{CREATED:CREATED}},
+            "instruments":{CREATED:{"identity":"D26/"+CREATED,"kind":"exact"}}}]
+        for profile in ("E03","E04"):
+            scope={"profile":profile,"sources":{}}
+            dimensions=_observables(scope)
+            row={"profile":profile,"gate":"G13","fixtures":[],"observables":list(dimensions),
+                 "instruments":{key:{"identity":_metric(scope,key),"kind":"exact"} for key in dimensions}}
+            rows.append(row)
+            with self.assertRaises(OwnedFault):
+                require_companion_request(row, None)
+        validate_companions(rows)
+        with self.assertRaises(OwnedFault):
+            validate_companions(rows[:-1])
+        detail={"judgmentDigest":"j","policyDigest":"p","criterion":"composition","blinded":True}
+        report={"metric":"D26/heldout_quality","kind":"empirical","measurement":"owner-review",
+                "candidateDetail":detail,"baselineDetail":detail}
+        self.assertFalse(d26_quality_observed(report))
+        report["baselineDetail"]={**detail,"judgmentDigest":"b"}
+        self.assertTrue(d26_quality_observed(report,"p"))
+        self.assertFalse(d26_quality_observed(report,"other-policy"))
+
     def test_exact_writer_construction_scope_has_no_empirical_verdict(self):
         request, frozen = self.fixture()
         route = frozen_route(request, frozen)

@@ -30,6 +30,8 @@ DEVELOPMENT = "d11OriginalDevelopment"
 DEVELOPMENT_GATES = {"complete_form": "G07/D11/motif_development"}
 DEVELOPMENT_WORKED = {"motif_development": "complete_form"}
 DEVELOPMENT_EQUATIONS = ("motif_onsets_seconds", "inverted_midi_notes")
+PHYSICAL = "d11PhysicalScope"
+PHYSICAL_EQUATIONS = ("pluck_period_samples","knock_first_sample","reflection_seconds")
 DOMAIN = b"ASTERION/D11/independent-sound-pcm24/v1\0"
 ROOT = "/conventional/" + OUTPUT
 
@@ -88,7 +90,7 @@ def _validate(route, enrolled, evidence):
             or route["maximumChannels"] > 8):
         fail("D11 requires the actual E05 producer and bounded conventional Sound scope")
     if (not isinstance(enrolled, dict) or set(enrolled) !=
-            {"evidence", "source", "stems", "impulseStem", "truePeak", "arrivals"}
+            {"evidence", "source", "stems", "impulseStem", "pluckStem", "truePeak", "arrivals"}
             or not _token(evidence) or enrolled["evidence"] != evidence):
         fail("D11 needs its independently frozen audible and score scope")
     source = enrolled["source"]
@@ -99,7 +101,8 @@ def _validate(route, enrolled, evidence):
     if (not isinstance(stems, dict) or set(stems) != set(MODES)
             or any(not isinstance(rows, list) or not 1 <= len(rows) <= 64
                    or any(not _token(i) for i in rows) or len(set(rows)) != len(rows) for rows in stems.values())
-            or len(stems["music"]) < 2 or enrolled["impulseStem"] not in stems["acoustic"]):
+            or len(stems["music"]) < 2 or enrolled["pluckStem"] not in stems["music"]
+            or enrolled["impulseStem"] not in stems["acoustic"]):
         fail("D11 independently enrolls all musical stems and a distinct actual nonmusic impulse stem")
     peak = enrolled["truePeak"]
     if (not isinstance(peak, dict) or set(peak) != {"phases", "ceiling"}
@@ -143,8 +146,8 @@ def _request(route, enrolled, takes):
                 or inputs.get("revision") != call["revision"] or inputs.get("seed") != call["seed"]
                 or not isinstance(inputs.get("instruction"), str) or not inputs["instruction"].strip()
                 or inputs.get("soundMode") != mode or any(inputs.get(k) is not None
-                    for k in ("nativeScore", "producer", "voiceProvider", "referenceRole", "referenceWindow"))
-                or any(inputs.get(k) not in (None, {}, []) for k in ("nativeInputs", "voiceLyrics"))):
+                     for k in ("nativeScore", "producer", "voiceProvider", "selection", "referenceRole", "referenceWindow"))
+                or any(inputs.get(k) not in (None, {}, []) for k in ("nativeInputs", "voiceLyrics", "processing"))):
             fail("D11 ordinary standalone Sound must originate the actual score and nonmusic source, not ingest a supplied solution")
         steps.append({"id": mode, "file": route["producer"], "request": deepcopy(call),
                       "artifacts": _artifact_roster(mode, route, enrolled)})
@@ -171,7 +174,14 @@ def compile_route(*, route, enrolled, takes, tolerances, arrival_policy, export_
     if (direct["startFrame"] < lag or direct["endFrame"] + lag > reflected["startFrame"] - lag
             or reflected["endFrame"] + lag > route["maximumFrames"]):
         fail("D11 calibrated arrival search has overlapping or unbounded independent windows")
-    descriptors = []
+    from .checkpoint19_worked_fixtures import compile_worked_fixture
+    request[PHYSICAL] = {"policy":deepcopy(export_policy), "bytes":max_input_bytes,
+                         "tolerances":deepcopy(tolerances), "arrivalPolicy":deepcopy(arrival_policy)}
+    reference = compile_worked_fixture("D11", equations=PHYSICAL_EQUATIONS,
+        selectors={key:ROOT+"/"+key for key in PHYSICAL_EQUATIONS},
+        tolerances={"pluck_period_samples":1e-7,"knock_first_sample":1e-10,"reflection_seconds":1e-10},
+        export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=1,maximum_checks=1)
+    descriptors = list(reference["independent_measurements"])
     for observable, checks in (
             ("complete_form", [{"actual": "/actualNativeScoreAndForm", "relation": "equal", "literal": True}]),
             ("stems", [{"actual": "/allActualStemsAndMastersMatch", "relation": "equal", "literal": True}]),
@@ -197,7 +207,7 @@ def compile_route(*, route, enrolled, takes, tolerances, arrival_policy, export_
             **arrival_policy}}
     compile_instrument(acoustic)
     descriptors.append(acoustic)
-    return {"request": request, "truth": {TRUTH: deepcopy(enrolled)},
+    return {"request": request, "truth": {TRUTH: deepcopy(enrolled), **reference["protectedTruth"]},
             "independent_measurements": descriptors}
 
 
@@ -233,14 +243,16 @@ def freeze_route(request, frozen, truth, budget):
     from .wp04_instrument_enrollment import TRIAL_ENROLLMENT_KEY
     route, enrolled = request.get(REQUEST), truth.get(TRUTH)
     if "D11" not in frozen.get("fixtures", ()):
-        if DEVELOPMENT in request or route is not None or enrolled is not None:
+        if DEVELOPMENT in request or PHYSICAL in request or route is not None or enrolled is not None:
             fail("An unrelated trial cannot borrow a D11 independent Sound route")
         return None
     if (DEVELOPMENT in request or "motif_development" in frozen.get("workedObservations", {}).get("D11", {})
             or set(frozen.get("workedEquations", ())) & {"D11/" + k for k in DEVELOPMENT_EQUATIONS}):
         return _freeze_development(request, frozen, truth, budget)
-    if route is None and enrolled is None and not (
-            set(frozen.get("workedObservations", {}).get("D11", ())) & set(WORKED)):
+    equations = {"D11/" + k for k in PHYSICAL_EQUATIONS}
+    if route is None and enrolled is None and PHYSICAL not in request and not (
+            set(frozen.get("workedObservations", {}).get("D11", ())) & set(WORKED)
+            or set(frozen.get("workedEquations", ())) & equations):
         return None
     if (frozen.get("gate") != "G07" or frozen.get("profile") != "E05"
             or not isinstance(request.get(TRIAL_ENROLLMENT_KEY), dict)):
@@ -258,9 +270,24 @@ def freeze_route(request, frozen, truth, budget):
     arrivals = enrolled["arrivals"]
     if observed_fingerprint(arrivals["response"], budget) != arrivals["referenceSha256"]:
         fail("D11 independently retained acoustic reference no longer matches its frozen PCM identity")
-    expected = _request(route, enrolled, {step["id"]: step.get("request") for step in steps})
-    if any(request.get(key) != expected[key] for key in ("experiments", "outputObservations")):
-        fail("D11 sealed exact production sequence or independently enrolled output readers were substituted")
+    scope = request.get(PHYSICAL)
+    bindings = {**GATES, **{k:k for k in equations}}
+    proofs = request[TRIAL_ENROLLMENT_KEY]
+    if (not isinstance(scope,dict) or set(scope) != {"policy","bytes","tolerances","arrivalPolicy"}
+            or frozen.get("fixtures") != ["D11"] or frozen.get("workedObservations") != {"D11":WORKED}
+            or set(frozen.get("workedEquations",())) != equations or set(frozen["instruments"]) != set(bindings)
+            or set(proofs) != set(bindings.values())):
+        fail("D11 physical equations require the actual standalone signed producer and all independent measurements")
+    expected = compile_route(route=route,enrolled=enrolled,takes={step["id"]:step.get("request") for step in steps},
+        export_policy=scope["policy"],max_input_bytes=scope["bytes"],tolerances=scope["tolerances"],
+        arrival_policy=scope["arrivalPolicy"])
+    if (any(request.get(k) != value for k,value in expected["request"].items())
+            or observed_fingerprint(truth,budget) != observed_fingerprint(expected["truth"],budget)
+            or any(frozen["instruments"][k].get("identity") != v or frozen["instruments"][k].get("kind") != "exact"
+                   for k,v in bindings.items())
+            or any(proofs[d["specification"]["metric"]].get("descriptorSha256") != observed_fingerprint(d,budget)
+                   for d in expected["independent_measurements"])):
+        fail("D11 physical selectors, equations, arrival policy or actual producer sequence were substituted")
     return {"route": route, "enrolled": enrolled, "steps": steps}
 
 
@@ -338,7 +365,8 @@ def observe_trial(outcome, records, binding, budget):
             or closure.get("materialized") is not True or closure.get("authority") != "authorized-for-observation"
             or not _pin(closure.get("closureDigest")) or not _pin(closure.get("signedManifestChunk"))):
         fail("D11 actual independently reopened Sound closure was changed or substituted")
-    actual, peaks, acoustic = {}, {}, None
+    from .d11_physical_sound import measure_source
+    actual, peaks, acoustic, physical = {}, {}, None, {}
     for step in binding["steps"]:
         mode, call = step["id"], step["request"]
         envelope = state.get("steps", {}).get(mode, {})
@@ -408,6 +436,11 @@ def observe_trial(outcome, records, binding, budget):
                     or decoded["frames"] > frames
                     or _signal_digest(stem.get("signal"), decoded["frames"], decoded["channels"], gain, budget) != measured):
                 fail("D11 independently reopened stem differs from the exact authored same-origin PCM and native gain")
+            if name == enrolled["pluckStem" if mode == "music" else "impulseStem"]:
+                if (decoded.get("samplePeak") or 0) <= 0:
+                    fail("D11 physical source did not survive independently decoded stem playback")
+                physical.update(measure_source(mode,score,score["sources"][i],stem,clock["formSamples"],
+                                               route,enrolled["arrivals"]["windows"],budget))
             if mode == "acoustic" and name == enrolled["impulseStem"]:
                 native_source = stem.get("nativeSource")
                 if (not isinstance(native_source, dict) or not isinstance(native_source.get("physicalConstruction"), dict)
@@ -416,11 +449,11 @@ def observe_trial(outcome, records, binding, budget):
                     fail("D11 actual reopened impulse must originate in the selected native nonmusic construction")
                 acoustic = {"response": decoded}
         actual[mode] = {"masterPcm24Sha256": master, "actualSameOriginStemCount": len(names), **clock}
-    if acoustic is None:
-        fail("D11 requires an independently reopened actual nonmusic impulse response")
+    if acoustic is None or set(physical) != set(PHYSICAL_EQUATIONS):
+        fail("D11 requires independently reopened plucked and nonmusical source responses")
     return {"schema": "asterion.d11-independent-sound/1", "actualNativeScoreAndForm": True,
             "allActualStemsAndMastersMatch": True, "actualModes": actual, "measuredTruePeak": peaks,
-            "acousticArrivalInput": acoustic,
+            "acousticArrivalInput": acoustic, **physical,
             "perceptualNoveltyOrQualityEstablished": False}
 
 
@@ -486,7 +519,7 @@ def _freeze_development(request, frozen, truth, budget):
     bindings = {**DEVELOPMENT_GATES, **{k:k for k in equations}}
     if (not isinstance(case, dict) or set(case) != {"route","policy","bytes"} or not isinstance(proofs,dict)
             or frozen["profile"] != "K05" or frozen["gate"] != "G07" or frozen["fixtures"] != ["D11"]
-            or request.get("processTrials") or REQUEST in request
+            or request.get("processTrials") or REQUEST in request or PHYSICAL in request
             or frozen.get("workedObservations") != {"D11":DEVELOPMENT_WORKED}
             or set(frozen.get("workedEquations",())) != equations or set(frozen["instruments"]) != set(bindings)
             or set(proofs) != set(bindings.values())):

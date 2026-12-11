@@ -8134,7 +8134,9 @@
         "native/src/owned_signal.rs",
         "native/src/owned_signal_graph.rs",
         "asterion/owned/d11_sound_trials.py",
-        "asterion/owned/d04_artist_trials.py"
+        "asterion/owned/d04_artist_trials.py",
+        "native/src/owned_acoustics.rs",
+        "native/src/neutral_view/music.rs"
       ],
       "future_tests": [
         "native/tests/checkpoint19_tasks.rs",
@@ -8144,7 +8146,7 @@
         "tests/test_native_long_sound.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": "The six-note actual retained and decoded opening/inverted return, at the original and doubled clocks, is now source-bound. Finish actual pluck/knock/reflected-path independent equation binding before marking full D11 complete.",
+      "omissions": "Exact motif and physical acoustic routes are present. Complete source disposition still awaits ordinary independent E05 harmony and immutable enrollment readback.",
       "key": "D11@589",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8156,17 +8158,18 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Playable music, acoustics and real sound studies",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D11)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/sound_native.py",
+          "native/src/owned_acoustics.rs",
+          "asterion/owned/d11_sound_trials.py",
+          "native/src/neutral_view/music.rs"
         ],
+        "conclusion": "One owned E05 creates music and nonmusical effects under real event, source, resonance, room, direct/reflected path and phase constraints, returning independent playable native mixes/stems. Actual generated played score retains original and developed return; acoustic output is not a canned clip.",
+        "verification": "D11 exact real device-independent playback bytes, matched aligned independently reopened masters and stems with exact actual physical measurements, D04 artist source, D26 actual Sound closure and separate independent listening. No empirical judgement executed.",
         "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "runtime_verified": false
       }
     },
     {
@@ -8214,7 +8217,10 @@
         "native/src/neutral_view.rs",
         "native/src/neutral_view/music.rs",
         "native/src/neutral_view/studies.rs",
-        "tests/test_native_study_music.py"
+        "tests/test_native_study_music.py",
+        "asterion/owned/d12_voice_trials.py",
+        "asterion/owned/g11_clean_voice.py",
+        "native/src/native_independent_audio.rs"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
@@ -8222,9 +8228,7 @@
         "tests/test_native_vocal_fit.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "Exact technical trace is complete. Separately observed calibrated speaker identity must still be bound to actual generated retained WAV under its own signed proof.",
       "key": "D12@593",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8237,24 +8241,25 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Character-owned vocal identity and actual voice",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D12)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/d12_voice_trials.py",
+          "asterion/owned/g11_clean_voice.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/native_independent_audio.rs"
         ],
+        "conclusion": "Actual file-owned Speech/Singing executes independently or consumes a signed explicitly invoked K01 vocal mechanism, with exact identity and language/score scope and unchanged receiver. Native playback is linked to actual phonemes, notes and corresponding observed periods, separately governed owner voice and intelligibility cases.",
+        "verification": "D12 exact ordinary speech/singing and distinct PCM/phones observations, held-out protected voice judgment, D26 actual owned voice graph and K01 body dependent source, D29 foreground controls. No trained expressive voice quality evidence.",
         "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "runtime_verified": false
       }
     },
     {
       "id": "D13",
       "requirement": "Writing with semantic, temporal and narrative continuity",
       "source_line": 597,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_native_fit.py",
@@ -8298,15 +8303,16 @@
         "native/src/operative/text.rs",
         "native/src/owned_codec.rs",
         "native/src/owned_document_codec.rs",
-        "tests/test_native_document_output.py"
+        "tests/test_native_document_output.py",
+        "asterion/owned/d13_writing_trials.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/g11_clean_writing.py"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
         "tests/test_owned_conformance.py"
       ],
-      "omissions": [
-        "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
-      ],
+      "omissions": "No scoped source omission; independently enrolled real competence, device, outputs and quality remain unexecuted.",
       "key": "D13@597",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -8318,17 +8324,18 @@
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
-        "method": "static actual measurement/compiler/reducer trace",
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Long-form authored knowledge and retained reading",
         "entrypoints": [
-          "asterion/owned/checkpoint19_worked_fixtures.py::numerical_references(D13)",
-          "asterion/owned/checkpoint19_worked_fixtures.py::compile_worked_fixture",
-          "asterion/owned/package.py::OwnedNeutralMaterializer",
-          "asterion/owned/conformance.py::CompleteProductPlan",
-          "asterion/owned/full_product_validation.py::FullProductValidation"
+          "asterion/owned/d13_writing_trials.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/g11_clean_writing.py"
         ],
-        "source_complete": false,
-        "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "conclusion": "An owned long-form executable connects actual learned sequence generation with native semantics, chronology, causal/narrative role models, permissions, scoped beliefs, editor repair and independently reopened document formats. Reading and evolved text are distinct actual producer outputs; self-report is not semantic proof.",
+        "verification": "D13 exact signed chronology, contradictory state, late non-destructive clue change, independently reopened text and separate reading; D26 actual learned long-form weights and held-out output; D29 contextual structure. Actual artistic prose quality is not claimed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -13327,9 +13334,13 @@
         "native/src/knowledge_native.rs",
         "native/src/native_action_forms.rs",
         "native/src/neutral_view.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/d12_voice_trials.py",
+        "asterion/owned/g11_clean_voice.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/native_independent_audio.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-13",
@@ -13338,18 +13349,18 @@
         "C19-RESUME-39"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "voice_native.voice_program -> owned linguistic/phonetic score, singing alignment/performance, direct native Character vocal identity and voicing -> acoustic generation/excitation -> independently aligned/transcribed observation -> WAV/FLAC. Character vocal acquisition now binds actual attributed recording bytes and disjoint source groups.",
-        "conclusion": "Broader grammar/coarticulation/multilingual acquisition mechanisms and native phoneme/note/pitch aligned comparison detail need complete clause reconciliation; independent identity/expression/intelligibility/register quality is deferred to authorized acquisition/evaluation. Pending individual derivative clause audits: K01.4@733.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "K01.4@733",
-          "E06.1@755"
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Character-owned vocal identity and actual voice",
+        "entrypoints": [
+          "asterion/owned/d12_voice_trials.py",
+          "asterion/owned/g11_clean_voice.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/native_independent_audio.rs"
         ],
-        "pending_dependent_clause_audits": [],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
-        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations."
+        "conclusion": "Actual file-owned Speech/Singing executes independently or consumes a signed explicitly invoked K01 vocal mechanism, with exact identity and language/score scope and unchanged receiver. Native playback is linked to actual phonemes, notes and corresponding observed periods, separately governed owner voice and intelligibility cases.",
+        "verification": "D12 exact ordinary speech/singing and distinct PCM/phones observations, held-out protected voice judgment, D26 actual owned voice graph and K01 body dependent source, D29 foreground controls. No trained expressive voice quality evidence.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -13374,9 +13385,13 @@
         "native/src/native_action_tasks.rs",
         "native/src/native_tasks.rs",
         "native/src/operative/tasks.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/d13_writing_trials.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/g11_clean_writing.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-05",
@@ -13384,17 +13399,18 @@
         "C19-RESUME-41"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.text_program/discourse_native.discourse_program -> narrative_native/semantic_native/document_revision_native causal plan, independently acquired parse-back, repair and literal protected-span preservation; document_continuation_native durable plan/passages -> document_exports.selected_export -> native TXT/Markdown/DOCX with actual document structure.; ExecutableNativeConstructor -> owned graph/parameter acquisition and package closures -> native kernels -> all nine domain controllers; native per-K fitters -> full-file compiler",
-        "conclusion": "Conventional document output is connected. Broad grammar/morphology acquisition and linguistic/literary reasoning competence, long-source structural revision and full native text selection/revision/alternative comparison interfaces remain. Finite synchronous grammar is optional, not the general intelligence ceiling. Actual substantial owned learned/nonlearned paths exist. Complete all remaining domain acquisition/reasoning/production mechanisms and independent quality/coverage acceptance; initial seeds and finite grammars are not the ceiling.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "E07.1@756",
-          "R01@762",
-          "R01@891"
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Long-form authored knowledge and retained reading",
+        "entrypoints": [
+          "asterion/owned/d13_writing_trials.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/g11_clean_writing.py"
         ],
-        "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap."
+        "conclusion": "An owned long-form executable connects actual learned sequence generation with native semantics, chronology, causal/narrative role models, permissions, scoped beliefs, editor repair and independently reopened document formats. Reading and evolved text are distinct actual producer outputs; self-report is not semantic proof.",
+        "verification": "D13 exact signed chronology, contradictory state, late non-destructive clue change, independently reopened text and separate reading; D26 actual learned long-form weights and held-out output; D29 contextual structure. Actual artistic prose quality is not claimed.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -18970,9 +18986,12 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
-        "native/src/neutral_view.rs"
+        "native/src/neutral_view.rs",
+        "asterion/owned/d04_artist_trials.py",
+        "asterion/owned/d11_sound_trials.py",
+        "native/src/neutral_view/music.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -18981,14 +19000,18 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "individual Annex clause static connected source inspection",
-        "entrypoint_trace": "compile_form/compile_sequence/motif_transform_functions/compile_whole_form_search -> original Artist-specific score -> exact clocks and novelty checks -> direct Sound consumption.",
-        "conclusion": "Actual original Artist-scoped composition exists; observation-to-original-evidence grounding remains incomplete.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "K05.1@743"
-        ]
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Artist expressive mechanism",
+        "entrypoints": [
+          "asterion/knowledge_music.py",
+          "asterion/owned/d04_artist_trials.py",
+          "asterion/owned/d11_sound_trials.py",
+          "native/src/neutral_view/music.rs"
+        ],
+        "conclusion": "K05 owns characteristic rhythmic, harmonic, developmental and phrasing operations, does not store a mandatory produced composition, and directly auditions new authored score, matching retained harmonic source and editable controls. Studies, Grammar and Variation are distinct actual scoped playback and notation.",
+        "verification": "D04 originated unfamiliar audition, bounded actual late displacement and independently observed WAV/FLAC, D11 independently observed motif development and support voices; D29 exact Artist study/control. Actual artistic identity likeness is a separately bound listening judgment.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -19005,9 +19028,12 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
-        "native/src/neutral_view.rs"
+        "native/src/neutral_view.rs",
+        "asterion/owned/d04_artist_trials.py",
+        "asterion/owned/d11_sound_trials.py",
+        "native/src/neutral_view/music.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -19016,14 +19042,18 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "individual Annex clause static connected source inspection",
-        "entrypoint_trace": "native symbolic Artist fitting -> arrangement/articulation/signal chains -> actual owned score/acoustic synthesis -> independent audio resources.",
-        "conclusion": "Native symbolic fitting exists; complete acoustic/modal/mix acquisition and independent original-evidence grounding remain incomplete.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "K05.2@744"
-        ]
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Artist expressive mechanism",
+        "entrypoints": [
+          "asterion/knowledge_music.py",
+          "asterion/owned/d04_artist_trials.py",
+          "asterion/owned/d11_sound_trials.py",
+          "native/src/neutral_view/music.rs"
+        ],
+        "conclusion": "K05 owns characteristic rhythmic, harmonic, developmental and phrasing operations, does not store a mandatory produced composition, and directly auditions new authored score, matching retained harmonic source and editable controls. Studies, Grammar and Variation are distinct actual scoped playback and notation.",
+        "verification": "D04 originated unfamiliar audition, bounded actual late displacement and independently observed WAV/FLAC, D11 independently observed motif development and support voices; D29 exact Artist study/control. Actual artistic identity likeness is a separately bound listening judgment.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -19048,9 +19078,11 @@
         "native/src/neutral_view.rs",
         "native/src/neutral_view/music.rs",
         "native/src/neutral_view/studies.rs",
-        "tests/test_native_study_music.py"
+        "tests/test_native_study_music.py",
+        "asterion/owned/d04_artist_trials.py",
+        "asterion/owned/d11_sound_trials.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -19060,14 +19092,18 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "individual Annex clause static connected source inspection",
-        "entrypoint_trace": "Native study cards resolve actual paired/example objects; native musical event chart resolves actual score clock and selected event; retained independent stems switch at established time origin; declared paired audio alignment supports matched listening; actual native selection is re-read for owned deterministic conversation.",
-        "conclusion": "Study-resource dispatch, score-event selection, isolated component listening and declared matched-audio comparisons are now connected. Richer phrase/harmony/lyric and acoustic representations, plus full native/web comparison parity, remain incomplete.",
-        "source_complete": false,
-        "runtime_verified": false,
-        "dependent_requirement_keys": [
-          "K05.2@744"
-        ]
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Artist expressive mechanism",
+        "entrypoints": [
+          "asterion/knowledge_music.py",
+          "asterion/owned/d04_artist_trials.py",
+          "asterion/owned/d11_sound_trials.py",
+          "native/src/neutral_view/music.rs"
+        ],
+        "conclusion": "K05 owns characteristic rhythmic, harmonic, developmental and phrasing operations, does not store a mandatory produced composition, and directly auditions new authored score, matching retained harmonic source and editable controls. Studies, Grammar and Variation are distinct actual scoped playback and notation.",
+        "verification": "D04 originated unfamiliar audition, bounded actual late displacement and independently observed WAV/FLAC, D11 independently observed motif development and support voices; D29 exact Artist study/control. Actual artistic identity likeness is a separately bound listening judgment.",
+        "source_complete": true,
+        "runtime_verified": false
       }
     },
     {
@@ -20459,9 +20495,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/sound_native.py",
+        "native/src/owned_acoustics.rs",
+        "asterion/owned/d11_sound_trials.py",
+        "native/src/neutral_view/music.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20471,10 +20511,17 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "sound_native.sound_program and sound_continuation_native.sound_task_program -> owned global form/recurrence -> direct Artist and optional Voice operations -> actual window-conditioned synthesis and causal graph state -> task-fenced float64 blocks -> common-gain complete WAV/FLAC/stem encode and typed historical playback/export buffers.",
-        "conclusion": "Broad musical/acoustic competence, conditional-feedback graph stability classes and development parity beyond graph1, resumable final encoding inside the bounded pass, and full native notation/arrangement/spectrum/isolated comparison interfaces remain.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Playable music, acoustics and real sound studies",
+        "entrypoints": [
+          "asterion/owned/sound_native.py",
+          "native/src/owned_acoustics.rs",
+          "asterion/owned/d11_sound_trials.py",
+          "native/src/neutral_view/music.rs"
+        ],
+        "conclusion": "One owned E05 creates music and nonmusical effects under real event, source, resonance, room, direct/reflected path and phase constraints, returning independent playable native mixes/stems. Actual generated played score retains original and developed return; acoustic output is not a canned clip.",
+        "verification": "D11 exact real device-independent playback bytes, matched aligned independently reopened masters and stems with exact actual physical measurements, D04 artist source, D26 actual Sound closure and separate independent listening. No empirical judgement executed.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -20492,9 +20539,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/sound_native.py",
+        "native/src/owned_acoustics.rs",
+        "asterion/owned/d11_sound_trials.py",
+        "native/src/neutral_view/music.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20504,10 +20555,17 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "sound_native.sound_program and sound_continuation_native.sound_task_program -> owned global form/recurrence -> direct Artist and optional Voice operations -> actual window-conditioned synthesis and causal graph state -> task-fenced float64 blocks -> common-gain complete WAV/FLAC/stem encode and typed historical playback/export buffers.",
-        "conclusion": "Broad musical/acoustic competence, conditional-feedback graph stability classes and development parity beyond graph1, resumable final encoding inside the bounded pass, and full native notation/arrangement/spectrum/isolated comparison interfaces remain.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Playable music, acoustics and real sound studies",
+        "entrypoints": [
+          "asterion/owned/sound_native.py",
+          "native/src/owned_acoustics.rs",
+          "asterion/owned/d11_sound_trials.py",
+          "native/src/neutral_view/music.rs"
+        ],
+        "conclusion": "One owned E05 creates music and nonmusical effects under real event, source, resonance, room, direct/reflected path and phase constraints, returning independent playable native mixes/stems. Actual generated played score retains original and developed return; acoustic output is not a canned clip.",
+        "verification": "D11 exact real device-independent playback bytes, matched aligned independently reopened masters and stems with exact actual physical measurements, D04 artist source, D26 actual Sound closure and separate independent listening. No empirical judgement executed.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -20525,9 +20583,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/sound_native.py",
+        "native/src/owned_acoustics.rs",
+        "asterion/owned/d11_sound_trials.py",
+        "native/src/neutral_view/music.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20537,10 +20599,17 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "sound_native.sound_program and sound_continuation_native.sound_task_program -> owned global form/recurrence -> direct Artist and optional Voice operations -> actual window-conditioned synthesis and causal graph state -> task-fenced float64 blocks -> common-gain complete WAV/FLAC/stem encode and typed historical playback/export buffers.; derivatives::schema -> native_session derivative/action/selection routes -> neutral_view + Android PackageView and web studio.",
-        "conclusion": "Actual content selection and domain media viewers are connected; this full interface clause still needs complete domain-specific studies, overlays, comparisons, edit/reopen/player detail and protected owner UX/quality review. Broad musical/acoustic competence, conditional-feedback graph stability classes and development parity beyond graph1, resumable final encoding inside the bounded pass, and full native notation/arrangement/spectrum/isolated comparison interfaces remain.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Playable music, acoustics and real sound studies",
+        "entrypoints": [
+          "asterion/owned/sound_native.py",
+          "native/src/owned_acoustics.rs",
+          "asterion/owned/d11_sound_trials.py",
+          "native/src/neutral_view/music.rs"
+        ],
+        "conclusion": "One owned E05 creates music and nonmusical effects under real event, source, resonance, room, direct/reflected path and phase constraints, returning independent playable native mixes/stems. Actual generated played score retains original and developed return; acoustic output is not a canned clip.",
+        "verification": "D11 exact real device-independent playback bytes, matched aligned independently reopened masters and stems with exact actual physical measurements, D04 artist source, D26 actual Sound closure and separate independent listening. No empirical judgement executed.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -20558,9 +20627,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/d12_voice_trials.py",
+        "asterion/owned/g11_clean_voice.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/native_independent_audio.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20569,10 +20642,17 @@
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "voice_native.voice_program -> owned linguistic/phonetic score, singing alignment/performance, direct native Character vocal identity and voicing -> acoustic generation/excitation -> independently aligned/transcribed observation -> WAV/FLAC. Character vocal acquisition now binds actual attributed recording bytes and disjoint source groups.",
-        "conclusion": "Broader grammar/coarticulation/multilingual acquisition mechanisms and native phoneme/note/pitch aligned comparison detail need complete clause reconciliation; independent identity/expression/intelligibility/register quality is deferred to authorized acquisition/evaluation.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Character-owned vocal identity and actual voice",
+        "entrypoints": [
+          "asterion/owned/d12_voice_trials.py",
+          "asterion/owned/g11_clean_voice.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/native_independent_audio.rs"
+        ],
+        "conclusion": "Actual file-owned Speech/Singing executes independently or consumes a signed explicitly invoked K01 vocal mechanism, with exact identity and language/score scope and unchanged receiver. Native playback is linked to actual phonemes, notes and corresponding observed periods, separately governed owner voice and intelligibility cases.",
+        "verification": "D12 exact ordinary speech/singing and distinct PCM/phones observations, held-out protected voice judgment, D26 actual owned voice graph and K01 body dependent source, D29 foreground controls. No trained expressive voice quality evidence.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -20590,9 +20670,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/d12_voice_trials.py",
+        "asterion/owned/g11_clean_voice.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/native_independent_audio.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20601,10 +20685,17 @@
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "voice_native.voice_program -> owned linguistic/phonetic score, singing alignment/performance, direct native Character vocal identity and voicing -> acoustic generation/excitation -> independently aligned/transcribed observation -> WAV/FLAC. Character vocal acquisition now binds actual attributed recording bytes and disjoint source groups.",
-        "conclusion": "Broader grammar/coarticulation/multilingual acquisition mechanisms and native phoneme/note/pitch aligned comparison detail need complete clause reconciliation; independent identity/expression/intelligibility/register quality is deferred to authorized acquisition/evaluation.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Character-owned vocal identity and actual voice",
+        "entrypoints": [
+          "asterion/owned/d12_voice_trials.py",
+          "asterion/owned/g11_clean_voice.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/native_independent_audio.rs"
+        ],
+        "conclusion": "Actual file-owned Speech/Singing executes independently or consumes a signed explicitly invoked K01 vocal mechanism, with exact identity and language/score scope and unchanged receiver. Native playback is linked to actual phonemes, notes and corresponding observed periods, separately governed owner voice and intelligibility cases.",
+        "verification": "D12 exact ordinary speech/singing and distinct PCM/phones observations, held-out protected voice judgment, D26 actual owned voice graph and K01 body dependent source, D29 foreground controls. No trained expressive voice quality evidence.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -20622,9 +20713,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/d12_voice_trials.py",
+        "asterion/owned/g11_clean_voice.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/native_independent_audio.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20633,10 +20728,17 @@
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "voice_native.voice_program -> owned linguistic/phonetic score, singing alignment/performance, direct native Character vocal identity and voicing -> acoustic generation/excitation -> independently aligned/transcribed observation -> WAV/FLAC. Character vocal acquisition now binds actual attributed recording bytes and disjoint source groups.; derivatives::schema -> native_session derivative/action/selection routes -> neutral_view + Android PackageView and web studio.",
-        "conclusion": "Actual content selection and domain media viewers are connected; this full interface clause still needs complete domain-specific studies, overlays, comparisons, edit/reopen/player detail and protected owner UX/quality review. Broader grammar/coarticulation/multilingual acquisition mechanisms and native phoneme/note/pitch aligned comparison detail need complete clause reconciliation; independent identity/expression/intelligibility/register quality is deferred to authorized acquisition/evaluation.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Character-owned vocal identity and actual voice",
+        "entrypoints": [
+          "asterion/owned/d12_voice_trials.py",
+          "asterion/owned/g11_clean_voice.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/native_independent_audio.rs"
+        ],
+        "conclusion": "Actual file-owned Speech/Singing executes independently or consumes a signed explicitly invoked K01 vocal mechanism, with exact identity and language/score scope and unchanged receiver. Native playback is linked to actual phonemes, notes and corresponding observed periods, separately governed owner voice and intelligibility cases.",
+        "verification": "D12 exact ordinary speech/singing and distinct PCM/phones observations, held-out protected voice judgment, D26 actual owned voice graph and K01 body dependent source, D29 foreground controls. No trained expressive voice quality evidence.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -20674,9 +20776,13 @@
         "native/src/operative/mod.rs",
         "native/src/operative/text.rs",
         "native/src/owned_inference.rs",
-        "tests/test_native_text_selection.py"
+        "tests/test_native_text_selection.py",
+        "asterion/owned/d13_writing_trials.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/g11_clean_writing.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20686,10 +20792,17 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.text_program/discourse_native.discourse_program -> narrative_native/semantic_native/document_revision_native causal plan, independently acquired parse-back, repair and literal protected-span preservation; document_continuation_native durable plan/passages -> document_exports.selected_export -> native TXT/Markdown/DOCX with actual document structure.",
-        "conclusion": "Conventional document output is connected. Broad grammar/morphology acquisition and linguistic/literary reasoning competence, long-source structural revision and full native text selection/revision/alternative comparison interfaces remain. Finite synchronous grammar is optional, not the general intelligence ceiling.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Long-form authored knowledge and retained reading",
+        "entrypoints": [
+          "asterion/owned/d13_writing_trials.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/g11_clean_writing.py"
+        ],
+        "conclusion": "An owned long-form executable connects actual learned sequence generation with native semantics, chronology, causal/narrative role models, permissions, scoped beliefs, editor repair and independently reopened document formats. Reading and evolved text are distinct actual producer outputs; self-report is not semantic proof.",
+        "verification": "D13 exact signed chronology, contradictory state, late non-destructive clue change, independently reopened text and separate reading; D26 actual learned long-form weights and held-out output; D29 contextual structure. Actual artistic prose quality is not claimed.",
+        "source_complete": true,
         "runtime_verified": false
       },
       "related_source_changes": [
@@ -20730,9 +20843,13 @@
         "native/src/operative/mod.rs",
         "native/src/operative/text.rs",
         "native/src/owned_inference.rs",
-        "tests/test_native_text_selection.py"
+        "tests/test_native_text_selection.py",
+        "asterion/owned/d13_writing_trials.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/g11_clean_writing.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20742,10 +20859,17 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.text_program/discourse_native.discourse_program -> narrative_native/semantic_native/document_revision_native causal plan, independently acquired parse-back, repair and literal protected-span preservation; document_continuation_native durable plan/passages -> document_exports.selected_export -> native TXT/Markdown/DOCX with actual document structure.",
-        "conclusion": "Conventional document output is connected. Broad grammar/morphology acquisition and linguistic/literary reasoning competence, long-source structural revision and full native text selection/revision/alternative comparison interfaces remain. Finite synchronous grammar is optional, not the general intelligence ceiling.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Long-form authored knowledge and retained reading",
+        "entrypoints": [
+          "asterion/owned/d13_writing_trials.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/g11_clean_writing.py"
+        ],
+        "conclusion": "An owned long-form executable connects actual learned sequence generation with native semantics, chronology, causal/narrative role models, permissions, scoped beliefs, editor repair and independently reopened document formats. Reading and evolved text are distinct actual producer outputs; self-report is not semantic proof.",
+        "verification": "D13 exact signed chronology, contradictory state, late non-destructive clue change, independently reopened text and separate reading; D26 actual learned long-form weights and held-out output; D29 contextual structure. Actual artistic prose quality is not claimed.",
+        "source_complete": true,
         "runtime_verified": false
       },
       "related_source_changes": [
@@ -20786,9 +20910,13 @@
         "native/src/operative/mod.rs",
         "native/src/operative/text.rs",
         "native/src/owned_inference.rs",
-        "tests/test_native_text_selection.py"
+        "tests/test_native_text_selection.py",
+        "asterion/owned/d13_writing_trials.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/g11_clean_writing.py"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
@@ -20798,10 +20926,17 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.text_program/discourse_native.discourse_program -> narrative_native/semantic_native/document_revision_native causal plan, independently acquired parse-back, repair and literal protected-span preservation; document_continuation_native durable plan/passages -> document_exports.selected_export -> native TXT/Markdown/DOCX with actual document structure.; derivatives::schema -> native_session derivative/action/selection routes -> neutral_view + Android PackageView and web studio. NativeTextPane/web textView -> nativeText/operative::text -> Context.text_selection and actual native semantic links.",
-        "conclusion": "Actual selected text, bounded structural navigation and contextual questions are now connected. Synchronized alternatives, complete native continuity/editorial study comparisons and broad acquired Writing competence remain.",
-        "source_complete": false,
+        "method": "exact ordinary technical trace, retained output, independent measurement and judgment",
+        "scope": "Long-form authored knowledge and retained reading",
+        "entrypoints": [
+          "asterion/owned/d13_writing_trials.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/g11_clean_writing.py"
+        ],
+        "conclusion": "An owned long-form executable connects actual learned sequence generation with native semantics, chronology, causal/narrative role models, permissions, scoped beliefs, editor repair and independently reopened document formats. Reading and evolved text are distinct actual producer outputs; self-report is not semantic proof.",
+        "verification": "D13 exact signed chronology, contradictory state, late non-destructive clue change, independently reopened text and separate reading; D26 actual learned long-form weights and held-out output; D29 contextual structure. Actual artistic prose quality is not claimed.",
+        "source_complete": true,
         "runtime_verified": false
       },
       "related_source_changes": [
@@ -25310,9 +25445,13 @@
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
         "native/src/native_independent_audio.rs",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/sound_native.py",
+        "native/src/owned_acoustics.rs",
+        "asterion/owned/d11_sound_trials.py",
+        "native/src/neutral_view/music.rs"
       ],
-      "remaining": "Measurable decoded PCM arrival/decay, stem alignment and exact-clock Artist/stream observations are connected. Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "D11 exact real device-independent playback bytes, matched aligned independently reopened masters and stems with exact actual physical measurements, D04 artist source, D26 actual Sound closure and separate independent listening. No empirical judgement executed. A remaining protected source enrollment is under active review.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -25338,15 +25477,18 @@
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
         "native/src/native_independent_audio.rs",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/d12_voice_trials.py",
+        "asterion/owned/g11_clean_voice.py",
+        "asterion/owned/executable_providers.py"
       ],
-      "remaining": "Decoded PCM F0 and voicing, exact lyric/sample alignment and same-performance K01 comparisons are connected. Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "D12 exact ordinary speech/singing and distinct PCM/phones observations, held-out protected voice judgment, D26 actual owned voice graph and K01 body dependent source, D29 foreground controls. No trained expressive voice quality evidence. A remaining protected source enrollment is under active review.",
       "runtime_verified": false,
       "tests_executed": false
     },
     {
       "id": "G09",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "long_document",
         "chronology",
@@ -25367,9 +25509,13 @@
         "native/android/tests/org/asterion/runtime/OwnerQualityReview.java",
         "native/src/native_evolution_review.rs",
         "native/src/native_independent_metrics.rs",
-        "native/src/native_independent_review.rs"
+        "native/src/native_independent_review.rs",
+        "asterion/owned/d13_writing_trials.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/g11_clean_writing.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "D13 exact signed chronology, contradictory state, late non-destructive clue change, independently reopened text and separate reading; D26 actual learned long-form weights and held-out output; D29 contextual structure. Actual artistic prose quality is not claimed.",
       "runtime_verified": false,
       "tests_executed": false
     },
@@ -25486,7 +25632,7 @@
     },
     {
       "id": "G13",
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "required_observables": [
         "owned_programs",
         "actual_parameters",
@@ -25504,9 +25650,13 @@
         "asterion/owned/conformance.py::CompleteProductPlan.reconcile_observations",
         "asterion/owned/full_product_validation.py::FullProductValidation",
         "asterion/owned/independent_metrics.py",
-        "native/src/native_independent_metrics.rs"
+        "native/src/native_independent_metrics.rs",
+        "asterion/owned/d26_domain_omission.py",
+        "asterion/owned/d26_visual_omission.py",
+        "asterion/owned/g11_created_trials.py",
+        "asterion/owned/full_product_validation.py"
       ],
-      "remaining": "Actual native metrics, complete observable/stratum enforcement and artifact-bound protected owner review are source-connected. Complete frozen domain scenario recipes, applicable process/offline/device-recovery instruments and all protected domain interactions; acquired evaluation artifacts and human judgments require the later explicitly authorized phase.",
+      "remaining": "Exact D26 lived multimodal source trials; native E03 and E04 unclipped independent companions; separately scoped real E09-created/trainable generation cohort and independently protected held-out quality. Actual acquired competence, approvals, reviewer judgments and all execution remain unverified.",
       "runtime_verified": false,
       "tests_executed": false,
       "wp09CurrentSourceAdvances": [
@@ -27331,6 +27481,13 @@
         }
       ],
       "closure": false
+    },
+    "connectedSourceCorrections20261211_exactTechnicalAndCompanions": {
+      "D11": "Actual generated acoustic/physical measurements and exact learned motif independently reopened.",
+      "D12": "Native-aligned pronunciation, registered articulation/pitch, actual independent sample period. Separate speaker identity scope remains distinct.",
+      "D13": "Actual documents and pinned independent ordinary semantic reread and changed-clue/rejected interpretation; protected source and reader resumption.",
+      "G13": "Exact D26 lived multimodal source trials; native E03 and E04 unclipped independent companions; separately scoped real E09-created/trainable generation cohort and independently protected held-out quality. Actual acquired competence, approvals, reviewer judgments and all execution remain unverified.",
+      "performed": false
     }
   },
   "wp04": {

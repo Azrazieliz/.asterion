@@ -195,6 +195,8 @@ pub(super) fn pitch(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->R
     if windows.len()>count(&spec["maximumChecks"])?{return Err("E_LIMIT: admitted voice windows".into());}
     let scale=positive(&spec["centsScale"])?;
     let mismatch=positive(&spec["voicingMismatchLoss"])?;
+    // This worked equation is in samples, not a second copy of the cents score.
+    let in_samples=spec["metric"]=="D12/singing_period_samples";
     let(mut worst,mut prior)=(0f64,0usize);let mut observations=Vec::new();
     for row in windows{
         b.branch()?;
@@ -210,9 +212,16 @@ pub(super) fn pitch(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->R
         else{return Ok(None)};
         let got=period(&actual.samples[start..stop],actual.rate,spec,b)?;
         let cents=got.zip(expected).map(|(a,t)|1200.*(a/t).log2());
-        let loss=match (got,expected){(Some(_),Some(_))=>cents.unwrap_or(0.).abs()/scale,(None,None)=>0.,_=>mismatch};
+        let loss=match (got,expected){
+            (Some(a),Some(t)) if in_samples=>(actual.rate as f64/a-actual.rate as f64/t).abs(),
+            (Some(_),Some(_))=>cents.unwrap_or(0.).abs()/scale,(None,None)=>0.,_=>mismatch};
         worst=worst.max(loss);
-        observations.push(json!({"startFrame":start,"endFrame":stop,"observedHz":got,"annotatedHz":expected,"errorCents":cents,"loss":loss}));
+        let mut observation=json!({"startFrame":start,"endFrame":stop,"observedHz":got,"annotatedHz":expected,"errorCents":cents,"loss":loss});
+        if in_samples{
+            observation["observedPeriodSamples"]=json!(got.map(|hz|actual.rate as f64/hz));
+            observation["annotatedPeriodSamples"]=json!(expected.map(|hz|actual.rate as f64/hz));
+        }
+        observations.push(observation);
     }
     measured(worst,observations.len(),json!({"windows":observations,"method":"independent cumulative mean normalized difference",
         "scope":"observed periodicity and F0 only; does not establish intelligibility, lyric accuracy or speaker identity"}))
