@@ -19,10 +19,15 @@
       ],
       "asterion": [
         "native/android/src/org/asterion/runtime/NativePackage.java",
-        "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java"
+        "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
+        "native/android/build.sh",
+        "native/android/package_qairt.py",
+        "native/qa/physical_device.py",
+        "implementation/checkpoint19_wp09_current_native_contract.json"
       ],
       "evidence": "Exact gitlink, merged AAR/manifest, installed build identity; all host openings use inherited full read-only Library with owner-authorized compute separately.",
-      "latestStaticObservation": "Nexus vendor/asterion-format pins ebb84bf9d9830455f5f4ec3054606c775cc53f84, the pre-WP04 WP09 parent. Existing same-APK source is not proof of final packaging. Pin final audited WP09 only in the authorized partner phase."
+      "latestStaticObservation": "Nexus vendor/asterion-format pins ebb84bf9d9830455f5f4ec3054606c775cc53f84, the pre-WP04 WP09 parent. Existing same-APK source is not proof of final packaging. Pin final audited WP09 only in the authorized partner phase.",
+      "protectedRuntimeReceiptContract": "At final handoff set ASTERION_EXPECTED_SOURCE_REVISION to the independently verified vendor gitlink. The AAR stores sourceCheckpoint commit/tree only after exact clean Git checkout verification before build and packaging. Protected D29 must reopen the installed APK’s exact matching receipt and native ARM64 bytes; an unbound provisional build or supplied source-pin string alone cannot qualify."
     },
     {
       "id": "NXP-02",
@@ -359,5 +364,11 @@
     "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
     "mayAdvancePin": false,
     "finalPin": null
+  },
+  "connectedSourceCorrections20261211_2101Z": {
+    "sourceAnchor": "1e2b233a9418de41347b471cf380f6fd152413f1",
+    "finalPinIssued": false,
+    "productExecuted": false,
+    "status": "Asterion exact future same-APK provenance contract implemented; final Nexus pin still blocked by remaining source obligations."
   }
 }

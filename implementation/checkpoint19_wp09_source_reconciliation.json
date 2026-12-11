@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "4afcd6e25670b8516b760e27c9979cd98e50ed8c",
+  "sourceAnchor": "757fa2650caf9a3627751baf636e4950cf8bac7a",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -2472,16 +2472,19 @@
       "source": [
         {
           "scope": "ASRC-007",
-          "state": "open",
+          "state": "bounded-source-defect-addressed-unexecuted",
           "entrypoints": [
             "asterion/knowledge_motion_native_evidence.py",
             "asterion/owned/animation_phase_acquisition_native.py",
             "native/src/owned_video_resource.rs",
             "asterion/owned/animation_temporal_flow.py",
             "native/src/owned_video_packet_window.rs::visit_range_packet_raster_prefix",
-            "native/src/owned_tiff_conditioning.rs"
+            "native/src/owned_tiff_conditioning.rs",
+            "native/src/neutral_view/media.rs",
+            "native/src/native_nexus_index_history.rs",
+            "native/src/owned_audio_elementary.rs"
           ],
-          "why": "Connected fixes cover packet-video, primary image formats, protected temporal-flow, exact PNG and baseline JPEG region scans and bounded MP4 audio packet/table declarations. Remaining audit checks cover original producer/consumer equivalence and audited decoder allocator coverage; measured memory, pixel fidelity and cancellation are deferred."
+          "why": "Supported original producers/consumers now stream exact authenticated ranges and prove codec and read budgets on actual ordinary dispatch; the real corpus read and producer accounting are connected. Exact transcript hashing costs and physical device throughput require empirical closure only. This does not expand supported codecs."
         },
         {
           "scope": "ASRC-008/012/013",
@@ -2558,7 +2561,6 @@
     }
   },
   "defectsStillOpen": [
-    "ASRC-007",
     "ASRC-008",
     "ASRC-012",
     "ASRC-013"
@@ -5538,6 +5540,113 @@
           "tests/test_shared_trial_evaluator_enrollment.py"
         ],
         "verification": "Compared actual native response envelope with old impossible receipt condition; checked actual byte authority and independently decoded pixel assertions. Regressions authored, not run."
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_2101Z": {
+    "sourceAnchor": "757fa2650caf9a3627751baf636e4950cf8bac7a",
+    "baseline": "b1c0ffa6894e586549de81a59c21578d392a6ac5",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Compared exact branch blobs and authenticated official registry source, applied exact anchors and lexical Rust/Python source checks. No authorized independent scenario or build ran.",
+    "partial": {
+      "requirements": 77,
+      "architectureDecisions": 72,
+      "annexA": 76
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "sourceComplete": true,
+        "addresses": "Final supported-media consumer bypass and native authenticated read budget",
+        "outcome": "The ordinary GIF and VP8 paths now reuse packed verified original ranges. Elementary MP3/ADTS explicitly tighter than prototype intrinsic packet limits check actual stock framing before decoder allocation, preserving ordinary byte/clock/retained source authority. Ordinary supported media streaming, bounded decode and producers, and signed Nexus index traversal no longer require eager entire-original bitmap or metadata expansion.",
+        "remaining": "Source closed for the media already admitted by the product, not an open-ended format catalogue. Exact signed index proof still scales linearly in initial/append transcript length; practical full Nexus corpus, path I/O and device margins require authorized qualification.",
+        "source": [
+          "native/src/neutral_view/media.rs",
+          "native/src/owned_audio_elementary.rs",
+          "native/src/owned_audio_resource.rs",
+          "native/src/native_nexus_index_history.rs",
+          "native/src/native_nexus_corpus.rs"
+        ],
+        "verification": "Compared actual locked demuxer frame bounds and the ordinary read/cap adapters, exact producer and retained digest paths. No test or media decoding ran."
+      },
+      {
+        "scope": "ASRC-008",
+        "sourceComplete": false,
+        "addresses": "Fresh E01 clinical study perspective admission",
+        "outcome": "Retained original semantic observation carries two real independently calibrated and geometrically separated camera descriptions. Learned private Creator drawing consumes only the selected typed camera and shared exact measured morphology, passing no original photograph, authored earlier plate or mesh render to the drawing mechanism.",
+        "remaining": "A native editable clinical panel, including independent registration of new visible editable paths against the common fitted morphology and actual cross-view anatomical/palette checks, remains a source obligation. Actual authorial quality and physical owner comparison remain separate empirical tasks.",
+        "source": [
+          "native/src/owned_character_reconstructed_semantics.rs",
+          "asterion/knowledge_character_semantic_publication.py",
+          "asterion/owned/visual_knowledge_native.py",
+          "native/src/native_creator.rs"
+        ],
+        "verification": "Inspected the actual reconstructed camera, exact frozen native E01 dispatch and unaccepted producer result; repaired unbalanced staged call in camera conditioning. No study ran."
+      },
+      {
+        "scope": "ASRC-012",
+        "sourceComplete": false,
+        "addresses": "Live Series/Character original recovery and exact typed E08 unavailable comparison",
+        "outcome": "Current original-source recovery keys now enter read-only research inspection, so normal E09 population cannot mark a stale source ready. Exact E08 selection treats an actually unmounted K01, or a stale generation after independently validating an active exact scope, as a typed unavailable comparison; other candidates continue with no invented score or lease receipt. Genuine forbidden/revoked/expired authority, integrity, budgets, and actual graph failures still escape.",
+        "remaining": "No new population/training run has occurred. General new Character panel construction/independent appearance also affects the higher-level acquisition and all-derivative closure obligations.",
+        "source": [
+          "native/src/native_research.rs",
+          "native/src/native_research_capture.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/identification_native.py"
+        ],
+        "verification": "Traced consumer readiness and actual foreign exact pin/lease selection, scope and fallback without graph invocation. Authored source checks, not run."
+      },
+      {
+        "scope": "ASRC-013",
+        "sourceComplete": false,
+        "addresses": "D29 actual native provenance and independent matched study entry",
+        "outcome": "Actual strict D29 readback now binds the protected physical Samsung preflight to the owner-pinned installed base APK, the embedded exact clean Asterion source commit/tree, and the directly hashed ARM64 JNI bytes against their same APK receipt. The native review reopens exact physical proof separately from screen evidence at presentation and judgment; legacy unbound preflight cannot qualify. Ordinary independent high-resolution matched study also now binds common seed and actual shared Knowledge at the signed entry (not disallowed sides).",
+        "remaining": "No APK was built, installed, pulled or executed. D29 independent device usability, measured interaction, creative quality and empirical G17 remain separate. The entire D01–D29/G01–G17 source set is not yet asserted complete.",
+        "source": [
+          "native/android/build.sh",
+          "native/android/package_qairt.py",
+          "native/qa/physical_device.py",
+          "native/src/native_d29_preflight.rs",
+          "native/src/native_evolution_review.rs",
+          "asterion/owned/wp08_g17_allocation.py",
+          "asterion/owned/wp03_visual_trials.py"
+        ],
+        "verification": "Traced installed APK asset, CPU ABI exact bytes, strict bounded independent review, signed action/admission and actual independent PNG reopening. Authored source regressions, not run."
+      },
+      {
+        "scope": "Exact dependency/runtime",
+        "sourceComplete": true,
+        "addresses": "Source dependency and same-APK runtime checkpoint contract",
+        "outcome": "Independently checked all 252 external versions and checksums from 241 exact official index blobs. All 496 listed dependency edges resolve and cover the listed version requirements; 37 direct requirements and named feature slots agree with the exact current Cargo files. Added optional exact clean checkout source binding in the real Android AAR build and strict installed build evidence in D29.",
+        "remaining": "Cargo-native feature/target resolution, downloaded archive/license checks, actual licensed SDK/linker, AAR/APK, devices and product execution require separate authorization and tools. A counter or index result is not runtime qualification.",
+        "source": [
+          "implementation/checkpoint19_wp09_current_native_contract.json",
+          "implementation/checkpoint19_wp09_dependency_reconciliation.json",
+          "native/android/build.sh",
+          "native/android/package_qairt.py"
+        ],
+        "verification": "Compared exact registry bytes and manifest/lock graph, plus source scope and transactional build receipt path. No Cargo invocation, build, tests or device tools."
+      },
+      {
+        "scope": "ASRC-013",
+        "fixture": "D22",
+        "sourceComplete": true,
+        "addresses": "Exact protected transaction and historical/current separation",
+        "outcome": "The ordinary normal trial now regenerates exact independent authoring and instruments, requires their matching signed descriptor hashes and checks the actual mounted file and journal bindings. After the restricted historical source returns real E_UNAVAILABLE, a separately reopened current reader must produce the unchanged signed common decision and exact heads. The previously connected isolated process recovery remains distinct.",
+        "remaining": "Literal source addressed; actual signed independent revisions, process authorization, crash/power and device results remain unexecuted.",
+        "source": [
+          "asterion/owned/d22_transaction_trials.py",
+          "asterion/owned/d22_history_geometry.py",
+          "asterion/owned/d22_crash_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "verification": "Exact signed descriptor, native mount/capability and post-unavailability current assertions traced. No fixtures or runtime ran."
       }
     ]
   }
