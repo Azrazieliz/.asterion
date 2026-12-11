@@ -5891,6 +5891,13 @@
         "remaining": "Complete derivative acquisition/operative evidence and successor behavior are not established.",
         "sourceComplete": false,
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1454": {
+        "sourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+        "connected": "The initial portable seed pin is now enforced on every exact native cold benchmark reopen, not just initial package admission.",
+        "remaining": "Actual initial production and other derivative learning/successor obligations remain separate.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -7989,6 +7996,13 @@
         "runtimeVerified": false,
         "connected": "Exact measured dense symmetric weights can now support a portable guarded rank-aware row-space candidate after honest fit and selection, with original-equation physical residual readback.",
         "remaining": "Full protected original cloth/prop/skin enrollment and operated successor proof remain open. No synthesized, executed or published model/function in WP09 source mode."
+      },
+      "connectedSourceCorrections20261211_1454": {
+        "sourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+        "connected": "Protected D17 plan now joins actual retained operational evidence and separate signed native source measurements to the actual constructor and KKT invocation of the discovered operative export.",
+        "remaining": "Full worked evidence scope and actual postrelease ordinary use source remain open.",
+        "sourceComplete": false,
+        "runtimeVerified": false
       }
     },
     {
@@ -8156,6 +8170,13 @@
         "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
         "connected": "Signed protected speed law now consumes normalized actual paired timing and nonvacuously requires both orders on distinct groups at common clock/scale.",
         "remaining": "Complete end-to-end certified actual projector successor, regression and rollback remain separate.",
+        "sourceComplete": false,
+        "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1454": {
+        "sourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+        "connected": "Ordinary signed candidate can execute actual certified Schur admissibility or stable row-basis fallback and expose the observed branch without fabricating a speed result.",
+        "remaining": "Full protected staged progression, selective dependent cache invalidation and exact historical active-head rollback qualification remain open.",
         "sourceComplete": false,
         "runtimeVerified": false
       }
@@ -22101,6 +22122,22 @@
         "ASRC-012",
         "ASRC-013"
       ]
+    },
+    "connectedSourceCorrections20261211_1454": {
+      "sourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "partial": {
+        "requirements": 83,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
+      "openDefects": [
+        "ASRC-007",
+        "ASRC-008",
+        "ASRC-012",
+        "ASRC-013"
+      ]
     }
   },
   "last_remote_preservation": {
@@ -22879,7 +22916,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+    "reviewedSourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -23048,6 +23085,16 @@
       "closedWorkedSource": [
         "D21@637"
       ],
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1454": {
+      "sourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 83,
+        "architectureDecisions": 75,
+        "annexA": 77
+      },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },

@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+  "sourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4553,6 +4553,71 @@
           "asterion/owned/full_product_validation.py",
           "asterion/owned/d21_portable_trials.py",
           "tests/test_d21_portable_trials.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1454": {
+    "sourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+    "baseline": "b854e1456178052bb7959cdbb69581179f98043e",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Six changed Python sources parsed as AST without imports, tests or execution. Native static source connections and exact Git ancestry inspected without compiling.",
+    "partial": {
+      "requirements": 83,
+      "architectureDecisions": 75,
+      "annexA": 77
+    },
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "The actual signed Nexus corpus index now hashes the retained canonical identity and whole page roster without a duplicate unreserved tree, restores ownership on success/failure, and meters the existing identical digest and canonical scratch.",
+        "limit": "Scoped scalability and exact source authority, not whole corpus execution or qualification.",
+        "source": [
+          "native/src/native_nexus_corpus.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Fixed native E01/E02 correction now reaches the independent best-valid gate only with actual exact-code raw lineage and immutable original input. Parent-relative K06/E04 receiver replay checks the independently measured original proximal rest arm, not just an apparently matching world pivot and axis.",
+        "limit": "No empirical visual judgment, geometry capability or unqualified reconstructed historical hinge scope.",
+        "source": [
+          "native/src/native_action_forms.rs",
+          "native/src/owned_stereo_motion_hinge.rs",
+          "asterion/owned/spatial_joint_hinge_native.py",
+          "asterion/owned/spatial_finite_motion_native.py",
+          "tests/test_wp04_finite_spatial_e04.py"
+        ]
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "Each preserved initial baseline and independent cold benchmark reopen binds the exact handed-off SHA-256 over the same locked physical reader descriptor and exact committed extent, requires native capability acknowledgement and disallows edit/publication scope.",
+        "limit": "No actual initial file, benchmark, grant, acquisition or publication in this source-only phase.",
+        "source": [
+          "native/src/neutral/container_storage.rs",
+          "native/src/neutral/container.rs",
+          "native/src/native_session.rs",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/initial_seed.py",
+          "native/src/native_open.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "D17 signed measured E09 enrollment now reopens Creator-authenticated exact source records and distinct remembered cloth/prop/skin operational experience through the real constructor ABI, and binds actual discovered reusable law ports to independently frozen KKT. D18 has file-owned stable and adaptive hypotheses with outward-certified Gram conditioning, exact actual branch, direct row-basis fallback and original residual check.",
+        "limit": "Full original D17 worked cohort, protected source qualification and postrelease operative reuse, D18 full actual staged/review/rollback source, and remaining D/G source stay open.",
+        "source": [
+          "native/src/native_affine_row_projection.rs",
+          "native/src/native_program.rs",
+          "asterion/owned/d18_projector_native.py",
+          "native/src/native_creator_source.rs",
+          "native/src/native_experience.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_learning_d17.rs"
         ]
       }
     ]
