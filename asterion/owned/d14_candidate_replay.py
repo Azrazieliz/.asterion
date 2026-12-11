@@ -1,6 +1,7 @@
 """Actual K07 indexed/sequential replay against E08's original candidate pages."""
 from __future__ import annotations
 
+import math
 import re
 
 from .contracts import OwnedFault,digest
@@ -72,7 +73,90 @@ def extend_candidate_recipe(experiment,readers,binding):
                     observations=ref("construction",stem+"/observations")))
 
 
-def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,output):
+def pregraph_truth(truth,canonical):
+    """Freeze a single known-identity candidate case per held-out original work."""
+    if (not isinstance(truth,dict) or set(truth)!={"subject","candidate","independentIdentity","work","reviewEvidence"}
+            or truth["subject"] not in ("A","B") or truth["candidate"] not in canonical["frontiers"][truth["subject"]]
+            or truth["independentIdentity"] not in canonical["canonicalRoster"]
+            or not isinstance(truth["work"],str) or not re.fullmatch(r"[0-9a-f]{64}",truth["work"])
+            or not isinstance(truth["reviewEvidence"],str) or not re.fullmatch(r"[0-9a-f]{64}",truth["reviewEvidence"])):
+        fail("D14 grouped cue case requires a frozen blind known identity, work and independently enrolled evidence")
+    return truth
+
+
+def pregraph_checks(output, truth):
+    root="/conventional/"+output+"/candidateReplay/pregraphCase"
+    return [
+        eq(root+"/bound",True), eq(root+"/posteriorAsserted",False), eq(root+"/cueGroupsAdditive",False),
+        eq(root+"/label",truth["candidate"]==truth["independentIdentity"]),
+        truth_check(root+"/candidate","/D14/annotation/pregraphCase/candidate"),
+        truth_check(root+"/work","/D14/annotation/pregraphCase/work"),
+        truth_check(root+"/reviewEvidence","/D14/annotation/pregraphCase/reviewEvidence")]
+
+
+def pregraph_case(trace_candidate,produced_candidate,member,mask,truth,producer,taxonomy,original,budget):
+    """Bind the true/false case without making a feature from a disputed label or graph score."""
+    evidence=trace_candidate.get("evidence")
+    if (trace_candidate.get("identity")!=truth["candidate"] or produced_candidate.get("identity")!=truth["candidate"]
+            or not isinstance(evidence,list) or evidence!=produced_candidate.get("evidence")
+            or any(field in trace_candidate for field in ("probability","posterior","graph"))):
+        fail("D14 pregraph calibration cannot use postgraph evidence or unverified candidate rows")
+    observed=member.get("observations",{})
+    seen=set()
+    pattern=[]
+    groups={}
+    for row in evidence:
+        family=row.get("family")
+        if not isinstance(family,str) or family in seen:
+            fail("D14 pregraph evidence repeated a canonical family")
+        seen.add(family)
+        cue=row.get("observed",{})
+        canonical=row.get("canonical",{})
+        budget.charge(work=1)
+        if family in observed and cue!=observed[family]:
+            fail("D14 candidate cue was not the actual subject-local observation")
+        if family not in observed and cue.get("status")!="missing-evidence":
+            fail("D14 pregraph comparison invented a subject cue")
+        if (cue.get("status")!="accepted" or canonical.get("status")!="known"
+                or canonical.get("applicability")!="applicable" or not canonical.get("evidence")
+                or cue.get("applicability")!="applicable" or cue.get("visibility")!="visible"):
+            continue
+        support=cue.get("support",{})
+        probability=support.get("probability")
+        cue_group,calibration=cue.get("evidenceGroup"),cue.get("calibration")
+        if support.get("epistemic")!="inferred-observation" or not isinstance(cue_group,str) or not cue_group or not isinstance(calibration,str) or not calibration:
+            continue
+        if type(probability) not in (int,float) or not 0<=probability<=1 or not math.isfinite(probability):
+            fail("D14 cue support calibration is not a finite observed value")
+        budget.charge(work=len(mask))
+        if (support.get("mask")!=mask or cue.get("subject")!=member.get("identity") or cue.get("source")!=member.get("source")):
+            fail("D14 pregraph cue scope used another subject, mask or original")
+        live_values=cue.get("values")
+        canonical_values=canonical.get("values")
+        if (not isinstance(live_values,list) or not live_values or not isinstance(canonical_values,list) or not canonical_values
+                or not all(isinstance(value,str) and value for value in live_values+canonical_values)):
+            fail("D14 comparable cue requires actual observed and canonical terms")
+        budget.charge(work=len(live_values)+len(canonical_values))
+        state="supported-alternative" if set(live_values)&set(canonical_values) else "unresolved-disagreement"
+        if row.get("state")!=state:
+            fail("D14 pregraph category does not match the actual supported canonical alternatives")
+        # No scores, postgraph quantities, reference labels or inferred absence enter the feature vector.
+        pattern.append({"family":family,"comparison":state,"calibration":calibration})
+        groups[family]=cue_group
+    if not pattern:
+        fail("D14 original did not supply a usable pregraph cue for the independently selected candidate")
+    budget.charge(work=len(mask))
+    with reserved(budget,len(mask)*8+1024):
+        aperture=digest({"original":original,"region":member["region"],"mask":mask})
+    return {"schema":"asterion.d14-pregraph-candidate-case/1","bound":True,
+        "producer":producer,"taxonomy":{key:taxonomy[key] for key in ("namespace","revision")},
+        "originalSha256":original,"work":truth["work"],"reviewEvidence":truth["reviewEvidence"],
+        "candidate":truth["candidate"],"label":truth["candidate"]==truth["independentIdentity"],
+        "jointSubjectAperture":aperture,
+        "orderedJointPattern":pattern,"sourceEvidenceGroups":groups,"cueGroupsAdditive":False,"posteriorAsserted":False,"exclusionAuthority":False}
+
+
+def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,output,pregraph_case_truth=None):
     args={"export_policy":export_policy,"max_input_bytes":max_input_bytes,"maximum_elements":maximum_elements}
     root="/conventional/"+output+"/candidateReplay"
     return {
@@ -82,7 +166,8 @@ def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,outpu
         "indexed_exhaustive_equivalence":exact_measure("D14/actual_indexed_exhaustive_frontiers","",[
             eq(root+"/exhaustiveAndIndexedAgree",True),eq(root+"/observedE08PriorityPosting",True),
             truth_check(root+"/A","/D14/annotation/candidateReplay/frontiers/A"),
-            truth_check(root+"/B","/D14/annotation/candidateReplay/frontiers/B")],**args),
+            truth_check(root+"/B","/D14/annotation/candidateReplay/frontiers/B"),
+            *(pregraph_checks(output,pregraph_case_truth) if pregraph_case_truth is not None else [])],**args),
     }
 
 
@@ -108,7 +193,7 @@ def _projection(value,rows,revision):
     return frontier
 
 
-def _e08_pages(native,records,binding,output,member,catalog,budget):
+def _e08_pages(native,records,binding,output,member,catalog,budget,*,pregraph_identity=None):
     producer=binding["producer"]
     subject=member["identity"]
     decisions=[row for row in output["interpretations"][0]["identifications"] if row.get("subject")==subject]
@@ -134,6 +219,7 @@ def _e08_pages(native,records,binding,output,member,catalog,budget):
     fallback=[]
     candidates=[]
     raw_candidates=[]
+    pregraph_candidate=None
     observed_priority=False
     pages=decision.get("candidatePages")
     if not isinstance(pages,list) or not pages:
@@ -162,6 +248,16 @@ def _e08_pages(native,records,binding,output,member,catalog,budget):
         for trace in content.get("trace",()):
             ids=_rows(trace.get("page"))
             budget.charge(work=len(ids)*2+1)
+            if pregraph_identity is not None:
+                compared=trace.get("comparison",{})
+                prior=compared.get("candidates")
+                if compared.get("subject")!=subject or _rows(prior)!=actual:
+                    fail("D14 pregraph candidate vectors must come from the corresponding original K07 candidate page")
+                for row in prior:
+                    if row["identity"]==pregraph_identity:
+                        if pregraph_candidate is not None:
+                            fail("D14 candidate was repeated across pregraph evidence pages")
+                        pregraph_candidate=row
             if trace.get("scanOrder")=="positive-K01-postings":
                 if observed_priority or fallback or not ids or not set(ids)<=roster or not trace.get("priorityTerm"):
                     fail("D14 positive evidence prioritized a foreign/duplicate scope or lacked actual support")
@@ -174,7 +270,7 @@ def _e08_pages(native,records,binding,output,member,catalog,budget):
                 fail("D14 cannot substitute an unrecognized candidate traversal")
     if fallback!=catalog or len(candidates)!=len(set(candidates)) or decision.get("candidateCount")!=len(candidates):
         fail("D14 E08 fallback omitted/reordered canonical rows or compared duplicate candidates")
-    return set(candidates),observed_priority,decision,raw_candidates
+    return set(candidates),observed_priority,decision,raw_candidates,pregraph_candidate
 
 
 def observe_candidates(native,records,binding,annotation,output,members,matched,budget):
@@ -232,11 +328,23 @@ def observe_candidates(native,records,binding,annotation,output,members,matched,
             position=next((i for i,row in enumerate(raw) if row==member),None)
             if position is None:
                 fail("D14 native grouped subject address differs from the native candidate replay input")
-            candidates,priority,decision,rows=_e08_pages(native,records,binding,output,member,catalog,budget)
+            case=annotation.get("pregraphCase")
+            selected_identity=case["candidate"] if case is not None and label==case["subject"] else None
+            candidates,priority,decision,rows,pregraph=_e08_pages(native,records,binding,output,member,catalog,budget,
+                pregraph_identity=selected_identity)
             if candidates!=set(eligible[position]):
                 fail("D14 actual E08 priority/fallback survivors differ from the independent exhaustive native projection")
             projected[label]=eligible[position]
             projected["observedE08PriorityPosting"]|=priority
+            if selected_identity is not None:
+                retained=[candidate for candidate in rows if candidate["identity"]==selected_identity]
+                if pregraph is None or len(retained)!=1:
+                    fail("D14 blind pregraph case requires one actual independently selected candidate on the retained frontier")
+                band_producer=output.get("identityBandProducer",{})
+                if {key:band_producer.get(key) for key in ("namespace","revision")}!=binding["producer"] or not band_producer.get("mechanism"):
+                    fail("D14 pregraph evidence requires the exact E08 operation that produced the candidate trace")
+                projected["pregraphCase"]=pregraph_case(pregraph,retained[0],member,output["masks"][member["region"]],
+                    case,band_producer,taxonomy,binding["source"]["sha256"],budget)
             if "abstention" in annotation:
                 from .d14_abstention import observe_abstention
                 projected.setdefault("abstention",{})[label]=observe_abstention(

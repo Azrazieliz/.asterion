@@ -89,7 +89,7 @@ def _runs(rows,pixels,budget=None):
 
 
 def _plan(binding):
-    if not isinstance(binding,dict) or set(binding)-{"candidateReplay","swappedCrops"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
+    if not isinstance(binding,dict) or set(binding)-{"candidateReplay","swappedCrops","pregraphCase"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
         fail("D14 needs the exact ordinary production action, pinned K07/K01 clips and independently frozen original")
     prod=binding["producer"]
     if (not isinstance(prod,dict) or set(prod)!={"namespace","revision"} or not _owner(prod["namespace"])
@@ -114,7 +114,7 @@ def _plan(binding):
 
 
 def _truth(annotation,budget=None):
-    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay","abstention"}!={"grid","supports","minimumIoU","families","terms"}:
+    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay","abstention","pregraphCase"}!={"grid","supports","minimumIoU","families","terms"}:
         fail("D14 requires frozen independent support and taxonomy evidence, not product screenshots")
     grid=annotation["grid"]
     supports=annotation["supports"]
@@ -193,7 +193,7 @@ def d14_subject_trial(*,binding,annotation,export_policy,max_input_bytes,maximum
     _candidate_evidence(binding,annotation)
     if "candidateReplay" in binding:
         from .d14_candidate_replay import candidate_instruments
-        instruments.update(candidate_instruments(**args,output=OUTPUT))
+        instruments.update(candidate_instruments(**args,output=OUTPUT,pregraph_case_truth=annotation.get("pregraphCase")))
         worked.update({"canonical_order":"canonical_order","indexed_candidate_sets":"indexed_exhaustive_equivalence"})
         if "abstention" in annotation:
             from .d14_abstention import abstention_measure
@@ -209,6 +209,13 @@ def _candidate_evidence(binding,annotation,budget=None):
     if "candidateReplay" in binding:
         from .d14_candidate_replay import candidate_plan,candidate_truth
         candidate_truth(annotation["candidateReplay"],candidate_plan(binding["candidateReplay"]),budget)
+    if ("pregraphCase" in binding)!=("pregraphCase" in annotation):
+        fail("D14 pregraph candidate observation requires its frozen independent reference")
+    if "pregraphCase" in annotation:
+        from .d14_candidate_replay import pregraph_truth
+        if binding["pregraphCase"] is not True or "candidateReplay" not in binding or "swappedCrops" in binding:
+            fail("D14 pregraph reference requires one original and the corresponding actual native candidate replay")
+        pregraph_truth(annotation["pregraphCase"],annotation["candidateReplay"])
     if "abstention" in annotation:
         from .d14_abstention import abstention_truth
         if "candidateReplay" not in binding:
@@ -256,6 +263,9 @@ def verify_d14_request(request,frozen,truth,budget):
         fail("D14 candidate frontier and canonical-order gates require the actual paired native routes")
     if ("abstention" in d14["annotation"])!=(observed.get("calibrated_abstention")=="known_unknowns" and "known_unknowns" in frozen["instruments"]):
         fail("D14 cannot claim calibrated abstention without the actual independently enrolled candidate scores")
+    case=d14["annotation"].get("pregraphCase")
+    if case is not None and (frozen.get("evidence")!=case["reviewEvidence"] or frozen.get("independent_group")!=case["work"]):
+        fail("D14 pregraph labels must bind the actual independently enrolled evidence and work")
     return d14
 
 

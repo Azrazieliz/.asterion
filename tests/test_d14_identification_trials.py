@@ -158,3 +158,25 @@ def test_d14_crop_swap_uses_two_real_native_imports_and_a_separate_exact_pixel_p
     bad["supports"]["scene"]=[[0,1]]
     with pytest.raises(OwnedFault,match="outside both"):
         reassign_annotation(binding,bad,budget)
+
+
+def test_d14_pregraph_case_does_not_equate_cue_support_or_missing_values_with_likelihood():
+    from asterion.owned.d14_candidate_replay import pregraph_case
+
+    mask=[True,False]
+    cue={"status":"accepted","subject":"observed-subject","source":"original","applicability":"applicable","visibility":"visible",
+         "support":{"mask":mask,"probability":0.97,"epistemic":"inferred-observation"},
+         "calibration":"cue-fit","evidenceGroup":"same-aperture","values":["blue"]}
+    member={"observations":{"hair":cue},"identity":"observed-subject","source":"original","region":0}
+    row={"identity":"CH000001","evidence":[{"family":"hair","observed":cue,"state":"supported-alternative",
+        "canonical":{"status":"known","applicability":"applicable","evidence":["enrolled"],"values":["blue"]}},
+        {"family":"eyes","observed":{"status":"missing-evidence"},"canonical":{"status":"unknown"},"state":"unknown-preserved"}]}
+    truth={"candidate":"CH000001","independentIdentity":"CH000002","work":"a"*64,"reviewEvidence":"b"*64}
+    pins={"namespace":"scope","revision":"c"*64}
+    actual=pregraph_case(row,{**row,"probability":0.99},member,mask,truth,pins,pins,"d"*64,Budget(1<<20,10000,1<<20))
+    assert actual["label"] is False
+    assert actual["orderedJointPattern"]==[{"family":"hair","comparison":"supported-alternative","calibration":"cue-fit"}]
+    assert actual["sourceEvidenceGroups"]=={"hair":"same-aperture"}
+    assert not actual["cueGroupsAdditive"] and not actual["posteriorAsserted"] and not actual["exclusionAuthority"]
+    with pytest.raises(OwnedFault,match="postgraph evidence"):
+        pregraph_case({**row,"graph":{}},row,member,mask,truth,pins,pins,"d"*64,Budget(1<<20,10000,1<<20))
