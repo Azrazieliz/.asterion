@@ -204,6 +204,11 @@ fn creator_auto_selection<'a>(configuration:&'a Value, recipe:&'a Value, derivat
     if selected.len()>64{return Err("E_RESOURCE: complete automatic evidence selection including companion clocks".into());}
     Ok(ordered)
 }
+fn creator_retained_methodology_allowed(configuration:&Value,request:&Value,source:&Value)->bool{
+    request["derivative"]=="K01"&&request["mode"]=="original"&&configuration["retainedMethodologyGrant"]==true&&
+        source["methodologyKind"]=="Character Creation"
+}
+
 fn creator_auto_rights(source:&Value, now:u64)->bool{
     source["purposes"].as_array().is_some_and(|rows|rows.iter().any(|value|value=="construct_owned_file"))&&
         source["notBefore"].as_u64().is_some_and(|time|time<=now)&&source["expires"].as_u64().is_some_and(|time|time>now)&&
@@ -221,9 +226,9 @@ impl NativeSession{
             return Err("E_PERMISSION: automatic evidence must serve this E09 revision's actual constructor".into());
         }
         let recipe=target["automaticEvidence"].get(operation).ok_or("E_PERMISSION: exact target has no automatic evidence recipe for this constructor")?;
-        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let now=self.creator_evidence_time()?;
         let observable=|source:&Value,b:&mut Budget<'_>|->Result<bool>{
-            if source["kind"]=="retained-methodology-candidate"{return Ok(derivative=="K02");}
+            if source["kind"]=="retained-methodology-candidate"{return Ok(creator_retained_methodology_allowed(configuration,request,source));}
             if source["kind"]!="original-media"{return Ok(true);}
             if source["bytes"].as_u64().is_none_or(|bytes|bytes==0||bytes>configuration["maximumEvidenceBytes"].as_u64().unwrap_or(0)){
                 return Ok(false);
@@ -574,8 +579,7 @@ impl NativeSession{
     /// opening host grants the exact source task and its existing journal;
     /// the semantic request can only select that evidence by its granted key.
     fn creator_methodology_evidence(&self,configuration:&Value,request:&Value,source:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,RestoredBuffers)>{
-        if request["derivative"]!="K01"||request["mode"]!="original"||configuration["retainedMethodologyGrant"]!=true||
-            source["methodologyKind"]!="Character Creation"{
+        if !creator_retained_methodology_allowed(configuration,request,source){
             return Err("E_PERMISSION: original Character construction requires a separately granted Character Creation source".into());
         }
         let handle=&source["resource"];let selection=&source["selection"];
@@ -1017,6 +1021,19 @@ fn actual_roots(evidence:&Value)->Result<BTreeSet<String>>{
         assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_err());
         request["derivative"]=json!("K01");info["mime"]=json!("text/plain");
         assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_err());
+    }
+    #[test]fn automatic_retained_methodology_uses_the_same_operative_k01_promotion_gate(){
+        let configuration=json!({"retainedMethodologyGrant":true});
+        let mut request=json!({"derivative":"K01","mode":"original"});
+        let mut source=json!({"methodologyKind":"Character Creation"});
+        assert!(creator_retained_methodology_allowed(&configuration,&request,&source));
+        assert!(!creator_retained_methodology_allowed(&json!({}),&request,&source));
+        request["mode"]=json!("reconstruction");
+        assert!(!creator_retained_methodology_allowed(&configuration,&request,&source));
+        request["mode"]=json!("original");request["derivative"]=json!("K02");
+        assert!(!creator_retained_methodology_allowed(&configuration,&request,&source));
+        request["derivative"]=json!("K01");source["methodologyKind"]=json!("Theme Creation");
+        assert!(!creator_retained_methodology_allowed(&configuration,&request,&source));
     }
     #[test]fn original_aliases_and_protected_work_cannot_inflate_construction_evidence(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
