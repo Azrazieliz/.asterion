@@ -279,33 +279,65 @@ fn flac(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>
 /// admits the number of decoded samples and packet scratch before decoding;
 /// selecting one track is an explicit input when the container has several.
 fn audio_decode(program:&Value,inputs:&Value,bytes:Vec<u8>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let original_extent=u64::try_from(bytes.len())?;
+    let result=b.with_live_scope(move |b|audio_decode_scoped(program,inputs,bytes,b,c));
+    // The demuxer's owning stream is gone on either success or failure.
+    b.release(original_extent);
+    let (output,retained)=result?;
+    b.reserve(retained)?;
+    Ok(output)
+}
+
+fn audio_decode_scoped(program:&Value,inputs:&Value,bytes:Vec<u8>,b:&mut Budget,c:&AtomicBool)->Result<(Value,u64)>{
     use symphonia::core::{audio::SampleBuffer,codecs::{DecoderOptions,CODEC_TYPE_NULL},
-        errors::Error,formats::FormatOptions,io::MediaSourceStream,meta::MetadataOptions,probe::Hint};
+        errors::Error,formats::FormatOptions,io::{MediaSourceStream,MediaSourceStreamOptions},meta::MetadataOptions,probe::Hint};
     let maximum=integer(program,"maximumFrames")?;
     let maximum_channels=integer(program,"maximumChannels")?;
     let maximum_packet=integer(program,"maximumPacketFrames")?;
     if maximum==0||maximum_channels==0||maximum_packet==0{
         return Err("E_TYPE: explicit decoded audio resource profile".into());
     }
-    let source_hash=format!("{:x}",Sha256::digest(&bytes));
-    let scratch=byte_extent(&[maximum_packet,maximum_channels,32])?;
+    let mut source_digest=Sha256::new();
+    for block in bytes.chunks(64*1024){b.charge(u64::try_from(block.len())?,c)?;source_digest.update(block);}
+    let source_hash=format!("{:x}",source_digest.finalize());
+    let stream_options=MediaSourceStreamOptions::default();
+    let scratch=byte_extent(&[maximum_packet,maximum_channels,32])?
+        .checked_add(stream_options.buffer_len).ok_or("E_LIMIT: decoded audio scratch")?;
     b.reserve(u64::try_from(scratch)?)?;
-    let stream=MediaSourceStream::new(Box::new(Cursor::new(bytes)),Default::default());
+    let stream=MediaSourceStream::new(Box::new(Cursor::new(bytes)),stream_options);
     let options=FormatOptions{enable_gapless:true,..Default::default()};
     let mut format=symphonia::default::get_probe().format(&Hint::new(),stream,&options,&MetadataOptions::default())?.format;
-    let audio_tracks=format.tracks().iter().filter(|track|track.codec_params.codec!=CODEC_TYPE_NULL).collect::<Vec<_>>();
+    b.charge(u64::try_from(format.tracks().len())?,c)?;
+    let mut audio_tracks=format.tracks().iter().filter(|track|track.codec_params.codec!=CODEC_TYPE_NULL);
     let selected=if let Some(id)=inputs.get("track").filter(|value|!value.is_null()){
         let id=u32::try_from(id.as_u64().ok_or("E_TYPE: explicit audio track")?)?;
-        audio_tracks.iter().copied().find(|track|track.id==id).ok_or("E_NOT_FOUND: selected audio track")?
+        audio_tracks.find(|track|track.id==id).ok_or("E_NOT_FOUND: selected audio track")?
     }else{
-        if audio_tracks.len()!=1{return Err("E_AMBIGUOUS: select the actual source audio track".into());}audio_tracks[0]
+        let first=audio_tracks.next().ok_or("E_AMBIGUOUS: select the actual source audio track")?;
+        if audio_tracks.next().is_some(){return Err("E_AMBIGUOUS: select the actual source audio track".into());}
+        first
     };
-    let track_id=selected.id;let params=selected.codec_params.clone();
+    let track_id=selected.id;
+    if selected.codec_params.channels.is_some_and(|channels|channels.count()>maximum_channels){
+        return Err("E_BUDGET: declared audio channel layout exceeds admitted profile".into());
+    }
+    let params=&selected.codec_params;
     if params.max_frames_per_packet.is_some_and(|count|count>maximum_packet as u64){return Err("E_BUDGET: source audio packet exceeds admitted profile".into());}
+    let declared_frames=params.n_frames;
+    let time_base=params.time_base;
+    let start_timestamp=params.start_ts;
+    let channel_mask=params.channels.map(|channels|channels.bits());
+    let encoder_delay=params.delay;
+    let encoder_padding=params.padding;
     let mut decoder_options=DecoderOptions::default();decoder_options.verify=true;
-    let mut decoder=symphonia::default::get_codecs().make(&params,&decoder_options)?;
+    let mut decoder=symphonia::default::get_codecs().make(params,&decoder_options)?;
     let mut channels=0usize;let mut rate=0u32;let mut frame_count=0usize;
-    let mut planes:Vec<Vec<f32>>=Vec::new();let mut packet_clock=Vec::new();
+    let mut samples_by_packet:Vec<Vec<f32>>=Vec::new();
+    let mut packet_clock=Vec::new();
+    // Two roster slots (including amortized spare capacity) and a six-field
+    // JSON object. Packets may decode no samples but still consume clock bytes.
+    const PACKET_RECORD_BYTES:u64=4096;
+    const ENVELOPE_BYTES:u64=8192;
     loop{
         b.charge(1,c)?;
         let packet=match format.next_packet(){
@@ -322,19 +354,26 @@ fn audio_decode(program:&Value,inputs:&Value,bytes:Vec<u8>,b:&mut Budget,c:&Atom
         if capacity>maximum_packet||channel_count==0||channel_count>maximum_channels||spec.rate==0{
             return Err("E_BUDGET: actual source audio packet resource extent".into());
         }
-        if channels==0{channels=channel_count;rate=spec.rate;planes=(0..channels).map(|_|Vec::new()).collect();}
+        if channels==0{channels=channel_count;rate=spec.rate;}
         if channels!=channel_count||rate!=spec.rate{return Err("E_TYPE: changing audio clock/channels require distinct native segments".into());}
         let total=frame_count.checked_add(count).filter(|n|*n<=maximum).ok_or("E_BUDGET: decoded audio exceeds admitted sample clock")?;
-        b.reserve(u64::try_from(byte_extent(&[count,channels,4])?)?)?;
-        b.charge(u64::try_from(byte_extent(&[count,channels])?)?,c)?;
+        let sample_count=byte_extent(&[count,channels])?;
+        let sample_bytes=u64::try_from(byte_extent(&[sample_count,std::mem::size_of::<f32>()])?)?;
+        b.reserve(sample_bytes.checked_add(PACKET_RECORD_BYTES).ok_or("E_LIMIT: decoded audio packet storage")?)?;
+        b.charge(u64::try_from(sample_count)?.checked_add(64).ok_or("E_LIMIT: decoded audio packet copy")?,c)?;
         let mut interleaved=SampleBuffer::<f32>::new(capacity as u64,spec);
         interleaved.copy_interleaved_ref(decoded);
-        if interleaved.samples().len()!=count*channels{return Err("E_INVARIANT: decoded audio channel extent".into());}
-        for(frame,sample)in interleaved.samples().chunks_exact(channels).enumerate(){
-            for channel in 0..channels{let amplitude=sample[channel];if !amplitude.is_finite(){return Err("E_TYPE: nonfinite decoded audio sample".into());}
-                planes[channel].push(amplitude);}
-            if frame%4096==0{b.charge(0,c)?;}
+        if interleaved.samples().len()!=sample_count{return Err("E_INVARIANT: decoded audio channel extent".into());}
+        let mut retained=Vec::new();
+        retained.try_reserve_exact(sample_count)?;
+        for block in interleaved.samples().chunks(4096){
+            b.charge(u64::try_from(block.len())?,c)?;
+            if block.iter().any(|sample|!sample.is_finite()){return Err("E_TYPE: nonfinite decoded audio sample".into());}
+            retained.extend_from_slice(block);
         }
+        samples_by_packet.try_reserve(1)?;
+        samples_by_packet.push(retained);
+        packet_clock.try_reserve(1)?;
         packet_clock.push(json!({"timestamp":packet.ts(),"duration":packet.dur(),"trimStart":packet.trim_start(),
             "trimEnd":packet.trim_end(),"firstSample":frame_count,"decodedSamples":count}));
         frame_count=total;
@@ -342,21 +381,46 @@ fn audio_decode(program:&Value,inputs:&Value,bytes:Vec<u8>,b:&mut Budget,c:&Atom
     let verified=decoder.finalize().verify_ok;
     if verified==Some(false){return Err("E_HASH: decoded audio checksum mismatch".into());}
     if frame_count==0{return Err("E_TYPE: source has no actual audio samples".into());}
-    if let(Some(expected),Some(clock))=(params.n_frames,params.time_base){
+    if let(Some(expected),Some(clock))=(declared_frames,time_base){
         // Compare only a genuinely sample-valued declared clock. Other
         // container clocks remain explicit in the returned native metadata.
         if u64::from(clock.numer)*u64::from(rate)==u64::from(clock.denom)&&expected!=frame_count as u64{
             return Err("E_TRUNCATED: source audio does not cover its declared clock".into());
         }
     }
-    let extent=byte_extent(&[frame_count,channels,4])?;b.reserve(u64::try_from(extent)?)?;
-    let values=planes.into_iter().flatten().collect::<Vec<_>>();
-    b.release(u64::try_from(extent)?);b.release(u64::try_from(scratch)?);
-    Ok(json!({"audio":{"shape":[1,channels,frame_count],"values":values},"sampleRate":rate,"sourceSha256":source_hash,
-        "native":{"track":track_id,"channelMask":params.channels.map(|channels|channels.bits()),
-            "timeBase":params.time_base.map(|clock|json!({"numerator":clock.numer,"denominator":clock.denom})),
-            "startTimestamp":params.start_ts,"packets":packet_clock,"checksumVerified":verified,
-            "declaredFrames":params.n_frames,"encoderDelay":params.delay,"encoderPadding":params.padding}}))
+    drop(decoder);drop(format);
+    b.release(u64::try_from(scratch)?);
+    let value_count=byte_extent(&[frame_count,channels])?;
+    let output_bytes=u64::try_from(byte_extent(&[value_count,std::mem::size_of::<Value>()])?)?
+        .checked_add(ENVELOPE_BYTES).ok_or("E_LIMIT: decoded audio value tree")?;
+    b.reserve(output_bytes)?;
+    b.charge(u64::try_from(value_count)?,c)?;
+    let mut values=Vec::new();
+    values.try_reserve_exact(value_count)?;
+    values.resize(value_count,Value::Null);
+    let mut first=0usize;
+    for packet in samples_by_packet{
+        for block in packet.chunks(4096){
+            b.charge(u64::try_from(block.len())?,c)?;
+            for sample in block{
+                values[(first%channels)*frame_count+first/channels]=Value::from(*sample);
+                first+=1;
+            }
+        }
+        let bytes=u64::try_from(byte_extent(&[packet.len(),std::mem::size_of::<f32>()])?)?;
+        drop(packet);b.release(bytes);
+    }
+    if first!=value_count{return Err("E_INVARIANT: decoded audio value extent".into());}
+    let mut output=json!({"audio":{"shape":[1,channels,frame_count]},"sampleRate":rate,"sourceSha256":source_hash,
+        "native":{"track":track_id,"channelMask":channel_mask,
+            "timeBase":time_base.map(|clock|json!({"numerator":clock.numer,"denominator":clock.denom})),
+            "startTimestamp":start_timestamp,"checksumVerified":verified,
+            "declaredFrames":declared_frames,"encoderDelay":encoder_delay,"encoderPadding":encoder_padding}});
+    output["audio"]["values"]=Value::Array(values);
+    let retained=u64::try_from(packet_clock.len())?.checked_mul(PACKET_RECORD_BYTES)
+        .and_then(|n|n.checked_add(output_bytes)).ok_or("E_LIMIT: retained decoded audio output")?;
+    output["native"]["packets"]=Value::Array(packet_clock);
+    Ok((output,retained))
 }
 fn padded(value:&mut Vec<u8>,byte:u8){while value.len()%4!=0{value.push(byte);}}
 fn native_array(v:&Value,columns:usize)->Result<Vec<f32>>{
@@ -2836,6 +2900,42 @@ mod wp04_glb_source_tests {
 #[cfg(test)]
 mod wp04_lossless_source_tests{
     use super::*;
+    #[test]
+    fn compressed_audio_admits_packet_clock_and_moves_exact_stereo_samples() -> Result<()> {
+        let c=AtomicBool::new(false);
+        let mut encode_budget=Budget::new(1<<24,1<<27);
+        let input_values=(0..32).map(|i|if i<16{-0.5}else{0.25}).collect::<Vec<_>>();
+        let original=flac(&json!({"layout":"NCT","bitDepth":16,"sampleRate":8_000,"blockSize":16,"predictorOrder":1}),
+            &json!({"shape":[1,2,16],"values":input_values}),&mut encode_budget,&c)?;
+        let program=json!({"schema":"asterion.codec/1","format":"audio",
+            "maximumFrames":16,"maximumChannels":2,"maximumPacketFrames":4096});
+        let input=json!({"bytes":{"nativeBytes":original}});
+        let mut b=Budget::new(1<<24,1<<27);
+        b.reserve(31)?;
+        let result=decode(&program,&input,&mut b,&c)?;
+        assert_eq!(result["audio"],json!({"shape":[1,2,16],"values":input_values}));
+        assert_eq!(result["sampleRate"],8_000);
+        assert_eq!(result["sourceSha256"],format!("{:x}",Sha256::digest(&original)));
+        let clocks=result["native"]["packets"].as_array().expect("actual packet clock");
+        assert_eq!(clocks.len(),1);
+        assert_eq!(clocks[0]["firstSample"],0);
+        assert_eq!(clocks[0]["decodedSamples"],16);
+        assert_eq!(b.live_bytes,31+8192+4096+32*std::mem::size_of::<Value>()as u64);
+        assert!(b.peak_bytes>b.live_bytes);
+
+        let mut tight=Budget::new(b.peak_bytes-1,1<<27);
+        tight.reserve(31)?;
+        assert!(decode(&program,&input,&mut tight,&c).is_err());
+        assert_eq!(tight.live_bytes,31);
+        assert!(tight.work>0);
+
+        let mut mismatch=program.clone();
+        mismatch["maximumFrames"]=json!(15);
+        assert!(decode(&mismatch,&input,&mut tight,&c).is_err());
+        assert_eq!(tight.live_bytes,31);
+        Ok(())
+    }
+
     #[test]
     fn conventional_wav_admits_exact_planar_output_and_releases_decode_scratch() -> Result<()> {
         let c=AtomicBool::new(false);
