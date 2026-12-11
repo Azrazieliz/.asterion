@@ -106,8 +106,9 @@ impl Work{
         }
         let pin=operative::field(q,"stateDigest")?;
         let current_extent=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
-        let remaining=b.limits.memory_bytes.checked_sub(current_extent).ok_or("E_RESOURCE_EXHAUSTED: rollback CURRENT and historical state")?;
-        let historical=b.with_memory_cap(remaining,|b|self.load_pin(pin,owner,trust,b))?;
+        let remaining=b.limits.memory_bytes.checked_sub(current_extent).ok_or("E_RESOURCE_EXHAUSTED: rollback CURRENT and historical state")?
+            .min(b.limits.memory_bytes/2);
+        let mut historical=b.with_memory_cap(remaining,|b|self.load_pin(pin,owner,trust,b))?;
         let previous=historical["sequence"].as_u64().ok_or("E_INTEGRITY: rollback state sequence")?;
         let current=state["sequence"].as_u64().ok_or("E_INTEGRITY: current state sequence")?;
         if previous>=current||historical["phase"]!="owned-acquisition"||!historical["acquisitionCheckpoint"].is_object()||
@@ -120,8 +121,10 @@ impl Work{
         if memory>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact rollback checkpoint workspace".into());}
         acquisition_storage::verify_retained_checkpoint(&self.root,&historical["acquisitionCheckpoint"],b)?;
         b.check()?;
-        state["acquisitionCheckpoint"]=historical["acquisitionCheckpoint"].clone();
-        state["acquisitionProgress"]=historical["acquisitionProgress"].clone();
+        // The signed envelope has already been checked. Transfer its
+        // permitted body fields without another full parameter tree.
+        state["acquisitionCheckpoint"]=historical["acquisitionCheckpoint"].take();
+        state["acquisitionProgress"]=historical["acquisitionProgress"].take();
         state["pending"]=json!("Exact authenticated numerical checkpoint restored; no model executed or canonical revision changed.");
         state["numericalRollback"]=json!({"stateDigest":pin,"fromSequence":current,"restoredSequence":previous,"restoredStep":state["acquisitionCheckpoint"]["step"]});
         Ok(())
@@ -494,14 +497,20 @@ impl NativeSession{
                 if configuration["acquisitionAuthorized"]!=true{state["pending"]=json!("Future acquisition requires its separately granted execution authority.");return Ok(())}
                 let public=json!({"proposal":state["proposal"],"owner":state["owner"],"baseline":state["baseline"],"episodes":state["episodes"]});
                 let inputs=bind(&acquisition["inputs"],&public,b,0)?;
-                work.reclaim_acquisition_history(state,configuration,&self.trust,b)?;
+                drop(public);
+                if configuration.get("acquisitionRollbackGenerations").is_some(){
+                    let arguments=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?;
+                    let history_cap=b.limits.memory_bytes.checked_sub(arguments).ok_or("E_RESOURCE_EXHAUSTED: acquisition inputs and history")?;
+                    b.with_memory_cap(history_cap,|b|work.reclaim_acquisition_history(state,configuration,&self.trust,b))?;
+                }
                 let checkpoint=state.get("acquisitionCheckpoint").filter(|value|!value.is_null());
                 let storage=Arc::new(acquisition_storage::Storage::open(&work.root,work.storage,checkpoint,b)?);
-                let outcome=self.invoke_owned_acquisition(&json!({"operation":operation,"revision":state["baseline"],"inputs":inputs,"seed":acquisition["seed"]}),
+                let mut outcome=self.invoke_owned_acquisition(&json!({"operation":operation,"revision":state["baseline"],"inputs":inputs,"seed":acquisition["seed"]}),
                     &state["episodes"],checkpoint,storage,b,cancel)?;
                 if outcome["result"]["complete"]==false{
-                    state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();
-                    state["acquisitionProgress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"last":outcome["result"]["last"],"receipt":outcome["receipt"],
+                    let step=outcome["result"]["checkpoint"]["step"].clone();
+                    state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].take();
+                    state["acquisitionProgress"]=json!({"step":step,"last":outcome["result"]["last"],"receipt":outcome["receipt"],
                         "numericalRollbackGenerations":configuration["acquisitionRollbackGenerations"],"retiredPayloadPolicy":if configuration.get("acquisitionRollbackGenerations").is_some(){"explicit-host-retention; signed envelopes preserved"}else{"preserve-all-generations"}});
                     state["pending"]=json!("Actual owned parameter acquisition has a durable bounded continuation.");return Ok(());
                 }
