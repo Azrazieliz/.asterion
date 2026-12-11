@@ -12,7 +12,42 @@ fn retained_visual_correction_base(construction:&Value)->&Value{
     construction.pointer(path).unwrap_or(&Value::Null)
 }
 
+fn retained_fixed_visual_construction(construction:&Value)->bool{
+    construction["numericPolicy"]=="strict-reference-v1"&&
+        construction["ownedOperations"]["edit_localization"].as_str().is_some_and(|id|!id.is_empty())&&
+        construction["ownedOperations"]["exact_edit_export"].as_str().is_some_and(|id|!id.is_empty())
+}
+
+fn retained_raster_construction(record:&Value,profile:&str,revision:&str)->bool{
+    let construction=&record["payload"];
+    if construction["profile"]!=profile||construction["revision"]!=revision{return false;}
+    record["type"]==format!("owned:{profile}-construction")||
+        record["type"]=="owned:visual-construction"&&retained_fixed_visual_construction(construction)
+}
+
 fn refinement_uses_raw_baseline(raw:&Value,candidate:&Value,construction:&Value)->bool{
+    if construction["schema"]!="asterion.retained-tiled-visual-construction/1"{
+        // The ordinary fixed-canvas producer has an exact original-code PNG
+        // encoder. Its output owns a separate signed construction, source
+        // resource/hash and actual codec receipt, although it predates the
+        // sparse task's extra rawBaseline record.
+        let source=&construction["source"];
+        let handle=&source["handle"];
+        let receipt=&construction["exactCorrection"];
+        let width=candidate["width"].as_u64();
+        let height=candidate["height"].as_u64();
+        let area=width.zip(height).and_then(|(w,h)|w.checked_mul(h));
+        let covered=receipt["selectedPixels"].as_u64().zip(receipt["protectedOrUnaffectedPixels"].as_u64())
+            .filter(|(editable,protected)|*editable>0&&*protected>0)
+            .and_then(|(editable,protected)|editable.checked_add(protected));
+        return retained_fixed_visual_construction(construction)&&construction["revision"]==raw["revision"]&&
+            raw["replacement"]=="not-authorized"&&source["sourceSha256"]==raw["sha256"]&&
+            handle["object"]==raw["resource"]&&handle["namespace"]==raw["namespace"]&&handle["revision"]==raw["revision"]&&
+            receipt["sourceSha256"]==raw["sha256"]&&receipt["protectedSourceCodesWrittenDirectly"]==true&&
+            receipt["independentOriginalComparison"]=="pending"&&
+            width.is_some()&&height.is_some()&&receipt["extent"]==json!([width,height])&&
+            area.is_some()&&covered==area;
+    }
     let baseline=&candidate["rawBaseline"];
     let handle=&baseline["source"];
     // The artifact lineage is already retained by the actual production
@@ -1292,8 +1327,7 @@ impl NativeSession{
         let construction=operative::field(native,"construction")?;
         let actual=self.generated.get(construction).ok_or("E_INCOMPLETE: original retained construction")?;
         let retained=&actual["payload"];
-        if actual["type"]!=format!("owned:{profile}-construction")||retained["profile"]!=profile||
-            retained["revision"]!=self.source.revision(){
+        if !retained_raster_construction(actual,profile,self.source.revision()){
             return Ok(json!({"available":false,"reason":"this-construction-needs-its-own-structural-correction-contract"}));
         }
         let info=self.resource_info_bounded(resource,b)?;
@@ -1331,7 +1365,7 @@ impl NativeSession{
             }
             let child=self.generated.get(candidate_construction).ok_or("E_INCOMPLETE: retained correction candidate construction")?;
             let child_payload=&child["payload"];
-            if child["type"]!=format!("owned:{profile}-construction")||child_payload["profile"]!=profile||
+            if !retained_raster_construction(child,profile,self.source.revision())||
                 !refinement_uses_raw_baseline(&raw_baseline,candidate_payload,child_payload){
                 return Err("E_BINDING: retained candidate correction does not originate from this exact raw raster".into());
             }
@@ -1988,6 +2022,27 @@ mod retained_raster_tests{
         assert!(!refinement_uses_raw_baseline(&raw,&candidate,&construction));
         construction["source"]["sha256"]=json!("original");
         construction["source"]["handle"]["revision"]=json!("another-revision");
+        assert!(!refinement_uses_raw_baseline(&raw,&candidate,&construction));
+    }
+
+    #[test]
+    fn exact_fixed_raster_refinement_uses_the_retained_original_and_codec_receipt() {
+        let handle=json!({"namespace":"producer","revision":"exact","object":"raw-png"});
+        let raw=json!({"namespace":"producer","revision":"exact","resource":"raw-png",
+            "sha256":"actual-original","replacement":"not-authorized"});
+        let candidate=json!({"width":4,"height":3});
+        let mut construction=json!({"profile":"E01","revision":"exact","numericPolicy":"strict-reference-v1",
+            "ownedOperations":{"edit_localization":"locate","exact_edit_export":"encode"},
+            "source":{"handle":handle,"sourceSha256":"actual-original"},"exactCorrection":{
+                "sourceSha256":"actual-original","extent":[4,3],"protectedSourceCodesWrittenDirectly":true,
+                "selectedPixels":4,"protectedOrUnaffectedPixels":8,"independentOriginalComparison":"pending"}});
+        assert!(retained_raster_construction(&json!({"type":"owned:visual-construction","payload":construction}),
+            "E01","exact"));
+        assert!(refinement_uses_raw_baseline(&raw,&candidate,&construction));
+        construction["source"]["handle"]["revision"]=json!("self");
+        assert!(!refinement_uses_raw_baseline(&raw,&candidate,&construction));
+        construction["source"]["handle"]["revision"]=json!("exact");
+        construction["exactCorrection"]["protectedOrUnaffectedPixels"]=json!(7);
         assert!(!refinement_uses_raw_baseline(&raw,&candidate,&construction));
     }
 

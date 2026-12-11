@@ -12,6 +12,15 @@ pub(crate) fn reader(path:&Path,limits:ReadLimits,revision:Option<Digest>,trust:
     Reader::open_metered(path,limits,revision,state,|manifest|match trust{
         Some(trust)=>trust.authorize_metered(manifest,&crypto),None=>manifest.verify_origin_metered(&crypto)},maximum,cancel,&charge)
 }
+pub(crate) fn reader_preserved(path:&Path,limits:ReadLimits,revision:Digest,expected:Digest,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
+    let mut reader={
+        b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
+        let budget=RefCell::new(&mut *b);let charge=|work,read|budget.borrow_mut().charge(work,read);
+        Reader::open_metered_with_physical_lock(path,limits,Some(revision),AuthorityState::Authorized,
+            |manifest|trust.authorize_metered(manifest,&|work|charge(work,0)),maximum,cancel,&charge,true)?
+    };
+    reader.verify_preserved_file(expected,b)?;Ok(reader)
+}
 pub(crate) fn append(path:&Path,limits:ReadLimits,expected:Digest,parent:Option<Digest>,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Writer>{
     b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
     let budget=RefCell::new(b);let charge=|work,read|budget.borrow_mut().charge(work,read);let crypto=|work|charge(work,0);

@@ -102,17 +102,45 @@ fn preparations_for_mime<'a>(declared:&'a Value,mime:&str)->Result<&'a Value>{
     }
 }
 fn index_job(value:&Value)->Result<String>{Ok(format!("nexus-{}",operative::digest("native-nexus-index-identity",&index_identity(value)?)?))}
-fn index_payload(state:&Value)->Value{json!({"schema":"asterion.nexus-acquisition-index/1","identity":state["identity"],"count":state["count"],"pageSize":state["pageSize"],"pages":state["pages"],"complete":state["complete"],"claimsCanonicalTruth":false})}
+const INDEX_PAYLOAD_FIELDS:[&str;5]=["identity","count","pageSize","pages","complete"];
+
+/// The signed state already owns the complete identity and page roster.
+/// Transfer these fields into their historical canonical projection only
+/// for the digest, then restore the authoritative state on either result.
+fn with_index_payload<T>(state:&mut Value,inspect:impl FnOnce(&Value)->Result<T>)->Result<T>{
+    let state=state.as_object_mut().ok_or("E_INTEGRITY: exact signed Nexus index state")?;
+    if INDEX_PAYLOAD_FIELDS.iter().any(|key|!state.contains_key(*key)){
+        return Err("E_INTEGRITY: signed Nexus index payload fields are incomplete".into());
+    }
+    let mut payload=json!({"schema":"asterion.nexus-acquisition-index/1","claimsCanonicalTruth":false});
+    for key in INDEX_PAYLOAD_FIELDS{payload[key]=state.get_mut(key).expect("checked index payload field").take();}
+    let result=inspect(&payload);
+    for key in INDEX_PAYLOAD_FIELDS{*state.get_mut(key).expect("retained index payload field")=payload[key].take();}
+    result
+}
+fn index_digest(session:&NativeSession,state:&mut Value,b:&mut Budget<'_>)->Result<String>{
+    let extent=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
+    let resident=extent.checked_add(4096).ok_or("E_LIMIT: exact Nexus index projection residency")?;
+    let available=b.limits.memory_bytes.checked_sub(resident)
+        .ok_or("E_RESOURCE_EXHAUSTED: exact Nexus index leaves no canonical workspace")?;
+    let _resident=session.reserve_external(resident)?;
+    b.charge(extent.div_ceil(16)+1,0)?;
+    with_index_payload(state,|payload|{
+        let scratch=operative::canonical_scratch(payload,&mut |work|b.charge(work.div_ceil(16),0))?;
+        let scratch=scratch.checked_add(8192).filter(|n|*n<=available)
+            .ok_or("E_RESOURCE_EXHAUSTED: bounded Nexus index canonical scratch")?;
+        let _scratch=session.reserve_external(scratch)?;
+        operative::digest_metered("native-nexus-corpus-index",payload,&mut |work|b.charge(work.div_ceil(16),0))
+    })
+}
 fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value,String)>{let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
-    let state=work.load(session.source.namespace(),&session.trust,b)?.ok_or("E_PENDING: actual Nexus metadata index not enumerated")?;
+    let mut state=work.load(session.source.namespace(),&session.trust,b)?.ok_or("E_PENDING: actual Nexus metadata index not enumerated")?;
     if state["schema"]!="asterion.nexus-acquisition-index-state/1"||state["baseline"]!=session.source.revision()||state["identity"]!=index_identity(declared)?{return Err("E_REBASE_REQUIRED: Nexus index source, preparation recipe or owner revision changed".into());}
     if state["complete"]!=true||state["nextOrdinal"]!=declared["count"]{return Err("E_PENDING: exact Nexus metadata index is incomplete".into());}
     if let Some(selected)=declared["source"].get("observedSelection"){
         if state["observedSelectionChain"]!=selected["digest"]{return Err("E_INTEGRITY: signed native observed selection differs from the admitted population".into());}
     }
-    let extent=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?;
-    b.charge(extent.div_ceil(16)+1,0)?;
-    let digest=operative::digest("native-nexus-corpus-index",&index_payload(&state))?;
+    let digest=index_digest(session,&mut state,b)?;
     if declared.get("indexDigest").is_some_and(|expected|expected!=&digest){return Err("E_STALE: authorized Nexus corpus index digest differs".into());}Ok((work,state,digest))
 }
 pub(super) fn info(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<Value>{let(_work,state,digest)=open_index(session,configuration,name,b)?;
@@ -515,7 +543,8 @@ impl NativeSession{
         }
         else if !matches!(operation,"index-start"|"index-status"){return Err("E_UNSUPPORTED: Nexus metadata index operation".into());}
         if operation=="index-page"||operation=="index-seal"||operation=="index-start"&&!existed{work.save(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: actual metadata index owner")?,configuration,b)?;}
-        let result=json!({"protocol":"asterion.nexus-acquisition-index/1","corpus":name,"source":declared["source"],"nextOrdinal":state["nextOrdinal"],"count":state["count"],"pageSize":state["pageSize"],"complete":state["complete"],"indexDigest":if state["complete"]==true{Some(operative::digest("native-nexus-corpus-index",&index_payload(&state))?)}else{None},"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
+        let digest=if state["complete"]==true{Some(index_digest(self,&mut state,b)?)}else{None};
+        let result=json!({"protocol":"asterion.nexus-acquisition-index/1","corpus":name,"source":declared["source"],"nextOrdinal":state["nextOrdinal"],"count":state["count"],"pageSize":state["pageSize"],"complete":state["complete"],"indexDigest":digest,"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
     }
 
     fn nexus_needed(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let profile=self.corpus_profile(b)?;let mut selected=BTreeSet::new();
@@ -732,6 +761,31 @@ impl NativeSession{
 #[cfg(test)]
 mod future_source_and_recovery_cases{
     use super::*;
+
+    #[test]fn sealed_index_projection_keeps_the_same_digest_and_restores_the_original_roster()->Result<()>{
+        let pages=(0..1024).map(|i|format!("{i:064x}")).collect::<Vec<_>>();
+        let mut state=json!({"schema":"asterion.nexus-acquisition-index-state/1",
+            "identity":{"source":{"path":"canonical-index-fixture/é"}},"count":1024,
+            "pageSize":1,"pages":pages,"complete":true,"nextOrdinal":1024});
+        let original=state.clone();
+        let pointer=state["pages"][0].as_str().unwrap().as_ptr();
+        let legacy=json!({"schema":"asterion.nexus-acquisition-index/1","identity":state["identity"],
+            "count":state["count"],"pageSize":state["pageSize"],"pages":state["pages"],
+            "complete":state["complete"],"claimsCanonicalTruth":false});
+        let expected=operative::digest("native-nexus-corpus-index",&legacy)?;
+        let actual=with_index_payload(&mut state,|payload|{
+            assert_eq!(payload["pages"][0].as_str().unwrap().as_ptr(),pointer);
+            assert_eq!(payload,&legacy);
+            operative::digest_metered("native-nexus-corpus-index",payload,&mut |_|Ok(()))
+        })?;
+        assert_eq!(actual,expected);
+        assert!(with_index_payload(&mut state,|_|->Result<()>{
+            Err("E_FIXTURE: canonical digest interrupted".into())
+        }).is_err());
+        assert_eq!(state,original);
+        assert_eq!(state["pages"][0].as_str().unwrap().as_ptr(),pointer);
+        Ok(())
+    }
 
     #[test]fn capture_inventory_retires_only_recognized_crash_staging_not_committed_links()->Result<()>{
         let temporary=tempfile::tempdir()?;

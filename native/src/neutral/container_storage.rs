@@ -47,6 +47,14 @@ impl Backing{
         Self::Private{prefix,end,tail,at}=>Self::Private{prefix:prefix.clone(),end:*end,tail:tail.clone(),at:*at},
     }}
     pub(super) fn is_private(&self)->bool{matches!(self,Self::Private{..})}
+    pub(super) fn lock_preserved_file(&self)->Result<()> {
+        let Self::Physical(cursor)=self else{return Err("E_PERMISSION: preserved physical baseline cannot be a private suffix".into());};
+        let file=cursor.file.lock().map_err(|_|"E_INTERNAL: preserved baseline file lock")?;
+        if !file.metadata()?.is_file(){return Err("E_PERMISSION: preserved baseline must be an ordinary file".into());}
+        fs2::FileExt::try_lock_shared(&*file)?;
+        // FileCursor retains this exact descriptor for the whole reader.
+        Ok(())
+    }
     pub(super) fn prefix(&self)->Option<Arc<Reader>>{match self{Self::Private{prefix,..}=>Some(prefix.clone()),_=>None}}
     pub(super) fn len(&self)->std::io::Result<u64>{match self{
         Self::Physical(file)=>file.len(),

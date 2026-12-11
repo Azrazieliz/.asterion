@@ -47,6 +47,7 @@ def functions():
         ("parentRotation",Call("finite.joint-rest-orientation",current))],
         R(parent=Call("finite.joint-parent",current,js),
             axis=Call("finite.joint-rotate",rotation,axes),
+            proximalArm=Call("finite.joint-rotate",rotation,G(stage,"/proximalArm")),
             pivot=vector(translation,Call("finite.joint-rotate",rotation,point)),
             ancestors=Concat(G(stage,"/ancestors"),List(G(current,"/id")))))
     axis=G(j,"/axis")
@@ -54,7 +55,8 @@ def functions():
         Require(Q("gt",V("restAxisNorm"),C(1e-12)),scale(axis,A("div",C(1),V("restAxisNorm"))),
             "actual native hinge axis must have nonzero length"))
     frame={"op":"iterate","stateName":"hingeFrame","maximum":Len(js),
-        "initial":R(parent=Call("finite.joint-parent",j,js),axis=unit_axis,pivot=g(j,"/translation",[0,0,0]),ancestors=C([])),
+        "initial":R(parent=Call("finite.joint-parent",j,js),axis=unit_axis,pivot=g(j,"/translation",[0,0,0]),
+            proximalArm=g(j,"/translation",[0,0,0]),ancestors=C([])),
         "condition":Q("ne",G(stage,"/parent"),C(None)),"body":crossed}
     frame_body=L([("frame",frame)],
         Require(G(V("frame"),"/complete"),G(V("frame"),"/state"),"acyclic bounded stationary original joint chain"))

@@ -214,7 +214,9 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
                 }
                 relative_rest=Some(RelativeRest{clock:rest_clock,forward,axis,reference});
                 json!({"quantity":"relative-joint-hinge-angle","axis":a["axis"],"pivot":a["pivot"],
-                    "joint":a["joint"],"referenceAngleRadians":reference,"maximumPivotErrorMetres":max})
+                    "joint":a["joint"],"referenceAngleRadians":reference,"maximumPivotErrorMetres":max,
+                    "restParentForward":a["restParentForward"],"restParentLengthMetres":arms[0],
+                    "maximumRestParentGeometryErrorMetres":tolerance})
             },
             _=>return Err("E_EVIDENCE: exact signed original component or skeleton joint binding".into()),
         };

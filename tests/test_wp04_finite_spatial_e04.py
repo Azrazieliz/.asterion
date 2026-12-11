@@ -143,7 +143,11 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
                     assert authored["motionInterpretation"]==("kinematic-stationary-chain-joint-hinge"
                         if child else "kinematic-fixed-root-joint-hinge")
                 else:
-                    assert authored["measuredFiniteMotion"]["domain"]["quantity"]=="relative-joint-hinge-angle"
+                    domain=authored["measuredFiniteMotion"]["domain"]
+                    assert domain["quantity"]=="relative-joint-hinge-angle"
+                    assert math.isclose(math.hypot(*domain["restParentForward"]),1.0,abs_tol=1e-7)
+                    assert math.isclose(math.hypot(*scene_joints[case["joint"]]["translation"]),
+                        domain["restParentLengthMetres"],abs_tol=domain["maximumRestParentGeometryErrorMetres"])
                     assert {rational(t) for t in lane["times"]}!={rational(t) for t in timeline["channels"][1]["times"]}
                 if child:
                     assert rows["nonrigid-original-parent"]["observation"]["actualNativeDispatch"]

@@ -117,7 +117,8 @@ def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed
             or not all(pin(signed.get(k)) for k in ("revision", "manifestChunk", "candidateSha256"))):
         fail("The private initial seed write did not retain the exact new owned candidate")
     closure = _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options, budget)
-    return PreparedInitialSeed(ExperimentFile(path, item.authority, signed["revision"], item.derivative, deepcopy(open_options)),
+    return PreparedInitialSeed(ExperimentFile(path, item.authority, signed["revision"], item.derivative, deepcopy(open_options),
+                                               preserved_baseline_sha256=signed["candidateSha256"]),
                                signed, prepared["candidateDigest"], closure)
 
 
@@ -264,7 +265,8 @@ def reopen_initial_baselines(manifest, expected_manifest_digest, observations, *
         closure = _inspect_initial_seed(target, identity, row, extent, options, budget)
         if closure.get("closureDigest") != row["closureDigest"]:
             fail("The portable baseline closure differs from the original handoff")
-        result[profile] = (ExperimentFile(target, identity.authority, row["revision"], profile, options), closure)
+        result[profile] = (ExperimentFile(target, identity.authority, row["revision"], profile, options,
+                                          preserved_baseline_sha256=row["candidateSha256"]), closure)
     return result
 
 
@@ -307,7 +309,7 @@ def _reopen_retained_initial_seed(item, retained, target, maximum_signed_bytes, 
     if closure.get("closureDigest") != retained.closure.get("closureDigest"):
         fail("Retained initial seed closure differs from the earlier immutable revision")
     return PreparedInitialSeed(ExperimentFile(target, item.authority, signed["revision"], item.derivative,
-                                               deepcopy(open_options)),
+                                               deepcopy(open_options), preserved_baseline_sha256=signed["candidateSha256"]),
                                deepcopy(signed), retained.candidate_digest, closure)
 
 

@@ -6,6 +6,7 @@ use ed25519_dalek::Signer;
 use fs2::FileExt;
 use std::{fs::{File,OpenOptions},io::{BufWriter,Read,Seek,SeekFrom,Write}};
 
+#[path="native_learning_d17.rs"]mod worked_d17;
 #[path="native_learning_observation.rs"]mod observation;
 #[path="native_learning_candidate.rs"]mod candidate;
 
@@ -432,6 +433,7 @@ impl NativeSession{
                 }
             }
         }
+        worked_d17::validate_plan(&plan,b)?;
         observation::check_native_exact_coverage(&plan)?;
         observation::check_runtime_pair_coverage(&plan,&release,b)?;
         for key in ["descriptionWeight","workWeight","lossWeight","minimumGain","minimumLossGain"]{
@@ -485,6 +487,7 @@ impl NativeSession{
                 families.insert(operative::field(&statistics["taskSpecification"]["context"]["learning"],"family")?.to_owned());
                 for group in statistics["groups"].as_array().ok_or("E_EVIDENCE: actual episode provenance groups")?{groups.insert(group.as_str().ok_or("E_TYPE: episode group")?.to_owned());}
             }
+            worked_d17::validate_episodes(&plan,&families)?;
             let partition:operative::evolution::Partition=serde_json::from_value(plan["partition"].clone())?;
             for id in &partition.sealed{
                 if !observation::source_groups(&partition,id,b)?.is_disjoint(&groups){return Err("E_EVIDENCE: remembered operational experience overlaps protected evaluation sources or subjects".into());}
@@ -536,8 +539,12 @@ impl NativeSession{
         match operative::field(state,"phase")?{
             "induction"=>{
                 let provider=&plan["provider"];
-                let proposed=self.experience_learning(&json!({"operation":"learn","expected":state["baseline"],"episodes":state["episodes"],
-                    "providerOperation":provider["operation"],"derivative":provider["derivative"],"route":provider["route"],"objective":provider["objective"],"seed":provider["seed"]}),b,cancel)?;
+                let retained=worked_d17::retained_sources(self,plan,b,&cancel)?;
+                let reservation=retained.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;
+                let proposed=self.experience_learning_with_sources(&json!({"operation":"learn","expected":state["baseline"],"episodes":state["episodes"],
+                    "providerOperation":provider["operation"],"derivative":provider["derivative"],"route":provider["route"],"objective":provider["objective"],"seed":provider["seed"]}),retained.as_ref(),b,cancel)?;
+                drop(reservation);drop(retained);
+                worked_d17::verify_induction(plan,&proposed["proposal"]["result"],b)?;
                 state["proposal"]=proposed["proposal"].clone();
                 state["routes"]=json!({"selected":provider["route"],"sourceEpisodes":state["episodes"],"outcome":"candidate-only"});
                 if state["proposal"]["result"]["nativeCandidate"].is_object(){state["phase"]=json!("materialization");}

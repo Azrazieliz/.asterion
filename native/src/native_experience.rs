@@ -463,6 +463,9 @@ impl NativeSession{
     }
 
     pub(super) fn experience_learning(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        self.experience_learning_with_sources(q,None,b,cancel)
+    }
+    pub(super) fn experience_learning_with_sources(&self,q:&Value,retained_sources:Option<&Value>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if !self.compute||self.output_only||q["expected"]!=self.source.revision(){return Err("E_PERMISSION: exact owned learning invocation scope".into());}
         let ids=q["episodes"].as_array().filter(|a|!a.is_empty()&&a.len()<=64).ok_or("E_LIMIT: bounded related learning episodes")?;
         let mut episodes=Vec::new();let mut seen=BTreeSet::new();let mut held=0u64;
@@ -495,8 +498,17 @@ impl NativeSession{
             root["payload"]["data"]["portableProviderOperations"][derivative].as_array().is_some_and(|rows|rows.iter().any(|name|name==operation))||
             root["payload"]["data"]["learningOperations"][route].as_array().is_some_and(|rows|rows.iter().any(|name|name==operation));
         if !authorized||!self.source.reader.manifest().manifest.exports.contains_key(operation){return Err("E_UNAVAILABLE: no actual owned mechanism is enrolled for this learning route".into());}
-        let evidence=episodes.iter().map(|row|Ok(json!({"root":row["payload"]["episodeId"],"sha256":operative::digest("experience-learning-observation",row)?,
+        let mut evidence=episodes.iter().map(|row|Ok(json!({"root":row["payload"]["episodeId"],"sha256":operative::digest("experience-learning-observation",row)?,
             "native":row,"provenance":{"kind":"operational-feedback","sourceRevision":self.source.revision()},"uncertainty":["not independent acceptance truth"]}))).collect::<Result<Vec<_>>>()?;
+        if let Some(sources)=retained_sources{
+            // Different epistemic lanes remain distinct. Only re-opened
+            // Creator-authorized signed measurements enter induction sources.
+            let bytes=crate::native_program::value_bytes(sources,b.limits.memory_bytes,0)?;
+            let sources=sources.as_array().ok_or("E_TYPE: authenticated retained measurement sources")?;
+            held=held.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/4)
+                .ok_or("E_RESOURCE_EXHAUSTED: signed measurement and actual episode working set")?;
+            evidence.extend(sources.iter().cloned());
+        }
         let mut objective=q["objective"].clone();
         if !objective.is_object(){return Err("E_TYPE: actual bounded learning objective".into());}
         if route=="abstraction-mining"{
@@ -511,7 +523,8 @@ impl NativeSession{
         let mechanism=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual enrolled induction mechanism")?;
         let roles=mechanism["payload"]["contract"]["inputs"].as_object().ok_or("E_TYPE: actual induction contract inputs")?;
         let available=json!({"evidence":evidence,"objective":objective,"seed":q["seed"],"revision":self.source.revision(),"deterministic":true,
-            "acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{}});
+            "acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},
+            "retainedVocalKnowledge":{},"inductionCheckpoints":{}});
         let inputs=Value::Object(roles.keys().map(|name|available.get(name).map(|value|(name.clone(),value.clone())).ok_or_else(||
             format!("E_INCOMPLETE: enrolled induction input {name} has no owned episode binding").into())).collect::<Result<serde_json::Map<_,_>>>()?);
         let request=json!({"method":"nativeInvoke","operation":operation,"namespace":self.source.namespace(),"revision":self.source.revision(),"inputs":inputs});

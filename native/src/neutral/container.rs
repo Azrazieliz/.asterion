@@ -98,6 +98,8 @@ pub struct Reader {
     commit: Commit,
     authority: AuthorityState,
     recovery: Recovery,
+    preserved_locked:bool,
+    preserved_sha256: Option<Digest>,
     admitted_indexes:Mutex<BTreeMap<String,super::merkle::Verification>>,
 }
 
@@ -501,16 +503,21 @@ impl Reader {
     /// Runtime entry point: each physical read, metadata codec/hash/parse and
     /// cryptographic origin check debits the supplied shared meter first.
     /// The authorizer must use its matching metered authority implementation.
-    pub fn open_metered(path:impl AsRef<Path>,mut limits:ReadLimits,required:Option<Digest>,authority:AuthorityState,
+    pub fn open_metered(path:impl AsRef<Path>,limits:ReadLimits,required:Option<Digest>,authority:AuthorityState,
         authorize:impl Fn(&SignedManifest)->Result<()>,maximum_read:u64,cancel:&AtomicBool,charge:&OpeningDebit<'_>)->Result<Self>{
+        Self::open_metered_with_physical_lock(path,limits,required,authority,authorize,maximum_read,cancel,charge,false)
+    }
+    pub(crate) fn open_metered_with_physical_lock(path:impl AsRef<Path>,mut limits:ReadLimits,required:Option<Digest>,authority:AuthorityState,
+        authorize:impl Fn(&SignedManifest)->Result<()>,maximum_read:u64,cancel:&AtomicBool,charge:&OpeningDebit<'_>,preserved:bool)->Result<Self>{
         let path=path.as_ref();let extent=(path.as_os_str().len()as u64).checked_add(64)
             .ok_or("E_LIMIT: durable local source path extent")?;
         limits.live_decode_bytes=limits.live_decode_bytes.checked_sub(extent)
             .ok_or("E_RESOURCE_EXHAUSTED: exact durable source path residency")?;
         charge(extent.div_ceil(16)+1,0)?;
-        let mut reader=Self::from_backing_metered(Backing::physical(File::open(path)?),limits,&authorize,authority,required,
-            Some((maximum_read,cancel)),charge)?;
-        reader.restart_path=Some(path.to_owned());Ok(reader)
+        let file=Backing::physical(File::open(path)?);
+        if preserved{file.lock_preserved_file()?;}
+        let mut reader=Self::from_backing_metered(file,limits,&authorize,authority,required,Some((maximum_read,cancel)),charge)?;
+        reader.preserved_locked=preserved;reader.restart_path=Some(path.to_owned());Ok(reader)
     }
     pub fn open(path: impl AsRef<Path>, limits: ReadLimits, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
         Self::from_file(File::open(path)?, limits, &authorize, AuthorityState::Authorized, None,None)
@@ -655,7 +662,7 @@ impl Reader {
         let metadata_read_bytes=source.read;let metadata_reserved_bytes=source.reserved;drop(source);
         let recovery=Recovery{physical_bytes:physical,ignored_tail_bytes:physical-commit.committed_end,
             rejected_footer_candidates:rejected,scan_bytes:scanned,metadata_read_bytes,metadata_reserved_bytes,retained_logical_revision};
-        let reader=Self { file: Mutex::new(file), restart_path:None, limits, directory, manifest, revision, commit, authority, recovery,admitted_indexes:Mutex::new(BTreeMap::new()) };
+        let reader=Self { file: Mutex::new(file), restart_path:None, limits, directory, manifest, revision, commit, authority, recovery,preserved_locked:false,preserved_sha256:None,admitted_indexes:Mutex::new(BTreeMap::new()) };
         if let Some(prefix)=reader.shared_prefix()?{reader.inherit_semantic_admission(&prefix)?;}
         Ok(reader)
     }
@@ -664,6 +671,33 @@ impl Reader {
     pub fn commit(&self) -> &Commit { &self.commit }
     pub fn authority(&self) -> AuthorityState { self.authority }
     pub fn recovery(&self) -> &Recovery { &self.recovery }
+    pub(crate) fn preserved_sha256(&self)->Option<Digest>{self.preserved_sha256}
+    /// Verify the actual held physical file, never a second pathname open.
+    /// The signed selected revision must occupy the complete ordinary file.
+    pub(crate) fn verify_preserved_file(&mut self,expected:Digest,b:&mut crate::operative::Budget<'_>)->Result<()> {
+        b.check()?;
+        let physical=self.recovery.physical_bytes;
+        let occupied=self.resident_bytes()?.checked_add(32<<10).ok_or("E_LIMIT: preserved file digest workspace")?;
+        if occupied>b.limits.memory_bytes||physical>b.limits.read_bytes.saturating_sub(b.read_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: exact preserved baseline read".into());
+        }
+        if !self.preserved_locked{return Err("E_PERMISSION: preserved baseline was not locked before opening".into());}
+        let file=self.file.get_mut().map_err(|_|"E_INTERNAL: preserved physical source")?;
+        if self.recovery.ignored_tail_bytes!=0||self.recovery.retained_logical_revision||
+            file.len()?!=physical||self.commit.committed_end!=physical{
+            return Err("E_STALE: preserved baseline has a different physical extent".into());
+        }
+        let mut digest=Sha256::new();let mut block=[0u8;16<<10];let mut left=physical;
+        file.seek(SeekFrom::Start(0))?;
+        while left!=0{
+            let size=left.min(block.len() as u64);
+            b.charge(size,size)?;file.read_exact(&mut block[..size as usize])?;digest.update(&block[..size as usize]);left-=size;
+        }
+        if file.len()?!=physical||Digest(digest.finalize().into())!=expected{
+            return Err("E_STALE: physical bytes differ from the preserved baseline".into());
+        }
+        b.check()?;self.preserved_sha256=Some(expected);Ok(())
+    }
     /// Host-only locator of this exact physically opened revision. Private
     /// suffixes and non-runtime reader constructors do not grant restart
     /// access. Every later opening still verifies the revision and manifest.

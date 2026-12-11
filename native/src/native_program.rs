@@ -1036,16 +1036,20 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let rows=self.eval(&e["rows"],scope,depth+1)?;let right=self.eval(&e["right"],scope,depth+1)?;
                 let rank=numeric(&e["rankTolerance"])?;let residual=numeric(&e["residualTolerance"])?;
                 let shape=affine_row_projection::scope(&rows,&right,rank,residual)?;
+                let adaptive=match e.get("adaptiveSchur"){Some(value)=>boolean(value)?,None=>false};
+                let (extra_memory,extra_work)=if adaptive{affine_row_projection::adaptive_workspace(&shape)?}else{(0,0)};
+                let total_memory=shape.memory.checked_add(extra_memory).ok_or("E_LIMIT: projected affine guard memory")?;
+                let total_work=shape.work.checked_add(extra_work).ok_or("E_LIMIT: projected affine guard work")?;
                 if let Some(declaration)=e.get("weightMatrix"){
                     let weights=self.eval(declaration,scope,depth+1)?;
                     let (memory,work)=affine_row_projection::dense_workspace(&weights,&shape)?;
-                    self.memory.reserve(shape.memory.checked_add(memory).ok_or("E_LIMIT: joint rank and dense weight memory")?)?;
+                    self.memory.reserve(total_memory.checked_add(memory).ok_or("E_LIMIT: joint rank and dense weight memory")?)?;
                     self.account_memory_work()?;
-                    self.budget.charge(shape.work.checked_add(work).ok_or("E_LIMIT: joint rank and dense weight work")?,0)?;
-                    affine_row_projection::project_weighted(&rows,&right,&weights,rank,residual,&shape,self.budget)?
+                    self.budget.charge(total_work.checked_add(work).ok_or("E_LIMIT: joint rank and dense weight work")?,0)?;
+                    affine_row_projection::project_weighted_policy(&rows,&right,&weights,rank,residual,&shape,self.budget,adaptive)?
                 }else{
-                    self.memory.reserve(shape.memory)?;self.account_memory_work()?;self.budget.charge(shape.work,0)?;
-                    affine_row_projection::project(&rows,&right,rank,residual,&shape,self.budget)?
+                    self.memory.reserve(total_memory)?;self.account_memory_work()?;self.budget.charge(total_work,0)?;
+                    affine_row_projection::project_policy(&rows,&right,rank,residual,&shape,self.budget,adaptive)?
                 }
             }
             "linear.assign"=>{

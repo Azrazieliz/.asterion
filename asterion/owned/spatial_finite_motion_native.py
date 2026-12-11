@@ -172,11 +172,29 @@ def build(namespace,plan,operations):
     same_pivot=T(Q("eq",source_pivot,C(None)),C(False),T(Q("eq",Len(source_pivot),C(3)),
         T(T(on_joint,Q("eq",root_joint,C(False)),C(False)),Both(Q("ne",pivot_tolerance,C(None)),
             Q("le",A("sqrt",residual),pivot_tolerance)),exact_pivot),C(False)))
+    # A world pivot and axis alone do not identify the original parent
+    # arm: different native parent origins can leave that same pivot.
+    original_forward=g(frame_domain,"/restParentForward")
+    original_arm_length=g(frame_domain,"/restParentLengthMetres")
+    parent_tolerance=g(frame_domain,"/maximumRestParentGeometryErrorMetres")
+    native_arm=G(joint_frame,"/proximalArm")
+    def parent_cross(i):
+        a,b=(i+1)%3,(i+2)%3
+        return A("sub",A("mul",At(original_forward,C(a)),At(native_arm,C(b))),
+            A("mul",At(original_forward,C(b)),At(native_arm,C(a))))
+    relative_parent_binding=T(Both(Q("ne",original_forward,C(None)),Q("ne",original_arm_length,C(None)),
+        Q("ne",parent_tolerance,C(None))),T(Q("eq",Len(original_forward),C(3)),L([
+        ("parentDot",A("add",*(A("mul",At(original_forward,C(i)),At(native_arm,C(i))) for i in range(3)))),
+        ("parentCross",List(*(parent_cross(i) for i in range(3)))),
+    ],Both(Q("gt",original_arm_length,C(0.)),Q("gt",parent_tolerance,C(0.)),
+        Q("le",A("mul",C(4.),parent_tolerance),original_arm_length),Q("gt",V("parentDot"),C(0.)),
+        Q("le",A("abs",A("sub",A("sqrt",axis_norm(native_arm)),original_arm_length)),parent_tolerance),
+        Q("le",A("sqrt",axis_norm(V("parentCross"))),parent_tolerance))),C(False)),C(False))
     angular_domain=L([("signedAxis",g(frame_domain,"/axis")),("sourcePivot",g(frame_domain,"/pivot")),
                       ("angularAngles",Map(plot,angle(row)))],
         Both(Q("in",G(V("sampled"),"/units"),C(["rad",["rad"]])),
              Q("eq",signed_target,target),T(on_joint,joint_scope,C(True)),
-             same_pivot,
+             T(relative_joint,relative_parent_binding,C(True)),same_pivot,
              T(Q("eq",signed_axis,C(None)),C(False),T(Q("eq",Len(signed_axis),C(3)),
                  Q("le",A("abs",A("sub",axis_norm(signed_axis),C(1.0))),C(1e-8)),C(False))),
              bounded_arc))

@@ -515,7 +515,19 @@ impl NativeSession {
             let _:operative::tasks::Resources=serde_json::from_value(configuration["resources"].clone())?;
             Some(configuration.clone())
         }else{None};
-        let mut reader=memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,opening)?;
+        let preserved=options.get("preservedBaselineSha256").filter(|value|!value.is_null()).map(|value|->Result<Digest>{
+            if inspect||options["revision"].as_str().is_none()||options["edit"]==true||options["construct"]==true||
+                !options["publication"].is_null()||!options["taskRuntime"].is_null(){
+                return Err("E_PERMISSION: preserved baseline opens require an exact trusted read-only revision".into());
+            }
+            Ok(Digest::from_str(value.as_str().ok_or("E_TYPE: exact preserved baseline digest")?)?)
+        }).transpose()?;
+        let mut reader=if let Some(expected)=preserved{
+            let cap=opening.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: preserved baseline opening options")?;
+            let revision=Digest::from_str(operative::field(options,"revision")?)?;
+            let limits=edit::read_limits(cap)?;
+            opening.with_memory_cap(cap,|b|crate::native_open::reader_preserved(path,limits,revision,expected,&trust,b))?
+        }else{memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,opening)?};
         let publication=if options["publication"].is_object(){
             if inspect{return Err("E_AUTHORITY: untrusted inspection cannot claim a coherent published vector".into());}
             let journal=PathBuf::from(operative::field(&options["publication"],"journal")?);
@@ -1137,9 +1149,13 @@ impl NativeSession {
                     _=>crate::native_evolution::request_attached(&host,&cancel),
                 }
             }
-            "capabilities"=>Ok(json!({"protocol":"asterion.native/1","profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
-                "namespace":self.source.namespace(),"revision":self.source.revision(),"authority":format!("{:?}",self.source.reader.authority()),
-                "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some(),"research":self.research_view_capability(),"trainedOrValidated":false})),
+            "capabilities"=>{
+                let mut report=json!({"protocol":"asterion.native/1","profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
+                    "namespace":self.source.namespace(),"revision":self.source.revision(),"authority":format!("{:?}",self.source.reader.authority()),
+                    "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some(),"research":self.research_view_capability(),"trainedOrValidated":false});
+                if let Some(sha)=self.source.reader.preserved_sha256(){report["preservedBaselineSha256"]=json!(sha.to_string());}
+                Ok(report)
+            },
             "nativeResearchSurface"=>{
                 if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){return Err("E_STALE: research view receiver".into());}
                 let surface=self.research_view_capability();

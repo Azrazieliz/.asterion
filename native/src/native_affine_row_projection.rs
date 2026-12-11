@@ -117,6 +117,108 @@ pub(super) fn project(rows:&Value,right:&Value,rank_tol:f64,residual_tol:f64,s:&
         "absoluteResidualTolerance":bound,"rankTolerance":rank_tol}))
 }
 
+fn adjacent(value:f64,up:bool)->Option<f64>{
+    if !value.is_finite(){return None;}
+    if value==0.{return Some(f64::from_bits(if up{1}else{(1u64<<63)|1}));}
+    let bits=value.to_bits();
+    let shifted=f64::from_bits(if (value>0.)==up{bits+1}else{bits-1});
+    shifted.is_finite().then_some(shifted)
+}
+fn gram_interval(left:&[f64],right:&[f64])->Option<(f64,f64)>{
+    let (mut lo,mut hi)=(0.0,0.0);
+    for (a,z) in left.iter().zip(right){
+        let product=a*z;
+        lo=adjacent(lo+adjacent(product,false)?,false)?;
+        hi=adjacent(hi+adjacent(product,true)?,true)?;
+    }
+    Some((lo,hi))
+}
+fn guard(mat:&[Vec<f64>],b:&Budget<'_>)->Result<Option<(f64,f64)>>{
+    // All row Gram products and off-diagonal magnitudes are enclosed before
+    // comparison. Gershgorin's bounds on an actual symmetric Gram operator
+    // are sufficient, not necessary: inconclusive rows always use the rank
+    // revealing direct path instead of manufacturing a safe pivot.
+    let mut lower=f64::INFINITY;let mut upper=0.0f64;
+    for (i,row) in mat.iter().enumerate(){
+        b.check()?;
+        let Some((lo,hi))=gram_interval(row,row)else{return Ok(None);};
+        let mut radius=0.0;
+        for (j,other) in mat.iter().enumerate(){
+            if i==j{continue;}
+            let Some((a,z))=gram_interval(row,other)else{return Ok(None);};
+            let Some(r)=adjacent(radius+a.abs().max(z.abs()),true)else{return Ok(None);};
+            radius=r;
+        }
+        let Some(lo)=adjacent(lo-radius,false)else{return Ok(None);};
+        let Some(hi)=adjacent(hi+radius,true)else{return Ok(None);};
+        lower=lower.min(lo);upper=upper.max(hi);
+    }
+    let Some(required)=adjacent(upper*1e-3,true)else{return Ok(None);};
+    Ok((lower>required&&required>0.).then_some((lower,upper)))
+}
+pub(super) fn adaptive_workspace(s:&Scope)->Result<(u64,u64)>{
+    let r=u64::try_from(s.rows)?;let n=u64::try_from(s.axes)?;
+    let memory=r.checked_mul(n+r).and_then(|v|v.checked_mul(96)).and_then(|v|v.checked_add(8192))
+        .ok_or("E_LIMIT: guarded Schur working memory")?;
+    let work=r.checked_mul(r).and_then(|v|v.checked_mul(n+r)).and_then(|v|v.checked_mul(96))
+        .ok_or("E_LIMIT: guarded Schur working count")?;
+    Ok((memory,work))
+}
+fn guarded_schur(rows:&Value,right:&Value,rank_tol:f64,residual_tol:f64,s:&Scope,b:&mut Budget<'_>)->Result<Option<Value>>{
+    use super::numeric as real;
+    let r=s.rows;
+    let mat=(0..r).map(|i|(0..s.axes).map(|j|real(&rows[i][j])).collect::<Result<Vec<_>>>()).collect::<Result<Vec<_>>>()?;
+    let Some((lower,upper))=guard(&mat,b)?else{return Ok(None);};
+    let mut l=vec![0.0f64;r*r];
+    for i in 0..r{
+        b.check()?;
+        for j in 0..=i{
+            let mut z=dot(&mat[i],&mat[j])?;
+            for k in 0..j{z=(-l[i*r+k]).mul_add(l[j*r+k],z);}
+            let next=if i==j{if z<=0.{return Ok(None);}z.sqrt()}else{z/l[j*r+j]};
+            if !next.is_finite(){return Ok(None);}
+            l[i*r+j]=next;
+        }
+    }
+    let mut lambda=(0..r).map(|i|real(&right[i])).collect::<Result<Vec<_>>>()?;
+    let max_right=lambda.iter().fold(0.0f64,|acc,value|acc.max(value.abs()));
+    for i in 0..r{
+        b.check()?;
+        let mut value=lambda[i];for j in 0..i{value=(-l[i*r+j]).mul_add(lambda[j],value);}
+        value/=l[i*r+i];if !value.is_finite(){return Ok(None);}lambda[i]=value;
+    }
+    for i in (0..r).rev(){
+        b.check()?;
+        let mut value=lambda[i];for j in i+1..r{value=(-l[j*r+i]).mul_add(lambda[j],value);}
+        value/=l[i*r+i];if !value.is_finite(){return Ok(None);}lambda[i]=value;
+    }
+    let mut answer=vec![0.0f64;s.axes];
+    for (i,row) in mat.iter().enumerate(){
+        for (slot,coefficient) in answer.iter_mut().zip(row){
+            *slot=coefficient.mul_add(lambda[i],*slot);if !slot.is_finite(){return Ok(None);}
+        }
+    }
+    let mut maximum=0.0f64;
+    let tolerance=finite(residual_tol.max(max_right*rank_tol))?;
+    for (i,row) in mat.iter().enumerate(){
+        b.check()?;
+        let delta=dot(row,&answer)?-real(&right[i])?;
+        if !delta.is_finite()||delta.abs()>tolerance{return Ok(None);}
+        maximum=maximum.max(delta.abs());
+    }
+    Ok(Some(json!({"state":"solved","rank":r,"redundant":false,"solution":answer,"multipliers":lambda,
+        "branch":"guarded-schur-cholesky","maximumResidual":maximum,"absoluteResidualTolerance":tolerance,
+        "rankTolerance":rank_tol,"conditionWitness":{"gramEigenLower":lower,"gramEigenUpper":upper,
+            "minimumGramReciprocalCondition":1e-3,"method":"outward-gershgorin"}})))
+}
+pub(super) fn project_policy(rows:&Value,right:&Value,rank_tol:f64,residual_tol:f64,s:&Scope,b:&mut Budget<'_>,adaptive:bool)->Result<Value>{
+    if adaptive{
+        if let Some(result)=guarded_schur(rows,right,rank_tol,residual_tol,s,b)?{return Ok(result);}
+    }
+    let mut result=project(rows,right,rank_tol,residual_tol,s,b)?;
+    result["branch"]=json!("rank-aware-row-basis");
+    Ok(result)
+}
 pub(super) fn dense_workspace(weights:&Value,s:&Scope)->Result<(u64,u64)>{
     if weights.as_array().is_none_or(|rows|rows.len()!=s.axes||
         rows.iter().any(|row|row.as_array().is_none_or(|v|v.len()!=s.axes))){
@@ -129,8 +231,13 @@ pub(super) fn dense_workspace(weights:&Value,s:&Scope)->Result<(u64,u64)>{
         .ok_or("E_LIMIT: dense affine factorization work")?;
     Ok((memory,work))
 }
-pub(super) fn project_weighted(rows:&Value,right:&Value,weights:&Value,rank_tol:f64,residual_tol:f64,
+#[cfg(test)]
+fn project_weighted(rows:&Value,right:&Value,weights:&Value,rank_tol:f64,residual_tol:f64,
     s:&Scope,b:&mut Budget<'_>)->Result<Value>{
+    project_weighted_policy(rows,right,weights,rank_tol,residual_tol,s,b,false)
+}
+pub(super) fn project_weighted_policy(rows:&Value,right:&Value,weights:&Value,rank_tol:f64,residual_tol:f64,
+    s:&Scope,b:&mut Budget<'_>,adaptive:bool)->Result<Value>{
     use super::numeric as real;
     dense_workspace(weights,s)?;
     let n=s.axes;
@@ -168,7 +275,7 @@ pub(super) fn project_weighted(rows:&Value,right:&Value,weights:&Value,rank_tol:
         }
         transformed.push(row);
     }
-    let mut result=project(&json!(transformed),right,rank_tol,residual_tol,s,b)?;
+    let mut result=project_policy(&json!(transformed),right,rank_tol,residual_tol,s,b,adaptive)?;
     if result["state"]!="solved"{return Ok(result);}
     let mut correction=(0..n).map(|j|real(&result["solution"][j])).collect::<Result<Vec<_>>>()?;
     for j in (0..n).rev(){
@@ -199,6 +306,23 @@ pub(super) fn project_weighted(rows:&Value,right:&Value,weights:&Value,rank_tol:
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn guarded_adjacent_rank_fixture_uses_the_stable_direct_fallback(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(crate::operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let rows=json!([[1.0,0.0],[0.0,2.0]]);let rhs=json!([0.1,0.2]);
+        let s=scope(&rows,&rhs,1e-10,1e-12).unwrap();
+        let fast=project_policy(&rows,&rhs,1e-10,1e-12,&s,&mut budget,true).unwrap();
+        assert_eq!(fast["branch"],"guarded-schur-cholesky");
+        assert_eq!(fast["conditionWitness"]["method"],"outward-gershgorin");
+        let near=json!([[1.0,-1.0],[1.0,-0.99999999]]);let small=json!([0.0,1e-9]);
+        let retained=project_policy(&near,&small,1e-10,1e-12,&s,&mut budget,true).unwrap();
+        assert_eq!(retained["state"],"solved");
+        assert_eq!(retained["branch"],"rank-aware-row-basis");
+        assert!((retained["solution"][0].as_f64().unwrap()-0.1).abs()<1e-4);
+        assert!((retained["solution"][1].as_f64().unwrap()-0.1).abs()<1e-4);
+    }
 
     #[test]
     fn correlated_weight_metric_changes_the_minimum_norm_correction(){

@@ -44,7 +44,7 @@ EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nat
     "nativeRetainedAnimationCorrection", "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
 HOST_FIELDS = frozenset({"path", "journal", "directory", "outputPath", "signingKeyFile", "trustedKeys", "revokedKeys",
-    "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "compute", "edit", "construct"}) | SENSITIVE_FIELDS
+    "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "preservedBaselineSha256", "compute", "edit", "construct"}) | SENSITIVE_FIELDS
 
 
 def _admit_refinement_selection(request):
@@ -260,6 +260,7 @@ class ExperimentFile:
     # their paths nor their authority may be supplied by a trial request.
     closure_variants: dict[str, Path] = field(default_factory=dict)
     created_package_targets: dict[str, CreatedPackageGrant] = field(default_factory=dict)
+    preserved_baseline_sha256: str | None = None
 
     def validate(self):
         path = self.path.resolve(strict=True)
@@ -267,6 +268,12 @@ class ExperimentFile:
             fail("invalid_experiment", "A trial file needs an ordinary source and an exact revision")
         if self.options.get("inspectUntrusted") or not self.options.get("trustedKeys"):
             fail("untrusted_experiment", "Production experiments require the actual admitted file authority")
+        if self.preserved_baseline_sha256 is not None:
+            pin = self.preserved_baseline_sha256
+            if (not isinstance(pin, str) or len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin)
+                    or self.allowed_effects or self.operation_capabilities or self.created_package_targets or self.closure_variants
+                    or any(self.options.get(k) for k in ("edit", "construct", "publication", "taskRuntime"))):
+                fail("permission_denied", "Preserved baselines require an exact digest and read-only trial bindings")
         if not self.allowed_effects <= OWNER_EFFECTS:
             fail("invalid_experiment", "Unknown native owner effect in the host experiment grant")
         if self.allowed_effects:
@@ -458,6 +465,10 @@ class NativeExperimentSession:
                 if options.get("revision") not in (None, file.revision):
                     fail("stale_receipt", "Host options and frozen file revision differ", role=role)
                 options.update(revision=file.revision, compute=True, budget=grant.native())
+                if "preservedBaselineSha256" in options:
+                    fail("permission_denied", "The opening options cannot replace a preserved baseline binding", role=role)
+                if file.preserved_baseline_sha256 is not None:
+                    options["preservedBaselineSha256"] = file.preserved_baseline_sha256
                 self.options[role] = options
             if primary=="motion" and "acquisition-original" in self.files:
                 # Positively establish raw-pair closure before _open makes
@@ -487,6 +498,8 @@ class NativeExperimentSession:
             file = self.files[role]
             if observed.get("namespace") != file.namespace or observed.get("revision") != self.revisions[role] or observed.get("profile") != file.profile:
                 fail("stale_receipt", "Actual native file differs from its frozen experiment binding", role=role)
+            if file.preserved_baseline_sha256 is not None and observed.get("preservedBaselineSha256") != file.preserved_baseline_sha256:
+                fail("stale_receipt", "Native opening did not verify the exact preserved baseline bytes", role=role)
         except BaseException:
             if session is not None:
                 session.close()

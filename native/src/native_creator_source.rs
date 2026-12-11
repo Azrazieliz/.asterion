@@ -660,6 +660,57 @@ impl NativeSession{
         creator_check_grants_at(configuration,state,self.creator_evidence_time()?,b)
     }
 
+    fn creator_signed_record(&self,source:&Value,groups:Vec<Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let handle=&source["resource"];let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("get");
+        let actual=self.query_metered(&query,b,cancel.clone())?;
+        let record=&actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual signed native evidence record")?[0];
+        let digest=operative::digest("native-creator-evidence-record",record)?;
+        if source["digest"]!=digest||actual["revision"]!=handle["revision"]{return Err("E_STALE: actual canonical/evidence source record changed".into());}
+        Ok(json!({"root":digest,"sha256":digest,"native":record,"source":handle,"provenance":source["provenance"],"rightsReceipt":source["rightsReceipt"],
+            "groups":groups,"epistemic":"retained-signed-native-source","claimsCanonicalTruth":false}))
+    }
+
+    /// The independent learning plan names exact existing records. Reuse the
+    /// Creator's ordinary grant, lease, native readback and content check.
+    /// No media fetch, observer execution or result promotion is performed.
+    pub(in crate::native_session) fn creator_learning_measurements(&self,bindings:&Value,withheld:&BTreeSet<String>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let configuration=self.creator_configuration()?;
+        let mut protected=configuration["protectedGroups"].as_array().ok_or("E_PERMISSION: protected Creator groups must be explicit")?.clone();
+        for group in withheld{
+            b.branch()?;
+            protected.push(json!(group));
+            if let Some((_,value))=group.split_once(':'){protected.push(json!(value));}
+            if let Some(digest)=group.strip_prefix("source:"){protected.push(json!(format!("native-measurement-root:{digest}")));}
+        }
+        let rows=bindings.as_array().filter(|rows|(2..=64).contains(&rows.len()))
+            .ok_or("E_EVIDENCE: bounded exact signed learning measurement roster")?;
+        let mut grants=BTreeSet::new();let mut roots=BTreeSet::new();let mut observed=Vec::new();
+        let mut held=0u64;let mut reservations=Vec::new();
+        for binding in rows{
+            b.branch()?;
+            let grant=operative::field(binding,"grant")?;
+            let root=operative::field(binding,"root")?;
+            if !binding.as_object().is_some_and(|fields|fields.len()==2)||!grants.insert(grant)||!roots.insert(root){
+                return Err("E_EVIDENCE: repeated or malformed signed learning source binding".into());
+            }
+            let source=actual_source(&configuration,grant,self.creator_evidence_time()?)?;
+            if source["kind"]!="native-record"||creator_granted_evidence_root(source)?!=root{
+                return Err("E_EVIDENCE: grant is not the frozen exact retained native measurement record".into());
+            }
+            if source["resource"]["namespace"]==self.source.namespace(){
+                return Err("E_EVALUATION: D17 measurement source must be independently owned, not authored by the candidate".into());
+            }
+            let groups=creator_construction_groups(source,&protected,b)?;
+            let record=self.creator_signed_record(source,groups,b,cancel)?;
+            let bytes=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
+            held=held.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/8)
+                .ok_or("E_RESOURCE_EXHAUSTED: signed learning measurement records")?;
+            reservations.push(self.reserve_external(bytes)?);
+            observed.push(record);
+        }
+        Ok(Value::Array(observed))
+    }
+
     pub(super) fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
         let names=request["evidence"].as_array().filter(|rows|rows.len()<=256).ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
         if request["mode"]=="reconstruction"&&names.is_empty(){return Err("E_EVIDENCE: reconstruction requires actual granted source evidence".into());}
@@ -682,12 +733,7 @@ impl NativeSession{
             let observation=if source["kind"]=="retained-methodology-candidate"{
                 self.creator_methodology_evidence(configuration,request,source,b,cancel)?.0
             }else if source["kind"]=="native-record"{
-                query["operation"]=json!("get");let actual=self.query_metered(&query,b,cancel.clone())?;
-                let record=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual signed native evidence record")?[0].clone();
-                let digest=operative::digest("native-creator-evidence-record",&record)?;
-                if source["digest"]!=digest||actual["revision"]!=handle["revision"]{return Err("E_STALE: actual canonical/evidence source record changed".into());}
-                json!({"root":digest,"sha256":digest,"native":record,"source":handle,"provenance":source["provenance"],"rightsReceipt":source["rightsReceipt"],
-                    "groups":groups,"epistemic":"retained-signed-native-source","claimsCanonicalTruth":false})
+                self.creator_signed_record(source,groups,b,cancel)?
             }else if source["kind"]=="original-media"{
                 let modality=operative::field(source,"modality")?;
                 query["operation"]=json!("resourceInfo");
