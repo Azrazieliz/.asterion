@@ -2192,7 +2192,7 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
                   receiverModified=C(False), empiricalAcceptance=C("pending-independent-finished-work-evaluation"))))), "native-specialist-population-budget"), functions)
 
 
-def compile_dpo(methodology, namespace):
+def compile_dpo(methodology, namespace, *, profile_id=None):
     """Compile automatic typed graph matching and owned DPO productions.
 
     Roles, incidence, protected interface, structural right-hand constructions
@@ -2285,6 +2285,11 @@ def compile_dpo(methodology, namespace):
         retained_edges = Obj(surviving)
         required = I("/requiredConcepts")
         concept_check = Q("eq", Len(Filter(required, Q("in", V("item"), C(rule.get("jointConcepts", []))))), Len(required))
+        if "practiceWitness" in rule:
+            # A mutation learned from more concepts cannot silently reactivate
+            # a removed factor in a counterfactual or introduce a new leaf.
+            concept_check = Both(concept_check, Q("eq", Len(required), C(len(rule["jointConcepts"]))),
+                Q("eq", Len({"op": "unique", "value": required}), Len(required)))
         fresh_checks = [
             *[{"op": "not", "value": Q("in", node_ids[name], {"op": "keys", "value": G(I("/state"), "/nodes")})} for name in sorted(right.keys() - left.keys())],
             *[{"op": "not", "value": Q("in", fresh(name, "relation"), {"op": "keys", "value": G(I("/state"), "/relations")})} for name in sorted(right_edges.keys() - left_edges.keys())],
@@ -2296,10 +2301,14 @@ def compile_dpo(methodology, namespace):
                       rule=C(rule_id), bindings=V("mapping"), receiverModified=C(False),
                       witness=R(type=C("typed-native-graph-production"), scale=C(rule["scale"]), requiredConcepts=required,
                         jointConcepts=C(rule.get("jointConcepts", [])), nonfactorizationEvidence=C(rule.get("nonfactorizationEvidence")),
-                        removedNodes=remove_nodes, removedRelations=remove_relations),
+                        removedNodes=remove_nodes, removedRelations=remove_relations,
+                        **({"practice": C(rule["practiceWitness"])} if "practiceWitness" in rule else {})),
                       acceptance=C("requires-native-invariants-and-independent-artistic-evaluation")), "new-native-identity-cannot-overwrite-existing-role")), "no-legal-typed-graph-match")),
             "native-production-must-exercise-actual-selected-concepts")
         dispatch = T(Q("eq", I("/rule"), C(rule_id)), body, dispatch)
+    if profile_id is not None and any("practiceWitness" in rule for rule in rules.values()):
+        dispatch = Require(Q("eq", G(owned_profile_domain(profile_id, "methodology"), "/rules"),
+                                C(methodology["rules"])), dispatch, "current-owned-induced-production")
     return Program(dispatch, functions)
 
 
@@ -3808,7 +3817,8 @@ class KnowledgeProvider:
         fail("permission_denied", "A representation path has no explicit evidence or native resource capability")
 
     def _proposal(self, item, evidence, context, budget):
-        candidates = [record["native"] for record in evidence if record.get("native", {}).get("derivative") == item.derivative]
+        candidates = [record["native"] for record in evidence if record.get("role") != "methodology-comparative-practice"
+                      and record.get("native", {}).get("derivative") == item.derivative]
         if "native_knowledge" in item.objective:
             if item.mode != "original":
                 fail("unsupported_canonical_fact", "Reconstruction cannot treat an objective as canonical source evidence")
@@ -3961,9 +3971,12 @@ class KnowledgeProvider:
                 # resolver's path/rights or other exact source authority. Hash
                 # before calling it so an in-place nested mutation cannot also
                 # change the supposedly frozen comparison value.
-                return {record["root"]: digest({key: record.get(key) for key in
-                    ("sha256", "revision", "source", "rights", "rights_receipt", "path", "bytes", "mime", "provenance")})
-                    for record in records}
+                def fixed(record):
+                    keys = ("sha256", "revision", "source", "rights", "rights_receipt", "path", "bytes", "mime", "provenance")
+                    if record.get("role") == "methodology-comparative-practice":
+                        keys += ("role", "partition", "native")
+                    return digest({key: record.get(key) for key in keys})
+                return {record["root"]: fixed(record) for record in records}
             source_pins = source_authority(evidence)
             if len(source_pins) != len(evidence):
                 fail("conflicting_evidence", "Knowledge construction source roots must be unique before actual perception")
@@ -4352,6 +4365,8 @@ class KnowledgeProvider:
                 entry["source"] = source_pin(source)
             method["taxonomy"] = {**source_taxonomy, "entries": actual_entries}
         validate_taxonomy(method["taxonomy"])
+        from .knowledge_methodology_concepts import induce_practice_rules
+        induce_practice_rules(method, evidence, item, budget)
         if method.get("roleFitting") is not None:
             from .knowledge_methodology import compile_role_fitting, compile_fitted_constructor
             if assembly.has_operation("methodology.construct"):
@@ -4436,9 +4451,9 @@ class KnowledgeProvider:
         assembly.program("methodology.controls", compile_controls(method["controls"]), ordinary_contract("methodology", "controls", ["control", "score"],
             ["value", "input", "units", "calibrationOrigin", "historicalCalibrationRecovered"]))
         if any("left" in rule and "right" in rule for rule in keyed(method["rules"]).values()):
-            assembly.program("methodology.rewrite", compile_dpo(method, assembly.namespace),
+            assembly.program("methodology.rewrite", compile_dpo(method, assembly.namespace, profile_id=profile_id),
                 ordinary_contract("methodology", "rewrite", ["state", "rule", "seed", "requiredConcepts"],
-                    ["native", "rule", "bindings", "receiverModified", "witness", "acceptance"]), creative=True)
+                    ["native", "rule", "bindings", "receiverModified", "witness", "acceptance"]), creative=True, dependencies=[profile_id])
         if not assembly.has_operation("methodology.literal"):
             fail("unacquired_literal_intelligence", "A complete Methodology requires its actual owned literal concept constructor")
         if not assembly.has_operation("methodology.validate"):

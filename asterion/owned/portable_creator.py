@@ -42,7 +42,7 @@ def copy_owned_assets(native, backend, budget, directory, *, maximum_chunk_bytes
         intrinsic = handle["namespace"] == backend.namespace and handle["revision"] == backend.revision
         if not intrinsic:
             admitted = admitted_assets.get(asset["name"])
-            if admitted is None or admitted["resource"] != handle or admitted["descriptor"] != descriptor or any(admitted.get(key) != asset.get(key) for key in ("origin", "model", "profile", "state", "acquisition", "lineage", "evidence")):
+            if admitted is None or admitted["resource"] != handle or admitted["descriptor"] != descriptor or any(admitted.get(key) != asset.get(key) for key in ("origin", "model", "profile", "state", "acquisition", "lineage", "evidence", "trainable")):
                 raise OwnedFault("permission_denied", "New acquired assets must be exact explicitly granted immutable task inputs")
         allowed = {"namespace", "revision", "object", "lease", "lease_epoch", "generation", "selector"}
         if set(handle)-allowed or not {"namespace", "revision", "object"} <= set(handle):

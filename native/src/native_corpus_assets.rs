@@ -12,7 +12,7 @@ fn verify_asset_transfer_binding(expected:Option<&Value>,asset:&Value,own:bool)-
     let observed=asset["origin"]=="observed-input"||expected.is_some_and(|v|v["origin"]=="observed-input");
     if own&&!observed{return Ok(());}
     let expected=expected.ok_or("E_PERMISSION: constructor requested an ungranted acquired/media input")?;
-    for field in ["resource","descriptor","origin","model","profile","state","acquisition","lineage","evidence"]{
+    for field in ["resource","descriptor","origin","model","profile","state","acquisition","lineage","evidence","trainable"]{
         if expected.get(field)!=asset.get(field){return Err("E_INTEGRITY: constructor changed the actual acquired input provenance or bytes".into());}
     }
     if observed{
@@ -348,6 +348,7 @@ impl NativeSession{
             let handle=json!({"namespace":owner,"revision":revision,"object":resources[name],"lease":lease.id,"lease_epoch":lease.epoch,"generation":generation,"selector":""});
             assets.insert(format!("{model}/{name}"),json!({"origin":"asterion-developed","state":"trained_candidate","model":model,"profile":state["request"]["derivative"],
                 "resource":handle,"descriptor":descriptor,"acquisition":acquisition,"lineage":[state["baseline"]],"evidence":acquisition["evidence"],
+                "trainable":parameters[name]["trainable"]==true,
                 "sourceProposal":operative::digest("native-owned-architecture",&state["proposal"]["result"]["architectureProposal"]["architecture"])?,
                 "inputAuthority":"immutable-host-granted-acquisition-artifact","independentAcceptance":[]}));
         }
@@ -524,6 +525,12 @@ impl NativeSession{
 #[cfg(test)]
 mod original_transfer_cases{
     use super::*;
+    #[test]fn the_constructor_cannot_upgrade_a_frozen_parent_to_a_trainable_local_input(){
+        let owner=json!({"origin":"asterion-developed","model":"owned","trainable":false});
+        let mut changed=owner.clone();changed["trainable"]=json!(true);
+        assert!(verify_asset_transfer_binding(Some(&owner),&owner,false).is_ok());
+        assert!(verify_asset_transfer_binding(Some(&owner),&changed,false).is_err());
+    }
     #[test]fn matching_payload_does_not_authorize_relabelling_the_original_or_its_rights(){
         let own=json!({"resource":{"namespace":"creator","revision":"exact","object":"depth"},"descriptor":{"bytes":3,"sha256":"exact","mime":"image/png"},
             "origin":"observed-input","state":"materialized-evidence","claimsCanonicalTruth":false,"evidence":["exact"],

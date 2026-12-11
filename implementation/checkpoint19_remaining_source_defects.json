@@ -4394,6 +4394,29 @@
           "remaining": "No trained effectiveness, qualitative reviewer decision or RealSR/SuperImage/Texturifier empirical equivalence."
         }
       ]
+    },
+    "connectedSourceCorrections20261211_connectedAcquisition": {
+      "sourceAnchor": "2bcc4bd0a3c6bcf4f8c979d4ca6948ad71fe493b",
+      "state": "partial",
+      "sourceComplete": false,
+      "runtimeVerified": false,
+      "entries": [
+        {
+          "scope": "ASRC-012",
+          "outcome": "Exact ordinary owner-authorized acquisition, research population, calibration and cross-derivative evidence paths have bounded source coverage. Actual E09 targets with acquired mutable graph parameters now receive their own post-relocation training mechanism, exact byte/graph/descriptor/state bindings and separate successor release guard. K02 owned specialty construction now consumes actual fit-only common typed rule induction through existing DPO and native population machinery.",
+          "source": [
+            "asterion/owned/closure_acquisition_native.py",
+            "asterion/owned/closure_native.py",
+            "asterion/knowledge_methodology_concepts.py",
+            "asterion/knowledge_providers.py",
+            "native/src/native_research_population.rs",
+            "native/src/native_joint_identity_calibration.rs",
+            "native/src/native_collection_runner.rs",
+            "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java"
+          ],
+          "remaining": "Whole-group closure awaits the separately owned K01 clinical incorporation and independent E09/D26 readback. Actual competence, corpus, file delivery and device performance are unexecuted."
+        }
+      ]
     }
   },
   "wp04LatestParallelSource": {

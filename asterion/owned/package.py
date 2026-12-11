@@ -307,6 +307,7 @@ class OwnedNeutralMaterializer:
                     construction_assets[revision + "/" + name] = {
                         "origin": "asterion-developed", "state": manifest["state"], "model": revision,
                         "profile": expected_profile, "resource": parameter_id, "descriptor": descriptor,
+                        "trainable": descriptor.get("trainable", True),
                         "acquisition": acquisition, "lineage": manifest["lineage"], "evidence": manifest["evidence_roots"]}
             model_cache[revision] = specialized
             return specialized

@@ -67,9 +67,10 @@ def tree_functions():
 def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivative):
     """Compile actual identities/programs/bytes; all source assets are owned pins."""
     from .package import native_dispatch_relocation
+    from .closure_acquisition_native import graph_functions
     if not isinstance(asset_catalog, dict):
         raise OwnedFault("unacquired", "E09 has no actual acquired construction asset catalog")
-    functions = {}
+    functions = graph_functions(maximum_input_bytes)
     invocation_inputs = {"op": "input", "path": ""}
     incoming = get(invocation_inputs, "/acquiredAssets", {})
     functions["closure.catalog"] = function([], require(all_(keys(incoming), "key", {"op":"not", "value":compare("in", var("key"), const(sorted(asset_catalog)))}),
@@ -279,21 +280,21 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
     ], merge(var("asset"), record(name=var("name"), resource=var("handle")))))
     functions["closure.record"] = function(["row", "kind", "ids"], record(id=at(var("ids"), get(var("row"), "/key")), kind=var("kind"),
         type=get(var("row"), "/type"), payload=call("closure.bind-value", get(var("row"), "/payload"), var("ids"))))
-    functions["closure.mechanism"] = function(["row", "ids", "target_namespace", "seed", "source_revision"], bind([
+    functions["closure.mechanism"] = function(["row", "ids", "target_namespace", "seed", "source_revision", "automatic"], bind([
         ("id", at(var("ids"), get(var("row"), "/key"))),
         ("program_id", {"op": "identity", "namespace": var("target_namespace"), "seed": branch(and_(
             compare("eq",get(var("row"),"/program",{}),const({"nativeFitProgram":"character.vocalIdentity"})),
             compare("gt",length(call("closure.retained-voice")),const(0))),record(seed=var("seed"),key=get(var("row"),"/key"),mechanism=var("id")),
             record(seed=var("seed"), key=get(var("row"), "/key"))), "stream": "E09-owned-program"}),
         ("source_program",call("closure.fit-program",var("row"))),
-        ("assets", branch(compare("eq",keys(get(var("row"),"/program")),const(["nativeInduction"])),const([]),
+        ("assets", branch(or_(var("automatic"),compare("eq",keys(get(var("row"),"/program")),const(["nativeInduction"]))),const([]),
             {"op": "unique", "value": call("closure.assets", var("source_program"))})),
         ("acquired", map_(var("assets"), "asset", call("closure.asset", var("asset"), var("source_revision")))),
         ("learned", compare("in", get(var("row"), "/kernel"), const(list(LEARNED)))),
         ("weights", require(branch(var("learned"), compare("gt", length(var("assets")), const(0)), const(True)), const(True), "actual-owned-learned-closure-parameters")),
         # Do not reinterpret measured literal values or alter an evidence-bound
         # induced program via proposal relocation markers.
-        ("program", branch(compare("eq",keys(get(var("row"),"/program")),const(["nativeInduction"])),
+        ("program", branch(or_(var("automatic"),compare("eq",keys(get(var("row"),"/program")),const(["nativeInduction"]))),
             var("source_program"),call("closure.bind-value", var("source_program"), var("ids")))),
         ("contract", call("closure.bind-value", get(var("row"), "/contract"), var("ids"))),
         ("contract_valid", require(and_(compare("eq", get(var("contract"), "/owner_revision"), const("self")),
@@ -305,7 +306,9 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
         ("digest", {"op": "chunk.digest", "kind": const(6), "bytes": var("body")}),
         ("sha256", {"op": "bytes.sha256", "bytes": var("body")}),
         ("size", {"op": "bytes.length", "bytes": var("body")}),
-    ], record(program=record(id=var("program_id"), kind=const("Object"), type=const("owned:constructed-program"), payload=var("program")),
+    ], record(trainingGraphs=branch(var("learned"),call("fit.slots",var("program_id"),get(var("row"),"/kernel"),
+                var("source_program")),const([])),
+        program=record(id=var("program_id"), kind=const("Object"), type=const("owned:constructed-program"), payload=var("program")),
         mechanism=record(id=var("id"), kind=const("Mechanism"), type=branch(var("learned"), const("owned:learned-closure"), const("owned:program-closure")),
             payload=record(contract=var("contract"), program=var("program_id"), body=_projected_record(chunk=var("digest"), kind=const(6), bytes=var("size")),
                 bodySha256=var("sha256"), entry=const("run"), abi=const("asterion.native/1"), imports=const(["length", "read", "allocate", "write", "request"]),
@@ -333,6 +336,7 @@ def _measured_element_export(inputs,contract):
 
 def full_file_program(namespace, plan, operations):
     """Return real neutral construction payloads from E09's owned inference."""
+    from .closure_acquisition_native import enrollment_terms
     derivative = plan["derivative"]
     if derivative not in DERIVATIVES:
         raise OwnedFault("invalid_derivative", "Full native file construction derivative")
@@ -822,7 +826,7 @@ def full_file_program(namespace, plan, operations):
         ("ids", merge(var("ids"), record(**{"$profile":var("profile_id")}))),
         ("owned", require(all_({"op": "entries", "value": var("ids")}, "pair", compare("eq", {"op": "text.slice", "value": at(var("pair"), const(1)), "start": const(0), "end": const(37)},
             concat(var("target_namespace"), const(":")))), const(True), "independent-target-semantic-authority")),
-        ("mechanisms", map_(get(proposal, "/mechanisms"), "row", call("closure.mechanism", var("row"), var("ids"), var("target_namespace"), get(inputs, "/seed"), get(inputs, "/revision")))),
+        ("mechanisms", map_(get(proposal, "/mechanisms"), "row", call("closure.mechanism", var("row"), var("ids"), var("target_namespace"), get(inputs, "/seed"), get(inputs, "/revision"), const(False)))),
         ("asset_names", {"op": "unique", "value": call("closure.assets", proposal)}),
         ("assets", map_(var("asset_names"), "asset", call("closure.asset", var("asset"), get(inputs, "/revision")))),
         ("media_names", {"op":"unique", "value":call("closure.native-resources", proposal)}),
@@ -860,10 +864,11 @@ def full_file_program(namespace, plan, operations):
             branch(compare("eq",get(inputs,"/objective/collectionSource",None),const(None)),const({}),
                 record(collectionSource=get(inputs,"/objective/collectionSource"))))),
         *study_rows,
+        *enrollment_terms(inputs),
         ("profile_record", record(id=var("profile_id"), kind=const("Object"), type=const("asterion:profile"), payload=record(content=var("content"), data=var("data"), operations=var("operations")))),
         ("objects", concat(var("objects"), array(var("profile_record")))),
         ("mechanism_rows", map_(var("mechanisms"), "item", get(var("item"), "/mechanism"))),
-        ("exports", call("closure.bind-value", get(proposal, "/exports"), var("ids"))),
+        ("exports", merge(call("closure.bind-value", get(proposal, "/exports"), var("ids")),var("fit_export"))),
         *([("vocal_export",get(var("operations"),"/character.voice",None)),
             ("vocal_export_scope",require(branch(compare("eq",var("vocal_export"),const(None)),
                 {"op":"not","value":compare("in",const("character.voice"),keys(var("exports")))},

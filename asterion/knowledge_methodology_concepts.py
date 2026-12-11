@@ -15,6 +15,216 @@ from .knowledge_providers import (
 )
 
 
+def _fit_practice_value(pairs, parameter, budget):
+    """Constrained likelihood on a declared scalar native interval.
+
+    Unit variance in interval coordinates. Each accepted observation contributes
+    a Gaussian term and a conditional choice against its paired invalid value.
+    Their sum has a monotone loss derivative; retain both boundary optima.
+    """
+    from math import exp, fsum
+    from .knowledge_providers import finite
+    low, high = finite(parameter["minimum"]), finite(parameter["maximum"])
+    width = finite(high - low)
+    if width <= 0 or not pairs or any(not (low <= finite(a) <= high and low <= finite(z) <= high) or a == z
+                                      for a, z in pairs):
+        fail("unidentified_practice_parameter", "Require actual contrasting pairs in the signed fit domain")
+    normalized = [((a - low) / width, (z - low) / width) for a, z in pairs]
+    lower, upper = 0., 1.
+    for _ in range(56):
+        budget.charge(work=len(normalized))
+        x = (lower + upper) * .5
+        derivative = fsum(x - a + (z - a) / (1 + exp(.5 * ((z - x)**2 - (a - x)**2)))
+                          for a, z in normalized)
+        if derivative > 0:
+            upper = x
+        else:
+            lower = x
+    return min(high, max(low, low + width * ((lower + upper) * .5)))
+
+
+def _common_practice_graph(graphs, concepts, bound, budget):
+    """Intersect aligned port neighbourhoods, not whole exemplar identities."""
+    from .owned.contracts import canonical
+    nodes, edges = {}, {}
+    fixed = ("type", "role", "units", "frame", "shape", "lineage", "semanticAnchor", "concept", "ports")
+    for graph in graphs:
+        if (not isinstance(graph, dict) or not isinstance(graph.get("nodes"), dict) or
+                not isinstance(graph.get("relations"), dict) or len(graph["nodes"]) > bound["maximumGraphNodes"]):
+            fail("invalid_practice_graph", "Expected scoped aligned native nodes and incidence")
+    for table, selected in (("nodes", nodes), ("relations", edges)):
+        common = set.intersection(*(set(graph[table]) for graph in graphs))
+        for anchor in sorted(common):
+            rows = [graph[table][anchor] for graph in graphs]
+            budget.charge(work=len(rows))
+            if any(not isinstance(row, dict) or row.get("id", anchor) != anchor or "variables" in row
+                   or not row.get("type") or not row.get("role") for row in rows):
+                fail("untyped_practice", "A practice role must name its real aligned native type and role", anchor=anchor)
+            if len({canonical({k: row[k] for k in fixed if k in row}) for row in rows}) != 1:
+                fail("unaligned_practice", "Cannot abstract an incompatible role, unit, frame, lineage or incidence", anchor=anchor)
+            if table == "relations":
+                ports = rows[0].get("ports")
+                if not isinstance(ports, dict) or not ports or any(not isinstance(v, str) or v not in nodes for v in ports.values()):
+                    fail("unbound_practice_incidence", "Every shared relation requires actual common endpoints", anchor=anchor)
+            elif "ports" in rows[0]:
+                fail("unbound_practice_incidence", "Practice incidence belongs to the aligned relation, not an ignored node field")
+            selected[anchor] = rows
+    # Only consume the common connected component with the real source roles.
+    # Unrelated background components and single-example embellishment are not rules.
+    source = {node: rows[0]["concept"] for node, rows in nodes.items()
+              if isinstance(rows[0].get("concept"), str) and rows[0]["concept"] in concepts}
+    if set(source.values()) != concepts:
+        fail("missing_practice_concept", "Practice omits a required native concept role")
+    adjacency = {key: set() for key in nodes}
+    for name, rows in edges.items():
+        for target in rows[0]["ports"].values():
+            adjacency[target].add(name)
+    frontier, visited, used = [min(source)], set(), set()
+    while frontier:
+        n = frontier.pop()
+        if n in visited:
+            continue
+        visited.add(n)
+        if len(visited) > bound["maximumRegionNodes"]:
+            fail("resource_exhausted", "A connected practice production exceeds the declared region budget")
+        for name in adjacency[n] - used:
+            used.add(name)
+            targets = edges[name][0]["ports"]
+            budget.charge(work=len(targets))
+            frontier.extend(targets.values())
+    if not used or not set(source) <= visited:
+        fail("detached_practice_concept", "The required roles do not share a connected replacement")
+    return {"nodes": {k: nodes[k] for k in sorted(visited)}, "relations": {k: edges[k] for k in sorted(used)}}
+
+
+def induce_practice_rules(methodology, evidence, item, budget):
+    """Resolve signed K02 alignedPractice requests into ordinary DPO rules.
+
+    Only granted, byte-verified native practice can supply a training pair.
+    The existing mutation archive and rewrite export receive the same rule.
+    No inferred production, fitted scalar or witness is an admission decision.
+    """
+    from .knowledge_providers import at_pointer, pointer_segment, source_pin
+    from .owned.contracts import canonical, digest
+    raw = methodology["rules"]
+    if not any("alignedPractice" in rule for rule in (raw.values() if isinstance(raw, dict) else raw)):
+        return
+    rules = keyed(raw)
+    targets = [key for key, rule in rules.items() if "alignedPractice" in rule]
+    archive = methodology["archiveSearch"]
+    prefix = archive["crossover"]["graphPath"]
+    parameters = {row["path"]: row for row in archive["mutations"]["parameters"]}
+    indexed = {row["root"]: row for row in evidence}
+    for key in targets:
+        rule = rules[key]
+        request = rule.pop("alignedPractice")
+        if (not isinstance(request, dict) or set(request) != {"roots", "review", "fitPaths"} or
+                set(rule) & {"left", "right", "removeNodes", "removeRelations", "practiceWitness"} or
+                key not in archive["mutations"]["rules"]):
+            fail("unbound_practice", "Induction needs a single source of truth and a live archive destination", rule=key)
+        roots, review, paths = request["roots"], request["review"], request["fitPaths"]
+        if (not isinstance(review, dict) or set(review) != {"withheldCombinations", "roleInterfaces", "interventions", "population"}
+                or not all(isinstance(v, str) and v in item.obligations for v in review.values()) or len(set(review.values())) != 4):
+            fail("unbound_practice_review", "Induced productions require separate Creator verifier obligations", rule=key)
+        if (not isinstance(roots, list) or len(roots) < 2 or not all(isinstance(v, str) for v in roots)
+                or len(set(roots)) != len(roots) or not set(roots) <= set(indexed) & set(item.evidence_roots) & set(archive["evidence"])):
+            fail("ungranted_practice", "Aligned practice requires distinct pinned construction sources", rule=key)
+        if not isinstance(paths, list) or any(not isinstance(p, str) or p not in parameters or not p.startswith(prefix + "/")
+                                               for p in paths) or len(set(paths)) != len(paths):
+            fail("unbound_practice_parameter", "Fit only the Methodology's actual graph mutation coordinates")
+        joint = rule.get("jointConcepts", [])
+        if (not isinstance(joint, list) or not joint or any(not isinstance(name, str) for name in joint)
+                or len(set(joint)) != len(joint) or not set(joint) <= methodology["taxonomy"]["entries"].keys()):
+            fail("unbound_practice_concept", "Practice must bind actual canonical local leaves")
+        records = [indexed[root] for root in roots]
+        if (len({row["sha256"] for row in records}) != len(records) or any(
+                row.get("role") != "methodology-comparative-practice" or row.get("partition") not in ("fit", "train")
+                or row.get("mime") != "application/asterion-native+json" or not isinstance(row.get("native"), dict)
+                or row["native"].get("rule") != key or type(row.get("bytes")) is not int or row["bytes"] <= 0
+                or not all(isinstance(row["native"].get(field), dict) for field in (("left", "right", "invalid") if paths else ("left", "right")))
+                for row in records)):
+            fail("unavailable_practice", "Never induce a rule from labels, duplicate bytes or protected review cases")
+        amount = sum(1 + row["bytes"] for row in records)
+        budget.charge(work=amount, reserve=8 * amount)
+        try:
+            examples = [row["native"] for row in records]
+            captures, fits = {}, {}
+
+            def unify(values, path, scope, side, depth=0):
+                # N-ary anti-unification: an identical ordered substitution in
+                # the same typed scope always denotes the same variable.
+                budget.charge(work=len(values))
+                if depth > 48:
+                    fail("resource_exhausted", "Practice attribute nesting exceeds the bounded DPO pattern")
+                first = values[0]
+                if side == "right" and prefix + path in paths:
+                    parameter = parameters[prefix + path]
+                    field = path.split("/", 4)[3] if depth else "id"
+                    if parameter["role"] != scope["role"] or field in ("id", "type", "role", "units", "frame", "shape",
+                            "lineage", "semanticAnchor", "concept", "ports"):
+                        fail("unbound_practice_parameter", "Fit cannot alter or cross a native role boundary")
+                    pairs = []
+                    for value, example in zip(values, examples):
+                        anchor = "/" + "/".join(path.split("/")[1:3])
+                        valid = at_pointer(example["right"], anchor)
+                        invalid = at_pointer(example["invalid"], anchor)
+                        if not isinstance(invalid, dict) or any(valid.get(k) != invalid.get(k) for k in
+                                ("type", "role", "units", "frame", "shape", "lineage", "semanticAnchor", "concept", "ports")):
+                            fail("unaligned_practice", "Invalid comparison must measure the same native role")
+                        pairs.append((value, at_pointer(example["invalid"], path)))
+                    fitted = _fit_practice_value(pairs, parameter, budget)
+                    fits[prefix + path] = fitted
+                    return fitted
+                if isinstance(first, dict):
+                    if any(not isinstance(v, dict) or set(v) != set(first) for v in values) or any(k.startswith("$") for k in first):
+                        fail("untyped_practice", "No pattern escapes or unmatched object fields in observed practice")
+                    return {k: unify([v[k] for v in values], path + "/" + pointer_segment(k), scope, side, depth + 1)
+                            for k in sorted(first) if depth or k != "id"}
+                if isinstance(first, list):
+                    if any(not isinstance(v, list) or len(v) != len(first) for v in values):
+                        fail("unaligned_practice", "Practice array coordinates must correspond")
+                    return [unify([v[i] for v in values], path + "/" + str(i), scope, side, depth + 1) for i in range(len(first))]
+                column = tuple(map(canonical, values))
+                if len(set(column)) == 1:
+                    return first
+                kind = {bool: "boolean", str: "string", int: "integer", float: "number"}.get(type(first))
+                if not kind or not all(type(value) is type(first) for value in values):
+                    fail("unaligned_practice", "No substitution across incompatible native attribute types", path=path)
+                token = (canonical(scope), kind, column)
+                if token not in captures:
+                    if side == "right":
+                        fail("unbound_practice_value", "A varying output needs a captured input or an actual comparative fit", path=path)
+                    captures[token] = "practice-" + str(len(captures))
+                return {"$var": captures[token], "$type": kind}
+
+            for side in ("left", "right"):
+                region = _common_practice_graph([e[side] for e in examples], set(joint), archive["bounds"], budget)
+                rule[side] = {"nodes": {}, "relations": {}}
+                for table, entries in region.items():
+                    for anchor, values in entries.items():
+                        scope = {k: values[0].get(k) for k in ("type", "role", "units", "frame", "shape", "lineage")}
+                        rule[side][table][anchor] = unify(values, "/" + table + "/" + pointer_segment(anchor), scope, side)
+            left, right = rule["left"], rule["right"]
+            if set(fits) != set(paths) or left == right:
+                fail("unidentified_practice", "Require a material replacement with every fit in its actual output")
+            for table in ("nodes", "relations"):
+                for anchor in left[table].keys() & right[table].keys():
+                    if any(left[table][anchor].get(k) != right[table][anchor].get(k) for k in
+                           ("type", "role", "units", "frame", "shape", "lineage", "semanticAnchor", "concept")):
+                        fail("incompatible_practice_interface", "Replace an incompatible role with a new anchor, not a hidden retag")
+            role_trace = {leaf: {side: [anchor for anchor, node in rule[side]["nodes"].items()
+                                      if node.get("concept") == leaf] for side in ("left", "right")} for leaf in joint}
+            rule["removeNodes"] = sorted(left["nodes"].keys() - right["nodes"].keys())
+            rule["removeRelations"] = sorted(left["relations"].keys() - right["relations"].keys())
+            rule["practiceWitness"] = {"inputs": [{"root": r["root"], "sha256": r["sha256"], "pin": source_pin(r),
+                "alignedDigest": digest(r["native"])} for r in records], "captures": len(captures),
+                "roleTrace": role_trace, "pairedLikelihood": fits, "requiredReview": review, "independentAcceptance": False}
+            budget.charge(output=len(canonical(rule)))
+        finally:
+            budget.release(8 * amount)
+    methodology["rules"] = rules
+
+
 # F05 is a specialist rule, never an additional dependency of Character
 # Creation, ordinary Artwork or a non-Grand Methodology.
 PREDECESSORS = ("Base", "Alter", "Awakened", "Berserker")
@@ -223,8 +433,11 @@ def compile_concept_materialization(methodology, profile_id, operations):
     functions["methodology.materialize-binding"] = {"parameters": ["binding", "state"], "body":
         T(Q("eq", G(V("binding"), "/selection/kind"), C("canonical")), dispatch, additional)}
     rows = Map(G(I("/state"), "/selectedBindings"), Call("methodology.materialize-binding", V("item"), I("/state")))
+    current = Q("eq", G(V("current"), "/taxonomy"), C(methodology["taxonomy"]))
+    if any("practiceWitness" in rule for rule in keyed(methodology.get("rules", {})).values()):
+        current = Both(current, Q("eq", G(V("current"), "/rules"), C(methodology["rules"])))
     return Program(L([("current", owned_profile_domain(profile_id, "methodology"))],
-        Require(Q("eq", G(V("current"), "/taxonomy"), C(methodology["taxonomy"])), L([("rows", rows)],
+        Require(current, L([("rows", rows)],
             R(state=Merge(I("/state"), R(selectedBindings=Map(V("rows"), G(V("item"), "/binding")),
                 conceptMaterializations=V("rows"))), available=Q("eq", Len(Filter(V("rows"), G(V("item"), "/available"))), Len(V("rows"))),
                 contributions=V("rows"), unavailable=Filter(V("rows"), {"op": "not", "value": G(V("item"), "/available")}),
