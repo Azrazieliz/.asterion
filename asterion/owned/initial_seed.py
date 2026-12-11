@@ -86,6 +86,13 @@ def _inspect_initial_seed(path, item, signed, maximum_signed_bytes, open_options
                 trusted_keys=open_options["trustedKeys"], revoked_keys=open_options.get("revokedKeys", ()),
                 minimum_epoch=open_options.get("minimumEpochs", {})) as reader:
             header = reader.report()
+            # A complete immutable checkpoint is not necessarily a first
+            # revision. Reject both a later physical commit and a rewrapped
+            # revision declaring logical ancestry, even if its digest and
+            # complete signed closure match the supplied observation pin.
+            if (header["retainedLogicalRevision"] or reader.selected.commit.previous is not None
+                    or reader.selected.info["parents"]):
+                fail("An initial baseline must be the first physical and signed logical revision")
             closure = reader.closure(include_manifest_profiles=True)
             reader.verify_semantic_tables()
             reader.unchanged_source()

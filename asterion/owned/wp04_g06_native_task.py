@@ -114,6 +114,10 @@ def run_one(experiment,role,spec,controller,deadline,retained,*,mode,d18_depende
         if state.get("id")!=task or state.get("stage")!=0 or state.get("status")!="queued":
             fail("G06 actual native scheduler must start on a fresh private unexecuted journal")
         fingerprint=state["spec"]
+    from .spatial_contact_projector_native import LOOP_SEAM
+    authored=spec["request"].get("nativeDynamics",{})
+    d18_loop=(d18_dependencies and authored.get("periodic") is True
+              and authored.get("affineProjectorConstraints",{}).get("periodicSeam")==LOOP_SEAM)
     stage=0
     reopened=0
     recovered_pin=None
@@ -137,10 +141,15 @@ def run_one(experiment,role,spec,controller,deadline,retained,*,mode,d18_depende
                 observed=_step(experiment,role,controller,"state",deadline,transient,task=task)
                 check=observed["checkpoint"]
                 frontier=check["native_state"]
-                if check.get("phase")!="retained-native-solver-step" or frontier.get("completedMechanicalSteps",0)!=1:
+                phase="retained-periodic-verified-interval" if d18_loop else "retained-native-solver-step"
+                if check.get("phase")!=phase or frontier.get("completedMechanicalSteps",0)!=1:
                     continue
-                if frontier["completedFrames"]!=0 or frontier["outputs"] or not check["continuation"]["spatial"]["frames"]:
+                spatial=check["continuation"]["spatial"]
+                frames=spatial["frontier"]["replay"]["frames"] if d18_loop else spatial["frames"]
+                if frontier["completedFrames"]!=0 or frontier["outputs"] or not frames:
                     fail("G06 pause must occur after actual mechanics and before any public render")
+                if d18_loop and (len(frames)!=1 or spatial["planned"]["motion"]["actualAffineContactProjection"].get("periodicSeam")!=LOOP_SEAM):
+                    fail("D18 must reopen a real verified periodic integration interval retaining its leased phase boundary")
                 recovered_pin=_exact_view(check,fingerprint,stage)
             with MemoryOwner(experiment.budget) as transient:
                 _step(experiment,role,controller,"pause",deadline,transient,task=task,reason={"qualification":"wp04-g06"})

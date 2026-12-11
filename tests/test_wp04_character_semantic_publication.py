@@ -1,7 +1,7 @@
 """Future source fixtures for signed K01 correspondence publication/readback."""
 
 from asterion.knowledge_character_semantic_publication import (
-    BODY, OBSERVE, READ, RECONCILE, SCHEMA, STAGE, install_publication,
+    BODY, OBSERVE, PREPARE, READ, RECONCILE, SCHEMA, STAGE, install_publication,
 )
 from asterion.knowledge_providers import _validate_program
 
@@ -42,7 +42,14 @@ def test_owned_publication_prepares_native_cas_and_offline_readback():
              {"evidence":"second-signed-fit","partition":"fit"},
              {"evidence":"independent-heldout","partition":"heldout"}]
     install_publication(a,{"existing-features":{}},sources)
-    assert set(a.operations)=={STAGE,RECONCILE,READ}
+    assert set(a.operations)=={STAGE,PREPARE,RECONCILE,READ}
+    assert a.data["retainedReconstructedSemantics"]["prepare"]==PREPARE
+    prepared,declared,_=a.operations[PREPARE]
+    _validate_program(prepared,set())
+    assert set(declared["inputs"])=={"request","revision"}
+    assert "prepared-original-bound-semantic-reconciliation" in list(_walk(prepared))
+    assert "character:"+OBSERVE in list(_walk(prepared))
+    assert "character:"+BODY in list(_walk(prepared))
     assert set(a.data["mandatoryReconciliation"])=={"previous.reconcile",RECONCILE}
     slot=a.data["retainedReconstructedSemantics"]["record"]
     assert a.records[slot][1]=={"correspondence":{"schema":SCHEMA,"state":"unacquired"}}

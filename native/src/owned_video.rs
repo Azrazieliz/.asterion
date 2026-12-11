@@ -1173,7 +1173,7 @@ fn phase_pixel_window(program:&Value,inputs:&Value)->Result<Option<std::ops::Ran
 /// plane rectangle returned to the producer. Keep the existing conservative
 /// per-pixel factors, but charge them to the actual decode grid. The separate
 /// signed presented-pixel limits still apply to the unpadded dimensions.
-fn vp8_decode_budget(width:u32,height:u32)->Result<(u64,u64)>{
+pub(crate) fn vp8_decode_budget(width:u32,height:u32)->Result<(u64,u64)>{
     if width==0||height==0||width>0x3fff||height>0x3fff{return Err("E_TYPE: actual VP8 coded extent".into());}
     let columns=u64::from(width).div_ceil(16);
     let rows=u64::from(height).div_ceil(16);
@@ -1185,23 +1185,35 @@ fn vp8_decode_budget(width:u32,height:u32)->Result<(u64,u64)>{
 fn vp8_tag(raw:&[u8],extent:(u32,u32))->Result<(bool,bool)>{
     vp8_tag_with_size(raw,raw.len(),extent)
 }
-fn vp8_tag_with_size(raw:&[u8],packet_size:usize,extent:(u32,u32))->Result<(bool,bool)>{
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct Vp8PacketHeader{pub key:bool,pub shown:bool,pub dimensions:Option<(u32,u32)>}
+/// Identical header admission for signed packet windows and the ordinary
+/// retained viewer. Only 3/10 uncompressed bytes are needed to prove the
+/// actual frame type, dimensions and first partition's packet-bound extent.
+pub(crate) fn vp8_packet_header(raw:&[u8],packet_size:usize)->Result<Vp8PacketHeader>{
     if raw.len()<3{return Err("E_TRUNCATED: actual VP8 frame tag".into());}
     let tag=u32::from_le_bytes([raw[0],raw[1],raw[2],0]);
-    if (tag>>1)&7>3{return Err("E_CAPABILITY: actual VP8 bitstream version".into());}
+    if ((tag>>1)&7)>3{return Err("E_CAPABILITY: actual VP8 bitstream version".into());}
     let key=tag&1==0;
     let shown=tag&0x10!=0;
-    let header=if key{
+    let dimensions=if key{
         if raw.len()<10||raw[3..6]!=[0x9d,1,0x2a]{return Err("E_MEDIA: actual VP8 keyframe header".into());}
         let width=u16::from_le_bytes(raw[6..8].try_into()?);let height=u16::from_le_bytes(raw[8..10].try_into()?);
         if width>>14!=0||height>>14!=0{return Err("E_CAPABILITY: authored VP8 display scale needs its actual transform".into());}
-        if (u32::from(width),u32::from(height))!=extent{return Err("E_INTEGRITY: actual VP8 keyframe differs from its container picture extent".into());}
-        10usize
-    }else{3};
+        Some((u32::from(width),u32::from(height)))
+    }else{None};
+    let header=if key{10usize}else{3};
     if header.checked_add(usize::try_from(tag>>5)?).is_none_or(|n|n>packet_size){
         return Err("E_TRUNCATED: actual tagged VP8 first partition".into());
     }
-    Ok((key,shown))
+    Ok(Vp8PacketHeader{key,shown,dimensions})
+}
+fn vp8_tag_with_size(raw:&[u8],packet_size:usize,extent:(u32,u32))->Result<(bool,bool)>{
+    let header=vp8_packet_header(raw,packet_size)?;
+    if header.dimensions.is_some_and(|size|size!=extent){
+        return Err("E_INTEGRITY: actual VP8 keyframe differs from its container picture extent".into());
+    }
+    Ok((header.key,header.shown))
 }
 fn vp8_phase_dependencies(packets:&[Packet],bytes:&[u8],selection:&std::ops::Range<usize>,extent:(u32,u32),
     maximum_encoded:usize,b:&mut Budget,c:&AtomicBool)->Result<std::ops::Range<usize>>{

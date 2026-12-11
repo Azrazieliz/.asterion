@@ -44,7 +44,8 @@ def test_d20_freezes_actual_e08_on_both_sides_of_physical_k07_eviction():
                   viewport=[80,60],pick=[40,30],stateBinding="cpu-state",evictBinding="cpu-evict")
     dispatch=dict(role="recognition",producer=_pin(1),task="ordinary-task",stage=1,
                   bindings={"receipt":"read-receipt","cacheState":"read-cache","evictCache":"evict-cache"})
-    trial=d20_candidate_trial(**args,graph_replay=graph,dispatch_cache=dispatch,renderer_workspace=renderer)
+    weight={"mechanism":_handle(1,"unused")["object"],"parameter":"view_feature.weight","model":"f"*64,"span":0}
+    trial=d20_candidate_trial(**args,graph_replay=graph,dispatch_cache=dispatch,renderer_workspace=renderer,owned_parameter=weight)
     request=trial["request"]
     row={"profile":"E08","gate":"G10","fixtures":["D20"],"instruments":{METRIC:{"identity":METRIC,"kind":"exact"}},
          "workedObservations":{"D20":trial["workedObservations"]}}
@@ -53,6 +54,8 @@ def test_d20_freezes_actual_e08_on_both_sides_of_physical_k07_eviction():
     from asterion.owned.d20_renderer_workspace import verify_route as verify_renderer
     assert verify_dispatch(request,row,trial["truth"])==dispatch
     assert verify_renderer(request,row,trial["truth"])==renderer
+    from asterion.owned.d20_weight_observation import verify_route as verify_owned_weight
+    assert verify_owned_weight(request,row,trial["truth"])==weight
     assert "actual_deleted_disposable_state" not in trial["workedObservations"]
     steps=request["experiments"]["candidate"]["steps"]
     ids=[step["id"] for step in steps]

@@ -384,7 +384,7 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
 
 def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, observations,
                         weight_variant, weight_digest, export_policy, max_input_bytes, maximum_elements,
-                        graph_replay=None, dispatch_cache=None, renderer_workspace=None):
+                        graph_replay=None, dispatch_cache=None, renderer_workspace=None, owned_parameter=None):
     """Actual K07 cached/exhaustive comparison, deletion and independent closure audit.
 
     Allocate a signed four-record K07 fixture and its exact observed eye
@@ -473,8 +473,14 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
     roles=["taxonomy","recognition"]
     extras={}
     truth={"candidateOrder":identities,"frontier":frontier,"missingOwnedWeight":weight_digest}
-    worked={key:"indexed_exhaustive_equivalence" for key in
-            ("reconstructed_postings","owned_weight_deletion_rejected","empty_store_closure")}
+    worked={"reconstructed_postings":"indexed_exhaustive_equivalence"}
+    if owned_parameter is not None:
+        from .d20_weight_observation import KEY as WEIGHT_KEY, canonical, checks as weight_checks
+        owned_parameter=canonical(owned_parameter,recognition["namespace"],weight_digest)
+        truth[WEIGHT_KEY]=owned_parameter
+        steps[-1]["ownedParameter"]=owned_parameter
+        checks+=weight_checks(owned_parameter)
+        worked.update(owned_weight_deletion_rejected="indexed_exhaustive_equivalence",empty_store_closure="indexed_exhaustive_equivalence")
     # Bitmap deletion alone is not the complete four-part D20 intervention.
     if graph_replay is not None:
         from .d20_graph_replay import KEY, ORIGINAL, checks as graph_checks, extend, graph_scope, reader_policy

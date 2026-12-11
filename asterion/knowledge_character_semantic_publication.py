@@ -9,6 +9,7 @@ OBSERVE="character.surface.correspond-reconstructed-features"
 BODY="character.surface.read-editable-reconstruction"
 RECONCILE="character.surface.reconcile-reconstructed-semantics"
 STAGE="character.surface.stage-reconstructed-semantics"
+PREPARE="character.surface.prepare-reconstructed-semantics"
 READ="character.surface.read-retained-reconstructed-semantics"
 SCHEMA="asterion.character-retained-reconstructed-semantics/1"
 DOMAIN="K01-retained-reconstructed-semantic-correspondence/v1"
@@ -106,6 +107,33 @@ def _clinical_morphology(entry, report, request, *, automatic=False):
     return L([("eligible",roster)],verified) if automatic else verified
 
 
+def _prepare_observation(assembly, layer, witnesses, revision):
+    """Pure original-backed callback used identically before and during reconciliation."""
+    ns=assembly.namespace
+    source_ops=(OBSERVE,BODY)
+    from_owner=lambda reply:Both(Q("eq",G(reply,"/namespace"),C(ns)),Q("eq",G(reply,"/revision"),revision),
+        Q("ne",G(reply,"/receipt"),C(None)))
+    editable_reply=V("editableReply");report_reply=V("reportReply")
+    editable=V("editable");report=V("report")
+    prepared=R(geometry=_portable_geometry(editable),source=G(editable,"/source"),report=report,
+        originalEvidence=C(witnesses),empiricalAcceptance=C(False))
+    return L([
+        ("editableReply",native_invocation(ns,assembly.operation(source_ops[1]),R(request=R()))),
+        ("reportReply",native_invocation(ns,assembly.operation(source_ops[0]),R(request=R(layer=layer)))),
+        ("editable",G(editable_reply,"/result")),("report",G(report_reply,"/result")),
+        ("body",Require(Both(from_owner(editable_reply),from_owner(report_reply),
+            Q("eq",G(editable,"/state"),C("editable-original-bound-inferred-native-body")),
+            Q("eq",G(editable,"/canonicalMutation"),C(False)),Q("eq",G(editable,"/receiverTrainingRequired"),C(False)),
+            Q("eq",G(report,"/state"),C("registered-reconstructed-character-feature-correspondence")),
+            Q("eq",G(report,"/canonicalMutation"),C(False)),Q("eq",G(report,"/receiverTrainingRequired"),C(False)),
+            Q("eq",G(editable,"/asset/frame"),G(report,"/scope/identity/frame")),
+            Q("eq",G(report,"/scope/bindingGeometryDigest"),G(editable,"/bindingGeometryDigest")),
+            Q("eq",G(report,"/scope/attachmentCorrespondenceDigest"),G(editable,"/attachmentCorrespondenceDigest")),
+            Q("eq",G(report,"/source"),G(editable,"/source")),Q("eq",G(report,"/scope/layer"),layer)),
+            prepared,"actual-reconstructed-feature-projections-into-the-same-native-shape")),
+    ],R(body=V("body"),receipts=R(editable=G(editable_reply,"/receipt"),observation=G(report_reply,"/receipt"))))
+
+
 def install_publication(assembly, layer_names, witnesses):
     """One explicitly owner-authorized native object; subsequent opens need no refit."""
     slot=assembly.object("character/reconstructed-semantic-correspondence", "character:registered-semantic-correspondence",
@@ -126,13 +154,25 @@ def install_publication(assembly, layer_names, witnesses):
         "actual-enrolled-semantic-layer-for-owner-review"))
     assembly.program(STAGE,Program(patch),ordinary_contract("character","surface-stage-reconstructed-semantics",
         ["request","revision"],["patch","state","published","canonicalMutation"]),dependencies=[slot])
+    # A caller may use this pure evidence before signing. It receives
+    # actual independent geometric evidence, not an accepted slot value,
+    # an owner signature, a staged patch, or an import/publishing right.
+    pinned=I("/revision")
+    prepared=L([("layer",Require(Both(Q("in",layer,C(known_layers)),Q("eq",Len(pinned),C(64))),layer,
+        "exact-original-semantic-layer-and-owner-revision")),
+        ("source",_prepare_observation(assembly,V("layer"),witnesses,pinned))],
+        R(state=C("prepared-original-bound-semantic-reconciliation"),owner=C(ns),revision=pinned,
+            semanticDigest=_digest(G(V("source"),"/body")),body=G(V("source"),"/body"),receipts=G(V("source"),"/receipts"),
+            signed=C(False),published=C(False),canonicalMutation=C(False)))
+    owned_reads=[{"table":"mechanisms","id":assembly.operation(operation)} for operation in (OBSERVE,BODY)]
+    assembly.program(PREPARE,Program(prepared),ordinary_contract("character","surface-prepare-reconstructed-semantics",
+        ["request","revision"],["state","owner","revision","semanticDigest","body","receipts","signed","published","canonicalMutation"]),
+        dependencies=owned_reads)
 
     incoming=V("entry")
     candidate=I("/candidate")
     fresh=G(I("/candidate"),"/revision")
     prior=G(I("/before"),"/revision")
-    new_body=R(geometry=_portable_geometry(V("editable")),source=G(V("editable"),"/source"),
-        report=V("report"),originalEvidence=C(witnesses),empiricalAcceptance=C(False))
     intent=G(incoming,"/layer")
     record=V("slot-record")
     save=L([("slot-record",At(G(candidate,"/objects"),C(slot))),
@@ -145,14 +185,7 @@ def install_publication(assembly, layer_names, witnesses):
         ("layer",Require(Both(Q("eq",G(incoming,"/schema"),C(SCHEMA)),
             Q("eq",G(incoming,"/state"),C("acquisition-request")),Q("in",intent,C(known_layers))),intent,
             "no-caller-supplied-Character-correspondence-or-geometry")),
-        ("editable",G(native_invocation(ns,assembly.operation(BODY),R(request=R())),"/result")),
-        ("report",G(native_invocation(ns,assembly.operation(OBSERVE),R(request=R(layer=V("layer")))),"/result")),
-        ("body",Require(Both(Q("eq",G(V("report"),"/state"),C("registered-reconstructed-character-feature-correspondence")),
-            Q("eq",G(V("report"),"/scope/bindingGeometryDigest"),G(V("editable"),"/bindingGeometryDigest")),
-            Q("eq",G(V("report"),"/scope/attachmentCorrespondenceDigest"),G(V("editable"),"/attachmentCorrespondenceDigest")),
-            Q("eq",G(V("report"),"/source"),G(V("editable"),"/source")),
-            Q("eq",G(V("report"),"/scope/layer"),V("layer"))),new_body,
-            "actual-reconstructed-feature-projections-into-the-same-native-shape")),
+        ("body",G(_prepare_observation(assembly,V("layer"),witnesses,prior),"/body")),
     ],save)
     # The first stage (same expected revision) obtains the actual observation;
     # byte-backed reconciliation inside the reopened successor only validates
@@ -169,7 +202,7 @@ def install_publication(assembly, layer_names, witnesses):
         _receipt(candidate,slot,acquired=False))
     # Do not let an ordinary profile edit silently unregister the durable
     # authority, then bypass the guard in a subsequent patch.
-    portable_role=R(record=C(slot),stage=C(STAGE),read=C(READ),schema=C(SCHEMA))
+    portable_role=R(record=C(slot),stage=C(STAGE),read=C(READ),prepare=C(PREPARE),schema=C(SCHEMA))
     if_profile=G(At(G(candidate,"/objects"),C(profile)),"/payload/data")
     checked=Require(T(Q("in",C(profile),I("/affected")),Both(
         Q("eq",G(if_profile,"/retainedReconstructedSemantics"),portable_role),
@@ -179,7 +212,7 @@ def install_publication(assembly, layer_names, witnesses):
         ["before","candidate","affected"],["complete","valid","candidate","slot","sourceDerivedExport","canonicalIdentityAssigned","interpretation"]),
         dependencies=[slot,{"table":"mechanisms","id":assembly.operation(OBSERVE)},{"table":"mechanisms","id":assembly.operation(BODY)}])
     assembly.data["mandatoryReconciliation"]=sorted(set([*assembly.data.get("mandatoryReconciliation",[]),RECONCILE]))
-    assembly.data["retainedReconstructedSemantics"]={"record":slot,"stage":STAGE,"read":READ,"schema":SCHEMA}
+    assembly.data["retainedReconstructedSemantics"]={"record":slot,"stage":STAGE,"read":READ,"prepare":PREPARE,"schema":SCHEMA}
 
     entry=V("entry")
     report=G(entry,"/body/report")

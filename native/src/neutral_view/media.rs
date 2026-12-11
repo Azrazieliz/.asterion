@@ -896,6 +896,23 @@ fn ugoira(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image
     if entry.read(&mut buffer[..1])?!=0{return Err("E_INTEGRITY: Ugoira expanded frame trailing bytes".into());}
     decode_still_granted(grant,&bytes,c)
 }
+fn playback_vp8_header(offset:u64,size:u64,mut read:impl FnMut(u64,u64)->Result<Vec<u8>>)
+    ->Result<(crate::owned_video::Vp8PacketHeader,[u8;10],usize)>{
+    let end=offset.checked_add(size).ok_or("E_RANGE: video packet")?;
+    let first=offset.checked_add(3).filter(|n|*n<=end).ok_or("E_TRUNCATED: actual VP8 frame tag")?;
+    let mut tag=[0u8;10];
+    let bytes=read(offset,first)?;
+    if bytes.len()!=3{return Err("E_INTEGRITY: exact native VP8 frame tag range".into());}
+    tag[..3].copy_from_slice(&bytes);
+    let extent=if tag[0]&1==0{
+        let finish=offset.checked_add(10).filter(|n|*n<=end).ok_or("E_TRUNCATED: actual VP8 keyframe header")?;
+        let bytes=read(first,finish)?;
+        if bytes.len()!=7{return Err("E_INTEGRITY: exact native VP8 keyframe layout range".into());}
+        tag[3..].copy_from_slice(&bytes);10
+    }else{3};
+    let admitted=crate::owned_video::vp8_packet_header(&tag[..extent],usize::try_from(size)?)?;
+    Ok((admitted,tag,extent))
+}
 fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
     let packets=value["packets"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_LIMIT: native video index")?;
     grant.charge(packets.len()as u64)?;let mut previous=None;let mut first=None;let mut last=0;
@@ -908,34 +925,58 @@ fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::Rgba
     if last-first>120{return Err("E_LIMIT: native video decode horizon".into());}
     let id=resource_id(value)?;let maximum_pixels=grant.memory().saturating_sub(4<<20)/32;
     if maximum_pixels==0{return Err("E_RESOURCE_EXHAUSTED: VP8 reference and output buffers".into());}
-    let maximum_pixels=maximum_pixels.min(2_073_600);let mut decoder_hold=None;let mut actual_pixels=0u64;
-    let mut decoder=vp8_decoder::Decoder::new();decoder.set_max_pixels(maximum_pixels.try_into()?);
+    let maximum_pixels=maximum_pixels.min(2_073_600);
+    let _decoder_setup=grant.hold(8192)?;
+    let mut _decoder_hold=None;let mut actual_extent=None;
+    let mut decoder=vp8_decoder::Decoder::new();decoder.set_max_pixels(maximum_pixels);
     let mut total=0u64;let mut decoded_pixels=0u64;
     for (index,packet) in packets[first..=last].iter().enumerate(){
         check(c)?;let offset=packet["offset"].as_u64().ok_or("E_TYPE: video packet offset")?;
         let size=packet["size"].as_u64().filter(|n|*n>0&&*n<=4<<20).ok_or("E_LIMIT: native video packet")?;
         total=total.checked_add(size).filter(|n|*n<=16<<20).ok_or("E_LIMIT: video decode window")?;
-        let raw=grant.read(id,offset,offset.checked_add(size).ok_or("E_RANGE: video packet")?)?;
-        let _raw=grant.hold(raw.capacity()as u64+64)?;
-        if index==0&&raw.first().is_none_or(|b|b&1!=0){return Err("E_INTEGRITY: native VP8 keyframe".into());}
-        let mut replacement=None;
-        if raw.first().is_some_and(|b|b&1==0){if raw.len()<10||raw[3..6]!=[0x9d,1,0x2a]{return Err("E_ENCODING: VP8 keyframe dimensions".into());}
-            let width=u16::from_le_bytes(raw[6..8].try_into()?)&0x3fff;let height=u16::from_le_bytes(raw[8..10].try_into()?)&0x3fff;
-            let pixels=u64::from(width)*u64::from(height);if pixels==0||pixels>maximum_pixels{return Err("E_RESOURCE_EXHAUSTED: VP8 native frame extent".into());}
-            if pixels!=actual_pixels{replacement=Some(grant.hold(pixels.checked_mul(32).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: VP8 retained buffers")?)?);actual_pixels=pixels;}
+        let (header,expected,header_extent)=playback_vp8_header(offset,size,|a,z|grant.read(id,a,z))?;
+        if header.key!=(packet["key"]==true)||index==0&&!header.key{
+            return Err("E_INTEGRITY: native VP8 keyframe differs from its retained packet index".into());
         }
-        grant.charge(size.checked_mul(16).and_then(|n|n.checked_add(actual_pixels.checked_mul(512)?)).ok_or("E_LIMIT: video packet decode work")?)?;
+        let extent=header.dimensions.or(actual_extent).ok_or("E_INTEGRITY: native VP8 has no admitted reference frame")?;
+        let pixels=u64::from(extent.0)*u64::from(extent.1);
+        if pixels==0||pixels>maximum_pixels{return Err("E_RESOURCE_EXHAUSTED: VP8 native frame extent".into());}
+        let (storage,work)=crate::owned_video::vp8_decode_budget(extent.0,extent.1)?;
+        // A keyframe can change either dimension even at equal visible area.
+        // Old references may coexist with the newly reserved aligned planes.
+        let replacement=if actual_extent!=Some(extent){Some(grant.hold(storage)?)}else{None};
+        let work=size.checked_mul(16).and_then(|n|n.checked_add(work)).ok_or("E_LIMIT: video packet decode work")?;
+        grant.charge(work)?;
+        if header.shown{
+            decoded_pixels=decoded_pixels.checked_add(pixels).filter(|n|*n<=32_000_000).ok_or("E_LIMIT: decoded video pixels")?;
+        }
+        let raw_lease=grant.hold(size.checked_add(64).ok_or("E_LIMIT: native VP8 original packet")?)?;
+        let raw=grant.read(id,offset,offset.checked_add(size).ok_or("E_RANGE: video packet")?)?;
+        if raw.len()as u64!=size||raw.get(..header_extent)!=Some(&expected[..header_extent]){
+            return Err("E_INTEGRITY: staged VP8 bytes differ from their admitted packet header".into());
+        }
         let decoded=decoder.decode(&raw).map_err(|e|format!("E_MEDIA: VP8 {e:?}"))?;
-        // A non-displayed keyframe still replaces the decoder's reference buffers.
-        // Its reservation must survive even when no presentation frame is returned.
-        if replacement.is_some(){decoder_hold=replacement.take();}
+        drop(raw);drop(raw_lease);
+        check(c)?;
+        if replacement.is_some(){_decoder_hold=replacement;}
+        actual_extent=Some(extent);
+        if header.shown!=decoded.is_some(){return Err("E_INTEGRITY: native VP8 display flag differs from its decoded picture".into());}
         if let Some(pic)=decoded{
-            if u64::from(pic.width)*u64::from(pic.height)!=actual_pixels{return Err("E_INTEGRITY: VP8 retained extent differs from its owned header".into());}
-            decoded_pixels=decoded_pixels.checked_add(u64::from(pic.width)*u64::from(pic.height)).filter(|n|*n<=32_000_000).ok_or("E_LIMIT: decoded video pixels")?;
+            if (pic.width,pic.height)!=extent{return Err("E_INTEGRITY: VP8 retained extent differs from its owned header".into());}
             if first+index==last{
-                let mut rgba=vec![0u8;usize::try_from(u64::from(pic.width)*u64::from(pic.height)*4)?];
+                let width=usize::try_from(pic.width)?;let height=usize::try_from(pic.height)?;
+                let uv_width=width.div_ceil(2);let uv_height=height.div_ceil(2);
+                let y_end=(height-1).checked_mul(pic.y_stride).and_then(|n|n.checked_add(width)).ok_or("E_LIMIT: native VP8 luma plane")?;
+                let uv_end=(uv_height-1).checked_mul(pic.uv_stride).and_then(|n|n.checked_add(uv_width)).ok_or("E_LIMIT: native VP8 chroma planes")?;
+                if pic.y_stride<width||pic.uv_stride<uv_width||pic.y.len()<y_end||pic.u.len()<uv_end||pic.v.len()<uv_end{
+                    return Err("E_INTEGRITY: native VP8 displayed plane extents".into());
+                }
+                let bytes=pixels.checked_mul(4).ok_or("E_LIMIT: VP8 displayed raster")?;
+                let _output=grant.hold(bytes.checked_add(64).ok_or("E_LIMIT: VP8 displayed raster")?)?;
+                let mut rgba=Vec::new();rgba.try_reserve_exact(usize::try_from(bytes)?)?;rgba.resize(usize::try_from(bytes)?,0u8);
                 for (i,pixel) in rgba.chunks_exact_mut(4).enumerate(){
-                    let row=i/pic.width as usize;let col=i%pic.width as usize;
+                    let row=i/width;let col=i%width;
+                    if col==0{grant.charge(u64::try_from(width)?.checked_mul(16).ok_or("E_LIMIT: native VP8 color conversion")?)?;}
                     let light=298*(i32::from(pic.y[row*pic.y_stride+col])-16);let k=(row/2)*pic.uv_stride+col/2;
                     let u=i32::from(pic.u[k])-128;let v=i32::from(pic.v[k])-128;
                     for (channel,n) in [light+409*v,light-100*u-208*v,light+516*u].iter().enumerate(){pixel[channel]=((n+128)/256).clamp(0,255) as u8;}
@@ -946,6 +987,35 @@ fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::Rgba
         }
     }
     Err("E_MEDIA: native video has no displayed frame at the selected time".into())
+}
+
+#[cfg(test)]
+mod vp8_playback_preflight_fixture{
+    use super::*;
+    #[test]
+    fn retained_vp8_only_reads_exact_header_ranges_for_admission()->Result<()>{
+        let bytes=[0x10,0,0,0x9d,1,0x2a,1,0,0,4];
+        let mut observed=Vec::new();
+        let (header,source,span)=playback_vp8_header(100,400_000,|a,z|{
+            observed.push((a,z));Ok(bytes[usize::try_from(a-100)?..usize::try_from(z-100)?].to_vec())
+        })?;
+        assert_eq!(observed,vec![(100,103),(103,110)]);
+        assert_eq!(span,10);assert_eq!(source,bytes);
+        assert!(header.key&&header.shown);assert_eq!(header.dimensions,Some((1,1024)));
+        let (storage,_)=crate::owned_video::vp8_decode_budget(1,1024)?;
+        assert!(storage>crate::owned_video::vp8_decode_budget(32,32)?.0);
+        let mut observed=Vec::new();
+        let (header,_,span)=playback_vp8_header(100,400_000,|a,z|{
+            observed.push((a,z));Ok(vec![0x11,0,0])
+        })?;
+        assert_eq!(observed,vec![(100,103)]);assert_eq!(span,3);
+        assert!(!header.key&&header.shown);assert!(header.dimensions.is_none());
+        let error=playback_vp8_header(100,9,|a,z|{
+            assert_eq!((a,z),(100,103));Ok(bytes[..3].to_vec())
+        }).unwrap_err();
+        assert!(error.to_string().contains("keyframe header"));
+        Ok(())
+    }
 }
 
 fn audio_body<'a>(snapshot:&'a Value,id:&str)->Result<&'a Value>{

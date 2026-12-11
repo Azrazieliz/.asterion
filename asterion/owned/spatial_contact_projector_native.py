@@ -20,10 +20,15 @@ def projector_slot():
             "multiple": False, "required": False, "requiredContract": candidate_definition(adaptive_schur=False)[1]}
 
 
+LOOP_SEAM = "leased-projector-fixed-periodic-position"
+
+
 def scope_schema(label, positive):
-    return object_schema({"schema": {"const": "asterion.spatial-hard-affine-contact-projection/1"},
+    schema = object_schema({"schema": {"const": "asterion.spatial-hard-affine-contact-projection/1"},
         "constraintIds": {"type": "array", "items": label, "minItems": 2, "maxItems": 2},
         "maximumCorrectionMetres": {**positive, "maximum": .1}})
+    schema["properties"]["periodicSeam"] = {"const": LOOP_SEAM}
+    return schema
 
 
 def projection_functions(namespace):
@@ -98,11 +103,16 @@ def projection_functions(namespace):
         get(idx(constraints, j), "/continuousTolerance"))
     application = bind([
         ("scope", get(var("motion"), "/affineProjectorConstraints", None)),
+        ("loop", get(var("motion"), "/periodic")),
         ("constraints", get(var("motion"), "/constraints")),
         ("inverse", get(var("motion"), "/inverseMass/diagonal", [])),
         ("admitted", require(and_(ne(var("scope"), N), ne(handle, N), ne(get(handle, "/namespace"), k(namespace)),
             eq(get(var("scope"), "/schema"), k("asterion.spatial-hard-affine-contact-projection/1")),
-            eq(get(var("motion"), "/periodic"), k(False)), eq(get(var("motion"), "/liquidChannel", None), N),
+            branch(var("loop"), and_(eq(get(var("scope"), "/periodicSeam", None), k(LOOP_SEAM)),
+                eq(length(filter_(get(var("motion"), "/steps"), "step",
+                    ne(get(var("step"), "/discoverContactImpact", None), N))), k(0))),
+                eq(get(var("scope"), "/periodicSeam", None), N)),
+            eq(get(var("motion"), "/liquidChannel", None), N),
             eq(get(var("motion"), "/viscousMetric", None), N), eq(get(var("motion"), "/initialContactImpact", None), N),
             eq(get(var("motion"), "/fixed"), k([])), eq(length(get(var("motion"), "/bindings")), k(2)),
             metres, eq(length(constraints), k(2)), le(length(get(var("motion"), "/nodes")), k(256)), valid_two,
@@ -129,10 +139,36 @@ def projection_functions(namespace):
                 mul(idx(var("delta"), 1), idx(var("delta"), 1)))), get(var("scope"), "/maximumCorrectionMetres"))),
             chosen, "affine-projector-original-constraint-residual-and-placement-bound")),
     ], merge(var("motion"), record(initialCoordinates=var("physical"),
+        fixed=branch(var("loop"), array(record(index=k(0), value=idx(var("physical"), 0)),
+                                       record(index=k(1), value=idx(var("physical"), 1))), get(var("motion"), "/fixed")),
         actualAffineContactProjection=record(operation=k(OPERATION), namespace=get(var("operator"), "/namespace"),
              revision=get(var("operator"), "/revision"), mechanism=get(var("operator"), "/mechanism"),
-             constraintIds=identifiers, original=vector, projected=var("physical")))))
-    original = var("motion")
+             constraintIds=identifiers, original=vector, projected=var("physical"),
+             periodicSeam=branch(var("loop"), k(LOOP_SEAM), N)))))
+    original, solved = var("motion"), var("solution")
+    projection = get(original, "/actualAffineContactProjection", None)
+    projected = get(projection, "/projected")
+    q0, q1 = var("q0"), var("q1")
+    tolerance = k(1e-8)
+    close_at = lambda q, i: le(magnitude(sub(idx(q, i), idx(projected, i))), tolerance)
+    # These are phase gauges in the existing periodic solver, not a bypass of
+    # its complete q/v replay. The authoritative native result must first
+    # converge with no endpoint blending, then independently retain both
+    # actual rendered-boundary positions tied to the leased solution.
+    checked_seam = bind([
+        ("q0", get(solved, "/initial/coordinates")), ("q1", get(solved, "/final/coordinates")),
+        ("kept", require(and_(eq(get(solved, "/endpointBlending"), k(False)), eq(length(q0), k(2)), eq(length(q1), k(2)),
+            close_at(q0, 0), close_at(q0, 1), close_at(q1, 0), close_at(q1, 1)), k(True),
+            "actual-periodic-closure-retains-the-leased-projected-position")),
+    ], merge(solved, record(actualAffineProjectorSeam=record(
+        schema=k("asterion.spatial-leased-affine-loop-seam/1"), operation=get(projection, "/operation"),
+        namespace=get(projection, "/namespace"), revision=get(projection, "/revision"), mechanism=get(projection, "/mechanism"),
+        projected=projected, initial=q0, final=q1, initialVelocity=get(solved, "/initial/velocity"),
+        finalVelocity=get(solved, "/final/velocity"), scaledClosureResidual=get(solved, "/scaledClosureResidual"),
+        maximumPositionErrorMetres=tolerance, endpointBlending=k(False)))))
     return {"contact.projector.row": function(["node", "rows"], node_row),
             "contact.projector.admit": function(["motion", "source"], branch(
-                and_(eq(get(original, "/affineProjectorConstraints", None), N), eq(handle, N)), original, application))}
+                and_(eq(get(original, "/affineProjectorConstraints", None), N), eq(handle, N)), original, application)),
+            "contact.projector.verify-cycle": function(["motion", "solution"], branch(
+                and_(eq(get(projection, "/periodicSeam", None), k(LOOP_SEAM)),
+                     eq(get(solved, "/converged", False), k(True))), checked_seam, solved))}

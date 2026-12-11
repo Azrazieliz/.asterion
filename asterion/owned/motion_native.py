@@ -860,6 +860,7 @@ def realization_functions(namespace,plan,entries):
             branch(get(var("prepared"),"/controlReady"),branch(get(motion,"/periodic"),periodic,advance),
             record(initial=initial,frames=const([]),converged=const(False),state=const("native-Motion-applicability-unresolved"),
                 controlReceipts=map_(var("definitions"),"definition",get(var("definition"),"/controlReceipts")))))),
+        ("solution",call("contact.projector.verify-cycle",motion,var("solution"))),
     ],record(initial=branch(get(motion,"/periodic"),get(var("solution"),"/initial"),initial),frames=call("motion.flatten-solver-frames",get(var("solution"),"/frames")),
         definitions=var("definitions"),solution=var("solution"),converged=get(var("solution"),"/converged"),
         collisionGeometry=get(var("prepared"),"/collisionGeometry"),receiverState=get(var("prepared"),"/receiverState"),timeUnit=const("s"))))

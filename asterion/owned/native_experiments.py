@@ -912,7 +912,7 @@ class NativeExperimentSession:
             reader.unchanged_source()
             return result
 
-    def closure_variant_observation(self, role, name, omitted, *, execution_role=None):
+    def closure_variant_observation(self, role, name, omitted, *, execution_role=None, owned_parameter=None):
         """Read a separately allocated physical variant of the exact signed file.
 
         The independent owner prepares the deletion copy in the later test
@@ -955,6 +955,12 @@ class NativeExperimentSession:
                 fail("invalid_closure_variant", "Actual locator difference must be exactly the independently selected omission")
             with baseline.chunk(target) as payload:
                 kind, size = payload.kind, len(payload.data)
+            parameter_proof=None
+            if owned_parameter is not None:
+                from .d20_weight_observation import proof
+                if role!="recognition" or file.profile!="E08":
+                    fail("invalid_closure_variant","Owned-parameter omission is only admitted for the exact D20 E08 role")
+                parameter_proof=proof(baseline,owned_parameter,omitted,kind,size)
             original = baseline.closure()
             try:
                 remaining = changed.closure()
@@ -976,7 +982,8 @@ class NativeExperimentSession:
                     "requiredClosureUnchanged": not missing_required,
                     "baselineClosureDigest": original["closureDigest"],
                     "variantClosureDigest": None if remaining is None else remaining["closureDigest"],
-                    "executionFileRole": execution_role, "nativeExecutionObserved": False}
+                    "executionFileRole": execution_role, "nativeExecutionObserved": False,
+                    **({"ownedParameter":parameter_proof} if parameter_proof is not None else {})}
 
     def _recovery_plan(self, experiment, steps, store, binding):
         recovery = experiment.get("recovery")
@@ -1591,10 +1598,11 @@ class NativeExperimentSession:
                         observation={"operation":"actual_native_d21_prepreview_admission_rejection"}
                     elif kind == "closureVariant":
                         fields = {"id", "kind", "file", "variant", "omittedDigest"}
-                        if set(step) not in (fields, fields | {"executionFileRole"}):
+                        if set(step) not in (fields, fields | {"executionFileRole"}, fields | {"ownedParameter"}):
                             fail("invalid_experiment", "A closure variant may not replace its host allocation")
                         result = self.closure_variant_observation(role, step["variant"], step["omittedDigest"],
-                                                                  execution_role=step.get("executionFileRole"))
+                                                                  execution_role=step.get("executionFileRole"),
+                                                                  owned_parameter=step.get("ownedParameter"))
                         observation = {"operation": "independent_physical_closure_omission", "executionEffectsObserved": False}
                     elif kind in {"d29AdmitPrivateEdit","d29CommitPrivateEdit","d29SignedPrivateEdit"}:
                         from .wp04_d29_equipment_edit import (ROLE,STEPS,admit_edit_host,admit_resolved_patch,

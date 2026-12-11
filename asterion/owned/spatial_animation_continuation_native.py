@@ -201,7 +201,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("trial",invoke("mechanical_cycle_stage",R(initial=G(V("plan"),"/initial"),stateScale=G(V("motion"),"/stateScale"),
             fixed=G(V("motion"),"/fixed"),steps=G(V("plan"),"/definitions"),frontier=G(state,"/frontier")))),
         ("completed",Q("eq",G(V("trial"),"/state"),C("completed"))),
-        ("solution",G(V("trial"),"/solution")),
+        ("solution",T(V("completed"),Call("contact.projector.verify-cycle",V("motion"),G(V("trial"),"/solution")),C(None))),
     ],T(V("completed"),Merge(state,R(frontier=C(None),solved=V("solution"),
         failed=T(G(V("solution"),"/converged"),C(None),R(state=C("unclosed-periodic-spatial-shooting"),result=V("solution"))))),
         Merge(state,R(frontier=G(V("trial"),"/frontier"))))))

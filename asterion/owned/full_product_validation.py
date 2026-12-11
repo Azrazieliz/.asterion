@@ -214,6 +214,8 @@ class FullProductValidation:
                 d20_graph=d20_graph_route(request,frozen,task["truth"])
                 from .d20_dispatch_cache import OUTPUT as D20_DISPATCH_OUTPUT, observe as observe_d20_dispatch, verify_route as d20_dispatch_route
                 d20_dispatch=d20_dispatch_route(request,frozen,task["truth"])
+                from .d20_weight_observation import verify_route as verify_d20_owned_parameter
+                verify_d20_owned_parameter(request,frozen,task["truth"])
                 from .d20_renderer_workspace import OUTPUT as D20_CPU_RENDERER_OUTPUT, observe as observe_d20_renderer, verify_route as d20_renderer_route
                 d20_renderer=d20_renderer_route(request,frozen,task["truth"])
                 if "actual_deleted_disposable_state" in frozen.get("workedObservations",{}).get("D20",{}):
