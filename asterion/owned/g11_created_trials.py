@@ -76,11 +76,12 @@ def frozen_route(request, frozen):
     sealed = {**route,"profile":frozen["profile"],"mode":mode,"job":started["job"],"target":capture["target"],
         "startDigest":digest(started),"finishDigest":digest(finished),"startBinding":started["hostBinding"],
         "finishBinding":finished["hostBinding"]}
-    from . import g11_clean_writing, g11_clean_voice, g11_clean_sound, g11_clean_animation
+    from . import g11_clean_writing, g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry
     ordinary={"E07": (g11_clean_writing, "writing", "instruction"),
               "E06": (g11_clean_voice, "voice", "transcript"),
               "E05": (g11_clean_sound, "sound", "instruction"),
-              "E04": (g11_clean_animation, "animation", "instruction")}
+              "E04": (g11_clean_animation, "animation", "instruction"),
+              "E03": (g11_clean_geometry, "geometry", "instruction")}
     clean_kinds={module.KIND for module,_,_ in ordinary.values()}
     clean_steps = [step for step in steps if step.get("kind") in clean_kinds]
     if frozen["profile"] in ordinary:
@@ -93,7 +94,8 @@ def frozen_route(request, frozen):
         goals=objective["objective"].get("goals", {})
         if isinstance(goals,dict) and operation["inputs"][brief] in (goals.get(brief),goals.get("instruction")):
             _fail("Clean production needs its distinct independently frozen held-out brief")
-        media_label = {"voice": "wavArtifact", "sound": "wavArtifact", "animation": "apngArtifact"}.get(key)
+        media_label = {"voice": "wavArtifact", "sound": "wavArtifact", "animation": "apngArtifact",
+                       "geometry": "glbArtifact"}.get(key)
         if media_label is not None and operation[media_label]==route["artifact"]:
             _fail("Clean playback and physical package must have distinct output identities")
         sealed.update({"clean":clean_steps[0]["id"],key:operation})

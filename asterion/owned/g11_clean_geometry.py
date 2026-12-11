@@ -1,0 +1,338 @@
+"""G11 ordinary E03 clean-use proof of local editable geometry and portable GLB.
+
+Independently unpack every actual position and oriented triangle in the active
+glTF scene. This is not a rig, world transform, material or artistic verdict.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from hashlib import sha256
+import math
+from struct import pack, unpack_from
+
+from .contracts import OwnedFault, digest
+from .conformance import reserved, strict_json
+
+
+KIND = "g11CleanGeometry"
+OUTPUT = "g11-independent-clean-geometry"
+MIME = "model/gltf-binary"
+
+
+def _fail(message):
+    raise OwnedFault("invalid_g11_clean_geometry", message)
+
+
+def validate_step(step, capture, producer):
+    if (not isinstance(step, dict) or set(step) != {"id", "file", "kind", "created", "geometry"}
+            or step["kind"] != KIND or step["file"] != producer
+            or step["created"] != {"observedStep": capture, "pointer": ""}):
+        _fail("Clean Geometry selects its own independently read construction")
+    geometry = step["geometry"]
+    if not isinstance(geometry, dict) or set(geometry) != {
+            "operation", "inputs", "seed", "glbArtifact", "maximumBytes", "maximumComponents",
+            "maximumVertices", "maximumTriangles"}:
+        _fail("Clean Geometry needs an ordinary operation, held-out brief and independent GLB limits")
+    operation, inputs, label = (geometry[key] for key in ("operation", "inputs", "glbArtifact"))
+    if (not isinstance(operation, str) or not operation.startswith("produce/") or operation == "produce/"
+            or operation.count("/") != 1 or len(operation) > 256 or not isinstance(label, str) or not 0 < len(label) <= 256
+            or any(type(geometry[key]) is not int or geometry[key] <= 0
+                   for key in ("maximumBytes", "maximumComponents", "maximumVertices", "maximumTriangles"))
+            or not isinstance(inputs, dict) or set(inputs) != {"instruction"}
+            or not isinstance(inputs["instruction"], str) or not inputs["instruction"].strip()):
+        _fail("Clean E03 uses its own standalone generation without any borrowed geometry, appearance or measured source")
+    return geometry
+
+
+def request(geometry, revision):
+    return {"method": "nativeInvoke", "operation": geometry["operation"], "revision": revision, "seed": geometry["seed"],
+            "inputs": {**geometry["inputs"], "revision": revision, "seed": geometry["seed"]}}
+
+
+def _array(value):
+    if not isinstance(value, list):
+        _fail("Exact geometry requires an actual finite native or glTF array")
+    return value
+
+
+def _entry(roster, index):
+    if type(index) is not int or not 0 <= index < len(roster) or not isinstance(roster[index], dict):
+        _fail("GLB object reference lies outside its actual table")
+    return roster[index]
+
+
+def _position(value):
+    if (not isinstance(value, list) or len(value) != 3
+            or any(type(x) not in (int, float) or (type(x) is int and x.bit_length() > 128)
+                   or not math.isfinite(x) or abs(x) > 3.4028234663852886e38 for x in value)):
+        _fail("Native E03 position does not have a conventional finite f32 representation")
+    return pack("<3f", *value)
+
+
+def _oriented(face, extent):
+    if not isinstance(face, (tuple, list)) or len(face) != 3 or any(type(i) is not int or not 0 <= i < extent for i in face):
+        _fail("E03 has an invalid triangle incidence")
+    a, b, c = face
+    if a == b or b == c or c == a:
+        _fail("E03 has an index-degenerate triangle")
+    # Ignore its cyclic starting corner, not its winding or multiplicity.
+    return min((a, b, c), (b, c, a), (c, a, b))
+
+
+def _face_hash(faces, budget):
+    budget.charge(work=len(faces) * (8 + len(faces).bit_length()))
+    fingerprint = sha256(b"ASTERION/G11/clean-E03-oriented-faces/v1\0")
+    for face in sorted(faces):
+        fingerprint.update(pack("<3I", *face))
+    return fingerprint.hexdigest()
+
+
+def native_geometry(asset, scope, budget):
+    if not isinstance(asset, dict):
+        _fail("Actual E03 construction carries no editable native asset")
+    if "components" in asset and "parts" in asset:
+        _fail("E03 native geometry has competing component rosters")
+    if "components" in asset:
+        rows, identity = _array(asset["components"]), "id"
+    elif "parts" in asset:
+        rows, identity = _array(asset["parts"]), "name"
+    else:
+        _fail("Actual E03 standalone generation must preserve its metric native components")
+    if not 0 < len(rows) <= scope["maximumComponents"]:
+        _fail("Native component count escaped the frozen grant")
+    result, total_vertices, total_faces = {}, 0, 0
+    with reserved(budget, 4096 + 512 * len(rows)):
+        for part in rows:
+            name = part.get(identity) if isinstance(part, dict) else None
+            if not isinstance(name, str) or not 0 < len(name) <= 4096 or name in result:
+                _fail("E03 native components need unique exact identities")
+            vertices = _array(part.get("vertices"))
+            faces = _array(part.get("triangles") if identity == "id" else part.get("faces"))
+            total_vertices += len(vertices)
+            total_faces += len(faces)
+            if (not 3 <= len(vertices) <= 2**32-1 or not faces
+                    or total_vertices > scope["maximumVertices"] or total_faces > scope["maximumTriangles"]):
+                _fail("Native geometry escaped independently frozen vertex or triangle limits")
+            budget.charge(work=len(vertices) * 12 + len(faces) * 12)
+            positions = sha256()
+            for row in vertices:
+                positions.update(_position(row))
+            with reserved(budget, 4096 + 256 * len(faces)):
+                triangles = _face_hash([_oriented(face, len(vertices)) for face in faces], budget)
+            result[name] = {"vertices": len(vertices), "triangles": len(faces), "positionSha256": positions.hexdigest(),
+                            "orientedIncidenceSha256": triangles}
+    return result
+
+
+def _glb_extent(raw):
+    if len(raw) < 28 or raw[:4] != b"glTF" or unpack_from("<II", raw, 4) != (2, len(raw)):
+        _fail("GLB lacks its exact self-contained version and extent")
+    json_bytes, json_type = unpack_from("<II", raw, 12)
+    start_bin = 20 + json_bytes
+    if json_type != 0x4e4f534a or not json_bytes or json_bytes % 4 or start_bin + 8 > len(raw):
+        _fail("GLB has no bounded JSON document")
+    bin_bytes, bin_type = unpack_from("<II", raw, start_bin)
+    if bin_type != 0x004e4942 or not bin_bytes or bin_bytes % 4 or start_bin + 8 + bin_bytes != len(raw):
+        _fail("GLB has no exact complete embedded binary chunk")
+    return start_bin, bin_bytes
+
+
+def _accessor(doc, index, available, count_limit, kind, components):
+    row = _entry(_array(doc.get("accessors")), index)
+    view = _entry(_array(doc.get("bufferViews")), row.get("bufferView"))
+    component = row.get("componentType")
+    widths = {5121: 1, 5123: 2, 5125: 4, 5126: 4}
+    count = row.get("count")
+    start, size, offset = view.get("byteOffset", 0), view.get("byteLength"), row.get("byteOffset", 0)
+    if (type(component) is not int or component not in components or row.get("type") != kind
+            or any(type(x) is not int for x in (count, start, size, offset, view.get("buffer")))
+            or row.get("normalized", False) is not False or row.get("sparse") is not None
+            or row.get("extensions") or view.get("extensions") or view["buffer"] != 0 or not 0 < count <= count_limit
+            or not 0 <= start < start + size <= available or not 0 <= offset < size):
+        _fail("GLB lacks a conforming exact embedded position or index accessor")
+    width = widths[component]
+    packed = width * (3 if kind == "VEC3" else 1)
+    stride = view.get("byteStride", packed)
+    if (type(stride) is not int or (kind == "SCALAR" and stride != packed)
+            or not packed <= stride <= 252 or stride % width or (start + offset) % width
+            or offset + (count - 1) * stride + packed > size):
+        _fail("GLB accessor stride or packed extent escapes its embedded buffer view")
+    return start + offset, stride, count, component
+
+
+def _scene_meshes(doc, maximum, budget):
+    meshes, nodes, scenes = (_array(doc.get(k)) for k in ("meshes", "nodes", "scenes"))
+    if not 0 < len(meshes) <= maximum or not nodes:
+        _fail("GLB has no bounded active mesh roster")
+    with reserved(budget, 4096 + 512 * len(nodes) + 256 * len(meshes)):
+        visited, used = set(), set()
+        queue = list(reversed(_array(_entry(scenes, doc.get("scene")).get("nodes"))))
+        result = {}
+        while queue:
+            budget.charge(work=64)
+            node_index = queue.pop()
+            node = _entry(nodes, node_index)
+            if node_index in visited:
+                _fail("GLB scene contains shared or cyclic presentation nodes")
+            visited.add(node_index)
+            children = _array(node.get("children", []))
+            if len(queue) + len(children) > len(nodes) - len(visited):
+                _fail("GLB scene node incidence is not a bounded tree")
+            queue.extend(reversed(children))
+            if "mesh" not in node:
+                continue
+            index = node["mesh"]
+            mesh = _entry(meshes, index)
+            name = node.get("name")
+            if (index in used or not isinstance(name, str) or not 0 < len(name) <= 4096
+                    or name in result or mesh.get("name") != name):
+                _fail("Actual GLB component is repeated or lost its native mesh/node identity")
+            used.add(index)
+            result[name] = mesh
+        if len(used) != len(meshes):
+            _fail("GLB contains geometry that is not actually reachable from its active scene")
+        return result
+
+
+def independently_observe_glb(raw, expected, scope, budget):
+    if not isinstance(expected, dict) or not 0 < len(expected) <= scope["maximumComponents"]:
+        _fail("Retained native geometry has no bounded component observations")
+    total_vertices = total_triangles = 0
+    for name, pins in expected.items():
+        budget.charge(work=64)
+        if (not isinstance(name, str) or not isinstance(pins, dict)
+                or set(pins) != {"vertices", "triangles", "positionSha256", "orientedIncidenceSha256"}
+                or any(type(pins[k]) is not int or pins[k] <= 0 for k in ("vertices", "triangles"))):
+            _fail("Retained native geometry has malformed independent pins")
+        total_vertices += pins["vertices"]
+        total_triangles += pins["triangles"]
+        if total_vertices > scope["maximumVertices"] or total_triangles > scope["maximumTriangles"]:
+            _fail("Retained native geometry escaped its frozen aggregate extent")
+    json_end, binary_bytes = _glb_extent(raw)
+    with reserved(budget, (json_end - 20) * 32 + 8192):
+        doc = strict_json(raw[20:json_end], budget)
+        asset = doc.get("asset") if isinstance(doc, dict) else None
+        if not isinstance(asset, dict) or asset.get("version") != "2.0":
+            _fail("GLB embedded document does not use glTF 2.0")
+        buffers = _array(doc.get("buffers"))
+        if (len(buffers) != 1 or not isinstance(buffers[0], dict) or "uri" in buffers[0]
+                or type(buffers[0].get("byteLength")) is not int
+                or not 0 < binary_bytes - 3 <= buffers[0]["byteLength"] <= binary_bytes):
+            _fail("GLB geometry requires a single entirely embedded buffer")
+        available = buffers[0]["byteLength"]
+        binary = memoryview(raw)[json_end + 8:]
+        meshes = _scene_meshes(doc, scope["maximumComponents"], budget)
+        if set(meshes) != set(expected):
+            _fail("Active conventional GLB component identities differ from the actual native asset")
+        result = {}
+        for name, mesh in meshes.items():
+            pins = expected[name]
+            primitives = _array(mesh.get("primitives"))
+            if not 0 < len(primitives) <= pins["triangles"]:
+                _fail("GLB has no complete conventional triangle partition")
+            position = None
+            faces = []
+            with reserved(budget, 4096 + 256 * pins["triangles"]):
+                for primitive in primitives:
+                    attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
+                    if (not isinstance(attributes, dict) or primitive.get("mode", 4) != 4 or primitive.get("extensions")):
+                        _fail("GLB primitive must expose ordinary independently decoded indexed triangles")
+                    projection = _accessor(doc, attributes.get("POSITION"), available, pins["vertices"], "VEC3", {5126})
+                    if position is not None and projection != position:
+                        _fail("GLB material parts do not share the exact same component position domain")
+                    position = projection
+                    at, stride, count, component = _accessor(doc, primitive.get("indices"), available,
+                        3 * (pins["triangles"] - len(faces)), "SCALAR", {5121, 5123, 5125})
+                    if count % 3:
+                        _fail("GLB triangle indices have an incomplete final face")
+                    code = {5121: "<3B", 5123: "<3H", 5125: "<3I"}[component]
+                    budget.charge(work=count * 8)
+                    for i in range(0, count, 3):
+                        faces.append(_oriented(unpack_from(code, binary, at + i * stride), position[2]))
+                at, stride, count, _ = position
+                if count != pins["vertices"] or len(faces) != pins["triangles"]:
+                    _fail("GLB drops native vertices or oriented face incidences")
+                budget.charge(work=count * 12)
+                positions = sha256()
+                for i in range(count):
+                    begin = at + i * stride
+                    values = unpack_from("<3f", binary, begin)
+                    if not all(map(math.isfinite, values)):
+                        _fail("Independent GLB has nonfinite positions")
+                    positions.update(binary[begin:begin + 12])
+                summary = {"vertices": count, "triangles": len(faces), "positionSha256": positions.hexdigest(),
+                           "orientedIncidenceSha256": _face_hash(faces, budget)}
+                if summary != pins:
+                    _fail("Independent GLB local positions or oriented triangle multiplicities differ from native E03")
+                result[name] = summary
+        return {"actualComponents": result, "worldPlacementEstablished": False,
+                "materialAndRigEquivalenceEstablished": False}
+
+
+def capture_geometry(native, geometry, runner, role, artifacts, source_pin):
+    result = native.get("result")
+    if not isinstance(result, dict) or result.get("state") != "unaccepted-candidate":
+        _fail("No actual ordinary E03 construction was returned")
+    assets, objects, outputs = (result.get(key) for key in ("artifacts", "objects", "outputs"))
+    if (not isinstance(assets, list) or len(assets) != 1 or not isinstance(objects, list) or not 2 <= len(objects) <= 3
+            or not isinstance(outputs, list) or len(outputs) != 1 or not all(isinstance(row, dict) for row in [*objects, *assets])):
+        _fail("Ordinary E03 must expose an actual editable native scene and one portable GLB")
+    output = next((row for row in objects if row.get("id") == outputs[0] and row.get("type") == "media:mesh"), None)
+    construction = next((row for row in objects if row.get("id") == result.get("construction")
+                         and row.get("type") == "owned:E03-construction"), None)
+    if output is None or construction is None or not isinstance(output.get("payload"), dict) or not isinstance(construction.get("payload"), dict):
+        _fail("Actual E03 omitted its editable geometry and native construction binding")
+    shown, body, export = output["payload"], construction["payload"], assets[0]
+    asset = body.get("asset")
+    if (not isinstance(asset, dict) or asset.get("lengthUnit") != "m" or body.get("surfaceProducer") != geometry["operation"]
+            or body.get("learnedProposalUsed") is not True or body.get("directOriginalDepthConstruction") is not False
+            or body.get("epistemic") != "original-construction" or body.get("seed") != geometry["seed"]
+            or not isinstance(body.get("referenceObservations"), list) or any(row is not None for row in body["referenceObservations"]) or body.get("depthSources") != [] or body.get("importedGeometry") is not None
+            or shown.get("title") != geometry["inputs"]["instruction"] or shown.get("reconstructionStatus") != "original-construction"
+            or shown.get("nativeStateRetained") is not True or shown.get("construction") != construction["id"]
+            or any(shown.get(key) != asset.get(key) for key in ("components", "parts"))
+            or export.get("construction") != construction["id"] or shown.get("resource") != export.get("id")
+            or shown.get("mime") != MIME or export.get("mime") != MIME):
+        _fail("Actual E03 did not construct the requested independent original metric geometry")
+    native_mesh = native_geometry(asset, geometry, runner.budget)
+    encoded = export.get("bytes")
+    octets = encoded.get("nativeBytes") if isinstance(encoded, dict) else None
+    maximum = min(geometry["maximumBytes"], runner.grant.output_bytes, runner.grant.read_bytes)
+    identity = geometry["glbArtifact"]
+    if not isinstance(octets, list) or not 0 < len(octets) <= maximum or identity in artifacts:
+        _fail("Ordinary GLB escaped the exact independent artifact grant")
+    runner.budget.charge(work=len(octets))
+    if any(type(octet) is not int or not 0 <= octet <= 255 for octet in octets):
+        _fail("Actual E03 portable export returned malformed byte values")
+    with reserved(runner.budget, 4096 + len(octets) * 2):
+        raw = bytes(octets)
+        fingerprint = sha256(raw).hexdigest()
+        if fingerprint != export.get("sha256"):
+            _fail("Actual GLB differs from its export digest")
+        physical = runner._capture(raw, identity=identity, role=role, media_type=MIME)
+        artifacts[identity] = replace(physical, namespace=source_pin[0], revision=source_pin[1])
+    return {"artifact": identity, "sha256": fingerprint, "bytes": len(octets), "nativeGeometry": native_mesh,
+            "instruction": geometry["inputs"]["instruction"], "artisticAcceptanceEstablished": False}
+
+
+def observe_retained(outcome, route, budget):
+    geometry = route["geometry"]
+    row = outcome.native_state.get("steps", {}).get(route["clean"], {})
+    created = outcome.native_state.get("steps", {}).get(route["capture"], {}).get("result", {})
+    result, proof = row.get("result", {}), row.get("observation", {})
+    observed, revision = result.get("geometryObservation", {}), result.get("revision")
+    artifact = outcome.outputs.get(geometry["glbArtifact"])
+    if (result.get("namespace") != route["namespace"] or revision != created.get("revision")
+            or result.get("profile") != "E03" or result.get("sourceSha256") != created.get("sha256")
+            or result.get("creatorActive") is not False or result.get("ordinaryReadOnlyOpening") is not True
+            or proof.get("operation") != KIND or proof.get("source") != route["capture"] or proof.get("actualNativeDispatch") is not True
+            or proof.get("requestDigest") != digest(request(geometry, revision)) or artifact is None or artifact.media_type != MIME
+            or (artifact.namespace, artifact.revision) != (route["namespace"], revision)
+            or observed.get("artifact") != geometry["glbArtifact"] or observed.get("sha256") != artifact.sha256
+            or observed.get("bytes") != artifact.size or not 0 < artifact.size <= geometry["maximumBytes"]
+            or observed.get("instruction") != geometry["inputs"]["instruction"]
+            or observed.get("artisticAcceptanceEstablished") is not False):
+        _fail("Retained GLB does not match the actual captured producer and frozen held-out brief")
+    with outcome.sources.read(artifact, budget) as raw:
+        conventional = independently_observe_glb(raw, observed.get("nativeGeometry"), geometry, budget)
+    return {**result, "dispatch": proof, "independentGeometry": conventional}

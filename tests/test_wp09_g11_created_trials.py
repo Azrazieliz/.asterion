@@ -99,6 +99,59 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
             frozen_route(request,frozen)
 
 
+
+    def test_exact_geometry_clean_use_rejects_borrowed_sources_and_artifact_alias(self):
+        request, frozen = self.fixture()
+        steps = request["experiments"]["candidate"]["steps"]
+        steps[0]["request"]["request"]["derivative"] = frozen["profile"] = "E03"
+        steps[3] = {"id": "shape", "file": "creator", "kind": "g11CleanGeometry",
+                    "created": {"observedStep": "package", "pointer": ""},
+                    "geometry": {"operation": "produce/mesh", "inputs": {
+                        "instruction": "Construct a distinct held-out form."},
+                        "seed": 17, "glbArtifact": "mesh", "maximumBytes": 8192,
+                        "maximumComponents": 1, "maximumVertices": 4, "maximumTriangles": 2}}
+        route = frozen_route(request, frozen)
+        self.assertEqual((route["clean"], route["geometry"]["glbArtifact"]), ("shape", "mesh"))
+        altered = deepcopy(request)
+        altered["experiments"]["candidate"]["steps"][3]["geometry"]["inputs"]["nativeInputs"] = {"geometry": ["other"]}
+        with self.assertRaises(OwnedFault):
+            frozen_route(altered, frozen)
+        steps[3]["geometry"]["glbArtifact"] = "writer"
+        with self.assertRaises(OwnedFault):
+            frozen_route(request, frozen)
+
+    def test_independent_glb_scene_and_full_oriented_geometry(self):
+        import json
+        from struct import pack
+        from asterion.owned.g11_clean_geometry import independently_observe_glb, native_geometry
+        budget = Budget(32 << 20, 1_000_000, 32 << 20)
+        scope = {"maximumComponents": 1, "maximumVertices": 4, "maximumTriangles": 2}
+        vertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]
+        native = {"components": [{"id": "Shell", "vertices": vertices, "triangles": [[0, 1, 2], [0, 2, 3]]}]}
+        expected = native_geometry(native, scope, budget)
+
+        def portable(triangles, *, coordinates=vertices, visible=True):
+            binary = b"".join(pack("<3f", *row) for row in coordinates) + b"".join(pack("<3I", *row) for row in triangles)
+            views = [{"buffer":0, "byteOffset":at, "byteLength":size} for at, size in ((0, 48), (48, 12), (60, 12))]
+            access = [{"bufferView": i, "componentType": 5126 if not i else 5125,
+                       "count": 4 if not i else 3, "type": "VEC3" if not i else "SCALAR"} for i in range(3)]
+            doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0] if visible else []}],
+                   "nodes": [{"mesh": 0, "name": "Shell"}], "meshes": [{"name": "Shell",
+                       "primitives": [{"attributes": {"POSITION": 0}, "indices": i, "mode":4} for i in (1, 2)]}],
+                   "buffers": [{"byteLength":len(binary)}], "bufferViews": views, "accessors": access}
+            text = json.dumps(doc).encode()
+            text += b" " * (-len(text) % 4)
+            return (b"glTF" + pack("<IIII", 2, 28 + len(text) + len(binary), len(text), 0x4e4f534a) + text
+                    + pack("<II", len(binary), 0x004e4942) + binary)
+
+        triangles = [[2, 3, 0], [1, 2, 0]]
+        actual = independently_observe_glb(portable(triangles), expected, scope, budget)
+        self.assertEqual(actual["actualComponents"], expected)
+        for substituted in (portable([[2, 0, 3], [1, 2, 0]]), portable([[1, 2, 0], [1, 2, 0]]),
+                            portable(triangles, visible=False), portable(triangles, coordinates=vertices[::-1])):
+            with self.assertRaises(OwnedFault):
+                independently_observe_glb(substituted, expected, scope, budget)
+
     def test_exact_animation_clean_open_rejects_borrowed_sources_and_artifact_alias(self):
         request, frozen = self.fixture()
         steps = request["experiments"]["candidate"]["steps"]
