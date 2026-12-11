@@ -314,6 +314,35 @@ fn rows(s:&mut impl ImageByteSource,h:&Header,footprint:[std::ops::Range<usize>;
 }
 fn digest(s:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<String>{let mut sha=Sha256::new();let mut buf=[0;8192];let mut at=0;
     while at<s.len(){let n=(s.len()-at).min(buf.len());read(s,at,&mut buf[..n],b,c)?;sha.update(&buf[..n]);at+=n;}Ok(format!("{:x}",sha.finalize()))}
+/// Visit complete presentation rows directly for source strips or one tile
+/// across. Other layouts keep the authenticated exact tile path rather
+/// than retaining a complete tile band solely to sort presentation rows.
+pub(crate) fn visit_ordered_tiff_codes(s:&mut impl ImageByteSource,max:usize,
+    extent:[u64;2],sha:&str,b:&mut Budget,c:&AtomicBool,
+    mut visit:impl FnMut(usize,usize,[u16;4],&mut Budget,&AtomicBool)->Result<()>)->Result<bool>{
+    b.with_live_scope(|b|{
+        b.reserve(SCRATCH)?;
+        let h=Header::parse(s,max,b,c)?;
+        if !matches!(h.o,1|2)||h.across!=1{return Ok(false);}
+        if extent!=[u64::try_from(h.w)?,u64::try_from(h.h)?]||digest(s,b,c)?!=sha{
+            return Err("E_INTEGRITY: ordered TIFF observation requires the same authenticated original".into());
+        }
+        let mut next=0;
+        rows(s,&h,[0..h.w,0..h.h],b,c,|y,x,width,row,b,c|{
+            if y!=next||x!=0||width!=h.w{return Err("E_INTEGRITY: ordered TIFF row coverage".into());}
+            for x in 0..width{
+                if x%2048==0{
+                    b.charge(u64::try_from((width-x).min(2048))?.checked_mul(8).ok_or("E_LIMIT: TIFF exact code work")?,c)?;
+                }
+                let raw_x=if h.o==2{width-1-x}else{x};
+                visit(x,y,h.rgba(row,raw_x)?,b,c)?;
+            }
+            next+=1;Ok(())
+        })?;
+        if next!=h.h{return Err("E_INTEGRITY: complete ordered TIFF row coverage".into());}
+        Ok(true)
+    })
+}
 pub(crate) fn decode_tiff_projection(s:&mut impl ImageByteSource,max:usize,window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,
     color:Option<&ColorTransform>,strict_color:bool,b:&mut Budget,c:&AtomicBool)->Result<(image::RgbaImage,(u32,u32),[u32;4],String)>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
@@ -355,6 +384,26 @@ pub(crate) fn decode_tiff_exact_tile(s:&mut impl ImageByteSource,max:usize,origi
         let mut raw=b"II\x2a\x00\x08\x00\x00\x00".to_vec();raw.extend((entries.len()as u16).to_le_bytes());
         for(tag,kind,value)in entries{raw.extend((tag as u16).to_le_bytes());raw.extend((kind as u16).to_le_bytes());raw.extend(1u32.to_le_bytes());raw.extend(value.to_le_bytes());}
         raw.extend(0u32.to_le_bytes());assert_eq!(raw.len(),134);raw.extend(body);raw
+    }
+    #[test]fn ordered_tiff_rows_preserve_mirrored_codes_and_settle_workspace()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let raw=fixture(32773,&[1,10,20,1,30,40],2);
+        let hash=format!("{:x}",Sha256::digest(&raw));
+        let mut b=Budget::new(1<<20,1<<20);
+        b.reserve(128)?;
+        let mut codes=Vec::new();
+        assert!(visit_ordered_tiff_codes(&mut SliceSource(&raw),4,[2,2],&hash,&mut b,&cancel,
+            |x,y,p,_,_|{codes.push((x,y,p));Ok(())})?);
+        assert_eq!(codes,vec![(0,0,[5140,5140,5140,65535]),(1,0,[2570,2570,2570,65535]),
+            (0,1,[10280,10280,10280,65535]),(1,1,[7710,7710,7710,65535])]);
+        assert_eq!(b.live_bytes,128);
+        let rotated=fixture(1,&[10,20,30,40],6);
+        assert!(!visit_ordered_tiff_codes(&mut SliceSource(&rotated),4,[2,2],&hash,&mut b,&cancel,
+            |_,_,_,_,_|panic!("nonordered orientation may not emit samples"))?);
+        assert!(visit_ordered_tiff_codes(&mut SliceSource(&raw),4,[2,2],"wrong",&mut b,&cancel,
+            |_,_,_,_,_|panic!("incorrect original may not emit samples")).is_err());
+        assert_eq!(b.live_bytes,128);
+        Ok(())
     }
     #[test]fn rotated_exact_and_global_tile_admit_only_intersecting_compressed_strips()->Result<()>{
         let cancel=AtomicBool::new(false);

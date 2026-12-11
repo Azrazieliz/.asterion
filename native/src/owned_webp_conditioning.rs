@@ -500,6 +500,35 @@ fn picture_rows(source:&mut impl ImageByteSource,layout:&Layout,b:&mut Budget,c:
         }else{emit(y,color,b,c)}
     })
 }
+/// Visit the actual presentation codes once when the source row order permits
+/// contiguous support runs. This uses the same VP8/VP8L and alpha decoders
+/// as exact tiles; it does not allocate or retain a decoded canvas.
+pub(crate) fn visit_ordered_webp_codes(source:&mut impl ImageByteSource,maximum:usize,
+    extent:[u64;2],sha:&str,b:&mut Budget,c:&AtomicBool,
+    mut visit:impl FnMut(usize,usize,[u16;4],&mut Budget,&AtomicBool)->Result<()>)->Result<bool>{
+    b.with_live_scope(|b|{
+        b.reserve(SCRATCH)?;
+        let layout=layout(source,maximum,b,c)?;
+        if !matches!(layout.orientation,1|2){return Ok(false);}
+        if extent!=[u64::try_from(layout.width)?,u64::try_from(layout.height)?]||digest(source,b,c)?!=sha{
+            return Err("E_INTEGRITY: ordered WebP observation requires the same authenticated original".into());
+        }
+        let mut next=0;
+        picture_rows(source,&layout,b,c,|y,row,b,c|{
+            if y!=next||row.len()!=layout.width{return Err("E_INTEGRITY: ordered WebP row coverage".into());}
+            for x in 0..layout.width{
+                if x%2048==0{
+                    b.charge(u64::try_from((layout.width-x).min(2048))?.checked_mul(4).ok_or("E_LIMIT: WebP exact code work")?,c)?;
+                }
+                let raw_x=if layout.orientation==2{layout.width-1-x}else{x};
+                visit(x,y,row[raw_x].map(|v|u16::from(v)*257),b,c)?;
+            }
+            next+=1;Ok(())
+        })?;
+        if next!=layout.height{return Err("E_INTEGRITY: complete ordered WebP row coverage".into());}
+        Ok(true)
+    })
+}
 pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     decode_webp_projection(source,maximum,window,output,None,b,c)
@@ -589,6 +618,15 @@ mod future_tests{
         let window=[83,61,17,19];let(actual,extent,selected)=decode_webp_conditioning(&bytes,(w*h)as usize,Some(window),[17,19],&mut b,&cancel)?;
         assert_eq!(extent,(w,h));assert_eq!(selected,window);
         for y in 0..19{for x in 0..17{assert_eq!(actual.get_pixel(x,y),independent.get_pixel(x+83,y+61));}}
+        let hash=format!("{:x}",Sha256::digest(&bytes));
+        let mut index=0usize;let live=b.live_bytes;
+        assert!(visit_ordered_webp_codes(&mut SliceSource(&bytes),(w*h)as usize,[u64::from(w),u64::from(h)],&hash,
+            &mut b,&cancel,|x,y,codes,_,_|{
+                assert_eq!(y*w as usize+x,index);index+=1;
+                assert_eq!(codes,independent.get_pixel(x as u32,y as u32).0.map(|v|u16::from(v)*257));
+                Ok(())
+            })?);
+        assert_eq!(index,(w*h)as usize);assert_eq!(b.live_bytes,live);
         let mut bad=bytes;bad.pop();assert!(decode_webp_conditioning(&bad,(w*h)as usize,None,[5,7],&mut Budget::new(8<<20,1<<32),&cancel).is_err());
         Ok(())
     }

@@ -506,7 +506,7 @@ mod jpeg_conditioning;
 pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source,decode_jpeg_projection,decode_jpeg_managed_projection,decode_jpeg_exact_tile,visit_ordered_jpeg_codes};
 #[path="owned_webp_conditioning.rs"]
 mod webp_conditioning;
-pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source,decode_webp_projection,decode_webp_managed_projection,decode_webp_exact_tile};
+pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source,decode_webp_projection,decode_webp_managed_projection,decode_webp_exact_tile,visit_ordered_webp_codes};
 #[path="owned_gif_conditioning.rs"]
 mod gif_conditioning;
 pub(crate) use gif_conditioning::{decode_gif_projection,decode_gif_exact_tile};
@@ -515,7 +515,7 @@ mod bmp_conditioning;
 pub(crate) use bmp_conditioning::{decode_bmp_managed_projection,decode_bmp_exact_tile,slice_dimensions as bmp_slice_dimensions};
 #[path="owned_tiff_conditioning.rs"]
 pub(crate) mod tiff_conditioning;
-pub(crate) use tiff_conditioning::{decode_tiff_projection,decode_tiff_exact_tile};
+pub(crate) use tiff_conditioning::{decode_tiff_projection,decode_tiff_exact_tile,visit_ordered_tiff_codes};
 #[path="owned_video_animation_window.rs"]
 mod animation_window;
 #[path="owned_video_packet_window.rs"]

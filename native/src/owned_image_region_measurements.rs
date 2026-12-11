@@ -165,7 +165,7 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         }
         Ok(())
     };
-    let streamed=if matches!(q["codec"].as_str(),Some("png"|"jpeg")){
+    let streamed=if matches!(q["codec"].as_str(),Some("png"|"jpeg"|"webp"|"tiff")){
         // Ordered originals need one complete decoder visit rather than
         // repeated scans per measurement tile. The initial exact probe
         // still checks the original color/metadata authority.
@@ -183,10 +183,12 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             let mut source=CachedResource::new(size,block,read_cap,b,&mut read);
             let collect=|x:usize,y:usize,pixel:[u16;4],numeric:&mut crate::owned_inference::Budget,cancel:&std::sync::atomic::AtomicBool|
                 accumulate(x as u64,y as u64,pixel,&mut|work|numeric.charge(work,cancel));
-            if q["codec"]=="png"{
-                crate::owned_video::visit_ordered_png_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,collect)
-            }else{
-                crate::owned_video::visit_ordered_jpeg_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,collect)
+            match q["codec"].as_str(){
+                Some("png")=>crate::owned_video::visit_ordered_png_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,collect),
+                Some("jpeg")=>crate::owned_video::visit_ordered_jpeg_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,collect),
+                Some("webp")=>crate::owned_video::visit_ordered_webp_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,collect),
+                Some("tiff")=>crate::owned_video::visit_ordered_tiff_codes(&mut source,maximum,[w,h],sha,&mut numeric,cancel,collect),
+                _=>Ok(false),
             }
         };
         b.limits.work=limit;b.record_observed(numeric.work,0,true)?;
