@@ -12,7 +12,7 @@ import math
 from .contracts import OwnedFault
 from .conformance import NativeIndependentInstrument, rational
 from .checkpoint19_worked_fixtures import compile_worked_fixture
-from .checkpoint19_wp04_scenarios import bind_worked_request
+from .checkpoint19_wp04_scenarios import bind_worked_request, d10_spatial_scopes
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
 
@@ -128,7 +128,7 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
     request=bind_worked_request("D10",stages=stages,exports=exports,readers=readers,d10_attachments=d10_attachments)
     request["wp04Qualification"]=SCHEMA
     points=truth["wp04DecodedPlaybackAgreement"]
-    contact=truth["wp04ContinuousMaterialContact"]
+    separation,contact=d10_spatial_scopes(truth)
     roster=contact.get("policy",{}).get("pairs",[]) if isinstance(contact,dict) else []
     # The independent contact kernel supplies the frozen roster and actual
     # per-pair verified interval counts; this native instrument does not
@@ -138,7 +138,6 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
     identities=[x["identity"] for x in roster]
     if len(set(identities))!=len(identities):
         _fail("D10 independently enrolled contact scopes must be distinct")
-    separation=truth["wp04ContinuousClearance"]
     exclusions=separation.get("policy",{}).get("pairs") if isinstance(separation,dict) else None
     if not isinstance(exclusions,list) or not exclusions or any(not isinstance(row,dict)
             or not isinstance(row.get("negative"),str) or not row["negative"]

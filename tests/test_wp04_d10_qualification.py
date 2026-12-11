@@ -4,6 +4,7 @@ import pytest
 
 from asterion.owned.native_experiments import exact_pointer
 from asterion.owned.checkpoint19_worked_fixtures import numerical_references
+from asterion.owned.checkpoint19_wp04_scenarios import validate_worked_request
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.wp04_d10_frame_projection import MODE,OUTPUTS
 from asterion.owned.wp04_d10_qualification import compile_d10_qualification,observe_brightness_material
@@ -24,9 +25,11 @@ def _enrollment():
     mime=dict(apng="image/apng",ugoira="application/x-ugoira",video="video/quicktime")
     readers={name:dict(mediaTypes=[mime[name]],maximumBytes=8<<20,maximumFrames=180,maximumPixels=1<<27,
                        retainFrames=MODE,maximumRetainedProjectionBytes=1<<20) for name in OUTPUTS}
-    truth=dict(wp04PaintedTrack=dict(surfaceRole="dye"),wp04PeriodicDynamics=dict(maximumScaledSeam=.0001),
+    truth=dict(wp04PaintedTrack=dict(surfaceRole="dye"),
+               wp04PeriodicDynamics=dict(maximumScaledSeam=.0001,nonlinearTimeline="/scene/timeline"),
                wp04ContinuousModeCalibration=dict(maximumPositionMetres=.00002,maximumRateMetresPerSecond=.002),
-               wp04ContinuousMaterialContact=dict(policy=dict(pairs=[dict(identity="fixed-stitch")])),
+               wp04ContinuousMaterialContact=dict(timeline="/scene/timeline",geometry="/materialGeometry",
+                    policy=dict(pairs=[dict(identity="fixed-stitch")])),
                wp04ContinuousClearance=dict(timeline="/scene/timeline",geometry="/geometry",
                     policy=dict(pairs=[dict(negative="head",positive="hair",axis=[0.,0.,1.],minimumClearance=.002)])),
                wp04DecodedPlaybackAgreement=dict(comparisonTimes=[[i,1] for i in range(6)],
@@ -70,6 +73,22 @@ def test_d10_enrollment_refuses_unbounded_reader_and_missing_independent_contact
     case=_enrollment()
     case["truth"]["wp04ContinuousClearance"]["policy"]["pairs"]=[]
     with pytest.raises(OwnedFault,match="hazards outside"):
+        compile_d10_qualification(**case)
+
+
+@pytest.mark.parametrize("key",("wp04ContinuousMaterialContact","wp04ContinuousClearance"))
+def test_d10_spatial_instrument_rejects_another_retained_six_second_timeline(key):
+    case=_enrollment()
+    compiled=compile_d10_qualification(**case)
+    # A separately pinned truth must also be checked at actual route admission,
+    # even if it did not come through the normal qualification compiler.
+    frozen={"fixtures":["D10"],"profile":"E04"}
+    assert validate_worked_request(compiled["request"],frozen,truth=compiled["truth"])
+    compiled["truth"][key]["timeline"]="/detached/timeline"
+    with pytest.raises(OwnedFault,match="same actual coupled solve timeline"):
+        validate_worked_request(compiled["request"],frozen,truth=compiled["truth"])
+    case["truth"][key]["timeline"]="/detached/timeline"
+    with pytest.raises(OwnedFault,match="same actual coupled solve timeline"):
         compile_d10_qualification(**case)
 
 

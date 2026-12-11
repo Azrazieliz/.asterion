@@ -456,6 +456,39 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.assertRaises(Fault):self.invoke(program,inputs,contract)
 
 
+    def test_native_initial_character_plate_selects_only_exact_granted_raster_sources(self):
+        from asterion.knowledge_character_plate_fit import plate_assembly_functions
+        root="1"*64
+        companion="2"*64
+        def admitted(pin,size):
+            handle={"namespace":"admitted-original","revision":"3"*64,"object":"image-"+pin[0]}
+            return {"root":pin,"sha256":pin,"mime":"image/png","bytes":size,"source":handle,
+                "native":{"nativeResource":{"source":handle,
+                    "descriptor":{"sha256":pin,"mime":"image/png","size":size}}}}
+        policy={"evidence":[root,companion],"maximumRasterSources":2,"maximumRasterBytes":1024}
+        program=Program(R(plan=Call("plate.raster-evidence-plan",I("/request"),C(policy),I("/evidence"))),
+            plate_assembly_functions())
+        contract=ordinary_contract("fixture","initial-character-plate-raster-admission",["request","evidence"],["plan"])
+        assets=[admitted(root,512),admitted(companion,500)]
+        def plan(request,rows=assets):
+            return self.invoke(program,{"request":request,"evidence":rows},contract)["plan"]
+        self.assertEqual(plan({"rasterEvidenceRoots":[companion,root]}),
+            [{"root":companion,"handle":assets[1]["source"],"size":500},
+             {"root":root,"handle":assets[0]["source"],"size":512}])
+        with self.assertRaises(Fault):
+            plan({"rasterEvidenceRoots":[root],"rasterEvidence":{root:{"nativeBytes":[0]}}})
+        for keys in ([root,root],["4"*64],["not-a-source"]):
+            with self.assertRaises(Fault):
+                plan({"rasterEvidenceRoots":keys})
+        with self.assertRaises(Fault):
+            plan({"rasterEvidenceRoots":[root]},[assets[0],assets[0]])
+        with self.assertRaises(Fault):
+            plan({"rasterEvidenceRoots":[root,companion]},[assets[0],admitted(companion,513)])
+        corrupt=deepcopy(assets)
+        corrupt[0]["native"]["nativeResource"]["source"]={**assets[0]["source"],"object":"substituted"}
+        with self.assertRaises(Fault):
+            plan({"rasterEvidenceRoots":[root]},corrupt)
+
     def test_native_finite_affine_independent_original_clocks_and_full_source_curve(self):
         from fractions import Fraction
         from asterion.knowledge_motion_native_finite import contract as sample_contract,program as sample_program

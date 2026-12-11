@@ -562,6 +562,8 @@ def validate_worked_request(request, frozen, *, truth=None):
             binding.get("d15_complete")!=truth.get("wp04D15Complete") or
             binding.get("admitted_motion")!=truth.get("wp04PreparedD15Motion")):
         fail("D15 actual complete portable scope must retain the exact signed candidate and independently frozen display and variation")
+    if fixture == "D10" and truth is not None:
+        d10_spatial_scopes(truth)
     if fixture=="D24" and truth is not None and binding.get("d24_local_edit")!=truth.get("wp04D24LocalEditSupport"):
         fail("D24 signed ribbon-core selection differs from the independent edit-support criteria")
     profiles = {"D01": "E01", "D05": "E04", "D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D23":"K06", "D24": "E04"}
@@ -1043,6 +1045,26 @@ def _hinge_edit(decoded, before, after, truth, budget):
     return {"maximumDecodedPoseErrorMetres":maximum_error,"actualPinMovementMetres":maximum_movement,"protectedPlateUnchanged":True}
 
 
+def d10_spatial_scopes(truth):
+    """Both spatial proofs must observe the exact actual nonlinear solve path."""
+    periodic = truth.get("wp04PeriodicDynamics")
+    shared = periodic.get("nonlinearTimeline") if isinstance(periodic, dict) else None
+
+    def pointer(value):
+        return isinstance(value, str) and len(value) <= 4096 and (value == "" or value.startswith("/"))
+
+    scopes = []
+    for key in ("wp04ContinuousClearance", "wp04ContinuousMaterialContact"):
+        scope = truth.get(key)
+        if scope is not None and (
+                not isinstance(scope, dict) or set(scope) != {"timeline", "geometry", "policy"}
+                or not pointer(shared) or scope["timeline"] != shared
+                or not pointer(scope["geometry"]) or not isinstance(scope["policy"], dict)):
+            fail("D10 contact and clearance must bind the same actual coupled solve timeline", scope=key)
+        scopes.append(scope)
+    return tuple(scopes)
+
+
 def _d10_timeline(value,budget,periods):
     if not isinstance(value,dict) or value.get("periodic") is not True:
         fail("D10 independent dynamics requested a nonperiodic native timeline")
@@ -1433,26 +1455,20 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         highlight = _d10_observe_highlight(records, (truth or {}).get("wp04PaintedTrack"), budget)
         dynamics = _d10_observe_dynamics(native_state, (truth or {}).get("wp04PeriodicDynamics"), budget,
             continuous_calibration=(truth or {}).get("wp04ContinuousModeCalibration"))
-        clearance = (truth or {}).get("wp04ContinuousClearance")
-        if clearance is not None:
-            if not isinstance(clearance,dict) or set(clearance)!={"timeline","geometry","policy"}:
-                fail("D10 independent continuous clearance must select actual retained geometry and timeline")
-            from .wp04_continuous_observation import observe_spatial_separation
+        clearance, contact = d10_spatial_scopes(truth or {})
+        if clearance is not None or contact is not None:
             actual = native_state["steps"]["solve"]["result"]
-            timeline = exact_pointer(actual,clearance["timeline"])
+            locator = truth["wp04PeriodicDynamics"]["nonlinearTimeline"]
+            timeline = exact_pointer(actual, locator)
             clocks,states,bindings = _d10_timeline(timeline,budget,(6,))
-            dynamics["actualContinuousClearance"] = observe_spatial_separation(
-                exact_pointer(actual,clearance["geometry"]),clocks,states,bindings,clearance["policy"],budget)
-        contact = (truth or {}).get("wp04ContinuousMaterialContact")
-        if contact is not None:
-            if not isinstance(contact,dict) or set(contact)!={"timeline","geometry","policy"}:
-                fail("D10 independent material contact must select actual retained geometry and timeline")
-            from .wp04_continuous_observation import observe_spatial_contact
-            actual = native_state["steps"]["solve"]["result"]
-            timeline = exact_pointer(actual,contact["timeline"])
-            clocks,states,bindings = _d10_timeline(timeline,budget,(6,))
-            dynamics["actualContinuousMaterialContact"] = observe_spatial_contact(
-                exact_pointer(actual,contact["geometry"]),clocks,states,bindings,contact["policy"],budget)
+            if clearance is not None:
+                from .wp04_continuous_observation import observe_spatial_separation
+                dynamics["actualContinuousClearance"] = observe_spatial_separation(
+                    exact_pointer(actual,clearance["geometry"]),clocks,states,bindings,clearance["policy"],budget)
+            if contact is not None:
+                from .wp04_continuous_observation import observe_spatial_contact
+                dynamics["actualContinuousMaterialContact"] = observe_spatial_contact(
+                    exact_pointer(actual,contact["geometry"]),clocks,states,bindings,contact["policy"],budget)
         result = {"period_frame_count": clock["video"], "actualPlaybackClocks": clock,
                   "actualSampledPaintedTrack": highlight, "actualNativePeriodicDynamics": dynamics,
                   "linear_mode_amplitude_phase":dynamics["linear_mode_amplitude_phase"],

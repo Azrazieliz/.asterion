@@ -31,6 +31,20 @@ pub(super) fn metrics(case:&Value,rows:&Value,losses:bool)->Result<()> {
     if actual!=expected{return Err("E_EVALUATION: observed metric coverage differs from the frozen case".into());}Ok(())
 }
 
+fn paired_source_inputs(declaration:&Value,case_id:&Value,public:Option<Value>,b:&mut Budget<'_>)->Result<Value>{
+    // Authenticated side revisions are supplied by the host at the actual
+    // entry point, never by the task fixture or as a visible comparison label.
+    let mut shared=json!({"case":case_id});
+    if let Some(value)=public{shared["evidence"]=value;}
+    let fields=declaration.as_object().ok_or("E_TYPE: matched learning invocation inputs must be a named argument object")?;
+    b.charge(1,0)?;
+    Ok(Value::Object(fields.iter().map(|(key,value)|{
+        // A declared revision port is replaced by the corresponding exact
+        // pin for each arm; do not evaluate the fixture's placeholder.
+        let bound=if key=="revision"{Value::Null}else{bind(value,&shared,b,1)?};
+        Ok((key.clone(),bound))
+    }).collect::<Result<_>>()?))
+}
 fn work(value:&Value)->Result<u64>{
     value["receipt"]["fuel"].as_u64().and_then(|fuel|fuel.checked_add(value["receipt"]["hostWork"].as_u64()?))
         .ok_or_else(||"E_EVIDENCE: actual execution work receipt".into())
@@ -119,19 +133,26 @@ impl NativeSession{
     }
     pub(super) fn learning_case(&self,configuration:&Value,plan:&Value,state:&Value,case:&Value,sealed:bool,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let baseline=operative::field(state,"baseline")?;let candidate=&state["candidate"];
+        let candidate_revision=operative::field(candidate,"revision")?;
+        if Digest::from_str(baseline)?==Digest::from_str(candidate_revision)?{
+            return Err("E_EVIDENCE: matched before/after comparison requires a distinct candidate revision".into());
+        }
         let mut fixed=self.cycle_limits(configuration,b)?;
         fixed.work=fixed.work.min(b.limits.work.saturating_sub(b.work)/8);fixed.read_bytes=fixed.read_bytes.min(b.limits.read_bytes.saturating_sub(b.read_bytes)/8);
         fixed.output_bytes=fixed.output_bytes.min(b.limits.output_bytes.saturating_sub(b.output_bytes)/8);fixed.memory_bytes=fixed.memory_bytes.min(self.available_memory()?/8).min(b.limits.memory_bytes/8);
         fixed.branches=fixed.branches.min(b.limits.branches.saturating_sub(b.branches)/8);
         if fixed.work==0||fixed.read_bytes==0||fixed.output_bytes==0||fixed.memory_bytes<1<<20{return Err("E_RESOURCE_EXHAUSTED: complete paired observation grant".into());}
         let mut fixed_configuration=configuration.clone();fixed_configuration["perCallBudget"]=serde_json::to_value(&fixed)?;let configuration=&fixed_configuration;
-        let mut observed=json!({"baselineRevision":baseline,"candidateRevision":candidate["revision"],"case":case["id"]});
-        if let Some(id)=case["publicEvidenceId"].as_str(){observed["evidence"]=self.learning_evidence(configuration,plan,id,true,b)?;}
-        let common=bind(&case["inputs"],&observed,b,0)?;
-        let _common=self.reserve_external(crate::native_program::value_bytes(&common,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: retained paired inputs")?)?;
+        let public=case["publicEvidenceId"].as_str().map(|id|self.learning_evidence(configuration,plan,id,true,b)).transpose()?;
+        let _public=public.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;
+        let common=paired_source_inputs(&case["inputs"],&case["id"],public,b)?;
+        let _common=self.reserve_external(crate::native_program::value_bytes(&common,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: retained paired inputs")?)?;
         let(seed,operation)=(&case["seed"],operative::field(case,"operation")?);
         let execute=|path:&Path,revision:&str,b:&mut Budget<'_>|->Result<Value>{
             let(child,_memory)=self.cycle_child(path,revision,configuration,b)?;
+            if child.source.namespace()!=operative::field(state,"owner")?{
+                return Err("E_INTEGRITY: matched learning arm is not the frozen owner package".into());
+            }
             let mut inputs=common.clone();if inputs.get("revision").is_some(){inputs["revision"]=json!(revision);}
             let clock=operative::tasks::StageClock::start()?;
             let result=self.learning_call(&child,&json!({"operation":operation,"revision":revision,"inputs":inputs,"seed":seed}),configuration,b,cancel.clone())?;
@@ -140,7 +161,7 @@ impl NativeSession{
         };
         let left=execute(&self.path,baseline,b)?;
         let left_bytes=crate::native_program::value_bytes(&left,b.limits.memory_bytes,0)?;let _left=self.reserve_external(left_bytes)?;
-        let right=execute(Path::new(operative::field(candidate,"candidateFile")?),operative::field(candidate,"revision")?,b)?;
+        let right=execute(Path::new(operative::field(candidate,"candidateFile")?),candidate_revision,b)?;
         let right_bytes=crate::native_program::value_bytes(&right,b.limits.memory_bytes,0)?;let _right=self.reserve_external(right_bytes)?;
         let evaluator=&configuration["evaluator"];
         let(scorer,_scorer_memory)=self.cycle_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b)?;
@@ -212,6 +233,19 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn producer_arguments_only_observe_shared_public_case_evidence(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let case=json!("practice-held-out");let evidence=json!({"publicFact":"new source"});
+        let arguments=json!({"condition":{"$observed":"/evidence/publicFact"},"trial":{"$observed":"/case"},"revision":{"$observed":"/baselineRevision"}});
+        assert_eq!(paired_source_inputs(&arguments,&case,Some(evidence.clone()),&mut b).unwrap(),
+            json!({"condition":"new source","trial":"practice-held-out","revision":null}));
+        for pointer in ["/baselineRevision","/candidateRevision","/truthRevision","/truth"]{
+            let arguments=json!({"nested":[{"$observed":pointer}]});
+            assert!(paired_source_inputs(&arguments,&case,Some(evidence.clone()),&mut b).is_err());
+        }
+        assert!(paired_source_inputs(&json!([]),&case,None,&mut b).is_err());
+    }
     #[test]fn omitted_or_repeated_metric_never_becomes_complete_coverage(){
         let case=json!({"metrics":[{"metric":"identity","stratum":"occluded"},{"metric":"structure","stratum":"all"}]});
         let complete=json!([{"metric":"identity","stratum":"occluded","baseline_loss":0.4,"candidate_loss":0.3},

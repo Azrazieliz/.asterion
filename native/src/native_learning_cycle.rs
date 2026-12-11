@@ -70,6 +70,13 @@ fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Path,bytes:u6
 }
 
 pub(super) struct Work{pub(super) root:PathBuf,_lock:File,maximum:u64,pub(super) storage:u64}
+// Only a fully verified history under this Work lock can authorize the
+// Storage opening pass to retire an unprotected numerical payload.
+pub(super) struct VerifiedHistory<'a>{work:&'a Work,protected:BTreeSet<String>}
+impl VerifiedHistory<'_>{
+    pub(super) fn root(&self)->&Path{&self.work.root}
+    pub(super) fn protects(&self,sha:&str)->bool{self.protected.contains(sha)}
+}
 impl Work{
     pub(super) fn open(configuration:&Value,id:&str,write:bool)->Result<Self>{
         identifier(id)?;let root=PathBuf::from(operative::field(configuration,"journal")?).join(id);
@@ -143,11 +150,11 @@ impl Work{
     /// independently verified. Prove the complete live set before deleting
     /// any canonical span. Always preserve CURRENT and at least one previous
     /// numerical generation, including equal-sequence signed snapshots.
-    fn reclaim_acquisition_history(&self,current:&Value,configuration:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<()> {
-        let Some(policy)=configuration.get("acquisitionRollbackGenerations")else{return Ok(())};
+    fn verify_acquisition_history(&self,current:&Value,configuration:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<VerifiedHistory<'_>>> {
+        let Some(policy)=configuration.get("acquisitionRollbackGenerations")else{return Ok(None)};
         if current["acquisitionRollbackGenerations"]!=*policy{return Err("E_PERMISSION: numerical history policy must match signed cycle creation".into());}
         let generations=usize::try_from(policy.as_u64().filter(|n|(2..=16).contains(n)).ok_or("E_RESOURCE: explicit numerical rollback generation count 2..16")?)?;
-        if !current["acquisitionCheckpoint"].is_object(){return Ok(());}
+        if !current["acquisitionCheckpoint"].is_object(){return Ok(None);}
         let owner=operative::field(current,"owner")?;let sequence=current["sequence"].as_u64().ok_or("E_INTEGRITY: signed learning sequence")?;
         let mut protected=BTreeSet::<String>::new();
         let mut history=BTreeMap::<u64,BTreeSet<String>>::new();let mut scanned=0u64;let mut index_bytes=0u64;
@@ -216,17 +223,10 @@ impl Work{
                 protected.insert(sha.clone());
             }}
         }
-        // Every live reference from every protected generation is identified.
-        // Old signed metadata remains readable; only retired numeric payloads
-        // are removed. A failure during deletion still leaves protected roots.
-        for entry in std::fs::read_dir(&self.root)?{
-            b.branch()?;let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work entry".into());}
-            let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning history file name")?;
-            let Some(sha)=name.strip_prefix("acquisition-span-")else{continue};
-            if Digest::from_str(sha)?.to_string()!=sha{return Err("E_INTEGRITY: historical span name".into());}
-            if !protected.contains(sha){std::fs::remove_file(entry.path())?;}
-        }
-        File::open(&self.root)?.sync_all()?;Ok(())
+        // Keep this authority tied to this lock. The storage opening pass
+        // already inventories every regular entry, cleans scratch and
+        // accounts retained bytes, so it can also retire excluded spans.
+        Ok(Some(VerifiedHistory{work:self,protected}))
     }
     pub(super) fn save(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,_configuration:&Value,b:&mut Budget<'_>)->Result<()> {
         b.check()?;
@@ -498,13 +498,13 @@ impl NativeSession{
                 let public=json!({"proposal":state["proposal"],"owner":state["owner"],"baseline":state["baseline"],"episodes":state["episodes"]});
                 let inputs=bind(&acquisition["inputs"],&public,b,0)?;
                 drop(public);
-                if configuration.get("acquisitionRollbackGenerations").is_some(){
+                let history=if configuration.get("acquisitionRollbackGenerations").is_some(){
                     let arguments=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?;
                     let history_cap=b.limits.memory_bytes.checked_sub(arguments).ok_or("E_RESOURCE_EXHAUSTED: acquisition inputs and history")?;
-                    b.with_memory_cap(history_cap,|b|work.reclaim_acquisition_history(state,configuration,&self.trust,b))?;
-                }
+                    b.with_memory_cap(history_cap,|b|work.verify_acquisition_history(state,configuration,&self.trust,b))?
+                }else{None};
                 let checkpoint=state.get("acquisitionCheckpoint").filter(|value|!value.is_null());
-                let storage=Arc::new(acquisition_storage::Storage::open(&work.root,work.storage,checkpoint,b)?);
+                let storage=Arc::new(acquisition_storage::Storage::open_with_retention(&work.root,work.storage,checkpoint,history,b)?);
                 let mut outcome=self.invoke_owned_acquisition(&json!({"operation":operation,"revision":state["baseline"],"inputs":inputs,"seed":acquisition["seed"]}),
                     &state["episodes"],checkpoint,storage,b,cancel)?;
                 if outcome["result"]["complete"]==false{
@@ -616,6 +616,48 @@ mod numerical_rollback_fixture{
         std::fs::write(work.root.join(format!("state-{alternate}.json")),&actual).unwrap();
         assert!(work.load_pin(&alternate,&owner,&trust,&mut b).is_err());
         assert!(work.load_pin(&pin,&owner,&trust,&mut b).is_ok());
+    }
+    #[test]
+    fn one_storage_sweep_applies_verified_retention_and_retains_all_signed_envelopes()->Result<()>{
+        let root=tempfile::tempdir()?;
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{memory_bytes:64<<20,read_bytes:32<<20,work:200_000_000,output_bytes:32<<20,..Limits::default()},&c);
+        let cfg=json!({"journal":root.path(),"maximumStateBytes":2<<20,"maximumJournalBytes":64<<20,"acquisitionRollbackGenerations":2});
+        let work=Work::open(&cfg,"linked-retention",true)?;
+        let key=ed25519_dalek::SigningKey::from_bytes(&[39u8;32]);
+        let namespace=crate::neutral::identity::NamespaceId([0x42,0x70,0x56,0x99,0x11,0x12,0x43,0x00,0x8a,0x22,0x33,0x44,0x55,0x66,0x77,0x88]);
+        let owner=namespace.to_string();let mut trust=TrustedKeys::default();
+        trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let span=|n:u64|json!({"sha256":format!("{n:064x}"),"nativeDigest":format!("{n:064x}"),"bytes":1});
+        let path=|n|acquisition_storage::span_path(&work.root,&span(n));
+        for n in 1..=5{std::fs::write(path(n)?,[n as u8])?;}
+        let scratch=work.root.join(format!("acquisition-scratch-{:064x}",7));
+        std::fs::write(&scratch,b"abandoned")?;
+        let mut state=json!({"id":"linked-retention","owner":owner,"sequence":0,
+            "requestDigest":"frozen-request","planDigest":"frozen-plan","acquisitionRollbackGenerations":2,
+            "retainedObservation":span(5)});
+        let mut pins=Vec::new();
+        for n in 1..=4{
+            state["acquisitionCheckpoint"]=json!({"parameters":{"weight":{"tensor":{"nativeSpans":[span(n)]}}}});
+            if n>1{state["retainedObservation"]=Value::Null;}
+            work.save(&mut state,&key,&cfg,&mut b)?;
+            pins.push(work.current_pin(&mut b)?.ok_or("fixture CURRENT")?);
+        }
+        // The newest signed envelope can exist while CURRENT still names
+        // the prior complete generation after an interrupted pointer update.
+        std::fs::write(work.root.join("CURRENT"),operative::canonical(&json!({"state":pins[2]}))?)?;
+        let current=work.load(&owner,&trust,&mut b)?.ok_or("fixture current root")?;
+        let authority=work.verify_acquisition_history(&current,&cfg,&trust,&mut b)?;
+        assert!(authority.is_some());assert!(path(1)?.exists());
+        let inventory=std::fs::read_dir(&work.root)?.try_fold(0u64,|sum,entry|->Result<u64>{Ok(sum+entry?.metadata()?.len())})?;
+        let exact_retained_limit=inventory-std::fs::metadata(path(1)?)?.len()-std::fs::metadata(&scratch)?.len();
+        let _storage=acquisition_storage::Storage::open_with_retention(
+            &work.root,exact_retained_limit,Some(&current["acquisitionCheckpoint"]),authority,&mut b)?;
+        assert!(!path(1)?.exists());assert!(!scratch.exists());
+        for n in 2..=5{assert!(path(n)?.exists());}
+        for pin in &pins{assert!(work.load_pin(pin,&owner,&trust,&mut b).is_ok());}
+        assert_eq!(work.current_pin(&mut b)?.as_deref(),Some(pins[2].as_str()));
+        Ok(())
     }
     #[test]
     fn signed_current_rollback_restores_actual_optimizer_and_sampler_then_resumes(){

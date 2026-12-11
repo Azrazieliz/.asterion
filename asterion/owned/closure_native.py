@@ -770,7 +770,7 @@ def full_file_program(namespace, plan, operations):
                         evidence=get(var("registered_feature"),"/evidence")))))))),var("data")))] if derivative=="K01" else []),
         *([("objects",call("plate.materialize",var("objects"),var("content"),var("data"),
             flat(map_(get(inputs,"/evidence"),"source",concat(array(get(var("source"),"/root")),
-                get(var("source"),"/provenance/sources",[]))))))] if derivative=="K01" else []),
+                get(var("source"),"/provenance/sources",[])))),get(inputs,"/evidence")))] if derivative=="K01" else []),
         ("fit_uncertainty",get(var("reconstruction"),"/uncertainty",[])),
         ("data",merge(var("data"),branch(compare("gt",length(var("reconstruction")),const(0)),record(knowledgeReconstruction=record(
             state=get(var("reconstruction"),"/state"),sourceRevision=get(inputs,"/revision"),evidence=get(var("reconstruction"),"/evidence"),

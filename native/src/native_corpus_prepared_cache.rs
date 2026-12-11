@@ -27,6 +27,22 @@ fn write_slot<W:Write>(output:W,body:&Value,extent:u64,b:&mut Budget<'_>)->Resul
     Ok(format!("{:x}",writer.hash.finalize()))
 }
 
+// The prepared fields and stripped receipts already have caller-owned
+// reservations. Move them through the canonical tree without changing the
+// cache schema or acquiring a second resident copy. Restore on both success
+// and every coherent I/O, budget, cancellation or integrity error.
+fn with_slot_projection<T>(key:&str,fields:&mut serde_json::Map<String,Value>,receipts:&mut Vec<Value>,
+    run:impl FnOnce(&Value)->Result<T>)->Result<T>{
+    let mut body=json!({"schema":CACHE_SCHEMA,"key":key});
+    body["fields"]=Value::Object(std::mem::take(fields));
+    body["preparation"]=Value::Array(std::mem::take(receipts));
+    let outcome=run(&body);
+    let Value::Object(restored_fields)=body["fields"].take() else{unreachable!()};
+    let Value::Array(restored_receipts)=body["preparation"].take() else{unreachable!()};
+    *fields=restored_fields;*receipts=restored_receipts;
+    outcome
+}
+
 pub(super) struct Cache<'a>{work:&'a Work,scope:String,slots:usize,limit:u64,entries:serde_json::Map<String,Value>}
 impl<'a> Cache<'a>{
     pub(super) fn open(work:&'a Work,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<Self>{
@@ -106,7 +122,7 @@ impl<'a> Cache<'a>{
         if parsed["schema"]!=CACHE_SCHEMA||parsed["key"]!=key{return Err("E_INTEGRITY: committed preparation payload scope".into());}
         Ok(Some((parsed,resident)))
     }
-    pub(super) fn save(&mut self,key:&str,fields:&serde_json::Map<String,Value>,receipts:&[Value],session:&NativeSession,b:&mut Budget<'_>)->Result<()>{
+    pub(super) fn save(&mut self,key:&str,fields:&mut serde_json::Map<String,Value>,receipts:&mut Vec<Value>,session:&NativeSession,b:&mut Budget<'_>)->Result<()>{
         if self.limit<1024{return Ok(());}
         let name=slot(key,self.slots)?;
         let mut size=1024u64;
@@ -115,49 +131,50 @@ impl<'a> Cache<'a>{
             size=size.checked_add(key.len()as u64).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: exact prepared cache field roster")?;
             if size>self.maximum_entry()||size>b.limits.memory_bytes/16{return Ok(());}
         }
-        for value in fields.values().chain(receipts){
+        for value in fields.values().chain(receipts.iter()){
             b.branch()?;
             size=size.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
                 .ok_or("E_LIMIT: exact prepared cache value size")?;
             if size>self.maximum_entry()||size>b.limits.memory_bytes/16{return Ok(());}
         }
-        let _body=session.reserve_external(size.checked_mul(2).ok_or("E_LIMIT: preparation cache projection workspace")?)?;
-        let body=json!({"schema":CACHE_SCHEMA,"key":key,"fields":fields,"preparation":receipts});
-        let scratch=operative::canonical_scratch(&body,&mut |work|b.charge(work,0))?;
-        let working=scratch.checked_add(8192+1024).ok_or("E_LIMIT: exact preparation cache encoding workspace")?;
-        if working>b.limits.memory_bytes.saturating_sub(size.saturating_mul(2)){return Ok(());}
-        let _encoding=session.reserve_external(working)?;
-        let length=operative::canonical_count_metered(&body,&mut |work|b.charge(work,0))?;
-        if length==0||length>self.limit||length>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(());}
-        let label=format!("prepared-observation-{name}");
-        let path=self.work.root.join(format!("{label}.json"));
-        let scratch=self.work.root.join(format!("{label}.pending"));
-        for (file,discard) in [(&path,false),(&scratch,true)]{
-            match std::fs::symlink_metadata(file){
-                Ok(meta) if !meta.file_type().is_file()=>return Err("E_PERMISSION: private preparation slot must be a regular file".into()),
-                Ok(_) if discard=>std::fs::remove_file(file)?,
-                Ok(_)=>{},
-                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-                Err(e)=>return Err(e.into()),
+        let _body=session.reserve_external(1024)?;
+        with_slot_projection(key,fields,receipts,|body|{
+            let scratch=operative::canonical_scratch(body,&mut |work|b.charge(work,0))?;
+            let working=scratch.checked_add(8192+1024).ok_or("E_LIMIT: exact preparation cache encoding workspace")?;
+            if working>b.limits.memory_bytes.saturating_sub(size.saturating_mul(2)){return Ok(());}
+            let _encoding=session.reserve_external(working)?;
+            let length=operative::canonical_count_metered(body,&mut |work|b.charge(work,0))?;
+            if length==0||length>self.limit||length>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(());}
+            let label=format!("prepared-observation-{name}");
+            let path=self.work.root.join(format!("{label}.json"));
+            let scratch=self.work.root.join(format!("{label}.pending"));
+            for (file,discard) in [(&path,false),(&scratch,true)]{
+                match std::fs::symlink_metadata(file){
+                    Ok(meta) if !meta.file_type().is_file()=>return Err("E_PERMISSION: private preparation slot must be a regular file".into()),
+                    Ok(_) if discard=>std::fs::remove_file(file)?,
+                    Ok(_)=>{},
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                    Err(e)=>return Err(e.into()),
+                }
             }
-        }
-        match self.work.admit_growth(length,b){
-            Ok(())=>{},
-            Err(error) if error.to_string()=="E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant"=>return Ok(()),
-            Err(error)=>return Err(error),
-        }
-        input_store::retain_output(b,length)?;
-        let result=(||->Result<String>{
-            let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&scratch)?;
-            let digest=write_slot(BufWriter::with_capacity(8192,&mut file),&body,length,b)?;
-            file.sync_all()?;drop(file);b.check()?;
-            operative::durable::replace(&scratch,&path)?;
-            Ok(digest)
-        })();
-        if result.is_err(){let _=std::fs::remove_file(&scratch);}
-        let digest=result?;
-        self.entries.insert(name,json!({"key":key,"bytes":length,"sha256":digest}));
-        Ok(())
+            match self.work.admit_growth(length,b){
+                Ok(())=>{},
+                Err(error) if error.to_string()=="E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant"=>return Ok(()),
+                Err(error)=>return Err(error),
+            }
+            input_store::retain_output(b,length)?;
+            let result=(||->Result<String>{
+                let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&scratch)?;
+                let digest=write_slot(BufWriter::with_capacity(8192,&mut file),body,length,b)?;
+                file.sync_all()?;drop(file);b.check()?;
+                operative::durable::replace(&scratch,&path)?;
+                Ok(digest)
+            })();
+            if result.is_err(){let _=std::fs::remove_file(&scratch);}
+            let digest=result?;
+            self.entries.insert(name,json!({"key":key,"bytes":length,"sha256":digest}));
+            Ok(())
+        })
     }
 }
 fn slot(key:&str,slots:usize)->Result<String>{
@@ -202,6 +219,28 @@ pub(super) fn transferable(value:&Value,b:&mut Budget<'_>,depth:u32)->Result<boo
         assert_eq!(actual,expected);
         assert!(write_slot(std::io::sink(),&value,extent-1,&mut budget).is_err());
         assert!(write_slot(std::io::sink(),&value,extent+1,&mut budget).is_err());
+        Ok(())
+    }
+    #[test]fn slot_projection_reuses_exact_tree_and_restores_inputs_after_failure()->Result<()>{
+        let mut fields=serde_json::Map::new();
+        fields.insert("image".into(),json!([0.25,-0.5,1.0]));
+        let mut receipts=vec![json!({"operation":"signed-original","sourceObservation":{"sha256":"original"}})];
+        let field_ptr=fields["image"].as_array().unwrap().as_ptr();
+        let receipt_ptr=receipts.as_ptr();
+        let expected=operative::canonical(&json!({"schema":CACHE_SCHEMA,"key":"fixture","fields":&fields,"preparation":&receipts}))?;
+        let observed=with_slot_projection("fixture",&mut fields,&mut receipts,|body|{
+            assert_eq!(body["fields"]["image"].as_array().unwrap().as_ptr(),field_ptr);
+            assert_eq!(body["preparation"].as_array().unwrap().as_ptr(),receipt_ptr);
+            operative::canonical(body)
+        })?;
+        assert_eq!(observed,expected);
+        let failure=with_slot_projection("fixture",&mut fields,&mut receipts,|_|->Result<()>{
+            Err("fixture: staged write failed".into())
+        });
+        assert!(failure.is_err());
+        assert_eq!(fields["image"].as_array().unwrap().as_ptr(),field_ptr);
+        assert_eq!(receipts.as_ptr(),receipt_ptr);
+        assert_eq!(receipts[0]["operation"],"signed-original");
         Ok(())
     }
     #[test]fn renewable_authority_is_never_the_content_pin_or_a_second_source(){

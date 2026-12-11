@@ -913,15 +913,17 @@ impl NativeSession{
                             allowed&=prepared_cache::transferable(row,b,0)?;
                         }
                         for value in fields.values(){allowed&=prepared_cache::transferable(value,b,0)?;}
-                        if allowed{bank.save(key,&fields,&stripped,self,b)?;}
+                        if allowed{bank.save(key,&mut fields,&mut stripped,self,b)?;}
                     }
                 }
             }
         }
         require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
         if used!=sources.keys().cloned().collect(){return Err("E_EVIDENCE: claimed acquisition source was never actually consumed".into());}
-        let mut sample=json!({"ordinal":ordinal,"fields":fields,"evidence":evidence,"groups":groups,"preparation":receipts,
+        let mut sample=json!({"ordinal":ordinal,"evidence":evidence,"groups":groups,
              "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":partition,"mediaAssets":media});
+        sample["fields"]=Value::Object(fields);
+        sample["preparation"]=Value::Array(receipts);
         if !metric_ports.is_empty(){sample["characterMetricPorts"]=json!(metric_ports);}
         if !metric_occurrences.is_empty(){sample["characterMetricNativeOccurrences"]=Value::Object(metric_occurrences);}
         if !metric_media_occurrences.is_empty(){sample["characterMetricMediaOccurrences"]=Value::Object(metric_media_occurrences);}

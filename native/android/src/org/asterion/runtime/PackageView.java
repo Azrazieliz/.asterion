@@ -47,6 +47,7 @@ public final class PackageView extends View implements AutoCloseable {
     private final NativeResearchPane researchPane;
     private final PortraitReferenceWorkspace.Pane portraitReferencePane;
     private AcquisitionPanel acquisitionPane;
+    private AcquisitionBatchPanel acquisitionBatch;
     private CreatorPanel creatorPane;
     private Bitmap bitmap;
     private volatile boolean closed;
@@ -119,12 +120,46 @@ public final class PackageView extends View implements AutoCloseable {
         if(job==null||job.isEmpty()||sourceNamespace==null||sourceNamespace.isEmpty()||sourceRevision==null||sourceRevision.isEmpty()){
             taskError(new IOException("No authorized acquisition was selected."));return;
         }
+        if(acquisitionBatch!=null){
+            if(acquisitionBatch.active()){taskError(new IOException("Pause the current acquisition batch before selecting one job."));return;}
+            acquisitionBatch.close();acquisitionBatch=null;
+        }
         if(acquisitionPane!=null&&!acquisitionPane.matches(job,sourceNamespace,sourceRevision)){
             if(acquisitionPane.active()){taskError(new IOException("Pause the current acquisition before opening another."));return;}
             acquisitionPane.dialog.dismiss();acquisitionPane=null;
         }
         if(acquisitionPane==null)acquisitionPane=new AcquisitionPanel(job,sourceNamespace,sourceRevision);
         acquisitionPane.open();
+    }
+    /** One explicit owner Start for a trusted host's existing signed E09 jobs.
+     * The host supplies one separate native opening per job over the same
+     * producer revision and retains those handles until the view is released.
+     * It must not drive the same job from any other runner. Opening only
+     * inspects; per-job isolated registries prevent capture-path collisions
+     * while common authenticated corpus indexes may still be shared. */
+    public void openAcquisitionBatch(java.util.Map<String,NativePackage> selectedJobs,String sourceNamespace,String sourceRevision){
+        final java.util.Map<String,NativePackage> roster;
+        try{roster=AcquisitionBatchCursor.isolatedRoster(selectedJobs);}
+        catch(IllegalArgumentException error){
+            main.post(()->{if(!closed)taskError(new IOException(error.getMessage()));});return;
+        }
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()){
+            main.post(()->openAcquisitionBatch(roster,sourceNamespace,sourceRevision));return;
+        }
+        if(closed)return;
+        if(sourceNamespace==null||sourceNamespace.isEmpty()||sourceRevision==null||sourceRevision.isEmpty()){
+            taskError(new IOException("No authorized acquisition producer was selected."));return;
+        }
+        if(acquisitionPane!=null){
+            if(acquisitionPane.active()){taskError(new IOException("Pause the current acquisition before opening this batch."));return;}
+            acquisitionPane.close();acquisitionPane=null;
+        }
+        if(acquisitionBatch!=null&&!acquisitionBatch.matches(roster,sourceNamespace,sourceRevision)){
+            if(acquisitionBatch.active()){taskError(new IOException("Pause the current acquisition batch before opening another."));return;}
+            acquisitionBatch.close();acquisitionBatch=null;
+        }
+        if(acquisitionBatch==null)acquisitionBatch=new AcquisitionBatchPanel(roster,sourceNamespace,sourceRevision);
+        acquisitionBatch.open();
     }
     public void refresh() { render(null); }
     private void render(String event) {
@@ -835,6 +870,136 @@ public final class PackageView extends View implements AutoCloseable {
             creatorPane=next;next.open(run);
         }catch(Exception error){taskError(error);}
     }
+    // Source pins, individual job authority and checkpoint retention remain
+    // in nativeAcquisition. This cursor only interleaves one approved UI
+    // slice at a time; it does not author curricula or resume paused jobs.
+    static final class AcquisitionBatchCursor {
+        final java.util.List<String> jobs;
+        int next;
+        AcquisitionBatchCursor(java.util.List<String> jobs){this.jobs=checkedRoster(jobs);}
+        static java.util.List<String> checkedRoster(java.util.List<String> jobs){
+            if(jobs==null||jobs.isEmpty()||jobs.size()>16)
+                throw new IllegalArgumentException("Select one to sixteen existing authorized acquisition jobs.");
+            java.util.LinkedHashSet<String> exact=new java.util.LinkedHashSet<>();
+            for(String job:jobs){
+                if(job==null||!job.matches("[A-Za-z0-9_-]{1,128}")||!exact.add(job))
+                    throw new IllegalArgumentException("The acquisition roster contains an invalid or duplicate job.");
+            }
+            return java.util.Collections.unmodifiableList(new java.util.ArrayList<>(exact));
+        }
+        static <T> java.util.Map<String,T> isolatedRoster(java.util.Map<String,T> supplied){
+            if(supplied==null)throw new IllegalArgumentException("Select existing authorized acquisition sessions.");
+            java.util.Map<String,T> copy=new java.util.LinkedHashMap<>(supplied);
+            checkedRoster(new java.util.ArrayList<>(copy.keySet()));
+            java.util.IdentityHashMap<T,Boolean> distinct=new java.util.IdentityHashMap<>();
+            for(T receiver:copy.values()){
+                if(receiver==null||distinct.put(receiver,Boolean.TRUE)!=null)
+                    throw new IllegalArgumentException("Each acquisition job needs its own isolated native session.");
+            }
+            return java.util.Collections.unmodifiableMap(copy);
+        }
+        String choose(java.util.function.Predicate<String> canAdvance){
+            for(int i=0;i<jobs.size();i++){
+                String candidate=jobs.get(next);
+                next=(next+1)%jobs.size();
+                if(canAdvance.test(candidate))return candidate;
+            }
+            return null;
+        }
+        static boolean eligible(String status,boolean blocked){return !blocked&&"active".equals(status);}
+    }
+    private final class AcquisitionBatchPanel {
+        final AcquisitionBatchCursor cursor;
+        final java.util.Map<String,NativePackage> receivers;
+        final String namespace,revision;
+        final AlertDialog dialog;
+        final android.widget.TextView detail;
+        final android.widget.Button start,pause;
+        final java.util.Map<String,JSONObject> states=new java.util.HashMap<>();
+        final java.util.Map<String,String> failures=new java.util.HashMap<>();
+        final java.util.Set<String> indexes=new java.util.HashSet<>();
+        int inspectAt=-1;
+        boolean inFlight,driving,runAfterInspect;
+        AcquisitionBatchPanel(java.util.Map<String,NativePackage> jobs,String namespace,String revision){
+            receivers=jobs;cursor=new AcquisitionBatchCursor(new java.util.ArrayList<>(jobs.keySet()));
+            this.namespace=namespace;this.revision=revision;
+            LinearLayout body=new LinearLayout(getContext());body.setOrientation(LinearLayout.VERTICAL);
+            detail=conversationText("");detail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);body.addView(detail);
+            start=control(body,"Start selected jobs",()->inspect(true));
+            pause=control(body,"Pause this batch",()->{runAfterInspect=false;driving=false;update();});
+            android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(body);
+            dialog=new AlertDialog.Builder(getContext()).setTitle("Acquire competence across selected jobs")
+                .setView(scroll).setNegativeButton("Close panel",null).create();
+        }
+        android.widget.Button control(LinearLayout layout,String title,Runnable run){
+            android.widget.Button button=new android.widget.Button(getContext());button.setAllCaps(false);button.setText(title);
+            button.setOnClickListener(v->run.run());layout.addView(button);return button;
+        }
+        boolean matches(java.util.Map<String,NativePackage> jobs,String source,String pin){
+            return receivers.equals(jobs)&&namespace.equals(source)&&revision.equals(pin);
+        }
+        boolean active(){return inFlight||driving||inspectAt>=0;}
+        void open(){dialog.show();if(!active())inspect(false);}
+        void close(){driving=false;runAfterInspect=false;inspectAt=-1;dialog.dismiss();}
+        void inspect(boolean run){
+            if(active())return;
+            runAfterInspect=run;inspectAt=0;failures.clear();indexes.clear();states.clear();dispatch();
+        }
+        String status(String job){JSONObject state=states.get(job);return state==null?"":state.optString("status");}
+        boolean allowed(String job){return AcquisitionBatchCursor.eligible(status(job),failures.containsKey(job));}
+        void dispatch(){
+            if(closed||acquisitionBatch!=this||inFlight)return;
+            if(inspectAt==cursor.jobs.size()){
+                inspectAt=-1;driving=runAfterInspect;runAfterInspect=false;
+            }
+            final String operation=inspectAt>=0?"inspect":"advance";
+            final String job=inspectAt>=0?cursor.jobs.get(inspectAt++):
+                driving?cursor.choose(this::allowed):null;
+            if(job==null){driving=false;update();return;}
+            JSONObject previous=states.get(job);
+            final long sequence=previous==null?-1:previous.optLong("sequence",-1);
+            inFlight=true;update();
+            worker.execute(()->{
+                try{
+                    JSONObject value=requestAcquisition(receivers.get(job),operation,job,namespace,revision);
+                    final boolean preparing="asterion.nexus-acquisition-index-frontier/1".equals(value.getString("protocol"));
+                    if(!preparing&&"advance".equals(operation)){
+                        long next=value.getLong("sequence");
+                        if(next<sequence||("active".equals(value.optString("status"))&&next==sequence))
+                            throw new IOException("The native checkpoint did not advance.");
+                    }
+                    main.post(()->{
+                        if(closed||acquisitionBatch!=this)return;
+                        inFlight=false;
+                        if(preparing)indexes.add(job);
+                        else{indexes.remove(job);states.put(job,value);}
+                        dispatch();
+                    });
+                }catch(Exception failure){
+                    main.post(()->{
+                        if(closed||acquisitionBatch!=this)return;
+                        inFlight=false;indexes.remove(job);failures.put(job,String.valueOf(failure.getMessage()));dispatch();
+                    });
+                }
+            });
+        }
+        void update(){
+            start.setEnabled(!active()&&(!failures.isEmpty()||cursor.jobs.stream().anyMatch(this::allowed)));
+            start.setText(failures.isEmpty()?"Start or continue selected jobs":"Retry and continue selected jobs");
+            pause.setEnabled(driving||runAfterInspect);
+            StringBuilder message=new StringBuilder("Each job keeps its own authorized source, progress, and candidate. Paused jobs must be resumed individually.");
+            for(String job:cursor.jobs){
+                JSONObject state=states.get(job);String error=failures.get(job);
+                message.append("\n").append(job);
+                if(state!=null)message.append(" · ").append(state.optString("derivative")).append(" · ").append(status(job))
+                    .append(" · checkpoint ").append(state.optLong("sequence"));
+                if(indexes.contains(job))message.append(" · preparing its source index");
+                if("complete".equals(status(job)))message.append(" · candidate not published");
+                if(error!=null)message.append(" · stopped: ").append(error);
+            }
+            detail.setText(message.toString());
+        }
+    }
     // A single native slice per executor turn. Closing the panel does not
     // cancel work on a live package; closing the package ends this driver and
     // the signed journal remains the authority on the next open.
@@ -874,22 +1039,7 @@ public final class PackageView extends View implements AutoCloseable {
         void open(){dialog.show();if(!active())command="inspect";dispatch();}
         void close(){driving=false;command=null;dialog.dismiss();}
         JSONObject request(String operation)throws Exception{
-            if(closed)throw new IOException("The acquisition package was closed.");
-            JSONObject request=new JSONObject().put("method","nativeAcquisition").put("operation",operation)
-                .put("job",job).put("expected",revision);
-            JSONObject value=new JSONObject(file.request(request.toString()));
-            if(!matches(value.getString("job"),value.getString("sourceNamespace"),value.getString("sourceRevision")))
-                throw new IOException("E_STALE: the authorized acquisition selection changed.");
-            String protocol=value.getString("protocol");
-            if("asterion.native-corpus-acquisition/1".equals(protocol)){
-                String state=value.getString("status");
-                if(!"active".equals(state)&&!"paused".equals(state)&&!"complete".equals(state)&&!"rejected".equals(state)&&!"cancelled".equals(state))
-                    throw new IOException("E_INTEGRITY: unknown acquisition state.");
-            }else if(!"advance".equals(operation)||!"asterion.nexus-acquisition-index-frontier/1".equals(protocol)||
-                !"source-index-pending".equals(value.getString("status"))||value.optInt("pagesAdvanced")<=0){
-                throw new IOException("E_PENDING: the acquisition did not advance its authorized source index.");
-            }
-            return value;
+            return requestAcquisition(file,operation,job,namespace,revision);
         }
         void dispatch(){
             update();if(inFlight!=null||closed||acquisitionPane!=this)return;
@@ -943,6 +1093,25 @@ public final class PackageView extends View implements AutoCloseable {
             if(error!=null)message+="\n"+error;
             detail.setText(message);
         }
+    }
+    private JSONObject requestAcquisition(NativePackage receiver,String operation,String job,String namespace,String revision)throws Exception{
+        if(closed)throw new IOException("The acquisition package was closed.");
+        JSONObject request=new JSONObject().put("method","nativeAcquisition").put("operation",operation)
+            .put("job",job).put("expected",revision);
+        JSONObject value=new JSONObject(receiver.request(request.toString()));
+        if(!job.equals(value.getString("job"))||!namespace.equals(value.getString("sourceNamespace"))||!revision.equals(value.getString("sourceRevision")))
+            throw new IOException("E_STALE: the authorized acquisition selection changed.");
+        String protocol=value.getString("protocol");
+        if("asterion.native-corpus-acquisition/1".equals(protocol)){
+            String state=value.getString("status");
+            if(value.optLong("sequence",-1)<0||(!"active".equals(state)&&!"paused".equals(state)&&!"complete".equals(state)&&
+                !"rejected".equals(state)&&!"cancelled".equals(state)))
+                throw new IOException("E_INTEGRITY: unknown acquisition state.");
+        }else if(!"advance".equals(operation)||!"asterion.nexus-acquisition-index-frontier/1".equals(protocol)||
+            !"source-index-pending".equals(value.getString("status"))||value.optInt("pagesAdvanced")<=0){
+            throw new IOException("E_PENDING: the acquisition did not advance its authorized source index.");
+        }
+        return value;
     }
     // Main-thread control for a single Creator journal. Native requests are
     // serialized by PackageView's worker; only a settled checkpoint can arm
@@ -1724,7 +1893,8 @@ public final class PackageView extends View implements AutoCloseable {
                 bitmap=null;frameObserver=null;
                 for(AlertDialog child:new java.util.ArrayList<>(childDialogs))child.dismiss();
                 ForeignMemory.collect();if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close();
-                if(acquisitionPane!=null)acquisitionPane.close();if(creatorPane!=null)creatorPane.close();removeCallbacks(advance);
+                if(acquisitionPane!=null)acquisitionPane.close();if(acquisitionBatch!=null)acquisitionBatch.close();
+                if(creatorPane!=null)creatorPane.close();removeCallbacks(advance);
             }finally{
                 try{file.cancel();}finally{
                     worker.execute(()->{try{audio.close();}finally{lifetime.release();}});

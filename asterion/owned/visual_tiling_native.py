@@ -61,6 +61,39 @@ def preferred_canvas_extent(policy,extent,factor):
     return scaled(lo)
 
 
+def _reconstruction_canvas(preferred, admitted):
+    """Compile the actual source-aspect plan, not a resampling filter.
+
+    Sizes are exact oriented original pixels. A deliberate two-axis request
+    is preserved; source aspect is inferred only for unspecified dimensions.
+    The existing scaled native reader and learned detail still do the work.
+    """
+    pw, ph = map(C, preferred)
+    sw, sh, width, height = (V(name) for name in ("sourceWidth", "sourceHeight", "requestedWidth", "requestedHeight"))
+    choose_max = lambda a, b: T(Q("gt", a, b), a, b)
+    scaled = lambda side, source, requested: choose_max(C(1),
+        Z("div", Z("add", Z("mul", side, requested), Z("div", source, C(2))), source))
+    result = lambda w, h, policy: R(width=w, height=h, policy=C(policy))
+    aspect_admitted = lambda extent: admitted(G(extent, "/width"), G(extent, "/height"))
+    ideal, original, fit = (V(name) for name in ("ideal", "original", "fit"))
+    default = L([
+        ("sourceLong", choose_max(sw, sh)),
+        ("requestedLong", choose_max(V("sourceLong"), choose_max(pw, ph))),
+        ("ideal", result(scaled(sw, V("sourceLong"), V("requestedLong")),
+            scaled(sh, V("sourceLong"), V("requestedLong")), "oriented-source-aspect-native-preference")),
+        ("original", result(sw, sh, "original-oriented-extent")),
+        ("fit", T(Q("ge", Z("mul", sw, ph), Z("mul", sh, pw)),
+            result(pw, scaled(sh, sw, pw), "oriented-source-aspect-bounded-fit"),
+            result(scaled(sw, sh, ph), ph, "oriented-source-aspect-bounded-fit"))),
+    ], T(aspect_admitted(ideal), ideal, T(Both(aspect_admitted(original),
+        Q("ge", V("sourceLong"), choose_max(G(fit, "/width"), G(fit, "/height")))), original, fit)))
+    return T(Q("ne", width, C(None)),
+            T(Q("ne", height, C(None)), result(width, height, "explicit-two-axes"),
+                result(width, scaled(sh, sw, width), "oriented-source-aspect-from-width")),
+            T(Q("ne", height, C(None)),
+                result(scaled(sw, sh, height), height, "oriented-source-aspect-from-height"), default))
+
+
 def _request(value,replacement):
     if isinstance(value,list):return [_request(child,replacement) for child in value]
     if not isinstance(value,dict) or value.get("op")=="const":return value
@@ -152,6 +185,10 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
         return ceildiv(maximum(C(1),Z("sub",value,C(overlap))),C(sy))
     def admitted_extent(w,h):
         return Both(Q("gt",w,C(0)),Q("gt",h,C(0)),Q("le",Z("mul",w,h),C(p["maximumPixels"])))
+    def admitted_canvas(w,h):
+        return Both(admitted_extent(w,h),Q("le",Z("mul",grid_width(w),grid_height(h)),C(p["maximumTiles"])))
+    define("reconstructionCanvas",["sourceWidth","sourceHeight","requestedWidth","requestedHeight"],
+        _reconstruction_canvas((preferred_width,preferred_height),admitted_canvas))
     initialize=L([("request",V("request")),
         ("protectionAdmission",Require(Q("eq",G(V("request"),"/nativeProtection",C(None)),C(None)),C(True),
             "high-resolution-protection-must-use-nativeEdit-protected-rectangles")),
@@ -170,11 +207,15 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
             ("sourceSize",Require(Q("le",G(V("info"),"/size"),C(plan["maximum_source_bytes"])),G(V("info"),"/size"),"exact-high-resolution-original-source-grant")),
             ("decoded",condition(codec_for(G(V("info"),"/mime")),C(None)))],
             R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),pixels=G(V("decoded"),"/pixels"))))),
-        ("width",resolved_axis("width",preferred_width)),("height",resolved_axis("height",preferred_height)),
-        ("extent",Require(admitted_extent(V("width"),V("height")),C(True),"actual-high-resolution-output-pixel-grant")),
-        ("edit",T(Q("eq",V("edit"),C(None)),C(None),Merge(C({"regions":[],"protected":[],"maskRuns":[],"protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":None}),V("edit")))),
         ("referenceMode",G(V("request"),"/nativeReferenceMode",C("reconstruction"))),
         ("referenceAdmission",Require(Either(Q("eq",V("referenceMode"),C("reconstruction")),Q("eq",V("referenceMode"),C("creative-reference"))),C(True),"actual-native-reference-mode")),
+        ("sourceCanvas",T(Both(Q("ne",V("source"),C(None)),Q("eq",V("edit"),C(None)),Q("eq",V("referenceMode"),C("reconstruction"))),
+            call("reconstructionCanvas",G(V("source"),"/native/width"),G(V("source"),"/native/height"),
+                G(V("request"),"/width",C(None)),G(V("request"),"/height",C(None))),C(None))),
+        ("width",T(Q("eq",V("sourceCanvas"),C(None)),resolved_axis("width",preferred_width),G(V("sourceCanvas"),"/width"))),
+        ("height",T(Q("eq",V("sourceCanvas"),C(None)),resolved_axis("height",preferred_height),G(V("sourceCanvas"),"/height"))),
+        ("extent",Require(admitted_extent(V("width"),V("height")),C(True),"actual-high-resolution-output-pixel-grant")),
+        ("edit",T(Q("eq",V("edit"),C(None)),C(None),Merge(C({"regions":[],"protected":[],"maskRuns":[],"protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":None}),V("edit")))),
         ("editAdmission",T(Q("eq",V("edit"),C(None)),C(True),
             Require(Both(Q("eq",G(V("edit"),"/schema"),C("asterion.image-region-correction/1")),
                 Either(Both(Q("eq",G(V("edit"),"/localization"),C("explicit")),
@@ -210,7 +251,8 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
         ("compositionSignature",{"op":"image.compositionSignature","tensor":G(invoke("codec",R(latent=V("overview"))),"/outputs/media")}
             if plan.get("retain_composition_signature") else C(None))],
         R(schema=C("asterion.high-resolution-state/1"),width=V("width"),height=V("height"),columns=V("columns"),rows=V("rows"),count=V("tiles"),index=C(0),
-            encoded=V("encoded"),condition=V("condition"),knowledge=V("knowledge"),overview=V("overview"),compositionSignature=V("compositionSignature"),source=V("source"),referenceMode=V("referenceMode"),edit=V("edit"),editSource=C(None),tiles=C([]),artifacts=C([])))
+            encoded=V("encoded"),condition=V("condition"),knowledge=V("knowledge"),overview=V("overview"),compositionSignature=V("compositionSignature"),source=V("source"),referenceMode=V("referenceMode"),edit=V("edit"),editSource=C(None),
+            sourceCanvasPolicy=G(V("sourceCanvas"),"/policy",C(None)),tiles=C([]),artifacts=C([])))
     define("initialize",["request"],initialize)
     # Sample the retained global latent in absolute output coordinates using
     # one bounded numerical traversal rather than copying the tensor per scalar.
@@ -311,6 +353,10 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
         construction=R(schema=C("asterion.retained-tiled-visual-construction/1"),profile=C(profile),revision=G(request,"/revision"),
             scope=V("scope"),overview=G(state,"/overview"),compositionSignature=G(state,"/compositionSignature",C(None)),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),sourceTraversal=C("bounded-horizontal-band-per-stage"),maximumSourceTilesPerStage=C(p["maximumSourceTilesPerStage"]),
             overlap=C(overlap),referenceMode=G(state,"/referenceMode"),editSelection=G(state,"/edit",C(None)),editSourceMetadata=G(state,"/editSource",C(None)),globalNativeConditioning=G(state,"/condition/retained"),knowledgeCooperation=G(state,"/knowledge/retained"),exportVerification=G(V("png"),"/metadata"),
+            reconstructionCanvas=T(Q("eq",G(state,"/sourceCanvasPolicy",C(None)),C(None)),C(None),
+                R(originalOrientedExtent=List(G(state,"/source/native/width"),G(state,"/source/native/height")),
+                    outputExtent=List(G(state,"/width"),G(state,"/height")),policy=G(state,"/sourceCanvasPolicy"),
+                    generatedDetailAuthority=C("learned-reconstruction-not-observed-source-detail"))),
             acquisition=C(plan["acquisition"]),monolithicInferenceEquivalenceAsserted=C(False),independentHighResolutionIdentityAndArtisticAcceptance=C("pending")),
         encoded=V("png"),format_="png",medium="media:image")
     finish=L([("blocks",blocks),("png",invoke("tiles_export",R(media=R(schema=C("asterion.image-tiles/1"),extent=List(G(state,"/width"),G(state,"/height")),

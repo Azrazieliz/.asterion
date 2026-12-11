@@ -371,6 +371,16 @@ pub(super) fn stage_window_release(state:&mut Value,previous:&str)->Result<()> {
     Ok(())
 }
 
+// A signed index is shared across jobs, including its exact source namespace.
+// The live dependency registry has one path per namespace. Do not let a
+// different job replace that path while the first capture is still registered.
+fn admit_nexus_capture_path(registered:Option<&std::path::Path>,target:&std::path::Path)->Result<()> {
+    if registered.is_some_and(|path|path!=target){
+        return Err("E_CONFLICT: original namespace is still live in another acquisition job; use an isolated native session".into());
+    }
+    Ok(())
+}
+
 /// A durable cleanup row may retire only its own recorded private capture,
 /// never a canonical or unrelated dependency with a reused transport handle.
 fn retiring_capture<'a>(key:&str,row:&'a Value)->Result<(&'a str,&'a str,NamespaceId)>{
@@ -495,7 +505,9 @@ impl NativeSession{
         let maximum=configuration["maximumOriginalCacheBytes"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: explicit bounded active-source cache grant")?;
         let maximum_work=configuration["maximumOriginalReadWork"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: finite actual original read-work allowance")?;
         let identity=&required["nativeIdentity"];let namespace=NamespaceId::from_str(operative::field(identity,"namespace")?)?;let object=SemanticId::from_str(operative::field(identity,"object")?)?;let metadata=SemanticId::from_str(operative::field(identity,"metadata")?)?;
-        let path=work.root.join(format!("source-{namespace}.asterion"));let bytes=required["pin"]["originalBytes"].as_u64().ok_or("E_TYPE: exact original byte extent")?;
+        let path=work.root.join(format!("source-{namespace}.asterion"));
+        admit_nexus_capture_path(self.dependency_paths.get(&namespace.to_string()).map(|registered|registered.as_path()),&path)?;
+        let bytes=required["pin"]["originalBytes"].as_u64().ok_or("E_TYPE: exact original byte extent")?;
         if bytes>maximum{return Err("E_RESOURCE_EXHAUSTED: original source exceeds the current explicit cache grant".into());}
         let mut current=0u64;for entry in std::fs::read_dir(&work.root)?{b.charge(1,0)?;let entry=entry?;let name=entry.file_name();if name.to_string_lossy().starts_with("source-"){if !entry.file_type()?.is_file(){return Err("E_PERMISSION: original cache contains a special file".into());}current=current.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: source cache residency")?;}}
         let available=if path.exists(){std::fs::metadata(&path)?.len()}else{let remaining=maximum.checked_sub(current).filter(|v|*v>bytes).ok_or("E_RESOURCE_EXHAUSTED: current captured sources and next source cannot coexist in the granted cache")?;
@@ -612,6 +624,15 @@ mod future_source_and_recovery_cases{
         assert_eq!(corpora["colour"],"authorised-stills");assert_eq!(corpora["depth"],"authorised-stills");
         let checkpoint=json!({"step":2,"cursors":{"colour":4,"depth":8}});
         assert_eq!(expected_window(&recipe,&checkpoint,&counts).unwrap(),vec![("colour".into(),4),("depth".into(),8)]);
+    }
+    #[test]fn shared_index_original_cannot_retarget_another_jobs_live_registry(){
+        let first=std::path::Path::new("one/source-shared.asterion");
+        let other=std::path::Path::new("two/source-shared.asterion");
+        assert!(admit_nexus_capture_path(None,first).is_ok());
+        assert!(admit_nexus_capture_path(Some(first),first).is_ok());
+        assert!(admit_nexus_capture_path(Some(first),other).unwrap_err().to_string().contains("isolated native session"));
+        // The second job may bind after cleanup or with a separate registry.
+        assert!(admit_nexus_capture_path(None,other).is_ok());
     }
     #[test]fn adjacent_window_reuses_only_exact_live_originals_under_a_repeated_occurrence(){
         let one=json!({"pin":{"originalSha256":"aa"},"nativeIdentity":{"namespace":"one"},

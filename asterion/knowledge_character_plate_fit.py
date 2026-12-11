@@ -643,8 +643,63 @@ def plate_assembly_functions():
     are untouched; repair/promotion from a different authority is a separate
     transaction, not a way to replace authorized native media.
     """
+    from .knowledge_providers import Obj
+    from .owned.construction_native import kind_is
+    from .owned.production_native import scoped_request
+    from .owned.resolver_native import const, get
+
     functions = compile_plate_fit(None)["functions"]
     define = lambda name, args, body: functions.update({"plate."+name: {"parameters": args, "body": body}})
+    request, policy, evidence, root, row = map(V, ("request","policy","evidence","rasterRoot","item"))
+    selected = V("rasterRoots")
+    row_pin = G(row,"/native/nativeResource/source",C(None))
+    row_descriptor = G(row,"/native/nativeResource/descriptor",C({}))
+    exact_png = Both(Q("eq",G(row,"/root"),root),Q("eq",G(row,"/sha256",C(None)),root),
+        Q("eq",G(row,"/mime",C(None)),C("image/png")),Q("ne",row_pin,C(None)),
+        Q("eq",row_pin,G(row,"/source",C(None))),Q("eq",G(row_descriptor,"/sha256",C(None)),root),
+        Q("eq",G(row_descriptor,"/mime",C(None)),C("image/png")),
+        kind_is(G(row_descriptor,"/size",C(None)),"integer"),Q("gt",G(row_descriptor,"/size",C(0)),C(0)),
+        Q("eq",G(row_descriptor,"/size",C(None)),G(row,"/bytes",C(None))))
+    select_original = L([
+        ("matches",Filter(evidence,exact_png)),
+        ("original",At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),
+            "exact-admitted-original-Character-raster-evidence"),C(0))),
+    ],R(root=root,handle=G(V("original"),"/native/nativeResource/source"),
+        size=G(V("original"),"/native/nativeResource/descriptor/size")))
+    pinned = Map(selected,select_original,"rasterRoot")
+    define("raster-evidence-plan",["request","policy","evidence"],L([
+        ("rasterRoots",Require(kind_is(G(request,"/rasterEvidenceRoots"),"array"),
+            G(request,"/rasterEvidenceRoots"),"exact-Character-raster-root-list")),
+        ("scope",Require(Both(Q("gt",Len(selected),C(0)),Q("eq",Len(selected),Len({"op":"unique","value":selected})),
+            Q("le",Len(selected),G(policy,"/maximumRasterSources")),
+            Q("eq",G(request,"/rasterEvidence",C(None)),C(None)),
+            Q("eq",Len(Filter(selected,Q("in",V("item"),G(policy,"/evidence")))),Len(selected))),
+            C(True),"bounded-Character-raster-roster-from-signed-policy")),
+        ("rasterPlan",pinned),
+    ],Require(Q("le",Fold(V("rasterPlan"),C(0),Z("add",V("acc"),G(row,"/size"))),
+        G(policy,"/maximumRasterBytes")),V("rasterPlan"),"aggregate-original-Character-raster-bytes-before-reads")))
+
+    plan_row, handle = V("rasterPlanRow"), V("handle")
+    observed_original = L([
+        ("handle",G(plan_row,"/handle")),
+        ("description",{"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),
+            id=get(handle,"/object"))}),
+        ("matched",Require(Both(Q("eq",G(V("description"),"/info/sha256"),G(plan_row,"/root")),
+            Q("eq",G(V("description"),"/info/size"),G(plan_row,"/size")),
+            Q("eq",G(V("description"),"/info/mime"),C("image/png"))),C(True),
+            "unchanged-enrolled-original-Character-raster")),
+        ("read",Call("resource.read-identified-original",handle,G(plan_row,"/size"),V("description"))),
+    ],R(root=G(plan_row,"/root"),bytes=G(V("read"),"/bytes"),pin=G(V("read"),"/resourcePin")))
+    open_originals = L([
+        ("rasterPlan",Call("plate.raster-evidence-plan",request,policy,evidence)),
+        ("rasterOriginals",Map(V("rasterPlan"),observed_original,"rasterPlanRow")),
+    ],R(request=Merge(request,R(rasterEvidence=Obj(Map(V("rasterOriginals"),
+        List(G(row,"/root"),G(row,"/bytes")))))),
+        sourcePins=Map(V("rasterOriginals"),G(row,"/pin"))))
+    define("bind-original-rasters",["request","policy","evidence"],
+        T(Q("eq",G(request,"/rasterEvidenceRoots",C(None)),C(None)),
+            R(request=request,sourcePins=C([])),open_originals))
+
     belongs = Filter(V("work"),Q("eq",G(V("item"),"/object"),G(V("object"),"/id")))
     role_ids = Concat(G(V("content"),"/character.canonical",C([])),
         G(V("content"),"/character.clinical",C([])),G(V("content"),"/character.details",C([])))
@@ -658,19 +713,21 @@ def plate_assembly_functions():
             Q("eq",Len(G(V("payload"),"/paths",C([]))),C(0)),
             Q("eq",Len(G(V("payload"),"/layers",C([]))),C(0))),C(True),"initial-plate-fit-cannot-overwrite-independent-content")),
         ("request",G(At(V("matches"),C(0)),"/request")),
-        ("fit",Call("plate.fit",V("request"),V("policy"))),
+        ("originals",Call("plate.bind-original-rasters",V("request"),V("policy"),V("evidence"))),
+        ("fit",Call("plate.fit",G(V("originals"),"/request"),V("policy"))),
         ("actual",Require(Q("ne",G(V("fit"),"/representation"),C(None)),
             G(V("fit"),"/representation"),"unresolved-native-plate-construction")),
     ],Merge(V("object"),R(payload=Merge(V("payload"),V("actual"),R(independentPlateFit=R(
         diagnostics=G(V("fit"),"/diagnostics"),regionObservations=G(V("fit"),"/regionObservations"),
+        admittedOriginalRasterPins=G(V("originals"),"/sourcePins"),
         scope=C("independent-planar-evidence"),canonicalWrite=C(False)))))))
-    define("materialize-object",["object","work","plateIds","policy"],L([("matches",belongs)],
+    define("materialize-object",["object","work","plateIds","policy","evidence"],L([("matches",belongs)],
         Require(Q("le",Len(V("matches")),C(1)),T(Q("eq",Len(V("matches")),C(1)),patch,V("object")),
             "native-plate-construction-object-scope")))
     all_objects = Map(V("objects"),G(V("item"),"/id"))
     invalid_work = Filter(V("work"),{"op":"not","value":Both(Q("in",G(V("item"),"/object"),V("plateIds")),
         Q("in",G(V("item"),"/object"),V("objectIds")))})
-    define("materialize",["objects","content","data","roots"],L([
+    define("materialize",["objects","content","data","roots","evidence"],L([
         ("work",G(V("data"),"/character/nativePlateRequests",C([]))),
         ("acquisition",G(V("data"),"/character/nativePlateAcquisition",C({}))),
     ],T(Q("eq",Len(V("work")),C(0)),V("objects"),L([
@@ -679,5 +736,5 @@ def plate_assembly_functions():
             Q("le",Len(V("work")),Len(V("plateIds"))),
             Q("eq",Len(Filter(G(V("acquisition"),"/evidence"),Q("in",V("item"),V("roots")))),
                   Len(G(V("acquisition"),"/evidence")))),C(True),"native-plate-acquisition-evidence-and-targets")),
-    ],Map(V("objects"),Call("plate.materialize-object",V("item"),V("work"),V("plateIds"),V("acquisition")))))))
+    ],Map(V("objects"),Call("plate.materialize-object",V("item"),V("work"),V("plateIds"),V("acquisition"),V("evidence")))))))
     return functions

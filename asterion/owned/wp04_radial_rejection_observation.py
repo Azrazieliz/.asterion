@@ -4,6 +4,7 @@ from fractions import Fraction
 
 from .contracts import OwnedFault, canonical, digest
 from .conformance import reserved
+from .native_evaluation import observed_fingerprint
 from .native_experiments import exact_pointer
 from .wp04_depth_observation import number
 
@@ -33,7 +34,7 @@ def observe_d09_radial_rejection(execution,truth,budget):
     maximum=truth["maximumRequestBytes"]
     request=truth["acceptedRequest"]
     if (type(maximum) is not int or not 1<=maximum<=8<<20 or not isinstance(request,dict)
-            or request.get("method") not in {"nativeInvoke","derivativeInvoke","derivativeAction","nativeTask"}):
+            or request.get("method") not in {"nativeInvoke","derivativeInvoke","derivativeAction","nativeTask","derivativeTask"}):
         _fail("a bounded source request to the actual constructor is required")
     pointers=[truth[name] for name in ("probedRadiusPointer","fixedShaftRadiusPointer","fixedClearancePointer")]
     if (any(not isinstance(p,str) or not p.startswith("/") or len(p)>1024 for p in pointers)
@@ -52,18 +53,30 @@ def observe_d09_radial_rejection(execution,truth,budget):
         _replace_pointer(adverse,pointers[0],.012)
         if number(exact_pointer(adverse,pointers[0]))-radii[1]>=radii[2]:
             _fail("the prospective single-field edit does not independently violate clearance")
-        pos=execution.get("steps",{}).get("construct",{}).get("observation",{})
-        neg=execution.get("steps",{}).get("adverse",{}).get("observation",{})
-        result=execution.get("steps",{}).get("adverse",{}).get("result",{})
+        steps=execution.get("steps",{})
+        accepted=steps.get("construct",{})
+        rejected=steps.get("adverse",{})
+        pos,neg=accepted.get("observation",{}),rejected.get("observation",{})
+        pos_result,result=accepted.get("result"),rejected.get("result",{})
         source=execution.get("files",{}).get("surface",{})
-        if (pos.get("requestDigest")!=digest(request) or neg.get("requestDigest")!=digest(adverse)
-                or pos.get("operation")!=request["method"] or neg.get("nativeRequestMethod")!=request["method"]
-                or neg.get("actualNativeDispatch") is not True or neg.get("expectedFailureObserved") is not True
+        if (source.get("profile")!="E03" or not source.get("namespace") or not source.get("revision")
+                or any(row.get("actualNativeDispatch") is not True
+                       or row.get("nativeRequestMethod")!=request["method"]
+                       or row.get("sourceNamespace")!=source["namespace"]
+                       or row.get("sourceRevision")!=source["revision"] for row in (pos,neg))):
+            _fail("both cases require actual native dispatch from the same exact E03 source revision")
+        if (pos.get("requestDigest")!=digest(request) or pos.get("operation")!=request["method"]
+                or pos.get("nativeOperation")!=request.get("operation") or pos.get("expectedFailureObserved") is True
+                or not isinstance(pos_result,dict) or pos_result.get("actualError") is not None):
+            _fail("the accepted comparison needs the exact successful native construction")
+        accepted_digest=observed_fingerprint(pos_result,budget)
+        if pos.get("resultDigest")!=accepted_digest:
+            _fail("the retained accepted result differs from the actual native dispatch")
+        if (neg.get("requestDigest")!=digest(adverse) or neg.get("expectedFailureObserved") is not True
                 or neg.get("actualCode")!="E_EVIDENCE" or result.get("actualError")!="E_EVIDENCE"
-                or neg.get("sourceNamespace")!=source.get("namespace") or neg.get("sourceRevision")!=source.get("revision")
-                or not source.get("namespace") or not source.get("revision")
                 or "radial clearance" not in str(result.get("message","")).casefold()):
             _fail("actual native rejection did not execute the exact single-field under-clearance intervention")
     return {"actualAcceptedRadiusMetres":float(radii[0]),"actualAdverseRadiusMetres":.012,
+            "actualAcceptedResultSha256":accepted_digest,
             "actualPreservedShaftRadiusMetres":float(radii[1]),"actualFixedMinimumClearanceMetres":float(radii[2]),
             "actualRejectedBeforeExport":True}

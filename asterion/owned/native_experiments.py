@@ -579,7 +579,8 @@ class NativeExperimentSession:
                 "wallNanoseconds": elapsed, "nativeReceipt": receipt, "nativeBudget": observed,
                 "workAccounting": accounting, "outputAccounting": output_accounting,
                 "replyBytes": reply_bytes, "chargedOutputBytes": output}
-            if method in {"nativeInvoke", "nativeRefinementComparison"}:
+            if method in {"nativeInvoke", "nativeRefinementComparison", "derivativeInvoke",
+                          "nativeTask", "derivativeTask", "derivativeAction"}:
                 # Positive proof belongs to the actual host dispatch, not to
                 # the producer result. Expected-error evidence is recorded by
                 # the separate exception path and cannot impersonate success.

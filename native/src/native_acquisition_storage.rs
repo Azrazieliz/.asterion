@@ -162,26 +162,48 @@ impl Storage{
     /// this capability's lifetime. Only signed previous checkpoint spans enter
     /// the initial read set; all other readable spans are created by this call.
     pub(super) fn open(root:&Path,maximum:u64,checkpoint:Option<&Value>,b:&mut Budget<'_>)->Result<Self>{
-        let mut used=0u64;let mut files=0u64;
-        for entry in std::fs::read_dir(root)?{
-            b.charge(1,0)?;files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: bounded learning-work file index".into());}
-            let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected acquisition work entry".into());}
-            // The caller holds Work's exclusive lock. This namespace is
-            // never published in a signed state. A killed process may leave
-            // scratch behind; canonical spans and old signed states stay intact.
-            let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning-work file name")?;
-            if let Some(sha)=name.strip_prefix("acquisition-scratch-").or_else(||name.strip_prefix("acquisition-stage-")){
-                if Digest::from_str(sha)?.to_string()!=sha{return Err("E_INTEGRITY: scratch content identity".into());}
-                std::fs::remove_file(entry.path())?;files-=1;continue;
-            }
-            // The exclusive learning-work lock also protects disposable
-            // mutable adjoints. They never enter a signed checkpoint.
-            if let Some(id)=name.strip_prefix("acquisition-adjoint-"){
-                if id.len()!=24||!id.bytes().all(|v|v.is_ascii_alphanumeric()){return Err("E_INTEGRITY: private adjoint scratch name".into());}
-                std::fs::remove_file(entry.path())?;files-=1;continue;
-            }
-            used=used.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: retained acquisition storage")?;
+        Self::open_with_retention(root,maximum,checkpoint,None,b)
+    }
+    pub(super) fn open_with_retention(root:&Path,maximum:u64,checkpoint:Option<&Value>,
+        history:Option<super::learning_cycle::VerifiedHistory<'_>>,b:&mut Budget<'_>)->Result<Self>{
+        if history.as_ref().is_some_and(|verified|verified.root()!=root){
+            return Err("E_PERMISSION: verified numerical retention belongs to another journal".into());
         }
+        let scanned=(||->Result<u64>{
+            let mut used=0u64;let mut files=0u64;
+            for entry in std::fs::read_dir(root)?{
+                if history.is_some(){b.branch()?;}else{b.charge(1,0)?;}files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: bounded learning-work file index".into());}
+                let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected acquisition work entry".into());}
+                // The caller holds Work's exclusive lock. This namespace is
+                // never published in a signed state. A killed process may leave
+                // scratch behind; canonical spans and old signed states stay intact.
+                let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning-work file name")?;
+                if let Some(history)=history.as_ref(){
+                    if let Some(sha)=name.strip_prefix("acquisition-span-"){
+                        if Digest::from_str(sha)?.to_string()!=sha{return Err("E_INTEGRITY: historical span name".into());}
+                        if !history.protects(sha){std::fs::remove_file(entry.path())?;files-=1;continue;}
+                    }
+                }
+                if let Some(sha)=name.strip_prefix("acquisition-scratch-").or_else(||name.strip_prefix("acquisition-stage-")){
+                    if Digest::from_str(sha)?.to_string()!=sha{return Err("E_INTEGRITY: scratch content identity".into());}
+                    std::fs::remove_file(entry.path())?;files-=1;continue;
+                }
+                // The exclusive learning-work lock also protects disposable
+                // mutable adjoints. They never enter a signed checkpoint.
+                if let Some(id)=name.strip_prefix("acquisition-adjoint-"){
+                    if id.len()!=24||!id.bytes().all(|v|v.is_ascii_alphanumeric()){return Err("E_INTEGRITY: private adjoint scratch name".into());}
+                    std::fs::remove_file(entry.path())?;files-=1;continue;
+                }
+                used=used.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: retained acquisition storage")?;
+            }
+            Ok(used)
+        })();
+        // Keep the durability barrier of explicit numerical retirement,
+        // even on a partial cleanup error. Unprotected spans have no
+        // authority; all verified live roots remain untouched.
+        let synced=if history.is_some(){File::open(root).and_then(|directory|directory.sync_all())}else{Ok(())};
+        let used=scanned?;synced?;
+        drop(history);
         if used>maximum{return Err("E_RESOURCE_EXHAUSTED: actual learning work exceeds retained storage grant".into());}
         let mut references=BTreeMap::new();
         if let Some(checkpoint)=checkpoint{
