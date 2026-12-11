@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+  "sourceAnchor": "f1e7bd8b6189892f9d18f417b3b569eb1bf1fd62",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -4993,6 +4993,45 @@
           "asterion/owned/d20_weight_observation.py",
           "asterion/owned/native_experiments.py",
           "asterion/owned/full_product_validation.py"
+        ]
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1537": {
+    "sourceAnchor": "f1e7bd8b6189892f9d18f417b3b569eb1bf1fd62",
+    "baseline": "3e9818ee27cc74ebf8ac3113f58b450cf3933700",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Two changed Python source files were parsed without imports or execution. Exact Rust anchors and public field signatures checked by readback. No compilation, build, authored tests, or product operations ran.",
+    "partial": {
+      "requirements": 82,
+      "architectureDecisions": 74,
+      "annexA": 76
+    },
+    "entries": [
+      {
+        "scope": "ASRC-012",
+        "outcome": "The limited initial matched experiment now binds and byte-verifies the independently preserved genuine first file under a separate initialBenchmarkBaseline grant. Current producer samples supply only consented episodes from an operative-equivalent memory revision. Actual before/after executions and reviewer targets bind the true first revision and raw file digest; experiment promotion remains forbidden.",
+        "limit": "No baseline files, paired actual outputs, fitted revision or learning result has been produced; owner grants and later execution remain distinct.",
+        "source": [
+          "native/src/native_creator.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_learning_observation.rs",
+          "native/src/native_evolution.rs"
+        ]
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "D18 signed release policy requires independently enrolled paired quality, completion, precise contact and speed measures rather than speed with only exact geometry points. Normal acceptance compares each actually invoked affected old and repaired source on the same frozen original, independent group and stratum, matching authored dynamics, original portable source shape, seed and instrument pins.",
+        "limit": "D18 exact original D17 learned operator still needs a same-file independently replayed wrapper of the same low-level signed projector. No actual selective cache invalidation cutover is independently bound; cache ownership must remain scoped. D20 search embedding and any applicable hardware compilation witness also remain open. No empirical acceptance was run.",
+        "source": [
+          "native/src/native_learning_observation.rs",
+          "asterion/owned/d18_paired_impact.py",
+          "asterion/owned/d18_impact_gate.py"
         ]
       }
     ]

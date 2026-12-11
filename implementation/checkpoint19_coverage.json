@@ -3194,6 +3194,17 @@
         "source": [
           "asterion/owned/initial_seed.py"
         ]
+      },
+      "connectedSourceCorrections20261211_1537": {
+        "sourceAnchor": "f1e7bd8b6189892f9d18f417b3b569eb1bf1fd62",
+        "outcome": "The initial bounded actual matched comparison freezes the exact original first file separate from current training episodes and always remains nonpromoting.",
+        "remaining": "Actual first file cohort, independently held inputs, acquired competence and owner-approved measurement remain outside this source-only run.",
+        "source": [
+          "native/src/native_creator.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_learning_observation.rs",
+          "native/src/native_evolution.rs"
+        ]
       }
     },
     {
@@ -8316,6 +8327,16 @@
           "asterion/owned/d20_weight_observation.py",
           "asterion/owned/native_experiments.py",
           "asterion/owned/full_product_validation.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1537": {
+        "sourceAnchor": "f1e7bd8b6189892f9d18f417b3b569eb1bf1fd62",
+        "outcome": "Exact matched original and new native workloads with independent quality, completion, contact and separate timing requirements are required before protected cutover can qualify.",
+        "remaining": "The same actual D17 retained learned program→old and repaired low-level projector linkage and selectively invalidated dependent caches remain genuine source omissions.",
+        "source": [
+          "native/src/native_learning_observation.rs",
+          "asterion/owned/d18_paired_impact.py",
+          "asterion/owned/d18_impact_gate.py"
         ]
       }
     },
@@ -22427,6 +22448,16 @@
         "annexA": 76
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1537": {
+      "sourceAnchor": "f1e7bd8b6189892f9d18f417b3b569eb1bf1fd62",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 74,
+        "annexA": 76
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
   "last_remote_preservation": {
@@ -23450,6 +23481,16 @@
     },
     "connectedSourceCorrections20261211_1532": {
       "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 74,
+        "annexA": 76
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1537": {
+      "sourceAnchor": "f1e7bd8b6189892f9d18f417b3b569eb1bf1fd62",
       "sourceComplete": false,
       "partial": {
         "requirements": 82,
