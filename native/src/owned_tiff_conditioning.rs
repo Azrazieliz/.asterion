@@ -9,6 +9,7 @@ use flate2::{Decompress,FlushDecompress,Status};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 const SCRATCH:u64=512<<10;
+const ROW_QUANTUM:usize=8192;
 fn add(a:usize,z:usize)->Result<usize>{a.checked_add(z).ok_or_else(||"E_LIMIT: TIFF offset".into())}
 fn mul(a:usize,z:usize)->Result<usize>{a.checked_mul(z).ok_or_else(||"E_LIMIT: TIFF extent".into())}
 fn read(s:&mut impl ImageByteSource,at:usize,out:&mut[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -143,14 +144,27 @@ impl Header{
             p[i]=if p[3]==0{0}else{((u32::from(p[i])*65535+u32::from(p[3])/2)/u32::from(p[3]))as u16};}}}
         Ok(p)
     }
-    fn predict(&self,row:&mut[u8])->Result<()>{
+    fn predict(&self,row:&mut[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
         if self.predictor!=2{return Ok(());}
-        let stride=self.samples/self.planes;
-        if self.bits==8{for i in stride..row.len(){row[i]=row[i].wrapping_add(row[i-stride]);}}
-        else{let stride=mul(stride,2)?;for i in (stride..row.len()).step_by(2){
-            let v=self.d.e.u16(&row[i..i+2])?.wrapping_add(self.d.e.u16(&row[i-stride..i-stride+2])?);
-            let bytes=if self.d.e.0{v.to_le_bytes()}else{v.to_be_bytes()};row[i..i+2].copy_from_slice(&bytes);
-        }}Ok(())
+        let sample_bytes=if self.bits==8{1}else{2};
+        let stride=mul(self.samples/self.planes,sample_bytes)?;
+        if row.len()%sample_bytes!=0{return Err("E_INTEGRITY: TIFF predictor sample alignment".into());}
+        // Continue across each boundary using the already decoded preceding
+        // samples. The numerical reservation also checks cancellation before
+        // another bounded part of a wide row is transformed.
+        for start in (stride..row.len()).step_by(ROW_QUANTUM){
+            let end=start.saturating_add(ROW_QUANTUM).min(row.len());
+            b.charge(u64::try_from(end-start)?.checked_mul(2).ok_or("E_LIMIT: TIFF predictor work")?,c)?;
+            if sample_bytes==1{
+                for i in start..end{row[i]=row[i].wrapping_add(row[i-stride]);}
+            }else{
+                for i in (start..end).step_by(2){
+                    let v=self.d.e.u16(&row[i..i+2])?.wrapping_add(self.d.e.u16(&row[i-stride..i-stride+2])?);
+                    let bytes=if self.d.e.0{v.to_le_bytes()}else{v.to_be_bytes()};row[i..i+2].copy_from_slice(&bytes);
+                }
+            }
+        }
+        Ok(())
     }
 }
 struct Block{at:usize,end:usize,buf:[u8;8192],pos:usize,used:usize}
@@ -196,11 +210,32 @@ impl Lzw{
         }
     }
 }
+fn inflate_step(z:&mut Decompress,r:&mut Block,s:&mut impl ImageByteSource,out:&mut[u8],
+    b:&mut Budget,c:&AtomicBool)->Result<(Status,usize,usize)>{
+    if out.is_empty()||out.len()>ROW_QUANTUM{return Err("E_INVARIANT: bounded TIFF Deflate output span".into());}
+    b.charge(0,c)?;
+    let input=r.available(s,b,c)?;
+    let admitted=u64::try_from(input.len())?.checked_mul(8).and_then(|n|n.checked_add((out.len() as u64)*4+1))
+        .ok_or("E_LIMIT: bounded TIFF Deflate work")?;
+    b.charge(admitted,c)?;
+    let before=(z.total_in(),z.total_out());
+    // On codec failure keep the submitted upper bound; successful calls
+    // reconcile exact observed consumption even if cancellation arrives.
+    let status=z.decompress(input,out,FlushDecompress::None)?;
+    let consumed=usize::try_from(z.total_in()-before.0)?;let made=usize::try_from(z.total_out()-before.1)?;
+    if consumed>input.len()||made>out.len(){return Err("E_INTEGRITY: TIFF Deflate exceeded admitted span".into());}
+    b.settle_admitted_work(admitted,u64::try_from(consumed)?*8+u64::try_from(made)?*4+1)?;
+    r.pos=add(r.pos,consumed)?;
+    b.charge(0,c)?;
+    Ok((status,consumed,made))
+}
 enum Decoder{Raw,Pack{left:usize,value:Option<u8>},Lzw(Box<Lzw>),Deflate{z:Decompress,ended:bool}}
 impl Decoder{
     fn new(kind:usize)->Self{match kind{1=>Self::Raw,32773=>Self::Pack{left:0,value:None},5=>Self::Lzw(Box::new(Lzw::new())),_=>Self::Deflate{z:Decompress::new(true),ended:false}}}
     fn row(&mut self,r:&mut Block,s:&mut impl ImageByteSource,out:&mut[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
-        b.charge(u64::try_from(out.len())?.checked_mul(4).ok_or("E_LIMIT: TIFF row decode")?,c)?;
+        if !matches!(&*self,Self::Deflate{..}){
+            b.charge(u64::try_from(out.len())?.checked_mul(4).ok_or("E_LIMIT: TIFF row decode")?,c)?;
+        }
         match self{
             Self::Raw=>{let mut at=0;while at<out.len(){let data=r.available(s,b,c)?;if data.is_empty(){return Err("E_TRUNCATED: TIFF raw row".into());}
                 let n=data.len().min(out.len()-at);out[at..at+n].copy_from_slice(&data[..n]);r.pos+=n;at+=n;}},
@@ -210,9 +245,9 @@ impl Decoder{
                 if *left!=0{return Err("E_INTEGRITY: TIFF PackBits packet crosses row".into());}},
             Self::Lzw(z)=>{for v in out{*v=z.byte(r,s,b,c)?.ok_or("E_TRUNCATED: TIFF LZW row")?;}},
             Self::Deflate{z,ended}=>{let mut at=0;while at<out.len(){if *ended{return Err("E_TRUNCATED: TIFF Deflate row".into());}
-                let input=r.available(s,b,c)?;let before=(z.total_in(),z.total_out());let status=z.decompress(input,&mut out[at..],FlushDecompress::None)?;
-                let consumed=usize::try_from(z.total_in()-before.0)?;let made=usize::try_from(z.total_out()-before.1)?;
-                r.pos+=consumed;at+=made;*ended=status==Status::StreamEnd;b.charge(u64::try_from(consumed)?.checked_mul(8).ok_or("E_LIMIT: TIFF Deflate input")?,c)?;
+                let end=at.saturating_add(ROW_QUANTUM).min(out.len());
+                let (status,consumed,made)=inflate_step(z,r,s,&mut out[at..end],b,c)?;
+                at=add(at,made)?;*ended=status==Status::StreamEnd;
                 if consumed==0&&made==0{return Err("E_TRUNCATED: TIFF Deflate progress".into());}
             }}
         }Ok(())
@@ -224,9 +259,8 @@ impl Decoder{
                 while r.remaining()>0{b.charge(1,c)?;if r.byte(s,b,c)?!=128{return Err("E_INTEGRITY: TIFF PackBits trailing raster".into());}}},
             Self::Lzw(z)=>{if z.byte(r,s,b,c)?.is_some(){return Err("E_INTEGRITY: TIFF LZW excess raster".into());}},
             Self::Deflate{z,ended}=>{let mut extra=[0;1];while !*ended{
-                let input=r.available(s,b,c)?;let before=(z.total_in(),z.total_out());let status=z.decompress(input,&mut extra,FlushDecompress::None)?;
-                let consumed=usize::try_from(z.total_in()-before.0)?;r.pos+=consumed;b.charge(u64::try_from(consumed)?.checked_mul(8).ok_or("E_LIMIT: TIFF Deflate finish")?,c)?;
-                if z.total_out()!=before.1{return Err("E_INTEGRITY: TIFF Deflate excess raster".into());}
+                let (status,consumed,made)=inflate_step(z,r,s,&mut extra,b,c)?;
+                if made!=0{return Err("E_INTEGRITY: TIFF Deflate excess raster".into());}
                 *ended=status==Status::StreamEnd;if !*ended&&consumed==0{return Err("E_TRUNCATED: TIFF Deflate terminator".into());}
             }}
         }
@@ -270,7 +304,7 @@ fn rows(s:&mut impl ImageByteSource,h:&Header,footprint:[std::ops::Range<usize>;
             let height=if h.tiles{h.th}else{valid_height};
             for j in 0..height{
                 for ((block,decoder),row) in active.iter_mut().zip(rows.iter_mut()){
-                    decoder.row(block,s,row,b,c)?;h.predict(row)?;
+                    decoder.row(block,s,row,b,c)?;h.predict(row,b,c)?;
                 }
                 if j<valid_height{sink(y+j,x,valid_width,&rows,b,c)?;}
             }
@@ -379,6 +413,42 @@ pub(crate) fn decode_tiff_exact_tile(s:&mut impl ImageByteSource,max:usize,origi
         assert_eq!(b.live_bytes,32);b.release(32);
         assert!(decode_tiff_exact_tile(&mut SliceSource(&raw[..raw.len()-1]),4,[0,0],[2,2],&mut b,&cancel).is_err());
         assert_eq!(b.live_bytes,0);Ok(())
+    }
+    #[test]fn deflate_reconciles_real_work_across_wide_row_chunks_and_cancellation()->Result<()>{
+        use std::io::Write;
+        let cancel=AtomicBool::new(false);
+        let raw=vec![42u8;ROW_QUANTUM*3+17];
+        let mut writer=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
+        writer.write_all(&raw)?;let encoded=writer.finish()?;
+        let mut source=SliceSource(&encoded);let mut block=Block::new(0,encoded.len());
+        let mut b=Budget::new(1<<20,1_000_000);
+        let mut decoder=Decoder::new(8);let mut decoded=vec![0;raw.len()];
+        decoder.row(&mut block,&mut source,&mut decoded,&mut b,&cancel)?;
+        decoder.finish(&mut block,&mut source,&mut b,&cancel)?;
+        assert_eq!(decoded,raw);assert!(b.work>=raw.len() as u64*4+encoded.len() as u64*8);
+        let mut block=Block::new(0,encoded.len());let mut decoder=Decoder::new(8);
+        let prior=b.work;decoded.fill(0);
+        let cancellation=AtomicBool::new(true);
+        assert!(decoder.row(&mut block,&mut source,&mut decoded,&mut b,&cancellation).is_err());
+        assert_eq!(b.work,prior);assert!(decoded.iter().all(|&sample|sample==0));
+        Ok(())
+    }
+    #[test]fn wide_predictor_checks_work_before_mutating_next_part()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let raw=fixture(1,&[1,2,3,4],1);
+        let mut b=Budget::new(1<<20,1_000_000);
+        let mut header=Header::parse(&mut SliceSource(&raw),4,&mut b,&cancel)?;
+        header.predictor=2;
+        let mut row=vec![1u8;ROW_QUANTUM+2];
+        let mut b=Budget::new(1<<20,ROW_QUANTUM as u64*2);
+        assert!(header.predict(&mut row,&mut b,&cancel).is_err());
+        assert_eq!(row[ROW_QUANTUM-1],0); // Last nontrivial transformed code in first chunk.
+        assert_eq!(row[ROW_QUANTUM+1],1); // Next chunk was not admitted.
+        assert_eq!(b.work,ROW_QUANTUM as u64*2);
+        let cancel=AtomicBool::new(true);row.fill(1);
+        assert!(header.predict(&mut row,&mut b,&cancel).is_err());
+        assert!(row.iter().all(|&pixel|pixel==1));
+        Ok(())
     }
     #[test]fn raw_packbits_and_lzw_real_codes_and_orientation()->Result<()>{
         let cancel=AtomicBool::new(false);
