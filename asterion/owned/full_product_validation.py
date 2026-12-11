@@ -275,6 +275,7 @@ class FullProductValidation:
                 g11_created = g11_route(request, frozen)
                 from .g11_clean_writing import OUTPUT as G11_WRITING_OUTPUT, observe_retained as observe_clean_writing
                 from .g11_clean_voice import OUTPUT as G11_VOICE_OUTPUT, observe_retained as observe_clean_voice
+                from .g11_clean_sound import OUTPUT as G11_SOUND_OUTPUT, observe_retained as observe_clean_sound
                 process_trials = request.get("processTrials", {})
                 if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
@@ -685,8 +686,12 @@ class FullProductValidation:
                                 evidence_owner.claim(created_witness)
                                 decoded.records[G11_OUTPUT] = created_witness
                                 if "clean" in g11_created:
-                                    output_key, observe_clean = ((G11_VOICE_OUTPUT,observe_clean_voice) if "voice" in g11_created
-                                        else (G11_WRITING_OUTPUT,observe_clean_writing))
+                                    if "sound" in g11_created:
+                                        output_key,observe_clean=G11_SOUND_OUTPUT,observe_clean_sound
+                                    elif "voice" in g11_created:
+                                        output_key,observe_clean=G11_VOICE_OUTPUT,observe_clean_voice
+                                    else:
+                                        output_key,observe_clean=G11_WRITING_OUTPUT,observe_clean_writing
                                     if output_key in decoded.records:
                                         fail("invalid_observation", "An artifact cannot impersonate independently observed clean use")
                                     clean_witness=observe_clean(result,g11_created,budget)

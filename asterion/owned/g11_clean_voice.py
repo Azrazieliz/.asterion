@@ -84,24 +84,32 @@ def capture_voice(native, voice, runner, role, artifacts, source_pin):
                 or not frontier<=unit["startSample"]<unit["endSample"]<=frames):
             _fail("Actual E06 timed articulation escaped the native sample clock")
         frontier=unit["endSample"]
+    artifact=retain_wav(waveform,voice,runner,role,artifacts,source_pin)
+    return {**artifact,"sampleRate":rate,"sampleCount":frames,"transcript":transcript,"timedArticulation":units,
+            "speechQualityEstablished":False,"identityEstablished":False}
+
+
+def retain_wav(waveform, voice, runner, role, artifacts, source_pin, *, require_pcm24=False):
+    """Retain exact host-owned bytes and bind their actually executed source."""
     encoded=waveform.get("bytes")
     octets=encoded.get("nativeBytes") if isinstance(encoded,dict) else None
     maximum=min(voice["maximumAudioBytes"],runner.grant.output_bytes,runner.grant.read_bytes)
     identity=voice["wavArtifact"]
     if not isinstance(octets,list) or not 0<len(octets)<=maximum or identity in artifacts:
-        _fail("Ordinary speech WAV escaped its exact independent artifact grant")
+        _fail("Ordinary WAV escaped its exact independent artifact grant")
     runner.budget.charge(work=len(octets))
     if any(type(octet) is not int or not 0<=octet<=255 for octet in octets):
-        _fail("Malformed actual E06 conventional WAV byte stream")
+        _fail("Malformed actual conventional WAV byte stream")
     with reserved(runner.budget,len(octets)*2+4096):
         raw=bytes(octets)
         fingerprint=sha256(raw).hexdigest()
         if raw[:4]!=b"RIFF" or raw[8:12]!=b"WAVE" or fingerprint!=waveform.get("sha256"):
-            _fail("Actual captured E06 export is not the exact conventional WAV stream")
+            _fail("Actual captured export is not the exact conventional WAV stream")
+        if require_pcm24 and (raw[12:16]!=b"fmt " or len(raw)<36 or int.from_bytes(raw[34:36],"little")!=24):
+            _fail("Actual E05 mastered WAV is not in its declared conventional PCM24 profile")
         physical=runner._capture(raw,identity=identity,role=role,media_type=MIME)
         artifacts[identity]=replace(physical,namespace=source_pin[0],revision=source_pin[1])
-    return {"artifact":identity,"sha256":fingerprint,"bytes":len(octets),"sampleRate":rate,"sampleCount":frames,
-            "transcript":transcript,"timedArticulation":units,"speechQualityEstablished":False,"identityEstablished":False}
+    return {"artifact":identity,"sha256":fingerprint,"bytes":len(octets)}
 
 
 def observe_retained(outcome, route, budget):

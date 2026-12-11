@@ -1,8 +1,9 @@
 from copy import deepcopy
 import unittest
 
-from asterion.owned.contracts import OwnedFault
+from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.g11_created_trials import frozen_route
+from asterion.owned.g11_clean_sound import pcm_digest, score_clock
 
 
 class G11CreatedTrackSourceTest(unittest.TestCase):
@@ -81,3 +82,35 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
         steps[3]["voice"]["inputs"]["voiceIdentity"]={"namespace":"other"}
         with self.assertRaises(OwnedFault):
             frozen_route(request,frozen)
+
+    def test_exact_sound_probe_cannot_borrow_artist_or_replace_the_mastered_output_slot(self):
+        request, frozen = self.fixture()
+        steps=request["experiments"]["candidate"]["steps"]
+        steps[0]["request"]["request"]["derivative"]="E05"
+        frozen["profile"]="E05"
+        steps[3]={"id":"sound","file":"creator","kind":"g11CleanSound",
+            "created":{"observedStep":"package","pointer":""},
+            "sound":{"operation":"produce/acoustic","inputs":{"instruction":"Held-out wood crackle","soundMode":"acoustic"},
+                     "seed":17,"wavArtifact":"master","maximumAudioBytes":65536,"maximumFrames":8192,"maximumChannels":2}}
+        route=frozen_route(request,frozen)
+        self.assertEqual((route["clean"],route["sound"]["wavArtifact"]),("sound","master"))
+        steps[3]["sound"]["inputs"]["nativeScore"]={"namespace":"other"}
+        with self.assertRaises(OwnedFault):
+            frozen_route(request,frozen)
+
+    def test_independent_sound_clock_and_full_interleaved_signal(self):
+        budget=Budget(8 << 20, 1_000_000, 8 << 20)
+        time=lambda n,d:{"numerator":n,"denominator":d}
+        score={"sections":[{"id":"form","start":time(0,1),"duration":time(1,2)}],
+               "sources":[{"id":"wood"}],
+               "events":[{"id":"first","kind":"impact","source":"wood","start":time(0,1),"duration":time(1,4),"causes":[]},
+                         {"id":"tail","kind":"resonance","source":"wood","start":time(1,4),"duration":time(1,4),"causes":["first"]}]}
+        self.assertEqual(score_clock(score,8,6,"acoustic",budget)["tailSamples"],2)
+        score["events"][0]["causes"]=["tail"]
+        with self.assertRaises(OwnedFault):
+            score_clock(score,8,6,"acoustic",budget)
+        native=[[0.0,1.0],[-0.5,0.25]]
+        measured=[[0.0,1.0-2**-23],[-0.5,0.25]]
+        fingerprint=pcm_digest(2,2,lambda i,c:native[i][c],budget,native=True)
+        self.assertEqual(fingerprint,pcm_digest(2,2,lambda i,c:measured[i][c],budget,native=False))
+        self.assertNotEqual(fingerprint,pcm_digest(2,2,lambda i,c:measured[i][1-c],budget,native=False))

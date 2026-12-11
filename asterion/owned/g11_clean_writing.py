@@ -119,10 +119,14 @@ def _observe_text(native, maximum, budget):
 
 def execute(runner, role, step, results, artifacts, deadline):
     from .native_experiments import ExperimentFile, NativeExperimentSession
-    from . import g11_clean_voice
+    from . import g11_clean_voice, g11_clean_sound
     capture = step.get("created", {}).get("observedStep")
     kind=step.get("kind")
-    if kind==g11_clean_voice.KIND:
+    if kind==g11_clean_sound.KIND:
+        operation=g11_clean_sound.validate_step(step,capture,role)
+        desired_profile="E05"
+        create_request=g11_clean_sound.request
+    elif kind==g11_clean_voice.KIND:
         operation=g11_clean_voice.validate_step(step,capture,role)
         desired_profile="E06"
         create_request=g11_clean_voice.request
@@ -174,7 +178,10 @@ def execute(runner, role, step, results, artifacts, deadline):
                 if (observation.get("actualNativeDispatch") is not True or observation.get("nativeOperation")!=operation["operation"]
                         or observation.get("sourceNamespace")!=namespace or observation.get("sourceRevision")!=revision):
                     _fail("Clean use must observe an ordinary native dispatch from the exact published file")
-                if desired_profile=="E06":
+                if desired_profile=="E05":
+                    observed_output={"soundObservation":g11_clean_sound.capture_sound(dispatched["result"],operation,
+                        runner,role,artifacts,(namespace,revision))}
+                elif desired_profile=="E06":
                     observed_output={"voiceObservation":g11_clean_voice.capture_voice(dispatched["result"],operation,
                         runner,role,artifacts,(namespace,revision))}
                 else:
