@@ -2569,74 +2569,106 @@
     "ASRC-013"
   ],
   "lock": {
-    "status": "registry-backed-static-root-and-transitive-reconstruction-complete-for-current-manifest",
-    "sourceCommit": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
+    "status": "complete static official-index checks for the exact current integrated manifest and lock",
     "record": "implementation/checkpoint19_wp09_dependency_reconciliation.json",
-    "packages": 251,
-    "previousPackages": 208,
-    "rootDependencies": 35,
-    "addedPackages": 43,
-    "registryRecordsVerified": 90,
-    "retainedInheritedRegistryRecordsNotRefetched": 160,
-    "missingRootDirectDependencies": [],
-    "cargoValidated": false,
-    "finalSpecialistManifestReconciliationPending": true,
-    "remaining": "Actual Cargo resolver verification, complete final-manifest/feature closure, inherited-checksum/SDK/license/ABI validation and phone-local locked build in the authorized phase.",
-    "previousMissingRootDirectDependencies": [
-      {
-        "name": "zstd",
-        "declaredVersion": "0.13"
-      },
-      {
-        "name": "unicode-normalization",
-        "declaredVersion": "0.1"
-      },
-      {
-        "name": "unicode-segmentation",
-        "declaredVersion": "1.12"
-      },
-      {
-        "name": "fs2",
-        "declaredVersion": "0.4"
-      },
-      {
-        "name": "cpu-time",
-        "declaredVersion": "1"
-      },
-      {
-        "name": "zip",
-        "declaredVersion": "2.4"
-      },
-      {
-        "name": "serde",
-        "declaredVersion": "1"
-      },
-      {
-        "name": "num-bigint",
-        "declaredVersion": "0.4"
-      },
-      {
-        "name": "symphonia",
-        "declaredVersion": "=0.5.5"
-      },
-      {
-        "name": "flacenc",
-        "declaredVersion": "=0.5.1"
-      }
-    ],
-    "resolved": false,
-    "staticRootDiscrepancyResolved": true,
+    "sourceCommit": "b1c0ffa6894e586549de81a59c21578d392a6ac5",
     "latestObserved": {
-      "sourceAnchor": "7525fdd9ad9caf477f36076337bf19482eaa69c2",
-      "manifestBlob": "c8b79859790e987e675b2830e1507523c92cd279",
-      "lockBlob": "bbb56a007ca3d67e23770d35a5dc6ddbea3582b5",
+      "sourceAnchor": "b1c0ffa6894e586549de81a59c21578d392a6ac5",
+      "manifestBlob": "0b41d553659a3fc249067543346f397d3a0b61b4",
+      "lockBlob": "3ae78c5fc1f1279725bdb7fdcc013da0082aa012",
       "packages": 253,
-      "rootDependencies": 35,
+      "listedEdges": 496,
+      "staticallyMissingOrAmbiguousListedEdges": 0,
+      "declaredDirectDependencies": 37,
       "missingRootDirectDependencies": [],
-      "method": "Static TOML direct dependency names compared across root and target scopes; no resolver or linkage executed."
+      "registryIndexCommit": "266cb9829b125fbec92d79d42ae79e03688ecdc8",
+      "actualOfficialIndexRecordsMatched": 252,
+      "registryMismatches": [],
+      "unverifiedCurrentRegistryChecksumRecords": [],
+      "note": "Official index checksums of the complete current lock now observed. Cargo-native feature and platform resolution, real downloaded archive verification, licences, ABI/linkage and execution remain separate."
+    },
+    "packages": 253,
+    "rootDependencies": 37,
+    "listedEdges": 496,
+    "registryRecordsVerified": 252,
+    "retainedInheritedRegistryRecordsNotRefetched": 0,
+    "missingRootDirectDependencies": [],
+    "finalSpecialistManifestReconciliationPending": false,
+    "staticRootDiscrepancyResolved": true,
+    "cargoValidated": false,
+    "resolved": true,
+    "resolvedScope": "source lock structure and official pinned registry checksums only",
+    "remaining": "Actual locked Cargo feature and target selection, downloaded archive verification and licences, provisioned Bionic/SDK/QAIRT linkage, device qualification and signed APK require separate authorization.",
+    "historicalInitialReconstruction": {
+      "status": "registry-backed-static-root-and-transitive-reconstruction-complete-for-current-manifest",
+      "sourceCommit": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
+      "record": "implementation/checkpoint19_wp09_dependency_reconciliation.json",
+      "packages": 251,
+      "previousPackages": 208,
+      "rootDependencies": 35,
+      "addedPackages": 43,
+      "registryRecordsVerified": 90,
+      "retainedInheritedRegistryRecordsNotRefetched": 160,
+      "missingRootDirectDependencies": [],
+      "cargoValidated": false,
+      "finalSpecialistManifestReconciliationPending": true,
+      "remaining": "Actual Cargo resolver verification, complete final-manifest/feature closure, inherited-checksum/SDK/license/ABI validation and phone-local locked build in the authorized phase.",
+      "previousMissingRootDirectDependencies": [
+        {
+          "name": "zstd",
+          "declaredVersion": "0.13"
+        },
+        {
+          "name": "unicode-normalization",
+          "declaredVersion": "0.1"
+        },
+        {
+          "name": "unicode-segmentation",
+          "declaredVersion": "1.12"
+        },
+        {
+          "name": "fs2",
+          "declaredVersion": "0.4"
+        },
+        {
+          "name": "cpu-time",
+          "declaredVersion": "1"
+        },
+        {
+          "name": "zip",
+          "declaredVersion": "2.4"
+        },
+        {
+          "name": "serde",
+          "declaredVersion": "1"
+        },
+        {
+          "name": "num-bigint",
+          "declaredVersion": "0.4"
+        },
+        {
+          "name": "symphonia",
+          "declaredVersion": "=0.5.5"
+        },
+        {
+          "name": "flacenc",
+          "declaredVersion": "=0.5.1"
+        }
+      ],
+      "resolved": false,
+      "staticRootDiscrepancyResolved": true,
+      "latestObserved": {
+        "sourceAnchor": "7525fdd9ad9caf477f36076337bf19482eaa69c2",
+        "manifestBlob": "c8b79859790e987e675b2830e1507523c92cd279",
+        "lockBlob": "bbb56a007ca3d67e23770d35a5dc6ddbea3582b5",
+        "packages": 253,
+        "rootDependencies": 35,
+        "missingRootDirectDependencies": [],
+        "method": "Static TOML direct dependency names compared across root and target scopes; no resolver or linkage executed."
+      }
     }
   },
-  "partner": "5b99beee03af0dbe2bd364943f76a70617588f3d",
+  "partner": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
   "initialCompetence": {
     "strategy": "One comprehensive original Nexus Library pass then targeted owner-provided evidence. No compulsory repeated complete pass.",
     "sequence": [
@@ -5659,7 +5691,7 @@
     "testsExecuted": false,
     "d14Carrier": "bounded-fit-carrier-source-addressed-unexecuted",
     "proportionalVisualComparison": "exact independently protected proportional grid complete in source and unexecuted; no general resizing or artistic equivalence claim",
-    "currentReviewedSource": "d7c08017731219b5f4e98c2a9adc00b69df37f12",
+    "currentReviewedSource": "0f9b14ae42461e62a89d408ee07ef347a88a1459",
     "areasWithClosedSource": [
       "ASRC-007",
       "ASRC-008",
@@ -5681,7 +5713,8 @@
       "trainable baseline competence and comparison results",
       "independent owner quality"
     ],
-    "physicalExecution": false
+    "physicalExecution": false,
+    "dependencyClosure": "Exact locked source index record is complete. Fresh Nexus partner observation is read-only; no new gitlink, build or direct delivery."
   },
   "connectedSourceCorrections20261211_2110Z": {
     "sourceAnchor": "679c616e39306028e2056e9dc1ec949b7b492a45",
@@ -6092,5 +6125,12 @@
     "sourceComplete": false,
     "role": "source-only",
     "remaining": "Finish ASRC-013 corrections and reconcile the surviving coverage rows before pinning Nexus."
+  },
+  "partnerObservation": {
+    "repository": "Azrazieliz/AsterionNexus",
+    "branch": "work/nexus-production-correction-20261206",
+    "observedCommit": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
+    "provisionalGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "finalGitlinkApplied": false
   }
 }

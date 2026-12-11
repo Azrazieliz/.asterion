@@ -23,7 +23,9 @@ ROLES = {"music":"flow", "acoustic":"flow", "speech":"performance",
 LEARNERS = {
     "flow": ("tensor.flow","/field","velocity",("state","native","time")),
     "performance": ("tensor.program","","hz",("tokens","native")),
-    "singing_performance": ("tensor.program","","hz",("tokens","native","note_hz")),
+    # Identity-bound singing takes pitch centres from the requested notes.
+    # The learned voicing control, not the unused pitch residual, reaches K01.
+    "singing_performance": ("tensor.program","","voiced",("tokens","native")),
     "document": ("sequence.decode","/forward","logits",("tokens","native")),
 }
 ACQUIRE = "asterion.acquire.parameters"
@@ -365,6 +367,25 @@ def _training_graph(reader, child, learner, pointer, graph, reachable, held, scr
                      "graph":key,"reachableTrainableEdges":len(selected)}
 
 
+def _active_adjoints(graph, output, budget, scratch):
+    """Mirror the native reverse pass's differentiable edges, not just use.
+
+    A mask or embedding *index* can affect a prediction but cannot learn via
+    that branch. Do not count it as a parameter reachable by this objective.
+    """
+    scratch.reserve(192*(sum(len(row["inputs"]) for row in graph["nodes"])+1))
+    active={graph["outputs"][output]}
+    for node in reversed(graph["nodes"]):
+        budget.charge(work=1+len(node["inputs"]))
+        op=node["op"]
+        if node["id"] not in active or op in ("constant","position_grid","not_equal","threshold_mask"):
+            continue
+        for index, name in enumerate(node["inputs"]):
+            if (op,index) not in (("embedding",0),("attention",3)):
+                active.add(name)
+    return active
+
+
 def _actual_weight(reader, selected, reachable, omitted, size, excluded):
     """Byte-check the frozen omission, or one real trainable edge on the new closure."""
     for local,(name,declaration) in selected.items():
@@ -425,12 +446,20 @@ def observe_signed(reader, dispatch, omitted=None, kind=None, size=None):
             if (any(schedule.get(k)!=v for k,v in (("time","time"),("state","state"),("velocity","velocity"),("output","state")))
                     or type(schedule.get("steps")) is not int or schedule["steps"]<=0):
                 fail("the active sound field does not integrate its own learned velocity")
+        if kernel=="sequence.decode":
+            context=[key for key,port in program["context_inputs"].items() if port=="context_tensor"]
+            if len(context)!=1 or program["token_input"]==context[0]:
+                fail("Writer requires independent token and contextual decoder inputs")
+            output,required=program["logits_output"],(program["token_input"],context[0])
         graph=program[pointer[1:]] if pointer else program
         reachable=_outputs_use_owned_parameters(graph,budget,scratch,output=output,required=required)
         selected,training=_training_graph(reader,child,learner,pointer,graph,reachable,dispatch["held"],scratch)
+        active=_active_adjoints(graph,output,budget,scratch)
+        selected={key:value for key,value in selected.items() if key in active}
+        training["reachableTrainableEdges"]=len(selected)
         weight=_actual_weight(reader,selected,reachable,omitted,size,dispatch["held"])
         return {**result,**training,**weight,"programSha256":program_hash,"learnedProgramSha256":learned_hash,
-                "learnedMechanism":child,"learnedRole":dispatch["role"],"trainingExecuted":False}
+                "learnedMechanism":child,"learnedRole":dispatch["role"],"learnedOutput":output,"trainingExecuted":False}
 
 
 def selection(result, profile, mode):
@@ -448,8 +477,16 @@ def selection(result, profile, mode):
                        for row in body["stems"])):
             fail("the actual master must originate in the learned score and source fields")
     elif profile=="E06":
-        if not body.get("acousticPerformance",{}).get("hz") or body.get("deliveryMode")!=mode:
-            fail("the selected speech or singing graph did not supply a performance")
+        head,series,field=("voiced","voicing","value") if mode=="singing" else ("hz","pitch","valueHz")
+        values=body.get("acousticPerformance",{}).get(head,{}).get("values")
+        controls=body.get("performance",{}).get(series)
+        segments=body.get("timeline",{}).get("segments")
+        if (body.get("deliveryMode")!=mode or not isinstance(segments,list) or not segments
+                or not isinstance(values,list) or len(values)<len(segments)
+                or not isinstance(controls,list) or len(controls)!=len(segments)
+                or any(control.get("sample")!=segments[i]["start_sample"] or control.get(field)!=values[i]
+                       for i,control in enumerate(controls))):
+            fail("the selected learned voice head must actually feed the performed controls")
     elif (not body.get("tokens") or body.get("grammarRealization") is not None
           or body.get("revision") is not None or body.get("sourceDocument") is not None):
         fail("the actual Writer must realize a new learned document")

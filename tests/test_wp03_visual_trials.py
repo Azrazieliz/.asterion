@@ -346,6 +346,26 @@ class FrozenVisualRecipes(unittest.TestCase):
         with self.assertRaises(OwnedFault):
             validate_domains(rows)
 
+    def test_d26_sung_identity_uses_voicing_not_score_pitch_or_mask(self):
+        from asterion.owned.d26_domain_omission import _active_adjoints, LEARNERS, selection
+        payload={"ownedOperations":{"singing_performance":"perform"},"deliveryMode":"singing",
+                 "timeline":{"segments":[{"start_sample":0}]},
+                 "acousticPerformance":{"voiced":{"values":[0.8]},"hz":{"values":[218]}},
+                 "performance":{"voicing":[{"sample":0,"value":0.8}],"pitch":[{"sample":0,"valueHz":220}]}}
+        actual={"result":{"construction":"v","objects":[{"id":"v","type":"owned:E06-construction","payload":payload}]},
+                "mechanism":"voice","receipt":{"body":"body"}}
+        role=selection(actual,"E06","singing")["role"]
+        self.assertEqual(LEARNERS[role][2],"voiced")
+        payload["performance"]["voicing"][0]["value"]=0.25
+        with self.assertRaises(OwnedFault):
+            selection(actual,"E06","singing")
+        graph={"outputs":{"voiced":"head"},"nodes":[
+            {"op":"embedding","id":"phones","inputs":["labels","table"]},
+            {"op":"attention","id":"head","inputs":["phones","k","v","mask"]}]}
+        path=_active_adjoints(graph,"voiced",Mock(),Mock())
+        self.assertIn("table",path)
+        self.assertFalse(path.intersection({"labels","mask"}))
+
     def test_d26_does_not_substitute_supplied_text_or_audio_for_learned_operation(self):
         from asterion.owned.d26_domain_omission import selection
         for profile,mode,payload in [
