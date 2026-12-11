@@ -3177,6 +3177,15 @@
           "tests/test_initial_seed_authority.py"
         ],
         "runtimeVerified": false
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "outcome": "All nine executable constructors now return the existing owned native profile identity demanded by initial private staging, bringing all sixteen Knowledge/Executable identity paths into the exact model.",
+        "remaining": "Actual general competence, specific independent learned/authoritative parameter acquisition, and complete initial file cohort have not been produced or recognized.",
+        "source": [
+          "asterion/owned/initial_seed.py",
+          "asterion/owned/executable_providers.py"
+        ]
       }
     },
     {
@@ -7076,6 +7085,16 @@
           "native/src/native_creator.rs",
           "tests/test_wp04_character_metric_surface.py"
         ]
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "outcome": "Exact admitted Original Character proposal now forwards its already-reconciled private candidate to the real E01 study under the separate clinical capability.",
+        "remaining": "Ordinary unreconciled morphology is still excluded; broader prepublication reconstruction and independent output quality are open.",
+        "source": [
+          "native/src/scene_asset.rs",
+          "native/src/scene_dynamic.rs",
+          "native/src/native_creator_action.rs"
+        ]
       }
     },
     {
@@ -8257,6 +8276,15 @@
           "asterion/owned/wp09_shared_trials.py",
           "asterion/owned/full_product_validation.py",
           "tests/test_d20_graph_replay.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "outcome": "Portable affected workload uses the actual transported and reopened E04/E09 signed closure in the ordinary contact route, under exact projected lineage.",
+        "remaining": "Ordinary loop and appearance workloads remain, plus actual later empirical execution.",
+        "source": [
+          "asterion/owned/d18_portable_contact.py",
+          "asterion/owned/full_product_validation.py"
         ]
       }
     },
@@ -11634,7 +11662,7 @@
         "native/src/owned_mechanics_rotation.rs",
         "native/src/scene_asset.rs"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "runtime_verified": false,
       "related_source_changes": [
         "C19-RESUME-01",
@@ -11642,10 +11670,10 @@
         "C19-RESUME-15"
       ],
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "native/src/neutral/cbor.rs::Value; native/src/neutral/identity.rs::RevisionManifest::{type_root,owned_roots,exports}; native/src/native_snapshot.rs; asterion/owned/package.py::OwnedNeutralMaterializer",
-        "conclusion": "The literal selected structural organization is connected; complete dependent functional competence is not inferred. Pending individual derivative clause audits: K02.2@736.",
-        "source_complete": false,
+        "method": "literal controlling row and connected native source reconciliation",
+        "entrypoint_trace": "asterion/knowledge_providers.py::_methodology and ::_taxonomy; asterion/knowledge_laboratory.py::compile_laboratory; native/src/native_candidate_postings.rs::project; native/src/neutral/identity.rs::RevisionManifest",
+        "conclusion": "A typed portable ABI does not create universal creative taxonomy. Methodology resolves and validates its own signed local taxonomy and its source-specific selection and controls. Separately, canonical K07 owns machine recognition families/terms and posting traversal opens only signed K07. The two directly audited dependent source rows F05 and K02.2 are complete at their own scope; no general creative competency or population result is inferred.",
+        "source_complete": true,
         "runtime_verified": false,
         "dependent_requirement_keys": [
           "F05@706",
@@ -11653,7 +11681,16 @@
         ],
         "pending_dependent_clause_audits": [],
         "authority": "Reproduced controlling Checkpoint19 ARC/INT/NCA/selected-alternative row. Original unrecovered report-1 remains a historical source gap.",
-        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations."
+        "knowledge_rows_reviewed": "Every referenced K row now has its own static connected-source audit and explicit remaining source obligations.",
+        "source_anchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "independent_verification_route": [
+          "tests/test_methodology_laboratory.py",
+          "native/tests/checkpoint19_taxonomy.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "scope": "literal incompatibility with a mandated universal creative taxonomy",
+        "noEmpiricalClaim": true
       }
     },
     {
@@ -17282,15 +17319,24 @@
         "native/src/derivatives.rs",
         "asterion/web/studio.js"
       ],
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "neutral::{identity::Profile,ChunkKind,cbor::Value,container::{Reader,Writer},merkle::MerkleMap} -> native_session::PackageSnapshot -> derivatives::schema",
-        "conclusion": "Heterogeneous neutral storage and the exact derivative inventory are connected. This does not discharge complete domain content, all native interactions, transactions or acquired competence.",
-        "source_complete": false,
-        "runtime_verified": false
+        "method": "literal controlling row and connected native, web, and menu source reconciliation",
+        "source_anchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "entrypoint_trace": "native/src/derivatives.rs::{EXECUTABLE,schema,profile}; native/src/neutral_view.rs joined native section renderer and viewMenu; asterion/web/studio.js::load",
+        "conclusion": "Every exact E01–E09 profile uses the same fixed Laboratory, Intelligence and Evolution roster. Both wide/compact native navigation and the web main menu enumerate that roster; Consumption is not a fourth destination. This closes only the literal three-destination layout rule; each destination's domain content, contextual consumption fidelity, and empirical usability remain in their distinct open rows.",
+        "source_complete": true,
+        "runtime_verified": false,
+        "independent_verification_route": [
+          "native/tests/derivative_profiles.rs::sixteen_profiles_keep_fixed_destinations_and_machine_exception",
+          "asterion/web/studio.js::load"
+        ]
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "scope": "literal fixed primary-destination organization only",
+        "noEmpiricalClaim": true
       }
     },
     {
@@ -21955,7 +22001,8 @@
       "AnnexA-L1089",
       "AnnexA-L1091",
       "AnnexA-L1191",
-      "AnnexA-L1200"
+      "AnnexA-L1200",
+      "AnnexA-L1097"
     ],
     "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json",
     "connectedSourceCorrections20261211_1227": {
@@ -22304,6 +22351,25 @@
         "requirements": 82,
         "architectureDecisions": 75,
         "annexA": 77
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1529": {
+      "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 74,
+        "annexA": 76
+      },
+      "structural": {
+        "architectureDecisions": [
+          "INT-10"
+        ],
+        "annexA": [
+          "AnnexA-L1097"
+        ],
+        "scope": "literal connected structural source only, unexecuted"
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
@@ -23305,6 +23371,25 @@
         "requirements": 82,
         "architectureDecisions": 75,
         "annexA": 77
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1529": {
+      "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 74,
+        "annexA": 76
+      },
+      "structural": {
+        "architectureDecisions": [
+          "INT-10"
+        ],
+        "annexA": [
+          "AnnexA-L1097"
+        ],
+        "scope": "literal connected structural source only, unexecuted"
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

@@ -320,6 +320,16 @@
           "native/src/owned_video_animation_window.rs",
           "native/src/owned_video_packet_window.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "outcome": "Ordinary GIF media qualification and playback now share authenticated bounded package ranges with the existing owned compositor rather than externally buffering a compressed GIF. The complete bounded original clock retains legacy delay/loop behavior; playback processes only through the requested original frame.",
+        "remaining": "A separate VP8 neutral-player preflight and historical total-prefix amplification remain open. No live playback was executed.",
+        "paths": [
+          "native/src/owned_video.rs",
+          "native/src/owned_video_animation_window.rs",
+          "native/src/neutral_view/media.rs"
+        ]
       }
     },
     {
@@ -696,6 +706,16 @@
           "asterion/owned/creator_character_elements.py",
           "native/src/native_creator.rs",
           "tests/test_wp04_character_metric_surface.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "outcome": "Actual static-to-posed native material evaluation keeps tangent orientation through reflected deforming geometry without silently reversing the material bitangent. The ordinary Original Character dispatcher reopens the exact retained proposal and frozen Creator job to invoke the already-reconciled private K01→E01 clinic, with returned provenance bound to the exact retained original and no publication effect.",
+        "remaining": "Unreconciled Character data is not admitted; native prepublication measured morphology construction, artistic/hardware quality and wider coupling remain open.",
+        "paths": [
+          "native/src/scene_asset.rs",
+          "native/src/scene_dynamic.rs",
+          "native/src/native_creator_action.rs"
         ]
       }
     },
@@ -1095,6 +1115,15 @@
         "remaining": "No initial runtime files or actual learned parameters produced. Resumption only accepts independently retained exact checkpoints.",
         "paths": [
           "asterion/owned/initial_seed.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "outcome": "Every actual E01–E09 constructor now supplies its owned Assembly profile identity, making strict staging and signed profile reopening reachable in the seven formerly rejected executable paths. K01–K07 already provide exact profile identity, and a mismatched writer namespace is rejected before any staging.",
+        "remaining": "No authority relaxation, no shells, and no file construction, acquisition or learning has been executed.",
+        "paths": [
+          "asterion/owned/initial_seed.py",
+          "asterion/owned/executable_providers.py"
         ]
       }
     },
@@ -1565,6 +1594,15 @@
           "asterion/owned/wp09_shared_trials.py",
           "asterion/owned/full_product_validation.py",
           "tests/test_d20_graph_replay.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1529": {
+        "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+        "outcome": "Independent D18 portable admission uses actual immutable materialized E04/E09 copies, independently read and physically reopened, before invoking the ordinary E04 native contact producer through the actual transported signed E09 lease. It binds exact prior transport evidence during durable recovery. D21 cohort and authority remain unchanged.",
+        "remaining": "Real D18 ordinary loop and appearance outputs plus all empirical qualification remain open; D20 search embeddings and any applicable hardware compilation cache remain open.",
+        "paths": [
+          "asterion/owned/d18_portable_contact.py",
+          "asterion/owned/full_product_validation.py"
         ]
       }
     }
@@ -2936,6 +2974,25 @@
         "requirements": 82,
         "architectureDecisions": 75,
         "annexA": 77
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1529": {
+      "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 74,
+        "annexA": 76
+      },
+      "structural": {
+        "architectureDecisions": [
+          "INT-10"
+        ],
+        "annexA": [
+          "AnnexA-L1097"
+        ],
+        "scope": "literal connected structural source only, unexecuted"
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
