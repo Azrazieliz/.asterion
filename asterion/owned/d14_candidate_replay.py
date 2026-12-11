@@ -156,9 +156,13 @@ def pregraph_case(trace_candidate,produced_candidate,member,mask,truth,producer,
         "orderedJointPattern":pattern,"sourceEvidenceGroups":groups,"cueGroupsAdditive":False,"posteriorAsserted":False,"exclusionAuthority":False}
 
 
-def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,output,pregraph_case_truth=None):
+def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,output,pregraph_case_truth=None,grouped_fit=False):
     args={"export_policy":export_policy,"max_input_bytes":max_input_bytes,"maximum_elements":maximum_elements}
     root="/conventional/"+output+"/candidateReplay"
+    grouped_checks=[]
+    if grouped_fit:
+        from .d14_grouped_fit_observation import checks
+        grouped_checks=checks(output)
     return {
         "canonical_order":exact_measure("D14/actual_canonical_page_order","",[
             truth_check(root+"/observedCatalog","/D14/annotation/candidateReplay/canonicalRoster"),
@@ -167,7 +171,7 @@ def candidate_instruments(*,export_policy,max_input_bytes,maximum_elements,outpu
             eq(root+"/exhaustiveAndIndexedAgree",True),eq(root+"/observedE08PriorityPosting",True),
             truth_check(root+"/A","/D14/annotation/candidateReplay/frontiers/A"),
             truth_check(root+"/B","/D14/annotation/candidateReplay/frontiers/B"),
-            *(pregraph_checks(output,pregraph_case_truth) if pregraph_case_truth is not None else [])],**args),
+            *(pregraph_checks(output,pregraph_case_truth) if pregraph_case_truth is not None else []), *grouped_checks],**args),
     }
 
 

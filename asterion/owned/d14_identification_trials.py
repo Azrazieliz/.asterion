@@ -89,7 +89,7 @@ def _runs(rows,pixels,budget=None):
 
 
 def _plan(binding):
-    if not isinstance(binding,dict) or set(binding)-{"candidateReplay","swappedCrops","pregraphCase"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
+    if not isinstance(binding,dict) or set(binding)-{"candidateReplay","swappedCrops","pregraphCase","groupedFit"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
         fail("D14 needs the exact ordinary production action, pinned K07/K01 clips and independently frozen original")
     prod=binding["producer"]
     if (not isinstance(prod,dict) or set(prod)!={"namespace","revision"} or not _owner(prod["namespace"])
@@ -114,7 +114,7 @@ def _plan(binding):
 
 
 def _truth(annotation,budget=None):
-    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay","abstention","pregraphCase"}!={"grid","supports","minimumIoU","families","terms"}:
+    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay","abstention","pregraphCase","groupedFitPolicy"}!={"grid","supports","minimumIoU","families","terms"}:
         fail("D14 requires frozen independent support and taxonomy evidence, not product screenshots")
     grid=annotation["grid"]
     supports=annotation["supports"]
@@ -150,6 +150,9 @@ def _single_structure(binding):
     if "candidateReplay" in binding:
         from .d14_candidate_replay import extend_candidate_recipe
         extend_candidate_recipe(experiment,readers,binding)
+    if "groupedFit" in binding:
+        from .d14_grouped_fit_observation import extend
+        extend(experiment,binding)
     return {"experiments":{"candidate":experiment},"outputObservations":{"candidate":readers}}
 
 
@@ -166,8 +169,9 @@ def _structure(binding):
 
 
 def d14_subject_trial(*,binding,annotation,export_policy,max_input_bytes,maximum_elements):
-    request=_structure(binding)
     _truth(annotation)
+    _candidate_evidence(binding,annotation)
+    request=_structure(binding)
     request[KEY]=deepcopy(binding)
     root="/conventional/"+OUTPUT
     args={"export_policy":export_policy,"max_input_bytes":max_input_bytes,"maximum_elements":maximum_elements}
@@ -190,10 +194,10 @@ def d14_subject_trial(*,binding,annotation,export_policy,max_input_bytes,maximum
     worked={"actual_subject_masks":"subject_masks"}
     if swap_checks_list:
         worked["swapped_crop_attribution"]="false_attribution"
-    _candidate_evidence(binding,annotation)
     if "candidateReplay" in binding:
         from .d14_candidate_replay import candidate_instruments
-        instruments.update(candidate_instruments(**args,output=OUTPUT,pregraph_case_truth=annotation.get("pregraphCase")))
+        instruments.update(candidate_instruments(**args,output=OUTPUT,pregraph_case_truth=annotation.get("pregraphCase"),
+            grouped_fit="groupedFit" in binding))
         worked.update({"canonical_order":"canonical_order","indexed_candidate_sets":"indexed_exhaustive_equivalence"})
         if "abstention" in annotation:
             from .d14_abstention import abstention_measure
@@ -216,6 +220,13 @@ def _candidate_evidence(binding,annotation,budget=None):
         if binding["pregraphCase"] is not True or "candidateReplay" not in binding or "swappedCrops" in binding:
             fail("D14 pregraph reference requires one original and the corresponding actual native candidate replay")
         pregraph_truth(annotation["pregraphCase"],annotation["candidateReplay"])
+    if ("groupedFit" in binding)!=("groupedFitPolicy" in annotation):
+        fail("D14 grouped conditional fit needs an independently frozen reviewed cohort and exact fitting policy")
+    if "groupedFit" in binding:
+        from .d14_grouped_fit_observation import enrollment
+        if "candidateReplay" not in binding or "swappedCrops" in binding:
+            fail("D14 grouped fit witness attaches only to the native K07 replay under the exact enrolled producer")
+        enrollment(binding,annotation["groupedFitPolicy"])
     if "abstention" in annotation:
         from .d14_abstention import abstention_truth
         if "candidateReplay" not in binding:
@@ -247,16 +258,16 @@ def verify_d14_request(request,frozen,truth,budget):
             or declaration!=d14.get("binding")
             or any(key in request for key in ("processTrials","wp04Qualification"))):
         fail("D14 must use its single exact held-out E08 attribution trial")
+    _truth(d14["annotation"],budget)
+    _candidate_evidence(declaration,d14["annotation"],budget)
     expected=_structure(declaration)
     if any(request.get(key)!=value for key,value in expected.items()):
         fail("D14 retained-source, native production or independent reader path differs from the frozen recipe")
-    _truth(d14["annotation"],budget)
     if ("swappedCrops" in declaration)!=(observed.get("swapped_crop_attribution")=="false_attribution"):
         fail("D14 crop-swap verdict cannot substitute a single source or reordering of native output")
     if "swappedCrops" in declaration:
         from .d14_swapped_crops import reassign_annotation
         reassign_annotation(declaration,d14["annotation"],budget)
-    _candidate_evidence(declaration,d14["annotation"],budget)
     candidate_coverage={key:observed[key] for key in ("indexed_candidate_sets","canonical_order") if key in observed}
     expected_coverage={"indexed_candidate_sets":"indexed_exhaustive_equivalence","canonical_order":"canonical_order"} if "candidateReplay" in declaration else {}
     if candidate_coverage!=expected_coverage or not set(expected_coverage.values())<=set(frozen["instruments"]):
@@ -409,4 +420,9 @@ def observe_d14(native,records,enrollment,budget,*,side="candidate"):
     if "candidateReplay" in binding:
         from .d14_candidate_replay import observe_candidates
         result["candidateReplay"]=observe_candidates(native,records,binding,annotation,output,members,matched,budget)
+        if "groupedFit" in binding:
+            from .d14_grouped_fit_observation import observe
+            if output.get("identityBandProducer")!=annotation["groupedFitPolicy"]["producer"]:
+                fail("D14 grouped fit must be independently assessed against the actual ordinary E08 mechanism")
+            result["candidateReplay"]["groupedFit"]=observe(native,binding,annotation["groupedFitPolicy"],budget)
     return result
