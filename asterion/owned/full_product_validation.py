@@ -278,6 +278,7 @@ class FullProductValidation:
                 from .g11_clean_sound import OUTPUT as G11_SOUND_OUTPUT, observe_retained as observe_clean_sound
                 from .g11_clean_animation import OUTPUT as G11_ANIMATION_OUTPUT, observe_retained as observe_clean_animation
                 from .g11_clean_geometry import OUTPUT as G11_GEOMETRY_OUTPUT, observe_retained as observe_clean_geometry
+                from .g11_clean_visual import OUTPUT as G11_VISUAL_OUTPUT, observe_retained as observe_clean_visual
                 process_trials = request.get("processTrials", {})
                 if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
@@ -688,7 +689,9 @@ class FullProductValidation:
                                 evidence_owner.claim(created_witness)
                                 decoded.records[G11_OUTPUT] = created_witness
                                 if "clean" in g11_created:
-                                    if "geometry" in g11_created:
+                                    if "visual" in g11_created:
+                                        output_key,observe_clean=G11_VISUAL_OUTPUT,observe_clean_visual
+                                    elif "geometry" in g11_created:
                                         output_key,observe_clean=G11_GEOMETRY_OUTPUT,observe_clean_geometry
                                     elif "animation" in g11_created:
                                         output_key,observe_clean=G11_ANIMATION_OUTPUT,observe_clean_animation

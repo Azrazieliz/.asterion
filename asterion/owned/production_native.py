@@ -700,7 +700,8 @@ def visual_program(profile, namespace, plan, operations):
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     if profile in ("E01","E02"):
         metadata=merge(metadata,record(knowledgeCooperation=get(var("visual_knowledge"),"/retained"),
-            exactCorrection=branch(var("selective"),get(var("encoded_output"),"/metadata"),const(None))))
+            exactCorrection=branch(var("selective"),get(var("encoded_output"),"/metadata"),const(None)),
+            nativeRasterObservation=branch(var("selective"),const(None),get(var("encoded_output"),"/metadata",None))))
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
             motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),

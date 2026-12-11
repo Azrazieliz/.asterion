@@ -177,7 +177,7 @@ class ExecutableNativeConstructor:
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
-                "text":["text"],"text-original":["text","sourceSha256","native"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_ in ("gif","apng","ugoira","mov") or settings.get("layout") in ("image-tiles","native-exact-correction") else [])]
+                "text":["text"],"text-original":["text","sourceSha256","native"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_ in ("gif","apng","ugoira","mov") or settings.get("layout") in ("image-tiles","native-exact-correction") or settings.get("nativeRasterObservation") is True else [])]
             if settings.get("optionalMechanicalExport") or settings.get("optionalObservedFiniteExport"):
                 outputs=["state","status","artifact"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
@@ -345,7 +345,7 @@ class ExecutableNativeConstructor:
                     native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode",
                         conditioningChannels=spec.input_channels)
                     native_entries["export"]=codec(prefix+"export","apng" if item.derivative=="E04" else "png",layout="NCTHW" if item.derivative=="E04" else "NCHW",sampleDomain="signed-unit",
-                        **({"playCountInput":"plays","plays":1} if item.derivative=="E04" else {}))
+                        **({"playCountInput":"plays","plays":1} if item.derivative=="E04" else {"nativeRasterObservation":True}))
                     if item.derivative in ("E01","E02"):
                         from .visual_tiling_native import tiling_policy
                         factor=2**len(spec.codec_widths)

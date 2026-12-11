@@ -100,6 +100,50 @@ class G11CreatedTrackSourceTest(unittest.TestCase):
 
 
 
+
+    def test_exact_visual_clean_use_keeps_anime_and_realistic_derivatives_separate(self):
+        for profile in ("E01", "E02"):
+            request, frozen = self.fixture()
+            steps = request["experiments"]["candidate"]["steps"]
+            steps[0]["request"]["request"]["derivative"] = frozen["profile"] = profile
+            steps[3] = {"id": "draw", "file": "creator", "kind": "g11CleanVisual",
+                        "created": {"observedStep": "package", "pointer": ""},
+                        "visual": {"profile": profile, "operation": "produce/image", "inputs": {
+                            "instruction": "Make a separate held-out image."},
+                            "seed": 17, "pngArtifact": "image", "maximumPixels": 2, "maximumBytes": 4096}}
+            route = frozen_route(request, frozen)
+            self.assertEqual((route["clean"], route["visual"]["profile"]), ("draw", profile))
+            steps[3]["visual"]["profile"] = "E01" if profile == "E02" else "E02"
+            with self.assertRaises(OwnedFault):
+                frozen_route(request, frozen)
+
+    def test_independent_png_detects_whole_raster_substitution_and_hidden_only_pixels(self):
+        from hashlib import sha256
+        from struct import pack
+        import zlib
+        from asterion.owned.g11_clean_visual import independently_observe_png, RASTER
+
+        def chunk(name, data):
+            return pack(">I", len(data)) + name + data + pack(">I", zlib.crc32(name + data) & 0xFFFFFFFF)
+
+        def png(rgba):
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", pack(">IIBBBBB", 2, 1, 8, 6, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(b"\0" + rgba)) + chunk(b"IEND", b""))
+
+        def raster(rgba):
+            return {"schema": RASTER, "width": 2, "height": 1, "rgbaSha256": sha256(rgba).hexdigest()}
+
+        budget = Budget(32 << 20, 1_000_000, 32 << 20)
+        scope = {"maximumPixels": 2}
+        shown = b"\xff\0\0\xff\0\0\xff\xff"
+        self.assertEqual(independently_observe_png(png(shown), raster(shown), scope, budget)["rgbaSha256"],
+                         raster(shown)["rgbaSha256"])
+        with self.assertRaises(OwnedFault):
+            independently_observe_png(png(shown[4:] + shown[:4]), raster(shown), scope, budget)
+        hidden = b"\xff\0\0\0\0\0\xff\0"
+        with self.assertRaises(OwnedFault):
+            independently_observe_png(png(hidden), raster(hidden), scope, budget)
+
     def test_exact_geometry_clean_use_rejects_borrowed_sources_and_artifact_alias(self):
         request, frozen = self.fixture()
         steps = request["experiments"]["candidate"]["steps"]

@@ -1767,7 +1767,22 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     let mut observation=None;
     let(bytes,mime)=match format{
         "png"|"apng"|"ugoira"|"mov"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
-            "png"=>{if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}png(&frames[0],w,h)?},
+            "png"=>{
+                if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}
+                if program["nativeRasterObservation"]==true{
+                    // Bind the actual pre-encoding RGBA8 raster without retaining a second image.
+                    // Independent qualification decodes the final artifact and checks every sample.
+                    let mut digest=Sha256::new();
+                    for block in frames[0].chunks(65536){
+                        b.charge(u64::try_from(block.len())?,c)?;
+                        digest.update(block);
+                    }
+                    b.reserve(1024)?;
+                    observation=Some(json!({"schema":"asterion.owned-native-rgba8-raster/1",
+                        "width":w,"height":h,"rgbaSha256":format!("{:x}",digest.finalize())}));
+                }
+                png(&frames[0],w,h)?
+            },
             "apng"=>animation(&frames,w,h,&inputs["durations"],u32::try_from(plays)?)?,
             "ugoira"=>{
                 let durations=inputs["durations"].as_array().filter(|rows|rows.len()==frames.len())
@@ -2766,6 +2781,20 @@ mod wp04_glb_source_tests {
 #[cfg(test)]
 mod wp04_lossless_source_tests{
     use super::*;
+    #[test]
+    fn ordinary_png_witness_binds_actual_quantized_rgba_before_encoding(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<24);
+        let p=json!({"schema":"asterion.codec/1","format":"png","layout":"NCHW","input":"media",
+            "sampleDomain":"signed-unit","nativeRasterObservation":true});
+        let input=json!({"media":{"shape":[1,3,1,2],"values":[1.,-1.,-1.,0.,-1.,1.]}});
+        let result=encode(&p,&input,&mut b,&c).unwrap();
+        let pixels=[255u8,0,0,255,0,128,255,255];
+        assert_eq!(result["metadata"],json!({"schema":"asterion.owned-native-rgba8-raster/1",
+            "width":2,"height":1,"rgbaSha256":format!("{:x}",Sha256::digest(pixels))}));
+        assert_ne!(result["sha256"],result["metadata"]["rgbaSha256"]);
+    }
+
     #[test]
     fn finite_spatial_schedule_can_override_the_default_infinite_apng_loop(){
         let c=AtomicBool::new(false);

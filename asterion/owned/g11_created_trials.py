@@ -76,12 +76,14 @@ def frozen_route(request, frozen):
     sealed = {**route,"profile":frozen["profile"],"mode":mode,"job":started["job"],"target":capture["target"],
         "startDigest":digest(started),"finishDigest":digest(finished),"startBinding":started["hostBinding"],
         "finishBinding":finished["hostBinding"]}
-    from . import g11_clean_writing, g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry
+    from . import g11_clean_writing, g11_clean_voice, g11_clean_sound, g11_clean_animation, g11_clean_geometry, g11_clean_visual
     ordinary={"E07": (g11_clean_writing, "writing", "instruction"),
               "E06": (g11_clean_voice, "voice", "transcript"),
               "E05": (g11_clean_sound, "sound", "instruction"),
               "E04": (g11_clean_animation, "animation", "instruction"),
-              "E03": (g11_clean_geometry, "geometry", "instruction")}
+              "E03": (g11_clean_geometry, "geometry", "instruction"),
+              "E02": (g11_clean_visual, "visual", "instruction"),
+              "E01": (g11_clean_visual, "visual", "instruction")}
     clean_kinds={module.KIND for module,_,_ in ordinary.values()}
     clean_steps = [step for step in steps if step.get("kind") in clean_kinds]
     if frozen["profile"] in ordinary:
@@ -91,11 +93,13 @@ def frozen_route(request, frozen):
                 or experiment.get("publicationRecovery") is not None):
             _fail(f'{frozen["profile"]} G11 construction requires its clean ordinary operation after actual output capture')
         operation=module.validate_step(clean_steps[0],route["capture"],route["producer"])
+        if key=="visual" and operation["profile"]!=frozen["profile"]:
+            _fail("Visual clean use cannot qualify another derivative")
         goals=objective["objective"].get("goals", {})
         if isinstance(goals,dict) and operation["inputs"][brief] in (goals.get(brief),goals.get("instruction")):
             _fail("Clean production needs its distinct independently frozen held-out brief")
         media_label = {"voice": "wavArtifact", "sound": "wavArtifact", "animation": "apngArtifact",
-                       "geometry": "glbArtifact"}.get(key)
+                       "geometry": "glbArtifact", "visual": "pngArtifact"}.get(key)
         if media_label is not None and operation[media_label]==route["artifact"]:
             _fail("Clean playback and physical package must have distinct output identities")
         sealed.update({"clean":clean_steps[0]["id"],key:operation})
