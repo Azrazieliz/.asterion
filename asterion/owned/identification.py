@@ -167,6 +167,12 @@ def compare_collection(context, subject, taxonomy, request, assets):
     page_budget = request["maximum_candidate_pages"]
     if page_limit <= 0 or page_budget <= 0:
         raise OwnedFault("invalid_budget", "Canonical candidate traversal requires positive limits")
+    # Admit the subject-local canonical family traversal before any candidate
+    # page or Character graph is requested. Missing families stay missing.
+    characterization = context.invoke(request["taxonomy_traverse_contract"], {
+        "subject": subject["identity"], "observations": subject["observations"], "sceneryOnly": False})
+    classification_complete = all(row["observation"]["status"] in ("accepted", "inapplicable")
+                                 for row in characterization["rows"])
     # Actual source-owned paging and comparison operate through the attached
     # semantic contracts. No Character graph is trained into the receiver.
     for _ in range(page_budget):
@@ -259,9 +265,12 @@ def compare_collection(context, subject, taxonomy, request, assets):
             status = "ambiguous"
     if decision is None and status!="unknown-under-calibrated-scope" and subject["knownness"]["openSetUnknown"]:
         status="unknown-perceptual-domain"
+    fully_compared = bool(complete and not unresolved and ranked)
     return {"subject": subject["identity"], "identity": decision, "status": status, "candidates": candidates,"knownness":subject["knownness"],
-            "trace": traces, "complete": complete, "continuation": cursor, "taxonomy": asdict(taxonomy),
-            "calibration": policy["revision"],"openSetHypothesis":open_set_result(bool(complete and not unresolved and ranked),
+            "trace": traces, "complete": fully_compared and classification_complete, "pageScanComplete": complete,
+            "characterization": characterization, "classificationComplete": classification_complete,
+            "continuation": cursor, "taxonomy": asdict(taxonomy),
+            "calibration": policy["revision"],"openSetHypothesis":open_set_result(fully_compared,
                 subject["knownness"],decision is not None,status=="unknown-under-calibrated-scope",len(unresolved),policy),
             "missing_comparison_knowledge": unresolved, "canonical_write": False}
 
@@ -406,7 +415,8 @@ def identify(model, tokenizer, observed, native, *, context, request, assets, so
             decisions.append(compare_collection(context,graph,taxonomy,request,assets) if taxonomy is not None else
                 {"subject":graph["identity"],"identity":None,"status":"characterized-with-owned-default","canonical_write":False,
                  "characterization":traverse_default(default,graph["observations"],subject=graph["identity"]),"taxonomyRevision":default["revision"],"corpusIdentityAuthority":False})
-        scene=context.invoke(request["taxonomy_traverse_contract"],{"subject":None,"observations":checked["imageObservations"],"sceneryOnly":True}) if taxonomy is not None else traverse_default(default,checked["imageObservations"],subject=None,scenery=True)
+        scenery_only = not checked["subjects"]
+        scene=context.invoke(request["taxonomy_traverse_contract"],{"subject":None,"observations":checked["imageObservations"],"sceneryOnly":scenery_only}) if taxonomy is not None else traverse_default(default,checked["imageObservations"],subject=None,scenery=scenery_only)
         partition=partitions(checked["subjects"],masks,measured,observed["features"][0].detach().cpu().numpy(),source=source,
             policy=assets["partition_calibration"],budget=context.budget,retention=retention)
         for alternative in partition["alternatives"]:

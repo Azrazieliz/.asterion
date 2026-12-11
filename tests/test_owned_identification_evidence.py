@@ -108,3 +108,44 @@ def test_ambiguous_partitions_retain_both_splits_and_do_not_claim_pruned_complet
         decision=grouped_decisions(merged,[{"subject":subjects[0]["identity"],"identity":"one","status":"identified-inferred"},
                                           {"subject":subjects[1]["identity"],"identity":"two","status":"identified-inferred"}])
         assert decision[0]["identity"] is None
+
+
+def test_legacy_identification_admits_subject_families_before_candidate_pages(monkeypatch):
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+    from asterion.owned import identification
+
+    @dataclass
+    class Taxonomy:
+        revision: str = "fixture-k07-revision"
+
+    rows = [{"family": "EC", "observation": {"status": "not-visible"}}]
+    calls = []
+
+    class Context:
+        offers = [SimpleNamespace(contract="page", input_roles=("revision", "limit", "cursor"))]
+        def invoke(self, contract, inputs):
+            calls.append((contract, inputs))
+            if contract == "traverse":
+                return {"rows": rows}
+            if contract == "page":
+                return {"revision": "fixture-k07-revision", "entries": [], "next_cursor": None}
+            if contract == "compare":
+                return {"candidates": []}
+            raise AssertionError(contract)
+
+    policy={"revision":"fixture-only","minimum_identity_probability":0.9,
+            "maximum_unknown_probability":0.1,"minimum_margin":0.2,"projection":None}
+    monkeypatch.setattr(identification,"require_calibration",lambda policy,_:policy)
+    obs={"EC":{"subject":"subject-A","family":"EC","status":"not-visible","values":[]}}
+    request={"taxonomy_traverse_contract":"traverse","taxonomy_page_contract":"page",
+             "taxonomy_compare_contract":"compare","taxonomy_page_inputs":{},"taxonomy_compare_inputs":{},
+             "candidate_page_size":4,"maximum_candidate_pages":1}
+    result=identification.compare_collection(Context(),{"identity":"subject-A","observations":obs,
+        "knownness":{"openSetUnknown":False,"supported":False,"calibration":"fixture-knownness"}},
+        Taxonomy(),request,{"identity_calibration":policy})
+    assert [contract for contract,_ in calls]==["traverse","page","compare"]
+    assert calls[0][1]=={"subject":"subject-A","observations":obs,"sceneryOnly":False}
+    assert result["characterization"]["rows"]==rows
+    assert result["pageScanComplete"] and not result["classificationComplete"] and not result["complete"]
+    assert result["identity"] is None

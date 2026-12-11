@@ -68,10 +68,9 @@ def identification_task_program(namespace,plan,entries,functions,capture):
         get({"op":"native.invoke","request":scoped_request(tax,operation=at(operations,const("taxonomy.traverse")),inputs=record(subject=subject,observations=observations,sceneryOnly=scenery))},"/result"))
     define("identify.task-initialize",["request"],bind([("evidence",call("identify.capture",var("request")))],record(
         evidence=evidence,cursor=const(0),phase=const("comparisons"),artifacts=const([]),interpretations=map_(get(evidence,"/interpretation/readings"),"reading",bind([
-            ("observed",get(reading,"/checked/value")),
-            ("scene",traversal(const(None),get(var("observed"),"/imageObservations"),compare("eq",length(get(var("observed"),"/subjects")),const(0))))],
-            record(observed=var("observed"),proposal=get(reading,"/proposal"),scene=var("scene"),partition=call("partition.begin-task",var("observed"),evidence),
-                identifications=const([]),subjectCursor=const(0),candidateState=const(empty_scan())))))))
+            ("observed",get(reading,"/checked/value"))],
+            record(observed=var("observed"),proposal=get(reading,"/proposal"),scene=const(None),partition=call("partition.begin-task",var("observed"),evidence),
+                identifications=const([]),subjectCursor=const(0),subjectCharacterization=const(None),candidateState=const(empty_scan())))))))
     current=var("current");cursor=get(state,"/cursor");interpretations=get(state,"/interpretations")
     empty=const(empty_scan())
     page_ready=all_(get(var("scan"),"/candidates"),"candidate",compare("eq",call("candidate.has-retained-work",var("candidate")),const(False)))
@@ -88,21 +87,30 @@ def identification_task_program(namespace,plan,entries,functions,capture):
     close_page=branch(and_(page_ready,compare("ne",tax,const(None))),close_page,record(scan=var("scan"),artifacts=get(state,"/artifacts")))
     define("identify.compare-slice",["state","request","scope"],branch(compare("ge",cursor,length(interpretations)),merge(state,record(phase=const("partitions"),cursor=const(0))),bind([
         ("evidence",get(state,"/evidence")),("current",at(interpretations,cursor)),("subjects",get(current,"/observed/subjects"))],
-        branch(compare("ge",get(current,"/subjectCursor"),length(var("subjects"))),merge(state,record(cursor=integer("add",cursor,const(1)))),bind([
+        branch(compare("ge",get(current,"/subjectCursor"),length(var("subjects"))),bind([
+            # Image-specific traversal is legal only after this reading's subject families.
+            ("scene",traversal(const(None),get(current,"/observed/imageObservations"),compare("eq",length(var("subjects")),const(0))))],
+            merge(state,record(cursor=integer("add",cursor,const(1)),
+                interpretations=replace_at(interpretations,cursor,merge(current,record(scene=var("scene"))))))),bind([
             ("subject",at(var("subjects"),get(current,"/subjectCursor"))),
+            ("savedCharacterization",get(current,"/subjectCharacterization",None)),
+            # Persist the actual precomparison traversal across candidate and graph slices.
+            ("characterization",branch(compare("eq",var("savedCharacterization"),const(None)),
+                traversal(get(var("subject"),"/identity"),get(var("subject"),"/observations"),const(False)),
+                var("savedCharacterization"))),
             ("scan",branch(compare("eq",tax,const(None)),merge(empty,record(complete=const(True),loaded=const(True))),
                 branch(get(current,"/candidateState/loaded"),call("candidate.resume-slice",get(current,"/candidateState"),var("subject"),get(var("request"),"/characters",[])),
                     merge(get(current,"/candidateState"),merge(call("candidate_page",get(current,"/candidateState"),tax,operations,var("subject"),get(evidence,"/taxonomy_profile/data/taxonomy"),
                         get(var("request"),"/characters",[]),const(plan["candidate_page_size"]),const(plan["graph_work_per_candidate"])),record(loaded=const(True))))))),
             ("comparisonFinished",and_(get(var("scan"),"/complete"),page_ready)),("closed",close_page),
             ("updated",branch(var("comparisonFinished"),bind([
-                ("characterization",traversal(get(var("subject"),"/identity"),get(var("subject"),"/observations"),const(False))),
                 ("classificationComplete",all_(get(var("characterization"),"/rows"),"row",compare("in",get(var("row"),"/observation/status"),const(["accepted","inapplicable"])))),
                 ("decision",branch(compare("eq",tax,const(None)),record(subject=get(var("subject"),"/identity"),identity=const(None),status=const("characterized-with-owned-default"),
                     canonical_write=const(False),corpusIdentityAuthority=const(False),pageScanComplete=const(True),complete=var("classificationComplete")),call("identity.paged-decision",get(var("closed"),"/scan"),var("subject"),tax)))],
-                merge(current,record(subjectCursor=integer("add",get(current,"/subjectCursor"),const(1)),candidateState=empty,
+                merge(current,record(subjectCursor=integer("add",get(current,"/subjectCursor"),const(1)),subjectCharacterization=const(None),candidateState=empty,
                     identifications=concat(get(current,"/identifications"),array(merge(var("decision"),record(characterization=var("characterization"),classificationComplete=var("classificationComplete"),
-                        complete=and_(get(var("decision"),"/complete"),var("classificationComplete"))))))))),merge(current,record(candidateState=get(var("closed"),"/scan")))))],
+                        complete=and_(get(var("decision"),"/complete"),var("classificationComplete"))))))))),
+                merge(current,record(candidateState=get(var("closed"),"/scan"),subjectCharacterization=var("characterization")))))],
             merge(state,record(artifacts=get(var("closed"),"/artifacts"),interpretations=replace_at(interpretations,cursor,var("updated")),
                 phase=branch(get(var("scan"),"/blocked",False),const("comparison-resource-bound"),const("comparisons")))))))))
     # Classification precedes partition materialization. A finished page retains

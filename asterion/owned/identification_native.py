@@ -285,12 +285,13 @@ def comparison_functions(plan):
             length(filter_(var("candidates"),"missing",compare("eq",get(var("missing"),"/probability"),const(None)))),policy),
         missing_comparison_knowledge=map_(filter_(var("candidates"),"item",compare("eq",probability_,const(None))),"item",get(var("item"),"/identity")),canonical_write=const(False))))
     functions["compare_subject"]=function(["subject","taxonomy","operations","taxonomy_definition","characters","page_limit","maximum_pages","work"],bind([
-        ("state",{"op":"fold","value":{"op":"range","start":const(0),"end":integer("add",var("maximum_pages"),branch(compare("ne",call("candidate.priority-term",subject,definition),const(None)),const(1),const(0)))},
-            "initial":const({"cursor":None,"complete":False,"candidates":[],"trace":[]}),
-            "body":call("candidate_page",var("acc"),var("taxonomy"),var("operations"),var("subject"),definition,var("characters"),var("page_limit"),var("work"))}),
+        # Admit canonical subject evidence before candidate work or any K01 graph call.
         ("characterization",get({"op":"native.invoke","request":scoped_request(var("taxonomy"),
             operation=at(var("operations"),const("taxonomy.traverse")),inputs=record(subject=get(var("subject"),"/identity"),
                 observations=get(var("subject"),"/observations"),sceneryOnly=const(False)))},"/result")),
+        ("state",{"op":"fold","value":{"op":"range","start":const(0),"end":integer("add",var("maximum_pages"),branch(compare("ne",call("candidate.priority-term",subject,definition),const(None)),const(1),const(0)))},
+            "initial":const({"cursor":None,"complete":False,"candidates":[],"trace":[]}),
+            "body":call("candidate_page",var("acc"),var("taxonomy"),var("operations"),var("subject"),definition,var("characters"),var("page_limit"),var("work"))}),
         ("classificationComplete",all_(get(var("characterization"),"/rows"),"row",
             compare("in",get(var("row"),"/observation/status"),const(["accepted","inapplicable"])))),
         ("decision",call("identity_decision",var("state"),var("subject"),var("taxonomy"))),
