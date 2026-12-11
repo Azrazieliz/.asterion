@@ -6,10 +6,54 @@ import org.json.JSONObject;
 
 /** Future Android source fixture for the actual result pane's bound A/B selection. */
 public final class ExactAnimationComparisonTest {
+    private static final String RASTER_SHA="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    private static JSONObject rasterCorrection(boolean sparse)throws Exception{
+        JSONObject raw=output("raw-image","pinned-owner","pinned-revision")
+            .put("construction","raw-construction").put("resource","raw-png")
+            .put("sha256",RASTER_SHA).put("replacement","not-authorized");
+        JSONObject receipt=new JSONObject().put("source","raw-image")
+            .put("construction","raw-construction").put("resource","raw-png")
+            .put("point",new JSONArray().put(13.5).put(27.5)).put("radius",4.0)
+            .put("scope",sparse?"native-sparse-image-region-correction":"raster-samples")
+            .put("outsideRegion",sparse?"protected-exact-source-samples":"protected-decoded-source-samples")
+            .put("rawBaseline",raw).put("canonicalPublication",false);
+        if(sparse)receipt.put("selectionDigest",RASTER_SHA).put("preserveSourceAlphaRequested",true)
+            .put("localization","explicit").put("acquiredFeature",JSONObject.NULL);
+        return receipt;
+    }
+    private static void rejectRasterReceipt(JSONObject receipt,String reason){
+        if(NativeResultPane.rasterRestoration(receipt))throw new AssertionError(reason);
+    }
+    private static void verifyRasterCorrectionReceipts()throws Exception{
+        for(boolean sparse:new boolean[]{true,false}){
+            JSONObject actual=rasterCorrection(sparse);
+            if(!NativeResultPane.rasterRestoration(actual))
+                throw new AssertionError("Both native raster producers must reach the retained-comparison pane");
+
+            rejectRasterReceipt(rasterCorrection(sparse).put("outsideRegion",
+                sparse?"protected-decoded-source-samples":"protected-exact-source-samples"),
+                "A preservation scope from the other producer must not qualify");
+            rejectRasterReceipt(rasterCorrection(sparse).put("canonicalPublication",true),
+                "A canonical write cannot masquerade as a retained comparison");
+            for(String field:new String[]{"source","construction","resource"})
+                rejectRasterReceipt(rasterCorrection(sparse).put(field,"unrelated-"+field),
+                    "A different retained "+field+" must not qualify");
+            for(String field:new String[]{"object","namespace","revision","construction","resource","sha256","replacement"}){
+                JSONObject missing=rasterCorrection(sparse);
+                missing.getJSONObject("rawBaseline").remove(field);
+                rejectRasterReceipt(missing,"The raw result must carry its exact "+field);
+            }
+            JSONObject wrongAuthority=rasterCorrection(sparse);
+            wrongAuthority.getJSONObject("rawBaseline").put("replacement","authorized");
+            rejectRasterReceipt(wrongAuthority,"The original is never replaceable through comparison");
+        }
+    }
     private static JSONObject output(String object,String namespace,String revision)throws Exception{
         return new JSONObject().put("object",object).put("namespace",namespace).put("revision",revision);
     }
     public static void verify()throws Exception{
+        verifyRasterCorrectionReceipts();
         JSONObject unrelated=output("unrelated","owner","exact");
         JSONObject original=output("before","owner","exact");
         JSONObject candidate=output("after","owner","exact");

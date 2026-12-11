@@ -138,6 +138,46 @@ def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed
                                signed, prepared["candidateDigest"], closure)
 
 
+def _initial_executable_tokenizer(native, registered, vocabulary, budget):
+    """Match the actual emitted primary model adapter, not selector metadata."""
+    from .tokenization import ByteTokenizer
+    entries = native.get("native_entries")
+    if type(entries) is not list or not entries or any(type(entry) is not dict for entry in entries):
+        fail("The initial executable must lower actual owned learned entries")
+    sequence = [entry for entry in entries if entry.get("entry") in
+                {"sequence.encode", "sequence.decode", "sequence.tokenize"}]
+    if not sequence:
+        return None
+
+    def merges(descriptor):
+        values = descriptor.merges if isinstance(descriptor, ByteTokenizer) else (
+            descriptor.get("merges") if type(descriptor) is dict else None)
+        maximum = vocabulary - ByteTokenizer.BYTE_OFFSET - 256
+        if not isinstance(values, (tuple, list)) or not 0 <= len(values) <= maximum:
+            fail("Sequence-backed initial executable requires the actual registered acquired tokenizer")
+        with reserved(budget, (len(values) + 1) * 128):
+            result, seen = [], set()
+            for ordinal, pair in enumerate(values):
+                ceiling = ByteTokenizer.BYTE_OFFSET + 256 + ordinal
+                if (not isinstance(pair, (tuple, list)) or len(pair) != 2
+                        or any(type(token) is not int or not ByteTokenizer.BYTE_OFFSET <= token < ceiling for token in pair)):
+                    fail("Acquired tokenizer has an invalid exact merge definition")
+                normalized = tuple(pair)
+                if normalized in seen:
+                    fail("Acquired tokenizer repeats a merge")
+                budget.charge(work=1)
+                result.append(normalized)
+                seen.add(normalized)
+            return tuple(result)
+
+    expected = merges(registered)
+    with reserved(budget, (len(expected) + 1) * 128):
+        for entry in sequence:
+            if merges(entry.get("tokenizer")) != expected:
+                fail("File-owned sequence adapter changed the exact registered acquired tokenizer")
+        return digest({"version": 1, "kind": "literal-byte-bpe", "merges": expected})
+
+
 def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximum_signed_bytes,
                                open_options, budget, phase_grants, model_registry=None, acquired_model=None):
     """Direct K01..K07 / E01..E09 authoring through existing owner mechanisms.
@@ -158,9 +198,10 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
             fail("Direct Knowledge must be explicitly authored, not substituted with a foreign executable")
         candidate = KnowledgeProvider(item.derivative, evidence, resolver=deepcopy(resolver)).construct(item, None, budget)
     else:
-        if type(model_registry) is not AcquiredModelResolver or not isinstance(acquired_model, dict):
-            fail("An initial executable requires an actual independently acquired model registry entry")
-        acquired = model_registry(acquired_model, item, None, budget)
+        if (type(model_registry) is not AcquiredModelResolver or not isinstance(acquired_model, dict)
+                or not pin(acquired_model.get("revision"))):
+            fail("An initial executable requires an exact independently acquired model registry revision")
+        acquired = model_registry(acquired_model, item, None, budget, include_registered_tokenizer=True)
         if acquired["profile"] != item.derivative:
             fail("Acquired seed topology and requested derivative differ")
         path = Path(acquired["owned_model"]) / "manifest.json"
@@ -179,6 +220,14 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
                 spec = Architecture(**manifest["architecture"])
         native = ExecutableNativeConstructor(resolver=deepcopy(resolver), evidence_resolver=evidence)(
             item, SimpleNamespace(spec=spec), None, budget)
+        tokenizer_revision = _initial_executable_tokenizer(native, acquired["registeredTokenizer"], spec.vocabulary, budget)
+        if "initialOwnedAcquisition" in native["data"]:
+            fail("Initial acquisition lineage can only be bound by the exact private staging entry")
+        native["data"]["initialOwnedAcquisition"] = {
+            "profile": item.derivative, "modelRevision": acquired["revision"],
+            "selectorDigest": digest({"model": acquired["registryIdentity"], "revision": acquired["revision"]}),
+            "tokenizerRevision": tokenizer_revision, "qualityAccepted": False,
+        }
         candidate = {"derivative": item.derivative, "native": native,
                      "owned_model": acquired["owned_model"], "owned_model_revision": acquired["revision"],
                      "evidence": list(item.evidence_roots), "status": "trained_candidate",
@@ -415,8 +464,9 @@ def iter_prepared_initial_owned_roster(plans, *, budget, phase_grants, retained=
         if not isinstance(plan, dict) or set(plan) != expected or type(plan["evidence"]) is not FileEvidenceResolver:
             fail("The roster requires exact per-derivative recognized authoring, evidence and output plans")
         if profile.startswith("E") and (type(plan["model_registry"]) is not AcquiredModelResolver or
-                                          not isinstance(plan["acquired_model"], dict)):
-            fail("Every initial executable needs its actual acquired owned registry selector")
+                                          not isinstance(plan["acquired_model"], dict) or
+                                          not pin(plan["acquired_model"].get("revision"))):
+            fail("Every initial executable needs its actual acquired owned registry revision")
         writer = plan["materializer"]
         item = plan["item"]
         _validate_scope(item, writer, plan["maximum_signed_bytes"], plan["open_options"], phase_grants)

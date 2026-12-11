@@ -1,7 +1,7 @@
 //! Lossless disposable candidate postings over independently verified K07
 //! attributes. Cache contents never supply a canonical fact or a proof.
 use super::*;
-use serde::{Deserialize,Serialize};
+use serde::{de::DeserializeOwned,Deserialize,Serialize};
 use sha2::{Digest as HashDigest,Sha256};
 use std::io::Write;
 
@@ -24,6 +24,9 @@ fn hash(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn add_bytes(held:&mut u64,n:u64,cap:u64)->Result<()>{
     *held=held.checked_add(n).filter(|v|*v<=cap).ok_or("E_RESOURCE_EXHAUSTED: exact candidate posting working set")?;Ok(())
 }
+
+const POSTINGS:&str="postings-";
+const EMBEDDINGS:&str="embeddings-";
 
 /// The host may grant a private disposable directory. An in-process digest
 /// attestation is installed only after exact derivation. A process restart,
@@ -48,38 +51,73 @@ impl ProjectionCache{
     }
     fn lock(&self)->Result<std::fs::File>{
         let path=self.root.join("LOCK");
-        if path.exists()&&!std::fs::symlink_metadata(&path)?.file_type().is_file(){return Err("E_PERMISSION: projection lock type".into());}
+        match std::fs::symlink_metadata(&path){
+            Ok(m) if m.file_type().is_file()=>{},
+            Ok(_)=>return Err("E_PERMISSION: projection lock type".into()),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.into()),
+        }
         let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|_|"E_PENDING: disposable projection cache in use")?;Ok(lock)
     }
-    fn files(&self,b:&mut Budget<'_>,remove:bool)->Result<(u64,u64)>{
+    fn files(&self,b:&mut Budget<'_>,class:Option<&str>,remove:bool)->Result<(u64,u64)>{
         let(mut bytes,mut files)=(0u64,0u64);
+        let mut planned=Vec::new();
+        let mut resident=0u64;
         for entry in std::fs::read_dir(&self.root)?{
             b.charge(1,0)?;let entry=entry?;let name=entry.file_name();
             let name=name.to_str().ok_or("E_TYPE: disposable projection name")?;
             if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected projection cache object".into());}
             if name=="LOCK"{continue;}
-            if !name.strip_prefix("postings-").and_then(|s|s.strip_suffix(".json")).is_some_and(hex_id){
-                return Err("E_PERMISSION: unknown object in disposable projection directory".into());}
+            let kind=[POSTINGS,EMBEDDINGS].into_iter().find(|prefix|
+                name.strip_prefix(*prefix).and_then(|s|s.strip_suffix(".json")).is_some_and(hex_id))
+                .ok_or("E_PERMISSION: unknown object in disposable projection directory")?;
+            if class.is_some_and(|wanted|wanted!=kind){continue;}
             bytes=bytes.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: disposable projection storage")?;
             files=files.checked_add(1).ok_or("E_LIMIT: disposable projection count")?;
-            if remove{std::fs::remove_file(entry.path())?;}
-        }Ok((bytes,files))
+            if remove{
+                // Admit the complete exact deletion roster and charge all work
+                // before changing any cache object under the private host lock.
+                add_bytes(&mut resident,self.root.as_os_str().len() as u64+name.len() as u64+128,b.limits.memory_bytes/16)?;
+                planned.try_reserve(1)?;
+                planned.push(entry.path());
+            }
+        }
+        if remove{
+            b.charge(files,0)?;
+            b.check()?;
+            // A physical I/O error can still interrupt disposal. It never
+            // produces a complete-deletion receipt; ordinary lookup tolerates
+            // missing rows and a later independent inventory can be retried.
+            for path in planned{std::fs::remove_file(path)?;}
+        }
+        Ok((bytes,files))
     }
     pub(super) fn state(&self,remove:bool,b:&mut Budget<'_>)->Result<Value>{
-        let _lock=self.lock()?;let (bytes,files)=self.files(b,remove)?;
-        if remove{self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.clear();}
+        let _lock=self.lock()?;let (bytes,files)=self.files(b,Some(POSTINGS),remove)?;
+        if remove{self.clear_class(POSTINGS)?;}
         Ok(json!({"bitmapFiles":if remove{0}else{files},"bitmapBytes":if remove{0}else{bytes},
             "deletedBitmapFiles":if remove{files}else{0},"deletedBitmapBytes":if remove{bytes}else{0},
             "derivedOnly":true,"canonicalBytesDeleted":0}))
     }
-    fn path(&self,key:&str)->Result<PathBuf>{
-        if !hex_id(key){return Err("E_TYPE: projection key".into());}Ok(self.root.join(format!("postings-{key}.json")))
+    fn clear_class(&self,class:&str)->Result<()>{
+        self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.retain(|key,_|!key.starts_with(class));Ok(())
     }
-    fn lookup(&self,key:&str,cap:u64,b:&mut Budget<'_>)->Result<Option<Posting>>{
-        let expected=match self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.get(key).cloned(){Some(v)=>v,None=>return Ok(None)};
+    pub(super) fn embedding_state(&self,remove:bool,b:&mut Budget<'_>)->Result<Value>{
+        let _lock=self.lock()?;let (bytes,files)=self.files(b,Some(EMBEDDINGS),remove)?;
+        if remove{self.clear_class(EMBEDDINGS)?;}
+        Ok(json!({"embeddingFiles":if remove{0}else{files},"embeddingBytes":if remove{0}else{bytes},
+            "deletedEmbeddingFiles":if remove{files}else{0},"deletedEmbeddingBytes":if remove{bytes}else{0},
+            "derivedOnly":true,"canonicalBytesDeleted":0}))
+    }
+    fn path(&self,class:&str,key:&str)->Result<PathBuf>{
+        if !hex_id(key){return Err("E_TYPE: projection key".into());}Ok(self.root.join(format!("{class}{key}.json")))
+    }
+    fn lookup<T:DeserializeOwned>(&self,class:&str,key:&str,cap:u64,b:&mut Budget<'_>)->Result<Option<T>>{
+        let attestation=format!("{class}{key}");
+        let expected=match self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?.get(&attestation).cloned(){Some(v)=>v,None=>return Ok(None)};
         let _lock=match self.lock(){Ok(v)=>v,Err(_)=>return Ok(None)};
-        let path=self.path(key)?;
+        let path=self.path(class,key)?;
         let metadata=match std::fs::symlink_metadata(&path){Ok(v)=>v,Err(_)=>return Ok(None)};
         if !metadata.file_type().is_file()||metadata.len()>cap/16||metadata.len()>self.maximum||
             metadata.len()>b.limits.read_bytes.saturating_sub(b.read_bytes){return Ok(None);}
@@ -89,9 +127,9 @@ impl ProjectionCache{
         if file.take(metadata.len().saturating_add(1)).read_to_end(&mut bytes).is_err()||bytes.len()as u64!=metadata.len()||hash(&bytes)!=expected{return Ok(None);}
         Ok(serde_json::from_slice(&bytes).ok())
     }
-    fn retain(&self,key:&str,posting:&Posting,cap:u64,b:&mut Budget<'_>)->Result<()>{
+    fn retain<T:Serialize>(&self,class:&str,key:&str,posting:&T,cap:u64,b:&mut Budget<'_>)->Result<()>{
         let _lock=match self.lock(){Ok(v)=>v,Err(_)=>return Ok(())};
-        let (used,_)=match self.files(b,false){Ok(v)=>v,Err(_)=>{b.check()?;return Ok(())}};
+        let (used,_)=match self.files(b,None,false){Ok(v)=>v,Err(_)=>{b.check()?;return Ok(())}};
         let value=serde_json::to_value(posting)?;
         let size=match crate::native_program::value_bytes(&value,cap,0){Ok(v)=>v,Err(_)=>return Ok(())};
         if size>cap/2{return Ok(());}
@@ -99,7 +137,7 @@ impl ProjectionCache{
         let bytes=serde_json::to_vec(posting)?;let size=bytes.len()as u64;
         if size>self.maximum||used.checked_add(size).is_none_or(|v|v>self.maximum)||
             size>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(());}
-        let path=self.path(key)?;
+        let path=self.path(class,key)?;
         if path.exists(){
             if !std::fs::symlink_metadata(&path)?.file_type().is_file(){return Ok(());}
             std::fs::remove_file(&path)?;
@@ -109,9 +147,92 @@ impl ProjectionCache{
         b.output_bytes=b.output_bytes.checked_add(size).ok_or("E_LIMIT: projection write accounting")?;
         if file.write_all(&bytes).and_then(|_|file.sync_all()).is_err(){drop(file);let _=std::fs::remove_file(&path);return Ok(());}
         let mut attested=self.attested.lock().map_err(|_|"E_INTERNAL: projection cache attestations")?;
-        if (attested.len()as u64+1).saturating_mul(512)<=self.maximum.min(b.limits.memory_bytes/32){attested.insert(key.into(),hash(&bytes));}
+        if (attested.len()as u64+1).saturating_mul(512)<=self.maximum.min(b.limits.memory_bytes/32){attested.insert(format!("{class}{key}"),hash(&bytes));}
         Ok(())
     }
+}
+
+const SIGNATURE_WIDTH:usize=64;
+const SIGNATURE_TERMS:usize=512;
+const SIGNATURE_PAGE:usize=128;
+
+fn add_signature_terms<'a>(target:&mut BTreeSet<(&'a str,&'a str)>,family:&'a str,record:&'a Value,b:&mut Budget<'_>)->Result<bool> {
+    if family.is_empty()||family.len()>256{return Ok(false);}
+    let Some(terms)=record["values"].as_array()else{return Ok(true);};
+    for term in terms{
+        b.branch()?;let Some(term)=term.as_str().filter(|v|!v.is_empty()&&v.len()<=256)else{continue;};
+        target.insert((family,term));
+        if target.len()>SIGNATURE_TERMS{return Ok(false);}
+    }Ok(true)
+}
+fn feature_signature(terms:&BTreeSet<(&str,&str)>,b:&mut Budget<'_>)->Result<Vec<i16>> {
+    let mut vector=vec![0i16;SIGNATURE_WIDTH];
+    for (family,term) in terms{
+        let size=u64::try_from(family.len()+term.len())?;b.charge(size.div_ceil(16)+1,0)?;
+        let mut h=Sha256::new();h.update(b"asterion.e08-search-feature/1");
+        h.update((family.len() as u16).to_be_bytes());h.update(family.as_bytes());h.update(term.as_bytes());
+        let h=h.finalize();let index=usize::from(h[0])%SIGNATURE_WIDTH;
+        vector[index]+=if h[1]&1==0{1}else{-1};
+    }Ok(vector)
+}
+
+/// Fixed signed feature-hash projection of the acknowledged K07 candidate
+/// page; this is a search embedding, not a bitset or candidate likelihood.
+/// Missing/corrupt cache bytes recompute the identical complete work order.
+pub(super) fn embedding_order(cache:Option<&ProjectionCache>,scope:&Value,comparison:&Value,subject:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let candidates=comparison["candidates"].as_array().ok_or("E_EVIDENCE: ordinary E08 candidate page")?;
+    let ordinary=||json!((0..candidates.len()).collect::<Vec<_>>());
+    let Some(cache)=cache.filter(|_|!candidates.is_empty()&&candidates.len()<=SIGNATURE_PAGE)else{return Ok(ordinary());};
+    if comparison["subject"]!=subject["identity"]||!subject["identity"].is_string(){
+        return Err("E_INTEGRITY: signed comparison and actual E08 subject differ".into());
+    }
+    let working=b.limits.memory_bytes/8;
+    let maximum=(candidates.len() as u64+1).checked_mul((SIGNATURE_TERMS as u64+1)*128)
+        .ok_or("E_LIMIT: E08 search signatures")?;
+    if maximum>working{return Ok(ordinary());}
+    let mut terms=BTreeSet::new();
+    for(family,observation)in subject["observations"].as_object().ok_or("E_EVIDENCE: actual observed E08 cue families")?{
+        b.branch()?;
+        if observation["status"]=="accepted"&&observation["visibility"]=="visible"&&
+            observation["applicability"]=="applicable"&&observation["subject"]==subject["identity"]&&
+            !add_signature_terms(&mut terms,family,observation,b)?{return Ok(ordinary());}
+    }
+    let query=feature_signature(&terms,b)?;
+    let mut features=Vec::with_capacity(candidates.len());let mut identities=BTreeSet::new();
+    for row in candidates{
+        b.branch()?;let identity=operative::field(row,"identity")?;
+        if row["graphComparisonRequired"]!=true||identity.len()>128||!identities.insert(identity){
+            return Err("E_INTEGRITY: unique actual E08 graph candidate frontier".into());
+        }
+        let mut terms=BTreeSet::new();
+        let Some(cues)=row["evidence"].as_array().filter(|v|v.len()<=SIGNATURE_TERMS)else{return Ok(ordinary());};
+        for cue in cues{
+            b.branch()?;let canonical=&cue["canonical"];
+            if canonical["status"]=="known"&&canonical["applicability"]=="applicable"&&canonical["evidence"].as_array().is_some_and(|v|!v.is_empty())&&
+                !add_signature_terms(&mut terms,operative::field(cue,"family")?,canonical,b)?{return Ok(ordinary());}
+        }
+        features.push((identity,terms));
+    }
+    let key_shape=json!({"scope":scope,"rows":features});
+    let key_extent=crate::native_program::value_bytes(&key_shape,working,0)?;
+    b.charge(key_extent.checked_mul(4).ok_or("E_LIMIT: search signature key work")?,0)?;
+    let key=operative::digest("native-e08-search-signature-page/1",&key_shape)?;drop(key_shape);
+    let cached:Option<Vec<Vec<i16>>>=cache.lookup(EMBEDDINGS,&key,working,b)?;
+    let vectors=if let Some(v)=cached.filter(|rows|rows.len()==candidates.len()&&rows.iter().all(|row|row.len()==SIGNATURE_WIDTH)){
+        v
+    }else{
+        let rows=features.iter().map(|(_,terms)|feature_signature(terms,b)).collect::<Result<Vec<_>>>()?;
+        cache.retain(EMBEDDINGS,&key,&rows,working,b)?;rows
+    };
+    let mut order=Vec::with_capacity(vectors.len());
+    for (i,vector) in vectors.iter().enumerate(){
+        b.charge(SIGNATURE_WIDTH as u64,0)?;
+        let score=vector.iter().zip(&query).map(|(&left,&right)|i64::from(left)*i64::from(right)).sum::<i64>();
+        order.push((std::cmp::Reverse(score),i));
+    }
+    b.charge((order.len() as u64).saturating_mul(8),0)?;
+    order.sort_unstable();
+    Ok(json!(order.into_iter().map(|(_,i)|i).collect::<Vec<_>>()))
 }
 
 fn proof(profile:&Value,snapshot:&PackageSnapshot,q:&Value,family:&str,observation:&Value,
@@ -320,10 +441,10 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
             let intervals=sequential_intervals(&rows,working/4,b)?;
             (supported,unknown,incomplete,possible,intervals)
         }else{
-            let cached=match cache{Some(cache)=>cache.lookup(&key,working/2,b)?,None=>None};
+            let cached=match cache{Some(cache)=>cache.lookup::<Posting>(POSTINGS,&key,working/2,b)?,None=>None};
             let posting=if let Some(posting)=cached{posting}else{
                 let posting=derive(&rows,family,terms,working/2,b)?;
-                if let Some(cache)=cache{cache.retain(&key,&posting,working/2,b)?;}
+                if let Some(cache)=cache{cache.retain(POSTINGS,&key,&posting,working/2,b)?;}
                 posting
             };
             if posting.unknown.len()!=words||posting.not_exact.len()!=words{return Err("E_INTEGRITY: attested posting word extent".into());}
@@ -362,6 +483,31 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn eviction_preflights_every_physical_object_before_unlink(){
+        let base=tempfile::tempdir().unwrap();
+        let root=base.path().canonicalize().unwrap().join("asterion-disposable-projections");
+        std::fs::create_dir(&root).unwrap();
+        let cache=ProjectionCache::new(&json!({"directory":root,"maximumBytes":1024})).unwrap();
+        let first=cache.path(POSTINGS,&"0".repeat(64)).unwrap();
+        let second=cache.path(POSTINGS,&"f".repeat(64)).unwrap();
+        let embedding=cache.path(EMBEDDINGS,&"e".repeat(64)).unwrap();
+        let unexpected=root.join("foreign-object");
+        for path in [&first,&second,&embedding,&unexpected]{std::fs::write(path,b"x").unwrap();}
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancel);
+        assert!(cache.state(true,&mut b).is_err());
+        assert!(first.is_file()&&second.is_file()&&unexpected.is_file());
+        std::fs::remove_file(unexpected).unwrap();
+        let result=cache.state(true,&mut b).unwrap();
+        assert_eq!(result["deletedBitmapFiles"],2);
+        assert_eq!(result["deletedBitmapBytes"],2);
+        assert!(!first.exists()&&!second.exists());
+        assert!(embedding.is_file());
+        let vector_report=cache.embedding_state(true,&mut b).unwrap();
+        assert_eq!(vector_report["deletedEmbeddingFiles"],1);
+        assert_eq!(vector_report["deletedEmbeddingBytes"],1);
+        assert!(!embedding.exists());
+    }
     #[test]fn discrete_postings_retain_unknown_and_incomplete_candidates(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let known=|term:&str|json!({"status":"known","values":[term],"evidence":["signed"],"complete":true,

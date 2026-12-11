@@ -1382,8 +1382,7 @@ public final class PackageView extends View implements AutoCloseable {
         TaskPanel(JSONObject initial,JSONObject comparisonBase)throws Exception{
             this.comparisonBase=comparisonBase;
             JSONObject correction=initial.optJSONObject("correction");
-            restorationCorrection=comparisonBase!=null&&correction!=null&&
-                "native-sparse-image-region-correction".equals(correction.optString("scope"))?correction:null;
+            restorationCorrection=comparisonBase!=null&&NativeResultPane.rasterRestoration(correction)?correction:null;
             id=initial.getJSONObject("task").getString("id");android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
             text=conversationText("");layout.addView(text);proceed=taskButton("Continue",layout);pause=taskButton("Pause",layout);cancel=taskButton("Cancel task",layout);
             dialog=new AlertDialog.Builder(getContext()).setTitle("Retained production task").setView(layout).setNegativeButton("Close",null).create();

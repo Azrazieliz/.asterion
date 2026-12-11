@@ -5,7 +5,8 @@ from uuid import UUID
 import pytest
 
 from asterion.owned.contracts import OwnedFault
-from asterion.owned.d20_graph_replay import KEY, METRIC, ORIGINAL, STAGES, verify_route
+from asterion.owned.d20_graph_replay import (EMBEDDING_PRIME, EMBEDDING_STEPS, KEY,
+                                              METRIC, ORIGINAL, STAGES, verify_route)
 from asterion.owned.wp09_shared_trials import d20_candidate_trial
 
 
@@ -39,6 +40,8 @@ def test_d20_freezes_actual_e08_on_both_sides_of_physical_k07_eviction():
               weight_digest="e"*64,export_policy={},max_input_bytes=1<<20,maximum_elements=1000)
     partial=d20_candidate_trial(**args)
     assert KEY not in partial["request"] and "unchanged_graph_calls" not in partial["workedObservations"]
+    with pytest.raises(OwnedFault,match="real E08 graph replay"):
+        d20_candidate_trial(**args,search_embedding_binding="independent-vector-eviction")
     assert "actual_deleted_disposable_state" not in partial["workedObservations"]
     renderer=dict(role="d20-character-0", **_pin(3), object=_handle(3,"unused")["object"],
                   viewport=[80,60],pick=[40,30],stateBinding="cpu-state",evictBinding="cpu-evict")
@@ -59,7 +62,8 @@ def test_d20_freezes_actual_e08_on_both_sides_of_physical_k07_eviction():
     assert "actual_deleted_disposable_state" not in trial["workedObservations"]
     steps=request["experiments"]["candidate"]["steps"]
     ids=[step["id"] for step in steps]
-    assert ids.index(STAGES[0])<ids.index("delete")<ids.index("reopen-taxonomy")<ids.index(STAGES[1])
+    assert ids.index(STAGES[0])<ids.index("before-delete")<ids.index("delete")<ids.index("reopen-taxonomy")<ids.index(STAGES[1])
+    assert ids[ids.index("delete")-1:ids.index("delete")+2]==["before-delete","delete","deleted"]
     eviction=steps[ids.index("d20-dispatch-cache-evict")]["request"]
     assert eviction["cacheKey"]["pointer"]=="/receipt/actual/cache/key"
     assert eviction["expectedRecord"]["pointer"]=="/record"
@@ -73,3 +77,25 @@ def test_d20_freezes_actual_e08_on_both_sides_of_physical_k07_eviction():
     bad["experiments"]["candidate"]["steps"][ids.index("still-deleted")]["request"]["operation"]="evict"
     with pytest.raises(OwnedFault,match="physical cache"):
         verify_route(bad,row,trial["truth"])
+
+    # Compile a distinct exact E08 experiment through the public builder. No
+    # execution receipts or filesystem state are invented for this assertion.
+    vector_binding="independent-vector-eviction"
+    vector_trial=d20_candidate_trial(**args,graph_replay=graph,search_embedding_binding=vector_binding)
+    vector_request=vector_trial["request"]
+    vector_row={**row,"workedObservations":{"D20":vector_trial["workedObservations"]}}
+    assert verify_route(vector_request,vector_row,vector_trial["truth"])==vector_trial["truth"]["D20Graph"]
+    assert vector_trial["truth"]["D20Graph"]["searchEmbeddingBinding"]==vector_binding
+    vector_steps=vector_request["experiments"]["candidate"]["steps"]
+    vector_ids=[step["id"] for step in vector_steps]
+    expected=(EMBEDDING_PRIME,STAGES[0],*EMBEDDING_STEPS[:3],"delete",STAGES[1],EMBEDDING_STEPS[3])
+    assert [vector_ids.index(identity) for identity in expected]==sorted(vector_ids.index(identity) for identity in expected)
+    eviction=vector_steps[vector_ids.index(EMBEDDING_STEPS[1])]["request"]
+    assert eviction=={"method":"searchEmbeddingCache","operation":"evict","hostBinding":vector_binding}
+    native_checks=vector_trial["instruments"][METRIC]["specification"]["checks"]
+    assert {"actual":"/conventional/d20-independent-graph-replay/searchEmbeddingEvictedAndRebuilt",
+            "literal":True,"relation":"equal"} in native_checks
+    forged=deepcopy(vector_request)
+    forged["experiments"]["candidate"]["steps"][vector_ids.index(EMBEDDING_STEPS[1])]["request"]["method"]="projectionCache"
+    with pytest.raises(OwnedFault,match="both sides"):
+        verify_route(forged,vector_row,vector_trial["truth"])

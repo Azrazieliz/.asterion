@@ -330,7 +330,7 @@ class AcquiredModelResolver:
         return {"schema": "asterion.knowledge-model-catalog/1", "models": rows, "revision": digest(rows),
             "scope": "authorized-immutable-registry-selectors", "acquisitionVerificationRequired": True}
 
-    def __call__(self, specification, item, context, budget):
+    def __call__(self, specification, item, context, budget, *, include_registered_tokenizer=False):
         model = specification.get("model")
         if model not in self.models or "owned_model" in specification:
             fail("permission_denied", "Native acquisition must select an actual authorized model registry identity")
@@ -379,8 +379,11 @@ class AcquiredModelResolver:
                     entry["root"] = "program"
             if entry.get("public") and entry.get("export_policy") != item.objective["export_policy"]:
                 fail("permission_denied", "Knowledge inference export differs from its actual owner policy")
-        return {"owned_model": str(root), "revision": revision, "profile": profile, "entries": entries,
-                "registryIdentity": model, "lineage": deepcopy(manifest["lineage"])}
+        result = {"owned_model": str(root), "revision": revision, "profile": profile, "entries": entries,
+                  "registryIdentity": model, "lineage": deepcopy(manifest["lineage"])}
+        if include_registered_tokenizer:
+            result["registeredTokenizer"] = deepcopy(admitted.get("tokenizer"))
+        return result
 
 
 def parse_concept_source(text, pin):

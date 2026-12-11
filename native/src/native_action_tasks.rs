@@ -250,6 +250,9 @@ impl NativeSession{
         Ok(())
     }
     pub(super) fn capture_task_inputs(&self,request:&Value,b:&mut Budget<'_>)->Result<Value>{
+        self.capture_task_inputs_with_retained_reference(request,None,b)
+    }
+    fn capture_task_inputs_with_retained_reference(&self,request:&Value,retained:Option<&Value>,b:&mut Budget<'_>)->Result<Value>{
         fn references(value:&Value,ids:&mut BTreeSet<String>,b:&mut Budget<'_>,depth:u32)->Result<()>{
             b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: selected task input reference depth".into());}
             match value{Value::String(text)=>{b.charge((text.len()as u64).div_ceil(32)+1,0)?;if SemanticId::from_str(text).is_ok(){ids.insert(text.clone());}},
@@ -257,6 +260,7 @@ impl NativeSession{
             if ids.len()as u64*256>b.limits.memory_bytes/32{return Err("E_RESOURCE_EXHAUSTED: exact selected input closure".into());}Ok(())
         }
         let mut pending=BTreeSet::new();references(request,&mut pending,b,0)?;
+        if let Some(retained)=retained{references(retained,&mut pending,b,0)?;}
         let mut seen=BTreeSet::new();let mut records=BTreeMap::new();let mut buffers=BTreeMap::new();let mut held=0u64;
         while let Some(id)=pending.pop_first(){if !seen.insert(id.clone()){continue;}
             if let Some(record)=self.generated.get(&id){
@@ -643,7 +647,13 @@ impl NativeSession{
         Ok(())
     }
     pub(super) fn action_task(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        self.action_task_with_raster_correction(q,None,b,cancel)
+    }
+    // Only the native retained-raster dispatcher supplies this separate host
+    // argument. No request/context/selection JSON can name this authority.
+    pub(super) fn action_task_with_raster_correction(&mut self,q:&Value,raster:Option<&Value>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=q["operation"].as_str().unwrap_or("start");
+        if raster.is_some()&&operation!="start"{return Err("E_OPERATION: raster correction admission is a task start".into());}
         if operation=="prepare"{
             let(source,object,action,mechanism,name)=self.action_task_binding(q,b)?;
             let mut method_form=Value::Null;
@@ -790,7 +800,21 @@ impl NativeSession{
             if context["selection"]["retainedPlanarCorrection"]["schema"]=="asterion.retained-planar-animation-correction/1"{
                 context["planarPresentation"]=self.capture_planar_presentation(&context["selection"]["retainedPlanarCorrection"],&request,b,&cancel)?;
             }
-            context["transientInputs"]=self.capture_task_inputs(&request,b)?;
+            context["transientInputs"]=self.capture_task_inputs_with_retained_reference(&request,raster.map(|scope|&scope["rawBaseline"]),b)?;
+            if let Some(scope)=raster{
+                let raw=&scope["rawBaseline"];
+                let capture=&context["transientInputs"];
+                // These are already retained results, not references a task
+                // request can fabricate or later resolve against a new source.
+                for field in ["object","construction","resource"]{
+                    let id=operative::field(raw,field)?;
+                    if capture["records"].get(id).is_none(){return Err("E_INCOMPLETE: exact retained raster correction baseline".into());}
+                }
+                if capture["buffers"].get(operative::field(raw,"resource")?).is_none(){
+                    return Err("E_INCOMPLETE: exact retained raster correction baseline bytes".into());
+                }
+                context["retainedRasterCorrection"]=scope.clone();
+            }
             if request["documentAction"]=="revise-selected"&&context["selection"]["textRange"].is_object(){
                 let handle=&request["documentSource"];
                 if handle["namespace"]==self.source.namespace()&&handle["revision"]==self.source.revision()&&
@@ -1060,10 +1084,190 @@ impl NativeSession{
             "sourceDigest":evidence["root"],"pointer":pointer,"kind":"children","entries":rows,"extent":extent,"after":if end<extent{Some(end)}else{None::<usize>}});
         b.output(&result)?;Ok(result)
     }
+    // Read back the exact original retained by the correction's authorized
+    // input closure. This is not a new inference, import or publication.
+    fn restore_sparse_raster_baseline(&mut self,journal:&Journal,spec:&TaskSpec,scope:&Value,result:&Value,
+        b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        use super::resource_buffer::NativeBuffer;
+
+        let profile=match self.source.reader.manifest().manifest.profile{
+            Some(Profile::Executable(1))=>"E01",Some(Profile::Executable(2))=>"E02",
+            _=>return Err("E_PERMISSION: retained raster baseline belongs to its actual visual producer".into())
+        };
+        let namespace=self.source.namespace();
+        let revision=self.source.revision();
+        let raw=&scope["rawBaseline"];
+        let id=operative::field(raw,"object")?;
+        let construction=operative::field(raw,"construction")?;
+        let resource=operative::field(raw,"resource")?;
+        let digest=operative::field(raw,"sha256")?;
+        decode_hex::<32>(digest)?;
+        let edit=&spec.request["nativeEdit"];
+        let inputs=spec.request["nativeInputs"]["source"].as_array().filter(|rows|rows.len()==1)
+            .ok_or("E_BINDING: recovered raster correction has no exact source input")?;
+        let source=&inputs[0];
+        let edit_extent=crate::native_program::value_bytes(edit,b.limits.memory_bytes/4,0)?;
+        let _edit=self.reserve_external(edit_extent.checked_mul(4).ok_or("E_LIMIT: restored raster selection verification")?)?;
+        b.charge(edit_extent.div_ceil(16)+1,0)?;
+        if self.output_only||spec.entry.namespace!=namespace||spec.entry.revision!=revision||
+            raw["namespace"]!=namespace||raw["revision"]!=revision||raw["replacement"]!="not-authorized"||
+            id==construction||id==resource||construction==resource||
+            scope["scope"]!="native-sparse-image-region-correction"||scope["outsideRegion"]!="protected-exact-source-samples"||
+            scope["canonicalPublication"]!=false||scope["source"]!=id||scope["resource"]!=resource||scope["construction"]!=construction||
+            spec.context["selection"]["object"]!=id||spec.context["selection"]["point"]!=scope["point"]||
+            source["object"]!=resource||source["namespace"]!=namespace||source["revision"]!=revision||
+            spec.request["nativeReferenceMode"]!="reconstruction"||edit["schema"]!="asterion.image-region-correction/1"||
+            scope["selectionDigest"]!=operative::digest("owned-native-image-selection/v1",edit)?||
+            scope["localization"]!=edit["localization"]||scope["acquiredFeature"]!=edit["feature"]["label"]||
+            scope["preserveSourceAlphaRequested"].as_bool()!=Some(edit["preserveSourceAlpha"]==true){
+            return Err("E_BINDING: recovered raster correction differs from its authorized retained request".into());
+        }
+        let captured=&spec.context["transientInputs"];
+        if captured["schema"]!="asterion.task-inputs/1"||captured["namespace"]!=namespace||captured["revision"]!=revision{
+            return Err("E_BINDING: recovered raster baseline is not in this authenticated input closure".into());
+        }
+        let records=&captured["records"];
+        let image=&records[id];
+        let image_body=&image["payload"];
+        let origin=&records[construction];
+        let raw_record=&records[resource];
+        let raw_body=&raw_record["payload"];
+        let size=raw_body["size"].as_u64().filter(|size|*size>0).ok_or("E_TYPE: captured original raster extent")?;
+        if image["type"]!="media:image"||image_body["role"]!="executable.results"||image_body["mime"]!="image/png"||
+            image_body["construction"]!=construction||image_body["resource"]!=resource||
+            image_body["width"]!=spec.request["width"]||image_body["height"]!=spec.request["height"]||
+            !super::action_forms::retained_raster_construction(origin,profile,revision)||
+            raw_record["type"]!="native:resource"||raw_body["mime"]!="image/png"||raw_body["construction"]!=construction||
+            raw_body["sha256"]!=digest||raw_body["originRevision"]!=revision{
+            return Err("E_INTEGRITY: captured raw image, construction and original PNG are not one retained result".into());
+        }
+        let outputs=result["outputs"].as_array().filter(|rows|rows.len()==1).ok_or("E_INCOMPLETE: actual corrected raster output")?;
+        let candidate_id=operative::field(&outputs[0],"object")?;
+        let candidate=self.generated.get(candidate_id).ok_or("E_INCOMPLETE: retained corrected raster")?;
+        let candidate_body=&candidate["payload"];
+        let candidate_construction=operative::field(candidate_body,"construction")?;
+        let candidate_resource=operative::field(candidate_body,"resource")?;
+        let candidate_origin=self.generated.get(candidate_construction).ok_or("E_INCOMPLETE: retained corrected construction")?;
+        if candidate_id==id||candidate_construction==construction||candidate_resource==resource||
+            outputs[0]["namespace"]!=namespace||outputs[0]["revision"]!=revision||outputs[0]["outputView"]!=false||
+            candidate["type"]!="media:image"||candidate_body["role"]!="executable.results"||candidate_body["mime"]!="image/png"||
+            candidate_body["width"]!=image_body["width"]||candidate_body["height"]!=image_body["height"]||
+            !self.artifacts.contains_key(candidate_resource)||
+            !super::action_forms::retained_raster_construction(candidate_origin,profile,revision)||
+            candidate_origin["payload"]["schema"]!="asterion.retained-tiled-visual-construction/1"||
+            !super::action_forms::refinement_uses_raw_baseline(raw,candidate_body,&candidate_origin["payload"]){
+            return Err("E_INTEGRITY: recovered correction is not a separate same-canvas candidate from the exact raw result".into());
+        }
+
+        let maximum=b.limits.memory_bytes.min(self.available_memory()?)/2;
+        let mut copy=8192u64;
+        let mut missing=Vec::new();
+        for (identity,record) in [(id,image),(construction,origin),(resource,raw_record)]{
+            let body=&record["payload"];
+            if SemanticId::from_str(identity)?.namespace.to_string()!=namespace||record["id"]!=identity||record["kind"]!="Object"||
+                !body["outputRights"]["modes"].as_array().is_some_and(|modes|modes.iter().any(|mode|mode=="local"))||
+                body["outputRights"]["originRevision"]!=revision||self.source.record("objects",identity,b)?.is_some(){
+                return Err("E_PERMISSION: recovery cannot replace canonical or nonlocal raster state".into());
+            }
+            self.check_output_retention(&body["consumption"],"local",cancel)?;
+            let bytes=crate::native_program::value_bytes(record,maximum,0)?;
+            b.charge(bytes.div_ceil(32)+1,0)?;
+            if let Some(current)=self.generated.get(identity){
+                self.retained_output_right(identity,&current["payload"],"local")?;
+                self.check_output_retention(&current["payload"]["consumption"],"local",cancel)?;
+                let saved=body.as_object().ok_or("E_TYPE: captured raster record")?;
+                let live=current["payload"].as_object().ok_or("E_TYPE: live raster record")?;
+                if current["id"]!=identity||current["type"]!=record["type"]||current["kind"]!=record["kind"]||
+                    saved.iter().filter(|(k,_)|!matches!(k.as_str(),"consumption"|"outputRights")).any(|(k,v)|live.get(k)!=Some(v))||
+                    live.keys().filter(|k|!matches!(k.as_str(),"consumption"|"outputRights")).any(|k|!saved.contains_key(k)){
+                    return Err("E_CONFLICT: live raster state differs from the original captured result".into());
+                }
+            }else{
+                copy=copy.checked_add(bytes).and_then(|bytes|bytes.checked_add(identity.len()as u64+512))
+                    .ok_or("E_LIMIT: retained raster recovery objects")?;
+                missing.push((identity,record));
+            }
+        }
+        let descriptor=&captured["buffers"][resource];
+        if !descriptor.is_object(){return Err("E_INCOMPLETE: no authenticated original PNG bytes".into());}
+        let live_buffer=self.artifacts.get(resource);
+        let restore_bytes=live_buffer.is_none();
+        if live_buffer.is_some_and(|buffer|buffer.len()!=size)||
+            live_buffer.is_some()&&!self.generated.contains_key(resource){
+            return Err("E_CONFLICT: live original raster artifact differs from its captured resource".into());
+        }
+        if !missing.is_empty()&&Arc::strong_count(&self.generated)>1{
+            for (identity,record) in self.generated.iter(){
+                copy=copy.checked_add(crate::native_program::value_bytes(record,maximum,0)?)
+                    .and_then(|bytes|bytes.checked_add(identity.len()as u64+512)).ok_or("E_LIMIT: retained raster recovery record map")?;
+            }
+        }
+        if restore_bytes&&Arc::strong_count(&self.artifacts)>1{
+            for (identity,buffer) in self.artifacts.iter(){
+                copy=copy.checked_add(buffer.resident_bytes()?).and_then(|bytes|bytes.checked_add(identity.len()as u64+512))
+                    .ok_or("E_LIMIT: retained raster recovery artifact map")?;
+            }
+        }
+        let remaining=maximum.checked_sub(copy).ok_or("E_RESOURCE_EXHAUSTED: exact retained raster recovery memory")?;
+        let _copy=self.reserve_external(copy)?;
+        b.charge(copy.div_ceil(64)+1,0)?;
+        let opened=if !restore_bytes{None}
+            else if descriptor.get("taskCheckpointBuffer").is_some(){
+                let checkpoint=operative::tasks::HistoricalBuffer::reopen(journal,descriptor,b)?;
+                let held=checkpoint.resident_bytes()?.checked_add(4096).filter(|bytes|*bytes<=remaining)
+                    .ok_or("E_RESOURCE_EXHAUSTED: original raster checkpoint capability")?;
+                let reservation=self.reserve_external(held)?;
+                if checkpoint.bytes()!=size||checkpoint.sha256()!=digest||descriptor["taskCheckpointBuffer"]["mediaType"]!="image/png"{
+                    return Err("E_INTEGRITY: authorized checkpoint bytes differ from the raw raster".into());
+                }
+                checkpoint.verify(b)?;
+                Some((NativeBuffer::Checkpoint(Arc::new(checkpoint)),reservation))
+            }else{
+                let values=descriptor["nativeBytes"].as_array().filter(|values|values.len()as u64==size)
+                    .ok_or("E_INTEGRITY: original raster input octets")?;
+                let held=size.checked_add(4096).filter(|bytes|*bytes<=remaining)
+                    .ok_or("E_RESOURCE_EXHAUSTED: captured original raster bytes")?;
+                let reservation=self.reserve_external(held)?;
+                b.charge(size.checked_add(1).ok_or("E_LIMIT: captured raster byte work")?,0)?;
+                let mut bytes=Vec::new();bytes.try_reserve_exact(values.len())?;
+                for block in values.chunks(65536){
+                    b.check()?;
+                    for value in block{bytes.push(u8::try_from(value.as_u64().ok_or("E_TYPE: captured raster octet")?)?);}
+                }
+                if format!("{:x}",Sha256::digest(&bytes))!=digest{
+                    return Err("E_INTEGRITY: captured original raster content hash".into());
+                }
+                Some((NativeBuffer::Inline(bytes),reservation))
+            };
+        let handle=json!({"object":id,"namespace":namespace,"revision":revision,"outputView":false});
+        b.output(&handle)?;
+        // Commit only this already authorized retained original, with its old
+        // rights. Never replace a live identity, even with captured metadata.
+        let authority=self.leases.clone();let book=authority.lock().map_err(|_|"E_INTERNAL: raster recovery retention authority")?;
+        let now=if self.live_clock{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()}else{self.now};
+        for record in [image,origin,raw_record]{
+            super::production::validate_retention(&record["payload"]["consumption"],"local",now,&book)?;
+        }
+        b.check()?;
+        if !missing.is_empty(){
+            let retain=Arc::make_mut(&mut self.generated);
+            for (identity,record) in missing{retain.insert(identity.to_owned(),record.clone());}
+        }
+        if let Some((bytes,_reservation))=opened{Arc::make_mut(&mut self.artifacts).insert(resource.to_owned(),bytes);}
+        Ok(handle)
+    }
+
     fn restore_action_task(&mut self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         let restored=self.restore_task_invocation(journal,spec,q,b,cancel)?;
         let candidates=self.methodology_candidate_handles(spec,&restored,b)?;
         let mut result=self.accept_restored_production_metered(&restored,b,cancel)?;
+        drop(restored);
+        if let Some(scope)=spec.context.get("retainedRasterCorrection"){
+            let raw=self.restore_sparse_raster_baseline(journal,spec,scope,&result,b,cancel)?;
+            result["previousResult"]=json!({"outputs":[raw]});
+            result["correction"]=scope.clone();
+            b.output(&result)?;
+        }
         if super::creative_tasks::is_creative(spec){result["creativeTask"]=super::creative_tasks::binding(spec)?;}
         if spec.context["selection"]["retainedSpatialCorrection"]["schema"]=="asterion.retained-spatial-animation-correction/1"{
             let construction=operative::field(&result,"construction")?;

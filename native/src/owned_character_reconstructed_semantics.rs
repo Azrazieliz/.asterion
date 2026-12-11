@@ -103,6 +103,8 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
         let components=asset["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: native reconstructed body parts")?;
         let lineage=candidate["inferenceAndEvidence"].as_array().filter(|v|v.len()==components.len())
             .ok_or("E_INTEGRITY: exact reconstructed ancestry for semantic projections")?;
+        let original_patches=identity.get("originalGeometrySourcePatches").map(|value|value.as_array().filter(|rows|!rows.is_empty())
+            .ok_or("E_INTEGRITY: exact editable-body original source roster")).transpose()?;
         let mut vertices=Vec::new();let mut triangles=Vec::new();let mut addresses=Vec::new();let mut ids=BTreeSet::new();
         for (part,evidence) in components.iter().zip(lineage){
             let id=part["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: native reconstructed component identity")?;
@@ -121,6 +123,17 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
                 let corners=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
                 if corners.iter().any(|&v|v>=points.len())||provenance["face"].as_u64()!=Some(u64::try_from(face)?){
                     return Err("E_INTEGRITY: actual oriented body-face and original ancestry differ".into());
+                }
+                if let Some(sources)=original_patches{
+                    let patch=count(&provenance["sourcePatchIndex"])?;
+                    let row=sources.get(patch).ok_or("E_INTEGRITY: observed body face has no original geometry chart")?;
+                    if row["sourcePatchIndex"]!=json!(patch)||row["kind"]!=provenance["anatomyAuthority"]
+                        ||count(&provenance["originalFace"])?>=count(&row["faceCount"])?
+                        ||provenance["originalFaceCornerCorrespondence"]["sourceVertexIndices"].as_array().is_none_or(|v|v.len()!=3)
+                        ||provenance["originalFaceCornerCorrespondence"]["cornerBarycentricBounds"].as_array().is_none_or(|v|v.len()!=3)
+                        ||row["sourceDigest"].as_str().is_none_or(|v|v.len()!=64||v.bytes().any(|d|!matches!(d,b'0'..=b'9'|b'a'..=b'f'))){
+                        return Err("E_INTEGRITY: reconstructed semantic face cannot rebind its original oriented geometry chart".into());
+                    }
                 }
                 triangles.push(corners.map(|i|i+first));addresses.push((id,face,provenance));
             }
@@ -148,6 +161,13 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
             let locator=location(i)?;
             let mut row=json!({"locator":locator,"feature":assigned["feature"],"qualification":assigned["sourceQualification"],
                 "state":if assigned.is_null(){"unresolved"}else{"independent-original-feature-supported"}});
+            if original_patches.is_some(){
+                let corners=&addresses[i].2["originalFaceCornerCorrespondence"];
+                let extent=crate::native_program::value_bytes(corners,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(extent.checked_add(256).ok_or("E_LIMIT: original corner bounds in rebuilt semantic readback")?)?;
+                b.charge(extent.div_ceil(16)+1,c)?;
+                row["originalFaceCornerCorrespondence"]=corners.clone();
+            }
             if let Some(proof)=assigned.get("measuredNeighborhoodRecovery"){
                 let size=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
                 b.reserve(size.checked_mul(2).ok_or("E_LIMIT: reconstructed original evidence chain locators")?)?;

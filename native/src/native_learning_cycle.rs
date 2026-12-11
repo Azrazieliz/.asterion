@@ -7,6 +7,7 @@ use fs2::FileExt;
 use std::{fs::{File,OpenOptions},io::{BufWriter,Read,Seek,SeekFrom,Write}};
 
 #[path="native_learning_d17.rs"]mod worked_d17;
+#[path="native_learning_projector.rs"]mod learned_projector;
 #[path="native_learning_rollback.rs"]mod publication_rollback;
 #[path="native_nexus_index_history.rs"]mod nexus_history;
 pub(super) use nexus_history::Roster as NexusIndexRoster;
@@ -592,6 +593,7 @@ impl NativeSession{
         worked_d17::validate_plan(&plan,b)?;
         observation::check_native_exact_coverage(&plan)?;
         observation::check_runtime_pair_coverage(&plan,&release,b)?;
+        learned_projector::check_plan(&plan)?;
         for key in ["descriptionWeight","workWeight","lossWeight","minimumGain","minimumLossGain"]{
             if finite(&plan["development"][key])?<0.0{return Err("E_EVALUATION: negative frozen development criterion".into());}
         }
@@ -735,6 +737,14 @@ impl NativeSession{
         state["pending"]=Value::Null;
         match operative::field(state,"phase")?{
             "induction"=>{
+                if let Some(proposal)=learned_projector::propose_d18(self,plan,b)?{
+                    // D18 replaces one already operative file-owned helper;
+                    // acquisition cannot stand in for the original signed law.
+                    state["proposal"]=proposal;
+                    state["routes"]=json!({"selected":"same-owned-projector-substitution","sourceEpisodes":state["episodes"],"outcome":"candidate-only"});
+                    state["phase"]=json!("materialization");
+                    return Ok(());
+                }
                 let provider=&plan["provider"];
                 let retained=worked_d17::retained_sources(self,plan,b,&cancel)?;
                 let reservation=retained.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;
@@ -786,7 +796,11 @@ impl NativeSession{
                 state["acquisitionProgress"]=json!({"step":outcome["result"]["steps"],"last":outcome["result"]["last"],"receipt":outcome["receipt"]});
                 state["proposal"]=outcome;state["phase"]=json!("materialization");
             }
-            "materialization"=>{self.learning_materialize(work,configuration,plan,state,b,&cancel)?;state["phase"]=json!("development");}
+            "materialization"=>{
+                self.learning_materialize(work,configuration,plan,state,b,&cancel)?;
+                learned_projector::d18_candidate(self,configuration,plan,state,b)?;
+                state["phase"]=json!("development");
+            }
             "development"=>{
                 let index=state["developmentResults"].as_array().ok_or("E_TYPE: development observations")?.len();
                 let cases=plan["development"]["cases"].as_array().ok_or("E_TYPE: frozen development cases")?;

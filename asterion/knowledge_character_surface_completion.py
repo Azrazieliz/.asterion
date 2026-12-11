@@ -510,7 +510,9 @@ def install_editable_reconstructed_body(assembly, character, authorized):
             candidateDigest=C(grant["candidateDigest"]),bindingGeometryDigest=C(grant["bindingGeometryDigest"]),
             attachmentCorrespondenceDigest=C(grant["attachmentCorrespondenceDigest"]),characterForm=C(form),
             registeredPoseSha256=C(grant["registeredPoseSha256"]),bareConfigurationSha256=C(grant["bareConfigurationSha256"])),
-        source=R(**{key:C(handle[key]) for key in fields},evidenceRoot=C(root),candidateDigest=C(grant["candidateDigest"])),
+        source=Merge(R(**{key:C(handle[key]) for key in fields},evidenceRoot=C(root),candidateDigest=C(grant["candidateDigest"])),
+            T(Q("ne",G(body,"/originalGeometrySourcePatches",C(None)),C(None)),
+                R(originalGeometrySourcePatches=G(body,"/originalGeometrySourcePatches")),R())),
         receiverTrainingRequired=C(False),canonicalMutation=C(False))))
     editable_contract=character_scene_contract(frozen=True)
     assembly.program("character.surface.read-editable-reconstruction",program,editable_contract)

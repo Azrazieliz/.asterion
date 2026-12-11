@@ -152,7 +152,13 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
         "events"=>journal.events(operative::field(q,"task")?,q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,b)?,
         "readArtifact"=>{let bytes=journal.read_artifact_at(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,q["start"].as_u64().ok_or("E_TYPE: artifact start")?,q["end"].as_u64().ok_or("E_TYPE: artifact end")?,b)?;
             if (bytes.len()as u64).checked_mul(64).is_none_or(|n|n>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: artifact JSON projection".into());}json!({"bytes":bytes,"actual":true})},
-        "submit"=>{let a=NativeAdmission::new(q)?;let spec:TaskSpec=serde_json::from_value(q["spec"].clone())?;json!({"task":journal.submit(spec,&a,b)?})},
+        "submit"=>{
+            let a=NativeAdmission::new(q)?;let spec:TaskSpec=serde_json::from_value(q["spec"].clone())?;
+            if spec.context.get("retainedRasterCorrection").is_some(){
+                return Err("E_PERMISSION: retained raster correction recovery is reserved to the native correction dispatcher".into());
+            }
+            json!({"task":journal.submit(spec,&a,b)?})
+        },
         "pause"|"cancel"|"invalidate"=>journal.interrupt(operative::field(q,"task")?,operation,&q["reason"],operation!="pause",b)?,
         "invalidateSource"=>journal.invalidate_source(operative::field(q,"namespace")?,operative::field(q,"revision")?,&q["reason"],b)?,
         "resume"=>{let a=NativeAdmission::new(q)?;json!({"task":journal.resume(operative::field(q,"task")?,&a,b)?})},

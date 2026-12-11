@@ -297,7 +297,7 @@ class ExperimentFile:
             if not isinstance(identity, str) or not identity or not isinstance(capability, ExperimentCapability):
                 fail("invalid_experiment", "Each host operation needs a distinct exact capability")
             capability.validate(self.writable_root)
-            if capability.method == "projectionCache" and cache is None:
+            if capability.method in {"projectionCache", "searchEmbeddingCache"} and cache is None:
                 fail("permission_denied", "A projection capability requires the allocated disposable directory")
             if capability.method in {"nativeExperience", "nativeLearningCycle", "nativeCreator", "nativeOriginalCharacter",
                                       "nativeCollection", "nativeResearch"} and capability.mutates:
@@ -1699,6 +1699,13 @@ class NativeExperimentSession:
                         admit(scope,self.files[role].operation_capabilities)
                         result={"admitted":True}
                         observation={"operation":"independent_d20_dispatch_admission"}
+                    elif kind=="d20EmbeddingFiles":
+                        from .d20_graph_replay import EMBEDDING_STEPS, physical_embedding_inventory
+                        if (set(step)!={"id","kind","file"} or role!="recognition" or identity not in
+                                {EMBEDDING_STEPS[0],EMBEDDING_STEPS[2],EMBEDDING_STEPS[3]} or "d20-admit" not in results):
+                            fail("invalid_experiment","D20 embedding inventory needs the actual admitted E08 trial")
+                        result=physical_embedding_inventory(self,self.budget,deadline)
+                        observation={"operation":"independent_d20_embedding_files"}
                     elif kind=="d20GraphAdmit":
                         if set(step)!={"id","kind","file","scope"} or identity!="d20-admit" or role!="recognition":
                             fail("invalid_experiment","D20 graph admission cannot substitute a host role")

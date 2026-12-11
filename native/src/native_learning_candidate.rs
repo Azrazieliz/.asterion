@@ -180,7 +180,10 @@ impl NativeSession{
     }
 
     pub(super) fn learning_materialize(&self,work:&Work,configuration:&Value,plan:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
-        let proposal=&state["proposal"]["result"];let emitted=&proposal["nativeCandidate"];
+        let proposal=&state["proposal"]["result"];let native_source=&proposal["nativeCandidate"];
+        let bridge=learned_projector::materialize_d17(self,plan,native_source,b)?;
+        let _bridge=bridge.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;
+        let emitted=bridge.as_ref().unwrap_or(native_source);
         let profile=self.source.reader.manifest().manifest.profile.ok_or("E_TYPE: owned learning derivative")?.to_string();
         let root_id=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: owning profile export")?.object.to_string();
         let original=self.source.record("objects",&root_id,b)?.ok_or("E_INCOMPLETE: actual source profile")?;
@@ -357,6 +360,7 @@ impl NativeSession{
 
     pub(super) fn learning_promote(&mut self,_work:&Work,configuration:&Value,plan:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
         if configuration["automaticPublication"]!=true{state["pending"]=json!("Independent review completed; the exact candidate awaits its owner publication grant.");return Ok(());}
+        learned_projector::d18_candidate(self,configuration,plan,state,b)?;
         let candidate=state["candidate"].clone();let owner=self.source.namespace().to_owned();let baseline=operative::field(state,"baseline")?.to_owned();
         let revision=operative::field(&candidate,"revision")?.to_owned();let key=self.signing.as_ref().ok_or("E_AUTHORITY: actual owner publication signer")?.clone();
         let body=json!({"namespace":owner,"baseline":baseline,"candidate":revision,"policyDigest":operative::digest("release-policy",&plan["releasePolicy"])?,

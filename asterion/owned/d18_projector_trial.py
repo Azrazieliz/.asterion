@@ -144,6 +144,52 @@ def _measure(native, arm, mode, signed, expected_branch, budget):
             "withinIndependentLimit": error <= Fraction(1, 10000), "branch": expected_branch}
 
 
+def _learned_binding(plan, learned_operation, archive_object):
+    if (not isinstance(plan, dict) or plan.get("schema") != "asterion.learning-plan/1"
+            or not isinstance(learned_operation, str) or not learned_operation or len(learned_operation) > 256
+            or learned_operation in (OPERATION, "asterion.profile") or not isinstance(archive_object, str)
+            or not archive_object.startswith(str(plan.get("ownerNamespace")) + ":")):
+        fail("The private independent plan must bind the ordinary learned operation and a local retained induction record")
+    return {"learnedOperation": learned_operation, "archiveObject": archive_object}
+
+
+def bind_d17_projector_authoring(plan, *, learned_operation, archive_object):
+    """Prepare an exact private plan before its evaluator signs, never sign it here."""
+    from copy import deepcopy
+    pin = _learned_binding(plan, learned_operation, archive_object)
+    if "workedD17" not in plan or "workedD17ProjectorBridge" in plan or "d18InducedProjector" in plan:
+        fail("Only the separately frozen D17 measured induction plan can enroll its owned operative bridge")
+    result = deepcopy(plan)
+    result["workedD17ProjectorBridge"] = pin
+    return result
+
+
+def bind_d18_protected_authoring(plan, *, learned_operation, archive_object, d17_release, regression_metrics):
+    """Prepare the exact same-owner substitution plan for independent sealing."""
+    from copy import deepcopy
+    pin = _learned_binding(plan, learned_operation, archive_object)
+    if ("workedD17" in plan or "workedD17ProjectorBridge" in plan or "d18InducedProjector" in plan
+            or "d18ProtectedRegression" in plan or not isinstance(d17_release, dict)
+            or d17_release.get("namespace") != plan["ownerNamespace"] or d17_release.get("phase") != "published"
+            or d17_release.get("published") is not True or not _pin(d17_release.get("revision"))
+            or not _pin(d17_release.get("stateDigest")) or not isinstance(d17_release.get("cycle"), str)
+            or not isinstance(regression_metrics, dict) or set(regression_metrics) != {"quality", "completion", "contact"}
+            or any(not isinstance(metric, str) or not metric for metric in regression_metrics.values())
+            or len(set(regression_metrics.values())) != 3):
+        fail("D18 authoring requires actual previously published D17 and distinct protected matched regressions")
+    if not {"native-d18-alternative-projector", "native-weighted-projection-optimality"} <= set(
+            plan.get("releasePolicy", {}).get("exact_checks", ())):
+        fail("D18 must preserve independent paired learned projection optimality and the actual guarded alternative")
+    for phase in ("development", "sealed"):
+        if not any(isinstance(case, dict) and case.get("operation") == learned_operation
+                   and isinstance(case.get("projectionOptimality"), dict) for case in plan.get(phase, {}).get("cases", ())):
+            fail("The independent plan must exercise the actual learned D17 wrapper in both matched D18 phases")
+    result = deepcopy(plan)
+    result["d18InducedProjector"] = {**pin, "d17Cycle": d17_release["cycle"], "d17StateDigest": d17_release["stateDigest"]}
+    result["d18ProtectedRegression"] = dict(regression_metrics)
+    return result
+
+
 def run_d18_projector_trials(library, *, predecessor, authoring, unsafe_path, repaired_path,
                              release, authority, instrument, task, journal, grant, budget, phase_grants):
     """Refuse the real adverse fork; compare the repaired fork without activating it."""

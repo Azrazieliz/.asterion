@@ -384,7 +384,8 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
 
 def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, observations,
                         weight_variant, weight_digest, export_policy, max_input_bytes, maximum_elements,
-                        graph_replay=None, dispatch_cache=None, renderer_workspace=None, owned_parameter=None):
+                        graph_replay=None, dispatch_cache=None, renderer_workspace=None, owned_parameter=None,
+                        search_embedding_binding=None):
     """Actual K07 cached/exhaustive comparison, deletion and independent closure audit.
 
     Allocate a signed four-record K07 fixture and its exact observed eye
@@ -393,7 +394,11 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
     independently prepared deletion variant must physically omit its weight.
     The optional full graph route replays the same actual E08 original across
     the K07 deletion intervention; omitting it cannot claim graph coverage.
+    Search-embedding deletion uses an independently booked one-use host
+    binding with that real graph route, not a generic bitmap cache control.
     """
+    if search_embedding_binding is not None and graph_replay is None:
+        fail("D20 search embedding deletion requires the independently pinned real E08 graph replay")
     taxonomy, recognition = pin(taxonomy), pin(recognition)
     if not isinstance(identities, (list, tuple)) or len(identities) != 4 or len(set(identities)) != 4:
         fail("D20 requires four independently allocated distinct canonical identities")
@@ -425,7 +430,7 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
         projection("cold-scan","canonical","sequential"), cache("scan-only","state"),
         compare_page("first","canonical"), cache("materialized","state"),
         projection("warm","canonical","indexed"), compare_page("warm-compare","canonical"),
-        cache("delete","evict"), cache("deleted","state"),
+        cache("before-delete","state"), cache("delete","evict"), cache("deleted","state"),
         {"id":"reopen-taxonomy","kind":"reopen","file":role},
         page("canonical-reopened"), projection("deleted-scan","canonical-reopened","sequential"),
         cache("still-deleted","state"), compare_page("rebuilt","canonical-reopened"),
@@ -451,10 +456,15 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
         eq(result_path("cold-scan","/graphComparisonRequired"),True),
         eq(result_path("scan-only","/bitmapFiles"),0),
         {"actual":result_path("materialized","/bitmapFiles"),"literal":1,"relation":"greater-or-equal"},
-        {"actual":result_path("delete","/deletedBitmapFiles"),"literal":1,"relation":"greater-or-equal"},
+        {"actual":result_path("before-delete","/bitmapFiles"),"literal":1,"relation":"greater-or-equal"},
+        {"actual":result_path("before-delete","/bitmapBytes"),"literal":1,"relation":"greater-or-equal"},
+        compare(result_path("before-delete","/bitmapFiles"),result_path("delete","/deletedBitmapFiles")),
+        compare(result_path("before-delete","/bitmapBytes"),result_path("delete","/deletedBitmapBytes")),
         eq(result_path("delete","/canonicalBytesDeleted"),0),
         eq(result_path("deleted","/bitmapFiles"),0),
+        eq(result_path("deleted","/bitmapBytes"),0),
         eq(result_path("still-deleted","/bitmapFiles"),0),
+        eq(result_path("still-deleted","/bitmapBytes"),0),
         {"actual":result_path("rebuilt-files","/bitmapFiles"),"literal":1,"relation":"greater-or-equal"},
         *[compare(result_path("cold-scan"),result_path(identity))
           for identity in ("warm","deleted-scan","rebuilt-postings")],
@@ -484,12 +494,13 @@ def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, o
     # Bitmap deletion alone is not the complete four-part D20 intervention.
     if graph_replay is not None:
         from .d20_graph_replay import KEY, ORIGINAL, checks as graph_checks, extend, graph_scope, reader_policy
-        scoped=graph_scope(graph_replay,recognition,taxonomy,frontier)
+        scoped=graph_scope(graph_replay,recognition,taxonomy,frontier,
+                           search_embedding_binding=search_embedding_binding)
         steps=extend(steps,scoped)
         roles.extend(scoped["roles"])
         extras={KEY:True,"outputObservations":{"candidate":{ORIGINAL:reader_policy(scoped)}}}
         truth["D20Graph"]=scoped
-        checks+=graph_checks()
+        checks+=graph_checks(search_embeddings=search_embedding_binding is not None)
         worked["unchanged_graph_calls"]="indexed_exhaustive_equivalence"
     if dispatch_cache is not None:
         from .d20_dispatch_cache import KEY as DISPATCH_KEY, canonical, extend as dispatch_steps, checks as dispatch_checks

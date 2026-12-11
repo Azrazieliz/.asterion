@@ -1942,6 +1942,14 @@ mod tests{
         assert_eq!(paint["controlsLinearRGB"],json!([[0.5,0.5,1.],[0.,1.,0.],[1.,0.,0.]]));
         assert_eq!(body["faceEvidence"][0]["faces"][measured_child]["diffuseAuthority"],"unresolved");
         assert_eq!(body["faceEvidence"][0]["faces"][inferred]["anatomyAuthority"],"inferred-supported-anatomy");
+        for (face,kind) in [(measured_child,"retained-original-measured-anatomy"),(inferred,"inferred-supported-anatomy")]{
+            let lineage=&body["faceEvidence"][0]["faces"][face];
+            let source=&body["originalGeometrySourcePatches"][count(&lineage["sourcePatchIndex"]).unwrap()];
+            assert_eq!(source["kind"],kind);
+            assert_eq!(lineage["originalFace"],bound["sourceMaps"][0]["faceSources"][face]["sourceFace"]);
+            assert_eq!(lineage["originalFaceCornerCorrespondence"],
+                bound["sourceMaps"][0]["faceSources"][face]["originalFaceCornerCorrespondence"]);
+        }
 
         let mut interior=completed.clone();
         let patch=&mut interior["representation"];

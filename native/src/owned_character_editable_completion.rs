@@ -126,6 +126,67 @@ fn source_chart(piece:&Piece,face:usize,display:[Point;3],receipt:&Value,b:&mut 
     Ok((source,weights))
 }
 
+// This per-patch roster resolves dense source face ordinals in the editable
+// output. Preserve measured, registered-collar and inferred charts separately;
+// a reconstructed face must not become direct original anatomy by retessellation.
+fn original_patch_authorities(assembled:&Value,pieces:&[Piece],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.reserve(u64::try_from(pieces.len())?.checked_mul(384).ok_or("E_LIMIT: editable geometry source roster")?)?;
+    let measured=&assembled["retainedMeasuredBodySource"];
+    let components=measured["sourceComponents"].as_array().ok_or("E_BINDING: exact retained measured-body component roster")?;
+    let inferred=assembled["inferredPatchSources"].as_array().map(Vec::as_slice)
+        .unwrap_or_else(||std::slice::from_ref(&assembled["inferredPatchSource"]));
+    let collar=&assembled["registeredMeasuredCollar"];
+    let mut result=Vec::new();result.try_reserve_exact(pieces.len())?;
+    for (i,piece) in pieces.iter().enumerate(){
+        b.charge(96,c)?;
+        let mut row=json!({"sourcePatchIndex":i,"faceCount":piece.faces.len()});
+        match piece.family{
+            "retained-measured-body"=>{
+                let component=components.get(i).ok_or("E_BINDING: original measured body component index")?;
+                if component["sourcePatchIndex"]!=json!(i)||component["component"].as_str().is_none_or(str::is_empty){
+                    return Err("E_BINDING: original measured body patch identity".into());
+                }
+                let digest=super::super::digest_pin(&measured["candidateDigest"])?;
+                row["kind"]=json!("retained-original-measured-anatomy");
+                row["sourceDigest"]=json!(digest);
+                row["evidenceRoot"]=measured["evidenceRoot"].clone();
+                row["bodySurface"]=measured["bodySurface"].clone();
+                row["originalComponent"]=component["component"].clone();
+            },
+            registration_collar::FAMILY=>{
+                if collar["sourcePatchIndex"]!=json!(i)||collar["actualOriginalFaceCount"]!=json!(piece.faces.len()){
+                    return Err("E_BINDING: original measured collar source incidence".into());
+                }
+                let digest=super::super::digest_pin(&collar["fitOriginal"]["recordDigest"])?;
+                row["kind"]=json!("retained-original-measured-anatomy");
+                row["sourceDigest"]=json!(digest);
+                row["separatelyObservedRegistrationCollar"]=json!(true);
+                row["evidenceRoot"]=collar["fitOriginal"]["evidenceRoot"].clone();
+                row["independentHeldoutRoot"]=collar["independentHeldoutOriginal"]["evidenceRoot"].clone();
+            },
+            "inferred-hidden-patch"=>{
+                // Measured pieces precede the optional collar; the
+                // actual inferred chart roster is in the same source order.
+                let first=components.len().checked_add(usize::from(u8::from(!collar.is_null())))
+                    .ok_or("E_LIMIT: exact editable inferred source index")?;
+                let original=i.checked_sub(first).and_then(|j|inferred.get(j))
+                    .filter(|row|row["sourcePatchIndex"]==json!(i))
+                    .ok_or("E_BINDING: exact inferred source geometry chart index")?;
+                let digest=super::super::digest_pin(&original["sourceChartDigest"])?;
+                row["kind"]=json!("inferred-supported-anatomy");
+                row["sourceDigest"]=json!(digest);
+                row["retainedCompletion"]=original["retainedOriginal"].clone();
+                row["inferredInteriorIsOriginalMeasurement"]=json!(false);
+            },
+            _=>return Err("E_BINDING: unsupported editable original geometry authority kind".into()),
+        }
+        let extent=crate::native_program::value_bytes(&row,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(extent.checked_add(64).ok_or("E_LIMIT: retained editable original body authority row")?)?;
+        result.push(row);
+    }
+    Ok(Value::Array(result))
+}
+
 pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Value>,policy:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<Value>{
     b.charge(0,c)?;
@@ -149,6 +210,7 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
         let correspondence=attached_rig::original_attachment_digest(assembled,b,c)?;
         let source=native["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual reconstructed parts")?;
         let maps=assembled["sourceMaps"].as_array().filter(|v|v.len()==source.len()).ok_or("E_BINDING: actual editable face lineage")?;
+        let source_authorities=original_patch_authorities(assembled,pieces,b,c)?;
         let material=&assembled["combinedMaterialAndRig"]["nativePosedMaterial"];
         let posed=if material.is_null(){None}else{
             if material["restGeometryDigest"]!=geom||material["attachmentCorrespondenceDigest"]!=correspondence{
@@ -211,7 +273,10 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
             let mut fixed=BTreeSet::new();let mut editable=BTreeSet::new();
             let(mut labels,mut colors,mut evidence)=(Vec::new(),Vec::new(),Vec::new());
             for (f,(face,receipt)) in faces.iter().zip(lineage).enumerate(){
-                b.charge(96,c)?;
+                b.charge(128,c)?;
+                // Three indexed vertices and nine interval pairs; admit the
+                // additional fixed-shape JSON receipt before constructing it.
+                b.reserve(2048)?;
                 let row=face.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual triangular surface")?;
                 let ids=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
                 if ids.iter().any(|v|*v>=points.len()){return Err("E_BINDING: actual editable vertex incidence".into());}
@@ -259,6 +324,7 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
                     if let Some(patch)=patch{paint=patch_paint(patch,original,corner_ids,weights,maximum,b,c)?;}
                 }
                 let authority=if patch.is_some(){"inferred-supported-anatomy"}else{"retained-original-measured-anatomy"};
+                let original_corners=json!({"sourceVertexIndices":corner_ids,"cornerBarycentricBounds":weights});
                 if let Some(paint)=paint.filter(|p|p.error.is_finite()&&p.error>=0.&&p.error<=maximum){
                     let index=materials.len();
                     b.reserve(u64::try_from(paint.controls.len())?.checked_mul(256).and_then(|v|v.checked_add(512))
@@ -268,12 +334,12 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
                     colors.push(index);
                     if paint.authority.contains("inferred")||paint.authority.contains("inference"){inferred+=1;}else{observed+=1;}
                     evidence.push(json!({"face":f,"sourcePatchIndex":src,"originalFace":original,"anatomyAuthority":authority,
-                        "diffuseAuthority":paint.authority,"originalHeldoutChannelResidual":paint.independent_residual,
+                        "originalFaceCornerCorrespondence":original_corners,"diffuseAuthority":paint.authority,"originalHeldoutChannelResidual":paint.independent_residual,
                         "maximumChartProjectionChannelError":paint.error,"unknownSurfaceColorIsNotAClaim":false}));
                 }else{
                     unresolved+=1;colors.push(0);
                     evidence.push(json!({"face":f,"sourcePatchIndex":src,"originalFace":original,"anatomyAuthority":authority,
-                        "diffuseAuthority":"unresolved","originalHeldoutChannelResidual":null,
+                        "originalFaceCornerCorrespondence":original_corners,"diffuseAuthority":"unresolved","originalHeldoutChannelResidual":null,
                         "maximumChartProjectionChannelError":null,"unknownSurfaceColorIsNotAClaim":true}));
                 }
             }
@@ -327,6 +393,7 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
             "asset":asset,"reconstructionIdentity":{"characterForm":native["characterForm"],"frame":native["frame"],
                 "registeredPoseSha256":native["registeredPoseSha256"],"bareConfigurationSha256":native["bareConfigurationSha256"]},
             "bindingGeometryDigest":geom,"attachmentCorrespondenceDigest":correspondence,"faceEvidence":all,
+            "originalGeometrySourcePatches":source_authorities,
              "inferredEditRegions":regions,"editGrant":{"maximumEditDisplacementMetres":displacement,"maximumEditPairChecks":pairs},
             "appearanceCoverage":{"independentlySupportedFaces":observed,
                 "inferredDiffuseFaces":inferred,"unresolvedFaces":unresolved,

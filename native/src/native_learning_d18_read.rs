@@ -44,6 +44,7 @@ pub(super) fn inspect(session:&NativeSession,work:&Work,configuration:&Value,q:&
         return Err("E_STALE: D18 actual independent policy differs from the original release".into());
     }
     let _plan=session.reserve_external(crate::native_program::value_bytes(&plan,b.limits.memory_bytes,0)?)?;
+    learned_projector::d18_candidate(session,configuration,&plan,&state,b)?;
     let batch=observation::batch(&plan,&state,b)?;
     if batch["exact_results"][CHECK]!=true{return Err("E_EVIDENCE: D18 release lacks actual protected fixed and adaptive branch observations".into());}
     let batch:operative::evolution::EvaluationBatch=serde_json::from_value(batch)?;

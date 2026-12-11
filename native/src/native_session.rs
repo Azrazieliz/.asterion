@@ -1183,6 +1183,11 @@ impl NativeSession {
                 if operation=="evict"{cache.clear();}
                 out["budget"]=b.receipt();Ok(out)
             },
+            "searchEmbeddingCache"=>{
+                let cache=self.projection_cache.as_deref().ok_or("E_PERMISSION: no host-granted disposable search embedding cache")?;
+                let remove=match q["operation"].as_str(){Some("state")=>false,Some("evict")=>true,_=>return Err("E_TYPE: disposable embedding cache operation".into())};
+                cache.embedding_state(remove,&mut b)
+            },
             "projectionCache"=>{
                 let cache=self.projection_cache.as_deref().ok_or("E_PERMISSION: no host-granted disposable projection cache")?;
                 let remove=match q["operation"].as_str(){Some("state")=>false,Some("evict")=>true,_=>return Err("E_TYPE: disposable cache operation".into())};
@@ -2345,6 +2350,39 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }else if q["operation"]=="recognitionApprovedPregraphFit"{
                     if foreign.is_some(){return Err("E_PERMISSION: grouped fit approval belongs to the actual local E08 receiver".into());}
                     self.verify_pregraph_fit_approval(&q,&mut b)?
+                }else if q["operation"]=="recognitionSearchEmbeddingAvailable"{
+                    if foreign.is_some()||snapshot.reader.manifest().manifest.profile!=Some(Profile::Executable(8)){
+                        return Err("E_PERMISSION: active owned E08 producer scope required".into());
+                    }
+                    json!(self.projection_cache.is_some())
+                }else if q["operation"]=="recognitionSearchEmbeddingOrder"{
+                    let operation=operative::field(&q["producer"],"mechanism")?;
+                    let export=snapshot.reader.manifest().manifest.exports.get(operation).ok_or("E_EVIDENCE: exact E08 search producer export")?;
+                    if foreign.is_some()||snapshot.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||
+                        q["producer"]["namespace"]!=self.root||q["producer"]["revision"]!=self.root_revision||
+                        self.mechanism.as_deref()!=Some(export.object.to_string().as_str())||!operation.starts_with("produce/"){
+                        return Err("E_PERMISSION: ordinary executing E08 producer scope required".into());
+                    }
+                    if self.projection_cache.is_some(){
+                        let ns=operative::field(&q["taxonomy"],"namespace")?;
+                        let rev=operative::field(&q["taxonomy"],"revision")?;
+                        let tax=self.source(ns,rev)?;
+                        let compare=operative::field(&q,"taxonomyOperation")?;
+                        let compare_export=tax.manifest().manifest.exports.iter().find(|(name,export)|
+                            (name.as_str()=="taxonomy.compare-page"||name.starts_with("taxonomy.compare-page/"))&&
+                            (name.as_str()==compare||export.object.to_string()==compare)).map(|(_,export)|export)
+                            .ok_or("E_EVIDENCE: exact signed K07 comparison export")?;
+                        if ns==self.root||tax.authority()!=AuthorityState::Authorized||tax.manifest().manifest.profile!=Some(Profile::Knowledge(7)){
+                            return Err("E_AUTHORITY: independent signed K07 search signature source required".into());
+                        }
+                        let extent=self.foreign_policy_extent(ns,rev,b.limits.memory_bytes)?;
+                        if extent.checked_mul(12).and_then(|n|n.checked_add(65536)).is_none_or(|peak|peak>b.limits.memory_bytes){
+                            return Err("E_RESOURCE_EXHAUSTED: exact K07 search authority projection workspace".into());
+                        }
+                        b.charge(extent.checked_mul(128).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual K07 comparison authority work")?,0)?;
+                        self.foreign_lease(ns,rev,"invoke",&compare_export.object.to_string(),maximum_work)?;
+                    }
+                    candidate_postings::embedding_order(self.projection_cache.as_deref(),&q["taxonomy"],&q["comparison"],&q["subject"],&mut b)?
                 }else if q["operation"]=="recognitionProducerScope"{
                     if foreign.is_some()||snapshot.reader.manifest().manifest.profile.map(|profile|profile.to_string()).as_deref()!=Some("E08"){
                         return Err("E_PERMISSION: active owned E08 producer scope required".into());

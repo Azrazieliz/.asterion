@@ -248,13 +248,10 @@ fn still_resource(grant:&Grant<'_>,id:&str,length:u64,c:&AtomicBool)->Result<ima
     let extent=match image::guess_format(&prefix)?{
         image::ImageFormat::Png=>png_still_extent(&prefix)?,
         image::ImageFormat::Jpeg=>{
-            // The pinned image JPEG adapter's constructor calls read_to_end.
-            // Keep the existing decoder and pixel semantics, not a purported
-            // streaming adapter that would stage a second complete copy.
             drop(prefix);
             let raw=grant.all(id,usize::try_from(MAX_SOURCE)?,c)?;
             let _held=grant.hold(u64::try_from(raw.capacity())?.checked_add(64).ok_or("E_LIMIT: native JPEG input buffer")?)?;
-            return decode_still_granted(grant,&raw,c);
+            return decode_owned_still_jpeg(raw,c,grant.memory(),&|work|grant.charge(work));
         }
         _=>return Err("E_CAPABILITY: native image decoder format".into()),
     };
@@ -301,6 +298,124 @@ fn decode_png_still_read(mut source:impl io::BufRead+Seek,extent:(u32,u32),decod
     io::copy(&mut source,&mut io::sink())?;
     check(c)?;Ok(image)
 }
+/// The pinned image JPEG constructor takes all compressed bytes through
+/// read_to_end. Hand its empty Vec ownership of the already verified buffer;
+/// do not read into a second allocation or clone the allocation to probe it.
+/// This remains a bounded complete-source codec, not a streaming JPEG codec.
+struct OwnedJpegIntake(Option<Vec<u8>>);
+fn jpeg_intake_mode()->io::Error{io::Error::other("E_INTEGRITY: pinned JPEG decoder requires single owned source intake")}
+impl Read for OwnedJpegIntake{
+    fn read(&mut self,_:&mut[u8])->io::Result<usize>{Err(jpeg_intake_mode())}
+    fn read_to_end(&mut self,dst:&mut Vec<u8>)->io::Result<usize>{
+        if dst.capacity()!=0{return Err(jpeg_intake_mode());}
+        *dst=self.0.take().ok_or_else(jpeg_intake_mode)?;Ok(dst.len())
+    }
+}
+impl io::BufRead for OwnedJpegIntake{
+    fn fill_buf(&mut self)->io::Result<&[u8]>{Err(jpeg_intake_mode())}
+    fn consume(&mut self,_:usize){}
+}
+impl Seek for OwnedJpegIntake{
+    fn seek(&mut self,_:SeekFrom)->io::Result<u64>{Err(jpeg_intake_mode())}
+}
+/// Bound the already-pinned zune JPEG initial header's retained allocations
+/// without interpreting the image or charging ordinary entropy as metadata.
+/// The residue covers the same small fixed tables/structures as the prior
+/// still decode workspace. Known APP paths only duplicate bounded physical
+/// payload, never a declared Extended XMP size without those actual bytes.
+/// Noncanonical marker synchronization stays the codec's decision but gets
+/// conservative admission, not an incorrectly trusted partial header proof.
+fn jpeg_owned_header_memory(raw:&[u8],c:&AtomicBool)->Result<u64>{
+    const FIXED:u64=65_536;
+    const NAMESPACE:&[u8]=b"http://ns.adobe.com/xap/1.0/\0";
+    const EXTENDED:&[u8]=b"http://ns.adobe.com/xmp/extension/\0";
+    const HDR:&[u8]=b"urn:iso:std:iso:ts:21496:-1\0";
+    let len=u64::try_from(raw.len())?;
+    let conservative=||->Result<u64>{
+        // Every appended ICC/XMP/HDR record needs at least 19 original
+        // bytes. Also cover a failed 16-bit peek and up to 255 SOF slots.
+        let records=len/19+1;
+        len.checked_mul(2).and_then(|n|n.checked_add(records.checked_mul(256)?))
+            .and_then(|n|n.checked_add(FIXED+3*65_535+255*1024))
+            .ok_or_else(||"E_LIMIT: conservative JPEG header memory".into())
+    };
+    if !raw.starts_with(&[0xff,0xd8]){return conservative();}
+    let mut at=2usize;
+    let(mut retained,mut largest,mut records,mut components)=(0u64,0u64,0u64,0u64);
+    while at<raw.len(){
+        check(c)?;
+        if raw[at]!=0xff{return conservative();}
+        while raw.get(at)==Some(&0xff){at+=1;if at%8192==0{check(c)?;}}
+        let Some(&kind)=raw.get(at)else{return conservative()};
+        at+=1;
+        if matches!(kind,0|1|0xd0..=0xd9){return conservative();}
+        let Some(two)=raw.get(at..at.saturating_add(2))else{return conservative()};
+        let length=usize::from(u16::from_be_bytes(two.try_into()?));
+        let Some(end)=at.checked_add(length).filter(|end|length>=2&&*end<=raw.len())else{return conservative()};
+        // The pinned APP0 implementation's five-byte peek/skip can advance
+        // differently on this undersized header, so don't assume alignment.
+        if kind==0xe0&&length==6{return conservative();}
+        let body=&raw[at+2..end];
+        let has=|prefix:&[u8]|body.len()>prefix.len()&&body.starts_with(prefix);
+        let counts=match kind{
+            0xe1=>has(b"Exif\0\0")||has(NAMESPACE)||has(EXTENDED),
+            0xe2=>(body.len()>14&&body.starts_with(b"ICC_PROFILE\0"))||has(HDR)||has(b"MPF\0"),
+            0xed=>has(b"Photoshop 3.0\0"),
+            _=>false,
+        };
+        if counts{
+            let bytes=u64::try_from(body.len())?;
+            retained=retained.checked_add(bytes).ok_or("E_LIMIT: JPEG retained header metadata")?;
+            largest=largest.max(bytes);
+            records=records.checked_add(1).ok_or("E_LIMIT: JPEG retained header records")?;
+        }
+        if matches!(kind,0xc0..=0xc2){
+            let Some(&count)=body.get(5)else{return conservative()};
+            if body.len()!=6+3*usize::from(count){return conservative();}
+            components=components.max(u64::from(count));
+        }
+        if kind==0xda{
+            // Double actual APP payload covers retained metadata and the
+            // optional Extended XMP concatenation. Three maximum marker
+            // bodies cover temporary peek-buffer growth; record slot cost
+            // includes simultaneous old/new Vec storage and sort scratch.
+            return retained.checked_mul(2).and_then(|n|n.checked_add(largest.checked_mul(3)?))
+                .and_then(|n|n.checked_add(records.checked_mul(256)?))
+                .and_then(|n|n.checked_add(components.saturating_sub(4).checked_mul(1024)?))
+                .and_then(|n|n.checked_add(FIXED)).ok_or_else(||"E_LIMIT: JPEG initial header memory".into());
+        }
+        at=end;
+    }
+    conservative()
+}
+fn decode_owned_still_jpeg(raw:Vec<u8>,c:&AtomicBool,maximum_memory:u64,
+    admit:&dyn Fn(u64)->Result<()>)->Result<image::RgbaImage>{
+    use image::ImageDecoder as _;
+    check(c)?;
+    let length=u64::try_from(raw.len())?;
+    admit(length.checked_mul(8).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: still image header work")?)?;
+    let header=jpeg_owned_header_memory(&raw,c)?;
+    if header>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: JPEG initial header metadata".into());}
+    let mut decoder=image::codecs::jpeg::JpegDecoder::new(OwnedJpegIntake(Some(raw)))?;
+    let extent=decoder.dimensions();
+    let count=u64::from(extent.0).checked_mul(u64::from(extent.1)).filter(|n|*n>0&&*n<=67_108_864)
+        .ok_or("E_LIMIT: native image dimensions")?;
+    let converted=count.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: image conversion memory")?;
+    let minimum=count.checked_mul(8).and_then(|n|n.checked_add(header.saturating_sub(65_536)))
+        .ok_or("E_LIMIT: bounded JPEG raster and initial metadata")?;
+    let decode=maximum_memory.checked_sub(converted).filter(|n|*n>=minimum)
+        .ok_or("E_RESOURCE_EXHAUSTED: image decoder and straight RGBA memory")?;
+    let work=count.checked_mul(256).and_then(|n|n.checked_add(length.checked_mul(4)?))
+        .ok_or("E_LIMIT: bounded image decode work")?;
+    check(c)?;admit(work)?;
+    // Exactly the ImageReader::decode path after decoder construction,
+    // reusing its native header rather than creating another decoder.
+    let mut limits=image::Limits::default();limits.max_alloc=Some(decode);
+    limits.reserve(decoder.total_bytes())?;decoder.set_limits(limits)?;
+    let image=image::DynamicImage::from_decoder(decoder)?.into_rgba8();
+    check(c)?;
+    if image.dimensions()!=extent{return Err("E_INTEGRITY: decoded image extent".into());}Ok(image)
+}
 fn decode_still_granted(grant:&Grant<'_>,raw:&[u8],c:&AtomicBool)->Result<image::RgbaImage>{
     // Format probing and dimension discovery may scan input before the main
     // image decoder runs. Admit that pass and the opaque decode separately.
@@ -318,12 +433,24 @@ fn decode_still_observed(raw:&[u8],c:&AtomicBool,maximum_memory:u64,maximum_work
     check(c)?;
     let format=image::guess_format(&raw)?;
     if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){return Err("E_CAPABILITY: native image decoder format".into());}
-    let (width,height)=image::ImageReader::with_format(Cursor::new(&raw),format).into_dimensions()?;
+    // Borrowed JPEG media (pixel-independent reopen, embedded illustrations
+    // and sequence members) cannot transfer the caller's original. The
+    // adapter's unconditionally owned copy is outside image::Limits and
+    // must fit before either decoder constructor runs.
+    let (maximum_memory,metadata_extra)=if format==image::ImageFormat::Jpeg{
+        let owned=u64::try_from(raw.len())?.checked_add(64).ok_or("E_LIMIT: JPEG adapter input copy")?;
+        let available=maximum_memory.checked_sub(owned).ok_or("E_RESOURCE_EXHAUSTED: JPEG adapter input copy")?;
+        let header=jpeg_owned_header_memory(raw,c)?;
+        if header>available{return Err("E_RESOURCE_EXHAUSTED: JPEG initial header metadata".into());}
+        (available,header.saturating_sub(65_536))
+    }else{(maximum_memory,0)};
+    let (width,height)=image::ImageReader::with_format(Cursor::new(raw),format).into_dimensions()?;
     let count=u64::from(width).checked_mul(u64::from(height)).filter(|n|*n>0&&*n<=67_108_864).ok_or("E_LIMIT: native image dimensions")?;
     let reserved=count.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: image conversion memory")?;
-    let decode=maximum_memory.checked_sub(reserved).filter(|n|*n>=count*8).ok_or("E_RESOURCE_EXHAUSTED: image decoder and straight RGBA memory")?;
+    let minimum=count.checked_mul(8).and_then(|n|n.checked_add(metadata_extra)).ok_or("E_LIMIT: bounded image raster and initial metadata")?;
+    let decode=maximum_memory.checked_sub(reserved).filter(|n|*n>=minimum).ok_or("E_RESOURCE_EXHAUSTED: image decoder and straight RGBA memory")?;
     let work=count.checked_mul(256).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(4)?)).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: bounded image decode work")?;
-    let mut decoder=image::ImageReader::with_format(Cursor::new(&raw),format);
+    let mut decoder=image::ImageReader::with_format(Cursor::new(raw),format);
     let mut limits=image::Limits::default();limits.max_alloc=Some(decode);decoder.limits(limits);
     check(c)?;admit(work)?;
     let result=decoder.decode()?.into_rgba8();check(c)?;
@@ -1288,6 +1415,51 @@ mod deferred_media_contracts{
         }
         let refused=BufReader::with_capacity(11,EndRefused{source:Cursor::new(raw.as_slice())});
         assert!(decode_png_still_read(refused,extent,1<<20,&cancel).is_err());
+        Ok(())
+    }
+    #[test]
+    fn native_still_jpeg_donates_exact_bytes_and_preserves_rgba()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut original=Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut original,89).encode(
+            &[255,96,11,45,218,141,25,11,225,250,242,190],2,2,image::ExtendedColorType::Rgb8)?;
+        let reference=decode_still(&original,&cancel)?;
+        let initial_pointer=original.as_ptr();
+        let compressed_size=original.len();
+        let mut transfer=OwnedJpegIntake(Some(original));
+        let mut donated=Vec::new();
+        assert_eq!(transfer.read_to_end(&mut donated)?,compressed_size);
+        assert!(std::ptr::eq(initial_pointer,donated.as_ptr()));
+        assert!(transfer.read_to_end(&mut Vec::new()).is_err());
+        let borrowed_memory=u64::try_from(donated.len())?;
+        assert!(decode_still_observed(&donated,&cancel,borrowed_memory,1<<20,&|_|Ok(()))
+            .unwrap_err().to_string().contains("JPEG adapter input copy"));
+        let actual=decode_owned_still_jpeg(donated,&cancel,1<<20,&|_|Ok(()))?;
+        assert_eq!(actual,reference);
+        Ok(())
+    }
+    #[test]
+    fn native_still_jpeg_pre_admits_real_metadata_but_not_entropy_or_inert_app_bytes()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut original=Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut original).encode(
+            &[45,218,141,25,11,225],2,1,image::ExtendedColorType::Rgb8)?;
+        let plain=jpeg_owned_header_memory(&original,&cancel)?;
+        let segment=|signature:&[u8]|->Result<Vec<u8>>{
+            let mut fields=signature.to_vec();fields.resize(16_384,9);
+            let mut out=vec![0xff,0xe1];out.extend_from_slice(&u16::try_from(fields.len()+2)?.to_be_bytes());
+            out.extend(fields);Ok(out)
+        };
+        let mut inert=original.clone();
+        drop(inert.splice(2..2,segment(b"UNRECOGNIZED")?));
+        assert_eq!(jpeg_owned_header_memory(&inert,&cancel)?,plain);
+        let mut exif=original.clone();
+        drop(exif.splice(2..2,segment(b"Exif\0\0")?));
+        let expected=decode_still(&original,&cancel)?;
+        assert!(jpeg_owned_header_memory(&exif,&cancel)?>plain+65_536);
+        assert!(decode_owned_still_jpeg(exif.clone(),&cancel,96<<10,&|_|Ok(()))
+            .unwrap_err().to_string().contains("JPEG initial header metadata"));
+        assert_eq!(decode_owned_still_jpeg(exif,&cancel,1<<20,&|_|Ok(()))?,expected);
         Ok(())
     }
     fn vectors(value:&Value)->Result<image::RgbaImage>{

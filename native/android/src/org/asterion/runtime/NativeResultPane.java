@@ -142,9 +142,21 @@ final class NativeResultPane {
         }
         return a>=0&&b>=0?new int[]{a,b}:null;
     }
-    private static boolean rasterRestoration(JSONObject correction){
-        return correction!=null&&!correction.optBoolean("canonicalPublication",true)&&
-            "native-sparse-image-region-correction".equals(correction.optString("scope"))&&correction.optJSONObject("rawBaseline")!=null;
+    static boolean rasterRestoration(JSONObject correction){
+        if(correction==null||correction.optBoolean("canonicalPublication",true))return false;
+        String scope=correction.optString("scope"),outside=correction.optString("outsideRegion");
+        boolean sparse="native-sparse-image-region-correction".equals(scope)&&"protected-exact-source-samples".equals(outside);
+        boolean fixed="raster-samples".equals(scope)&&"protected-decoded-source-samples".equals(outside);
+        JSONObject raw=correction.optJSONObject("rawBaseline");
+        // Both actual producers protect the retained source. Refuse generic
+        // images and metadata shells that do not name that same raw artifact.
+        return (sparse||fixed)&&raw!=null&&"not-authorized".equals(raw.optString("replacement"))&&
+            raw.optString("sha256").matches("[0-9a-f]{64}")&&!raw.optString("namespace").isEmpty()&&
+            !raw.optString("revision").isEmpty()&&!raw.optString("object").isEmpty()&&
+            !raw.optString("construction").isEmpty()&&!raw.optString("resource").isEmpty()&&
+            raw.optString("object").equals(correction.optString("source"))&&
+            raw.optString("construction").equals(correction.optString("construction"))&&
+            raw.optString("resource").equals(correction.optString("resource"));
     }
     private int indexOfExactOutput(JSONObject handle)throws Exception{
         if(handle==null||handle.optBoolean("hostView")||handle.optBoolean("outputView"))return -1;
@@ -214,11 +226,11 @@ final class NativeResultPane {
                 // comparison, but cannot take over either manually chosen view.
                 if(!restorationManuallySelected&&first.selection.getSelectedItemPosition()==restorationAutomaticIndex){
                     restorationAutomaticIndex=choseCandidate?restorationCandidateIndex:restorationRawIndex;
+                    final Slot peer=slots.size()>1?slots.get(1):null;
+                    final boolean peerStillAutomatic=peer!=null&&peer.selection.getSelectedItemPosition()==restorationPeerAutomaticIndex;
+                    if(peerStillAutomatic)restorationPeerAutomaticIndex=choseCandidate?restorationRawIndex:restorationCandidateIndex;
                     first.selection.setSelection(restorationAutomaticIndex);
-                    if(compareVisible&&slots.size()>1&&slots.get(1).selection.getSelectedItemPosition()==restorationAutomaticIndex){
-                        restorationPeerAutomaticIndex=choseCandidate?restorationRawIndex:restorationCandidateIndex;
-                        slots.get(1).selection.setSelection(restorationPeerAutomaticIndex);
-                    }
+                    if(peerStillAutomatic)peer.selection.setSelection(restorationPeerAutomaticIndex);
                 }
                 restorationStatus.setText(choseCandidate?"Independent comparison verified restoration improvement. Original retained.":"The restoration did not meet the independent comparison criteria. Original retained.");
             }});

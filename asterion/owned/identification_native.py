@@ -300,7 +300,20 @@ def comparison_functions(plan):
             get({"op":"match","value":cue_strength,"pattern":{"$var":"typed","$type":"number"}},"/matched")]},
             branch({"op":"and","items":[compare("ge",cue_strength,const(0.0)),compare("le",cue_strength,const(1.0))]},
                 arithmetic("neg",cue_strength),const(0.0)),const(0.0))
-    ranked_indexes={"op":"sort","order":"numeric","value":candidate_indexes(length(canonical_candidates)),
+    candidate_count=length(canonical_candidates)
+    canonical_order=candidate_indexes(candidate_count)
+    search_scope={"op":"and","items":[compare("ne",producer,const(None)),
+        compare("gt",candidate_count,const(0)),compare("le",candidate_count,const(128))]}
+    search_order=branch(search_scope,
+        branch({"op":"native.query","request":record(operation=const("recognitionSearchEmbeddingAvailable"))},
+            {"op":"native.query","request":record(operation=const("recognitionSearchEmbeddingOrder"),
+                producer=producer,taxonomy=tax_pin,taxonomyOperation=at(var("operations"),const("taxonomy.compare-page")),
+                comparison=record(subject=get(var("compared"),"/subject"),candidates=canonical_candidates),
+                subject=record(identity=get(subject,"/identity"),observations=get(subject,"/observations")))},
+            canonical_order),canonical_order)
+    # Stable numeric sorting preserves the independently approved primary
+    # priorities. Only ties may use the complete disposable signature order.
+    ranked_indexes={"op":"sort","order":"numeric","value":search_order,
         "key":branch(compare("eq",get(grouped_at_index,"/state",None),const("scored-within-exact-group-scope")),
             branch(compare("gt",lower_bound,const(0.0)),arithmetic("sub",const(-2.0),lower_bound),old_priority),old_priority)}
     functions["candidate_page"]=function(["state","taxonomy","operations","subject","taxonomy_definition","characters","page_limit","work","carrier","producer"],
@@ -395,8 +408,7 @@ def identification_program(namespace, plan, operations):
         ],get(require({"op":"and","items":[get(var("queried"),"/complete"),compare("eq",length(get(var("queried"),"/records")),const(1))]},
             at(get(var("queried"),"/records"),const(0)),"actual-canonical-taxonomy-profile"),"/payload")))),
         ("taxonomy",get(var("taxonomy_profile"),"/data/taxonomy")),
-        ("directProducer",branch(compare("eq",get(inputs,"/pregraphFit",None),const(None)),const(None),
-            {"op":"native.query","request":const({"operation":"recognitionProducerScope","producerOperation":plan["operation"]})})
+        ("directProducer",{"op":"native.query","request":const({"operation":"recognitionProducerScope","producerOperation":plan["operation"]})}
             if plan.get("continuation_protocol")!="asterion.continuation/1" else const(None)),
         ("encoded",get(native_invocation(namespace,entries["context"],record(captured_context=record(instruction=get(inputs,"/instruction"),canonicalFamilies=get(var("taxonomy"),"/families"),canonicalTerms=get(var("taxonomy"),"/terms")))),"/result")),
         ("perception",get(native_invocation(namespace,entries["perception"],record(image=var("perception_pixels"),native=get(var("encoded"),"/context"))),"/result/outputs")),

@@ -209,14 +209,18 @@ def native_element_selectable(native, detached=False):
     return Both(world,no_unproved_skin,use_material)
 
 
-def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register,depth_policy,existing,*,retain_candidate=False):
-    """Compile acquisition from separately held equipped and controlled originals.
+def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register,depth_policy,existing,*,retain_candidate=False,measured_body=False):
+    """Compile the existing controlled-pair acquisition before the final Character exists.
 
-    Return each element's signed reusable native result, without requiring the
-    final Character or an earlier element isolation output to already exist.
+    The narrowly enrolled body case uses the same original readers and native
+    membership machinery, not a converted guessed body or an existing K01.
     """
     if raw is None:
         return [],{}
+    if measured_body:
+        if not isinstance(raw,dict) or set(raw)!={"equippedMetricScope","controlledMembership","minimumDepth"} or retain_candidate:
+            fail("unscoped_creator_measured_body","Select exactly one separate fitted original equipped surface and measured body policy")
+        raw={"measured-body":raw}
     if not isinstance(raw,dict) or not raw or len(raw)>256:
         fail("unscoped_creator_elements","Bind each named independent element to its own measured source configuration")
     from ..knowledge_character_metric_surface import compile_metric_surface, creator_metric_roster
@@ -225,7 +229,7 @@ def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register
     grants, functions=[],{}
     known={row["owner"] for row in existing}
     for ordinal,(owner,row) in enumerate(raw.items()):
-        if (not isinstance(owner,str) or not 1<=len(owner)<=256 or owner in known or not isinstance(row,dict)
+        if not measured_body and (not isinstance(owner,str) or not 1<=len(owner)<=256 or owner in known or not isinstance(row,dict)
                 or set(row)!={"role","equippedMetricScope","controlledMembership","minimumDepth"} or row["role"] not in ROLES):
             fail("unscoped_creator_elements","Use one existing named element and an explicit measured evidence contract")
         if not isinstance(row["equippedMetricScope"],str) or row["equippedMetricScope"] not in prepared or row["equippedMetricScope"]==bare_key:
@@ -237,10 +241,20 @@ def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register
         # The owner-specified name is not a new identity allocation. The signed
         # original paired witness and optional detached source must name it.
         membership=row["controlledMembership"]
-        if (not isinstance(membership,dict) or membership.get("element")!={"kind":row["role"],"name":owner}
-                or not membership.get("independentEquipment") or membership.get("independentBody") is not None
-                or membership.get("bareCounterpart") is not None
-                or membership.get("registeredPoseSha256")!=bare["registeredPose"]
+        if not isinstance(membership,dict):
+            fail("unscoped_creator_elements","Actual controlled same-pose membership policy is required")
+        body_policy=membership.get("independentBody")
+        if measured_body and (not isinstance(body_policy,dict) or any(body_policy.get(key) is not None
+                for key in ("rigBinding","retainedAppearance","glb","localAttachmentGlb"))
+                or any(prepared[source]["request"]["components"][0].get("retainObservedCharacterPatch") is not True
+                       for source in (bare_key,row["equippedMetricScope"]))):
+            fail("unscoped_creator_measured_body","Genesis admits only separately reopened original open surfaces and measured geometry composition")
+        if measured_body:
+            incompatible_mode=membership.get("element") is not None or membership.get("independentEquipment") is not None
+        else:
+            incompatible_mode=(membership.get("element")!={"kind":row["role"],"name":owner}
+                or not membership.get("independentEquipment") or body_policy is not None or membership.get("bareCounterpart") is not None)
+        if (incompatible_mode or membership.get("registeredPoseSha256")!=bare["registeredPose"]
                 or membership.get("component")!=bare["component"]
                 or membership.get("bareConfigurationSha256")!=bare.get("registeredConfigurationSha256")
                 or membership.get("equippedConfigurationSha256")!=state.get("registeredConfigurationSha256")):
@@ -249,10 +263,12 @@ def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register
         near=finite(row["minimumDepth"])
         if not 0<near:
             fail("unscoped_creator_elements","Exact calibrated original first-hit plane is required")
-        identity={"identity":{"canonicalForm":bare["canonicalForm"]},row["role"]:{owner:{"elementIdentity":owner}}}
+        identity={"identity":{"canonicalForm":bare["canonicalForm"]}}
+        if not measured_body:
+            identity[row["role"]]={owner:{"elementIdentity":owner}}
         p,pairs,_,_=prepare_membership(membership,identity,authorized,{v for v in occupied if isinstance(v,str)}, {})
         p["creatorMetricMinimumDepth"]=near
-        detached=p["independentEquipment"].get("detachedOriginal")
+        detached=(p.get("independentEquipment") or {}).get("detachedOriginal")
         def enroll(handle,*roots,sha=None):
             key=tuple(handle[k] for k in ("namespace","revision","object"))
             if key in occupied or any(root in occupied for root in roots):
@@ -292,7 +308,8 @@ def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register
         eq_key=row["equippedMetricScope"]
         equipped_program=compile_metric_surface(namespace,operation,{eq_key:equipped},poisson,
             allow_fit_face_study=False,request_scope=C(eq_key))
-        names={k:f"creator.equipment.{ordinal}.{k}" for k in membership_program_functions(p,pairs)}
+        lane="body" if measured_body else "equipment"
+        names={k:f"creator.{lane}.{ordinal}.{k}" for k in membership_program_functions(p,pairs)}
         def bind_names(value):
             if isinstance(value,dict):
                 return {k:names.get(v,v) if k=="name" and value.get("op")=="call" and isinstance(v,str) else bind_names(v) for k,v in value.items()}
@@ -305,9 +322,13 @@ def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register
         req=R(frame=C(bare["frame"]),component=C(bare["component"]))
         fitted=V("measuredElement")
         native=G(fitted,"/native")
-        request=Merge(req,R(composeIndependentEquipment=C(True),membershipPairs=Call(names["hull.membership.all"],req),
+        request=Merge(req,R(composeIndependentEquipment=C(not measured_body),composeIndependentBody=C(measured_body),
+            reconstructBareBodyCounterpart=C(measured_body and "bareCounterpart" in p),
+            membershipPairs=Call(names["hull.membership.all"],req),
             reuseDetachedEquipment=C(detached is not None),detachedEquipmentOriginal=Call(names["hull.membership.detached"],req) if detached else C(None)))
-        if retain_candidate:
+        if measured_body:
+            output=fitted
+        elif retain_candidate:
             output=R(candidate=fitted,candidateDigest={"op":"digest","domain":"K01-retained-independent-element/v1","value":fitted},
                 empiricalAcceptance=C("pending"),canonicalMutation=C(False))
         else:

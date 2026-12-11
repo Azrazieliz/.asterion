@@ -729,6 +729,9 @@ impl NativeSession{
             let clock=operative::tasks::StageClock::start()?;
             let result=self.learning_call(&child,&json!({"operation":operation,"revision":revision,"inputs":inputs,"seed":seed}),configuration,b,cancel.clone());
             let timing=clock.elapsed()?;
+            if revision==candidate_revision||learned_projector::requires_d18(plan){
+                learned_projector::verify_case(&child,plan,operation,&inputs,&result,b)?;
+            }
             match result{
                 Ok(result) if negative.is_none()||permit_success=>Ok(json!({"invocation":result,"timing":timing,"observedWork":work(&result)?})),
                 Ok(_)=>Err("E_EVIDENCE: candidate did not produce the frozen observed owned predicate rejection".into()),
@@ -813,7 +816,10 @@ impl NativeSession{
             exact_results["native-rank-boundary"]=boundary["candidate"]["nativeRankBoundaryEstablished"].clone();
         }
         if case.get("projectionOptimality").is_some(){
-            exact_results["native-weighted-projection-optimality"]=projection["candidate"]["independentlyOptimalUnderFrozenTolerance"].clone();
+            let actual=&projection["candidate"]["independentlyOptimalUnderFrozenTolerance"];
+            exact_results["native-weighted-projection-optimality"]=if learned_projector::requires_d18(plan){
+                json!(actual==&Value::Bool(true)&&projection["baseline"]["independentlyOptimalUnderFrozenTolerance"]==true)
+            }else{actual.clone()};
         }
         let value=json!({"case":case["id"],"independentGroup":case["independentGroup"],"family":case["family"],"sealed":sealed,
             "pairScope":pair_scope,"completed":judged["completed"]==true&&runtime_measured,"exactResults":exact_results,

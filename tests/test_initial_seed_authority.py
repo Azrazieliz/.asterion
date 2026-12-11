@@ -6,6 +6,26 @@ from asterion.owned.initial_seed import prepare_initial_owned_seed, stage_author
 
 
 class InitialSeedAuthorityTests(unittest.TestCase):
+    def test_emitted_sequence_adapter_must_keep_exact_acquired_merge_order(self):
+        from asterion.owned.contracts import Budget
+        from asterion.owned.initial_seed import _initial_executable_tokenizer
+        from asterion.owned.tokenization import ByteTokenizer
+        budget = Budget(1 << 20, 1 << 20, 1 << 20)
+        pairs = [(73, 74), (75, 76)]
+        registered = {"merges": [list(pair) for pair in pairs]}
+        native = {"native_entries": [
+            {"entry": "sequence.encode", "tokenizer": ByteTokenizer(pairs)},
+            {"entry": "sequence.decode", "tokenizer": ByteTokenizer(pairs)},
+        ]}
+        tokenizer = _initial_executable_tokenizer(native, registered, 266, budget)
+        self.assertEqual(len(tokenizer), 64)
+        native["native_entries"][1]["tokenizer"] = ByteTokenizer(list(reversed(pairs)))
+        with self.assertRaisesRegex(OwnedFault, "changed the exact registered acquired tokenizer"):
+            _initial_executable_tokenizer(native, registered, 266, budget)
+        self.assertEqual(budget.reservations, 0)
+        self.assertIsNone(_initial_executable_tokenizer(
+            {"native_entries": [{"entry": "tensor"}]}, None, 266, budget))
+
     def test_denies_ordinary_private_staging_without_all_separate_grants(self):
         class MustNotWrite:
             def prepare(self, *args):

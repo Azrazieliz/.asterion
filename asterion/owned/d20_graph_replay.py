@@ -1,7 +1,14 @@
 """Actual E08 graph replay across the D20 disposable posting-cache intervention."""
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
+import json
+import os
 import re
+import stat
+import time
+
+from .conformance import reserved
 
 from .contracts import OwnedFault, digest
 from .native_evaluation import observed_fingerprint
@@ -13,6 +20,9 @@ OUTPUT="d20-independent-graph-replay"
 ORIGINAL="d20-exact-recognition-original"
 METRIC="indexed_exhaustive_equivalence"
 STAGES=("d20-warm-graph","d20-after-eviction-graph")
+EMBEDDING_STEPS=("d20-search-embeddings-warm","d20-search-embeddings-evict",
+                 "d20-search-embeddings-empty","d20-search-embeddings-rebuilt")
+EMBEDDING_PRIME="d20-prime-search-embeddings"
 
 
 def fail(message):
@@ -23,7 +33,7 @@ def _identity(handle):
     return handle["namespace"],handle["revision"]
 
 
-def graph_scope(graph,producer,taxonomy,frontier):
+def graph_scope(graph,producer,taxonomy,frontier,*,search_embedding_binding=None):
     from .d14_identification_trials import _handle, _owner, _sha
     if (not isinstance(graph,dict) or set(graph)!={"operation","taxonomy","characters","source","seed"}
             or not isinstance(graph["operation"],str) or not re.fullmatch(r"produce/[A-Za-z0-9_.-]{1,160}",graph["operation"])
@@ -48,8 +58,13 @@ def graph_scope(graph,producer,taxonomy,frontier):
             or len(source["extent"])!=2 or any(type(axis) is not int or not 1<=axis<=16384 for axis in source["extent"])
             or source["extent"][0]*source["extent"][1]>16_777_216):
         fail("D20 needs exact independently decodable untouched held-out original image bytes")
-    return {"graph":deepcopy(graph),"producer":deepcopy(producer),"taxonomy":deepcopy(taxonomy),
-            "frontier":list(frontier),"roles":{f"d20-character-{i}":chars[who] for i,who in enumerate(frontier)}}
+    scope={"graph":deepcopy(graph),"producer":deepcopy(producer),"taxonomy":deepcopy(taxonomy),
+           "frontier":list(frontier),"roles":{f"d20-character-{i}":chars[who] for i,who in enumerate(frontier)}}
+    if search_embedding_binding is not None:
+        if not isinstance(search_embedding_binding,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",search_embedding_binding):
+            fail("D20 requires one exact host capability identity for physical embedding eviction")
+        scope["searchEmbeddingBinding"]=search_embedding_binding
+    return scope
 
 
 def reader_policy(scope):
@@ -68,9 +83,11 @@ def verify_route(request,frozen,truth):
             or frozen["instruments"][METRIC].get("kind")!="exact"):
         fail("D20 real graph work cannot be credited through a generic posting/cache observer")
     scope=truth.get("D20Graph")
-    if not isinstance(scope,dict) or set(scope)!={"graph","producer","taxonomy","frontier","roles"}:
+    fields={"graph","producer","taxonomy","frontier","roles"}
+    if not isinstance(scope,dict) or set(scope) not in (fields,fields|{"searchEmbeddingBinding"}):
         fail("D20 graph acceptance requires its exact independently frozen source roster")
-    if scope!=graph_scope(scope["graph"],scope["producer"],scope["taxonomy"],truth["frontier"]):
+    if scope!=graph_scope(scope["graph"],scope["producer"],scope["taxonomy"],truth["frontier"],
+                           search_embedding_binding=scope.get("searchEmbeddingBinding")):
         fail("D20 actual graph allocation differs from its independent frontier")
     experiments=request.get("experiments",{})
     if set(experiments)!={"candidate"} or request.get("outputObservations")!={"candidate":{ORIGINAL:reader_policy(scope)}}:
@@ -78,15 +95,18 @@ def verify_route(request,frozen,truth):
     experiment=experiments["candidate"]
     if experiment.get("immutableReceivers")!=["taxonomy","recognition",*scope["roles"]]:
         fail("D20 graph calls must preserve all independently admitted originals")
-    removed={"d20-admit",ORIGINAL,*STAGES}
+    removed={"d20-admit",ORIGINAL,*STAGES,*EMBEDDING_STEPS,EMBEDDING_PRIME}
     steps=experiment.get("steps",[])
     ids=[row["id"] for row in steps]
-    points=("warm-compare","delete","reopen-taxonomy","still-deleted","rebuilt-files")
+    points=("warm-compare","before-delete","delete","deleted","reopen-taxonomy","still-deleted","rebuilt-files")
     if (len(ids)!=len(set(ids)) or any(key not in ids for key in points)
             or [ids.index(key) for key in points]!=sorted(ids.index(key) for key in points)
             or steps!=extend([row for row in steps if row["id"] not in removed],scope)):
         fail("D20 graph route must execute on both sides of actual posting eviction and reopen")
-    for identity,method,operation in (("delete","projectionCache","evict"),("still-deleted","projectionCache","state")):
+    if ids.index("before-delete")+1!=ids.index("delete") or ids.index("delete")+1!=ids.index("deleted"):
+        fail("D20 graph route must bind the adjacent physical cache inventory around disposal")
+    for identity,method,operation in (("before-delete","projectionCache","state"),("delete","projectionCache","evict"),
+                                      ("deleted","projectionCache","state"),("still-deleted","projectionCache","state")):
         row=steps[ids.index(identity)]
         if row.get("file")!="taxonomy" or row.get("request",{}).get("method")!=method or row["request"].get("operation")!=operation:
             fail("D20 graph route must actually delete and verify the exact physical cache")
@@ -117,14 +137,26 @@ def extend(steps,scope):
         expanded.append(row)
         if row["id"] in {"warm-compare","still-deleted"}:
             identity=STAGES[0 if row["id"]=="warm-compare" else 1]
+            if scope.get("searchEmbeddingBinding") and identity==STAGES[0]:
+                expanded.append(_call(scope,EMBEDDING_PRIME,ref(ORIGINAL)))
             expanded.append(_call(scope,identity,ref(ORIGINAL)))
+            if scope.get("searchEmbeddingBinding"):
+                if identity==STAGES[0]:
+                    expanded.extend((
+                        {"id":EMBEDDING_STEPS[0],"kind":"d20EmbeddingFiles","file":"recognition"},
+                        step(EMBEDDING_STEPS[1],"recognition","searchEmbeddingCache",operation="evict",
+                             hostBinding=scope["searchEmbeddingBinding"]),
+                        {"id":EMBEDDING_STEPS[2],"kind":"d20EmbeddingFiles","file":"recognition"}))
+                else:
+                    expanded.append({"id":EMBEDDING_STEPS[3],"kind":"d20EmbeddingFiles","file":"recognition"})
     return prepare+expanded
 
 
 def admit(runner,scope,fixed):
     expected={"recognition":("E08",scope["producer"]),"taxonomy":("K07",scope["taxonomy"]),
               **{name:("K01",handle) for name,handle in scope["roles"].items()}}
-    if scope!=graph_scope(scope["graph"],scope["producer"],scope["taxonomy"],scope["frontier"]):
+    if scope!=graph_scope(scope["graph"],scope["producer"],scope["taxonomy"],scope["frontier"],
+                           search_embedding_binding=scope.get("searchEmbeddingBinding")):
         fail("D20 admits only its canonical preselected portable graph scope")
     if set(expected)!=set(fixed) or set(expected)!=set(runner.files) or runner.primary!="recognition":
         fail("D20 cannot use unallocated recognition, K07 or Character authority")
@@ -147,7 +179,75 @@ def admit(runner,scope,fixed):
             or {(Path(row["path"]).resolve(strict=True),row.get("revision")) for row in deps} !=
                {(runner.paths[role],pin["revision"]) for role,(_,pin) in expected.items() if role!="recognition"}):
         fail("E08 and K07 must use the same protected physical posting cache and exact mounted originals")
+    binding=scope.get("searchEmbeddingBinding")
+    if binding is not None:
+        capability=runner.files["recognition"].operation_capabilities.get(binding)
+        if (capability is None or capability.method!="searchEmbeddingCache" or capability.operation!="evict"
+                or capability.maximum_calls!=1 or capability.bindings):
+            fail("D20 requires a distinct one-use, independently allocated physical embedding eviction")
     return {"authorized":True,"producer":scope["producer"],"taxonomy":scope["taxonomy"]}
+
+
+def physical_embedding_inventory(runner,budget,deadline):
+    """Observe files directly, without accepting a native deletion count as evidence."""
+    options=runner.options["recognition"]["projectionCache"]
+    permitted=runner.files["recognition"].writable_root.resolve(strict=True)
+    root=Path(options["directory"])
+    if root.resolve(strict=True)!=root or not root.is_relative_to(permitted):
+        fail("Embedding files must be inside the independently granted disposable root")
+    slots={"embeddings":{},"postings":{}}
+    remaining=min(options["maximumBytes"],runner.grant.read_bytes//3)
+    with reserved(budget,(2<<16)+4096*512), os.scandir(root) as entries:
+        for index,entry in enumerate(entries):
+            budget.charge(work=1)
+            if index>=4096 or time.monotonic()>=deadline:
+                fail("Independent physical search vector inventory exceeded its finite grant")
+            if entry.name=="LOCK":
+                continue
+            match=re.fullmatch(r"(embeddings|postings)-[0-9a-f]{64}\.json",entry.name)
+            if not match or not entry.is_file(follow_symlinks=False):
+                fail("Unexpected object in independently bounded disposable projection directory")
+            fd=os.open(root / entry.name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))
+            with os.fdopen(fd,"rb",buffering=0) as stream:
+                observed=os.fstat(stream.fileno())
+                if not stat.S_ISREG(observed.st_mode) or not 0<observed.st_size<=remaining:
+                    fail("Observed disposable projection exceeds the independent physical extent")
+                remaining-=observed.st_size
+                extent=observed.st_size
+                fingerprint=sha256()
+                vector_bytes=bytearray() if match[1]=="embeddings" else None
+                if vector_bytes is not None and observed.st_size>65536:
+                    fail("Fixed E08 search signatures exceed their physical vector format")
+                while extent:
+                    if time.monotonic()>=deadline:
+                        fail("Independent disposable projection read exceeded its wall grant")
+                    amount=min(extent,65536)
+                    budget.charge(work=amount)
+                    block=stream.read(amount)
+                    if len(block)!=amount:
+                        fail("Disposable projection was torn during independent byte observation")
+                    fingerprint.update(block)
+                    if vector_bytes is not None:
+                        vector_bytes.extend(block)
+                    extent-=amount
+                final=os.fstat(stream.fileno())
+                if (observed.st_dev,observed.st_ino,observed.st_size,observed.st_ctime_ns)!=(final.st_dev,final.st_ino,final.st_size,final.st_ctime_ns):
+                    fail("Disposable projection changed during independent observation")
+                details={"bytes":observed.st_size,"sha256":fingerprint.hexdigest()}
+                if vector_bytes is not None:
+                    with reserved(budget,len(vector_bytes)*16+65536):
+                        budget.charge(work=len(vector_bytes))
+                        try:
+                            vectors=json.loads(vector_bytes)
+                        except (ValueError,TypeError) as error:
+                            raise OwnedFault("incomplete_d20_graph_replay","Observed embedding files must contain actual fixed numeric vectors") from error
+                        if (not isinstance(vectors,list) or not 1<=len(vectors)<=128
+                                or any(not isinstance(row,list) or len(row)!=64 or any(type(value) is not int or
+                                           not -512<=value<=512 for value in row) for row in vectors)):
+                            fail("Observed vectors do not have the dedicated E08 embedding representation")
+                        details["nonzeroRows"]=sum(any(row) for row in vectors)
+                slots[match[1]][entry.name]=details
+    return slots
 
 
 def observe(result,records,scope,budget):
@@ -170,12 +270,19 @@ def observe(result,records,scope,budget):
     if (decoded.get("decoder")!="independent-still-expanded-rgba16/1" or len(frames)!=1
             or [frames[0].get("width"),frames[0].get("height")]!=original["extent"]):
         fail("D20 graph replay original must independently decode at its frozen full extent")
-    deleted=steps["delete"]
-    empty=steps["still-deleted"]
-    if (deleted["observation"].get("operation")!="projectionCache" or empty["observation"].get("operation")!="projectionCache"
-            or type(deleted["result"].get("deletedBitmapFiles")) is not int or deleted["result"]["deletedBitmapFiles"]<1
-            or deleted["result"].get("canonicalBytesDeleted")!=0 or empty["result"].get("bitmapFiles")!=0):
-        fail("D20 actual graph comparison must cross observable physical posting deletion only")
+    observations=[steps[name] for name in ("before-delete","delete","deleted","still-deleted")]
+    if any(row["observation"].get("operation")!="projectionCache" or
+           row["result"].get("derivedOnly") is not True or
+           type(row["result"].get("canonicalBytesDeleted")) is not int or
+           row["result"]["canonicalBytesDeleted"]!=0 for row in observations):
+        fail("D20 actual graph comparison requires independently bound physical cache observations")
+    before,deleted,immediate,after_reopen=(row["result"] for row in observations)
+    for field,removed in (("bitmapFiles","deletedBitmapFiles"),("bitmapBytes","deletedBitmapBytes")):
+        total=before.get(field)
+        if (type(total) is not int or total<1 or type(deleted.get(removed)) is not int or
+                total!=deleted[removed] or any(type(row.get(field)) is not int or row[field]!=0
+                                              for row in (deleted,immediate,after_reopen))):
+            fail("D20 actual graph comparison must cross complete physical posting deletion and reopen empty")
     producer=scope["producer"]
     g=scope["graph"]
     proofs=[]
@@ -232,10 +339,28 @@ def observe(result,records,scope,budget):
         proofs.append({"subject":decision.get("subject"),"rows":rows})
     if not isinstance(proofs[0]["subject"],str) or proofs[0]!=proofs[1]:
         fail("D20 actual graph comparisons changed following physical posting eviction")
-    return {"sameGraphCallsAndResults":True,"originalSha256":asset["sha256"],"frontier":[row["identity"] for row in proofs[0]["rows"]]}
+    out={"sameGraphCallsAndResults":True,"originalSha256":asset["sha256"],"frontier":[row["identity"] for row in proofs[0]["rows"]]}
+    if scope.get("searchEmbeddingBinding"):
+        warm,eviction,empty,rebuilt=(steps[key] for key in EMBEDDING_STEPS)
+        before,after,cold=(row["result"] for row in (warm,empty,rebuilt))
+        deletion=eviction["result"]
+        if (any(row["observation"].get("operation")!="independent_d20_embedding_files" for row in (warm,empty,rebuilt))
+                or eviction["observation"].get("operation")!="searchEmbeddingCache"
+                or not any(row["nonzeroRows"] for row in before["embeddings"].values())
+                or not before["postings"] or after["embeddings"]
+                or after["postings"]!=before["postings"] or cold["embeddings"]!=before["embeddings"]
+                or deletion.get("deletedEmbeddingFiles")!=len(before["embeddings"])
+                or deletion.get("deletedEmbeddingBytes")!=sum(row["bytes"] for row in before["embeddings"].values())
+                or deletion.get("canonicalBytesDeleted")!=0):
+            fail("D20 must independently observe separate embedding eviction and byte-exact rebuild through ordinary E08")
+        out["searchEmbeddingEvictedAndRebuilt"]=True
+    return out
 
 
-def checks():
+def checks(*, search_embeddings=False):
     root="/conventional/"+OUTPUT
-    return [eq(root+"/sameGraphCallsAndResults",True),truth_check(root+"/originalSha256","/D20Graph/graph/source/sha256"),
+    checks=[eq(root+"/sameGraphCallsAndResults",True),truth_check(root+"/originalSha256","/D20Graph/graph/source/sha256"),
             truth_check(root+"/frontier","/frontier")]
+    if search_embeddings:
+        checks.append(eq(root+"/searchEmbeddingEvictedAndRebuilt",True))
+    return checks

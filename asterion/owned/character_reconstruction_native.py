@@ -24,8 +24,8 @@ METRIC_OPERATION="character.surface.read-reconstruction"
 def metric_reconstruction_contract():
     return ordinary_contract("character","surface-read-reconstruction",["request"],
         ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
-         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentElements","reusablePose"],
-        nullable=["independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","reusablePose"])
+         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentElements","independentMeasuredBody","reusablePose"],
+        nullable=["independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentMeasuredBody","reusablePose"])
 
 
 METRIC_SCENE_OPERATION="character.surface.read-measured-metric-scene"
@@ -279,6 +279,25 @@ def metric_fit_program():
             *[Q("eq",G(At(G(scene_body,"/components"),C(0)),"/"+field),
                 G(At(G(body,"/components"),C(0)),"/"+field)) for field in ("id","joint_indices","weights")],
             Q("eq",body_geometry(scene_body),G(rig,"/bindingGeometryDigest"))))
+    measured=G(candidate,"/independentMeasuredBody",None)
+    measured_body=G(measured,"/body")
+    measured_ready=Q("eq",G(measured,"/state"),C("independently-observed-partial-body"))
+    measured_scope=T(Q("eq",measured,C(None)),C(True),
+        Both(Q("eq",G(measured,"/schema"),C("asterion.creator-character-controlled-measured-body/1")),
+            Q("in",G(measured,"/state"),C(["independently-observed-partial-body","unresolved-measured-body"])),
+            Q("eq",G(measured,"/bareCandidateDigest"),G(candidate,"/candidateDigest")),
+            Q("eq",G(measured,"/characterForm"),G(candidate,"/scope/canonicalForm")),
+            Q("eq",G(measured,"/frame"),G(candidate,"/scope/frame")),
+            Q("eq",G(measured,"/component"),G(candidate,"/scope/component")),
+            Q("eq",G(measured,"/registeredPoseSha256"),G(candidate,"/scope/registeredPose")),
+            Q("eq",G(measured,"/bareConfigurationSha256"),G(candidate,"/scope/registeredConfigurationSha256")),
+            Q("eq",G(measured,"/wholeCharacterCoverageCertified"),C(False)),
+            Q("eq",G(measured,"/hiddenAnatomyInferred"),C(False)),
+            Q("eq",G(measured,"/canonicalMutation"),C(False)),
+            T(measured_ready,Both(Q("eq",G(measured_body,"/state"),C("native-independent-partial-body-available")),
+                Q("eq",G(measured,"/bodyCompositionDigest"),
+                    {"op":"digest","domain":"K01-retained-measured-body-composition/v1","value":measured_body})),
+                Q("eq",G(measured,"/bodyCompositionDigest"),C(None)))))
     selection=G(I("/request"),"/observedPose",None)
     pose=V("pose")
     library=G(rig,"/measuredPoseLibrary",[])
@@ -294,14 +313,15 @@ def metric_fit_program():
         ("retainedMaterial",G(candidate,"/independentMaterial",None)),
         ("retainedField",G(material,"/material/retainedFieldCandidate/payload",None)),
         ("retainedRig",G(candidate,"/independentRig",None)),("retainedRigBody",G(rig,"/nativeRiggedBody",None))],
-        Require(Both(material_scope,rig_scope,scene_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
+        Require(Both(material_scope,rig_scope,scene_scope,measured_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
             metric_candidate_available(candidate),
             Q("eq",G(candidate,"/canonicalMutation"),C(False)),
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),
                 G(candidate,"/representation"),G(candidate,"/diagnostics"))),
             Q("eq",G(I("/request"),"/candidateDigest",G(candidate,"/candidateDigest")),G(candidate,"/candidateDigest"))),
             Merge(candidate,R(reusablePose=selected,frozenDiffuseScene=G(candidate,"/frozenDiffuseScene",None),
-                frozenDiffuseViewPolicy=G(candidate,"/frozenDiffuseViewPolicy",None))),
+                frozenDiffuseViewPolicy=G(candidate,"/frozenDiffuseViewPolicy",None),
+                independentMeasuredBody=G(candidate,"/independentMeasuredBody",None))),
             "exact-owned-K01-metric-candidate-and-actual-retained-geometry")))
 
 

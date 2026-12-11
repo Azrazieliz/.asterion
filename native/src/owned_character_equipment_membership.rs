@@ -835,26 +835,32 @@ fn metric_element_surface(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     })
 }
 
-/// K01 or E09 acquires a named element from a separately reconstructed equipped
-/// surface and independently measured controlled pairs. The bare model is
-/// used for identity/frame/ancestry binding only, never as equipment geometry.
+/// K01 or E09 uses a separately reconstructed equipped surface and
+/// independently measured controlled pairs. The bare fit binds identity,
+/// frame and ancestry; geometry is classified on the actual equipped
+/// surface and optional bare counterpart is acquired from the original pairs.
 pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Value,policy:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let bare_scope=&bare["scope"];let worn_scope=&equipped["scope"];
     let surface=&equipped["representation"];
+    let body_mode=request["composeIndependentBody"]==true;
+    let equipment_mode=request["composeIndependentEquipment"]==true;
     if bare["schema"]!="asterion.character-measured-metric-surface/1"||equipped["schema"]!=bare["schema"]
         ||bare["canonicalMutation"]!=false||equipped["canonicalMutation"]!=false
         ||bare_scope["canonicalIdentity"]!=worn_scope["canonicalIdentity"]||bare_scope["canonicalForm"]!=policy["characterForm"]
         ||worn_scope["canonicalForm"]!=bare_scope["canonicalForm"]||worn_scope["registeredPose"]!=bare_scope["registeredPose"]
         ||worn_scope["registeredPose"]!=policy["registeredPoseSha256"]||bare_scope["registeredConfigurationSha256"]!=policy["bareConfigurationSha256"]
         ||worn_scope["registeredConfigurationSha256"]!=policy["equippedConfigurationSha256"]||bare_scope["frame"]!=worn_scope["frame"]
-        ||actual_metric_scope_incompatible(bare_scope,worn_scope,request,policy)
-        ||request["composeIndependentEquipment"]!=true||policy["independentEquipment"].is_null(){
-        return Err("E_SCOPE: same registered Character, native bare/equipped metric geometry and independent element composition required".into());
+        ||actual_metric_scope_incompatible(bare_scope,worn_scope,request,policy,body_mode)
+        ||body_mode==equipment_mode{
+        return Err("E_SCOPE: same registered Character, native bare/equipped metric geometry and one measured composition mode required".into());
     }
     let output=b.with_live_scope(|b|->Result<Value>{
         let bare_patch=metric_element_surface(bare,b,c)?;
         let worn_patch=metric_element_surface(equipped,b,c)?;
+        if body_mode&&!(bare_patch&&worn_patch){
+            return Err("E_EVIDENCE: first-stage measured body requires independently reopened original open geometry on both sides".into());
+        }
         let bare_pin=digest_pin(&bare["candidateDigest"])?;let worn_pin=digest_pin(&equipped["candidateDigest"])?;
         let verts=surface["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual equipped native metric vertices")?;
         let fs=surface["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual equipped native metric faces")?;
@@ -903,7 +909,41 @@ pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Val
             if roles.contains(&0){return Err("E_EVIDENCE: independently verified original body and equipped surfaces require both roles".into());}
         }
         let near=positive(&policy["creatorMetricMinimumDepth"])?;
-        let membership=separate_with_preexisting_originals(request,policy,&worn_originals,&bare_originals,&positions,&triangles,&Value::Null,near,b,c)?;
+        let mut membership=separate_with_preexisting_originals(request,policy,&worn_originals,&bare_originals,&positions,&triangles,&Value::Null,near,b,c)?;
+        if body_mode{
+            let rows=array(&membership["faceAssignments"])?;
+            if rows.len()!=triangles.len(){
+                return Err("E_EVIDENCE: measured body assignment omitted part of the actual equipped source face range".into());
+            }
+            for (index,row) in rows.iter().enumerate(){
+                b.charge(32,c)?;
+                if row["sourceFace"]!=json!(index){
+                    return Err("E_EVIDENCE: measured body assignment does not address the exact equipped source faces".into());
+                }
+            }
+            let body=membership["independentBodyRepresentation"].take();
+            let incomplete=body["state"]=="unresolved-incomplete-cross-domain-body-conflict-enumeration";
+            if (!incomplete&&body["schema"]!="asterion.character-independent-observed-body-composition/1")||body["canonicalMutation"]!=false||
+                body["originalCapturePins"].as_array().is_none_or(Vec::is_empty){
+                return Err("E_INTEGRITY: native body candidate lacks its measured composition and exact original capture ancestry".into());
+            }
+            let available=body["state"]=="native-independent-partial-body-available"&&body["nativeBody"]["components"].as_array().is_some_and(|v|!v.is_empty());
+            let composition_digest=if available{
+                Some(body_rig::digest("K01-retained-measured-body-composition/v1",&body,b,c)?)
+            }else{None};
+            return Ok(json!({"schema":"asterion.creator-character-controlled-measured-body/1",
+                "state":if available{"independently-observed-partial-body"}else{"unresolved-measured-body"},
+                "characterForm":policy["characterForm"],"frame":request["frame"],"component":request["component"],
+                "registeredPoseSha256":policy["registeredPoseSha256"],"bareConfigurationSha256":policy["bareConfigurationSha256"],
+                "equippedConfigurationSha256":policy["equippedConfigurationSha256"],
+                "bareCandidateDigest":bare_pin,"equippedCandidateDigest":worn_pin,
+                "equippedSourceFaces":{"start":0,"endExclusive":triangles.len()},
+                "body":body,"bodyCompositionDigest":composition_digest,
+                "bareGeometryOriginals":bare_originals,"equippedGeometryOriginals":worn_originals,
+                "independentPairedObservations":membership["actualPairedCaptures"].take(),
+                "wholeCharacterCoverageCertified":false,"existingCharacterRequired":false,
+                "hiddenAnatomyInferred":false,"canonicalMutation":false,"empiricalAcceptance":false}));
+        }
         let native=&membership["independentEquipmentRepresentation"];
         let detached=&native["detachedOriginalCandidate"];
         let chosen=if request["reuseDetachedEquipment"]==true{
@@ -935,12 +975,23 @@ pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Val
     b.reserve(crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(output)
 }
 
-fn actual_metric_scope_incompatible(bare:&Value,equipped:&Value,request:&Value,policy:&Value)->bool{
+fn actual_metric_scope_incompatible(bare:&Value,equipped:&Value,request:&Value,policy:&Value,body_mode:bool)->bool{
     bare["component"]!=equipped["component"]||equipped["component"]!=policy["component"]
         ||equipped["frame"]!=request["frame"]||equipped["component"]!=request["component"]
-        ||policy["existingEquipment"]["elementIdentity"].as_str().is_none_or(str::is_empty)
-        ||!policy["independentBody"].is_null()||!policy["bareCounterpart"].is_null()
-        ||request["composeIndependentBody"]==true||request["reconstructBareBodyCounterpart"]==true
+        ||if body_mode{
+            let body=&policy["independentBody"];
+            !policy["existingEquipment"].is_null()||!policy["independentEquipment"].is_null()
+                ||body["schema"]!="asterion.character-independent-body-composition-policy/1"
+                ||["rigBinding","retainedAppearance","glb","localAttachmentGlb"].iter().any(|key|!body[*key].is_null())
+                ||["reuseDetachedEquipment","includeIndependentBodyGlb","includeExactSeamJoinedBodyGlb","includeLocalMeasuredAttachmentGlb","bindIndependentBodyRig",
+                    "transferIndependentBodyAppearance","fitIndependentBodyAppearance","combineIndependentBodyRigAndAppearance"]
+                    .iter().any(|key|request[*key]==true)
+                ||(request["reconstructBareBodyCounterpart"]==true)!=(!policy["bareCounterpart"].is_null())
+        }else{
+            policy["existingEquipment"]["elementIdentity"].as_str().is_none_or(str::is_empty)
+                ||policy["independentEquipment"].is_null()||!policy["independentBody"].is_null()||!policy["bareCounterpart"].is_null()
+                ||request["reconstructBareBodyCounterpart"]==true
+        }
 }
 
 pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Value],vertices:&[Point],triangles:&[[usize;3]],

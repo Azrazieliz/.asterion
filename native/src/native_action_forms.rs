@@ -18,14 +18,14 @@ fn retained_fixed_visual_construction(construction:&Value)->bool{
         construction["ownedOperations"]["exact_edit_export"].as_str().is_some_and(|id|!id.is_empty())
 }
 
-fn retained_raster_construction(record:&Value,profile:&str,revision:&str)->bool{
+pub(super) fn retained_raster_construction(record:&Value,profile:&str,revision:&str)->bool{
     let construction=&record["payload"];
     if construction["profile"]!=profile||construction["revision"]!=revision{return false;}
     record["type"]==format!("owned:{profile}-construction")||
         record["type"]=="owned:visual-construction"&&retained_fixed_visual_construction(construction)
 }
 
-fn refinement_uses_raw_baseline(raw:&Value,candidate:&Value,construction:&Value)->bool{
+pub(super) fn refinement_uses_raw_baseline(raw:&Value,candidate:&Value,construction:&Value)->bool{
     if construction["schema"]!="asterion.retained-tiled-visual-construction/1"{
         // The ordinary fixed-canvas producer has an exact original-code PNG
         // encoder. Its output owns a separate signed construction, source
@@ -1524,7 +1524,7 @@ impl NativeSession{
                 "selectionDigest":selection_digest,"scope":"native-sparse-image-region-correction","outsideRegion":"protected-exact-source-samples",
                 "preserveSourceAlphaRequested":preserve_alpha,"localization":locality,"acquiredFeature":feature_label,
                 "rawBaseline":raw_baseline,"canonicalPublication":false});
-            let mut result=self.action_task(&request,b,cancel)?;
+            let mut result=self.action_task_with_raster_correction(&request,Some(&provenance),b,cancel)?;
             result["correction"]=provenance;b.output(&result)?;return Ok(result);
         }
         let count=width.checked_mul(height).ok_or("E_LIMIT: actual protection mask extent")?;
