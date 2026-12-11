@@ -291,10 +291,75 @@ fn admit_live_original_occurrences<'a>(configuration:&'a Value,requirement:&Valu
     Ok(purpose)
 }
 
+const CARRY_ONLY_ORIGINALS_PHASE:&str="carry-next";
+
+fn exact_adjacent_overlap(required:&serde_json::Map<String,Value>,captured:&Value,next:&BTreeMap<&str,BTreeSet<u64>>,now:u64)->BTreeSet<String>{
+    let mut keys=BTreeSet::new();
+    for(key,row)in required{
+        let previous=&captured[key];
+        // This signed map key commits the whole immutable receipt. Fresh
+        // binding below independently compares the entire actual receipt.
+        if previous["key"].as_str()!=Some(key.as_str())||
+            previous["pin"]["originalSha256"]!=row["pin"]["originalSha256"]||previous["nativeIdentity"]!=row["nativeIdentity"]||
+            previous["pin"]["memoryRights"]["remember"]==false||previous["expires"].as_u64().is_none_or(|expires|expires<=now){
+            continue;
+        }
+        let selected=|item:&Value|item["corpus"].as_str().zip(item["ordinal"].as_u64())
+            .is_some_and(|(corpus,ordinal)|next.get(corpus).is_some_and(|ordinals|ordinals.contains(&ordinal)));
+        if row.get("occurrences").map_or_else(||selected(row),|value|value.as_array().is_some_and(|rows|rows.iter().any(selected))){
+            keys.insert(key.clone());
+        }
+    }
+    keys
+}
+
+/// Carry only already authorized, physically bounded captures that the exact
+/// next numerical window also needs. Optional lookahead uses metadata only.
+pub(super) fn stage_adjacent_capture_overlap(session:&NativeSession,state:&mut Value,recipe:&Value,next_checkpoint:&Value,
+    counts:&BTreeMap<String,u64>,stage_corpora:&BTreeMap<String,String>,b:&mut Budget<'_>)->Result<()>{
+    if state["requiredOriginalsPhase"]!="acquisition"||state["requiredOriginalsStep"]!=state["acquisitionCheckpoint"]["step"]||
+        state["capturedOriginals"].as_object().is_none_or(serde_json::Map::is_empty){return Ok(());}
+    let Some(required)=state["requiredOriginals"].as_object()else{return Ok(());};
+    let Some(slice)=recipe["stepsPerCheckpoint"].as_u64().filter(|n|*n>0&&*n<=512)else{return Ok(());};
+    let stages=stage_corpora.len()as u64;
+    let longest=stage_corpora.keys().map(String::len).max().unwrap_or(0)as u64;
+    if stages>512||longest>4096||required.len()>512{return Ok(());}
+    let mut occurrences=required.len()as u64;
+    for row in required.values(){
+        occurrences=occurrences.saturating_add(row["occurrences"].as_array().map_or(0,Vec::len)as u64);
+        if occurrences>4096{return Ok(());}
+    }
+    let bytes=(slice+stages).saturating_mul(1024+longest).saturating_add(256*required.len()as u64+4096);
+    let work=slice.saturating_mul(stages+32+longest.div_ceil(16)).saturating_add(occurrences*128+4096);
+    if bytes>b.limits.memory_bytes/16||work>b.limits.work.saturating_sub(b.work)/4{return Ok(());}
+    let Ok(_held)=session.reserve_external(bytes)else{return Ok(());};
+    b.charge(work,0)?;
+    let Ok(window)=expected_window(recipe,next_checkpoint,counts)else{return Ok(());};
+    let mut next=BTreeMap::<&str,BTreeSet<u64>>::new();
+    for(stage,ordinal)in &window{
+        let Some(corpus)=stage_corpora.get(stage)else{return Ok(());};
+        next.entry(corpus.as_str()).or_default().insert(*ordinal);
+    }
+    let Ok(now)=current_corpus_time(session)else{return Ok(());};
+    let keys=exact_adjacent_overlap(required,&state["capturedOriginals"],&next,now);
+    if !keys.is_empty(){
+        // Reuse the consumed window's signed roster, as a shrinking cleanup
+        // subset. This sentinel can never authorize a bind; the next actual
+        // requirements call must replace it with a new live selection.
+        state["requiredOriginals"].as_object_mut().ok_or("E_INTEGRITY: exact consumed original window")?.retain(|key,_|keys.contains(key));
+        state["requiredOriginalsPhase"]=json!(CARRY_ONLY_ORIGINALS_PHASE);
+    }
+    Ok(())
+}
+
 /// Freeze the post-transition capture policy inside the same signed job
 /// checkpoint as the new phase/cursor. Physical retirement may only follow
 /// successful publication of that pointer and can be replayed after a crash.
 pub(super) fn stage_window_release(state:&mut Value,previous:&str)->Result<()> {
+    if state["requiredOriginalsPhase"]==CARRY_ONLY_ORIGINALS_PHASE&&
+        (state["phase"]!="acquisition"||state["paused"]==true){
+        state["requiredOriginalsPhase"]=Value::Null;
+    }
     if previous=="proposal"&&state["phase"]=="acquisition"{
         state["proposalOriginals"]=state["requiredOriginals"].clone();
     }
@@ -421,7 +486,8 @@ impl NativeSession{
         let captured=json!({"key":key,"pin":required["pin"],"nativeIdentity":identity,"handle":handle,"metadataObject":result["metadataObject"],"metadataDigest":result["metadataDigest"],"expires":result["sourceGrantExpires"],"retainedNativeBytes":result["retainedNativeBytes"]});
         if !state["capturedOriginals"].is_object(){state["capturedOriginals"]=json!({});}state["capturedOriginals"][key]=captured.clone();
         if let Some(assets)=state["mediaAssets"].as_object_mut(){for asset in assets.values_mut(){if asset["resource"]["namespace"]==captured["handle"]["namespace"]{let object=asset["resource"]["object"].clone();asset["resource"]=captured["handle"].clone();asset["resource"]["object"]=object;}}}
-        Ok(json!({"protocol":"asterion.nexus-acquisition-bound-original/1","job":state["id"],"key":key,"handle":captured["handle"],"expires":captured["expires"],"retainedNativeBytes":captured["retainedNativeBytes"],"canonicalWrite":false}))
+        Ok(json!({"protocol":"asterion.nexus-acquisition-bound-original/1","job":state["id"],"key":key,"handle":captured["handle"],"expires":captured["expires"],"retainedNativeBytes":captured["retainedNativeBytes"],"originalPayloadBytesRead":result["originalPayloadBytesRead"],
+            "nativeInputPackageBuilt":result["nativeInputPackageBuilt"],"canonicalWrite":false}))
     }
     pub(super) fn nexus_runtime_configuration(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let required=self.nexus_needed(configuration,state,b,cancel)?;
         let current=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();for(key,pin)in required.as_object().ok_or("E_TYPE: exact live source window")?{
@@ -433,7 +499,21 @@ impl NativeSession{
     }
     pub(super) fn nexus_release_window(&mut self,work:&Work,state:&mut Value,b:&mut Budget<'_>)->Result<()> {
         if state["originalWindowRelease"]!=true{return Ok(());}
-        let preserve=if matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){BTreeSet::new()}else{state["proposalOriginals"].as_object().map(|rows|rows.keys().cloned().collect()).unwrap_or_default()};
+        let terminal=matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected"));
+        let mut preserve=if terminal{BTreeSet::new()}else{state["proposalOriginals"].as_object().map(|rows|rows.keys().cloned().collect()).unwrap_or_default()};
+        let mut next=BTreeSet::new();
+        if state["phase"]=="acquisition"&&state["paused"]!=true&&state["requiredOriginalsPhase"]==CARRY_ONLY_ORIGINALS_PHASE{
+            if let (Some(rows),Ok(now))=(state["requiredOriginals"].as_object(),current_corpus_time(self)){
+                for key in rows.keys(){
+                    b.charge(1,0)?;
+                    let saved=state["capturedOriginals"].get(key).filter(|row|row.is_object())
+                        .ok_or("E_INTEGRITY: adjacent original must already be in the signed capture roster")?;
+                    if saved["expires"].as_u64().is_some_and(|expires|expires>now){
+                        next.insert(key.to_owned());preserve.insert(key.to_owned());
+                    }
+                }
+            }
+        }
         let captured=state["capturedOriginals"].as_object_mut().ok_or("E_INTEGRITY: signed retiring capture roster")?;
         let mut remove=Vec::new();
         for(key,value)in captured.iter(){
@@ -469,6 +549,10 @@ impl NativeSession{
         }
         operative::durable::sync_directory(&work.root)?;
         for key in remove{captured.remove(&key);}
+        // A preserved package has no remaining live authority. Mark its
+        // old lease unusable in the next signed state too, not only in the
+        // in-process lease book. Binding a newly checked receipt resets this.
+        for key in &next{captured.get_mut(key).ok_or("E_INTEGRITY: retained adjacent original disappeared")?["expires"]=json!(0);}
         // Save the cleared marker in the next normal signed transition. Until
         // then the previous pointer conservatively permits repeating cleanup,
         // not rebuilding the phase or skipping an original read.
@@ -491,6 +575,24 @@ mod future_source_and_recovery_cases{
         row["handle"]["namespace"]=json!(other.to_string());
         assert!(retiring_capture("capture",&row).is_err());
     }
+    #[test]fn adjacent_window_reuses_only_exact_live_originals_under_a_repeated_occurrence(){
+        let one=json!({"pin":{"originalSha256":"aa"},"nativeIdentity":{"namespace":"one"},
+            "corpus":"A","ordinal":2,"occurrences":[{"corpus":"A","ordinal":2},{"corpus":"B","ordinal":9}]});
+        let required=json!({"key":one});
+        let mut saved=json!({"key":{"key":"key","pin":one["pin"],"nativeIdentity":one["nativeIdentity"],"expires":50}});
+        let next=BTreeMap::from([("B",BTreeSet::from([9]))]);
+        let rows=required.as_object().unwrap();
+        assert_eq!(exact_adjacent_overlap(rows,&saved,&next,49),BTreeSet::from(["key".to_owned()]));
+        assert!(exact_adjacent_overlap(rows,&saved,&next,50).is_empty());
+        assert!(exact_adjacent_overlap(rows,&saved,&BTreeMap::from([("C",BTreeSet::from([9]))]),49).is_empty());
+        saved["key"]["nativeIdentity"]["namespace"]=json!("retargeted");
+        assert!(exact_adjacent_overlap(rows,&saved,&next,49).is_empty());
+        let mut limited=required.clone();
+        limited["key"]["pin"]["memoryRights"]=json!({"remember":false});
+        saved["key"]["pin"]=limited["key"]["pin"].clone();
+        saved["key"]["nativeIdentity"]=one["nativeIdentity"].clone();
+        assert!(exact_adjacent_overlap(limited.as_object().unwrap(),&saved,&next,49).is_empty());
+    }
     #[test]fn capture_retirement_intent_does_not_remove_inputs_from_the_signed_checkpoint(){
         let mut state=json!({"phase":"acquisition","capturedOriginals":{"proposal":{"handle":{}},"other":{"handle":{}}},
             "requiredOriginals":{"proposal":{"pin":{"originalSha256":"ab".repeat(32)}}}});
@@ -501,8 +603,11 @@ mod future_source_and_recovery_cases{
         // A terminal transition still retains the complete cleanup roster in
         // the signed snapshot; retirement after reopening does not re-run the
         // previous acquisition phase.
+        state["requiredOriginalsPhase"]=json!(CARRY_ONLY_ORIGINALS_PHASE);
+        state["capturedOriginals"]["other"]["expires"]=json!(0);
         state["phase"]=json!("cancelled");
         stage_window_release(&mut state,"cancel").unwrap();
+        assert!(state["requiredOriginalsPhase"].is_null());
         assert_eq!(state["originalWindowRelease"],true);
         assert_eq!(state["capturedOriginals"].as_object().unwrap().len(),2);
     }

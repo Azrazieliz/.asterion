@@ -1260,7 +1260,9 @@ impl NativeSession{
             let pause=operation=="pause";
             if pause!=(status=="paused"){
                 state["paused"]=json!(pause);
+                if pause{nexus::stage_window_release(&mut state,"pause")?;}
                 work.save(&mut state,&key,&configuration,b)?;
+                if pause{self.nexus_release_window(&work,&mut state,b)?;}
             }
             return summary(&state,b);
         }
@@ -1466,9 +1468,8 @@ impl NativeSession{
                 let context=Arc::new(AcquisitionContext{enrollment:operative::digest("native-acquisition-enrollment",&enrollment)?,program:checked.program,graphs:checked.graphs,
                     recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows}});
                 let inputs=json!({"recipe":checked.recipe,"samples":[],"checkpoint":checkpoint,"revision":self.source.revision()});
-                let receipt_context=(derivative=="E08").then(||context.clone());
                 let outcome=self.invoke_architecture_wire(&json!({"operation":request["acquisitionOperation"],"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),
-                    &operation,storage.clone(),context,b,cancel.clone())?;
+                    &operation,storage.clone(),Arc::clone(&context),b,cancel.clone())?;
                 // A long numerical slice cannot publish a checkpoint under
                 // a construction lease that expired after preparation.
                 for corpus in banks.keys(){
@@ -1484,9 +1485,12 @@ impl NativeSession{
                 // The exact numerical result, its consumed corpus root, and
                 // the window retirement roster share one signed CURRENT.
                 // A failed save cannot expose a prepared or orphaned page.
-                if let Some(context)=receipt_context{
+                if derivative=="E08"{
                     let consumed=consumption::stage(self,work,state,&context.recipe,&context.batch,&outcome["result"],b)?;
                     state["consumedCorpus"]=consumed;
+                }
+                if outcome["result"]["complete"]!=true{
+                    nexus::stage_adjacent_capture_overlap(self,state,&context.recipe,&outcome["result"]["checkpoint"],&context.batch.counts,&stage_corpora,b)?;
                 }
                 state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"sampleCursors":outcome["result"]["checkpoint"]["cursors"],"last":outcome["result"]["last"],"dispatch":outcome["result"]["dispatch"],"receipt":outcome["receipt"]});
                 state["corpora"]=json!(banks);
