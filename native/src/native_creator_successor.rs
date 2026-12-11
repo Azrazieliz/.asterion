@@ -219,6 +219,20 @@ fn parent_lineage(state:&Value,b:&mut Budget<'_>)->Result<OriginalLineage>{
     }
     Ok(parent)
 }
+fn require_protected_lineage(lineage:&OriginalLineage,protected:&[Value],b:&mut Budget<'_>)->Result<()>{
+    if lineage.groups.is_empty(){return Err("E_EVIDENCE: exact held-out work provenance is required".into());}
+    for group in &lineage.groups{
+        let mut matched=false;
+        for frozen in protected{
+            b.charge(1,0)?;
+            if frozen.as_str()==Some(group.as_str()){matched=true;break;}
+        }
+        if !matched{
+            return Err("E_EVALUATION: actual successor original lineage is outside the independently frozen held-out work groups".into());
+        }
+    }
+    Ok(())
+}
 fn trial_lineage(request:&Value,grant:&Value,parent:&OriginalLineage,protected:&[Value],now:u64,b:&mut Budget<'_>)->Result<(OriginalLineage,Vec<Value>)>{
     let mut trial=OriginalLineage::default();let mut sources=Vec::new();
     let evidence=request["evidence"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=256)
@@ -226,21 +240,30 @@ fn trial_lineage(request:&Value,grant:&Value,parent:&OriginalLineage,protected:&
     for id in evidence{
         b.branch()?;
         let source=super::evidence::actual_source(&grant["hostOptions"]["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
-        let root=source["sha256"].as_str().or_else(||source["digest"].as_str()).or_else(||source["root"].as_str())
-            .ok_or("E_EVIDENCE: exact held-out original root")?;
-        let root=Digest::from_str(root)?.to_string();trial.root(&json!(root),b)?;
-        for group in source["groups"].as_array().ok_or("E_EVIDENCE: trial source groups")?{
-            b.charge(u64::try_from(protected.len())?,0)?;
-            if !protected.contains(group){return Err("E_EVALUATION: successor source is not a separately protected held-out original work".into());}
-        }
+        let root=Digest::from_str(super::evidence::creator_granted_evidence_root(source)?)?.to_string();
+        trial.root(&json!(root),b)?;
         trial.absorb_source(source,b)?;
+        // Native Creator reads an original's companion clock from a separate
+        // ordinary evidence capability. The exact frozen request must contain
+        // that capability as well, so the trial closure checks its root and
+        // every work group regardless of request ordering.
+        if let Some(clock)=source.get("clockEvidence"){
+            let companion=operative::field(clock,"source")?;
+            b.charge(u64::try_from(evidence.len())?,0)?;
+            if !evidence.iter().any(|id|id.as_str()==Some(companion)){
+                return Err("E_EVIDENCE: held-out original clock escaped the frozen successor evidence roster".into());
+            }
+        }
         let retained=crate::native_program::value_bytes(&source["resource"],b.limits.memory_bytes,0)?
             .checked_add(crate::native_program::value_bytes(&source["groups"],b.limits.memory_bytes,0)?)
             .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: successor source receipt extent")?;
         trial.admit(retained,b)?;
         sources.push(json!({"source":source["resource"],"root":root,"groups":source["groups"]}));
     }
-    if trial.roots.is_empty()||trial.groups.is_empty()||trial.intersects(parent){
+    // Compare the entire transitive provenance, not just the caller-facing
+    // top-level label that can alias an unprotected prepared work.
+    require_protected_lineage(&trial,protected,b)?;
+    if trial.roots.is_empty()||trial.intersects(parent){
         return Err("E_EVALUATION: successor trial reuses original evidence or work lineage from predecessor construction".into());
     }
     Ok((trial,sources))
@@ -263,10 +286,16 @@ fn preflight_trial_lineage(requests:&[(String,Value)],grants:&[&Value],current:u
 fn candidate_binding(candidate:&Value)->Value{
     json!({"namespace":candidate["namespace"],"revision":candidate["revision"],"manifestChunk":candidate["manifestChunk"],"sha256":candidate["candidateSha256"]})
 }
-fn checked_trial(result:&Value,candidate:&Value,id:&str,request:&Value)->Result<()>{
+fn held_out_partition(plan:&Value)->Result<String>{
+    let protected=plan["protectedGroups"].as_array().filter(|rows|!rows.is_empty())
+        .ok_or("E_EVIDENCE: independently frozen successor held-out work groups")?;
+    operative::digest("native-successor-held-out-partition/1",&json!(protected))
+}
+fn checked_trial(result:&Value,candidate:&Value,id:&str,request:&Value,partition:&str)->Result<()>{
     let produced=&result["produced"];let review=&result["independentReview"];
     let witnesses=review["witnesses"].as_object().ok_or("E_EVALUATION: actual successor output witnesses")?;
     if result["trialId"]!=id||result["requestDigest"]!=operative::digest("native-successor-request",request)?||
+        result["heldOutPartition"]!=partition||
         result["creator"]!=candidate_binding(candidate)||result["complete"]!=true||
         result["predecessorAbsent"]!=true||result["seedExecutableAbsent"]!=true||result["actualNewDerivativeConstruction"]!=true||
         produced["profile"]!=request["derivative"]||produced["namespace"]==candidate["namespace"]||
@@ -301,10 +330,11 @@ pub(super) fn validate_successor_admission(state:&Value)->Result<()>{
         return Err("E_INCOMPLETE: actual independent successor suite is not bound to this candidate and frozen plan".into());
     }
     let trials=result["trials"].as_object().filter(|m|m.len()==requests.len()).ok_or("E_INCOMPLETE: complete actual successor trial suite")?;
+    let partition=held_out_partition(&state["plan"])?;
     let mut targets=BTreeSet::new();
     for(id,request)in requests{
         let trial=trials.get(&id).ok_or("E_INCOMPLETE: actual independently reviewed successor trial")?;
-        checked_trial(trial,candidate,&id,&request)?;
+        checked_trial(trial,candidate,&id,&request,&partition)?;
         if !targets.insert(operative::field(&trial["produced"],"namespace")?){return Err("E_INTEGRITY: successor trials reuse a target identity".into());}
     }
     Ok(())
@@ -502,18 +532,23 @@ impl NativeSession{
             suite["trials"].as_object().is_none_or(|m|m.len()!=cursor){
             return Err("E_REBASE_REQUIRED: successor suite scope differs from actual candidate or frozen plan".into());
         }
-        for (id,request) in &requests[..cursor]{checked_trial(&suite["trials"][id],&candidate,id,request)?;}
+        let partition=held_out_partition(&state["plan"])?;
+        for (id,request) in &requests[..cursor]{checked_trial(&suite["trials"][id],&candidate,id,request,&partition)?;}
         let (id,request)=&requests[cursor];let authority=grants[cursor];
         let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
         let parent=parent_lineage(state,b)?;
-        let protected=configuration["protectedGroups"].as_array().ok_or("E_EVIDENCE: parent protected groups")?;
+        // creator_plan already checks that the construction/acquisition
+        // exclusions cover these signed groups. A broader opening-host
+        // exclusion cannot grant the independent reviewer new trial evidence.
+        let protected=state["plan"]["protectedGroups"].as_array().filter(|rows|!rows.is_empty())
+            .ok_or("E_EVIDENCE: independently frozen successor held-out work groups")?;
         let (trial,sources)=preflight_trial_lineage(&requests,&grants,cursor,state["plan"]["successor"]["independentAcrossTrials"]==true,
             &parent,protected,now,b)?;
-        self.creator_successor_trial(configuration,state,id,request,authority,&parent,&trial,&sources,b,cancel)?;
+        self.creator_successor_trial(configuration,state,id,request,authority,&parent,&trial,&sources,&partition,b,cancel)?;
         state["successorSummary"]["trialId"]=json!(id);state["successorSummary"]["completedTrials"]=json!(cursor);
         state["successorSummary"]["totalTrials"]=json!(requests.len());
         if state["successor"]["complete"]!=true{return Ok(());}
-        let result=state["successor"].clone();checked_trial(&result,&candidate,id,request)?;
+        let result=state["successor"].clone();checked_trial(&result,&candidate,id,request,&partition)?;
         if state["plan"]["successor"]["independentAcrossTrials"]==true{
             let groups: BTreeSet<String>=serde_json::from_value(result["heldOutWorkGroups"].clone())?;
             let roots:BTreeSet<String>=serde_json::from_value(result["heldOutOriginalRootClosure"].clone())?;
@@ -540,7 +575,7 @@ impl NativeSession{
     }
 
     fn creator_successor_trial(&self,configuration:&Value,state:&mut Value,trial_id:&str,request:&Value,authority:&Value,
-        parent:&OriginalLineage,trial:&OriginalLineage,trial_sources:&[Value],b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        parent:&OriginalLineage,trial:&OriginalLineage,trial_sources:&[Value],partition:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if authority["executionAuthorized"]!=true||authority["constructionGrant"]!=true{
             return Err("E_PERMISSION: actual predecessor-free successor trial is not host-authorized".into());
         }
@@ -611,7 +646,7 @@ impl NativeSession{
         state["successor"]=json!({"complete":true,"trialId":trial_id,"requestDigest":operative::digest("native-successor-request",request)?,"creator":candidate_binding(&candidate),
             "produced":{"namespace":child_target["namespace"],"revision":revision,"profile":request["derivative"],"manifestChunk":actual.manifest().chunk_digest()?.to_string(),"sha256":hash,"bytes":size},
             "independentReview":result["verification"],"actualOwnedProviderCatalog":catalog,"actualRegisteredSources":observed_sources,
-            "heldOutOriginalSources":trial_sources,"heldOutOriginalRootClosure":trial.roots,
+            "heldOutOriginalSources":trial_sources,"heldOutOriginalRootClosure":trial.roots,"heldOutPartition":partition,
             "heldOutWorkGroups":trial.groups,"parentConstructionGroups":parent.groups,
             "predecessorAbsent":true,"seedExecutableAbsent":true,"actualNewDerivativeConstruction":true});
         state["successorSummary"]["complete"]=json!(true);state["phase"]=json!("review");Ok(())
@@ -648,6 +683,17 @@ impl NativeSession{
             assert!(parent.intersects(&other));
         }
         assert!(parent.groups.contains("actual-original-work")&&parent.groups.contains("clock-work")&&parent.groups.contains("media-work"));
+    }
+    #[test]fn renamed_or_nested_work_cannot_escape_the_signed_successor_partition(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let mut lineage=OriginalLineage::default();
+        lineage.absorb_source(&json!({"groups":["declared-held-out"],"provenance":{"sourceWork":"prepared-source",
+            "nativeAcquisition":{"groups":["upstream-work"]}},
+            "native":{"perception":{"companionEvidence":{"groups":["clock-work"]}}}}),&mut b).unwrap();
+        assert!(require_protected_lineage(&lineage,&[json!("declared-held-out")],&mut b).is_err());
+        assert!(require_protected_lineage(&lineage,&[json!("declared-held-out"),json!("prepared-source"),json!("upstream-work")],&mut b).is_err());
+        assert!(require_protected_lineage(&lineage,&[json!("declared-held-out"),json!("prepared-source"),json!("upstream-work"),json!("clock-work")],&mut b).is_ok());
     }
     #[test]fn successor_trial_cannot_repeat_the_creator_derivative_or_reuse_an_old_acquisition_job(){
         let mut plan=json!({"successor":{"derivative":"E09","request":{"derivative":"E09","operation":"construct/file/E09","evidence":["original"],"obligations":["profile_valid"]}}});

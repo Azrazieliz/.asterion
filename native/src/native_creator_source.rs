@@ -19,7 +19,7 @@ pub(super) fn actual_source<'a>(configuration:&'a Value,id:&str,now:u64)->Result
         return Err("E_PERMISSION: actual construction evidence must be an exact native source capability".into());
     }Ok(source)
 }
-fn creator_granted_evidence_root(source:&Value)->Result<&str>{
+pub(super) fn creator_granted_evidence_root(source:&Value)->Result<&str>{
     let field=match source["kind"].as_str(){
         Some("original-media")=>"sha256",
         Some("native-record"|"retained-methodology-candidate")=>"digest",
