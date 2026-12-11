@@ -615,6 +615,29 @@
             "remaining": "No tests, playback or actual device ran. Does not close broader E04.1 or generalized Motion quality."
           }
         ]
+      },
+      "connectedSourceCorrections20261211_2213Z": {
+        "sourceAnchor": "6e60341a37cd30101dbe93a4f99b72d631225d89",
+        "state": "partial",
+        "sourceComplete": false,
+        "runtimeVerified": false,
+        "entries": [
+          {
+            "scope": "ASRC-008",
+            "addressed": "Ordinary typed K03→E03/E04, E03 skin/texture and visible E04 inspection",
+            "outcome": "Existing ordinary native producers now admit direct current signed K03 typed scene contracts in E03 and dense/tiled planar or spatial E04. E03's rig-bank and optional authentic K06 exact phase probes bind to the actual solved editable skin and its independent generated-vs-measured provenance. The existing acquired native material/codec produces actual editable UV textures with verified reopened GLB pixel identities, without repainting measurements. Actual solved planar trajectories/phase/contact and observed spatial trails remain inspectable overlays on exact paired original frames.",
+            "source": [
+              "asterion/owned/geometry_native.py",
+              "asterion/owned/geometry_skin_native.py",
+              "asterion/owned/executable_providers.py",
+              "asterion/owned/visual_knowledge_native.py",
+              "native/src/owned_skin.rs",
+              "native/src/native_animation_study.rs",
+              "native/android/src/org/asterion/runtime/NativeAnimationTimeline.java"
+            ],
+            "remaining": "No hardware, render, solver accuracy or art qualification. Contextual picked-mesh and timepoint provenance and other still-applicable clauses remain to be reconciled."
+          }
+        ]
       }
     },
     {
@@ -1154,6 +1177,31 @@
               "asterion/owned/identification_native.py"
             ],
             "remaining": "No physical canonical publication, identity evidence enrollment or standalone completion; shared semantic obligation ledger not yet exhausted."
+          }
+        ]
+      },
+      "connectedSourceCorrections20261211_2213Z": {
+        "sourceAnchor": "6e60341a37cd30101dbe93a4f99b72d631225d89",
+        "state": "partial",
+        "sourceComplete": false,
+        "runtimeVerified": false,
+        "entries": [
+          {
+            "scope": "ASRC-012",
+            "addressed": "Ordinary exact signed acquisition and original proof path",
+            "outcome": "The actual Android owner continuation no longer defeats its own first stage; current exact source rights guarded through replay. Authorized E07/E08 receive a restricted independently signed per-recipient query lease for the exact freshly retained original, not E09's nondelegable handle. Factual proof binding uses the actual original UTF‑8 and independent authority, retains original verified Unicode names distinct from opaque equivalence keys, and records the exact consumed occurrence. K07 normal interval overlaps and matched independent exhaustive search preserve uncertainty, not negative class pruning.",
+            "source": [
+              "native/src/native_input.rs",
+              "native/src/native_research.rs",
+              "native/src/native_research_portraits.rs",
+              "native/src/native_research_capture.rs",
+              "native/src/native_candidate_ranges.rs",
+              "native/src/native_candidate_postings.rs",
+              "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+              "asterion/owned/factual_reconciliation_native.py",
+              "asterion/owned/pregraph_identity_fit_native.py"
+            ],
+            "remaining": "No actual owner corpus, taxonomy or physical population operation, independent output or acquired training. Named missing ordinary pathways are now connected; remaining broader ASRC-012 semantic coverage has not been declared complete."
           }
         ]
       }
@@ -1913,6 +1961,56 @@
             "remaining": "Literal source addressed only; signed final source protected owner aesthetic approval, device and complete gate execution remain unperformed."
           }
         ]
+      },
+      "connectedSourceCorrections20261211_2213Z": {
+        "sourceAnchor": "6e60341a37cd30101dbe93a4f99b72d631225d89",
+        "state": "partial",
+        "sourceComplete": false,
+        "runtimeVerified": false,
+        "entries": [
+          {
+            "scope": "ASRC-013",
+            "fixture": "D24",
+            "completed": true,
+            "outcome": "The ordinary complete-product gate now requires at least one successful actual full native D24 trial. Same-image independent no-mesh creation, exact protected local edit, two-K06 planar animation, native disocclusion and independent retained PNG/APNG/Ugoira clocks connect to the physical referenced artifacts in their strict E04/G14 protected source. Supplemental narrower D24 observations remain allowed but cannot substitute for the complete signed native trial.",
+            "source": [
+              "asterion/owned/wp04_d24_qualification.py",
+              "asterion/owned/full_product_validation.py",
+              "asterion/owned/checkpoint19_wp04_scenarios.py"
+            ],
+            "remaining": "All literal protected trial inputs and actual source/independent execution still require separately authorized exact originals, owners and runtime."
+          },
+          {
+            "scope": "ASRC-013",
+            "fixture": "D25",
+            "completed": true,
+            "outcome": "Binds the real 24 full/proper-subset named K02 interventions, nine independently frozen effects on native contours/phase/hierarchy, three actual carrier comparisons and actual matched K02-to-E01 outputs. Different PNG metadata cannot pass identical rendered artwork; the separately signed owner review must address the exact reopened distinct pixel evidence. The proposal list or labels alone prove neither fusion nor differentiation.",
+            "source": [
+              "asterion/owned/independent_metrics.py",
+              "asterion/owned/checkpoint19_worked_fixtures.py",
+              "native/src/native_independent_metrics.rs",
+              "native/src/native_independent_review.rs",
+              "tests/test_checkpoint19_worked_fixtures.py"
+            ],
+            "remaining": "Literal source addressed only; no empirical aesthetic judgment or executed test."
+          },
+          {
+            "scope": "ASRC-013",
+            "fixture": "D26",
+            "completed": false,
+            "outcome": "The exact E01/K04 route now proves an actual required global-flow parameter by signed graph incidence, matches K04's real native deferred dispatch bytes to the actual nested execution receipt, and authenticates missing-owned material. A separate exact protected cache route actually discards only idle fixture-engine cache state in ordinary qualification mode, signs genuine telemetry and binds recovered native product receipts. Unrelated or absent optional in-package chunks cannot stand in for cache evidence.",
+            "source": [
+              "asterion/owned/wp04_g13_learned_closure.py",
+              "asterion/owned/d26_visual_omission.py",
+              "asterion/owned/native_experiments.py",
+              "native/android/tests/org/asterion/runtime/D26LearnedColdCacheQualification.java",
+              "native/src/native_acceleration_android.rs",
+              "native/acceleration/driver.cpp",
+              "native/acceleration/qnn.cpp"
+            ],
+            "remaining": "No device/cache experiment, qualified trained unfamiliar E01/K04 artifact or any held-out skill result. Complete analogous source/acceptance disposition across all named domains still must be reconciled."
+          }
+        ]
       }
     }
   ],
@@ -2344,7 +2442,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "9d5b2ca887c044b8394b22dc32add324d745d767",
+    "reviewedSourceAnchor": "6e60341a37cd30101dbe93a4f99b72d631225d89",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -4184,6 +4282,116 @@
             "native/src/native_d29_preflight.rs"
           ],
           "remaining": "No APK was built, installed, loaded or qualified; no final Nexus pin; owner still separately authorizes initial file construction, acquired inputs, learning and protected operation."
+        }
+      ]
+    },
+    "connectedSourceCorrections20261211_2213Z": {
+      "sourceAnchor": "6e60341a37cd30101dbe93a4f99b72d631225d89",
+      "baseline": "cf058766e74c2a852cb444a208dd6fa8d9f12cb8",
+      "finalSourceComplete": false,
+      "productExecuted": false,
+      "testsExecuted": false,
+      "acquisitionExecuted": false,
+      "trainingExecuted": false,
+      "ciDispatched": false,
+      "staticVerification": "Compared exact protected source anchors; independently parsed 33 Python/Bash/JS staged files and lexical checked changed native source. No compiler/test/native result produced.",
+      "partial": {
+        "requirements": 66,
+        "architectureDecisions": 67,
+        "annexA": 70
+      },
+      "entries": [
+        {
+          "scope": "ASRC-013",
+          "fixture": "D24",
+          "completed": true,
+          "outcome": "The ordinary complete-product gate now requires at least one successful actual full native D24 trial. Same-image independent no-mesh creation, exact protected local edit, two-K06 planar animation, native disocclusion and independent retained PNG/APNG/Ugoira clocks connect to the physical referenced artifacts in their strict E04/G14 protected source. Supplemental narrower D24 observations remain allowed but cannot substitute for the complete signed native trial.",
+          "source": [
+            "asterion/owned/wp04_d24_qualification.py",
+            "asterion/owned/full_product_validation.py",
+            "asterion/owned/checkpoint19_wp04_scenarios.py"
+          ],
+          "remaining": "All literal protected trial inputs and actual source/independent execution still require separately authorized exact originals, owners and runtime."
+        },
+        {
+          "scope": "ASRC-013",
+          "fixture": "D25",
+          "completed": true,
+          "outcome": "Binds the real 24 full/proper-subset named K02 interventions, nine independently frozen effects on native contours/phase/hierarchy, three actual carrier comparisons and actual matched K02-to-E01 outputs. Different PNG metadata cannot pass identical rendered artwork; the separately signed owner review must address the exact reopened distinct pixel evidence. The proposal list or labels alone prove neither fusion nor differentiation.",
+          "source": [
+            "asterion/owned/independent_metrics.py",
+            "asterion/owned/checkpoint19_worked_fixtures.py",
+            "native/src/native_independent_metrics.rs",
+            "native/src/native_independent_review.rs",
+            "tests/test_checkpoint19_worked_fixtures.py"
+          ],
+          "remaining": "Literal source addressed only; no empirical aesthetic judgment or executed test."
+        },
+        {
+          "scope": "ASRC-013",
+          "fixture": "D26",
+          "completed": false,
+          "outcome": "The exact E01/K04 route now proves an actual required global-flow parameter by signed graph incidence, matches K04's real native deferred dispatch bytes to the actual nested execution receipt, and authenticates missing-owned material. A separate exact protected cache route actually discards only idle fixture-engine cache state in ordinary qualification mode, signs genuine telemetry and binds recovered native product receipts. Unrelated or absent optional in-package chunks cannot stand in for cache evidence.",
+          "source": [
+            "asterion/owned/wp04_g13_learned_closure.py",
+            "asterion/owned/d26_visual_omission.py",
+            "asterion/owned/native_experiments.py",
+            "native/android/tests/org/asterion/runtime/D26LearnedColdCacheQualification.java",
+            "native/src/native_acceleration_android.rs",
+            "native/acceleration/driver.cpp",
+            "native/acceleration/qnn.cpp"
+          ],
+          "remaining": "No device/cache experiment, qualified trained unfamiliar E01/K04 artifact or any held-out skill result. Complete analogous source/acceptance disposition across all named domains still must be reconciled."
+        },
+        {
+          "scope": "ASRC-008",
+          "addressed": "Ordinary typed K03→E03/E04, E03 skin/texture and visible E04 inspection",
+          "outcome": "Existing ordinary native producers now admit direct current signed K03 typed scene contracts in E03 and dense/tiled planar or spatial E04. E03's rig-bank and optional authentic K06 exact phase probes bind to the actual solved editable skin and its independent generated-vs-measured provenance. The existing acquired native material/codec produces actual editable UV textures with verified reopened GLB pixel identities, without repainting measurements. Actual solved planar trajectories/phase/contact and observed spatial trails remain inspectable overlays on exact paired original frames. Contextual native E03 orbit/mesh selection reflects the actually picked component and constraint evidence, and exact E04 frame context shows the real Motion, original, Character, Theme and sampled Art Style scopes rather than a whole-result label.",
+          "source": [
+            "asterion/owned/geometry_native.py",
+            "asterion/owned/geometry_skin_native.py",
+            "asterion/owned/executable_providers.py",
+            "asterion/owned/visual_knowledge_native.py",
+            "native/src/owned_skin.rs",
+            "native/src/native_animation_study.rs",
+            "native/android/src/org/asterion/runtime/NativeAnimationTimeline.java",
+            "native/src/native_surface_interface.rs",
+            "asterion/web/studio.js"
+          ],
+          "remaining": "No runtime acceptance; matched independently authorized Evolution comparison presentation remains separate from the source panel and actual picked/temporal provenance."
+        },
+        {
+          "scope": "ASRC-012",
+          "addressed": "Ordinary exact signed acquisition and original proof path",
+          "outcome": "The actual Android owner continuation no longer defeats its own first stage; current exact source rights guarded through replay. Authorized E07/E08 receive a restricted independently signed per-recipient query lease for the exact freshly retained original, not E09's nondelegable handle. Factual proof binding uses the actual original UTF‑8 and independent authority, retains original verified Unicode names distinct from opaque equivalence keys, and records the exact consumed occurrence. K07 normal interval overlaps and matched independent exhaustive search preserve uncertainty, not negative class pruning.",
+          "source": [
+            "native/src/native_input.rs",
+            "native/src/native_research.rs",
+            "native/src/native_research_portraits.rs",
+            "native/src/native_research_capture.rs",
+            "native/src/native_candidate_ranges.rs",
+            "native/src/native_candidate_postings.rs",
+            "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+            "asterion/owned/factual_reconciliation_native.py",
+            "asterion/owned/pregraph_identity_fit_native.py"
+          ],
+          "remaining": "No actual owner corpus, taxonomy or physical population operation, independent output or acquired training. Named missing ordinary pathways are now connected; remaining broader ASRC-012 semantic coverage has not been declared complete."
+        },
+        {
+          "scope": "Artistic generation",
+          "addressed": "Original Astra K02 exact control, qualitative difference and Grand authoring",
+          "outcome": "The specific native scoped Broad/Grand mechanisms retain signed controls including true unforced X versus explicit zero, verified nonlinear inverse vectors, all authenticated related history, three independently generated directions, four ordered predecessor-fed refinements, signed actual separately pinned same-family Grand source forms and same-seed interventions. Exact population gates and direct protected artistic readback do not substitute standard Methodology or external AI.",
+          "source": [
+            "asterion/knowledge_providers.py",
+            "asterion/knowledge_methodology_archive.py",
+            "asterion/knowledge_methodology_phase_one.py",
+            "asterion/knowledge_methodology_concepts.py",
+            "asterion/knowledge_laboratory.py",
+            "native/src/native_action_tasks.rs",
+            "native/android/src/org/asterion/runtime/NativeMethodologyPane.java",
+            "asterion/web/studio.js"
+          ],
+          "remaining": "No trained effectiveness, qualitative reviewer decision or RealSR/SuperImage/Texturifier empirical equivalence."
         }
       ]
     }
