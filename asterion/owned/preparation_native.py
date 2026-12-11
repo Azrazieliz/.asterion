@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from fractions import Fraction
+import math
 from .contracts import OwnedFault
 from .resolver_native import const, var, record, get, at, bind, call, compare, branch, map_, array, merge, require, native_role
 from .production_native import length, integer, native_invocation, resource_functions, scoped_request
@@ -108,6 +109,39 @@ def spatial_motion_preparation(operation,source,*,clip,windows,field_prefix="mot
         "fields":{field_prefix+"."+name:"/"+name for name in (*_MOTION_FIELDS,*(_PHASE_FIELDS if sample_times is not None else ()))}}
 
 
+def protected_image_acquisition(operation, source, *, window, source_sha256, protected_runs,
+                                output, field_prefix="visualProtection", weight=1.0):
+    """Bind the existing original preparation to the native protected L1 recipe.
+
+    Runs are independently designated in oriented original pixel coordinates,
+    not reconstructed from a candidate, and their source/window are immutable.
+    The recipe caller must select an actual owned RGB/RGBA output edge.
+    """
+    if (not all(isinstance(v, str) and v for v in (operation, source, output, field_prefix))
+            or not operation.startswith("acquire/prepare/observe/image/")
+            or type(window) is not int or not 0 <= window < 2**64
+            or not isinstance(source_sha256, str) or len(source_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in source_sha256)
+            or not isinstance(protected_runs, list) or not 1 <= len(protected_runs) <= 4096
+            or type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0):
+        raise OwnedFault("invalid_image_preparation", "A protected-image recipe requires its actual source, window, mask and output")
+    previous = None
+    for run in protected_runs:
+        if (not isinstance(run, list) or len(run) != 3 or any(type(v) is not int or not 0 <= v < 2**64 for v in run)
+                or not run[2] or run[1] + run[2] >= 2**64
+                or previous is not None and (run[0], run[1]) < previous):
+            raise OwnedFault("invalid_image_preparation", "Protected original pixel runs must be sorted and disjoint")
+        previous = run[0], run[1] + run[2]
+    original, mask = field_prefix + ".original", field_prefix + ".protected"
+    pointer = lambda name: "/" + name.replace("~", "~0").replace("/", "~1")
+    return ({"operation":operation,"source":source,
+             "selection":{"window":window,"imageProtection":{"schema":"asterion.original-image-protection/1",
+                 "sourceSha256":source_sha256,"window":window,"runs":deepcopy(protected_runs)}},
+             "fields":{original:"/media",mask:"/protected"}},
+            {"kind":"l1","output":output,"target":pointer(original),"validity":pointer(mask),
+             "validityTopology":"image-protection-nchw","weight":weight})
+
+
 def source_program(namespace, plan, operations, *, tokenizer_operation=None, token_capacity=None, tokenizer=None):
     modality = plan["modality"]
     text_original = modality == "text" and plan.get("verified_original_text_mime") is True
@@ -149,6 +183,14 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             inside.append(compare("lt", coordinate, at(get(var("window"), "/selection/validExtent"), const(axis))))
         validity = record(shape=const([1, *extent]), dtype=const("f32"), values=map_(range_(product([const(n) for n in extent])), "index", branch(and_(*inside), const(1.0), const(0.0))))
         fields = record(media=get(var("window"), "/tensor"), valid=validity)
+        if modality == "image":
+            protection = get(selection, "/imageProtection", None)
+            authenticated = var("window")
+            mask = {"op": "image.protectedMask", "selection": protection,
+                "sourceSha256": get(authenticated, "/sourceSha256"), "window": var("ordinal"),
+                "start": get(authenticated, "/selection/start"), "validExtent": get(authenticated, "/selection/validExtent"),
+                "viewExtent": get(authenticated, "/selection/viewExtent")}
+            fields = branch(compare("eq", protection, const(None)), fields, merge(fields, record(protected=mask)))
         if modality == "audio":
             fields = merge(fields, record(sampleLengths=record(shape=const([1]), dtype=const("int64"), values=array(at(get(var("window"), "/selection/validExtent"), const(1)))),
                 sampleRate=record(shape=const([1]), dtype=const("int64"), values=array(get(var("decoded"), "/sampleRate")))))

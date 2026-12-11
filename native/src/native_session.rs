@@ -991,10 +991,13 @@ impl NativeSession {
             &&self.source.reader.authority()==AuthorityState::Authorized&&manifest.profile==Some(Profile::Executable(9))
             &&manifest.exports.contains_key("creator.research.reason")&&manifest.exports.contains_key("creator.research.reconcile")
             &&config.is_some_and(|v|v["executionAuthorized"]==true&&v["researchGrant"]==true);
+        let population=config.filter(|v|available&&v["populationResearchGrant"]==true)
+            .and_then(|v|v["maximumPopulationSeries"].as_u64()).filter(|n|*n>0&&*n<=65_536);
         json!({"protocol":"asterion.research-view/1","available":available,
             "namespace":self.source.namespace(),"revision":self.source.revision(),
             "ownerSubmission":available&&config.is_some_and(|v|v["ownerSubmissionGrant"]==true),
-            "canonicalAdmission":available&&config.is_some_and(|v|v["canonicalAdmissionGrant"]==true)})
+            "canonicalAdmission":available&&config.is_some_and(|v|v["canonicalAdmissionGrant"]==true),
+            "populationResearch":population.is_some(),"maximumPopulationSeries":population})
     }
     pub(crate) fn request_after_host(&mut self,request:&Value,cancel:Arc<AtomicBool>,
         host_work:u64,projection_held:bool)->Result<Value>{

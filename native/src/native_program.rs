@@ -253,7 +253,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.protectedMask"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -828,6 +828,58 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let mut result=json!({"shape":[1,channels,th,tw],"values":out});
                 if let Some(format)=tensor.get("sampleFormat"){result["sampleFormat"]=self.memory.copy(format)?;}
                 result
+            }
+            "image.protectedMask"=>{
+                let selection=self.eval(&e["selection"],scope,depth+1)?;
+                let digest=self.eval(&e["sourceSha256"],scope,depth+1)?;
+                let window=self.eval(&e["window"],scope,depth+1)?;
+                if !selection.as_object().is_some_and(|fields|fields.len()==4)
+                    ||selection["schema"]!="asterion.original-image-protection/1"
+                    ||selection["sourceSha256"]!=digest||selection["window"]!=window
+                    ||window.as_u64().is_none()
+                    ||!digest.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit()&&!c.is_ascii_uppercase())){
+                    return Err("E_BINDING: image protection must bind its exact original digest and chosen source window".into());
+                }
+                let integer=|v:&Value|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: oriented image protection coordinate")?)?)};
+                let triple=|v:&Value|->Result<[usize;3]>{
+                    let v=list(v)?;let [a,b,c]=v.as_slice() else{return Err("E_TYPE: exact oriented image window triple".into());};
+                    Ok([integer(a)?,integer(b)?,integer(c)?])
+                };
+                let [first_channel,y,x]=triple(&self.eval(&e["start"],scope,depth+1)?)?;
+                let [valid_channels,valid_h,valid_w]=triple(&self.eval(&e["validExtent"],scope,depth+1)?)?;
+                let [channels,h,w]=triple(&self.eval(&e["viewExtent"],scope,depth+1)?)?;
+                if first_channel!=0||!matches!(channels,3|4)||valid_channels!=channels||valid_h==0||valid_w==0||valid_h>h||valid_w>w{
+                    return Err("E_SCOPE: protection can mark only actual unpadded source pixels".into());
+                }
+                let y_end=y.checked_add(valid_h).ok_or("E_LIMIT: oriented image protection y extent")?;
+                let x_end=x.checked_add(valid_w).ok_or("E_LIMIT: oriented image protection x extent")?;
+                let elements=h.checked_mul(w).ok_or("E_LIMIT: original image protection window")?;
+                let runs=selection["runs"].as_array().filter(|runs|(1..=4096).contains(&runs.len()))
+                    .ok_or("E_LIMIT: actual image protection requires one through 4096 original pixel runs")?;
+                self.memory.reserve(u64::try_from(runs.len())?.checked_mul(2*std::mem::size_of::<usize>() as u64)
+                    .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: oriented image protection runs")?)?;
+                self.account_memory_work()?;self.budget.charge(u64::try_from(runs.len())?.checked_mul(24).ok_or("E_LIMIT: image protection run work")?,0)?;
+                let mut intervals=Vec::new();intervals.try_reserve_exact(runs.len())?;
+                let mut previous=None;
+                for run in runs{
+                    self.budget.check()?;
+                    let [row,start,len]=triple(run)?;
+                    let stop=start.checked_add(len).ok_or("E_LIMIT: original protected pixel run end")?;
+                    if row<y||row>=y_end||start<x||stop>x_end||len==0||previous.is_some_and(|last|(row,start)<last){
+                        return Err("E_SCOPE: protected runs must be disjoint, ordered and wholly in this original window".into());
+                    }
+                    previous=Some((row,stop));
+                    let index=(row-y).checked_mul(w).and_then(|n|n.checked_add(start-x)).ok_or("E_LIMIT: protected pixel incidence")?;
+                    intervals.push((index,index.checked_add(len).ok_or("E_LIMIT: protected pixel range")?));
+                }
+                self.memory.reserve(u64::try_from(elements)?.checked_mul(VALUE_BYTES)
+                    .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: image protection tensor memory")?)?;
+                self.account_memory_work()?;self.budget.charge(u64::try_from(elements)?.checked_mul(4).ok_or("E_LIMIT: image protection tensor work")?,0)?;
+                let mut values=Vec::new();values.try_reserve_exact(elements)?;
+                for start in (0..elements).step_by(16384){self.budget.check()?;values.resize(start.saturating_add(16384).min(elements),json!(0));}
+                for (start,end) in intervals{for block in values[start..end].chunks_mut(16384){self.budget.check()?;block.fill(json!(1));}}
+                let mut result=json!({"shape":[1,1,h,w],"dtype":"f32le"});
+                result["values"]=Value::Array(values);result
             }
             "image.latentTile"=>{
                 // Globally indexed bilinear projection of an actual retained
@@ -2044,6 +2096,26 @@ mod tests{
         assert_eq!(result["sampleFormat"],"uint16-expanded-rgba");
         assert_eq!(result["values"],json!([1,2,4,5,7,8,10,11,13,14,16,17,19,20,22,23]));
         let mut bad=input;bad["tensor"]["values"][23]=json!(65536);
+        assert!(run(&source,&bad,limits(),&cancel).is_err());Ok(())
+    }
+    #[test]
+    fn original_image_protection_masks_only_exact_observed_window_pixels()->Result<()>{
+        let source=program(json!({"op":"image.protectedMask","selection":{"op":"input","path":"/selection"},
+            "sourceSha256":{"op":"input","path":"/sourceSha256"},"window":{"op":"const","value":12},
+            "start":{"op":"const","value":[0,5,7]},"validExtent":{"op":"const","value":[3,2,2]},
+            "viewExtent":{"op":"const","value":[3,3,4]}}));
+        let digest="a".repeat(64);
+        let input=json!({"sourceSha256":digest,"selection":{"schema":"asterion.original-image-protection/1",
+            "sourceSha256":digest,"window":12,"runs":[[5,7,2],[6,8,1]]}});
+        let cancel=AtomicBool::new(false);
+        let result=run(&source,&input,limits(),&cancel)?;
+        assert_eq!(result["shape"],json!([1,1,3,4]));
+        assert_eq!(result["values"],json!([1,1,0,0,0,1,0,0,0,0,0,0]));
+        for (window,runs) in [(12,json!([[5,7,2],[5,8,1]])),(12,json!([[6,8,2]])),(12,json!([[7,7,1]])),(13,json!([[5,7,1]]))]{
+            let mut bad=input.clone();bad["selection"]["runs"]=runs;bad["selection"]["window"]=json!(window);
+            assert!(run(&source,&bad,limits(),&cancel).is_err());
+        }
+        let mut bad=input;bad["selection"]["sourceSha256"]=json!("b".repeat(64));
         assert!(run(&source,&bad,limits(),&cancel).is_err());Ok(())
     }
     #[test]

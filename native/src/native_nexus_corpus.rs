@@ -371,6 +371,48 @@ pub(super) fn stage_window_release(state:&mut Value,previous:&str)->Result<()> {
     Ok(())
 }
 
+// The only producer of these private names is import_resource_capture.
+// The pinned old tempfile builder issued six alphanumeric characters;
+// new capture explicitly uses its longer owned staging-name grammar.
+fn abandoned_original_capture(name:&str)->bool{
+    use super::super::input::{NEXUS_SOURCE_PENDING_PREFIX,NEXUS_SOURCE_PENDING_RANDOM};
+    name.strip_prefix(NEXUS_SOURCE_PENDING_PREFIX).is_some_and(|id|
+        (id.len()==6||id.len()==NEXUS_SOURCE_PENDING_RANDOM)&&id.bytes().all(|v|v.is_ascii_alphanumeric()))
+}
+/// Reconcile a killed original import before admitting the next one.
+/// Called only from the exclusive bind-original Work transition. Staging
+/// names are never source authority. Even when a staging file shares an
+/// inode with a successfully installed original, unlink only that staging
+/// name, never the canonical original, donor link, or any signed state.
+fn original_capture_inventory(work:&Work,b:&mut Budget<'_>)->Result<(u64,u64)>{
+    if !std::fs::symlink_metadata(&work.root)?.file_type().is_dir(){
+        return Err("E_PERMISSION: private original capture work must be a regular directory".into());
+    }
+    let mut retired=false;
+    let observed=(||->Result<(u64,u64)>{
+        let(mut files,mut source,mut journal)=(0u64,0u64,0u64);
+        for entry in std::fs::read_dir(&work.root)?{
+            b.charge(1,0)?;
+            files=files.checked_add(1).filter(|n|*n<=100_000).ok_or("E_RESOURCE_EXHAUSTED: learning work directory entries")?;
+            let entry=entry?;
+            if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work subdirectory, symlink or special file".into());}
+            let name=entry.file_name();let name=name.to_string_lossy();
+            if abandoned_original_capture(&name){
+                b.check()?;
+                std::fs::remove_file(entry.path())?;
+                retired=true;
+                continue;
+            }
+            let length=entry.metadata()?.len();
+            journal=journal.checked_add(length).ok_or("E_LIMIT: learning work storage")?;
+            if name.starts_with("source-"){source=source.checked_add(length).ok_or("E_LIMIT: source cache residency")?;}
+        }
+        Ok((source,journal))
+    })();
+    let synced=if retired{operative::durable::sync_directory(&work.root)}else{Ok(())};
+    let actual=observed?;synced?;Ok(actual)
+}
+
 // A signed index is shared across jobs, including its exact source namespace.
 // The live dependency registry has one path per namespace. Do not let a
 // different job replace that path while the first capture is still registered.
@@ -582,11 +624,14 @@ impl NativeSession{
         admit_nexus_capture_path(self.dependency_paths.get(&namespace.to_string()).map(|registered|registered.as_path()),&path)?;
         let bytes=required["pin"]["originalBytes"].as_u64().ok_or("E_TYPE: exact original byte extent")?;
         if bytes>maximum{return Err("E_RESOURCE_EXHAUSTED: original source exceeds the current explicit cache grant".into());}
-        let mut current=0u64;for entry in std::fs::read_dir(&work.root)?{b.charge(1,0)?;let entry=entry?;let name=entry.file_name();if name.to_string_lossy().starts_with("source-"){if !entry.file_type()?.is_file(){return Err("E_PERMISSION: original cache contains a special file".into());}current=current.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: source cache residency")?;}}
+        let (current,journal)=original_capture_inventory(work,b)?;
         let available=if path.exists(){std::fs::metadata(&path)?.len()}else{let remaining=maximum.checked_sub(current).filter(|v|*v>bytes).ok_or("E_RESOURCE_EXHAUSTED: current captured sources and next source cannot coexist in the granted cache")?;
             let metadata=crate::native_program::value_bytes(&required["pin"],b.limits.memory_bytes,0)?;let chunk=identity["chunkBytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: fixed original chunks")?;
             let admitted=bytes.checked_add(bytes.div_ceil(chunk).checked_mul(8192).ok_or("E_LIMIT: original chunk directory")?).and_then(|v|v.checked_add(metadata.checked_mul(16)?)).and_then(|v|v.checked_add(262144)).ok_or("E_LIMIT: original source cache bound")?.min(remaining);
-            work.admit_growth(admitted,b)?;admitted};
+            if journal.checked_add(admitted).is_none_or(|n|n>work.storage){
+                return Err("E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant".into());
+            }
+            admitted};
         let expected=state["capturedOriginals"][key]["handle"]["revision"].as_str().map(str::to_owned);
         let mut reused=if let Some(id)=q["reuseFromJob"].as_str(){
             self.link_sibling_nexus_capture(configuration,state,id,key,&required,&path,available,expected.as_deref(),
@@ -687,6 +732,41 @@ impl NativeSession{
 #[cfg(test)]
 mod future_source_and_recovery_cases{
     use super::*;
+
+    #[test]fn capture_inventory_retires_only_recognized_crash_staging_not_committed_links()->Result<()>{
+        let temporary=tempfile::tempdir()?;
+        let configuration=json!({"journal":temporary.path(),"maximumStateBytes":1<<20,"maximumJournalBytes":8<<20});
+        let work=Work::open(&configuration,"source-recovery-fixture",true)?;
+        let canonical=work.root.join("source-committed.asterion");
+        let donor=temporary.path().join("donor-source.asterion");
+        std::fs::write(&donor,b"committed original")?;
+        std::fs::hard_link(&donor,&canonical)?;
+        let legacy=work.root.join("source-pending-aB123x");
+        std::fs::hard_link(&canonical,&legacy)?;
+        let interrupted=work.root.join("source-pending-aB09xY12cD34Ef56Gh78Ij90");
+        std::fs::write(&interrupted,b"partial private writer")?;
+        let unrecognized=work.root.join("source-pending-not-ours");
+        std::fs::write(&unrecognized,b"keep")?;
+        let signed=work.root.join("state-protected.json");
+        std::fs::write(&signed,b"signed fixture bytes")?;
+        let cancelled=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancelled);
+        let proposed=original_capture_inventory(&work,&mut b)?;
+        assert!(!legacy.exists()&&!interrupted.exists());
+        assert_eq!(std::fs::read(&donor)?,b"committed original");
+        assert_eq!(std::fs::read(&canonical)?,b"committed original");
+        assert_eq!(std::fs::read(&unrecognized)?,b"keep");
+        assert_eq!(std::fs::read(&signed)?,b"signed fixture bytes");
+        assert_eq!(proposed,(22,42));
+        assert_eq!(original_capture_inventory(&work,&mut b)?,proposed);
+        #[cfg(unix)]{
+            let symlink=work.root.join("source-pending-SyM123");
+            std::os::unix::fs::symlink(&canonical,&symlink)?;
+            assert!(original_capture_inventory(&work,&mut b).is_err());
+            assert!(std::fs::symlink_metadata(&symlink)?.file_type().is_symlink());
+        }
+        Ok(())
+    }
     #[test]fn retirement_cannot_use_another_capture_key_or_object_namespace(){
         let owner=NamespaceId::mint().unwrap();
         let other=NamespaceId::mint().unwrap();

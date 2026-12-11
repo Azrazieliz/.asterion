@@ -1,0 +1,165 @@
+"""Ordinary first-generation materialization without a running File Creator.
+
+Authoring and acquisition are separate. This adapter can lower supplied,
+authored mechanisms and already acquired exact bundles, but never initializes
+parameters, runs a curriculum, makes a final publication or accepts quality.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+from hashlib import sha256
+import os
+from pathlib import Path
+import stat
+from types import SimpleNamespace
+
+from .conformance import reserved
+from .contracts import Architecture, OwnedFault, digest
+from .creator import WorkItem
+from .independent_package import IndependentPackageReader, Limits
+from .native_experiments import ExperimentFile
+from .package import OwnedNeutralMaterializer
+
+
+def fail(message):
+    raise OwnedFault("invalid_initial_seed", message)
+
+
+def pin(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def stamp(row):
+    return row.st_dev, row.st_ino, row.st_size, row.st_mtime_ns, row.st_ctime_ns
+
+
+def open_regular(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    return os.fdopen(fd, "rb", buffering=0)
+
+
+@dataclass(frozen=True)
+class PreparedInitialSeed:
+    file: ExperimentFile
+    candidate: dict
+    candidate_digest: str
+    closure: dict
+
+
+def _validate_scope(item, materializer, maximum_signed_bytes, open_options, phase_grants):
+    if not {"private_fixture_construction", "product_execution", "independent_evaluation"} <= set(phase_grants):
+        raise OwnedFault("execution_not_authorized", "Private initial seed materialization requires separate authorization")
+    if (type(item) is not WorkItem or item.mode != "original" or item.expected_revision is not None
+            or type(materializer) is not OwnedNeutralMaterializer or materializer.session is not None
+            or materializer.registration is not None or materializer.checkpoint is not None
+            or materializer.association_committer is not None or not materializer.publication.get("stagingPath")
+            or type(maximum_signed_bytes) is not int or maximum_signed_bytes <= 0
+            or not isinstance(open_options, dict) or not open_options.get("trustedKeys")
+            or any(open_options.get(k) for k in ("inspectUntrusted", "construct", "edit", "dependencies",
+                                                   "publication", "signingKeyFile", "taskRuntime"))):
+        fail("Exact new ordinary file, private neutral writer and independently read-only authority required")
+
+
+def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed_bytes,
+                                open_options, budget, phase_grants):
+    """Use the neutral private writer and reopen the same actual signed bytes."""
+    _validate_scope(item, materializer, maximum_signed_bytes, open_options, phase_grants)
+    native = candidate.get("native") if isinstance(candidate, dict) else None
+    if not isinstance(native, dict) or not isinstance(native.get("profile_id"), str):
+        fail("The direct author must provide actual native profile content and operations")
+    prepared = materializer.prepare(item, candidate, budget)
+    signed = prepared["candidate"]
+    path = Path(signed["candidateFile"])
+    if (path.resolve(strict=True) != Path(materializer.publication["stagingPath"]).resolve(strict=True)
+            or signed.get("namespace") != item.authority or signed.get("object") != native["profile_id"]
+            or signed.get("published") is not False
+            or not all(pin(signed.get(k)) for k in ("revision", "manifestChunk", "candidateSha256"))):
+        fail("The private initial seed write did not retain the exact new owned candidate")
+    with open_regular(path) as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= maximum_signed_bytes:
+            fail("Signed initial seed exceeds its ordinary private file extent")
+        with reserved(budget, min(before.st_size, 1 << 20) + 1):
+            fingerprint, remaining = sha256(), before.st_size
+            while remaining:
+                amount = min(remaining, 1 << 20)
+                budget.charge(work=amount)
+                raw = stream.read(amount)
+                if len(raw) != amount:
+                    fail("Signed initial seed ended before its declared extent")
+                remaining -= amount
+                fingerprint.update(raw)
+                del raw
+            if stream.read(1) or stamp(before) != stamp(os.fstat(stream.fileno())) or fingerprint.hexdigest() != signed["candidateSha256"]:
+                fail("Signed initial seed changed or differs from its exact whole-file digest")
+        limits = Limits(read_bytes=maximum_signed_bytes * 4, closure_bytes=maximum_signed_bytes)
+        with IndependentPackageReader(stream, budget, limits=limits, revision=signed["revision"],
+                trusted_keys=open_options["trustedKeys"], revoked_keys=open_options.get("revokedKeys", ()),
+                minimum_epoch=open_options.get("minimumEpochs", {})) as reader:
+            header = reader.report()
+            closure = reader.closure(include_manifest_profiles=True)
+            reader.verify_semantic_tables()
+            reader.unchanged_source()
+        if (header["profile"] != item.derivative or header["authority"] != "authorized-for-observation"
+                or header["namespace"] != item.authority or header["signedManifestChunk"] != signed["manifestChunk"]
+                or header["ignoredTailBytes"] != 0 or closure.get("complete") is not True):
+            fail("The independently reopened ordinary file lacks its exact signed and materialized seed closure")
+    profiles = closure["reachableManifestProfiles"]
+    own = (item.authority, signed["revision"])
+    required_foreign_executables = {row["profile"] for row in profiles
+        if isinstance(row["profile"], str) and row["profile"].startswith("E")
+        and (row["namespace"], row["revision"]) != own}
+    if "E09" in required_foreign_executables or item.derivative == "E09" and required_foreign_executables:
+        fail("An initial seed cannot require a completed Creator or use foreign seed executables as its Creator competence")
+    return PreparedInitialSeed(ExperimentFile(path, item.authority, signed["revision"], item.derivative, deepcopy(open_options)),
+                               signed, prepared["candidateDigest"], closure)
+
+
+def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximum_signed_bytes,
+                               open_options, budget, phase_grants, model_registry=None, acquired_model=None):
+    """Direct K01..K07 / E01..E09 authoring through existing owner mechanisms.
+
+    Executables require a genuine acquired bundle from the existing authorized
+    registry. Knowledge may be independently authored without invoking an E09
+    package. Materialization of either path remains private and unaccepted.
+    """
+    _validate_scope(item, materializer, maximum_signed_bytes, open_options, phase_grants)
+
+    import json
+    from ..knowledge_providers import AcquiredModelResolver, FileEvidenceResolver, KnowledgeProvider
+    from .executable_providers import ExecutableNativeConstructor
+    if type(evidence) is not FileEvidenceResolver:
+        fail("Ordinary seed creation requires the exact host-authorized local evidence resolver")
+    if item.derivative.startswith("K"):
+        if acquired_model is not None or model_registry is not None:
+            fail("Direct Knowledge must be explicitly authored, not substituted with a foreign executable")
+        candidate = KnowledgeProvider(item.derivative, evidence, resolver=deepcopy(resolver)).construct(item, None, budget)
+    else:
+        if type(model_registry) is not AcquiredModelResolver or not isinstance(acquired_model, dict):
+            fail("An initial executable requires an actual independently acquired model registry entry")
+        acquired = model_registry(acquired_model, item, None, budget)
+        if acquired["profile"] != item.derivative:
+            fail("Acquired seed topology and requested derivative differ")
+        path = Path(acquired["owned_model"]) / "manifest.json"
+        with open_regular(path) as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= model_registry.maximum_manifest_bytes:
+                fail("The acquired model manifest exceeds its exact registry extent")
+            with reserved(budget, before.st_size + 1):
+                budget.charge(work=before.st_size)
+                raw = stream.read(before.st_size + 1)
+                if len(raw) != before.st_size or stamp(before) != stamp(os.fstat(stream.fileno())):
+                    fail("The registered acquired topology changed during direct authoring")
+                manifest = json.loads(raw)
+                if digest(manifest) != acquired["revision"]:
+                    fail("The independently acquired manifest changed before direct authoring")
+                spec = Architecture(**manifest["architecture"])
+        native = ExecutableNativeConstructor(resolver=deepcopy(resolver), evidence_resolver=evidence)(
+            item, SimpleNamespace(spec=spec), None, budget)
+        candidate = {"derivative": item.derivative, "native": native,
+                     "owned_model": acquired["owned_model"], "owned_model_revision": acquired["revision"],
+                     "evidence": list(item.evidence_roots), "status": "trained_candidate",
+                     "uncertainty": native.get("uncertainty", [])}
+    return stage_authored_initial_seed(item, candidate, materializer, maximum_signed_bytes=maximum_signed_bytes,
+                                       open_options=open_options, budget=budget, phase_grants=phase_grants)

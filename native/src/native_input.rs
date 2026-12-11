@@ -6,6 +6,9 @@ use ed25519_dalek::Signer;
 use sha2::{Digest as HashDigest,Sha256};
 use neutral::identity::{Genesis,RevisionManifest};
 
+pub(super) const NEXUS_SOURCE_PENDING_PREFIX:&str="source-pending-";
+pub(super) const NEXUS_SOURCE_PENDING_RANDOM:usize=24;
+
 /// A host-authorized acquisition window allocates these native identities once
 /// in its signed metadata index. They are internal UUIDs, never canonical IDs.
 pub(super) struct Capture {
@@ -399,7 +402,7 @@ impl NativeSession{
             .filter(|bytes|*bytes<=available/2).ok_or("E_RESOURCE_EXHAUSTED: selected original reference/authority retention")?;
         let working=available-retained;
         let directory=if capture.is_none(){Some(tempfile::tempdir()?)}else{None};
-        let private=if let Some(capture)=capture{let path=tempfile::Builder::new().prefix("source-pending-").tempfile_in(capture.path.parent().ok_or("E_PATH: acquisition source parent")?)?.into_temp_path();std::fs::remove_file(&path)?;Some(path)}else{None};
+        let private=if let Some(capture)=capture{let path=tempfile::Builder::new().prefix(NEXUS_SOURCE_PENDING_PREFIX).rand_bytes(NEXUS_SOURCE_PENDING_RANDOM).tempfile_in(capture.path.parent().ok_or("E_PATH: acquisition source parent")?)?.into_temp_path();std::fs::remove_file(&path)?;Some(path)}else{None};
         let file=if let Some(private)=&private{private.to_path_buf()}else{directory.as_ref().ok_or("E_INVARIANT: temporary input directory")?.path().join("input.asterion")};
         budget.charge(6_400_000,0)?;
         let namespace=if let Some(capture)=capture{capture.namespace}else{NamespaceId::mint()?};let id=if let Some(capture)=capture{capture.object}else{SemanticId::mint(namespace)?};

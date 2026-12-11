@@ -25,6 +25,7 @@ final class NativeResearchPane implements AutoCloseable {
     private final ExecutorService worker;
     private final Consumer<Exception> failure;
     private final ResearchRunPointers pointers;
+    private NativeResearchPopulationPane population;
     private final ArrayList<AlertDialog> reviewDialogs=new ArrayList<>();
     private AlertDialog dialog,launch;
     private LinearLayout body;
@@ -94,6 +95,7 @@ final class NativeResearchPane implements AutoCloseable {
         }catch(Exception e){view.post(()->{busy=false;error(e);});}});
     }
     private void launchForm(){
+        if(population!=null){population.close();population=null;}
         retireChoices();if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();
         LinearLayout form=column();EditText ref=field(form,"Series title or exact SE identifier"),locale=field(form,"Research language/locale");
         locale.setText(java.util.Locale.getDefault().toLanguageTag());EditText resume=field(form,"Existing research run ID (to reopen)");
@@ -102,6 +104,13 @@ final class NativeResearchPane implements AutoCloseable {
         AlertDialog chooser=new AlertDialog.Builder(context()).setTitle("Series and Character research").setView(scroll)
             .setPositiveButton("Add series",null).setNeutralButton("Update Characters",null).setNegativeButton("Reopen run",null).create();
         launch=chooser;chooser.setOnDismissListener(d->{if(launch==chooser)launch=null;});
+        if(scope.optBoolean("populationResearch")&&scope.optLong("maximumPopulationSeries")>0)
+            button(form,"Research Characters across Series",()->{
+                if(closed||busy||launch!=chooser||!chooser.isShowing())return;
+                chooser.dismiss();
+                population=new NativeResearchPopulationPane(view,file,worker,scope,pointers,this::error,this::show);
+                population.open(locale.getText().toString().trim());
+            });
         try {
             List<String> recent=pointers.recent(pointerScope());
             if(!recent.isEmpty()){
@@ -543,5 +552,6 @@ final class NativeResearchPane implements AutoCloseable {
                 else status.setText("Original unavailable for preview: "+reason);});
         });
     }
-    @Override public void close(){closed=true;displayGeneration++;retireChoices();if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();clearImage();}
+    @Override public void close(){closed=true;displayGeneration++;retireChoices();if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();
+        if(population!=null){population.close();population=null;}clearImage();}
 }

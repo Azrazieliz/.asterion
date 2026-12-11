@@ -489,6 +489,40 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.assertRaises(Fault):
             plan({"rasterEvidenceRoots":[root]},corrupt)
 
+    def test_native_clinical_guide_uses_original_sensor_cell_and_separate_heldout_body_evidence(self):
+        from asterion.knowledge_character_plate_fit import plate_assembly_functions
+        raw,other="1"*64,"2"*64
+        pin={"namespace":"camera-file","revision":"3"*64,"object":"photo","sha256":raw}
+        spec={"feature":"scapular-landmark","originalSha256":raw,"originalEvidenceRoot":"fit-calibrated"}
+        anchor={"feature":spec["feature"],"state":"source-localized-feature-anchor-with-independent-heldout-containment",
+            "canonicalMutation":False,"nominalPointSubstituted":False,
+            "fitOriginals":[{"evidenceRoot":"fit-calibrated","sourceMediaSha256":raw,"ray":{"pixel":[17,25]}}],
+            "heldoutOriginals":[{"evidenceRoot":"heldout-calibrated","sourceMediaSha256":other,"ray":{"pixel":[10,20]}}],
+            "nativeBodyLocator":{"component":"actual-rest-body","triangle":8},
+            "barycentricEnclosure":[[.4,.6],[.1,.3],[.2,.4]]}
+        measured={"state":"retained-original-bound-correspondence","canonicalMutation":False,"receiverTrainingRequired":False,
+            "source":{"digest":"4"*64},"matches":[{"feature":spec["feature"],"independent2DTo3DAnchor":anchor}]}
+        program=Program(R(mark=Call("plate.clinical-landmark-observation",I("/semantic"),C(spec),I("/sources"))),
+            plate_assembly_functions())
+        contract=ordinary_contract("fixture","clinical-original-landmark-guide",["semantic","sources"],["mark"])
+        def check(value,sources=None):
+            return self.invoke(program,{"semantic":value,"sources":[pin] if sources is None else sources},contract)["mark"]
+        result=check(measured)
+        self.assertEqual(result["sensorCell"],[17,25])
+        self.assertEqual(result["nativeBodyLocator"],anchor["nativeBodyLocator"])
+        self.assertTrue(result["originalSensorObservationNotBodyProjection"])
+        with self.assertRaises(Fault):
+            check(measured,[pin,{**pin,"sha256":other}])
+        for condition in ("reused","nominal","substituted","missing"):
+            edited=deepcopy(measured)
+            held=edited["matches"][0]["independent2DTo3DAnchor"]
+            if condition=="reused": held["heldoutOriginals"][0]["sourceMediaSha256"]=raw
+            if condition=="nominal": held["nominalPointSubstituted"]=True
+            if condition=="substituted": held["fitOriginals"][0]["sourceMediaSha256"]=other
+            if condition=="missing": held["nativeBodyLocator"]=None
+            with self.assertRaises(Fault):
+                check(edited)
+
     def test_native_finite_affine_independent_original_clocks_and_full_source_curve(self):
         from fractions import Fraction
         from asterion.knowledge_motion_native_finite import contract as sample_contract,program as sample_program

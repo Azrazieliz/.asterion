@@ -225,6 +225,9 @@ class FullProductValidation:
                 from .d11_sound_trials import (OUTPUT as D11_OUTPUT, freeze_route as d11_route,
                                                 observe_trial as observe_d11, validate_session as validate_d11_session)
                 d11_sound = d11_route(request, frozen, task["truth"], budget)
+                from .d02_drawing_trials import (OUTPUT as D02_OUTPUT, freeze_route as d02_route,
+                                                 observe_trial as observe_d02, validate_session as validate_d02_session)
+                d02_drawing = d02_route(request, frozen, task["truth"], budget)
                 from .d14_identification_trials import verify_d14_request
                 d14_attribution=verify_d14_request(request,frozen,task["truth"],budget)
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
@@ -394,6 +397,8 @@ class FullProductValidation:
                                         validate_d12_session(session, d12_voice)
                                     if side == "candidate" and d11_sound is not None:
                                         validate_d11_session(session, d11_sound)
+                                    if side == "candidate" and d02_drawing is not None:
+                                        validate_d02_session(session, d02_drawing)
                                     if side == "candidate" and d13_writing is not None and session.primary != d13_writing["producer"]:
                                         fail("incompatible_host", "D13 must invoke the exact frozen primary Writer")
                                     if shared_enrollment:
@@ -567,6 +572,13 @@ class FullProductValidation:
                                 observer_owner = lifetime.enter_context(MemoryOwner(budget))
                                 observer_owner.claim(witness)
                                 decoded.records[D11_OUTPUT] = witness
+                            if side == "candidate" and d02_drawing is not None:
+                                if D02_OUTPUT in decoded.records:
+                                    fail("invalid_observation", "An artifact cannot impersonate the D02 independent drawing observation")
+                                witness = observe_d02(result, decoded.records, d02_drawing, budget)
+                                observer_owner = lifetime.enter_context(MemoryOwner(budget))
+                                observer_owner.claim(witness)
+                                decoded.records[D02_OUTPUT] = witness
                             if side == "candidate" and wp04_scenario is not None:
                                 if primary != wp04_scenario["primary"]:
                                     fail("incompatible_host", "Actual worked native primary differs from the frozen scenario")

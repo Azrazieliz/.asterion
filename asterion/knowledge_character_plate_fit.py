@@ -700,6 +700,100 @@ def plate_assembly_functions():
         T(Q("eq",G(request,"/rasterEvidenceRoots",C(None)),C(None)),
             R(request=request,sourcePins=C([])),open_originals))
 
+    # Only the landmark guide reads metric semantics. Independent native
+    # shape and painting still come from the separate planar fit above.
+    # This route uses the observed original sensor cell, never a body render
+    # or a reprojection substituted for an independently recorded mark.
+    clinical_scope, anchor_spec, semantic = map(V,("clinicalScope","anchorSpec","semantic"))
+    feature=G(anchor_spec,"/feature")
+    raw=G(anchor_spec,"/originalSha256")
+    shrink=lambda rows,predicate:At(Require(Q("eq",Len(rows),C(1)),rows,predicate),C(0))
+    choose_region=Filter(G(semantic,"/matches",C([])),Q("eq",G(row,"/feature"),feature))
+    anchor=G(V("registeredRegion"),"/independent2DTo3DAnchor",C({}))
+    body=G(anchor,"/nativeBodyLocator",C({}))
+    source_pins=V("sourcePins")
+    raw_observation=lambda row:Both(Q("eq",G(row,"/sourceMediaSha256",C(None)),raw),
+        Q("eq",G(row,"/evidenceRoot",C(None)),G(anchor_spec,"/originalEvidenceRoot")))
+    chosen_pix=Filter(G(anchor,"/fitOriginals",C([])),raw_observation(row))
+    independent=Filter(G(anchor,"/heldoutOriginals",C([])),Both(
+        kind_is(G(row,"/sourceMediaSha256",C(None)),"string"),
+        Q("eq",Len(G(row,"/sourceMediaSha256",C(""))),C(64)),
+        Q("ne",G(row,"/sourceMediaSha256"),raw),
+        Q("ne",G(row,"/evidenceRoot",C(None)),G(anchor_spec,"/originalEvidenceRoot")),
+        Q("eq",Len(Filter(source_pins,Q("eq",G(V("sourcePin"),"/sha256"),G(row,"/sourceMediaSha256")),"sourcePin")),C(0))))
+    integer_cell=lambda v:Both(kind_is(v,"integer"),Q("ge",v,C(0)))
+    selected_pin=Filter(source_pins,Q("eq",G(row,"/sha256"),raw))
+    define("clinical-landmark-observation",["semantic","anchorSpec","sourcePins"],L([
+        ("rasterSource",shrink(selected_pin,"exact-original-PNG-opened-for-this-clinical-study")),
+        ("registeredRegion",shrink(choose_region,"one-native-Character-semantic-region-per-landmark")),
+        ("authorization",Require(Both(Q("eq",G(semantic,"/state"),C("retained-original-bound-correspondence")),
+            Q("eq",G(semantic,"/canonicalMutation"),C(False)),Q("eq",G(semantic,"/receiverTrainingRequired"),C(False)),
+            Q("eq",Len(G(semantic,"/source/digest")),C(64)),
+            Q("eq",G(anchor,"/state",C(None)),C("source-localized-feature-anchor-with-independent-heldout-containment")),
+            Q("eq",G(anchor,"/feature",C(None)),feature),Q("eq",G(anchor,"/canonicalMutation",C(None)),C(False)),
+            Q("eq",G(anchor,"/nominalPointSubstituted",C(None)),C(False)),
+            Q("gt",Len(G(body,"/component",C(""))),C(0)),integer_cell(G(body,"/triangle",C(None))),
+            Q("eq",Len(G(anchor,"/barycentricEnclosure",C([]))),C(3)),Q("gt",Len(independent),C(0))),
+            C(True),"actual-original-Character-mark-and-distinct-heldout-body-correspondence")),
+        ("original",shrink(chosen_pix,"one-calibrated-original-sensor-cell-for-the-clinical-mark")),
+        ("pixel",G(V("original"),"/ray/pixel")),
+    ],Require(Both(Q("eq",Len(V("pixel")),C(2)),integer_cell(At(V("pixel"),C(0))),
+        integer_cell(At(V("pixel"),C(1)))),R(feature=feature,sensorCell=V("pixel"),rasterSource=V("rasterSource"),
+        heldoutOriginals=Map(independent,R(evidenceRoot=G(row,"/evidenceRoot"),sha256=G(row,"/sourceMediaSha256"))),
+        nativeBodyLocator=body,barycentricEnclosure=G(anchor,"/barycentricEnclosure"),
+        semanticRecord=G(semantic,"/source"),receiverMutation=C(False),
+        originalSensorObservationNotBodyProjection=C(True)),"actual-Character-original-integer-sensor-cell")))
+    source=V("clinicalSemanticSource")
+    semantic_operation="character.surface.read-retained-reconstructed-semantics"
+    reply={"op":"native.invoke","request":scoped_request(source,operation=const(semantic_operation),
+        inputs=R(request=R(mode=C("feature"),feature=feature)))}
+    point=G(V("measurement"),"/sensorCell")
+    actual=V("actual")
+    x,y,r=V("x"),V("y"),V("radiusPx")
+    command=lambda op,a,b:R(op=C(op),point=List(a,b))
+    marker=L([
+        ("reply",reply),
+        ("semantic",Require(Both(Q("eq",G(V("reply"),"/namespace"),G(source,"/namespace")),
+            Q("eq",G(V("reply"),"/revision"),G(source,"/revision"))),G(V("reply"),"/result"),
+            "immutable-K01-metric-semantic-source-for-the-clinical-guide")),
+        ("measurement",Call("plate.clinical-landmark-observation",semantic,anchor_spec,source_pins)),
+        ("x",A("add",At(point,C(0)),C(.5))),("y",A("add",At(point,C(1)),C(.5))),
+        ("radiusPx",G(anchor_spec,"/radiusPixels")),
+        ("extent",Require(Both(Q("gt",r,C(0.)),Q("ge",A("sub",x,r),C(0.)),Q("ge",A("sub",y,r),C(0.)),
+            Q("lt",A("add",x,r),G(actual,"/width")),Q("lt",A("add",y,r),G(actual,"/height"))),
+            C(True),"signed-editable-clinical-mark-inside-its-observed-image-frame")),
+    ],R(path=R(id=Concat(C("clinical-evidence-mark/"),feature),role=C("clinical-observed-landmark-guide"),
+        strokeColor=G(V("clinicalSwatch"),"/hex"),strokeWidth=G(clinical_scope,"/strokeWidthPixels"),
+        commands=List(command("move",A("sub",x,r),y),command("line",A("add",x,r),y),
+            command("move",x,A("sub",y,r)),command("line",x,A("add",y,r)))),
+        observation=Merge(V("measurement"),R(studyPoint=List(x,y),
+            epistemic=C("original-sensor-cell-centre-is-editing-guide-not-an-exact-landmark")))))
+    outline=G(actual,"/palette")
+    swatches=T(kind_is(outline,"array"),outline,G(outline,"/swatches",C([])))
+    swatch=Filter(swatches,Both(Q("eq",G(row,"/id",C(None)),G(clinical_scope,"/annotationSwatch")),
+        Q("eq",G(row,"/role",C(None)),C("clinical-neutral-annotation")),
+        kind_is(G(row,"/hex",C(None)),"string")))
+    anchors=G(clinical_scope,"/anchors")
+    selected_features=Map(anchors,G(row,"/feature"))
+    define("clinical-guide",["actual","clinicalScope","sourcePins","policy"],L([
+        ("clinicalSemanticSource",G(clinical_scope,"/semanticSource")),
+        ("policyBind",Require(Both(Q("eq",G(clinical_scope,"/schema"),C("asterion.native-clinical-landmark-guide/1")),
+            Q("eq",G(clinical_scope,"/purpose"),C("nonsexual-clinical-anatomical-study")),
+            Q("eq",G(actual,"/units"),C("px")),Q("eq",G(actual,"/frame"),G(clinical_scope,"/plateFrame")),
+            Q("gt",Len(source_pins),C(0)),Q("gt",Len(G(actual,"/paths",C([]))),C(0)),
+            Q("gt",Len(anchors),C(0)),Q("le",Len(anchors),G(policy,"/maximumRegions")),
+            Q("eq",Len(anchors),Len({"op":"unique","value":selected_features})),
+            Q("eq",G(source,"/operation"),C(semantic_operation)),Q("eq",Len(G(source,"/revision")),C(64)),
+            Q("gt",G(clinical_scope,"/strokeWidthPixels"),C(0.))),
+            C(True),"bounded-opted-in-independent-clinical-guide-not-a-standalone-anatomical-plate")),
+        ("clinicalSwatch",shrink(swatch,"own-separate-neutral-clinical-annotation-palette")),
+        ("landmarks",Map(anchors,marker,"anchorSpec")),
+    ],R(plate=Merge(actual,R(layers=Concat(G(actual,"/layers",C([])),List(
+        R(id=C("clinical-observed-landmark-guide"),role=C("separate-nonsexual-clinical-annotation"),
+            paths=Map(V("landmarks"),G(row,"/path"))))))),
+        observation=R(state=C("measured-editable-clinical-landmark-guide"),
+            landmarks=Map(V("landmarks"),G(row,"/observation")),independentArtworkVerified=C(False),
+            hiddenAnatomyInferred=C(False),canonicalMutation=C(False)))))
     belongs = Filter(V("work"),Q("eq",G(V("item"),"/object"),G(V("object"),"/id")))
     role_ids = Concat(G(V("content"),"/character.canonical",C([])),
         G(V("content"),"/character.clinical",C([])),G(V("content"),"/character.details",C([])))
@@ -717,11 +811,17 @@ def plate_assembly_functions():
         ("fit",Call("plate.fit",G(V("originals"),"/request"),V("policy"))),
         ("actual",Require(Q("ne",G(V("fit"),"/representation"),C(None)),
             G(V("fit"),"/representation"),"unresolved-native-plate-construction")),
-    ],Merge(V("object"),R(payload=Merge(V("payload"),V("actual"),R(independentPlateFit=R(
+        ("clinicalScope",G(V("request"),"/clinicalLandmarkGuide",C(None))),
+        ("study",T(Q("eq",V("clinicalScope"),C(None)),R(plate=V("actual"),observation=C(None)),
+            Require(Q("in",G(V("object"),"/id"),V("clinicalIds")),
+                Call("plate.clinical-guide",V("actual"),V("clinicalScope"),G(V("originals"),"/sourcePins"),V("policy")),
+                "neutral-anatomical-landmark-guide-is-specific-to-the-clinical-role"))),
+    ],Merge(V("object"),R(payload=Merge(V("payload"),G(V("study"),"/plate"),R(independentPlateFit=R(
         diagnostics=G(V("fit"),"/diagnostics"),regionObservations=G(V("fit"),"/regionObservations"),
         admittedOriginalRasterPins=G(V("originals"),"/sourcePins"),
+        observedClinicalLandmarkGuide=G(V("study"),"/observation"),
         scope=C("independent-planar-evidence"),canonicalWrite=C(False)))))))
-    define("materialize-object",["object","work","plateIds","policy","evidence"],L([("matches",belongs)],
+    define("materialize-object",["object","work","plateIds","clinicalIds","policy","evidence"],L([("matches",belongs)],
         Require(Q("le",Len(V("matches")),C(1)),T(Q("eq",Len(V("matches")),C(1)),patch,V("object")),
             "native-plate-construction-object-scope")))
     all_objects = Map(V("objects"),G(V("item"),"/id"))
@@ -731,10 +831,11 @@ def plate_assembly_functions():
         ("work",G(V("data"),"/character/nativePlateRequests",C([]))),
         ("acquisition",G(V("data"),"/character/nativePlateAcquisition",C({}))),
     ],T(Q("eq",Len(V("work")),C(0)),V("objects"),L([
-        ("plateIds",role_ids),("objectIds",all_objects),
+        ("plateIds",role_ids),("clinicalIds",G(V("content"),"/character.clinical",C([]))),("objectIds",all_objects),
         ("validated",Require(Both(Q("eq",Len(invalid_work),C(0)),
             Q("le",Len(V("work")),Len(V("plateIds"))),
             Q("eq",Len(Filter(G(V("acquisition"),"/evidence"),Q("in",V("item"),V("roots")))),
                   Len(G(V("acquisition"),"/evidence")))),C(True),"native-plate-acquisition-evidence-and-targets")),
-    ],Map(V("objects"),Call("plate.materialize-object",V("item"),V("work"),V("plateIds"),V("acquisition"),V("evidence")))))))
+    ],Map(V("objects"),Call("plate.materialize-object",V("item"),V("work"),V("plateIds"),V("clinicalIds"),
+        V("acquisition"),V("evidence")))))))
     return functions

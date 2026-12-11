@@ -6,15 +6,12 @@ authority. The actual held-out loop is withheld until independent qualification.
 """
 from copy import deepcopy
 from dataclasses import dataclass
-from hashlib import sha256
-import os
-from pathlib import Path
 
 from ..knowledge_providers import FileEvidenceResolver, KnowledgeProvider, keyed
-from .conformance import rational, reserved
+from .conformance import rational
 from .contracts import OwnedFault
 from .creator import WorkItem
-from .independent_package import IndependentPackageReader, Limits
+from .initial_seed import stage_authored_initial_seed
 from .native_experiments import ExperimentFile
 from .package import OwnedNeutralMaterializer
 
@@ -91,49 +88,14 @@ def prepare_d23_direct_motion_seed(item,evidence,materializer,*,resolver,driver,
         _fail("the same pre-Creator seed must retain its actual editable root and hinge prototype")
     program_pins={name:native["operations"][name] for name in
                   ("motion.evaluate","motion.trace","motion.sample-fields")}
-    prepared=materializer.prepare(item,candidate,budget)
-    signed=prepared["candidate"]
-    path=Path(signed["candidateFile"])
-    if (path.resolve()!=Path(materializer.publication["stagingPath"]).resolve() or
-            signed.get("namespace")!=item.authority or signed.get("object")!=profile or
-            not all(_sha(signed.get(key)) for key in ("revision","manifestChunk","candidateSha256"))):
-        _fail("the ordinary signed private writer returned the wrong pre-Creator file and source scope")
-    descriptor=os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0))
-    with os.fdopen(descriptor,"rb") as source:
-        before=os.fstat(source.fileno())
-        if not 0<before.st_size<=maximum_signed_bytes:
-            _fail("ordinary direct seed exceeds the signed private file byte grant")
-        with reserved(budget,2<<20):
-            fingerprint=sha256()
-            remaining=before.st_size
-            while remaining:
-                raw=source.read(min(1<<20,remaining))
-                if not raw:
-                    _fail("actual private seed bytes ended before their declared extent")
-                remaining-=len(raw)
-                budget.charge(work=len(raw))
-                fingerprint.update(raw)
-        after=os.fstat(source.fileno())
-        if ((before.st_dev,before.st_ino,before.st_mtime_ns,before.st_ctime_ns,before.st_size)!=
-                (after.st_dev,after.st_ino,after.st_mtime_ns,after.st_ctime_ns,after.st_size)
-                or fingerprint.hexdigest()!=signed["candidateSha256"]):
-            _fail("signed pre-Creator candidate changed during exact byte inspection")
-        limits=Limits(read_bytes=maximum_signed_bytes*4,closure_bytes=maximum_signed_bytes)
-        with IndependentPackageReader(source,budget,limits=limits,revision=signed["revision"],
-                trusted_keys=open_options["trustedKeys"],revoked_keys=open_options.get("revokedKeys",()),
-                minimum_epoch=open_options.get("minimumEpochs",{})) as reader:
-            header=reader.report()
-            closure=reader.closure(include_manifest_profiles=True)
-            if (header.get("profile")!="K06" or header.get("authority")!="authorized-for-observation" or
-                    header["signedManifestChunk"]!=signed["manifestChunk"] or header["namespace"]!=item.authority or
-                    any(row.get("profile")=="E09" for row in closure["reachableManifestProfiles"])):
-                _fail("the independently signed source is not a native K06 closure without File Creator")
-            reader.unchanged_source()
+    prepared=stage_authored_initial_seed(item,candidate,materializer,maximum_signed_bytes=maximum_signed_bytes,
+        open_options=open_options,budget=budget,phase_grants=phase_grants)
+    signed,closure=prepared.candidate,prepared.closure
     source={"namespace":signed["namespace"],"revision":signed["revision"],"signedManifestChunk":signed["manifestChunk"],
             "closureDigest":closure["closureDigest"],"profileObject":profile,"prototype":asset,"loop":loop,"resource":resource,
             "captureSha256":raw_capture,"driver":driver,"operations":program_pins}
-    file=ExperimentFile(path,signed["namespace"],signed["revision"],"K06",deepcopy(open_options))
+    file=prepared.file
     authoring={"schema":"asterion.wp04.d23-direct-authoring/1","candidateSha256":signed["candidateSha256"],
-               "candidateDigest":prepared["candidateDigest"],"constructionEvidence":list(item.evidence_roots),
+               "candidateDigest":prepared.candidate_digest,"constructionEvidence":list(item.evidence_roots),
                "withheldOriginal":withheld_root,"capturedSourceRoot":observed_root,"candidatePublished":signed["published"],"source":source}
     return PreparedK06Seed(file,source,authoring)
