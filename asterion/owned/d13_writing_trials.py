@@ -1,8 +1,9 @@
 """Independent D13 clock and conventional document observation.
 
 The retained native plan provides event identities and times, not its own
-verdict. The sealed reviewer allocation names the actual story roles. Reading
-the export checks the literal result, not whether its narration is licensed;
+verdict. The sealed reviewer allocation names the actual story roles. The
+native search journal can also establish an actually rejected bridge proposal.
+Reading the export checks the literal result, not whether its narration is licensed;
 the latter still needs the separate semantic instrument.
 """
 from fractions import Fraction
@@ -67,14 +68,19 @@ def freeze_route(request, frozen, truth, budget):
             or type(enrolled["maximumEdges"]) is not int or not 3 <= enrolled["maximumEdges"] <= 65536):
         _fail("D13 needs independently frozen story event and E07 file identities")
     bridge = enrolled["bridge"]
-    if (not isinstance(bridge,dict) or set(bridge) !=
-            {"entity","property","closureAssertion","openValue","closedValue","maximumAssertions"}
+    bridge_fields = {"entity","property","closureAssertion","openValue","closedValue","maximumAssertions"}
+    attempt_fields = {"attemptEvent","maximumAttempts"}
+    if (not isinstance(bridge,dict) or set(bridge) not in (bridge_fields, bridge_fields | attempt_fields)
             or any(not _token(bridge[key]) for key in ("entity","property","closureAssertion"))
             or type(bridge["openValue"]) not in (str,bool) or type(bridge["closedValue"]) != type(bridge["openValue"])
             or bridge["openValue"] == bridge["closedValue"]
             or (type(bridge["openValue"]) is str and not all(_token(bridge[key]) for key in ("openValue","closedValue")))
             or type(bridge["maximumAssertions"]) is not int or not 1 <= bridge["maximumAssertions"] <= 65536):
         _fail("D13 requires its independently frozen bridge claim")
+    if "attemptEvent" in bridge and (not _token(bridge["attemptEvent"])
+            or bridge["attemptEvent"] in enrolled["events"].values()
+            or type(bridge["maximumAttempts"]) is not int or not 1 <= bridge["maximumAttempts"] <= 16384):
+        _fail("D13 requires a distinct bridge-crossing event and a bounded native attempt roster")
     experiment = request.get("experiments", {}).get("candidate", {})
     steps = experiment.get("steps")
     if (experiment.get("schema") != "asterion.native-experiment/1" or not isinstance(steps, list)
@@ -100,6 +106,13 @@ def freeze_route(request, frozen, truth, budget):
             or step.get("artifacts") != [{"id": route["artifact"], "pointer": "/result/artifacts/0",
                 "kind": "inline-codec", "mediaTypes": [MIME[mode]], "maximumBytes": route["maximumBytes"]}]):
         _fail("D13 must observe the actual conventional resource from its revision-pinned E07 call")
+    if "attemptEvent" in bridge:
+        protected = call["inputs"].get("protectedAssertions")
+        if (not isinstance(protected,list) or not 1 <= len(protected) <= bridge["maximumAssertions"]
+                or not all(_token(identity) for identity in protected)
+                or bridge["closureAssertion"] not in protected):
+            _fail("D13 actual bridge attempt must retain its independently enrolled closure assertion")
+        budget.charge(work=len(protected))
     return {**route, "truth": enrolled, "method": call["operation"], "requestDigest": digest(call)}
 
 
@@ -233,11 +246,108 @@ def bridge_rejection(body, truth, budget):
     if not used_closure:
         _fail("D13 has no independently identified closure assertion at the attempted departure")
 
-    # This proves the published source-supported bridge guard is false at
-    # departure. It does not claim that the planner attempted this branch.
-    return {"departureMinutes":departure,"crossingDurationMinutes":duration,
-            "closureAssertion":bridge["closureAssertion"],"independentlyClosedAtDeparture":True,
-            "actualAttemptRejectionEstablished":False}
+    # The source guard and actual planner attempt are distinct observations.
+    result = {"departureMinutes":departure,"crossingDurationMinutes":duration,
+              "closureAssertion":bridge["closureAssertion"],"independentlyClosedAtDeparture":True,
+              "actualAttemptRejectionEstablished":False}
+    if "attemptEvent" in bridge:
+        result.update(native_bridge_attempt(body,truth,budget))
+    return result
+
+
+def native_bridge_attempt(body, truth, budget):
+    """Match the actual retained native search counterexample, not a local verdict.
+
+    A search error identifies the native precondition predicate, not the
+    particular failing claim in a multi-precondition proposal. The independent
+    original closure observation supplies the bridge-specific reason.
+    """
+    bridge = truth["bridge"]
+    identity = bridge["attemptEvent"]
+    limit = bridge["maximumAttempts"]
+    search = body.get("planSearch")
+    memory = body.get("sourceMemory")
+    selected = body.get("plan")
+    old_events = memory.get("events") if isinstance(memory,dict) else None
+    selected_events = selected.get("events") if isinstance(selected,dict) else None
+    if (not isinstance(search,list) or not 1 <= len(search) <= limit
+            or not isinstance(old_events,dict) or len(old_events) > truth["maximumEvents"]
+            or not isinstance(selected_events,list) or not 1 <= len(selected_events) <= truth["maximumEvents"]
+            or not all(isinstance(event,dict) for event in selected_events)
+            or identity in old_events or any(event.get("id") == identity for event in selected_events)):
+        _fail("D13 needs its actual rejected bridge proposal separate from the source and selected plan")
+    budget.charge(work=len(selected_events))
+    total, rows_seen, witness = 0, 0, None
+
+    def touches(claim):
+        return isinstance(claim,dict) and claim.get("entity") == bridge["entity"] and claim.get("property") == bridge["property"]
+
+    for iteration, row in enumerate(search):
+        budget.charge(work=1)
+        if (not isinstance(row,dict) or set(row) != {"rejected","accepted","decodePolicy"}
+                or type(row["accepted"]) is not int or row["accepted"] < 0
+                or not isinstance(row["rejected"],list)):
+            _fail("D13 native search did not retain an exact rejection roster")
+        total += len(row["rejected"])
+        if total > limit:
+            _fail("D13 native attempt roster exceeds the independent observation grant")
+        for proposal_index, rejection in enumerate(row["rejected"]):
+            budget.charge(work=1)
+            if (not isinstance(rejection,dict) or set(rejection) != {"value","error"}
+                    or not isinstance(rejection["value"],dict)):
+                _fail("D13 native search did not retain the actual rejected plan")
+            proposal = rejection["value"]
+            events = proposal.get("events")
+            if not isinstance(events,list) or len(events) > truth["maximumEvents"]:
+                _fail("D13 rejected event roster exceeds the independent observation grant")
+            rows_seen += len(events)
+            if rows_seen > truth["maximumEdges"]:
+                _fail("D13 native rejection event traversal exceeds the independent observation grant")
+            budget.charge(work=len(events))
+            if not all(isinstance(event,dict) for event in events):
+                _fail("D13 rejected event roster is malformed")
+            match = [event for event in events if event.get("id") == identity]
+            if not match:
+                continue
+            if len(match) != 1:
+                _fail("D13 rejected bridge proposal repeats its enrolled event identity")
+            event = match[0]
+            if (_minutes(event.get("time")) != 16*60+10 or _minutes(event.get("duration")) != 8
+                    or rejection["error"] != {"code":"E_PREDICATE","message":"unthreatened-native-event-precondition"}):
+                continue
+            conditions, changes = event.get("preconditions"), proposal.get("changes")
+            if (not isinstance(conditions,list) or not isinstance(changes,list)
+                    or len(conditions)+len(changes) > truth["maximumEdges"]-rows_seen):
+                _fail("D13 bridge preconditions or mutations exceed the independent observation grant")
+            rows_seen += len(conditions)+len(changes)
+            budget.charge(work=len(conditions)+len(changes))
+            if not any(touches(c) and c.get("polarity","positive") == "positive"
+                    and type(c.get("value")) is type(bridge["openValue"]) and c["value"] == bridge["openValue"]
+                    for c in conditions):
+                continue
+            # The claimed proposal must actually test the closed bridge in
+            # the original world, not a hypothetical proposal that reopens it.
+            if any(not isinstance(change,dict) or change.get("id") in
+                    (bridge["closureAssertion"],truth["events"]["closure"],bridge["entity"])
+                    or (change.get("table") == "assertions"
+                        and (touches(change.get("before")) or touches(change.get("after")))) for change in changes):
+                continue
+            rewrites = False
+            for other in events:
+                effects = other.get("effects")
+                if not isinstance(effects,list) or len(effects) > truth["maximumEdges"]-rows_seen:
+                    _fail("D13 bridge effects exceed the independent observation grant")
+                rows_seen += len(effects)
+                budget.charge(work=len(effects))
+                if any(touches(effect) for effect in effects) and _minutes(other.get("time")) <= 16*60+10:
+                    rewrites = True
+                    break
+            if not rewrites and witness is None:
+                witness = {"searchRound":iteration,"rejectedPlanIndex":proposal_index,"bridgeEvent":identity,
+                           "nativePredicate":"unthreatened-native-event-precondition"}
+    if witness is None:
+        _fail("D13 native search did not actually reject the enrolled closed-bridge crossing")
+    return {"actualAttemptRejectionEstablished":True,"observedNativeCounterexample":witness}
 
 
 def observe_trial(outcome, route, budget):

@@ -66,6 +66,11 @@ def test_d13_frozen_route_does_not_accept_capture_from_the_request():
              "revision":revision,"events":_events(),"maximumEvents":10,"maximumEdges":20,"bridge":_bridge()}}
     frozen = {"fixtures":["D13"],"evidence":"blind","profile":"E07"}
     assert freeze_route(request,frozen,truth,_budget())["truth"]["revision"] == revision
+    truth["D13IndependentWriting"]["bridge"].update(attemptEvent="attempted-bridge",maximumAttempts=4)
+    with pytest.raises(OwnedFault,match="retain its independently enrolled closure assertion"):
+        freeze_route(request,frozen,truth,_budget())
+    call["inputs"]["protectedAssertions"] = ["sealed-closure"]
+    assert freeze_route(request,frozen,truth,_budget())["truth"]["bridge"]["attemptEvent"] == "attempted-bridge"
     step["artifacts"][0]["pointer"] = "/request/artifacts/0"
     with pytest.raises(OwnedFault,match="actual conventional"):
         freeze_route(request,frozen,truth,_budget())
@@ -84,3 +89,63 @@ def test_bridge_guard_checks_original_closure_and_rejects_conflicting_open_evide
     wrong["sourceMemory"]["assertions"]["unrelated-open"] = {**fact,"value":True,"start":965}
     with pytest.raises(OwnedFault,match="conflicting or actually supports departure"):
         bridge_rejection(wrong,truth,_budget())
+
+
+def _attempt():
+    body = _clock()
+    claim = {"entity":"bridge","property":"open","value":True}
+    body["sourceMemory"] = {"events":{},"assertions":{"sealed-closure":
+        {**claim,"value":False,"status":"observed","start":960,"source":"signal"}}}
+    candidate = {"id":"attempted-bridge","time":970,"duration":8,"preconditions":[claim],"effects":[]}
+    rejected = {"value":{"events":[candidate],"changes":[]},
+                "error":{"code":"E_PREDICATE","message":"unthreatened-native-event-precondition"}}
+    body["planSearch"] = [{"rejected":[rejected],"accepted":1,"decodePolicy":None}]
+    enrolled = {"events":_events(),"maximumEvents":10,"maximumEdges":20,
+                "bridge":{**_bridge(),"attemptEvent":"attempted-bridge","maximumAttempts":4}}
+    return body,enrolled
+
+
+def test_native_bridge_attempt_requires_the_real_rejected_proposal():
+    body,enrolled = _attempt()
+    result = bridge_rejection(body,enrolled,_budget())
+    assert result["actualAttemptRejectionEstablished"] is True
+    assert result["observedNativeCounterexample"] == {
+        "searchRound":0,"rejectedPlanIndex":0,"bridgeEvent":"attempted-bridge",
+        "nativePredicate":"unthreatened-native-event-precondition"}
+    body["planSearch"][0]["rejected"] = []
+    with pytest.raises(OwnedFault,match="did not actually reject"):
+        bridge_rejection(body,enrolled,_budget())
+
+
+def test_native_bridge_attempt_rejects_another_predicate_or_changed_original_world():
+    body,enrolled = _attempt()
+    rejection = body["planSearch"][0]["rejected"][0]
+    rejection["error"]["message"] = "unrelated-native-predicate"
+    with pytest.raises(OwnedFault,match="did not actually reject"):
+        bridge_rejection(body,enrolled,_budget())
+    rejection["error"]["message"] = "unthreatened-native-event-precondition"
+    rejection["value"]["changes"].append({"table":"assertions","id":"sealed-closure","after":None})
+    with pytest.raises(OwnedFault,match="did not actually reject"):
+        bridge_rejection(body,enrolled,_budget())
+
+
+def test_native_bridge_attempt_must_be_separate_from_selected_plan():
+    body,enrolled = _attempt()
+    candidate = body["planSearch"][0]["rejected"][0]["value"]["events"][0]
+    body["plan"]["events"].append(candidate)
+    with pytest.raises(OwnedFault,match="separate from the source and selected plan"):
+        bridge_rejection(body,enrolled,_budget())
+
+
+def test_native_bridge_attempt_refuses_opening_side_effects_and_wrong_claim():
+    body,enrolled = _attempt()
+    events = body["planSearch"][0]["rejected"][0]["value"]["events"]
+    claim = events[0]["preconditions"][0]
+    events.append({"id":"hypothetical-reopening","time":969,"duration":0,"preconditions":[],
+                   "effects":[{**claim,"at":"start"}]})
+    with pytest.raises(OwnedFault,match="did not actually reject"):
+        bridge_rejection(body,enrolled,_budget())
+    events.pop()
+    events[0]["preconditions"] = [{**claim,"entity":"some-other-bridge"}]
+    with pytest.raises(OwnedFault,match="did not actually reject"):
+        bridge_rejection(body,enrolled,_budget())
