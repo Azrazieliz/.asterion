@@ -1674,16 +1674,30 @@ final class NativeResultPane {
             JSONObject admitted=new JSONObject(file.request(q.toString()));
             for(String field:new String[]{"resource","namespace","revision","sha256","mime"})if(!handle.getString(field).equals(admitted.getString(field)))throw new IOException("E_INTEGRITY: retained export "+field+" differs");
             if(handle.getLong("size")!=admitted.getLong("size"))throw new IOException("E_INTEGRITY: retained export extent differs");
-            ui.post(()->{if(open)picker.choose(admitted.optString("mime","application/octet-stream"),admitted.optString("filename","native-output"),uri->worker.execute(()->copyExport(handle,admitted,uri)));});
-        }catch(Exception error){ui.post(()->failure.report(error));}});
+            ui.post(()->{
+                if(!open)return;
+                final boolean[] accepted={false};
+                picker.choose(admitted.optString("mime","application/octet-stream"),admitted.optString("filename","native-output"),uri->ui.post(()->{
+                    // A provider callback after this result pane was retired
+                    // cannot start a new export. Already accepted exports can
+                    // settle independently of selecting another representation.
+                    if(!open||uri==null||accepted[0])return;
+                    accepted[0]=true;
+                    worker.execute(()->copyExport(handle,admitted,uri));
+                }));
+            });
+        }catch(Exception error){ui.post(()->{if(open)failure.report(error);});}});
     }
     private void copyExport(JSONObject handle,JSONObject admitted,Uri uri){
+        boolean opened=false;
         try{
             if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("E_PERMISSION: a granted output destination is required");
             long size=admitted.getLong("size");String expected=admitted.getString("sha256"),resource=admitted.getString("resource");
+            if(size<0||!expected.matches("[0-9a-f]{64}"))throw new IOException("E_INTEGRITY: exact export size and digest required");
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
             try(OutputStream out=context.getContentResolver().openOutputStream(uri,"wt")){
                 if(out==null)throw new IOException("Destination unavailable");
+                opened=true;
                 for(long start=0;start<size;){
                     long end=start+Math.min(32768,size-start);
                     JSONObject packet=new JSONObject(file.request(pin(handle,"nativeResourceRead").put("id",resource)
@@ -1697,15 +1711,35 @@ final class NativeResultPane {
                 }
             }
             if(!expected.equals(hex(digest.digest())))throw new IOException("E_INTEGRITY: retained export digest");
-            digest.reset();
             try(InputStream in=context.getContentResolver().openInputStream(uri)){
-                if(in==null)throw new IOException("Cannot verify destination");
-                byte[] block=new byte[32768];long total=0;int n;
-                while((n=in.read(block))!=-1){if(n==0)continue;total+=n;if(total>size)throw new IOException("E_INTEGRITY: destination extent");digest.update(block,0,n);}
-                if(total!=size||!expected.equals(hex(digest.digest())))throw new IOException("E_INTEGRITY: destination bytes differ");
+                verifyExportDestination(in,size,expected);
             }
             ui.post(()->Toast.makeText(context,"Exported verified native artifact",Toast.LENGTH_SHORT).show());
-        }catch(Exception error){ui.post(()->failure.report(error));}
+        }catch(Exception error){
+            final Exception reported=opened?new IOException("Export could not be verified. The chosen destination may contain incomplete or different bytes.",error):error;
+            ui.post(()->failure.report(reported));
+        }
+    }
+
+    /** Read no more than the independently pinned extent and a single EOF
+     * probe. A nonprogressing provider must not trap the serialized UI worker. */
+    static void verifyExportDestination(InputStream in,long size,String expected)throws IOException{
+        if(in==null)throw new IOException("Cannot verify destination");
+        if(size<0||expected==null||!expected.matches("[0-9a-f]{64}"))throw new IOException("E_INTEGRITY: exact export size and digest required");
+        final MessageDigest digest;
+        try{digest=MessageDigest.getInstance("SHA-256");}
+        catch(java.security.NoSuchAlgorithmException error){throw new IOException("Cannot verify destination digest",error);}
+        byte[] block=new byte[32768];long remaining=size;
+        while(remaining>0){
+            if(Thread.currentThread().isInterrupted())throw new IOException("E_CANCELLED: destination verification interrupted");
+            int requested=(int)Math.min(remaining,block.length),actual=in.read(block,0,requested);
+            if(actual==0)throw new IOException("E_UNAVAILABLE: export destination made no verification progress");
+            if(actual<0||actual>requested)throw new IOException("E_INTEGRITY: destination extent");
+            digest.update(block,0,actual);remaining-=actual;
+        }
+        if(Thread.currentThread().isInterrupted())throw new IOException("E_CANCELLED: destination verification interrupted");
+        if(in.read()!=-1)throw new IOException("E_INTEGRITY: destination extent");
+        if(!expected.equals(hex(digest.digest())))throw new IOException("E_INTEGRITY: destination bytes differ");
     }
     private static String hex(byte[] bytes){StringBuilder s=new StringBuilder();for(byte b:bytes)s.append(String.format(Locale.ROOT,"%02x",b&255));return s.toString();}
 }
