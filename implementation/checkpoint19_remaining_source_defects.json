@@ -108,6 +108,17 @@
           "native/src/owned_bmp_conditioning.rs"
         ],
         "limit": "Future scale/pressure measurements and other producer paths remain; no source bandwidth reduction claimed."
+      },
+      "connectedSourceCorrections20261211_1307": {
+        "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+        "scope": "ASRC-007",
+        "outcome": "An exact retained Ugoira frame window rasterizes only requested independent members while retaining original archive, header, canvas and clock authority. Actual authorized local binary inputs hash in bounded blocks without a full retained buffer.",
+        "source": [
+          "native/src/owned_video_animation_window.rs",
+          "native/src/owned_video_packet_window.rs",
+          "asterion/knowledge_providers.py"
+        ],
+        "limit": "No claim of decoding off-window rasters or measured corpus bandwidth; other media and full-scale producer/consumer verification remain."
       }
     },
     {
@@ -255,6 +266,15 @@
           "native/src/owned_mechanics_viscous.rs"
         ],
         "limit": "General coupled/frictional contact and independently generated Character clinical anatomy remain open."
+      },
+      "connectedSourceCorrections20261211_1307": {
+        "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+        "scope": "ASRC-008",
+        "outcome": "Native K01 signed 2D–3D feature readback verifies an enrolled composed opaque appearance and requires the exact editable path to visibly contribute via isolated suppression replay.",
+        "source": [
+          "native/src/owned_element.rs"
+        ],
+        "limit": "No independent Character clinical generation or full general contact closure."
       }
     },
     {
@@ -437,6 +457,19 @@
           "native/android/src/org/asterion/runtime/PackageView.java"
         ],
         "limit": "Nexus multi-selection caller, full shared-corpus reuse and autonomous population remain open."
+      },
+      "connectedSourceCorrections20261211_1307": {
+        "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+        "scope": "ASRC-012",
+        "outcome": "Signed Series research routes exact active matching Characters to existing-unassociated bootstrap without diversion by unrelated/retired homonyms. Authorized local and web streams get separate bounded turns and retain exact independent cursors when one side is unreachable.",
+        "source": [
+          "native/src/native_research_admission.rs",
+          "native/src/native_research.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+          "native/android/src/org/asterion/runtime/NexusResearch.java",
+          "native/android/tests/org/asterion/runtime/MixedResearchDiscoveryTest.java"
+        ],
+        "limit": "Independent provider coverage, admitted original data, autonomous population and physical Nexus workflows remain open."
       }
     },
     {
@@ -605,6 +638,17 @@
           "asterion/owned/g11_clean_writing.py"
         ],
         "limit": "Independent phonetic/audio alignment, identity/listening cohorts and complete D/G source still open. No empirical acceptance."
+      },
+      "connectedSourceCorrections20261211_1307": {
+        "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+        "scope": "ASRC-013",
+        "outcome": "D11 runs the exact ordinary E05 music and acoustic cases, compares native masters and complete editable same-origin stems against independently reopened PCM24 FLAC/WAV, and binds actual score, true peak and held-out acoustic arrival instruments.",
+        "source": [
+          "asterion/owned/d11_sound_trials.py",
+          "tests/test_d11_sound_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "limit": "Discrete pluck/knock/reflection equations, independent novelty and listening remain open; no empirical acceptance."
       }
     }
   ],
@@ -1793,6 +1837,11 @@
     },
     "connectedSourceCorrections20261211_1301": {
       "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+      "sourceComplete": false,
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1307": {
+      "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
       "sourceComplete": false,
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

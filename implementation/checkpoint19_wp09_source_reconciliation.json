@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+  "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -3543,6 +3543,78 @@
           "tests/test_owned_parameter_staging.py"
         ],
         "limit": "No initial operative files or weights were fabricated or materialized."
+      }
+    ]
+  },
+  "connectedSourceCorrections20261211_1307": {
+    "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+    "baseline": "f035018abf9afcfbb89d041b351269e4b43c35fa",
+    "finalSourceComplete": false,
+    "productExecuted": false,
+    "testsExecuted": false,
+    "acquisitionExecuted": false,
+    "trainingExecuted": false,
+    "ciDispatched": false,
+    "staticVerification": "Parsed 5 Python and 3 Java sources, no modules loaded or program source compiled. Exact unique anchors and Git tree were verified.",
+    "entries": [
+      {
+        "scope": "ASRC-007",
+        "outcome": "An exact retained Ugoira frame window rasterizes only requested independent members while retaining original archive, header, canvas and clock authority. Actual authorized local binary inputs hash in bounded blocks without a full retained buffer.",
+        "source": [
+          "native/src/owned_video_animation_window.rs",
+          "native/src/owned_video_packet_window.rs",
+          "asterion/knowledge_providers.py"
+        ],
+        "limit": "No claim of decoding off-window rasters or measured corpus bandwidth; other media and full-scale producer/consumer verification remain."
+      },
+      {
+        "scope": "ASRC-008",
+        "outcome": "Native K01 signed 2D–3D feature readback verifies an enrolled composed opaque appearance and requires the exact editable path to visibly contribute via isolated suppression replay.",
+        "source": [
+          "native/src/owned_element.rs"
+        ],
+        "limit": "No independent Character clinical generation or full general contact closure."
+      },
+      {
+        "scope": "ASRC-012",
+        "outcome": "Signed Series research routes exact active matching Characters to existing-unassociated bootstrap without diversion by unrelated/retired homonyms. Authorized local and web streams get separate bounded turns and retain exact independent cursors when one side is unreachable.",
+        "source": [
+          "native/src/native_research_admission.rs",
+          "native/src/native_research.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+          "native/android/src/org/asterion/runtime/NexusResearch.java",
+          "native/android/tests/org/asterion/runtime/MixedResearchDiscoveryTest.java"
+        ],
+        "limit": "Independent provider coverage, admitted original data, autonomous population and physical Nexus workflows remain open."
+      },
+      {
+        "scope": "ASRC-013",
+        "outcome": "D11 runs the exact ordinary E05 music and acoustic cases, compares native masters and complete editable same-origin stems against independently reopened PCM24 FLAC/WAV, and binds actual score, true peak and held-out acoustic arrival instruments.",
+        "source": [
+          "asterion/owned/d11_sound_trials.py",
+          "tests/test_d11_sound_trials.py",
+          "asterion/owned/full_product_validation.py"
+        ],
+        "limit": "Discrete pluck/knock/reflection equations, independent novelty and listening remain open; no empirical acceptance."
+      },
+      {
+        "scope": "E01/E02 native acquisition",
+        "outcome": "An exact signed recipe can train native NCHW RGB/RGBA outputs with one authenticated protected pixel mask, without copying it or broadcasting original target values. Resident and paged objectives use the same normalized adjoint.",
+        "source": [
+          "native/src/owned_training.rs",
+          "native/src/owned_training_streamed.rs",
+          "native/src/owned_training_paged_objective.rs"
+        ],
+        "limit": "No acquired recipe/weights or on-device empirical protected edit claim."
+      },
+      {
+        "scope": "Initial acquired topology",
+        "outcome": "Ordinary seed/Knowledge selection reopens one exact bounded manifest file before canonical revision checks; source descriptors retain their existing mechanisms and acquired-state requirements.",
+        "source": [
+          "asterion/knowledge_providers.py",
+          "tests/test_owned_evidence_streaming.py"
+        ],
+        "limit": "No initial operative files claimed; provider enrollment and acquisition still separate."
       }
     ]
   }

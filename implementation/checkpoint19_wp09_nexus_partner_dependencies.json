@@ -224,5 +224,10 @@
     "mayAdvancePin": false,
     "finalPin": null,
     "acquisition": "Existing SDK can offer an exact still-live sibling original; partner caller still has to supply the separately authorized isolated sessions."
+  },
+  "connectedSourceCorrections20261211_1307": {
+    "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+    "mayAdvancePin": false,
+    "finalPin": null
   }
 }

@@ -21465,6 +21465,17 @@
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
       "note": "Connected obligations advanced; this does not discharge complete normative rows or acceptance gates."
+    },
+    "connectedSourceCorrections20261211_1307": {
+      "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+      "sourceComplete": false,
+      "remainingPartial": {
+        "requirements": 85,
+        "architectureDecisions": 80,
+        "annexA": 78
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json",
+      "note": "Connected obligations advanced; full normative coverage and independent acceptance remain open."
     }
   },
   "last_remote_preservation": {
