@@ -3186,6 +3186,14 @@
           "asterion/owned/initial_seed.py",
           "asterion/owned/executable_providers.py"
         ]
+      },
+      "connectedSourceCorrections20261211_1532": {
+        "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+        "outcome": "All initial stage/resume/portable reopening requires the actual first signed logical and physical file commit.",
+        "remaining": "No first portfolio has been generated, benchmarked, or trained.",
+        "source": [
+          "asterion/owned/initial_seed.py"
+        ]
       }
     },
     {
@@ -7095,6 +7103,15 @@
           "native/src/scene_dynamic.rs",
           "native/src/native_creator_action.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1532": {
+        "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+        "outcome": "Normal K01 prepublication can carry separately corroborated original-bound semantic observations from the same pure computation that the signed local owner reconciler recomputes.",
+        "remaining": "Exact Creator output should first construct eligible independently verified editable body and per-face source ancestry; present E09 metric fit does not confer that authority.",
+        "source": [
+          "asterion/knowledge_character_semantic_publication.py",
+          "tests/test_wp04_character_semantic_publication.py"
+        ]
       }
     },
     {
@@ -8286,6 +8303,20 @@
           "asterion/owned/d18_portable_contact.py",
           "asterion/owned/full_product_validation.py"
         ]
+      },
+      "connectedSourceCorrections20261211_1532": {
+        "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+        "outcome": "Real E04 phase-equilibrium pins and independently reopened material response depend on the accepted E09 native projector; contact and portable source inputs are connected too.",
+        "remaining": "Before/after protected cohort/stratum results and actual selective dependent projection invalidation remain source requirements, not merely execution timing.",
+        "source": [
+          "asterion/owned/d18_impact_gate.py",
+          "asterion/owned/spatial_contact_projector_native.py",
+          "asterion/owned/spatial_animation_continuation_native.py",
+          "asterion/owned/wp04_g06_native_task.py",
+          "asterion/owned/d20_weight_observation.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/full_product_validation.py"
+        ]
       }
     },
     {
@@ -8543,6 +8574,20 @@
           "asterion/owned/wp09_shared_trials.py",
           "asterion/owned/full_product_validation.py",
           "tests/test_d20_graph_replay.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1532": {
+        "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+        "outcome": "Weight omission addresses the actual typed chunk span of an acquired signed E08 mechanism, with required actual closure failure and unchanged baseline.",
+        "remaining": "Actual search embedding deletion and applicable hardware pipeline compilation-cache evidence remain mandatory.",
+        "source": [
+          "asterion/owned/d18_impact_gate.py",
+          "asterion/owned/spatial_contact_projector_native.py",
+          "asterion/owned/spatial_animation_continuation_native.py",
+          "asterion/owned/wp04_g06_native_task.py",
+          "asterion/owned/d20_weight_observation.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/full_product_validation.py"
         ]
       }
     },
@@ -22372,6 +22417,16 @@
         "scope": "literal connected structural source only, unexecuted"
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1532": {
+      "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 74,
+        "annexA": 76
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
   },
   "last_remote_preservation": {
@@ -23390,6 +23445,16 @@
           "AnnexA-L1097"
         ],
         "scope": "literal connected structural source only, unexecuted"
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1532": {
+      "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 74,
+        "annexA": 76
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }

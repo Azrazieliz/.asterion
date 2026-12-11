@@ -330,6 +330,15 @@
           "native/src/owned_video_animation_window.rs",
           "native/src/neutral_view/media.rs"
         ]
+      },
+      "connectedSourceCorrections20261211_1532": {
+        "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+        "outcome": "The actual neutral viewer authenticates only the minimum VP8 tag and key header first, charges padded work/memory on both coded axes, then stages actual frame data and verifies retained reference and plane dimensions. It remains source-bound and does not expand codec coverage.",
+        "remaining": "Complete corpus-scale historical prefix storage, remaining acquisitions and real-device measurements are not established.",
+        "paths": [
+          "native/src/neutral_view/media.rs",
+          "native/src/owned_video.rs"
+        ]
       }
     },
     {
@@ -716,6 +725,15 @@
           "native/src/scene_asset.rs",
           "native/src/scene_dynamic.rs",
           "native/src/native_creator_action.rs"
+        ]
+      },
+      "connectedSourceCorrections20261211_1532": {
+        "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+        "outcome": "The owning K01 reconciler and its new read-only prepublication callback share exact independent reconstruction and semantic original observation. The signed owning reconciler still computes its own materialized candidate and does not accept a fabricated externally supplied payload.",
+        "remaining": "Existing E09 metric reconstruction does not yet produce the independently corroborated editable-body form/per-face ancestry needed for this prepublication observation. No clinical artwork quality or broad geometry closure claimed.",
+        "paths": [
+          "asterion/knowledge_character_semantic_publication.py",
+          "tests/test_wp04_character_semantic_publication.py"
         ]
       }
     },
@@ -1124,6 +1142,14 @@
         "paths": [
           "asterion/owned/initial_seed.py",
           "asterion/owned/executable_providers.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1532": {
+        "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+        "outcome": "Signed initial-file staging, per-file resume and portable cohort readback now share a first-revision guard: no parent, no predecessor physical commit and no retained historical revision may qualify as the initial baseline, even if its signature and complete closure are valid.",
+        "remaining": "Initial files remain unconstructed, no parameter learning or benchmark executed.",
+        "paths": [
+          "asterion/owned/initial_seed.py"
         ]
       }
     },
@@ -1602,6 +1628,20 @@
         "remaining": "Real D18 ordinary loop and appearance outputs plus all empirical qualification remain open; D20 search embeddings and any applicable hardware compilation cache remain open.",
         "paths": [
           "asterion/owned/d18_portable_contact.py",
+          "asterion/owned/full_product_validation.py"
+        ]
+      },
+      "connectedSourceCorrections20261211_1532": {
+        "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+        "outcome": "D18 actual E04 periodic solver and direct appearance source are now connected with prescribed independent exact projector dependency, complete real positional/derivative seam and reopened conventional APNG radiometry witnesses. D20 exact omission instrument checks actual E08 signed learned mechanism, acquired named parameter, typed physical extent and exact acquisition evidence reference before removing a required span from a separate package.",
+        "remaining": "D18 close still needs matched independent before/after by protected stratum and evidence of invalidating only dependent cached projections. D20 search embedding and any applicable hardware compilation witness remain open. No empirical acceptance was run.",
+        "paths": [
+          "asterion/owned/d18_impact_gate.py",
+          "asterion/owned/spatial_contact_projector_native.py",
+          "asterion/owned/spatial_animation_continuation_native.py",
+          "asterion/owned/wp04_g06_native_task.py",
+          "asterion/owned/d20_weight_observation.py",
+          "asterion/owned/native_experiments.py",
           "asterion/owned/full_product_validation.py"
         ]
       }
@@ -2993,6 +3033,16 @@
           "AnnexA-L1097"
         ],
         "scope": "literal connected structural source only, unexecuted"
+      },
+      "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
+    },
+    "connectedSourceCorrections20261211_1532": {
+      "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+      "sourceComplete": false,
+      "partial": {
+        "requirements": 82,
+        "architectureDecisions": 74,
+        "annexA": 76
       },
       "record": "implementation/checkpoint19_wp09_source_reconciliation.json"
     }
