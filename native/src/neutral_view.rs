@@ -968,11 +968,26 @@ fn image_bindings(snapshot:&Value,id:&str,native:&Value,grant:&media::Grant<'_>)
 fn real_array<const N:usize>(value:&Value)->Result<[f64;N]>{let row=value.as_array().filter(|row|row.len()==N).ok_or("E_TYPE: exact native coordinate extent")?;
     let mut result=[0.;N];for(index,value)in row.iter().enumerate(){result[index]=value.as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite native coordinate")?;}Ok(result)}
 
+fn media_animation_index(state:&Value,id:&str,requested:Option<u64>)->u64{
+    // A clip index belongs to this playable object, not the next mesh selected.
+    requested.or_else(||if state["media"]==id{state["animation"].as_u64()}else{None}).unwrap_or(0)
+}
+fn bind_media_clock(state:&mut Value,id:&str,info:&Value,seek:Option<u64>)->Result<()>{
+    let changed=state["media"]!=id||state["animation"]!=info["animation"]||
+        state["animationStart"]!=info["startSeconds"]||!state["mediaRange"].is_null();
+    if let Some(time)=seek.or_else(||changed.then_some(0)){
+        let next=state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: media generation")?;
+        state["tick"]=json!(time/50);state["timeMs"]=json!(time);state["mediaGeneration"]=json!(next);
+    }
+    state["media"]=json!(id);state["mediaRange"]=Value::Null;
+    state["animation"]=info["animation"].clone();state["animationStart"]=info["startSeconds"].clone();
+    Ok(())
+}
 fn media_info(s:&NativeSession,snapshot:&Value,id:&str,animation:Option<u64>,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<Value>{
     let card=card_for(snapshot,id,grant)?;let card_bytes=value_memory(&[&card])?;let _card=grant.hold(card_bytes)?;
     let held=held.checked_add(card_bytes).ok_or("E_LIMIT: media card retention")?;
     if is_mesh(snapshot,&card){
-        let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;let index=usize::try_from(animation.or_else(||s.view_state["animation"].as_u64()).unwrap_or(0))?;
+        let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;let index=usize::try_from(media_animation_index(&s.view_state,id,animation))?;
         let clips=asset.describe()["animation"]["clips"].as_array().ok_or("E_UNAVAILABLE: native animated mesh clips")?;
         let clip=clips.get(index).ok_or("E_RANGE: native animation clip")?;
         let seconds=clip["end"].as_f64().ok_or("E_TYPE: animation end")?-clip["start"].as_f64().ok_or("E_TYPE: animation start")?;
@@ -1338,16 +1353,11 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             let animation=q.get("animation").map(|v|v.as_u64().ok_or("E_TYPE: animation clip index")).transpose()?;
             let info=media_info(s,snapshot,id,animation,grant,held,c)?;
             if info["playable"]!=true{return Err("E_CAPABILITY: selected media is not playable".into());}
-            if state["media"]!=id||!state["mediaRange"].is_null(){state["tick"]=json!(0);state["timeMs"]=json!(0);state["mediaGeneration"]=json!(state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: media generation")?);}
-            state["mediaRange"]=Value::Null;
-            state["media"]=json!(id);state["playing"]=json!(q["playing"]!=false);
-            if !info["animation"].is_null(){state["animation"]=info["animation"].clone();state["animationStart"]=info["startSeconds"].clone();}
+            bind_media_clock(state,id,&info,None)?;state["playing"]=json!(q["playing"]!=false);
             state["mediaLoop"]=q.get("loop").cloned().unwrap_or(json!(info["medium"]=="animation"));Ok(info)},
         "mediaSeek"=>{let id=q["object"].as_str().or_else(||s.view_state["media"].as_str()).ok_or("E_TYPE: media object")?.to_owned();let info=media_info(s,snapshot,&id,None,grant,held,c)?;
             let time=q["milliseconds"].as_u64().ok_or("E_TYPE: media time")?;if time>=info["durationMs"].as_u64().ok_or("E_TYPE: duration")?{return Err("E_RANGE: media time".into());}
-            state["media"]=json!(id);state["tick"]=json!(time/50);state["timeMs"]=json!(time);
-            state["mediaRange"]=Value::Null;
-            state["mediaGeneration"]=json!(state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: media generation")?);Ok(state.clone())},
+            bind_media_clock(state,&id,&info,Some(time))?;Ok(state.clone())},
         "audio"=>media::audio_in(grant,snapshot,q,c),
         "viewOperation"=>{let id=q["object"].as_str().ok_or("E_TYPE: operation object")?;let card=card_for(snapshot,id,grant)?;let _card=grant.hold(value_memory(&[&card])?)?;
             let name=q["action"].as_str().ok_or("E_TYPE: action name")?;
@@ -1363,5 +1373,35 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             }
             Ok(json!({"operationRequest":{"method":"nativeInvoke","operation":binding["operation"],"inputs":binding["binding"]["inputs"],"expected":snapshot["revision"]},"declaration":binding["declaration"]}))},
         _=>Err("E_OPERATION: native view method".into()),
+    }
+}
+
+#[cfg(test)]
+mod presentation_clip_clock_contract {
+    use super::*;
+    #[test]
+    fn exact_mesh_selection_carries_only_the_selected_clips_clock() -> Result<()> {
+        let first=json!({"animation":3,"startSeconds":1.25});
+        let second=json!({"animation":1,"startSeconds":10.75});
+        let only=json!({"animation":0,"startSeconds":2.5});
+        let mut state=json!({"media":"first","mediaRange":null,"animation":3,
+            "animationStart":1.25,"tick":62,"timeMs":3125,"mediaGeneration":7});
+        assert_eq!(media_animation_index(&state,"first",None),3);
+        assert_eq!(media_animation_index(&state,"second",None),0);
+        assert_eq!(media_animation_index(&state,"first",Some(1)),1);
+        bind_media_clock(&mut state,"first",&first,None)?;
+        assert_eq!(state["timeMs"],3125);assert_eq!(state["mediaGeneration"],7);
+        bind_media_clock(&mut state,"first",&second,None)?;
+        assert_eq!(state["timeMs"],0);assert_eq!(state["tick"],0);
+        assert_eq!(state["animation"],1);assert_eq!(state["animationStart"],10.75);
+        assert_eq!(state["mediaGeneration"],8);
+        bind_media_clock(&mut state,"second",&only,Some(313))?;
+        assert_eq!(state["media"],"second");assert_eq!(state["timeMs"],313);
+        assert_eq!(state["tick"],6);assert_eq!(state["animation"],0);
+        assert_eq!(state["animationStart"],2.5);assert_eq!(state["mediaGeneration"],9);
+        bind_media_clock(&mut state,"audio",&json!({"medium":"audio"}),None)?;
+        assert!(state["animation"].is_null());assert!(state["animationStart"].is_null());
+        assert_eq!(state["mediaGeneration"],10);
+        Ok(())
     }
 }
