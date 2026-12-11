@@ -137,19 +137,64 @@ impl NativeSession{
             return Err("E_REBASE_REQUIRED: durable collection source/host authority differs from the opening scope".into());
         }Ok(body)
     }
+    fn restore_research_collection_scope(&self,configuration:&mut Value,run:&Value,id:&str,b:&mut Budget<'_>)->Result<()> {
+        // Only the signed existing collection run can select a retained
+        // dynamic roster; current UI state and the latest research run cannot.
+        if run["authorization"]["body"]["approvedResearchRun"].is_null(){return Ok(());}
+        let body=verify(&run["authorization"],self.source.namespace(),"native-collection-authority",&self.trust,b)?;
+        let research=operative::field(&body,"approvedResearchRun")?;
+        if body["schema"]!="asterion.native-collection/1"||body["run"]!=id||body["scope"]!=run["scope"]||
+            body["producer"]!=self.source.namespace()||body["producerRevision"]!=self.source.revision()||
+            !configuration["approvedResearch"].is_null()||body["approvedResearch"]["run"]!=research||
+            !body["approvedResearchProof"].is_object(){
+            return Err("E_AUTHORITY: signed collection does not reopen the exact admitted research roster".into());
+        }
+        configuration["approvedResearchRun"]=json!(research);
+        configuration["approvedResearch"]=json!({"body":body["approvedResearch"],"proof":body["approvedResearchProof"]});
+        // Existing explicitly refreshed opening rights may supersede this
+        // snapshot only through the ordinary exact-queue renewal verifier.
+        if configuration["researchConstructionRenewal"].is_null(){
+            configuration["researchConstructionRenewal"]=body["initialResearchRenewal"].clone();
+        }
+        Ok(())
+    }
     pub(super) fn collection(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"run"|"identity"|"after"|"limit"|"worker"|"keys"|"budget"|"expected"|"consumerRevision"|"task"|"proof"|"receipt"))){
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"run"|"identity"|"after"|"limit"|"worker"|"keys"|"budget"|"expected"|"consumerRevision"|"task"|"proof"|"receipt"|"researchRun"))){
             return Err("E_PERMISSION: native collection selects granted work, never host paths, keys, corpus endpoints or canonical facts".into());
         }
-        let configuration=self.collection_configuration()?;let policy:Policy=serde_json::from_value(configuration["schedulerPolicy"].clone())?;
+        let mut configuration=self.collection_configuration()?;let policy:Policy=serde_json::from_value(configuration["schedulerPolicy"].clone())?;
         let _journal_memory=self.reserve_external(8<<20)?;
         let mut journal=Journal::open(operative::field(&configuration,"journal")?,policy.clone(),true,b)?;journal.collection_schema(b)?;
         let operation=operative::field(q,"operation")?;
+        if q.get("researchRun").is_some()&&operation!="start"{
+            return Err("E_PERMISSION: a research run selects the frozen roster at collection start only".into());
+        }
         if operation=="handoffEvidence"{return self.collection_handoff(&configuration,&mut journal,q,b,&cancel);}
         if operation=="handoffTargets"{return self.collection_handoff_targets(&configuration,&mut journal,q,b);}
         let id=operative::field(q,"run")?;
-        let mut run=if operation=="start"{
-            let scope=self.collection_scope(&configuration)?;let(taxonomy,_memory)=self.collection_taxonomy(&configuration,configuration["taxonomy"]["revision"].as_str(),false,b)?;
+        let selected_research=if q.get("researchRun").is_some(){Some(operative::field(q,"researchRun")?)}else{None};
+        let existing=if selected_research.is_some(){journal.collection_existing_run(id,b)?}else{None};
+        let mut run=if let Some(existing)=existing{
+            self.restore_research_collection_scope(&mut configuration,&existing,id,b)?;
+            if configuration["approvedResearchRun"].as_str()!=selected_research{
+                return Err("E_CONFLICT: collection identity already names another authorized research roster".into());
+            }
+            existing
+        }else if operation=="start"{
+            if let Some(selected)=selected_research{
+                if !configuration["approvedResearch"].is_null(){
+                    return Err("E_PERMISSION: an opening-pinned roster cannot be replaced by a selected research run".into());
+                }
+                let(queue,renewal)=self.retained_research_collection_envelopes(selected,b)?;
+                configuration["approvedResearchRun"]=json!(selected);configuration["approvedResearch"]=queue;
+                if configuration["researchConstructionRenewal"].is_null(){configuration["researchConstructionRenewal"]=renewal;}
+            }
+            let scope=self.collection_scope(&configuration)?;
+            let pin=if selected_research.is_some(){None}else{configuration["taxonomy"]["revision"].as_str()};
+            let(taxonomy,_memory)=self.collection_taxonomy(&configuration,pin,false,b)?;
+            if selected_research.is_some()&&configuration["taxonomy"]["revision"]!=taxonomy.source.revision(){
+                return Err("E_REBASE_REQUIRED: authorize the actual current K07 revision separately before preparing this roster".into());
+            }
             let operation=Self::collection_profile_operation(&taxonomy,operative::field(&configuration["taxonomy"],"object")?,"taxonomy.collection-page",b)?;
             let approved=if let Some(queue)=configuration.get("approvedResearch").filter(|v|!v.is_null()){
                 let body=verify(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
@@ -159,15 +204,25 @@ impl NativeSession{
                     return Err("E_PERMISSION: approved collection subset must bind exact E09 and current K07 authority".into());
                 }
                 let ids=body["identities"].as_array().filter(|v|v.len()as u64<=policy.max_tasks&&v.len()<=4096).ok_or("E_RESOURCE: approved roster extent")?;
+                if selected_research.is_some()&&ids.is_empty(){return Err("E_UNAVAILABLE: no approved Character in this research run".into());}
                 let mut unique=BTreeSet::new();for id in ids{let id=id.as_str().ok_or("E_IDENTITY: approved CH")?;if !unique.insert(id){return Err("E_IDENTITY: duplicate approved CH".into());}}
                 body
             }else{Value::Null};
-            let body=json!({"schema":"asterion.native-collection/1","run":id,"scope":scope,"producer":self.source.namespace(),"producerRevision":self.source.revision(),
+            let mut body=json!({"schema":"asterion.native-collection/1","run":id,"scope":scope,"producer":self.source.namespace(),"producerRevision":self.source.revision(),
                 "taxonomy":configuration["taxonomy"],"pageOperation":operation,"approvedResearch":approved,
                 "canonicalIdentityAuthority":"actual-K07","claimsCanonicalCompleteness":false});
+            if let Some(selected)=selected_research{
+                body["approvedResearchRun"]=json!(selected);
+                body["approvedResearchProof"]=configuration["approvedResearch"]["proof"].clone();
+                body["initialResearchRenewal"]=configuration["researchConstructionRenewal"].clone();
+            }
             let authorization=sign(self.signing.as_ref().ok_or("E_AUTHORITY: native collection journal owner")?,"native-collection-authority",&body,b)?;
             journal.collection_start(id,&scope,&authorization,b)?
-        }else{journal.collection_run(id,b)?};
+        }else{
+            let run=journal.collection_run(id,b)?;
+            self.restore_research_collection_scope(&mut configuration,&run,id,b)?;
+            run
+        };
         let authority=self.collection_authorize(&configuration,&run,b)?;
         match operation{
             "start"|"inspect"=>{},
@@ -200,6 +255,7 @@ impl NativeSession{
         }else{false};
         let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"status":run["status"],"enumerated":run["enumerated"],"entries":run["entries"],"expected":run["expected"],
             "counts":journal.collection_counts(id,b)?,"taxonomy":{"namespace":configuration["taxonomy"]["namespace"],"revision":configuration["taxonomy"]["revision"]},
+            "approvedResearchRun":authority["approvedResearchRun"],
             "populationComplete":population_complete&&authority["approvedResearch"].is_null(),"approvedSubsetComplete":population_complete&&!authority["approvedResearch"].is_null(),"sweepRevision":run["sweepRevision"],"census":census,"completionRequires":"independent native admission, current canonical census, and an exact final indexed canonical-fact/association sweep","corpusAccess":"only actual owner-granted original/native evidence; missing Nexus collection interfaces remain pending"});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }

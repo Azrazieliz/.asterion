@@ -63,14 +63,32 @@ public final class NativeCollection {
                 value.has("producerRevision")&&!revision.equals(value.optString("producerRevision")))throw new IOException("E_INTEGRITY: actual native collection response scope changed");
         return value;
     }
+    enum Completion { NONE, APPROVED_SUBSET, POPULATION }
+    static Completion completion(JSONObject exactNativeResult){
+        if(exactNativeResult==null)return Completion.NONE;
+        boolean whole=exactNativeResult.optBoolean("populationComplete"),subset=exactNativeResult.optBoolean("approvedSubsetComplete");
+        if(whole==subset)return Completion.NONE; // neither, or a contradictory report
+        return whole?Completion.POPULATION:Completion.APPROVED_SUBSET;
+    }
+    static String completionReason(Completion result){
+        if(result==Completion.APPROVED_SUBSET)
+            return "The owner-approved roster passed its exact independent and current canonical association checks.";
+        return "The current population passed its exact independent and canonical association checks.";
+    }
     /** Called only after an actual native start/inspection, never with a
      * generated path, owner key, policy, evidence list or publication grant. */
     public static void schedule(Context context,String namespace,String revision,String run)throws Exception{
+        scheduleIfIncomplete(context,namespace,revision,run);
+    }
+    static boolean scheduleIfIncomplete(Context context,String namespace,String revision,String run)throws Exception{
         identifier(run);Host owner=host(context);Plan plan=owner.collectionPlan(namespace,revision,run);
         if(plan==null)throw new IOException("E_PERMISSION: no background authority for this exact native collection");
         try(NativePackage file=owner.openCollection(plan,namespace,revision,run)){
             JSONObject actual=request(file,revision,run,"inspect",null);
-            if(!namespace.equals(actual.optString("producer"))||!"active".equals(actual.optString("status")))
+            if(!namespace.equals(actual.optString("producer")))
+                throw new IOException("E_AUTHORITY: background collection producer changed");
+            if(completion(actual)!=Completion.NONE)return false;
+            if(!"active".equals(actual.optString("status")))
                 throw new IOException("E_STATE: only this already active, exact-owner collection can continue in the background");
         }
         JobScheduler scheduler=(JobScheduler)context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
@@ -85,6 +103,7 @@ public final class NativeCollection {
             .setPersisted(true).setRequiresBatteryNotLow(true).setRequiresCharging(plan.requiresCharging)
             .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build();
         if(scheduler.schedule(job)!=JobScheduler.RESULT_SUCCESS)throw new IOException("E_RESOURCE: Android did not admit the collection continuation");
+        return true;
     }
     /** One bounded activation. Every original, canonical page, candidate and
      * publication is inspected by the native coordinator, never by UI labels.
@@ -92,7 +111,8 @@ public final class NativeCollection {
     public static Slice advance(NativePackage file,String revision,String run,int maximumSteps,long maximumMillis,AtomicBoolean stopped,Observer observer)throws Exception{
         if(maximumSteps<4||maximumSteps>1024||maximumMillis<1||maximumMillis>480000)throw new IOException("E_RESOURCE: bounded collection activation");
         long start=android.os.SystemClock.elapsedRealtime();int calls=0;JSONObject latest=request(file,revision,run,"inspect",null);calls++;observer.state(latest);
-        if(latest.optBoolean("populationComplete"))return new Slice(false,true,"The current population passed its exact canonical association sweep.",latest);
+        Completion existing=completion(latest);
+        if(existing!=Completion.NONE)return new Slice(false,true,completionReason(existing),latest);
         if(!"active".equals(latest.optString("status")))return new Slice(false,false,"The collection is "+latest.optString("status")+".",latest);
         boolean recovered=false,enumerated=latest.optBoolean("enumerated"),drained=false;Object after=JSONObject.NULL;
         while(!stopped.get()&&calls<maximumSteps&&android.os.SystemClock.elapsedRealtime()-start<maximumMillis){
@@ -112,9 +132,10 @@ public final class NativeCollection {
                 drained=true;continue;
             }
             latest=request(file,revision,run,"sweep",null);calls++;observer.state(latest);
-            if(latest.optBoolean("populationComplete"))return new Slice(false,true,"Every current entry has its actual independent completeness witness and exact native association.",latest);
+            Completion result=completion(latest);
+            if(result!=Completion.NONE)return new Slice(false,true,completionReason(result),latest);
             JSONObject sweep=latest.optJSONObject("sweep");if(sweep!=null&&sweep.optBoolean("traversed")&&sweep.optBoolean("current"))
-                return new Slice(false,false,"The population remains incomplete; inspect the actual missing, uncertain, rejected or unavailable entries.",latest);
+                return new Slice(false,false,"This collection remains incomplete; inspect the actual missing, uncertain, rejected or unavailable entries.",latest);
         }
         return new Slice(!stopped.get(),false,stopped.get()?"Stopped at the last durable native boundary.":"The bounded activation ended; remaining work is preserved.",latest);
     }

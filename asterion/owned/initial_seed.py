@@ -163,3 +163,66 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
                      "uncertainty": native.get("uncertainty", [])}
     return stage_authored_initial_seed(item, candidate, materializer, maximum_signed_bytes=maximum_signed_bytes,
                                        open_options=open_options, budget=budget, phase_grants=phase_grants)
+
+INITIAL_SEED_ORDER = tuple(f"K{i:02}" for i in range(1, 8)) + tuple(f"E{i:02}" for i in range(1, 10))
+
+
+def _independent_initial_targets(plans):
+    """Check that the complete roster cannot overwrite or borrow a seed file."""
+    if not isinstance(plans, dict) or set(plans) != set(INITIAL_SEED_ORDER):
+        fail("The first-generation roster requires one independent path for every existing derivative")
+    owners, paths = set(), set()
+    destinations = {plans[profile][2] for profile in INITIAL_SEED_ORDER}
+    if len(destinations) != len(INITIAL_SEED_ORDER):
+        fail("The first-generation roster cannot share a publication target")
+    for profile in INITIAL_SEED_ORDER:
+        item, target, _ = plans[profile]
+        if (type(item) is not WorkItem or item.derivative != profile or not isinstance(item.authority, str)
+                or not item.authority or item.authority in owners
+                or target in paths or target in destinations or target.exists() or target.is_symlink()):
+            fail("First-generation derivatives require distinct immutable owner and fresh private target identities")
+        owners.add(item.authority)
+        paths.add(target)
+    return INITIAL_SEED_ORDER
+
+
+def prepare_initial_owned_roster(plans, *, budget, phase_grants):
+    """Stage all sixteen privately in bootstrap order under one explicit grant.
+
+    This call does not fit, evaluate, publish or enable any file. Starting the
+    Creator for automated work still requires independent operational evidence.
+    If materialization is interrupted, already staged bytes are not silently
+    overwritten; reopen those exact private files or select a fresh explicit
+    private roster.
+    """
+    if not {"private_fixture_construction", "product_execution", "independent_evaluation"} <= set(phase_grants):
+        raise OwnedFault("execution_not_authorized", "Private initial seed roster requires separate authorization")
+    if not isinstance(plans, dict) or set(plans) != set(INITIAL_SEED_ORDER):
+        fail("The first-generation roster requires all sixteen existing derivative authoring plans")
+    from ..knowledge_providers import AcquiredModelResolver, FileEvidenceResolver
+
+    fields = {"item", "evidence", "materializer", "resolver", "maximum_signed_bytes", "open_options"}
+    checked = {}
+    for profile in INITIAL_SEED_ORDER:
+        budget.charge(work=1)
+        plan = plans[profile]
+        expected = fields if profile.startswith("K") else fields | {"model_registry", "acquired_model"}
+        if not isinstance(plan, dict) or set(plan) != expected or type(plan["evidence"]) is not FileEvidenceResolver:
+            fail("The roster requires exact per-derivative recognized authoring, evidence and output plans")
+        if profile.startswith("E") and (type(plan["model_registry"]) is not AcquiredModelResolver or
+                                          not isinstance(plan["acquired_model"], dict)):
+            fail("Every initial executable needs its actual acquired owned registry selector")
+        writer = plan["materializer"]
+        item = plan["item"]
+        _validate_scope(item, writer, plan["maximum_signed_bytes"], plan["open_options"], phase_grants)
+        target = Path(writer.publication["stagingPath"])
+        if target.is_symlink() or not writer.publication.get("path"):
+            fail("The direct seed writer requires an ordinary private staging and distinct publication target")
+        checked[profile] = item, target.resolve(), Path(writer.publication["path"]).resolve()
+
+    packages = {}
+    for profile in _independent_initial_targets(checked):
+        budget.charge(work=1)
+        plan = dict(plans[profile])
+        packages[profile] = prepare_initial_owned_seed(**plan, budget=budget, phase_grants=phase_grants)
+    return packages

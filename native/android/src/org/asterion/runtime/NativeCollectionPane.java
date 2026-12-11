@@ -68,7 +68,8 @@ final class NativeCollectionPane implements Closeable {
         void postError(Exception error){view.post(()->{if(live())failure.accept(error);});}
         void update(JSONObject value){
             latest=value;if(!live())return;
-            StringBuilder message=new StringBuilder(value.optBoolean("populationComplete")?"The current population passed its exact independent and canonical association checks.":"Collection work remains incomplete.");
+            NativeCollection.Completion completion=NativeCollection.completion(value);
+            StringBuilder message=new StringBuilder(completion==NativeCollection.Completion.NONE?"Collection work remains incomplete.":NativeCollection.completionReason(completion));
             if(value.has("entries"))message.append("\n").append(value.optLong("entries")).append(" canonical entries enumerated");
             if(value.has("expected")&&!value.isNull("expected"))message.append(" of ").append(value.optLong("expected"));
             JSONObject counts=value.optJSONObject("counts");if(counts!=null)for(java.util.Iterator<String> keys=counts.keys();keys.hasNext();){String key=keys.next();long count=counts.optLong(key);if(count>0)message.append("\n").append(count).append(" ").append(key.replace('_',' '));}
@@ -77,7 +78,7 @@ final class NativeCollectionPane implements Closeable {
             updateControls();
         }
         boolean ended(){
-            return "cancelled".equals(latest.optString("status"))||latest.optBoolean("populationComplete");
+            return "cancelled".equals(latest.optString("status"))||NativeCollection.completion(latest)!=NativeCollection.Completion.NONE;
         }
         void updateControls(){
             if(!live())return;
@@ -133,17 +134,19 @@ final class NativeCollectionPane implements Closeable {
             worker.execute(()->{
                 try{
                     final JSONObject next;
-                    boolean backgroundMode="background".equals(mode);
-                    if(backgroundMode){
+                    final boolean scheduled;
+                    if("background".equals(mode)){
                         JSONObject actual=request("inspect",null);
-                        next="paused".equals(actual.optString("status"))?request("resume",null):actual;
-                        if(!"cancelled".equals(next.optString("status"))&&!next.optBoolean("populationComplete"))
-                            NativeCollection.schedule(view.getContext(),namespace,revision,run);
-                    }else next=request(mode,null);
+                        if(NativeCollection.completion(actual)==NativeCollection.Completion.NONE&&"paused".equals(actual.optString("status")))
+                            actual=request("resume",null);
+                        boolean incomplete=NativeCollection.completion(actual)==NativeCollection.Completion.NONE&&"active".equals(actual.optString("status"));
+                        scheduled=incomplete&&NativeCollection.scheduleIfIncomplete(view.getContext(),namespace,revision,run);
+                        next=incomplete&&!scheduled?request("inspect",null):actual;
+                    }else{next=request(mode,null);scheduled=false;}
                     view.post(()->{
                         if(!live())return;
                         changingMode=false;update(next);
-                        if(backgroundMode&&!ended())detail.setText("Android has accepted the bounded background continuation. Original-source grants and independent review remain required at each native stage.");
+                        if(scheduled&&!ended())detail.setText("Android has accepted the bounded background continuation. Original-source grants and independent review remain required at each native stage.");
                     });
                 }catch(Exception error){view.post(()->{
                     if(!live())return;

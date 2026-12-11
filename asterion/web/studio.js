@@ -315,6 +315,11 @@ async function rasterCorrection(card,item,capability,box,expanded){
   producer.setAttribute("aria-label","Enrolled correction producer");
   for(const [index,choice] of capability.choices.entries()){const option=el("option",choice.title||"Image producer");option.value=String(index);producer.append(option);}
   instruction.placeholder="Precise change to the selected region";instruction.setAttribute("aria-label","Requested correction");
+  const alphaLabel=el("label"),preserveTransparency=el("input");
+  preserveTransparency.type="checkbox";preserveTransparency.checked=true;
+  alphaLabel.append(preserveTransparency,document.createTextNode(" Keep original transparency"));
+  const alphaSupported=()=>capability.choices[Number(producer.value)]?.supportsPreserveSourceAlpha===true;
+  producer.onchange=()=>{alphaLabel.hidden=!alphaSupported();};producer.onchange();
   const coordinates=el("div",null,"view-controls"),axis=(label,extent)=>{
     const row=el("label",label),input=el("input");input.type="number";input.min=0;input.max=extent-1;input.step=1;
     row.append(input);coordinates.append(row);return input;
@@ -345,7 +350,8 @@ async function rasterCorrection(card,item,capability,box,expanded){
     if(!point||!requested||!choice){note.textContent="Select a valid image column and row, then specify the change.";return;}
     busy=true;refresh();
     try{const result=await rpc("nativeResultCorrection",{...pin,operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
-      point,radius:radiusPixels,instruction:requested}),receipt=result.correction;
+      point,radius:radiusPixels,instruction:requested,
+      ...(choice.supportsPreserveSourceAlpha===true?{preserveSourceAlpha:preserveTransparency.checked}:{})}),receipt=result.correction;
       if(receipt?.source!==card.id||receipt.resource!==resource||receipt.point?.length!==2||
          receipt.point[0]!==point[0]||receipt.point[1]!==point[1]||receipt.radius!==radiusPixels||receipt.canonicalPublication!==false)
         throw Error("The returned native correction does not bind the selected source and region.");
@@ -357,7 +363,7 @@ async function rasterCorrection(card,item,capability,box,expanded){
     }catch(problem){busy=false;refresh();error(problem);}
   },"primary");
   const refresh=()=>{
-    for(const node of [apply,column,row,center,radius,producer,instruction])node.disabled=!ready||busy;
+    for(const node of [apply,column,row,center,radius,producer,instruction,preserveTransparency])node.disabled=!ready||busy;
     update();
   };
   image.onload=()=>{ready=image.naturalWidth===width&&image.naturalHeight===height;
@@ -367,7 +373,7 @@ async function rasterCorrection(card,item,capability,box,expanded){
   image.onerror=()=>{ready=false;note.textContent="The retained source image could not be read.";refresh();};
   const controls=el("div",null,"actions");controls.append(apply,button("Close",()=>{if(!busy)close();}));
   dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});
-  panel.append(el("h2","Localized raster correction"),stage,note,coordinates,producer,radius,amount,instruction,
+  panel.append(el("h2","Localized raster correction"),stage,note,coordinates,producer,radius,amount,instruction,alphaLabel,
     el("p","The original result remains unchanged. Native protection applies to decoded samples outside the selected region, not an asserted structural identity guarantee.","caption"),controls);
   dialog.append(panel);document.body.append(dialog);refresh();image.src=mediaURL(item,card);dialog.showModal();
 }

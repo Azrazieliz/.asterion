@@ -515,7 +515,7 @@ mod bmp_conditioning;
 pub(crate) use bmp_conditioning::{decode_bmp_managed_projection,decode_bmp_exact_tile,slice_dimensions as bmp_slice_dimensions};
 #[path="owned_tiff_conditioning.rs"]
 pub(crate) mod tiff_conditioning;
-pub(crate) use tiff_conditioning::{decode_tiff_projection,decode_tiff_exact_tile,visit_ordered_tiff_codes};
+pub(crate) use tiff_conditioning::{decode_tiff_projection,decode_tiff_exact_tile,probe_tiff_extent,visit_ordered_tiff_codes};
 #[path="owned_video_animation_window.rs"]
 mod animation_window;
 #[path="owned_video_packet_window.rs"]

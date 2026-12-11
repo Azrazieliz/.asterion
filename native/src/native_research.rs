@@ -52,6 +52,20 @@ fn validate_research_action(s:&Value,action:&Value)->Result<()>{
     }
     Ok(())
 }
+fn admitted_collection_envelopes(s:&Value,id:&str,owner:&str,revision:&str,expected_scope:&str)->Result<(Value,Value)>{
+    if s["id"]!=id||s["owner"]!=owner||s["baseline"]!=revision||s["scope"]!=expected_scope||s["phase"]!="admitted"{
+        return Err("E_PERMISSION: an exact admitted research run is required for collection handoff".into());
+    }
+    if s["constructionQueueRenewalRequired"]==true{
+        return Err("E_PENDING: renew the reviewed original grants in the retained research run before handoff".into());
+    }
+    let queue=&s["admission"]["constructionQueue"];let body=&queue["body"];
+    if body["protocol"]!="asterion.research-approved-construction/1"||body["run"]!=id||body["producer"]!=owner||
+        body["revision"]!=revision||body["ownerAuthorized"]!=true||body["submission"]!=s["admission"]["submission"]||body["submission"].as_str().is_none(){
+        return Err("E_AUTHORITY: retained construction queue differs from its admitted owner submission".into());
+    }
+    Ok((queue.clone(),s["admission"]["constructionGrantRenewal"].clone()))
+}
 fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"producer":s["owner"],"producerRevision":s["baseline"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
@@ -95,6 +109,18 @@ impl NativeSession{
             }
         }
         Ok(c.clone())
+    }
+    pub(super) fn retained_research_collection_envelopes(&self,id:&str,b:&mut Budget<'_>)->Result<(Value,Value)>{
+        if id=="research-preferences"||id.starts_with("research-population-"){
+            return Err("E_PERMISSION: only a specific admitted Series research run can be handed to collection".into());
+        }
+        let configuration=self.research_configuration()?;
+        if configuration["ownerSubmissionGrant"]!=true||configuration["canonicalAdmissionGrant"]!=true{
+            return Err("E_PERMISSION: current owner submission and canonical research admission grants required".into());
+        }
+        let checkpoint=Work::open(&configuration,id,false)?;
+        let saved=checkpoint.load(self.source.namespace(),&self.trust,b)?.ok_or("E_UNAVAILABLE: actual signed admitted research checkpoint")?;
+        admitted_collection_envelopes(&saved,id,self.source.namespace(),self.source.revision(),&scope(self,&configuration)?)
     }
     fn research_invoke_full(&self,which:&str,inputs:Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: E09 profile")?.object.to_string();
@@ -630,6 +656,20 @@ impl NativeSession{
 #[cfg(test)]
 mod future_research_effect_fixtures{
     use super::*;
+    #[test]fn collection_handoff_requires_the_exact_admitted_owner_queue(){
+        let mut state=json!({"id":"population-child-one","owner":"creator","baseline":"e09-pin","scope":"scope",
+            "phase":"admitted","admission":{"submission":"scope-of-owner-review","constructionQueue":{"body":{
+                "protocol":"asterion.research-approved-construction/1","run":"population-child-one","producer":"creator",
+                "revision":"e09-pin","submission":"scope-of-owner-review","ownerAuthorized":true},"proof":{"installed":"separately-verified"}}}});
+        let check=|s:&Value|admitted_collection_envelopes(s,"population-child-one","creator","e09-pin","scope");
+        assert!(check(&state).is_ok());
+        state["phase"]=json!("approved");assert!(check(&state).is_err());
+        state["phase"]=json!("admitted");state["constructionQueueRenewalRequired"]=json!(true);
+        assert!(check(&state).is_err());
+        state["constructionQueueRenewalRequired"]=json!(false);
+        state["admission"]["constructionQueue"]["body"]["submission"]=json!("other-selection");
+        assert!(check(&state).is_err());
+    }
     #[test]fn acquisition_requires_exact_retained_hit_and_locator(){
         let pin="ab".repeat(32);
         let state=json!({"discoveries":[{"pin":pin,"goal":"g","hits":[{"id":"h","locator":"original","sourceGroup":"work"}]}]});

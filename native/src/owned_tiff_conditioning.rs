@@ -3,7 +3,7 @@
 //! Explicitly refuse page/photometric/codec semantics that are not admitted.
 //! Selected-block decodes check the entire original hash and storage ranges;
 //! compressed syntax is observed only for blocks intersecting the footprint.
-use super::{ImageByteSource,ProjectionGrid,png_conditioning::{ExactPngTile,ScanlineProjection,oriented_xy},image_color::{ColorTransform,MAX_PROFILE}};
+use super::{ImageByteSource,ProjectionGrid,png_conditioning::{ExactPngTile,RasterExtent,ScanlineProjection,oriented_xy},image_color::{ColorTransform,MAX_PROFILE}};
 use crate::{owned_inference::Budget,Result};
 use flate2::{Decompress,FlushDecompress,Status};
 use sha2::{Digest,Sha256};
@@ -267,6 +267,11 @@ impl Decoder{
         if r.remaining()!=0{return Err("E_INTEGRITY: TIFF trailing storage block bytes".into());}Ok(())
     }
 }
+fn storage_range(s:&mut impl ImageByteSource,h:&Header,index:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,usize)>{
+    let start=h.d.item(s,h.offsets,index,b,c)?;
+    let bytes=h.d.item(s,h.counts,index,b,c)?;
+    Ok((start,Block::checked_end(start,bytes,s.len())?))
+}
 fn rows(s:&mut impl ImageByteSource,h:&Header,footprint:[std::ops::Range<usize>;2],b:&mut Budget,c:&AtomicBool,
     mut sink:impl FnMut(usize,usize,usize,&[Vec<u8>],&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
     let samples_per_plane=h.samples/h.planes;
@@ -294,8 +299,7 @@ fn rows(s:&mut impl ImageByteSource,h:&Header,footprint:[std::ops::Range<usize>;
                 // TIFF separate planes store every strip/tile of one sample
                 // before the next sample. Decode corresponding blocks together.
                 let index=add(mul(plane,plane_stride)?,i)?;
-                let offset=h.d.item(s,h.offsets,index,b,c)?;let size=h.d.item(s,h.counts,index,b,c)?;
-                let end=Block::checked_end(offset,size,s.len())?;
+                let(offset,end)=storage_range(s,h,index,b,c)?;
                 if intersects{active.push((Block::new(offset,end),Decoder::new(h.compression)));}
             }
             // Out-of-footprint strips/tiles still have checked original
@@ -314,6 +318,22 @@ fn rows(s:&mut impl ImageByteSource,h:&Header,footprint:[std::ops::Range<usize>;
 }
 fn digest(s:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<String>{let mut sha=Sha256::new();let mut buf=[0;8192];let mut at=0;
     while at<s.len(){let n=(s.len()-at).min(buf.len());read(s,at,&mut buf[..n],b,c)?;sha.update(&buf[..n]);at+=n;}Ok(format!("{:x}",sha.finalize()))}
+/// Source presentation and storage authority only. This verifies the
+/// complete immutable original and every strip/tile range without treating
+/// unselected compressed bytes as observed pixels.
+pub(crate) fn probe_tiff_extent(s:&mut impl ImageByteSource,max:usize,b:&mut Budget,c:&AtomicBool)->Result<RasterExtent>{
+    b.with_live_scope(|b|{
+        b.reserve(SCRATCH)?;
+        let h=Header::parse(s,max,b,c)?;
+        let blocks=mul(mul(h.across,h.down)?,h.planes)?;
+        for index in 0..blocks{let _=storage_range(s,&h,index,b,c)?;}
+        let [w,height]=h.display();
+        Ok(RasterExtent{extent:[u32::try_from(w)?,u32::try_from(height)?],
+            depth:if h.photo==3||h.alpha==1{16}else{u8::try_from(h.bits)?},
+            digest:digest(s,b,c)?,srgb_intent:None,icc_present:h.icc,png_color:None,other_color_metadata:h.other_color})
+    })
+}
+
 /// Visit complete presentation rows directly for source strips or one tile
 /// across. Other layouts keep the authenticated exact tile path rather
 /// than retaining a complete tile band solely to sort presentation rows.
@@ -421,6 +441,9 @@ pub(crate) fn decode_tiff_exact_tile(s:&mut impl ImageByteSource,max:usize,origi
         raw.extend([1,10,20,1,30]);
         let hash=format!("{:x}",Sha256::digest(&raw));
         let mut b=Budget::new(4<<20,1_000_000);
+        let extent=probe_tiff_extent(&mut SliceSource(&raw),4,&mut b,&cancel)?;
+        assert_eq!(extent.extent,[2,2]);assert_eq!(extent.digest,hash);
+        assert_eq!(b.live_bytes,0);
         let tile=decode_tiff_exact_tile(&mut SliceSource(&raw),4,[1,0],[2,2],&mut b,&cancel)?;
         assert_eq!(tile.pixels,vec![[2570,2570,2570,65535],[2570,2570,2570,65535],
             [5140,5140,5140,65535],[5140,5140,5140,65535]]);
@@ -433,6 +456,7 @@ pub(crate) fn decode_tiff_exact_tile(s:&mut impl ImageByteSource,max:usize,origi
         assert_eq!(b.live_bytes,0);
         // Even an unseen strip cannot point beyond the original's EOF.
         raw[(count_table+4)as usize..(count_table+8)as usize].copy_from_slice(&3u32.to_le_bytes());
+        assert!(probe_tiff_extent(&mut SliceSource(&raw),4,&mut b,&cancel).is_err());
         assert!(decode_tiff_exact_tile(&mut SliceSource(&raw),4,[1,0],[1,2],&mut b,&cancel).is_err());
         assert_eq!(b.live_bytes,0);
         Ok(())

@@ -25,6 +25,7 @@ final class NativeResearchPane implements AutoCloseable {
     private final ExecutorService worker;
     private final Consumer<Exception> failure;
     private final ResearchRunPointers pointers;
+    private Consumer<JSONObject> openApprovedCollection;
     private NativeResearchPopulationPane population;
     private final ArrayList<AlertDialog> reviewDialogs=new ArrayList<>();
     private AlertDialog dialog,launch;
@@ -43,6 +44,7 @@ final class NativeResearchPane implements AutoCloseable {
         this.view=view;this.file=file;this.worker=worker;this.failure=failure;
         pointers=new ResearchRunPointers(view.getContext());
     }
+    void bindApprovedCollection(Consumer<JSONObject> next){openApprovedCollection=next;}
     private Context context(){return view.getContext();}
     private LinearLayout column(){LinearLayout layout=new LinearLayout(context());layout.setOrientation(1);return layout;}
     private TextView text(LinearLayout layout,String value){TextView t=new TextView(context());t.setText(value);t.setTextIsSelectable(true);layout.addView(t);return t;}
@@ -295,6 +297,11 @@ final class NativeResearchPane implements AutoCloseable {
         }else if("admitted".equals(phase)||"complete".equals(phase)){
             text(body,"Admission: "+state.opt("admission"));
             if(state.optBoolean("constructionQueueRenewalRequired"))action("Renew original construction grants",()->send("advance",null));
+            else if("admitted".equals(phase)&&openApprovedCollection!=null&&
+                rows(obj(obj(obj(state,"admission"),"constructionQueue"),"body"),"identities").length()>0)
+                action("Prepare approved Character collection",()->confirm("Prepare approved collection",
+                    "Open only this finalized roster using the separate current construction and canonical collection grants. This does not start construction or publication.",
+                    this::prepareApprovedCollection));
         }else if("approved".equals(phase)||"admitting".equals(phase)){
             text(body,"Signed owner selection retained. Canonical admission is a separate authorized operation.");
             if(scope!=null&&scope.optBoolean("canonicalAdmission"))action("Continue canonical admission",()->send("admit",null));
@@ -305,6 +312,24 @@ final class NativeResearchPane implements AutoCloseable {
             if(!"submitted".equals(phase))action("Cancel research",()->confirm("Cancel research","Keep the durable history; cancel this unsubmitted investigation.",()->send("cancel",null)));
         }
         action("Refresh",()->send("inspect",null));
+    }
+    private void prepareApprovedCollection(){
+        if(closed||busy||dialog==null||scope==null||state==null||!"admitted".equals(state.optString("phase"))||openApprovedCollection==null)return;
+        final JSONObject checkpoint=state;final AlertDialog active=dialog;
+        final String research=checkpoint.optString("run"),revision=scope.optString("revision"),namespace=scope.optString("namespace");
+        if(!ResearchRunPointers.validRun(research)||!matchesReport(checkpoint,scope))return;
+        busy=true;render();
+        worker.execute(()->{
+            try{
+                JSONObject identity=new JSONObject().put("namespace",namespace).put("revision",revision).put("researchRun",research);
+                String collection="approved-"+NexusCorpusClient.sha256(identity).substring(0,40);
+                JSONObject actual=NativeCollection.request(file,revision,collection,"start",new JSONObject().put("researchRun",research));
+                if(!namespace.equals(actual.optString("producer"))||!research.equals(actual.optString("approvedResearchRun")))
+                    throw new IOException("E_INTEGRITY: prepared collection does not match the reviewed research run");
+                view.post(()->{busy=false;if(closed||dialog!=active||!active.isShowing()||state!=checkpoint)return;
+                    active.dismiss();openApprovedCollection.accept(actual);});
+            }catch(Exception e){view.post(()->{busy=false;if(closed||dialog!=active||!active.isShowing())return;error(e);render();});}
+        });
     }
     private void chooseRosterPage(JSONArray candidates,int page){
         int pages=(candidates.length()+7)/8;ArrayList<String> labels=new ArrayList<>();

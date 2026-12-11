@@ -60,6 +60,75 @@ fn complete_active_contact(geometry:&Value,inputs:&Value,source:&Value,id:&str,b
     }
     Ok(cursor==1.)
 }
+/// Solve the actual virtual-work rows at every state of one directed
+/// trajectory cell. Each interval elimination stage must have an original
+/// signed pivot separated from zero. Row exchanges change only equation
+/// ordering and never swap the contact identities of the load columns.
+fn coupled_normal_pivots(matrix:&mut [Range],loads:&mut [Range],grants:&[Reaction<'_>],
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let n=grants.len();
+    let mut pivot_rows=0usize;
+    for k in 0..n{
+        let floor=grants[k].pivot_floor;
+        let mut selected=None;let mut best=0f64;
+        for row in k..n{
+            b.charge(32,c)?;
+            let p=matrix[row*n+k];
+            if !p.defined{continue;}
+            let minimum=if p.low>=floor{p.low}else if p.high<= -floor{-p.high}else{0.};
+            if minimum>best{selected=Some(row);best=minimum;}
+        }
+        let Some(row)=selected else{return Ok(false);};
+        if row!=k{
+            b.charge(u64::try_from(n)?.checked_mul(16).ok_or("E_LIMIT: actual mixed pivot exchange")?,c)?;
+            for col in k..n{matrix.swap(row*n+col,k*n+col);}
+            loads.swap(row,k);
+        }
+        let diag=matrix[k*n+k];let head=loads[k];
+        for row in k+1..n{
+            b.charge(64,c)?;
+            let mult=matrix[row*n+k].div(diag);
+            if !mult.defined{return Ok(false);}
+            // Elimination is an exact change of equations for each
+            // represented state, even though its interval implementation
+            // conservatively loses dependency between separate entries.
+            matrix[row*n+k]=Range::exact(0.);
+            for col in k+1..n{
+                b.charge(64,c)?;
+                let reduced=matrix[row*n+col].sub(mult.mul(matrix[k*n+col]));
+                if !reduced.defined{return Ok(false);}
+                matrix[row*n+col]=reduced;
+            }
+            loads[row]=loads[row].sub(mult.mul(head));
+            if !loads[row].defined{return Ok(false);}
+        }
+        pivot_rows+=1;
+    }
+    for k in (0..pivot_rows).rev(){
+        b.charge(48,c)?;
+        let mut rhs=loads[k];
+        for col in k+1..n{
+            b.charge(48,c)?;
+            rhs=rhs.sub(matrix[k*n+col].mul(loads[col]));
+        }
+        let load=rhs.div(matrix[k*n+k]);
+        if !load.defined||load.low<0.||load.high>grants[k].maximum{return Ok(false);}
+        loads[k]=load;
+    }
+    Ok(true)
+}
+/// Independent mixed normals may share the existing physical finite-window
+/// solver, but only under a separately signed complete observation contract.
+pub(super) fn finite_window_policy(program:&Value)->Result<Option<&Value>>{
+    let policy=&program["forceSolve"]["independentViscousContinuousBalance"];
+    if policy["requireFiniteLoadSupportWindows"]!=true{return Ok(None);}
+    if policy["schema"]!="asterion.native-independent-mixed-viscous-continuous-balance/1"
+        ||!policy["activeUnilateralReactions"].is_array()||program.get("continuous").is_none()
+        ||optional(&program["continuous"],"forceBalance").is_some(){
+        return Err("E_SCOPE: finite mixed contact requires its own independent normal observation and swept geometry".into());
+    }
+    Ok(Some(policy))
+}
 impl Viscous{
     pub(super) fn read(inputs:&Value,program:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let Some(row)=optional(inputs,"viscousMetric")else{return Ok(None);};
@@ -167,14 +236,26 @@ impl Viscous{
         let force=optional(inputs,"forces").map(|v|v.as_array().filter(|v|v.len()==self.mass.len())
             .ok_or("E_BINDING: actual continuous mixed force extent")).transpose()?;
         let potential=optional(inputs,"potentialExpression");
+        let timed=finite_window_policy(program)?.map(|_|
+            super::collision::contact_windows(&program["collision"],inputs,b,c)).transpose()?;
         let equality=optional(policy,"activeEqualityReaction");
         let unilateral=optional(policy,"activeUnilateralReaction");
         let group=optional(policy,"activeUnilateralReactions").map(|v|v.as_array()
-            .filter(|v|v.len()>=2&&v.len()<=axes.len())
-            .ok_or("E_SCOPE: exact separately pivoted simultaneous mixed contact roster")).transpose()?;
+            .filter(|v|if timed.is_some(){!v.is_empty()&&v.len()<=constraints.len()}else{v.len()>=2&&v.len()<=axes.len()})
+            .ok_or("E_SCOPE: exact original mixed finite contact roster")).transpose()?;
+        if timed.as_ref().is_some_and(|windows|windows.is_empty()||group.is_none()
+            ||windows.values().flatten().any(|range|*range!=[0.,1.])){
+            return Err("E_CLOCK: mixed finite support needs a signed exact whole-child contact roster".into());
+        }
         if usize::from(equality.is_some())+usize::from(unilateral.is_some())+usize::from(group.is_some())>1{
             return Err("E_SCOPE: choose a single mixed-reaction form".into());
         }
+        let coupled=match policy.get("simultaneousPivotMode").and_then(Value::as_str){
+            None if policy.get("simultaneousPivotMode").is_none()=>false,
+            Some("separable") if group.is_some()=>false,
+            Some("directed-coupled") if group.is_some()=>true,
+            _=>return Err("E_SCOPE: explicit recognized simultaneous mixed pivot mode with signed group".into()),
+        };
         let count=group.map_or(usize::from(equality.is_some()||unilateral.is_some()),Vec::len);
         b.reserve(bytes(count,256)?)?;
         let specs=group.map(Vec::as_slice).unwrap_or_else(||
@@ -197,7 +278,7 @@ impl Viscous{
                 else{"asterion.native-independent-mixed-equality-reaction/1"};
             if spec["schema"]!=schema
                 ||rows.next().is_some()||pivot>=self.mass.len()||!axes.iter().any(|node|node.as_u64()==Some(pivot as u64))
-                ||!ids.insert(id)||!pivots.insert(pivot)
+                ||!ids.insert(id)
                 ||maximum_force<=0.||maximum_gap<0.||minimum_pivot<=0.||row["kind"]!=(if positive{"nonnegative"}else{"equal"})||row["unit"]!="m"
                 ||real(&row["compliance"])?!=0.
                 ||(if positive{!optional(row,"friction").is_some_and(|law|law["coefficient"].as_f64()==Some(0.))}
@@ -205,9 +286,21 @@ impl Viscous{
                 ||optional(row,"normalDampingNewtonSecondsPerMetre").is_some()||optional(row,"prescribedCompliance").is_some(){
                 return Err("E_SCOPE: distinct explicit hard frictionless equations and separately measured mixed pivots are required".into());
             }
+            if let Some(windows)=&timed{
+                match windows.get(id){
+                    Some(None)=>continue, // the same exact signed child mask drives the numerical solver
+                    Some(Some(_))=>(),
+                    None=>return Err("E_SCOPE: every mixed finite reaction needs its original dated support law".into()),
+                }
+            }
+            if !pivots.insert(pivot){return Err("E_BINDING: active mixed contacts need distinct certified pivots".into());}
             let finite_proof=!positive||complete_active_contact(geometry,inputs,&spec["sourceTriangles"],id,b,c)?;
             prescribed.push(Reaction{constraint:row,pivot,maximum:maximum_force,gap:maximum_gap,
                 pivot_floor:minimum_pivot,unilateral:positive,finite_proof});
+        }
+        if timed.as_ref().is_some_and(|windows|windows.len()!=ids.len()
+            ||windows.keys().any(|id|!ids.contains(id))){
+            return Err("E_SCOPE: exact numerical and independent mixed contact rosters do not agree".into());
         }
         let legacy=prescribed.first().copied().filter(|_|group.is_none());
         let all_supports=prescribed.iter().all(|row|row.finite_proof);
@@ -302,7 +395,49 @@ impl Viscous{
                                 else{original_residual(index,b)?.sub(effect)};
                             Ok(Some((r,maximum)))
                         };
-                        recover(b)?
+                        if !coupled{recover(b)?}else{
+                            reason="unproved-actual-hard-boundary-or-coupled-pivot-load";
+                            b.with_live_scope(|b|->Result<Option<(Range,f64)>>{
+                                if !all_supports{return Ok(None);}
+                                let n=prescribed.len();
+                                let extent=n.checked_mul(n).ok_or("E_LIMIT: actual mixed coupled pivot matrix")?;
+                                b.reserve(bytes(extent,std::mem::size_of::<Range>())?
+                                    .checked_add(bytes(n,std::mem::size_of::<Range>())?)
+                                    .ok_or("E_LIMIT: actual coupled mixed contact proof workspace")?)?;
+                                let mut matrix=Vec::new();matrix.try_reserve_exact(extent)?;
+                                let mut loads=Vec::new();loads.try_reserve_exact(n)?;
+                                for row in &prescribed{
+                                    b.charge(96,c)?;
+                                    if row.pivot!=index&&!unaffected(row.pivot,b)?{return Ok(None);}
+                                    let rhs=original_residual(row.pivot,b)?;
+                                    if !rhs.defined{return Ok(None);}
+                                    loads.push(rhs);
+                                    for column in &prescribed{
+                                        b.charge(96,c)?;
+                                        let (gap,gradient)=interval::evaluate_with_coordinate_partial(
+                                            &column.constraint["expression"],&state,row.pivot,program,b,c)?;
+                                        if !gap.defined||gap.low< -column.gap||gap.high>column.gap||!gradient.defined{
+                                            return Ok(None);
+                                        }
+                                        matrix.push(gradient);
+                                    }
+                                }
+                                if !coupled_normal_pivots(&mut matrix,&mut loads,&prescribed,b,c)?{return Ok(None);}
+                                let mut maximum=0f64;let mut effect=Range::exact(0.);
+                                for (contact,load) in prescribed.iter().zip(loads){
+                                    b.charge(64,c)?;
+                                    maximum=maximum.max(load.low.abs()).max(load.high.abs());
+                                    if !pivots.contains(&index){
+                                        let (_,gradient)=interval::evaluate_with_coordinate_partial(
+                                            &contact.constraint["expression"],&state,index,program,b,c)?;
+                                        effect=effect.add(gradient.mul(load));
+                                    }
+                                }
+                                let residual=if pivots.contains(&index){Range::exact(0.)}
+                                    else{original_residual(index,b)?.sub(effect)};
+                                Ok(Some((residual,maximum)))
+                            })?
+                        }
                     };
                 if let Some((residual,load))=candidate{
                     if residual.defined&&residual.low>= -threshold.low&&residual.high<=threshold.low{
@@ -336,10 +471,17 @@ impl Viscous{
                 "loadNonnegativeThroughout":complete&&row.finite_proof,"frictionInferred":false,
                 "source":"retained-pivot-trajectory-and-original-SI-forces-not-producer-multipliers"})),
             "independentlyReconstructedSimultaneousUnilateralNormals":group.map(|_|json!({
-                "allCrossPivotVirtualWorkIdenticallyZero":complete,"loadsNonnegativeThroughout":complete&&all_supports,
+                "allCrossPivotVirtualWorkIdenticallyZero":complete&&!coupled,"loadsNonnegativeThroughout":complete&&all_supports,
+                "coupledDirectedPivotSolveWholeInterval":complete&&coupled,
+                "pivotMode":if coupled{"directed-coupled"}else{"separable"},
                 "frictionInferred":false,"source":"retained-pivot-trajectories-and-original-SI-forces-not-producer-multipliers",
                 "supports":prescribed.iter().map(|row|json!({"constraint":row.constraint["id"],
                     "forcePivotCoordinate":row.pivot,"exactFiniteBoundaryThroughout":row.finite_proof})).collect::<Vec<_>>()})),
+            "finiteSupportClockConstrained":timed.is_some(),
+            "timedFiniteNormalRoster":timed.map(|windows|json!({
+                "active":prescribed.iter().map(|row|json!({"constraint":row.constraint["id"],"exactFiniteBoundaryThroughout":row.finite_proof})).collect::<Vec<_>>(),
+                "inactive":windows.iter().filter_map(|(id,phase)|phase.is_none().then_some(*id)).collect::<Vec<_>>(),
+                "wholeActiveLoadProof":complete&&all_supports,"actualExactSourceClock":inputs["clock"],"loadHandoffInferred":false})),
             "unobservedConstraintLoadsInferred":false,"exactForceIdentityOrTruncationErrorClaimed":false}))
     }
 
@@ -500,6 +642,21 @@ mod future_mixed_motion_fixtures{
         let mut missing=geometry.clone();missing["pairs"][1]["intervals"][0]["parameter"]=json!([0.25,1.]);
         assert_eq!(run(&p,&q,&missing)?["wholeIntervalCovered"],false);
         q["constraints"][1]["expression"]=json!({"op":"add","args":[axis(0),axis(1)]});
+        assert_eq!(run(&p,&q,&geometry)?["wholeIntervalCovered"],false);
+        p["forceSolve"]["independentViscousContinuousBalance"]["simultaneousPivotMode"]=json!("directed-coupled");
+        // R=(5 N, 3 N); the first column enters only pivot 0 while the
+        // second enters both. The unique normal loads are 2 N and 3 N.
+        q["forces"]=json!([-5.,-3.]);
+        let coupled=run(&p,&q,&geometry)?;
+        assert_eq!(coupled["wholeIntervalCovered"],true);
+        assert_eq!(coupled["independentlyReconstructedSimultaneousUnilateralNormals"]["coupledDirectedPivotSolveWholeInterval"],true);
+        assert_eq!(coupled["independentlyReconstructedSimultaneousUnilateralNormals"]["allCrossPivotVirtualWorkIdenticallyZero"],false);
+        assert_eq!(coupled["actualCoordinateReports"][0]["maximumObservedAbsoluteSimultaneousReactionNewtons"],3.);
+        assert_eq!(run(&p,&q,&missing)?["wholeIntervalCovered"],false);
+        q["constraints"][0]["expression"]=q["constraints"][1]["expression"].clone();
+        assert_eq!(run(&p,&q,&geometry)?["wholeIntervalCovered"],false);
+        q["constraints"][0]=constraint("first",0);
+        q["forces"]=json!([-2.,-3.]);  // the unique coupled first load is now -1 N
         assert_eq!(run(&p,&q,&geometry)?["wholeIntervalCovered"],false);
         q["constraints"][1]=constraint("last",1);q["forces"][1]=json!(1.);
         assert_eq!(run(&p,&q,&geometry)?["wholeIntervalCovered"],false);

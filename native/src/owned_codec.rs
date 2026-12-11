@@ -1612,7 +1612,15 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
             scanline.clear();scanline.push(0);
             for x in 0..w{
                 let p=y*w+x;b.charge(32,c)?;
-                let editable=mask[p].as_bool().ok_or("E_TYPE: exact Boolean edit mask")?;
+                let requested=mask[p].as_bool().ok_or("E_TYPE: exact Boolean edit mask")?;
+                let source_code=|channel:usize|->Result<u16>{
+                    Ok(u16::try_from(codes[channel*n+p].as_u64().ok_or("E_TYPE: exact original unsigned sample")?)?)
+                };
+                // A three-channel learned graph has no authority to invent
+                // opacity. Fully hidden original RGB is also not visible
+                // paint to be replaced when that alpha cannot change.
+                let source_alpha=if ps[1]==3{Some(source_code(3)?)}else{None};
+                let editable=requested&&source_alpha!=Some(0);
                 let mut out=[0u16;4];
                 if editable{
                     selected+=1;
@@ -1624,13 +1632,14 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
                         rgba[..3].copy_from_slice(&rgb);
                     }
                     out=rgba.map(|v|(v.clamp(0.,1.)*65535.).round()as u16);
+                    if let Some(alpha)=source_alpha{out[3]=alpha;}
                 }else{
                     preserved+=1;
-                    for k in 0..4{out[k]=u16::try_from(codes[k*n+p].as_u64().ok_or("E_TYPE: exact original unsigned sample")?)?;}
+                    for k in 0..4{out[k]=source_code(k)?;}
                 }
-                for v in out{
+                for (channel,v) in out.into_iter().enumerate(){
                     if depth==8{
-                        if !editable&&v%257!=0{return Err("E_PRECISION: source sample is not exactly representable in PNG8".into());}
+                        if (!editable||channel==3&&source_alpha.is_some())&&v%257!=0{return Err("E_PRECISION: source sample is not exactly representable in PNG8".into());}
                         scanline.push(((u32::from(v)+128)/257)as u8);
                     }else{scanline.extend_from_slice(&v.to_be_bytes());}
                 }
@@ -1656,7 +1665,8 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
         Ok(json!({"bytes":{"nativeBytes":bytes},"mime":"image/png","sha256":hash,"format":"png",
             "metadata":{"sourceSha256":digest,"extent":[w,h],"bitDepth":depth,"sourceBitDepth":source_depth,
                 "srgbIntent":intent,"iccProfileSha256":metadata["iccProfileSha256"],"pngColorSha256":metadata["pngColorSha256"],"protectedSourceCodesWrittenDirectly":true,
-                "protectedOrUnaffectedPixels":preserved,"selectedPixels":selected,"independentOriginalComparison":"pending"}}))
+                "protectedOrUnaffectedPixels":preserved,"selectedPixels":selected,"candidateChannels":ps[1],
+                "sourceAlphaPreservedForRgbOnlyCandidate":ps[1]==3,"independentOriginalComparison":"pending"}}))
     })();
     // The returned portable output remains admitted by the enclosing kernel.
     if result.is_err(){b.release(b.live_bytes.checked_sub(before).ok_or("E_INVARIANT: fixed correction budget")?);}
@@ -2356,6 +2366,25 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 #[cfg(test)]
 mod future_exact_still_correction_tests{
     use super::*;
+    #[test]
+    fn rgb_only_fixed_correction_does_not_invent_transparency_authority()->Result<()>{
+        let input=json!({"sourcePixels":{"shape":[1,4,1,3],"sampleFormat":"uint16-expanded-rgba",
+                "values":[1001,5000,514,43210,1200,771,42,65535,1028,0,32001,32896]},
+            "pixels":{"shape":[1,3,1,3],"values":[1.,1.,1.,-1.,-1.,-1.,0.,0.,0.]},
+            "sourceMetadata":{"width":3,"height":1,"presentationOrientationApplied":true,"otherColorMetadata":false,
+                "sourceBitDepth":16,"srgbIntent":null},
+            "sourceSha256":"a".repeat(64),"editable":[true,true,false]});
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,1<<30);
+        let result=exact_still_correction(&json!({"maximumPixels":3}),&input,&mut b,&cancel)?;
+        let bytes=result["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let output=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+        assert_eq!(output.get_pixel(0,0).0,[1001,43210,42,0]);
+        assert_eq!(output.get_pixel(1,0).0,[65535,0,32768,32001]);
+        assert_eq!(output.get_pixel(2,0).0,[514,771,1028,32896]);
+        assert_eq!(result["metadata"]["sourceAlphaPreservedForRgbOnlyCandidate"],true);
+        assert_eq!(result["metadata"]["selectedPixels"],1);
+        Ok(())
+    }
     #[test]
     fn fixed_extent_correction_preserves_sixteen_bit_protected_transparent_codes_and_color()->Result<()>{
         let color=crate::owned_video::image_color::PngColor{gamma:50000,chromaticities:[31270,32900,68000,32000,26500,69000,15000,6000]};

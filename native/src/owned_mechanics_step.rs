@@ -627,7 +627,8 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     }else if detached_flight{None}else{Some(Vec::new())};
     let transition_closed=transition_evidence.is_some();
     let mut timed_projection_bound=true;
-    if verify_continuous&&timed.is_some(){
+    let mixed_timed=super::viscous::finite_window_policy(program)?.is_some();
+    if verify_continuous&&timed.is_some()&&!mixed_timed{
         let proof=&continuous["continuousManifoldForceBalance"];
         timed_projection_bound=proof["finiteSupportClockConstrained"]==true&&transition_closed;
         let cells=proof["intervals"].as_array();
@@ -643,8 +644,6 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
             timed_projection_bound&=!cells.is_empty();
         }
     }
-    let continuous_converged=!verify_continuous||program.get("continuous").is_none()||
-        continuous["state"]=="proved"&&timed_projection_bound;
     let affine_observation=if let Some(law)=affine_time.filter(|_|verify_continuous){
         if selected.impulses.iter().any(|value|*value!=0.){
             return Err("E_EVIDENCE: signed affine-time drift cannot absorb an unobserved continuous constraint impulse".into());
@@ -660,6 +659,22 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
             row.observe_continuous(inputs,program,&path,&continuous["geometry"],b,c)?
         }else{Value::Null}
     }else{Value::Null};
+    if verify_continuous&&mixed_timed{
+        let proof=&viscous_continuous["timedFiniteNormalRoster"];
+        timed_projection_bound=transition_closed&&timed.is_some()&&viscous_continuous["finiteSupportClockConstrained"]==true
+            &&proof["wholeActiveLoadProof"]==true&&proof["actualExactSourceClock"]==inputs["clock"];
+        let active=proof["active"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let inactive=proof["inactive"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        for constraint in constraints.iter().filter(|row|row.finite_window){
+            b.charge(u64::try_from(active.len())?.checked_add(u64::try_from(inactive.len())?)
+                .and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: exact mixed seat roster proof")?,c)?;
+            timed_projection_bound&=if constraint.projection_active{
+                active.iter().any(|row|row["constraint"]==constraint.id&&row["exactFiniteBoundaryThroughout"]==true)
+            }else{inactive.iter().any(|row|row==constraint.id)};
+        }
+    }
+    let continuous_converged=!verify_continuous||program.get("continuous").is_none()||
+        continuous["state"]=="proved"&&timed_projection_bound;
     let mixed_continuous_converged=viscous_continuous.is_null()||viscous_continuous["wholeIntervalCovered"]==true;
     let source_clock=inputs.get("clock").map(|value|super::copy(value,b,c)).transpose()?;
     let observations=if verify_continuous{super::observation::step(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}else{Value::Null};
@@ -708,7 +723,8 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
             "scope":"absolute-clock endpoint projection and independent retained-path finite geometry",
             "inactiveMultipliersCarried":false,
             "lastProjectionSweepUsedJointNormalSolve":selected.joint_normals,
-            "jointCandidateVerifiedByIndependentManifold":selected.joint_normals&&selected.converged&&verify_continuous&&continuous_converged});
+            "jointCandidateVerifiedByIndependentManifold":!mixed_timed&&selected.joint_normals&&selected.converged&&verify_continuous&&continuous_converged,
+            "jointCandidateVerifiedByIndependentMixedLoad":mixed_timed&&selected.joint_normals&&selected.converged&&verify_continuous&&continuous_converged});
     }
     if coupled{result["forceVerification"]["nonlinearCorrection"]=accelerator.receipt();}
     if let Some(viscous)=&viscous{
@@ -750,6 +766,50 @@ mod timed_projection_tests{
             "inactive-outside-signed-finite-contact-clock");
         assert_eq!(output["forceVerification"]["finiteContactProjection"]["state"],"proved");
     }
+    #[test]
+    fn mixed_native_generation_changes_seat_at_exact_absolute_child_boundary()->Result<()>{
+        let (mut program,mut inputs)=fixture();
+        let point=|numerator,denominator|json!({"numerator":numerator,"denominator":denominator});
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("constrained-step");
+        program["continuous"].as_object_mut().ok_or("actual trajectory policy")?.remove("forceBalance");
+        program["forceSolve"]=json!({"allowMixedInertialViscousMetric":true,"maximumIterations":64,
+            "residualTolerance":1e-9,"relaxation":1.,"maximumForceIterationsPerStage":1});
+        let triangles=["loaded","support"].map(|component|json!({"component":component,"triangle":0}));
+        let reaction=|constraint|json!({"schema":"asterion.native-independent-mixed-unilateral-normal-reaction/1",
+            "constraint":constraint,"pivotCoordinate":0,"maximumAbsoluteReactionNewtons":4.,
+            "maximumConstraintResidualMetres":0.001,"minimumAbsolutePivotGradient":0.5,"sourceTriangles":triangles});
+        program["forceSolve"]["independentViscousContinuousBalance"]=json!({
+            "schema":"asterion.native-independent-mixed-viscous-continuous-balance/1",
+            "requireFiniteLoadSupportWindows":true,"automaticFiniteContactSubdivision":{"maximumSegments":2},
+            "coordinates":[0],"maximumAbsoluteResidualNewtons":1e-8,"maximumIntervals":64,"maximumDepth":8,
+            "activeUnilateralReactions":[reaction("early-contact"),reaction("late-contact")]});
+        program["collision"]["contactLawWindows"][0]["endClock"]=point(1,1);
+        program["collision"]["contactLawWindows"][1]["startClock"]=point(1,1);
+        program["collision"]["contactLawWindows"][1]["endClock"]=point(3,1);
+        inputs.as_object_mut().ok_or("actual mechanics input")?.remove("inverseMass");
+        inputs["viscousMetric"]=json!({"schema":"asterion.native-mixed-inertial-viscous-metric/1",
+            "diagonalMassKg":[0.],"diagonalDragKgPerSecond":[4.]});
+        inputs["time"]=json!(0.);inputs["dt"]=json!(3.);
+        inputs["clock"]=json!({"start":point(0,1),"end":point(3,1),"units":"s"});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let output=super::super::execute(&program,&inputs,&mut b,&c)?;
+        let children=output["segmentFrames"].as_array().ok_or("actual checked mixed contact children")?;
+        assert_eq!(children.len(),2);
+        for (index,child) in children.iter().enumerate(){
+            let id=["early-contact","late-contact"][index];
+            let receipt=&child["integration"]["independentViscousContinuousBalance"]["timedFiniteNormalRoster"];
+            assert_eq!(receipt["active"][0]["constraint"],id);
+            assert_eq!(receipt["active"][0]["exactFiniteBoundaryThroughout"],true);
+            assert_eq!(receipt["wholeActiveLoadProof"],true);
+            assert_eq!(child["forceVerification"]["finiteContactProjection"]["state"],"proved");
+        }
+        assert_eq!(children[0]["integration"]["sourceClock"]["end"],point(1,1));
+        assert_eq!(children[1]["integration"]["sourceClock"]["start"],point(1,1));
+        Ok(())
+    }
+
     #[test]
     fn actual_native_generation_inserts_a_nondyadic_outer_phase_as_exact_native_cells(){
         let (mut program,mut inputs)=fixture();

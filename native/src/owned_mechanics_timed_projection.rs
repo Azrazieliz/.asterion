@@ -4,10 +4,11 @@ use super::{json,BTreeMap,Value,Budget,Result,AtomicBool};
 
 pub(super) fn roster<'a>(program:&'a Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<BTreeMap<&'a str,bool>>>{
-    let policy=&program["continuous"]["forceBalance"];
+    let mixed=super::super::viscous::finite_window_policy(program)?;
+    let policy=mixed.unwrap_or(&program["continuous"]["forceBalance"]);
     if policy["requireFiniteLoadSupportWindows"]!=true{return Ok(None);}
-    if policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"{
-        return Err("E_SCOPE: timed projection needs the independent native finite manifold observer".into());
+    if mixed.is_none()&&policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"{
+        return Err("E_SCOPE: timed projection needs an independent native finite load observer".into());
     }
     let collision=&program["collision"];
     let rows=collision["contactLawWindows"].as_array().filter(|v|!v.is_empty())
@@ -63,10 +64,14 @@ struct Plan{first:Rational,last:Rational,keys:Vec<Rational>,clocks:Vec<(f64,f64,
     seating_at_first_child:bool,phase_forces:Option<Vec<Vec<f64>>>,phase_impacts:BTreeMap<usize,Value>}
 
 fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Plan>>{
-    let policy=&program["continuous"]["forceBalance"];
+    let mixed=super::super::viscous::finite_window_policy(program)?;
+    let policy=mixed.unwrap_or(&program["continuous"]["forceBalance"]);
     let Some(grant)=super::super::optional(policy,"automaticFiniteContactSubdivision")else{return Ok(None);};
+    if mixed.is_some()&&(grant.get("phaseImpacts").is_some()||super::super::optional(inputs,"initialContactImpact").is_some()){
+        return Err("E_SCOPE: exact mixed viscous contact subdivision cannot execute impulses".into());
+    }
     if policy["requireFiniteLoadSupportWindows"]!=true||
-        policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"||
+        (mixed.is_none()&&policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1")||
         grant.as_object().is_none_or(|fields|!fields.contains_key("maximumSegments")||
             fields.keys().any(|key|!matches!(key.as_str(),"maximumSegments"|"phaseForces"|"phaseImpacts"))){
         return Err("E_SCOPE: automatic finite subdivision needs a signed positive segment grant and finite force observer".into());

@@ -70,8 +70,11 @@ fn retain_edit(program:&Value,media:&Value,binding:&TaskReadBinding,namespace:&s
         (low,high)
     }else{(0.,1.)};
     let channels=if feature{9}else{8};let bytes=mul(pixels,mul(channels,2)?)?;
-    let mut header=if feature{b"ASTILE04".to_vec()}else{b"ASTILE03".to_vec()};
-    for value in [width,height,x,y,channels,bytes,0]{header.extend_from_slice(&u64::try_from(value)?.to_le_bytes());}
+    // V5 is the explicit correction layout plus an immutable candidate
+    // presence flag. Untouched tiles carry original samples, not proposals.
+    let mut header=if feature{b"ASTILE04".to_vec()}else{b"ASTILE05".to_vec()};
+    let candidate_flag=if !feature&&candidate.is_some(){1}else{0};
+    for value in [width,height,x,y,channels,bytes,candidate_flag]{header.extend_from_slice(&u64::try_from(value)?.to_le_bytes());}
     let buffer_size=CACHE+32;reserve(buffer_size as u64,b)?;let mut writer=binding.output_writer(namespace,revision,b)?;
     writer.write(&header,b)?;let mut buffer=Vec::with_capacity(buffer_size);
     for pixel in 0..pixels{
@@ -207,7 +210,8 @@ impl EditSelection{
         Ok(coverage)
     }
 }
-struct Tile{id:String,x:usize,y:usize,width:usize,height:usize,channels:usize,scalar_bytes:usize,bytes:usize}
+struct Tile{id:String,x:usize,y:usize,width:usize,height:usize,channels:usize,scalar_bytes:usize,bytes:usize,
+    explicit_candidate:Option<bool>}
 struct Cached{tile:usize,start:usize,bytes:Vec<u8>}
 struct Source<'a>{binding:&'a TaskReadBinding,tiles:Vec<Tile>,cache:VecDeque<Cached>,slots:usize,columns:usize,rows:usize,stride:[usize;2],extent:[usize;2],overlap:usize,reserved:u64}
 impl<'a> Source<'a>{
@@ -220,12 +224,17 @@ impl<'a> Source<'a>{
         let mut tiles=Vec::with_capacity(rows.len());for(i,row)in rows.iter().enumerate(){b.charge(1,0)?;let handle=&row["retained"];let actual=binding.actual_handle(handle)?;
             if actual.media_type!="application/vnd.asterion.image-tile"{return Err("E_TYPE: retained artifact is not an exact native image tile".into());}
             let id=crate::operative::field(handle,"artifact")?;let header=binding.read(id,0,64,b)?;
-            let(scalar_bytes,paired_channels)=match header.get(..8){Some(v)if v==b"ASTILE01"=>(4,None),Some(v)if v==b"ASTILE02"=>(8,None),Some(v)if v==b"ASTILE03"=>(2,Some(8)),Some(v)if v==b"ASTILE04"=>(2,Some(9)),_=>return Err("E_INTEGRITY: actual retained image tile format".into())};
+            let flag=word(&header,56)?;
+            let(scalar_bytes,paired_channels,explicit_candidate)=match header.get(..8){
+                Some(v)if v==b"ASTILE01"=>(4,None,None),Some(v)if v==b"ASTILE02"=>(8,None,None),
+                Some(v)if v==b"ASTILE03"=>(2,Some(8),None),Some(v)if v==b"ASTILE04"=>(2,Some(9),None),
+                Some(v)if v==b"ASTILE05"&&flag<=1=>(2,Some(8),Some(flag==1)),
+                _=>return Err("E_INTEGRITY: actual retained image tile format".into())};
             let width=word(&header,8)?;let h=word(&header,16)?;let x=word(&header,24)?;let y=word(&header,32)?;let channels=word(&header,40)?;let data=word(&header,48)?;
             let expected_bytes=data.checked_add(64).ok_or("E_LIMIT: actual retained image byte extent")?;
-            if [width,h]!=tile||x!=mul(i%columns,stride[0])?||y!=mul(i/columns,stride[1])?||!(if let Some(expected)=paired_channels{channels==expected}else{matches!(channels,3|4)})||word(&header,56)?!=0||data!=mul(mul(width,h)?,mul(channels,scalar_bytes)?)?||actual.bytes!=expected_bytes as u64{
+            if [width,h]!=tile||x!=mul(i%columns,stride[0])?||y!=mul(i/columns,stride[1])?||!(if let Some(expected)=paired_channels{channels==expected}else{matches!(channels,3|4)})||(explicit_candidate.is_none()&&flag!=0)||data!=mul(mul(width,h)?,mul(channels,scalar_bytes)?)?||actual.bytes!=expected_bytes as u64{
                 return Err("E_INTEGRITY: actual generated tile header differs from the complete native layout".into());}
-            tiles.push(Tile{id:id.into(),x,y,width,height:h,channels,scalar_bytes,bytes:expected_bytes});
+            tiles.push(Tile{id:id.into(),x,y,width,height:h,channels,scalar_bytes,bytes:expected_bytes,explicit_candidate});
         }Ok(Self{binding,tiles,cache:VecDeque::with_capacity(slots),slots,columns,rows:height,stride,extent:image,overlap,reserved})
     }
     fn sample(&mut self,tile:usize,x:usize,y:usize,b:&mut Budget<'_>)->Result<[f64;4]>{let row=&self.tiles[tile];let offset=64+((y-row.y)*row.width+x-row.x)*row.channels*row.scalar_bytes;let start=64+(offset-64)/CACHE*CACHE;
@@ -279,6 +288,9 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     if source.tiles.iter().any(|t|(t.scalar_bytes==2)!=edit.is_some()||
         edit.as_ref().is_some_and(|e|t.channels!=if e.feature{9}else{8})){
         return Err("E_TYPE: generation, explicit correction and feature correction tile layouts cannot mix".into());}
+    // Earlier artifacts remain readable, but cannot claim the new proof.
+    let explicit_incidence_checked=edit.as_ref().is_some_and(|e|!e.feature)
+        &&source.tiles.iter().all(|tile|tile.explicit_candidate.is_some());
     let tolerance=scalar(&program["maximumOverlapRms"])?;let maximum=scalar(&program["maximumOverlapAbsolute"])?;if tolerance<0.||maximum<0.{return Err("E_TYPE: actual overlap quality tolerance".into());}
     let mut writer=binding.output_writer(namespace,revision,b)?;writer.write(b"\x89PNG\r\n\x1a\n",b)?;let mut header=Vec::new();header.extend_from_slice(&u32::try_from(source.extent[0])?.to_be_bytes());header.extend_from_slice(&u32::try_from(source.extent[1])?.to_be_bytes());header.extend_from_slice(&[bitdepth as u8,6,0,0,0]);chunk(b"IHDR",&header,&mut writer,b)?;
     // A correction must not silently relabel an untagged original as sRGB.
@@ -303,13 +315,17 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
                 let(base,proposed,class)=source.edit_sample(tile,x,y,b)?;
                 if original.is_some_and(|p|p!=base){return Err("E_INTEGRITY: exact original samples disagree across correction tiles".into());}
                 original=Some(base);
-                if coverage>0.&&edit.feature{
+                let candidate_needed=coverage>0.&&!(edit.preserve_source_alpha&&base[3]==0);
+                if candidate_needed&&edit.feature{
                     let class=class.ok_or("E_INTEGRITY: actual calibrated feature class missing")?;
                     if class==2{return Err("E_UNACCEPTED: ambiguous acquired feature correspondence requires resolved selection".into());}
                     if classification.is_some_and(|prior|prior!=class){return Err("E_UNACCEPTED: overlapping native feature classifications disagree".into());}
                     classification=Some(class);
                 }
-                if coverage>0.&&(!edit.feature||classification==Some(1)){
+                if candidate_needed&&(!edit.feature||classification==Some(1)){
+                    if source.tiles[tile].explicit_candidate==Some(false){
+                        return Err("E_INCOMPLETE: selected original pixel has no actual retained correction candidate in a contributing tile".into());
+                    }
                     let mut rgba=proposed.map(|n|f64::from(n)/65535.);
                     if edit.preserve_source_alpha{rgba[3]=f64::from(base[3])/65535.;}
                     if edit.srgb_intent.is_some()||edit.profile.is_some()||edit.png_color.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
@@ -387,6 +403,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         "iccProfileSha256":e.profile.as_ref().map(|(raw,_)|{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))}),
         "pngColorSha256":e.png_color.as_ref().map(|(v,_)|v.digest()),
         "localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,
+        "explicitCandidateIncidenceChecked":explicit_incidence_checked,
         "protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,"protectedSourceCodesWrittenDirectly":true,
         "preserveSourceAlphaRequested":e.preserve_source_alpha,"changedRgbaPixels":affected,"changedAlphaPixels":alpha_changed,
         "changedHiddenRgbPixels":hidden_rgb_changed,"measurementScope":"actual-written-sample-codes",

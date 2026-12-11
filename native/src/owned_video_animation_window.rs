@@ -148,7 +148,11 @@ fn palette(source:&mut OriginalGif<'_,impl ImageByteSource>,packed:u8,b:&mut Bud
     let extent=amount(1usize<<(usize::from(packed&7)+1),3)?;b.charge(extent as u64,c)?;Ok(Some(source.take(extent)?))
 }
 
-pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,c:&AtomicBool,mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
+#[derive(Clone,Copy)]
+pub(super) enum GifView{Full,Describe,Window([usize;4],[usize;4])}
+
+pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,view:GifView,b:&mut Budget,c:&AtomicBool,
+    mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
     let maximum=required(program,"maximumFrames")?;let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;let metadata_limit=required(program,"maximumMetadataBytes")?;
     let encoded_limit=required(program,"maximumEncodedFrameBytes")?;
@@ -167,8 +171,22 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,
     let background=descriptor[5];
     let opaque_background=global.as_deref().map(|palette|gif_color(palette,background)).transpose()?;
     let transparent=image::Rgba([0,0,0,0]);
-    let canvas_bytes=amount(pixels,4)?;b.reserve(canvas_bytes as u64)?;
-    let mut canvas=RgbaImage::new(width,height);
+    // GIF composition and disposal are pixel-local. Keep the requested
+    // rectangle through the complete timeline, or no pixels for a clock
+    // description. Source canvas limits still apply to the real original.
+    let(cx,cy,cw,ch)=match view{
+        GifView::Full=>(0,0,width,height),
+        GifView::Describe=>(0,0,0,0),
+        GifView::Window(origin,extent)=>{
+            let x=u32::try_from(origin[3])?;let y=u32::try_from(origin[2])?;
+            if x>=width||y>=height{return Err("E_SCOPE: GIF window outside actual logical canvas".into());}
+            let w=u32::try_from(extent[3])?.min(width-x);let h=u32::try_from(extent[2])?.min(height-y);
+            (x,y,w,h)
+        },
+    };
+    let canvas_pixels=amount(usize::try_from(cw)?,usize::try_from(ch)?)?;
+    let canvas_bytes=amount(canvas_pixels,4)?;b.reserve(canvas_bytes as u64)?;
+    let mut canvas=RgbaImage::new(cw,ch);
     let mut clocks=Vec::new();let mut controls=Vec::<Value>::new();
     let mut time=Time::new(0,1)?;let mut pending=None::<GifControl>;let mut loop_count=None::<u16>;
     let mut ended=false;
@@ -225,14 +243,20 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,
                 let raster_pixels=amount(rw,rh)?;
                 if clocks.is_empty(){
                     let fill=if control.transparent.is_some(){transparent}else{opaque_background.unwrap_or(transparent)};
-                    b.charge(pixels as u64,c)?;for pixel in canvas.pixels_mut(){*pixel=fill;}
+                    b.charge(canvas_pixels as u64,c)?;for pixel in canvas.pixels_mut(){*pixel=fill;}
                 }
-                // Restore-to-previous needs only the actual frame rectangle.
-                let previous=if control.disposal==3{
-                    let mut saved=vector(raster_pixels,b)?;
-                    for row in y..y+h{
-                        b.charge(u64::from(w),c)?;
-                        for column in x..x+w{saved.push(*canvas.get_pixel(column,row));}
+                let xs=x.max(cx)..(x+w).min(cx+cw);
+                let ys=y.max(cy)..(y+h).min(cy+ch);
+                let retained_width=xs.end.saturating_sub(xs.start);
+                let retained_height=ys.end.saturating_sub(ys.start);
+                let clipped=amount(usize::try_from(retained_width)?,usize::try_from(retained_height)?)?;
+                // Restore-to-previous needs only the overlapping part of
+                // the actual frame rectangle, never the source canvas.
+                let previous=if control.disposal==3&&clipped!=0{
+                    let mut saved=vector(clipped,b)?;
+                    for row in ys.clone(){
+                        b.charge(u64::from(retained_width),c)?;
+                        for column in xs.clone(){saved.push(*canvas.get_pixel(column-cx,row-cy));}
                     }
                     Some(saved)
                 }else{None};
@@ -246,26 +270,39 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,b:&mut Budget,
                             target_row=u32::try_from(super::gif_conditioning::interlace_y(position/rw,rh,interlaced)?)?;
                         }
                         if control.transparent!=Some(index){
-                            canvas.put_pixel(x+u32::try_from(column)?,y+target_row,gif_color(palette,index)?);
+                            // Invalid off-window palette indices are still
+                            // rejected; the retained viewport is not a
+                            // looser original-syntax or clock admission.
+                            let color=gif_color(palette,index)?;
+                            let column=x+u32::try_from(column)?;let row=y+target_row;
+                            if xs.contains(&column)&&ys.contains(&row){canvas.put_pixel(column-cx,row-cy,color);}
                         }
                         position+=1;Ok(())
                     })?;
                 if position!=raster_pixels{return Err("E_INTEGRITY: GIF interlace coverage".into());}
                 reserve_items(&mut clocks,1,b)?;reserve_items(&mut controls,1,b)?;
                 metadata_used=metadata_used.checked_add(1024).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: GIF frame metadata")?;
-                b.reserve(1024)?;let frame=copy_display_canvas(&canvas,b,c)?;observe(frame,clocks.len(),b,c)?;
+                b.reserve(1024)?;
+                let retain=match view{
+                    GifView::Full=>true,GifView::Describe=>false,
+                    GifView::Window(origin,extent)=>clocks.len().checked_sub(origin[1]).is_some_and(|offset|offset<extent[1]),
+                };
+                if retain{let frame=copy_display_canvas(&canvas,b,c)?;observe(frame,clocks.len(),b,c)?;}
                 let delay=Time::new(i128::from(control.delay),100)?;
                 clocks.push((time,Some(delay)));time=time.add(delay)?;
                 controls.push(json!({"rectangle":[x,y,w,h],"delayCentiseconds":control.delay,"disposal":control.disposal,
                     "transparentIndex":control.transparent,"interlaced":interlaced,"localPalette":packed&0x80!=0}));
                 if control.disposal==2{
                     let fill=if control.transparent.is_some(){transparent}else{opaque_background.unwrap_or(transparent)};
-                    for row in y..y+h{b.charge(u64::from(w),c)?;for column in x..x+w{canvas.put_pixel(column,row,fill);}}
+                    for row in ys.clone(){
+                        b.charge(u64::from(retained_width),c)?;
+                        for column in xs.clone(){canvas.put_pixel(column-cx,row-cy,fill);}
+                    }
                 }else if let Some(previous)=previous{
                     let mut at=0usize;
-                    for row in y..y+h{
-                        b.charge(u64::from(w),c)?;
-                        for column in x..x+w{canvas.put_pixel(column,row,previous[at]);at+=1;}
+                    for row in ys{
+                        b.charge(u64::from(retained_width),c)?;
+                        for column in xs.clone(){canvas.put_pixel(column-cx,row-cy,previous[at]);at+=1;}
                     }
                     let bytes=held(&previous)?;drop(previous);b.release(bytes);
                 }
@@ -712,7 +749,7 @@ mod streamed_gif_tests{
         let mut program=json!({"maximumFrames":3,"maximumPixels":6,"maximumFramePixels":2,
             "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":3});
         let mut observed=Vec::new();
-        let (clock,_,total,extent)=gif(&mut SliceSource(&raw),&program,&mut b,&c,|image,at,b,_|{
+        let (clock,_,total,extent)=gif(&mut SliceSource(&raw),&program,GifView::Full,&mut b,&c,|image,at,b,_|{
             assert_eq!(at,observed.len());
             observed.push([image.get_pixel(0,0).0,image.get_pixel(1,0).0]);
             b.release(8);Ok(())
@@ -722,7 +759,7 @@ mod streamed_gif_tests{
         assert_eq!((clock.len(),total,extent),(3,6,(2,1)));
         program["maximumEncodedFrameBytes"]=json!(2);
         let mut b=Budget::new(1<<20,1<<20);let mut observed=0;
-        assert!(gif(&mut SliceSource(&raw),&program,&mut b,&c,|_,_,b,_|{
+        assert!(gif(&mut SliceSource(&raw),&program,GifView::Full,&mut b,&c,|_,_,b,_|{
             observed+=1;b.release(8);Ok(())
         }).is_err());
         assert_eq!(observed,1);

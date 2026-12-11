@@ -1606,17 +1606,31 @@ final class NativeResultPane {
                 public void onStartTrackingTouch(SeekBar bar){}
                 public void onStopTrackingTouch(SeekBar bar){}
             });update.run();
+            final CheckBox preserveTransparency=new CheckBox(context);
+            preserveTransparency.setText("Keep original transparency");preserveTransparency.setChecked(true);panel.addView(preserveTransparency);
+            java.util.function.IntConsumer showTransparency=position->{
+                JSONObject choice=choices.optJSONObject(position);
+                preserveTransparency.setVisibility(choice!=null&&choice.optBoolean("supportsPreserveSourceAlpha")?View.VISIBLE:View.GONE);
+            };
+            producer.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View item,int position,long id){showTransparency.accept(position);}
+                public void onNothingSelected(AdapterView<?> parent){showTransparency.accept(-1);}
+            });
+            showTransparency.accept(producer.getSelectedItemPosition());
             EditText instruction=new EditText(context);instruction.setHint("Precise change to the selected region");instruction.setMinLines(2);panel.addView(instruction);
             AlertDialog edit=new AlertDialog.Builder(context).setTitle("Localized correction").setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Correct",null).create();
             edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 String requested=instruction.getText().toString().trim();if(requested.isEmpty()){instruction.setError("Specify the precise change");return;}
                 JSONObject choice=choices.optJSONObject(producer.getSelectedItemPosition());
+                if(choice==null)return;
+                final boolean keepTransparency=preserveTransparency.isChecked();
                 final double pixels=Math.max(1.,extent*(radius.getProgress()+1)/100.);
                 edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
                 worker.execute(()->{try{
                     JSONObject request=pin(handle,"nativeResultCorrection").put("operation","invoke").put("object",handle.getString("object"))
                         .put("productionObject",choice.getString("object")).put("action",choice.getString("action"))
                         .put("point",point).put("radius",pixels).put("instruction",requested);
+                    if(choice.optBoolean("supportsPreserveSourceAlpha"))request.put("preserveSourceAlpha",keepTransparency);
                     JSONObject result=new JSONObject(file.request(request.toString()));
                     if(result.optJSONObject("correction")==null)throw new IOException("The native operation did not return a correction result.");
                     JSONObject comparison=new JSONObject().put("previousResult",comparisonBase).put("currentResult",result);

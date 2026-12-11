@@ -123,7 +123,8 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     if previous.len()!=current.len()||previous_velocity.len()!=previous.len()||current_velocity.len()!=current.len(){return Err("E_TYPE: actual retained trajectory extent".into());}
     let path=Path{previous,previous_velocity,current,current_velocity,dt,cubic};let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual continuous predicate set")?;
     let manifold=policy["forceBalance"]["schema"]=="asterion.native-affine-manifold-force-balance-policy/1";
-    let timed=if include_frames&&manifold&&policy["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
+    let mixed_timed=super::viscous::finite_window_policy(program)?.is_some();
+    let timed=if include_frames&&(mixed_timed||manifold&&policy["forceBalance"]["requireFiniteLoadSupportWindows"]==true){
         Some(super::collision::contact_windows(&program["collision"],inputs,b,c)?)
     }else{None};
     b.reserve(bytes(source.len(),std::mem::size_of::<Value>())?.checked_add(bytes(previous.len(),512)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual continuous proof output")?)?;

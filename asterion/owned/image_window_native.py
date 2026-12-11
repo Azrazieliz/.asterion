@@ -8,7 +8,7 @@ original compressed byte vector or decoded canvas, enter the portable program.
 from .contracts import OwnedFault
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, require, function
 from .production_native import integer, scoped_request, bounded_image_codec
-from .construction_native import and_
+from .construction_native import and_, or_
 
 
 def image_window_functions(plan):
@@ -28,7 +28,9 @@ def image_window_functions(plan):
             maximumSourceBytes=const(plan["maximum_source_bytes"]), window=const(None))
     info = var("info")
     mime = get(info, "/mime")
-    header_codec = branch(compare("eq", mime, const("image/png")), const("png"), const("jpeg"))
+    header_codec = bounded_image_codec(mime)
+    header_supported = or_(*(compare("eq", mime, const(name))
+                             for name in ("image/png", "image/jpeg", "image/tiff")))
     header_probe = query("conditionImage", codec=header_codec, mode=const("native-source-extent"),
         conditioningExtent=const([1, 1]), conditioningChannels=const(channels), maximumPixels=const(maximum),
         maximumSourceBytes=const(plan["maximum_source_bytes"]), window=const(None))
@@ -54,12 +56,10 @@ def image_window_functions(plan):
     return {
         "image.describe": function(["handle"], bind([
             ("info", get(query("resourceInfo"), "/info")),
-            # PNG and JPEG can authenticate their oriented dimensions from
-            # validated headers without an extra full entropy decode. Their
-            # actual selected pixels are still validated by image.window.
-            ("probe", branch(compare("eq", mime, const("image/png")), header_probe,
-                branch(compare("eq", mime, const("image/jpeg")), header_probe,
-                    project(info, const([0, 0]), [1, 1])))),
+            # Authenticate oriented dimensions separately from raster
+            # entropy when the selected original codec admits that mode.
+            # Actual selected pixels are still validated by image.window.
+            ("probe", branch(header_supported, header_probe, project(info, const([0, 0]), [1, 1]))),
         ], require(and_(compare("eq", get(probe, "/sourceSha256"), get(info, "/sha256")),
             compare("gt", get(native, "/width"), const(0)), compare("gt", get(native, "/height"), const(0))),
             record(metadata=info, sourceSha256=get(probe, "/sourceSha256"), native=native,

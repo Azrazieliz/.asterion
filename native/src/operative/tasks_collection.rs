@@ -91,6 +91,12 @@ impl Journal{
             run(db,id,p,b)
         })
     }
+    pub(crate) fn collection_existing_run(&self,id:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        identifier(id)?;b.charge(1,0)?;
+        let exists:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM collection_runs WHERE id=?1)",[id],|row|row.get(0))?;
+        if !exists{return Ok(None);}
+        run(&self.db,id,&self.policy,b).map(Some)
+    }
     pub(crate) fn collection_run(&self,id:&str,b:&mut Budget<'_>)->Result<Value>{run(&self.db,id,&self.policy,b)}
     pub(crate) fn collection_entry(&self,id:&str,identity:&str,b:&mut Budget<'_>)->Result<Value>{entry(&self.db,id,identity,&self.policy,b)}
     pub(crate) fn collection_lock(&self,id:&str,identity:&str)->Result<Option<CollectionLock>>{

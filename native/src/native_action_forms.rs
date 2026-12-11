@@ -26,6 +26,14 @@ fn refinement_uses_raw_baseline(raw:&Value,candidate:&Value,construction:&Value)
         construction["source"]["handle"]==*handle&&construction["source"]["sha256"]==raw["sha256"]
 }
 
+fn retained_raster_preserve_alpha(request:&Value,supported:bool)->Result<bool>{
+    let retain=match request.get("preserveSourceAlpha"){
+        None=>supported,Some(value)=>value.as_bool().ok_or("E_TYPE: preserveSourceAlpha must be boolean")?,
+    };
+    if retain&&!supported{return Err("E_SCOPE: selected correction producer has no enrolled exact source-alpha preservation".into());}
+    Ok(retain)
+}
+
 const REFINEMENT_POLICY_DOMAIN: &str = "retained-raster-refinement-policy";
 const REFINEMENT_REVIEW_DOMAIN: &str = "retained-raster-refinement-review";
 const REFINEMENT_PAIR_DOMAIN: &str = "retained-raster-refinement-pair";
@@ -1387,11 +1395,7 @@ impl NativeSession{
         // contribution inside the actual global conditioning, not legacy
         // single-frame metadata. Carry its base into the new candidate.
         let retained_input=retained_visual_correction_base(retained);
-        let preserve_alpha=match q.get("preserveSourceAlpha"){
-            None=>false,Some(flag)=>flag.as_bool().ok_or("E_TYPE: preserveSourceAlpha must be boolean")?};
-        if preserve_alpha&&choice["supportsPreserveSourceAlpha"]!=true{
-            return Err("E_SCOPE: selected correction producer has no enrolled exact source-alpha preservation".into());
-        }
+        let preserve_alpha=retained_raster_preserve_alpha(q,choice["supportsPreserveSourceAlpha"]==true)?;
         if choice["execution"]=="task"{
             // The same disk selection is represented as sorted disjoint
             // half-open scanline runs. Memory scales with its height, not
@@ -1434,7 +1438,7 @@ impl NativeSession{
                     "nativeEdit":edit,"nativeProtection":null,"nativeConstruction":retained_input}});
             let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
                 "selectionDigest":selection_digest,"scope":"native-sparse-image-region-correction","outsideRegion":"protected-exact-source-samples",
-                "rawBaseline":raw_baseline,"canonicalPublication":false});
+                "preserveSourceAlphaRequested":preserve_alpha,"rawBaseline":raw_baseline,"canonicalPublication":false});
             let mut result=self.action_task(&request,b,cancel)?;
             result["correction"]=provenance;b.output(&result)?;return Ok(result);
         }
@@ -1930,6 +1934,16 @@ impl NativeSession{
 #[cfg(test)]
 mod retained_raster_tests{
     use super::*;
+
+    #[test]
+    fn ordinary_restoration_preserves_alpha_only_under_real_enrolled_support()->Result<()>{
+        assert!(retained_raster_preserve_alpha(&json!({}),true)?);
+        assert!(!retained_raster_preserve_alpha(&json!({}),false)?);
+        assert!(!retained_raster_preserve_alpha(&json!({"preserveSourceAlpha":false}),true)?);
+        assert!(retained_raster_preserve_alpha(&json!({"preserveSourceAlpha":true}),false).is_err());
+        assert!(retained_raster_preserve_alpha(&json!({"preserveSourceAlpha":"false"}),true).is_err());
+        Ok(())
+    }
 
     #[test]
     fn refinement_pair_rejects_stale_raw_identity_even_for_retained_candidate(){

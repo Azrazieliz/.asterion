@@ -235,7 +235,7 @@ fn observe_motion_original(q:&Value,source:&mut impl ImageByteSource,sha:&str,b:
         return Err("E_NOT_FOUND: original K06 animation has only one actual track".into());
     }
     let (clocks,metadata,_,_)=if &signature==b"GIF8"{
-        super::animation_window::gif(source,q,b,c,&mut visit)?
+        super::animation_window::gif(source,q,super::animation_window::GifView::Full,b,c,&mut visit)?
     }else if signature==[0x89,b'P',b'N',b'G']{
         super::animation_window::apng(source,q,b,c,&mut visit)?
     }else if signature==[b'P',b'K',3,4]{
@@ -354,18 +354,31 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         b.reserve(u64::try_from(amount(count,96)?)?)?;
         values.try_reserve_exact(count)?;values.resize(count,0.0);
     }
+    let signature=exact::<4>(source,0,b,c)?;
+    let archive=signature==[b'P',b'K',3,4];
+    let gif=&signature==b"GIF8";
+    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||archive;
+    if selection.is_some()&&animation{return Err("E_TYPE: signed capture requires actual packet-timed source".into());}
+    if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
+        return Err("E_NOT_FOUND: original animation has one actual display track".into());
+    }
+    let gif_view=window.map_or(super::animation_window::GifView::Describe,|(origin,extent)|
+        super::animation_window::GifView::Window(origin,extent));
     let mut observe=|image:RgbaImage,frame:usize,b:&mut Budget,c:&AtomicBool|->Result<()>{
             let(w,h)=(image.width()as usize,image.height()as usize);
             if let Some((origin,extent))=window{
                 if frame>=origin[1]&&frame-origin[1]<extent[1]{
                     let channels=extent[0].min(4-origin[0]);
-                    let rows=extent[2].min(h.saturating_sub(origin[2]));
-                    let columns=extent[3].min(w.saturating_sub(origin[3]));
+                    // GIF windows are composed directly in their exact
+                    // viewport. Other codecs still emit full-frame rasters.
+                    let (spatial_y,spatial_x)=if gif{(0,0)}else{(origin[2],origin[3])};
+                    let rows=extent[2].min(h.saturating_sub(spatial_y));
+                    let columns=extent[3].min(w.saturating_sub(spatial_x));
                     for ch in 0..channels{for y in 0..rows{
                         b.charge(columns as u64+1,c)?;
                         for x in 0..columns{
                             let idx=((ch*extent[1]+frame-origin[1])*extent[2]+y)*extent[3]+x;
-                            let sample=image.get_pixel((origin[3]+x)as u32,(origin[2]+y)as u32)[origin[0]+ch];
+                            let sample=image.get_pixel((spatial_x+x)as u32,(spatial_y+y)as u32)[origin[0]+ch];
                             values[idx]=f32::from(sample)/127.5-1.0;
                         }
                     }}
@@ -373,13 +386,6 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
             }
             let bytes=amount(amount(w,h)?,4)?;drop(image);b.release(bytes as u64);Ok(())
         };
-    let signature=exact::<4>(source,0,b,c)?;
-    let archive=signature==[b'P',b'K',3,4];
-    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||archive;
-    if selection.is_some()&&animation{return Err("E_TYPE: signed capture requires actual packet-timed source".into());}
-    if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
-        return Err("E_NOT_FOUND: original animation has one actual display track".into());
-    }
     // Composite GIF/APNG needs its full visitor. Packet video and the
     // explicit archive schedule have independently addressable rasters.
     let packet_window=if let Some((count,_))=pinned_clock.filter(|_|!animation||archive){
@@ -387,8 +393,8 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         if origin[1]>=count{return Err("E_SCOPE: video window outside observed original clock".into());}
         Some(origin[1]..origin[1]+extent[1].min(count-origin[1]))
     }else{None};
-    let (clocks,mut metadata,total,(width,height))=if &signature==b"GIF8"{
-        super::animation_window::gif(source,program,b,c,&mut observe)?
+    let (clocks,mut metadata,total,(width,height))=if gif{
+        super::animation_window::gif(source,program,gif_view,b,c,&mut observe)?
     }else if signature==[0x89,b'P',b'N',b'G']{
         super::animation_window::apng(source,program,b,c,&mut observe)?
     }else if archive{
@@ -504,6 +510,34 @@ mod tests{
         assert_eq!(actual["native"]["source"]["container"],"gif");
         program["expectedSourceBytes"]=json!(raw.len()+1);
         assert!(decode_packet_window(&program,&mut SliceSource(raw),&sha,&mut budget,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn gif_clock_and_cropped_restore_agree_without_materializing_large_logical_canvas()->Result<()>{
+        let mut raw=b"GIF89a\x70\x17\x70\x17\x80\x00\x00\xff\x00\x00\x00\x00\xff".to_vec();
+        raw.extend([0x2c,0,0,0,0,2,0,1,0,0,2,2,4,10,0]);
+        raw.extend([0x21,0xf9,4,12,1,0,0,0,0x2c,1,0,0,0,1,0,1,0,0,2,2,0x4c,1,1,0,0]);
+        raw.extend([0x2c,0,0,0,0,1,0,1,0,0,2,2,0x4c,1,0,0x3b]);
+        let sha=format!("{:x}",Sha256::digest(&raw));
+        let c=AtomicBool::new(false);
+        let mut base=json!({"mode":"describe","track":0,"maximumFrames":3,"maximumPixels":108_000_000,
+            "maximumFramePixels":36_000_000,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":3});
+        let mut budget=Budget::new(1<<20,1<<20);
+        let desc=decode_packet_window(&base,&mut SliceSource(&raw),&sha,&mut budget,&c)?;
+        assert_eq!(desc["frames"]["shape"],json!([1,4,3,6000,6000]));
+        assert!(desc["frames"].get("values").is_none());
+        base["mode"]=json!("window");base["origin"]=json!([0,1,0,1]);
+        base["conditioningExtent"]=json!([4,2,1,1]);base["clockWindowOnly"]=json!(true);
+        base["observedWindowSource"]=json!({"sourceSha256":sha,"frameCount":3,
+            "frameClockDigest":desc["native"]["frameClockDigest"]});
+        let mut budget=Budget::new(1<<20,1<<20);
+        let actual=decode_packet_window(&base,&mut SliceSource(&raw),&sha,&mut budget,&c)?;
+        assert_eq!(actual["frames"]["values"],json!([-1.0,1.0,-1.0,-1.0,1.0,-1.0,1.0,1.0]));
+        assert_eq!(actual["native"]["sourceShape"],desc["frames"]["shape"]);
+        assert_eq!(actual["native"]["frameClockDigest"],desc["native"]["frameClockDigest"]);
+        assert_eq!(actual["positions"],json!([desc["positions"][1],desc["positions"][2]]));
+        assert_eq!(actual["native"]["conditioning"]["validExtent"],json!([4,2,1,1]));
         Ok(())
     }
 

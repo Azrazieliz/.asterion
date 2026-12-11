@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,probe_png_extent,probe_jpeg_extent,image_color},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,probe_png_extent,probe_jpeg_extent,probe_tiff_extent,image_color},operative::Budget,Result};
 use serde_json::{json,Value};
 
 #[path="owned_image_region_measurements.rs"]mod region_measurements;
@@ -85,8 +85,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let source_window=mode=="native-source-window";
     let artwork_canvas=mode=="native-artwork-canvas";
     let header_probe=mode=="native-source-extent";
-    if header_probe&&(!matches!(codec,"png"|"jpeg")||output!=[1,1]||window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
-        return Err("E_TYPE: authenticated PNG/JPEG source extent without any raster projection".into());
+    if header_probe&&(!matches!(codec,"png"|"jpeg"|"tiff")||output!=[1,1]||window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
+        return Err("E_TYPE: authenticated source extent must use an admitted header codec without raster projection".into());
     }
     if artwork_canvas&&(window.is_some()||q.get("origin").is_some()||q.get("outputCanvas").is_some()){
         return Err("E_TYPE: actual artwork canvas is the whole original oriented raster".into());
@@ -140,8 +140,12 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))
         });
         if header_probe{
-            let header=if codec=="png"{probe_png_extent(&mut source,maximum,&mut numeric,cancel)?}
-                else{probe_jpeg_extent(&mut source,maximum,&mut numeric,cancel)?};
+            let header=match codec{
+                "png"=>probe_png_extent(&mut source,maximum,&mut numeric,cancel)?,
+                "jpeg"=>probe_jpeg_extent(&mut source,maximum,&mut numeric,cancel)?,
+                "tiff"=>probe_tiff_extent(&mut source,maximum,&mut numeric,cancel)?,
+                _=>return Err("E_INVARIANT: authenticated source extent codec was not admitted".into()),
+            };
             if !header.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: authenticated image extent digest mismatch".into());}
             if header.icc_present!=profile.is_some()||header.png_color!=png_color{
                 return Err("E_CONFLICT: actual source header and admitted color metadata differ".into());
@@ -383,6 +387,24 @@ mod future_tests{
         assert_eq!(query(&png,"image/png",&q)?["native"]["rasterSamplesDecoded"],false);
         q["mode"]=json!("native-source-window");q["origin"]=json!([0,0]);
         assert!(query(&png,"image/png",&q).is_err());
+
+        // A rotated TIFF directory and all original ranges can be
+        // authenticated without presenting an invalid PackBits literal as a raster.
+        let mut tiff=b"II\x2a\x00\x08\x00\x00\x00".to_vec();
+        let tags=[(256u16,4u16,2u32),(257,4,1),(258,3,8),(259,3,32773),(262,3,1),
+            (273,4,134),(274,3,6),(277,3,1),(278,4,1),(279,4,2)];
+        tiff.extend((tags.len()as u16).to_le_bytes());
+        for(tag,kind,value)in tags{tiff.extend(tag.to_le_bytes());tiff.extend(kind.to_le_bytes());
+            tiff.extend(1u32.to_le_bytes());tiff.extend(value.to_le_bytes());}
+        tiff.extend(0u32.to_le_bytes());assert_eq!(tiff.len(),134);tiff.extend([1,10]);
+        q["codec"]=json!("tiff");q["mode"]=json!("native-source-extent");
+        q.as_object_mut().unwrap().remove("origin");
+        let probe=query(&tiff,"image/tiff",&q)?;
+        assert_eq!(probe["native"]["width"],1);assert_eq!(probe["native"]["height"],2);
+        assert_eq!(probe["native"]["rasterSamplesDecoded"],false);assert!(probe.get("pixels").is_none());
+        assert_eq!(probe["sourceSha256"],json!(format!("{:x}",Sha256::digest(&tiff))));
+        q["mode"]=json!("native-source-window");q["origin"]=json!([0,0]);
+        assert!(query(&tiff,"image/tiff",&q).is_err());
         Ok(())
     }
 

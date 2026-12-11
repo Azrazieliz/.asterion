@@ -94,6 +94,36 @@ fn authored_edit_tile(origin:usize,altered:bool)->Vec<u8>{
 }
 fn explicit_edit()->Value{json!({"schema":"asterion.image-region-correction/1","regions":[[1,0,3,2]],
     "protected":[[2,1,1,1]],"featherPixels":0,"sourceBitDepth":16,"srgbIntent":null,"otherColorMetadata":false})}
+fn explicit_candidate_fixture(origin:usize,present:bool)->Vec<u8>{
+    let mut bytes=authored_edit_tile(origin,false);
+    bytes[..8].copy_from_slice(b"ASTILE05");
+    bytes[56..64].copy_from_slice(&(if present{1u64}else{0u64}).to_le_bytes());
+    if !present{
+        for pixel in bytes[64..].chunks_exact_mut(16){pixel.copy_within(..8,8);}
+    }
+    bytes
+}
+#[test]
+fn retained_explicit_correction_refuses_raw_only_contribution_at_selected_pixels()->Result<()>{
+    let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;let cancel=AtomicBool::new(false);
+    let mut b=Budget::new(limits(),&cancel);
+    let(mut journal,lease,binding,mut input,namespace,revision)=retained_fixture_with(
+        directory.path(),originals.path(),"exact-candidate-incidence",&mut b,|i|explicit_candidate_fixture(i*2,i==0))?;
+    input["media"]["edit"]=explicit_edit();
+    // Global x=2 is in both tiles. Even though the first tile supplies a
+    // proposal, the second is only raw; it must not pass as a candidate.
+    assert!(encode(&profile(),&input,&binding,&namespace,&revision,&mut b).unwrap_err().to_string().contains("no actual retained correction candidate"));
+    let mut b=Budget::new(limits(),&cancel);
+    input["media"]["edit"]["regions"]=json!([[1,0,1,1]]);
+    let result=encode(&profile(),&input,&binding,&namespace,&revision,&mut b)?;
+    assert_eq!(result["metadata"]["exactCorrection"]["explicitCandidateIncidenceChecked"],true);
+    assert_eq!(result["metadata"]["exactCorrection"]["selectedPixels"],1);
+    let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
+    let decoded=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+    assert_eq!(decoded.get_pixel(1,0).0,[65535,0,12345,65535]);
+    assert_eq!(decoded.get_pixel(2,0).0,original_code(2,0));
+    Ok(())
+}
 #[test]
 fn exact_unaffected_and_protected_source_codes_survive_independent_png16_decode()->Result<()>{
     let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);

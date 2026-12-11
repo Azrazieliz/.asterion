@@ -100,6 +100,7 @@ public final class PackageView extends View implements AutoCloseable {
         PortraitReferenceWorkspace reference=file.portraitReferenceWorkspace();
         this.portraitReferencePane=reference==null?null:reference.new Pane(this,file,worker,this::taskError);
         this.collectionPane = new NativeCollectionPane(this,file,worker,this::taskError,this::openCreatedFile);
+        this.researchPane.bindApprovedCollection(value->collectionPane.show(value,false));
         worker.execute(()->{try{NativeAcceleration.initialize(getContext());}
             catch(IOException error){post(()->{if(!closed)taskError(error);});}});
         setFocusable(true);
