@@ -4,7 +4,9 @@ from copy import deepcopy
 import pytest
 
 from asterion.owned.contracts import Budget, OwnedFault
-from asterion.owned.d13_writing_trials import bridge_rejection, freeze_route, independent_clock
+from asterion.owned.d13_writing_trials import (
+    bridge_rejection, changed_clue_witness, freeze_changed_clue, freeze_route, independent_clock,
+)
 
 
 def _budget():
@@ -149,3 +151,87 @@ def test_native_bridge_attempt_refuses_opening_side_effects_and_wrong_claim():
     events[0]["preconditions"] = [{**claim,"entity":"some-other-bridge"}]
     with pytest.raises(OwnedFault,match="did not actually reject"):
         bridge_rejection(body,enrolled,_budget())
+
+
+def _changed_source():
+    revision = "a"*64
+    closure = {"id":"signal","time":960,"duration":0}
+    clue = {"id":"radio","time":972,"duration":0}
+    heard = {"entity":"engineer","property":"heard","value":True,"status":"observed","source":"radio","start":972}
+    memory = {"entities":{},"events":{"signal":closure,"radio":clue},"assertions":{"heard":heard}}
+    original = {"method":"nativeInvoke","operation":"produce/discourse","revision":revision,
+                "inputs":{"instruction":"Write the rescue","nativeMemory":memory}}
+    changed = deepcopy(original)
+    changed["operation"] = "study/writing-plans/discourse"
+    changed["inputs"]["nativeMemory"]["events"]["radio"]["time"] = 978
+    changed["inputs"]["nativeMemory"]["assertions"]["heard"]["start"] = 978
+    steps = [{"id":"produce","file":"writer","request":original},
+             {"id":"changed","file":"writer","request":changed}]
+    truth = {"revision":revision,"events":_events(),"maximumEvents":10,"maximumEdges":40,"bridge":_bridge(),
+             "changedClue":{"maximumAttempts":4,"clueAssertions":["heard"]}}
+    return {"step":"produce","changedStep":"changed","producer":"writer"}, truth, original, steps
+
+
+def test_changed_clue_study_preserves_other_original_context_and_is_ordered():
+    route,truth,original,steps = _changed_source()
+    frozen = freeze_changed_clue(route,truth,original,steps,_budget())
+    assert frozen["step"] == "changed"
+    assert frozen["operation"] == "study/writing-plans/discourse"
+    with pytest.raises(OwnedFault,match="follow its unique original production"):
+        freeze_changed_clue(route,truth,original,list(reversed(steps)),_budget())
+    changed = steps[1]["request"]["inputs"]
+    changed["nativeMemory"]["events"]["signal"]["time"] = 961
+    with pytest.raises(OwnedFault,match="move only the original clue"):
+        freeze_changed_clue(route,truth,original,steps,_budget())
+
+
+def test_changed_clue_assertions_cannot_disagree_with_or_replace_original_evidence():
+    route,truth,original,steps = _changed_source()
+    changed = steps[1]["request"]["inputs"]
+    changed["nativeMemory"]["assertions"]["heard"]["start"] = 972
+    with pytest.raises(OwnedFault,match="besides the authorized source assertion clock"):
+        freeze_changed_clue(route,truth,original,steps,_budget())
+    truth["changedClue"].pop("clueAssertions")
+    with pytest.raises(OwnedFault,match="unbound assertion"):
+        freeze_changed_clue(route,truth,original,steps,_budget())
+
+
+def _changed_frontier():
+    body = _clock()
+    proposal = deepcopy(body["plan"])
+    proposal["changes"] = []
+    study = {"state":"unresolved-plan-frontier","literalProductionPerformed":False,"canonicalWrite":False,
+             "alternatives":[],"trace":[{"accepted":0,"decodePolicy":None,"rejected":[
+                 {"value":proposal,"error":{"code":"E_PREDICATE",
+                    "message":"native-causality-subject-and-effect-consistency"}}]}]}
+    return study,{"events":_events(),"maximumEvents":10,"maximumEdges":40,"bridge":_bridge()}
+
+
+def test_changed_clue_checks_actual_native_first_ferry_rejection_not_a_later_ferry_guess():
+    study,truth = _changed_frontier()
+    witness = changed_clue_witness(study,truth,2,_budget())
+    assert witness["nativeCounterexample"]["independentlyInvalidDependency"] == ["radio","walk"]
+    assert witness["laterDepartureEstablished"] is False
+    study["trace"][0]["rejected"][0]["value"]["events"][0]["time"] = 978
+    witness = changed_clue_witness(study,truth,2,_budget())
+    assert witness["nativeCounterexample"]["independentlyInvalidDependency"] == ["walk","cross"]
+    study["trace"][0]["rejected"] = []
+    with pytest.raises(OwnedFault,match="did not actually invalidate"):
+        changed_clue_witness(study,truth,2,_budget())
+
+
+def test_changed_clue_rejects_another_predicate_or_inconsistent_alternatives():
+    study,truth = _changed_frontier()
+    attempt = study["trace"][0]["rejected"][0]
+    with_wrong_error = deepcopy(study)
+    with_wrong_error["trace"][0]["rejected"][0]["error"]["message"] = "unrelated-native-predicate"
+    with pytest.raises(OwnedFault,match="did not actually invalidate"):
+        changed_clue_witness(with_wrong_error,truth,2,_budget())
+    admitted = deepcopy(study)
+    admitted["state"] = "one-distinct-feasible-plan"
+    admitted["alternatives"] = [{"plan":attempt["value"]}]
+    with pytest.raises(OwnedFault,match="admitted the known impossible"):
+        changed_clue_witness(admitted,truth,2,_budget())
+    attempt["value"]["events"][1]["causes"] = []
+    with pytest.raises(OwnedFault,match="did not actually invalidate"):
+        changed_clue_witness(study,truth,2,_budget())

@@ -23,6 +23,9 @@ SCHEMA = "asterion.d13-independent-writing-observation/1"
 MIME = {"txt": "text/plain", "markdown": "text/markdown",
         "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 ROLES = ("closure", "clue", "approach", "ferry", "retrieval")
+PLANNING_CONTEXT = ("instruction","nativeInputs","originalText","memoryPointer","narrativePerspective",
+                    "writingLocale","protectedAssertions","protectedSpans","revisionEditSpans",
+                    "documentContext","factualSources")
 
 
 def _fail(message):
@@ -51,14 +54,15 @@ def freeze_route(request, frozen, truth, budget):
         if route is not None or enrolled is not None:
             _fail("An unrelated trial cannot borrow the D13 exact document route")
         return None
+    route_fields = {"producer", "step", "artifact", "format", "maximumBytes"}
     if (frozen.get("profile") != "E07" or not isinstance(route, dict)
-            or set(route) != {"producer", "step", "artifact", "format", "maximumBytes"}
+            or set(route) not in (route_fields, route_fields | {"changedStep"})
             or any(not _token(route[key]) for key in ("producer", "step", "artifact"))
             or route["format"] not in ("txt", "markdown", "docx")
             or type(route["maximumBytes"]) is not int or not 1 <= route["maximumBytes"] <= 16_777_216):
         _fail("D13 requires its actual E07 production and bounded document capture")
-    if (not isinstance(enrolled, dict) or set(enrolled) !=
-            {"evidence", "namespace", "revision", "events", "maximumEvents", "maximumEdges", "bridge"}
+    truth_fields = {"evidence", "namespace", "revision", "events", "maximumEvents", "maximumEdges", "bridge"}
+    if (not isinstance(enrolled, dict) or set(enrolled) not in (truth_fields, truth_fields | {"changedClue"})
             or not frozen.get("evidence") or enrolled["evidence"] != frozen["evidence"]
             or not _owner(enrolled["namespace"]) or not _pin(enrolled["revision"])
             or not isinstance(enrolled["events"], dict) or set(enrolled["events"]) != set(ROLES)
@@ -113,7 +117,102 @@ def freeze_route(request, frozen, truth, budget):
                 or bridge["closureAssertion"] not in protected):
             _fail("D13 actual bridge attempt must retain its independently enrolled closure assertion")
         budget.charge(work=len(protected))
-    return {**route, "truth": enrolled, "method": call["operation"], "requestDigest": digest(call)}
+    binding = {**route, "truth": enrolled, "method": call["operation"], "requestDigest": digest(call)}
+    if "changedStep" in route or "changedClue" in enrolled:
+        binding["change"] = freeze_changed_clue(route,enrolled,call,steps,budget)
+    return binding
+
+
+def freeze_changed_clue(route, truth, original, steps, budget):
+    enrolled = truth.get("changedClue")
+    alternate = route.get("changedStep")
+    if (not isinstance(enrolled,dict) or set(enrolled) not in
+            ({"maximumAttempts"},{"maximumAttempts","clueAssertions"})
+            or type(enrolled["maximumAttempts"]) is not int or not 1 <= enrolled["maximumAttempts"] <= 16384
+            or not _token(alternate) or alternate == route["step"]):
+        _fail("D13 changed-clue study needs its own bounded held-out native route")
+    selected = None
+    original_seen = False
+    for step in steps:
+        budget.charge(work=1)
+        if not isinstance(step,dict):
+            continue
+        if step.get("id") == route["step"]:
+            original_seen = True
+        if step.get("id") == alternate:
+            if selected is not None or not original_seen:
+                _fail("D13 changed-clue study must follow its unique original production")
+            selected = step
+    if (not isinstance(selected,dict) or selected.get("kind","request") != "request"
+            or selected.get("file") != route["producer"] or "expectedError" in selected
+            or selected.get("artifacts") or selected.get("artifactSets")):
+        _fail("D13 changed-clue study needs the original signed Writer without export or owner effects")
+    call = selected.get("request")
+    method = "study/writing-plans/"+original["operation"].split("/",1)[1]
+    if (not isinstance(call,dict) or call.get("method") != "nativeInvoke" or call.get("operation") != method
+            or call.get("revision") != truth["revision"] or not isinstance(call.get("inputs"),dict)):
+        _fail("D13 changed-clue study must actually invoke the matched native Writing frontier")
+    baseline, altered = original["inputs"], call["inputs"]
+    from .ownership import inventory
+    compare_size = sum(inventory((baseline,altered)).values())
+    budget.charge(work=compare_size)
+    # The existing direct native-memory entry is intentional here: both
+    # complete inputs have already been independently frozen by the task.
+    if (baseline.get("memoryHandle") is not None or altered.get("memoryHandle") is not None
+            or baseline.get("documentSource") is not None or altered.get("documentSource") is not None
+            or set(altered)-set(PLANNING_CONTEXT)-{"nativeMemory","memoryHandle"}
+            or any(baseline.get(key) != altered.get(key) for key in PLANNING_CONTEXT)):
+        _fail("D13 changed-clue study may change only the independently protected native story memory")
+    a,b = baseline.get("nativeMemory"),altered.get("nativeMemory")
+    if (not isinstance(a,dict) or not isinstance(b,dict) or a.keys() != b.keys()
+            or any(a[key] != b[key] for key in a if key not in ("events","assertions"))):
+        _fail("D13 changed clue altered context that must be held fixed")
+    old_events,new_events = a.get("events"),b.get("events")
+    clue = truth["events"]["clue"]
+    old_assertions,new_assertions = a.get("assertions"),b.get("assertions")
+    coupled = enrolled.get("clueAssertions",[])
+    maximum = truth["bridge"]["maximumAssertions"]
+    if (not isinstance(old_assertions,dict) or not isinstance(new_assertions,dict)
+            or old_assertions.keys() != new_assertions.keys() or len(old_assertions) > maximum
+            or not isinstance(coupled,list) or len(coupled) > len(old_assertions)
+            or not all(_token(identity) for identity in coupled) or len(coupled) != len(set(coupled))
+            or set(coupled)-old_assertions.keys() or truth["bridge"]["closureAssertion"] in coupled):
+        _fail("D13 changed-clue assertion scope is not independently frozen")
+    coupled = set(coupled)
+    budget.charge(work=len(old_assertions))
+    for identity,before in old_assertions.items():
+        after = new_assertions[identity]
+        if identity not in coupled:
+            if (before != after or (isinstance(before,dict) and before.get("source") == clue
+                    and _minutes(before.get("start",0)) == 16*60+12)):
+                _fail("D13 changed clue rewrote or left behind an unbound assertion")
+        elif (not isinstance(before,dict) or not isinstance(after,dict) or before.get("source") != clue
+                or before.keys() != after.keys() or _minutes(before.get("start")) != 16*60+12
+                or _minutes(after.get("start")) != 16*60+18
+                or any(before[key] != after[key] for key in before if key != "start")
+                or (after.get("end") is not None and _minutes(after["end"]) <= 16*60+18)):
+            _fail("D13 changed-clue observation moved anything besides the authorized source assertion clock")
+    if (not isinstance(old_events,dict) or not isinstance(new_events,dict)
+            or not 1 <= len(old_events) <= truth["maximumEvents"] or old_events.keys() != new_events.keys()):
+        _fail("D13 changed clue replaced the frozen source story roster")
+    budget.charge(work=len(old_events))
+    before,after = old_events.get(clue),new_events.get(clue)
+    if (not isinstance(before,dict) or not isinstance(after,dict) or before.get("id") != clue
+            or before.keys() != after.keys() or _minutes(before.get("time")) != 16*60+12
+            or _minutes(after.get("time")) != 16*60+18
+            or any(before[key] != after[key] for key in before if key != "time")
+            or any(old_events[key] != new_events[key] for key in old_events if key != clue)):
+        _fail("D13 counterfactual must move only the original clue from 16:12 to 16:18")
+    from .native_evaluation import observed_fingerprint
+    # Dispatch receipts use the experiment's canonical digest. The readback
+    # of the ordinary Writer body uses a metered fingerprint instead.
+    size = sum(inventory(call).values())
+    with reserved(budget,size*3+4096):
+        budget.charge(work=size)
+        request_digest = digest(call)
+    return {"step":alternate,"operation":method,"requestDigest":request_digest,
+            "originalSourceMemory":observed_fingerprint(a,budget),
+            "maximumAttempts":enrolled["maximumAttempts"]}
 
 
 def _minutes(value):
@@ -350,6 +449,123 @@ def native_bridge_attempt(body, truth, budget):
     return {"actualAttemptRejectionEstablished":True,"observedNativeCounterexample":witness}
 
 
+def changed_clue_witness(study, truth, limit, budget):
+    """Independently match the real, rejected 16:17 dependency branch."""
+    if (not isinstance(study,dict) or study.get("state") not in
+            ("unresolved-plan-frontier","one-distinct-feasible-plan","structurally-distinct-feasible-plans")
+            or study.get("literalProductionPerformed") is not False or study.get("canonicalWrite") is not False
+            or not isinstance(study.get("trace"),list) or not 1 <= len(study["trace"]) <= limit
+            or not isinstance(study.get("alternatives"),list) or len(study["alternatives"]) > limit):
+        _fail("D13 changed clue requires actual non-publishing native plan observations")
+    roles = truth["events"]
+    names = {roles[key] for key in ("approach","ferry","retrieval")}
+    timed_predicate = {"code":"E_PREDICATE","message":"native-causality-subject-and-effect-consistency"}
+    tries, traversed = 0, 0
+    observed = None
+    for i, round_ in enumerate(study["trace"]):
+        budget.charge(work=1)
+        if (not isinstance(round_,dict) or set(round_) != {"rejected","accepted","decodePolicy"}
+                or type(round_["accepted"]) is not int or round_["accepted"] < 0
+                or not isinstance(round_["rejected"],list)):
+            _fail("D13 changed-clue native frontier has a malformed rejection roster")
+        tries += len(round_["rejected"])
+        if tries > limit:
+            _fail("D13 changed-clue native frontier escaped its attempt grant")
+        for j, attempt in enumerate(round_["rejected"]):
+            budget.charge(work=1)
+            if not isinstance(attempt,dict) or attempt.get("error") != timed_predicate:
+                continue
+            plan = attempt.get("value")
+            events = plan.get("events") if isinstance(plan,dict) else None
+            changes = plan.get("changes") if isinstance(plan,dict) else None
+            if (not isinstance(events,list) or len(events) > truth["maximumEvents"]
+                    or not isinstance(changes,list)
+                    or len(events)+len(changes) > truth["maximumEdges"]-traversed):
+                _fail("D13 changed-clue negative proposal escapes its independent scan grant")
+            traversed += len(events)+len(changes)
+            budget.charge(work=len(events)+len(changes))
+            if any(not isinstance(change,dict) or change.get("id") in
+                    (roles["clue"],roles["closure"],truth["bridge"]["closureAssertion"]) for change in changes):
+                continue
+            by_id = {}
+            has_source_alias = False
+            for event in events:
+                if not isinstance(event,dict) or not _token(event.get("id")):
+                    _fail("D13 changed-clue negative proposal has a malformed event")
+                identity = event["id"]
+                if identity in (roles["clue"],roles["closure"]):
+                    has_source_alias = True
+                if identity in names:
+                    if identity in by_id:
+                        _fail("D13 changed-clue proposal repeats an enrolled branch identity")
+                    by_id[identity] = event
+            if by_id.keys() != names or has_source_alias:
+                continue
+            approach,ferry,retrieval = (by_id[roles[k]] for k in ("approach","ferry","retrieval"))
+            a = _minutes(approach.get("time"))
+            if (a not in (16*60+12,16*60+18) or _minutes(approach.get("duration")) != 4
+                    or (_minutes(ferry.get("time")),_minutes(ferry.get("duration"))) != (16*60+17,7)
+                    or (_minutes(retrieval.get("time")),_minutes(retrieval.get("duration"))) != (16*60+24,6)):
+                continue
+            edges = [(approach,roles["clue"]),(ferry,roles["approach"]),(retrieval,roles["ferry"])]
+            linked = True
+            for event, cause in edges:
+                causes = event.get("causes")
+                if not isinstance(causes,list) or len(causes) > truth["maximumEdges"]-traversed:
+                    _fail("D13 changed-clue negative dependency roster exceeds the scan grant")
+                traversed += len(causes)
+                budget.charge(work=len(causes))
+                linked &= cause in causes
+            if linked and observed is None:
+                # A changed 16:18 original invalidates an old 16:12
+                # approach; a recomputed 16:18 approach invalidates 16:17
+                # ferry boarding even before the four-minute walk completes.
+                invalid = (roles["clue"],roles["approach"]) if a == 16*60+12 else (roles["approach"],roles["ferry"])
+                observed = {"searchRound":i,"rejectedPlanIndex":j,"independentlyInvalidDependency":list(invalid),
+                            "nativePredicate":timed_predicate["message"]}
+    if observed is None:
+        _fail("D13 changed clue did not actually invalidate a native first-ferry proposal")
+    # Reject a planner that also presents the known impossible branch as
+    # feasible; never infer that any later ferry is available from the clock.
+    for alternative in study["alternatives"]:
+        budget.charge(work=1)
+        plan = alternative.get("plan") if isinstance(alternative,dict) else None
+        events = plan.get("events") if isinstance(plan,dict) else None
+        if (not isinstance(events,list) or len(events) > truth["maximumEvents"]
+                or len(events) > truth["maximumEdges"]-traversed):
+            _fail("D13 changed-clue feasible proposal escapes its independent scan grant")
+        traversed += len(events)
+        budget.charge(work=len(events))
+        if not all(isinstance(event,dict) for event in events):
+            _fail("D13 changed-clue feasible proposal contains a malformed event")
+        if any(event.get("id") == roles["ferry"] and _minutes(event.get("time")) == 16*60+17 for event in events):
+            _fail("D13 native frontier also admitted the known impossible first ferry")
+    return {"changedClueMinutes":16*60+18,"rejectedFirstFerryMinutes":16*60+17,
+            "unchangedDeadlineMinutes":16*60+35,"nativeCounterexample":observed,"laterDepartureEstablished":False}
+
+
+def observe_changed_clue(state, body, route, budget):
+    from .native_evaluation import observed_fingerprint
+    from .ownership import inventory
+    changed = route["change"]
+    truth = route["truth"]
+    row = state.get("steps",{}).get(changed["step"],{})
+    result, proof = row.get("result"),row.get("observation")
+    if (not isinstance(result,dict) or not isinstance(proof,dict)
+            or proof.get("actualNativeDispatch") is not True or proof.get("nativeRequestMethod") != "nativeInvoke"
+            or proof.get("nativeOperation") != changed["operation"] or proof.get("sourceNamespace") != truth["namespace"]
+            or proof.get("sourceRevision") != truth["revision"] or proof.get("requestDigest") != changed["requestDigest"]
+            or observed_fingerprint(body.get("sourceMemory"),budget) != changed["originalSourceMemory"]):
+        _fail("D13 changed-clue evidence is not the frozen original and actual native Writer study")
+    size = sum(inventory(result).values())
+    with reserved(budget,size*3+4096):
+        budget.charge(work=size)
+        if proof.get("resultDigest") != digest(result):
+            _fail("D13 changed-clue study does not match the actual native dispatch")
+    with reserved(budget,4096+truth["maximumEvents"]*512):
+        return changed_clue_witness(result.get("result"),truth,changed["maximumAttempts"],budget)
+
+
 def observe_trial(outcome, route, budget):
     state = outcome.native_state
     truth = route["truth"]
@@ -411,5 +627,8 @@ def observe_trial(outcome, route, budget):
     with reserved(budget,4096+truth["maximumEvents"]*512+truth["maximumEdges"]*32):
         clock = independent_clock(body,truth,budget)
         failed_bridge = bridge_rejection(body,truth,budget)
-    return {"schema":SCHEMA,"document":decoded,"storyClock":clock,"bridgeRejection":failed_bridge,"namespace":namespace,"revision":revision,
-            "originalAcceptedBranchOnly":True,"licensedNarrationEstablished":False,"qualityEstablished":False}
+    observed = {"schema":SCHEMA,"document":decoded,"storyClock":clock,"bridgeRejection":failed_bridge,"namespace":namespace,"revision":revision,
+                "originalAcceptedBranchOnly":True,"licensedNarrationEstablished":False,"qualityEstablished":False}
+    if "change" in route:
+        observed["changedClueNegativeBranch"] = observe_changed_clue(state,body,route,budget)
+    return observed
