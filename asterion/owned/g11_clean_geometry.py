@@ -1,9 +1,10 @@
 """G11 ordinary E03 clean-use proof of editable geometry and portable GLB.
 
 Independently unpack actual positions, oriented triangles, authored surface
-vertex attributes, parent incidence and static rest transforms in the active
-glTF scene. This is not a proof of skinning, deformation, texture sampling,
-material rendering or artistic quality.
+vertex attributes, active face-to-material incidence, ordinary base material
+factors, parent incidence and static rest transforms in the glTF scene. This
+is not a proof of skinning, deformation, texture sampling, material rendering
+or artistic quality.
 """
 from __future__ import annotations
 
@@ -227,6 +228,84 @@ def _native_surface(part, identity, extent, budget):
     return result
 
 
+def _material_core(row, *, component=False):
+    """Compare only conventional surface factors, never textures or extensions."""
+    if not isinstance(row, dict):
+        _fail("Material declaration is not an actual object")
+    imported = row.get("gltf") if component else None
+    if component and "gltf" in row and not isinstance(imported, dict):
+        _fail("Native material lacks its declared ordinary material record")
+    direct_component = component and imported is None
+    source = imported if imported is not None else ({} if direct_component else row)
+    pbr = source.get("pbrMetallicRoughness", {})
+    if not isinstance(pbr, dict):
+        _fail("Conventional base material factors must be a typed record")
+    color = row.get("base_color") if component else None
+    if direct_component and "base_color" not in row:
+        color = row.get("baseColor")
+    if component and ("base_color" in row or (direct_component and "baseColor" in row)):
+        base = color
+    else:
+        base = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
+    metallic = row.get("metallic", pbr.get("metallicFactor", 0.0 if direct_component else 1.0)) if component else pbr.get("metallicFactor", 1.0)
+    if metallic is None and direct_component:
+        metallic = 0.0
+    roughness = row.get("roughness", pbr.get("roughnessFactor", 1.0)) if component else pbr.get("roughnessFactor", 1.0)
+    alpha_source = row if direct_component else source
+    mode = alpha_source.get("alphaMode")
+    name = row.get("id") if direct_component else source.get("name")
+    if name is not None and (not isinstance(name, str) or len(name) > 4096):
+        _fail("Material identity is not a bounded ordinary name")
+    values = _f32_vector(base, 4)
+    factors = _f32_vector([metallic, roughness, alpha_source.get("alphaCutoff", 0.5)], 3)
+    if not all(0.0 <= value <= 1.0 for value in [*values, *factors[:2]]) or factors[2] < 0.0:
+        _fail("Ordinary material factors exceed their unit domain")
+    if mode is None:
+        # Component projection infers BLEND from the authored alpha before
+        # conversion to conventional factors. Ordinary glTF defaults to OPAQUE.
+        mode = "BLEND" if direct_component and base[3] < 1.0 else "OPAQUE"
+    double_sided = alpha_source.get("doubleSided", False)
+    if mode not in ("OPAQUE", "MASK", "BLEND") or type(double_sided) is not bool:
+        _fail("Material lacks its actual alpha or facing behavior")
+    return {"name": name, "baseColor": values, "metallic": factors[0], "roughness": factors[1],
+            "alphaMode": mode, "alphaCutoff": factors[2], "doubleSided": double_sided}
+
+
+def _partition_pins(groups, material_at, budget):
+    result = {}
+    for slot, faces in groups.items():
+        budget.charge(work=256)
+        material = None if slot is None else material_at(slot)
+        if material is not None and material["name"] is not None:
+            budget.charge(work=len(material["name"]))
+        result["default" if slot is None else str(slot)] = {
+            "triangles": len(faces), "faceSha256": _face_hash(faces, budget), "material": material}
+    return result
+
+
+def _native_material_partitions(part, position, faces, palette, names, inline, original_count, budget):
+    assignments = part.get("faceMaterials")
+    default = part.get("material")
+    if isinstance(default, dict) and position in inline:
+        default = inline[position]
+    elif isinstance(default, str):
+        if default not in names:
+            _fail("Native component does not name an original palette entry")
+        default = names[default]
+    elif default is not None and (type(default) is not int or not 0 <= default < original_count):
+        _fail("Native component default material escapes its original palette")
+    if assignments is not None and (not isinstance(assignments, list) or len(assignments) != len(faces)):
+        _fail("Native face assignments do not cover the exact triangle domain")
+    groups = {}
+    for i, face in enumerate(faces):
+        budget.charge(work=24)
+        slot = default if assignments is None else assignments[i]
+        if assignments is not None and (type(slot) is not int or not 0 <= slot < original_count):
+            _fail("Native face material index escapes its original palette")
+        groups.setdefault(slot, []).append(face)
+    return _partition_pins(groups, lambda slot: palette[slot], budget)
+
+
 def native_geometry(asset, scope, budget):
     if not isinstance(asset, dict):
         _fail("Actual E03 construction carries no editable native asset")
@@ -240,9 +319,29 @@ def native_geometry(asset, scope, budget):
         _fail("Actual E03 standalone generation must preserve its metric native components")
     if not 0 < len(rows) <= scope["maximumComponents"]:
         _fail("Native component count escaped the frozen grant")
+    authored_palette = _array(asset.get("materials", []))
     result, total_vertices, total_faces = {}, 0, 0
-    with reserved(budget, 4096 + 2048 * len(rows)):
-        for part in rows:
+    original_count = len(authored_palette)
+    with reserved(budget, 4096 + 2048 * len(rows) + 1024 * (original_count + len(rows))):
+        palette, names, inline = [], {}, {}
+        def append_material(row, index):
+            budget.charge(work=256)
+            core = _material_core(row, component=identity == "id")
+            palette.append(core)
+            name = core["name"]
+            if name is not None and index < original_count:
+                budget.charge(work=len(name))
+                names.setdefault(name, index)
+
+        for index, material in enumerate(authored_palette):
+            append_material(material, index)
+        if identity == "id":
+            for index, part in enumerate(rows):
+                if isinstance(part, dict) and isinstance(part.get("material"), dict):
+                    inline[index] = len(palette)
+                    append_material(part["material"], len(palette))
+
+        for index, part in enumerate(rows):
             name = part.get(identity) if isinstance(part, dict) else None
             if not isinstance(name, str) or not 0 < len(name) <= 4096 or name in result:
                 _fail("E03 native components need unique exact identities")
@@ -257,11 +356,15 @@ def native_geometry(asset, scope, budget):
             positions = sha256()
             for row in vertices:
                 positions.update(_position(row))
-            with reserved(budget, 4096 + 256 * len(faces)):
-                triangles = _face_hash([_oriented(face, len(vertices)) for face in faces], budget)
+            maximum_partitions = min(len(faces), original_count + 2)
+            with reserved(budget, 4096 + 256 * len(faces) + 768 * maximum_partitions):
+                oriented = [_oriented(face, len(vertices)) for face in faces]
+                triangles = _face_hash(oriented, budget)
+                face_materials = _native_material_partitions(part, index, oriented, palette, names, inline, original_count, budget)
             result[name] = {"vertices": len(vertices), "triangles": len(faces), "positionSha256": positions.hexdigest(),
                             "orientedIncidenceSha256": triangles, "placement": _native_placement(part, identity),
-                            "authoredSurfaceAttributes": _native_surface(part, identity, len(vertices), budget)}
+                            "authoredSurfaceAttributes": _native_surface(part, identity, len(vertices), budget),
+                            "faceMaterialPartitions": face_materials}
         # The independent conventional graph below must be a forest. Require
         # every declared native parent to be present in the exact mesh roster,
         # not a hidden package object or invented transform carrier.
@@ -359,8 +462,10 @@ def independently_observe_glb(raw, expected, scope, budget):
     for name, pins in expected.items():
         budget.charge(work=64)
         if (not isinstance(name, str) or not isinstance(pins, dict)
-                or set(pins) != {"vertices", "triangles", "positionSha256", "orientedIncidenceSha256", "placement", "authoredSurfaceAttributes"}
+                or set(pins) != {"vertices", "triangles", "positionSha256", "orientedIncidenceSha256", "placement",
+                                 "authoredSurfaceAttributes", "faceMaterialPartitions"}
                 or not isinstance(pins["authoredSurfaceAttributes"], dict)
+                or not isinstance(pins["faceMaterialPartitions"], dict)
                 or any(type(pins[k]) is not int or pins[k] <= 0 for k in ("vertices", "triangles"))):
             _fail("Retained native geometry has malformed independent pins")
         total_vertices += pins["vertices"]
@@ -379,6 +484,7 @@ def independently_observe_glb(raw, expected, scope, budget):
                 or not max(1, binary_bytes - 3) <= buffers[0]["byteLength"] <= binary_bytes):
             _fail("GLB geometry requires a single entirely embedded buffer")
         available = buffers[0]["byteLength"]
+        materials = _array(doc.get("materials", []))
         binary = memoryview(raw)[json_end + 8:]
         meshes = _scene_meshes(doc, scope["maximumComponents"], budget)
         if set(meshes) != set(expected):
@@ -392,8 +498,9 @@ def independently_observe_glb(raw, expected, scope, budget):
             position = None
             faces = []
             authored = pins["authoredSurfaceAttributes"]
-            projections = {}
-            with reserved(budget, 4096 + 256 * pins["triangles"] + 512 * len(authored)):
+            projections, partitions = {}, {}
+            maximum_partitions = min(len(primitives), len(materials) + 1)
+            with reserved(budget, 4096 + 256 * pins["triangles"] + 512 * len(authored) + 768 * maximum_partitions):
                 for primitive in primitives:
                     attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
                     if (not isinstance(attributes, dict) or primitive.get("mode", 4) != 4 or primitive.get("extensions")):
@@ -412,6 +519,10 @@ def independently_observe_glb(raw, expected, scope, budget):
                         if slot[2] != position[2] or (semantic in projections and projections[semantic] != slot):
                             _fail("GLB surface data loses its exact vertex or material-partition domain")
                         projections[semantic] = slot
+                    slot = primitive.get("material")
+                    if "material" in primitive:
+                        _entry(materials, slot)
+                    incidence = partitions.setdefault(slot, [])
                     at, stride, count, component = _accessor(doc, primitive.get("indices"), available,
                         3 * (pins["triangles"] - len(faces)), "SCALAR", {5121, 5123, 5125})
                     if count % 3:
@@ -419,7 +530,12 @@ def independently_observe_glb(raw, expected, scope, budget):
                     code = {5121: "<3B", 5123: "<3H", 5125: "<3I"}[component]
                     budget.charge(work=count * 8)
                     for i in range(0, count, 3):
-                        faces.append(_oriented(unpack_from(code, binary, at + i * stride), position[2]))
+                        face = _oriented(unpack_from(code, binary, at + i * stride), position[2])
+                        faces.append(face)
+                        incidence.append(face)
+                face_materials = _partition_pins(partitions, lambda slot: _material_core(_entry(materials, slot)), budget)
+                if face_materials != pins["faceMaterialPartitions"]:
+                    _fail("GLB face-to-material incidence or ordinary material factors differ from native E03")
                 at, stride, count, _ = position
                 if count != pins["vertices"] or len(faces) != pins["triangles"]:
                     _fail("GLB drops native vertices or oriented face incidences")
@@ -450,7 +566,7 @@ def independently_observe_glb(raw, expected, scope, budget):
                     _fail("Active conventional GLB parent, rest pose or deformation mode does not match native E03")
                 summary = {"vertices": count, "triangles": len(faces), "positionSha256": positions.hexdigest(),
                            "orientedIncidenceSha256": _face_hash(faces, budget), "placement": placement,
-                           "authoredSurfaceAttributes": surface}
+                           "authoredSurfaceAttributes": surface, "faceMaterialPartitions": face_materials}
                 if summary != pins:
                     _fail("Independent GLB local positions or oriented triangle multiplicities differ from native E03")
                 result[name] = summary
@@ -460,6 +576,8 @@ def independently_observe_glb(raw, expected, scope, budget):
         static = not doc.get("animations") and not any(pin["placement"]["deforming"] for pin in result.values())
         return {"actualComponents": result, "componentRestPlacementEstablished": True,
                 "authoredSurfaceAttributeParityEstablished": any(row["authoredSurfaceAttributes"] for row in result.values()),
+                "materialIncidenceAndBaseFactorsEstablished":
+                    any(any(key != "default" for key in row["faceMaterialPartitions"]) for row in result.values()),
                 "worldPlacementEstablished": static, "materialAndRigEquivalenceEstablished": False}
 
 
@@ -484,7 +602,7 @@ def capture_geometry(native, geometry, runner, role, artifacts, source_pin):
             or not isinstance(body.get("referenceObservations"), list) or any(row is not None for row in body["referenceObservations"]) or body.get("depthSources") != [] or body.get("importedGeometry") is not None
             or shown.get("title") != geometry["inputs"]["instruction"] or shown.get("reconstructionStatus") != "original-construction"
             or shown.get("nativeStateRetained") is not True or shown.get("construction") != construction["id"]
-            or any(shown.get(key) != asset.get(key) for key in ("components", "parts"))
+            or any(shown.get(key) != asset.get(key) for key in ("components", "parts", "materials"))
             or export.get("construction") != construction["id"] or shown.get("resource") != export.get("id")
             or shown.get("mime") != MIME or export.get("mime") != MIME):
         _fail("Actual E03 did not construct the requested independent original metric geometry")

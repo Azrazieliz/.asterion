@@ -162,3 +162,64 @@ def test_independent_source_rejects_competing_native_uv_aliases():
     native["components"][0]["uvSets"]["0"][0][0] = 0.5
     with pytest.raises(OwnedFault):
         native_geometry(native, SURFACE_SCOPE, budget())
+
+
+def material_fixture():
+    native, doc, binary = surface_fixture()
+    frame, inlay = native["components"]
+    native["materials"] = [
+        {"id": "Glaze", "base_color": [0.25, 0.5, 0.75, 0.5], "roughness": 0.25},
+        {"gltf": {"name": "Inlay Metal", "pbrMetallicRoughness": {"metallicFactor": 0.75},
+                  "doubleSided": True}},
+    ]
+    frame["material"] = "Glaze"
+    frame["faceMaterials"] = [0, 1]
+    inlay["material"] = {"id": "Own Material", "metallic": 0.5, "alphaMode": "MASK", "alphaCutoff": 0.75}
+    first, second = doc["meshes"][0]["primitives"]
+    first["material"], second["material"] = 0, 1
+    doc["meshes"][1]["primitives"][0]["material"] = 2
+    doc["materials"] = [
+        {"name": "Glaze", "pbrMetallicRoughness": {"baseColorFactor": [0.25, 0.5, 0.75, 0.5],
+                                                "roughnessFactor": 0.25, "metallicFactor": 0.0},
+         "alphaMode": "BLEND"},
+        {"name": "Inlay Metal", "pbrMetallicRoughness": {"metallicFactor": 0.75}, "doubleSided": True},
+        {"name": "Own Material", "pbrMetallicRoughness": {"metallicFactor": 0.5},
+         "alphaMode": "MASK", "alphaCutoff": 0.75},
+    ]
+    return native, doc, binary
+
+
+def test_g11_reopens_active_material_partitions_and_exact_base_factors():
+    native, doc, binary = material_fixture()
+    expected = native_geometry(native, SURFACE_SCOPE, budget())
+    # Physical primitive order is not authority for which material owns a face.
+    doc["meshes"][0]["primitives"].reverse()
+    observed = independently_observe_glb(portable(doc, binary), expected, SURFACE_SCOPE, budget())
+    assert observed["actualComponents"]["Frame"]["faceMaterialPartitions"] == expected["Frame"]["faceMaterialPartitions"]
+    assert observed["actualComponents"]["Inlay"]["faceMaterialPartitions"]["2"]["material"]["alphaCutoff"] == 0.75
+    assert observed["materialIncidenceAndBaseFactorsEstablished"] is True
+    assert observed["materialAndRigEquivalenceEstablished"] is False
+
+
+@pytest.mark.parametrize("change", ["swap-faces", "lost-assignment", "invalid-slot", "swap-materials",
+                                     "change-color", "change-alpha", "change-facing"])
+def test_correct_positions_uv_and_triangles_do_not_excuse_material_changes(change):
+    native, doc, binary = material_fixture()
+    expected = native_geometry(native, SURFACE_SCOPE, budget())
+    first, second = doc["meshes"][0]["primitives"]
+    if change == "swap-faces":
+        first["material"], second["material"] = second["material"], first["material"]
+    elif change == "lost-assignment":
+        del first["material"]
+    elif change == "invalid-slot":
+        first["material"] = 3
+    elif change == "swap-materials":
+        doc["materials"][0], doc["materials"][1] = doc["materials"][1], doc["materials"][0]
+    elif change == "change-color":
+        doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"][2] = 0.5
+    elif change == "change-alpha":
+        doc["materials"][2]["alphaCutoff"] = 0.25
+    else:
+        doc["materials"][1]["doubleSided"] = False
+    with pytest.raises(OwnedFault):
+        independently_observe_glb(portable(doc, binary), expected, SURFACE_SCOPE, budget())
