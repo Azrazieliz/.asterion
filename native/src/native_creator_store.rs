@@ -48,6 +48,18 @@ pub(super) fn references(value:&Value,pending:&mut BTreeSet<String>,remaining:&m
         assert!(specialist_roots_for(&bindings,"shared-metadata",&json!({"kind":"Object"})).unwrap().is_none());
         assert!(specialist_roots_for(&bindings,"shape",&json!({"kind":"Object"})).is_err());
     }
+    #[test]fn no_placeholder_exception_is_private_and_exactly_one_missing_clinical_singleton(){
+        use crate::native_construct::missing_only_clinical;
+        let mut admission=json!({"profile":"K01","state":"incomplete",
+            "failures":[{"role":"character.clinical","code":"E_CARDINALITY","count":0}]});
+        assert!(missing_only_clinical(&admission));
+        admission["failures"][0]["count"]=json!(2);assert!(!missing_only_clinical(&admission));
+        admission["failures"][0]["count"]=json!(0);admission["profile"]=json!("E01");
+        assert!(!missing_only_clinical(&admission));
+        admission["profile"]=json!("K01");
+        admission["failures"].as_array_mut().unwrap().push(json!({"code":"E_MISSING_OBJECT"}));
+        assert!(!missing_only_clinical(&admission));
+    }
     #[test]fn matching_profile_object_does_not_authorize_replacing_character_identity(){
         let profile=json!({"data":{"character":{"identity":{"canonicalForm":"CH000042"}}}});
         assert!(require_character_identity(&profile,"CH000042").is_ok());
@@ -201,6 +213,59 @@ fn specialist_roots_for<'a>(bindings:&'a Value,id:&str,record:&Value)->Result<Op
     Ok(Some(roots.as_object().ok_or("E_TYPE: actual specialist closure bindings")?))
 }
 
+/// The first drawing needs a real signed source before its private E01
+/// clip can be issued. Never invent a placeholder or accept a producer's
+/// own claim that a missing clinical role is complete.
+fn initial_clinical_source(configuration:&Value,state:&Value,target:&Value,b:&mut Budget<'_>)->Result<bool>{
+    let native=&state["native"];
+    if native["discovery"].get("privateClinicalDraft").is_some(){
+        return Err("E_PERMISSION: reserved private clinical discovery entry".into());
+    }
+    let role=&native["content"]["character.clinical"];
+    if native["derivative"]!="K01"||!(role.is_null()||role.as_array().is_some_and(Vec::is_empty))||
+        configuration["privateClinicalStudyGrant"]!=true||configuration["privateClinicalPanelStageGrant"]!=true||
+        !target["expectedRevision"].is_null()||state["request"]["mode"]!="reconstruction"{return Ok(false);}
+    let fit=&state["fitting"]["fittedKnowledge"]["character.measuredMetricSurface"]["value"];
+    let actual=&fit["editableSemanticObservation"];
+    let registration=&native["data"]["creatorClinicalObservation"];
+    let preview=&native["data"]["creatorEditableBodyPreview"];
+    let body=&fit["hiddenEditableBodyAttachment"]["completion"]["diagnostics"]["independentBodyCompletionCandidate"]["editableBody"];
+    let report=&native["records"]["objects"][operative::field(registration,"object")?];
+    let mesh=&native["records"]["objects"][operative::field(preview,"object")?];
+    let cameras=&report["payload"]["creatorClinicalCameras"];
+    let read="character.surface.read-unaccepted-clinical-morphology";
+    let observe="character.surface.observe-private-clinical-landmark";
+    let extent=crate::native_program::value_bytes(&report["payload"],b.limits.memory_bytes,0)?;
+    let memory=extent.checked_add(crate::native_program::value_bytes(&mesh["payload"],b.limits.memory_bytes,0)?)
+        .ok_or("E_LIMIT: fitted Character clinical binding")?;
+    b.charge(memory.max(1),0)?;
+    if registration["schema"]!="asterion.creator-unaccepted-clinical-morphology/1"||registration["operation"]!=read||
+        registration["state"]!="original-bound-editable-semantics-unaccepted"||registration["state"]!=actual["state"]||
+        registration["officialCharacterRepresentation"]!=false||registration["empiricalAcceptance"]!=false||
+        actual["retainedCanonicalSemantics"]!=false||actual["empiricalAcceptance"]!=false||
+        preview["state"]!="unaccepted-editable-native-body-preview"||preview["canonicalMutation"]!=false||
+        preview["officialCharacterRepresentation"]!=false||preview["empiricalAcceptance"]!=false||
+        fit["hiddenEditableBodyAttachment"]["state"]!="editable-hidden-body-attachment-unaccepted"||
+        body["state"]!="editable-original-bound-inferred-native-body"||body["claimsWholeBodyCoverage"]!=false||
+        actual["editableBodyDigest"]!=preview["editableBodyDigest"]||body["editableDigest"]!=preview["editableBodyDigest"]||
+        mesh["type"]!="native:representation"||mesh["payload"]!=body["asset"]||
+        report["type"]!="character:unaccepted-original-semantic-observation"||report["payload"]!=actual["report"]||
+        cameras["schema"]!="asterion.native-clinical-camera-pair/1"||cameras["sourcePixelsIncluded"]!=false||
+        cameras["anatomicalViewLabelsAsserted"]!=false||cameras["fit"]["capture"]==cameras["heldout"]["capture"]||
+        ["fit","heldout"].iter().any(|key|cameras[*key]["capture"].as_str().is_none_or(str::is_empty)||
+            cameras[*key]["projection"].as_array().is_none_or(|rows|rows.len()!=3))||
+        [read,observe].iter().any(|op|!native["operations"][*op].is_string()||
+            native["exports"][*op]["object"]!=native["operations"][*op]){
+        return Err("E_EVIDENCE: first private clinical clip requires the actual retained fit, mesh and distinct camera observations".into());
+    }
+    for (field,domain,payload) in [(&registration["digest"],"K01-creator-unaccepted-clinical-observation/v1",&report["payload"]),
+            (&preview["meshDigest"],"K01-creator-private-editable-preview/v1",&mesh["payload"])]{
+        let hash=operative::digest_metered(domain,payload,&mut |work|{b.charge(work.max(1),0)?;b.check()})?;
+        if field.as_str()!=Some(hash.as_str()){return Err("E_INTEGRITY: independently fitted clinical source digest".into());}
+    }
+    Ok(true)
+}
+
 /// Build the same four typed semantic maps used by ordinary construction.
 /// InputWriter meters every Merkle, closure, signature and physical write.
 fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManifest,native:&Value,target:&Value,
@@ -221,6 +286,7 @@ fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManife
         require_character_identity(&native["records"]["objects"][profile_id]["payload"],identity)?;
     }
     if let Some(previous)=old{
+        crate::native_construct::deny_clinical_publication(previous)?;
         if previous.exports.get("asterion.profile").is_none_or(|export|export.object.to_string()!=profile_id){
             return Err("E_IDENTITY: enrichment cannot replace the existing independent profile identity".into());
         }
@@ -325,7 +391,12 @@ fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManife
     }
     if let Some(previous)=old{voice::verify_retention(writer,previous,&manifest,native,target,memory,cancel)?;}
     let mut discovery=if native["discovery"].is_object(){native["discovery"].clone()}else{json!({})};
-    discovery["nativeCreatorBinding"]=binding.clone();manifest.discovery=native_value(&discovery)?;
+    discovery["nativeCreatorBinding"]=binding.clone();
+    if binding["privateClinicalDraft"]==true{
+        discovery["privateClinicalDraft"]=json!({"schema":"asterion.private-clinical-draft/1",
+            "slot":"character.clinical","phase":"awaiting-views","canonical":false});
+    }
+    manifest.discovery=native_value(&discovery)?;
     let(_,root,_)=record(writer,&manifest,profile_id,memory/4)?;let body=&root["payload"];
     let mut snapshot=json!({"profile":profile.to_string(),"namespace":namespace.to_string(),"revision":target["expectedRevision"],
         "content":body["content"],"data":body["data"],"operations":body["operations"],"objects":{},"assertions":{},"relations":[],"mechanisms":{},"resources":{}});
@@ -341,8 +412,12 @@ fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManife
         if table=="relations"{snapshot[&table].as_array_mut().ok_or("E_TYPE: actual relation admission")?.push(value);}else{snapshot[&table][&id]=value;}
     }
     writer.budget().charge(retained,0)?;
-    let admission=crate::derivatives::validate(&snapshot,&json!({"method":"derivativeValidate"}))?;
-    if admission["state"]!="structurally-admissible"{return Err(format!("E_INCOMPLETE: actual constructed profile {admission}").into());}
+    let admission=crate::derivatives::validate_bounded(&snapshot,&json!({"method":"derivativeValidate"}),writer.budget())?;
+    if binding["privateClinicalDraft"]==true{
+        if old.is_some()||profile!=Profile::Knowledge(1)||!crate::native_construct::missing_only_clinical(&admission){
+            return Err(format!("E_INCOMPLETE: private clinical source may lack only its first anatomical role: {admission}").into());
+        }
+    }else if admission["state"]!="structurally-admissible"{return Err(format!("E_INCOMPLETE: actual constructed profile {admission}").into());}
     crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,target["authorityEpoch"].as_u64().unwrap_or(0)),key,writer.budget())
 }
 
@@ -393,6 +468,8 @@ impl NativeSession{
         if !specialist_roots.is_null(){
             binding["specialistExportRootsDigest"]=json!(operative::digest("native-specialist-export-roots",specialist_roots)?);
         }
+        let draft=initial_clinical_source(configuration,state,target,b)?;
+        if draft{binding["privateClinicalDraft"]=json!(true);}
         let pin=operative::digest("native-creator-materialization",&binding)?;
         let stage=work.root.join(format!("candidate-{pin}.asterion"));let maximum=configuration["maximumCandidateBytes"].as_u64().filter(|value|*value>=neutral::container::HEADER_BYTES).ok_or("E_RESOURCE: actual candidate byte extent")?;
         discard_interrupted_staging(work,&pin,b)?;
@@ -450,6 +527,9 @@ impl NativeSession{
                 Err(error)=>{let _=std::fs::remove_file(&temporary);return Err(error);}
             }
         };
+        if draft!=crate::native_construct::clinical_draft(&reader.manifest().manifest).is_some(){
+            return Err("E_INTEGRITY: private clinical source and materialization intent disagree".into());
+        }
         if reader.manifest().manifest.namespace!=namespace||reader.manifest().manifest.profile!=Some(profile)||
             reader.manifest().manifest.parents!=target["expectedRevision"].as_str().map(Digest::from_str).transpose()?.into_iter().collect::<Vec<_>>(){
             return Err("E_INTEGRITY: actual private candidate owner, derivative or parent".into());
@@ -459,7 +539,8 @@ impl NativeSession{
         let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual constructed profile export")?.object.to_string();
         state["candidate"]=json!({"candidateFile":stage,"candidateSha256":hash,"candidateBytes":size,"namespace":namespace.to_string(),
             "revision":reader.revision().to_string(),"manifestChunk":reader.manifest().chunk_digest()?.to_string(),"object":object,"profile":profile.to_string(),
-            "nativeProfileValid":true,"closureVerified":true,"state":"private_unpublished_candidate","published":false,"empiricalReleaseVerified":false});
+            "nativeProfileValid":!draft,"closureVerified":true,"state":"private_unpublished_candidate","published":false,"empiricalReleaseVerified":false});
+        if draft{state["candidate"]["privateClinicalDraft"]=json!(true);}
         state["candidateDigest"]=json!(operative::digest("native-creator-materialized-candidate",&json!({"binding":binding,"namespace":namespace.to_string(),
             "revision":state["candidate"]["revision"],"manifestChunk":state["candidate"]["manifestChunk"],"sha256":hash,"bytes":size}))?);Ok(())
     }
@@ -508,6 +589,7 @@ impl NativeSession{
         let memory=b.limits.memory_bytes.min(self.available_memory()?)/2;let _memory=self.reserve_external(memory)?;
         let mut input=std::fs::File::open(source)?;FileExt::try_lock_shared(&input)?;
         let reader=memory::open_reader(source,Some(operative::field(candidate,"revision")?),false,&self.trust,0,b)?;
+        crate::native_construct::deny_clinical_publication(&reader.manifest().manifest)?;
         if reader.manifest().manifest.namespace.to_string()!=candidate["namespace"]||reader.manifest().chunk_digest()?.to_string()!=candidate["manifestChunk"]||
             reader.commit().committed_end!=candidate["candidateBytes"].as_u64().ok_or("E_TYPE: actual candidate byte binding")?{
             return Err("E_STALE: reviewed actual candidate has changed".into());

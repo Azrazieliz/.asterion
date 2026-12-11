@@ -411,7 +411,31 @@ fn matched_baseline_revision(state:&Value)->&Value{
     if state["initialExperiment"].is_object(){&state["initialComparisonBaseline"]["revision"]}else{&state["baseline"]}
 }
 
-fn initial_baseline_grant(configuration:&Value)->Result<(&Path,&str,&str)>{
+// A limited initial grant authorizes one retained comparison, not every
+// request that can name this evaluator. Check before opening a writable
+// journal: neither ordinary start nor a new cycle ID can reset the limits.
+fn initial_cycle_access(configuration:&Value,id:&str,operation:&str)->Result<()>{
+    let grant=&configuration["initialMatchedExperiment"];
+    if grant.is_null()&&configuration["initialBenchmarkBaseline"].is_null()&&operation!="startExperiment"{
+        return Ok(());
+    }
+    if grant["authorized"]!=true||grant["cycle"]!=id||
+        !matches!(operation,"startExperiment"|"advance"|"inspect"|"cancel"){
+        return Err("E_PERMISSION: this opening authorizes only the selected nonpromoting initial comparison".into());
+    }
+    identifier(id)
+}
+fn retained_cycle_scope(configuration:&Value,id:&str,state:&Value)->Result<()>{
+    if state["schema"]!="asterion.learning-cycle/1"||state["id"]!=id{
+        return Err("E_INTEGRITY: signed learning checkpoint belongs to another cycle".into());
+    }
+    let grant=&configuration["initialMatchedExperiment"];
+    if !grant.is_null()&&state["initialExperiment"]!=*grant{
+        return Err("E_PERMISSION: ordinary learning or another experiment cannot use this limited grant".into());
+    }
+    Ok(())
+}
+fn initial_baseline_grant<'a>(configuration:&'a Value,working:&Path)->Result<(&'a Path,&'a str,&'a str)>{
     let grant=&configuration["initialBenchmarkBaseline"];
     if grant.as_object().is_none_or(|fields|fields.len()!=3||
         fields.keys().any(|key|!matches!(key.as_str(),"path"|"revision"|"sha256"))){
@@ -421,6 +445,17 @@ fn initial_baseline_grant(configuration:&Value)->Result<(&Path,&str,&str)>{
     if !path.is_absolute()||path.as_os_str().len()>4096||!std::fs::symlink_metadata(path)?.file_type().is_file(){
         return Err("E_PERMISSION: initial experiment baseline must be a host-selected ordinary physical file".into());
     }
+    if path.canonicalize()?==working.canonicalize()?{
+        return Err("E_PERMISSION: preserve a separate immutable baseline outside the editable work file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let original=std::fs::metadata(path)?;let current=std::fs::metadata(working)?;
+        if original.dev()==current.dev()&&original.ino()==current.ino(){
+            return Err("E_PERMISSION: the editable work file cannot hard-link the preserved original".into());
+        }
+    }
     let revision=operative::field(grant,"revision")?;Digest::from_str(revision)?;
     let hash=operative::field(grant,"sha256")?;Digest::from_str(hash)?;
     Ok((path,revision,hash))
@@ -428,10 +463,11 @@ fn initial_baseline_grant(configuration:&Value)->Result<(&Path,&str,&str)>{
 
 fn initial_experiment_policy(configuration:&Value,plan:&Value,episodes:&[Value])->Result<Value>{
     let limits=&configuration["initialMatchedExperiment"];
-    if limits["authorized"]!=true||limits.as_object().is_none_or(|fields|fields.len()!=5||
-        fields.keys().any(|key|!matches!(key.as_str(),"authorized"|"maximumEpisodes"|"maximumDevelopmentCases"|"maximumProtectedCases"|"maximumOwnedSteps"))){
+    if limits["authorized"]!=true||limits.as_object().is_none_or(|fields|fields.len()!=6||
+        fields.keys().any(|key|!matches!(key.as_str(),"authorized"|"cycle"|"maximumEpisodes"|"maximumDevelopmentCases"|"maximumProtectedCases"|"maximumOwnedSteps"))){
         return Err("E_PERMISSION: a separate exact owner grant is required for an initial matched learning experiment".into());
     }
+    identifier(operative::field(limits,"cycle")?)?;
     let bound=|key:&str,cap:u64|limits[key].as_u64().filter(|n|*n>0&&*n<=cap)
         .ok_or("E_RESOURCE: exact finite initial matched experiment limits");
     if episodes.len() as u64>bound("maximumEpisodes",64)?||
@@ -547,7 +583,7 @@ impl NativeSession{
         Ok((session,reservation))
     }
     fn cycle_first_baseline(&self,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
-        let(path,revision,hash)=initial_baseline_grant(configuration)?;
+        let(path,revision,hash)=initial_baseline_grant(configuration,&self.path)?;
         let (first,_memory)=self.cycle_child_with_bytes(path,revision,Some(hash),configuration,b)?;
         let reader=&first.source.reader;let manifest=&reader.manifest().manifest;
         if first.source.namespace()!=self.source.namespace()||
@@ -563,7 +599,7 @@ impl NativeSession{
     }
     fn cycle_comparison_baseline_path<'a>(&'a self,configuration:&'a Value,state:&Value)->Result<&'a Path>{
         if !state["initialExperiment"].is_object(){return Ok(&self.path);}
-        let (path,revision,hash)=initial_baseline_grant(configuration)?;
+        let (path,revision,hash)=initial_baseline_grant(configuration,&self.path)?;
         let retained=&state["initialComparisonBaseline"];
         if retained["revision"]!=revision||retained["sha256"]!=hash||retained["memoryOnlyOperativeEquivalent"]!=true||
             retained["comparedToMemoryRevision"]!=state["baseline"]{
@@ -670,8 +706,11 @@ impl NativeSession{
         }
         let configuration=self.cycle_configuration()?;
         if !matches!(operation,"start"|"startExperiment"|"advance"|"inspect"|"cancel"|"rollback-acquisition"|"rollback-publication"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
-        let id=operative::field(q,"cycle")?;let work=Work::open(&configuration,id,operation!="inspect")?;
+        let id=operative::field(q,"cycle")?;
+        initial_cycle_access(&configuration,id,operation)?;
+        let work=Work::open(&configuration,id,operation!="inspect")?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
+        if let Some(active)=current.as_ref(){retained_cycle_scope(&configuration,id,active)?;}
         if operation=="inspect"{let state=current.ok_or("E_UNAVAILABLE: actual learning cycle")?;return summary_bounded(&work,&state,b);}
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: owner learning signature")?.clone();
         let mut state=if matches!(operation,"start"|"startExperiment"){
@@ -750,6 +789,9 @@ impl NativeSession{
         }else if operation=="advance"{
             if matches!(state["phase"].as_str(),Some("published"|"rejected"|"deferred-evidence"|"cancelled"|"experiment-complete"|"rolled-back")){return summary_bounded(&work,&state,b);}
             if state["baseline"]!=self.source.revision()&&state["candidate"]["revision"]!=self.source.revision(){return Err("E_REBASE_REQUIRED: learning owner revision changed".into());}
+            // Reject a revoked or substituted baseline grant before another
+            // induction/acquisition step, not just at the next paired case.
+            self.cycle_comparison_baseline_path(&configuration,&state)?;
             let(plan,pin)=self.cycle_plan(&configuration,b)?;if pin!=state["planDigest"]||plan!=state["plan"]{return Err("E_REBASE_REQUIRED: frozen independent plan changed".into());}
             self.advance_learning(&work,&configuration,&plan,&mut state,b,cancel)?;
         }
@@ -1000,10 +1042,24 @@ mod numerical_rollback_fixture{
     use crate::owned_inference::Budget as NumericBudget;
     #[test]
     fn initial_matched_learning_is_bounded_and_never_promotes(){
-        let cfg=json!({"initialMatchedExperiment":{"authorized":true,"maximumEpisodes":2,"maximumDevelopmentCases":1,
+        let cfg=json!({"initialMatchedExperiment":{"authorized":true,"cycle":"bounded-a","maximumEpisodes":2,"maximumDevelopmentCases":1,
             "maximumProtectedCases":1,"maximumOwnedSteps":4}});
         let plan=json!({"development":{"cases":["actual-case"]},"sealed":{"cases":["independent-case"]}});
         let limits=initial_experiment_policy(&cfg,&plan,&[json!("real-episode")]).unwrap();
+        for operation in ["startExperiment","advance","inspect","cancel"]{
+            assert!(initial_cycle_access(&cfg,"bounded-a",operation).is_ok());
+            assert!(initial_cycle_access(&cfg,"bounded-b",operation).is_err());
+        }
+        for operation in ["start","rollback-acquisition","rollback-publication"]{
+            assert!(initial_cycle_access(&cfg,"bounded-a",operation).is_err());
+        }
+        assert!(initial_cycle_access(&json!({}),"ordinary","start").is_ok());
+        assert!(initial_cycle_access(&json!({}),"ordinary","startExperiment").is_err());
+        let mut previous=json!({"schema":"asterion.learning-cycle/1","id":"bounded-a"});
+        assert!(retained_cycle_scope(&cfg,"bounded-a",&previous).is_err());
+        previous["initialExperiment"]=limits.clone();
+        assert!(retained_cycle_scope(&cfg,"bounded-a",&previous).is_ok());
+        assert!(retained_cycle_scope(&cfg,"bounded-b",&previous).is_err());
         assert!(initial_experiment_policy(&cfg,&plan,&[json!("same"),json!("same")]).is_err());
         let mut expanded=plan.clone();expanded["sealed"]["cases"]=json!(["one","two"]);
         assert!(initial_experiment_policy(&cfg,&expanded,&[json!("real")]).is_err());
@@ -1015,6 +1071,22 @@ mod numerical_rollback_fixture{
         assert_eq!(initial_review_phase(&state,&eligible,"deferred-evidence").unwrap(),"deferred-evidence");
         assert!(initial_review_phase(&state,&json!({}),"promotion").is_err());
         assert_eq!(initial_review_phase(&json!({}),&eligible,"promotion").unwrap(),"promotion");
+    }
+    #[test]
+    fn initial_experiment_requires_a_separate_baseline()->Result<()>{
+        let root=tempfile::tempdir()?;
+        let baseline=root.path().join("initial.asterion");
+        let working=root.path().join("working.asterion");
+        std::fs::write(&baseline,b"scope only")?;std::fs::copy(&baseline,&working)?;
+        let cfg=json!({"initialBenchmarkBaseline":{"path":baseline,"revision":"1".repeat(64),"sha256":"2".repeat(64)}});
+        assert!(initial_baseline_grant(&cfg,&working).is_ok());
+        assert!(initial_baseline_grant(&cfg,&baseline).is_err());
+        #[cfg(unix)]
+        {
+            let alias=root.path().join("alias.asterion");std::fs::hard_link(&baseline,&alias)?;
+            assert!(initial_baseline_grant(&cfg,&alias).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn streamed_signed_checkpoint_keeps_exact_legacy_bytes_and_domain(){

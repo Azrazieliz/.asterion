@@ -18,6 +18,14 @@ from datetime import datetime, timezone
 # D29 bounds apply to this exact installed base APK, not to an arbitrary corpus.
 BUILD_ASSET = "assets/asterion/native-build-receipt.json"
 ARM64_LIBRARY = "lib/arm64-v8a/libasterion_store.so"
+# Independent of package_qairt: omitting a producer-side dependency must not
+# silently narrow the installed-APK acceptance requirement.
+ARM64_REQUIRED = {"libasterion_store.so", "libasterion_accel.so", "libQnnHtp.so", "libQnnHtpPrepare.so",
+                  "libQnnSystem.so", "libQnnHtpV81Stub.so", "libQnnHtpV81CalculatorStub.so"}
+DSP_ROOT = "assets/asterion/qairt/v81/"
+DSP_REQUIRED = {"libQnnHtpV81Skel.so", "libQnnHtpV81.so", "libQnnSystem.so"}
+QAIRT_SHA256 = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
+MAX_DSP_BYTES = 512 << 20
 MAX_BUILD_RECEIPT_BYTES = 256 << 10
 MAX_NATIVE_LIBRARY_BYTES = 256 << 20
 MAX_D29_APK_BYTES = 2 << 30
@@ -58,51 +66,92 @@ def _bounded_d29_directory(source, extent):
         raise RuntimeError("D29 installed APK directory exceeds its supported single archive envelope")
     source.seek(0)
 
-def _visible_d29_native_build(archive, abi, expected_commit):
+def _pinned_json(archive, name, maximum, expected_sha256):
+    entry = _exact_zip_entry(archive, name, maximum)
+    with archive.open(entry) as stream:
+        raw = stream.read(entry.file_size + 1)
+    if len(raw) != entry.file_size or hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise RuntimeError("Installed runtime metadata differs from its independent pin: " + name)
+    value = json.loads(raw, object_pairs_hook=_unique_json)
+    if not isinstance(value, dict):
+        raise RuntimeError("Invalid installed runtime metadata: " + name)
+    return value
+
+def _verify_member(archive, path, row, limit, arm64):
+    entry = _exact_zip_entry(archive, path, limit)
+    if (type(row.get("bytes")) is not int or row["bytes"] != entry.file_size
+            or not isinstance(row.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", row["sha256"])):
+        raise RuntimeError("Embedded receipt does not identify the exact runtime member: " + path)
+    digest = hashlib.sha256()
+    remaining = entry.file_size
+    with archive.open(entry) as stream:
+        while remaining:
+            chunk = stream.read(min(remaining, 1 << 20))
+            if not chunk:
+                raise RuntimeError("Incomplete installed runtime member: " + path)
+            if arm64 and remaining == entry.file_size and (len(chunk) < 20
+                    or chunk[:7] != b"\x7fELF\x02\x01\x01" or chunk[16:20] != b"\x03\0\xb7\0"):
+                raise RuntimeError("Visible runtime member is not an ARM64 shared ELF: " + path)
+            remaining -= len(chunk)
+            digest.update(chunk)
+        if stream.read(1):
+            raise RuntimeError("Installed runtime member exceeds its signed extent: " + path)
+    if digest.hexdigest() != row["sha256"]:
+        raise RuntimeError("Installed runtime member differs from its embedded build receipt: " + path)
+    return entry.file_size
+
+def _visible_d29_native_build(archive, abi, expected_commit, expected_receipt):
     if abi != "arm64-v8a":
         raise RuntimeError("D29 Samsung build requires an actual ARM64 device runtime")
-    receipt_entry = _exact_zip_entry(archive, BUILD_ASSET, MAX_BUILD_RECEIPT_BYTES)
-    with archive.open(receipt_entry) as stream:
-        raw = stream.read(receipt_entry.file_size + 1)
-    if len(raw) != receipt_entry.file_size:
-        raise RuntimeError("Incomplete embedded native build receipt")
-    value = json.loads(raw, object_pairs_hook=_unique_json)
-    source = value.get("sourceCheckpoint") if isinstance(value, dict) else None
+    value = _pinned_json(archive, BUILD_ASSET, MAX_BUILD_RECEIPT_BYTES, expected_receipt)
+    source = value.get("sourceCheckpoint")
     if (not isinstance(source, dict) or set(source) != {"commit", "gitTree", "scope"}
             or value.get("schema") != "asterion.phone-native-build/1"
             or source["commit"] != expected_commit or source["scope"] != BUILD_SCOPE
             or not isinstance(source["gitTree"], str) or not re.fullmatch(r"[0-9a-f]{40}", source["gitTree"])):
         raise RuntimeError("Installed APK does not contain its exact protected source checkpoint")
+    if (value.get("qualificationFixtures") is not False or value.get("profile") not in ("phone", "ndk")
+            or value.get("sdkLicenseLocalPackagingAcknowledged") is not True):
+        raise RuntimeError("D29 requires the production runtime, not a fixture or unqualified build")
     libraries = value.get("libraryReceipts")
-    if not isinstance(libraries, list) or not 1 <= len(libraries) <= 256:
+    if not isinstance(libraries, list) or not 1 <= len(libraries) <= 64:
         raise RuntimeError("Unbounded or missing embedded native build library roster")
-    rows = [row for row in libraries if isinstance(row, dict) and row.get("abi") == abi
-            and row.get("name") == "libasterion_store.so"]
-    entry = _exact_zip_entry(archive, ARM64_LIBRARY, MAX_NATIVE_LIBRARY_BYTES)
-    if (len(rows) != 1 or type(rows[0].get("bytes")) is not int or rows[0]["bytes"] != entry.file_size
-            or not isinstance(rows[0].get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", rows[0]["sha256"])):
-        raise RuntimeError("Embedded receipt does not identify the exact visible ARM64 runtime")
-    digest = hashlib.sha256()
-    with archive.open(entry) as stream:
-        header = stream.read(20)
-        if (len(header) != 20 or header[:7] != b"\x7fELF\x02\x01\x01"
-                or int.from_bytes(header[18:20], "little") != 183):
-            raise RuntimeError("Visible runtime is not an ARM64 ELF")
-        digest.update(header)
-        remaining = entry.file_size - len(header)
-        while remaining:
-            chunk = stream.read(min(remaining, 1 << 20))
-            if not chunk:
-                raise RuntimeError("Incomplete visible ARM64 runtime")
-            remaining -= len(chunk)
-            digest.update(chunk)
-        if stream.read(1):
-            raise RuntimeError("Visible ARM64 runtime exceeds its signed extent")
-    if digest.hexdigest() != rows[0]["sha256"]:
-        raise RuntimeError("Visible ARM64 runtime differs from its embedded build receipt")
-    return {"embeddedBuildReceiptSha256": hashlib.sha256(raw).hexdigest(),
-            "sourceGitTree": source["gitTree"], "nativeLibrarySha256": digest.hexdigest(),
-            "nativeLibraryBytes": entry.file_size}
+    rows = {}
+    for row in libraries:
+        if not isinstance(row, dict) or row.get("abi") not in ("arm64-v8a", "x86_64"):
+            raise RuntimeError("Malformed runtime ABI receipt")
+        if row["abi"] == abi:
+            name = row.get("name")
+            if not isinstance(name, str) or name in rows or name not in ARM64_REQUIRED | {"libc++_shared.so"}:
+                raise RuntimeError("Unexpected or duplicate ARM64 dependency")
+            rows[name] = row
+    if not ARM64_REQUIRED <= rows.keys():
+        raise RuntimeError("Missing ARM64 runtime dependency")
+    total = 0
+    for name, row in rows.items():
+        path = "lib/" + abi + "/" + name
+        limit = MAX_NATIVE_LIBRARY_BYTES if path == ARM64_LIBRARY else 512 << 20
+        total += _verify_member(archive, path, row, min(limit, MAX_D29_APK_BYTES - total), True)
+    manifest = _pinned_json(archive, DSP_ROOT + "manifest.json", 64 << 10, value.get("qairtDspManifestSha256"))
+    files = manifest.get("files")
+    if (manifest.get("schema") != "asterion.qairt-dsp-assets/1" or manifest.get("architecture") != "hexagon-v81"
+            or manifest.get("sdk") != "2.50.40.260831"
+            or (value["profile"] == "phone" and manifest.get("archiveSha256") != QAIRT_SHA256)
+            or not isinstance(files, list) or len(files) != len(DSP_REQUIRED)):
+        raise RuntimeError("Invalid installed V81 manifest or phone SDK identity")
+    missing = DSP_REQUIRED.copy()
+    dsp_bytes = 0
+    for row in files:
+        name = row.get("name") if isinstance(row, dict) else None
+        if not isinstance(name, str) or name not in missing:
+            raise RuntimeError("Unexpected or duplicate V81 asset")
+        missing.remove(name)
+        limit = min(MAX_DSP_BYTES - dsp_bytes, MAX_D29_APK_BYTES - total - dsp_bytes)
+        dsp_bytes += _verify_member(archive, DSP_ROOT + name, row, limit, False)
+    store = rows["libasterion_store.so"]
+    return {"embeddedBuildReceiptSha256": expected_receipt,
+            "sourceGitTree": source["gitTree"], "nativeLibrarySha256": store["sha256"],
+            "nativeLibraryBytes": store["bytes"], "nativeClosureVerified": True, "qualificationFixtures": False}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -111,13 +160,19 @@ def main():
     p.add_argument("--apk-sha256",required=True,help="SHA-256 of exact owner-signed installed base APK")
     p.add_argument("--runtime-pin",required=True,help="Expected immutable source commit from the owner build manifest")
     p.add_argument("--require-d29-build-receipt",action="store_true",
-        help="Require the exact protected source checkpoint and visible ARM64 library from the installed Samsung base APK")
+        help="Require the exact protected production runtime and all its installed ARM64 and V81 dependencies")
+    p.add_argument("--runtime-receipt-sha256",
+        help="For D29, receiptSha256 from the independently retained nexus.native-runtime-handoff/1 record")
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--authorized",action="store_true",help="Confirm this is the owner-authorized device")
     a=p.parse_args()
     if not a.authorized:p.error("explicit device authorization required")
     if len(a.apk_sha256)!=64 or any(c not in "0123456789abcdefABCDEF" for c in a.apk_sha256):p.error("invalid SHA-256")
     if len(a.runtime_pin)!=40 or any(c not in "0123456789abcdef" for c in a.runtime_pin):p.error("invalid git pin")
+    if a.require_d29_build_receipt and not re.fullmatch(r"[0-9a-f]{64}", a.runtime_receipt_sha256 or ""):
+        p.error("D29 requires the exact separately retained runtime receipt SHA-256")
+    if a.runtime_receipt_sha256 is not None and not a.require_d29_build_receipt:
+        p.error("a runtime receipt pin requires --require-d29-build-receipt")
     def adb(*args):return subprocess.check_output(["adb","-s",a.serial,*args],timeout=45).decode().strip()
     if adb("get-state")!="device":raise RuntimeError("Device unavailable or not authorized")
     def prop(name):return adb("shell","getprop",name)
@@ -145,7 +200,7 @@ def main():
                 _bounded_d29_directory(installed,extent)
             with zipfile.ZipFile(installed) as archive:
                 if a.require_d29_build_receipt:
-                    build=_visible_d29_native_build(archive,abi,a.runtime_pin)
+                    build=_visible_d29_native_build(archive,abi,a.runtime_pin,a.runtime_receipt_sha256)
                 elif f"lib/{abi}/libasterion_store.so" not in archive.namelist():
                     raise RuntimeError("Native runtime absent for primary device ABI; split-only packages need explicit qualification")
     hardware=prop("ro.serialno") or prop("ro.boot.serialno")
@@ -163,7 +218,7 @@ def main():
             "Exercise declared editor, computation, Save As, reopen and undo",
             "Verify component grant and refusal","Test large font, TalkBack and keyboard or switch access",
             "Verify current owner data, original source and signer remain preserved"],
-        "note":("Installed APK embedded source checkpoint and visible ARM64 bytes were verified; no visual or functional acceptance."
+        "note":("Installed production receipt, source checkpoint and ARM64/V81 dependencies were verified; no visual or functional acceptance."
                 if build else "Runtime pin is declared only; this legacy installed APK preflight is not D29 installed-build proof.")}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with a.output.open("x",encoding="utf-8") as f:json.dump(receipt,f,indent=2)

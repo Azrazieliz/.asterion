@@ -22,6 +22,18 @@ fn verify(envelope:&Value,owner:&str,domain:&str,trust:&TrustedKeys,b:&mut Budge
     verify_statement(trust,owner,domain,&envelope["body"],&envelope["proof"])?;Ok(envelope["body"].clone())
 }
 fn integer(configuration:&Value,key:&str)->Result<u64>{configuration[key].as_u64().filter(|value|*value>0&&*value<=i64::MAX as u64).ok_or_else(||format!("E_RESOURCE: positive bounded collection {key}").into())}
+// Only a native recheck at dynamic collection start or its signed journal
+// replay supplies this binding. An opening grant cannot supply it itself.
+fn research_taxonomy_bound(configuration:&Value,body:&Value)->bool{
+    let source=&body["taxonomy"];let target=&configuration["taxonomy"];
+    if source["namespace"]!=target["namespace"]{return false;}
+    if source["revision"]==target["revision"]{return true;}
+    let receipt=&configuration["approvedResearchContinuity"];
+    body["localRosterDigest"].as_str().is_some()&&body["run"].as_str().is_some()&&
+        configuration["approvedResearchRun"]==body["run"]&&receipt["run"]==body["run"]&&
+        receipt["submission"]==body["submission"]&&receipt["from"]==source["revision"]&&
+        receipt["to"]==target["revision"]&&receipt["localRosterDigest"]==body["localRosterDigest"]
+}
 fn source_entry(row:&Value)->Result<Value>{
     let mut entry=row.clone();let fields=entry.as_object_mut().ok_or("E_TYPE: actual canonical Character entry")?;fields.remove("object");fields.remove("entryDigest");Ok(entry)
 }
@@ -80,6 +92,7 @@ impl NativeSession{
         if creator["executionAuthorized"]!=true||creator["constructionGrant"]!=true{return Err("E_PERMISSION: collection cannot grant its own Creator execution".into());}
         let mut configuration=configuration.clone();
         configuration.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove("linkedResearchRenewal");
+        configuration.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove("approvedResearchContinuity");
         configuration["creator"]=creator.clone();
         configuration["creator"]["targets"]=json!({});configuration["creator"]["evidence"]=json!({});configuration["creator"]["journal"]=configuration["workRoot"].clone();
         Ok(configuration)
@@ -111,6 +124,9 @@ impl NativeSession{
         if session.source.namespace()!=operative::field(taxonomy,"namespace")?||session.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(7))||
             revision.is_some_and(|revision|session.source.revision()!=revision){return Err("E_AUTHORITY: actual canonical collection source is not the exact granted K07 revision".into());}
         let profile=session.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
+        if taxonomy.get("object").is_some_and(|id|!id.is_null()&&*id!=profile.to_string()){
+            return Err("E_AUTHORITY: signed K07 profile differs from the opening taxonomy object".into());
+        }
         let root=session.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: actual K07 source scope")?;
         let owned=&root["payload"]["data"]["taxonomy"];
         if !owned["externalAuthority"].is_null(){
@@ -153,6 +169,12 @@ impl NativeSession{
         }
         configuration["approvedResearchRun"]=json!(research);
         configuration["approvedResearch"]=json!({"body":body["approvedResearch"],"proof":body["approvedResearchProof"]});
+        if !body["approvedResearchContinuity"].is_null(){
+            configuration["approvedResearchContinuity"]=body["approvedResearchContinuity"].clone();
+        }
+        if !research_taxonomy_bound(configuration,&body["approvedResearch"]){
+            return Err("E_REBASE_REQUIRED: signed research continuation does not bind this K07 selection".into());
+        }
         // Existing explicitly refreshed opening rights may supersede this
         // snapshot only through the ordinary exact-queue renewal verifier.
         if configuration["researchConstructionRenewal"].is_null(){
@@ -199,7 +221,6 @@ impl NativeSession{
                 configuration["approvedResearchRun"]=json!(selected);configuration["approvedResearch"]=queue;
                 if configuration["researchConstructionRenewal"].is_null(){configuration["researchConstructionRenewal"]=renewal;}
             }
-            let scope=self.collection_scope(&configuration)?;
             let pin=if selected_research.is_some(){None}else{configuration["taxonomy"]["revision"].as_str()};
             let(taxonomy,_memory)=self.collection_taxonomy(&configuration,pin,false,b)?;
             if selected_research.is_some()&&configuration["taxonomy"]["revision"]!=taxonomy.source.revision(){
@@ -210,7 +231,7 @@ impl NativeSession{
                 let body=verify(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
                 if body["protocol"]!="asterion.research-approved-construction/1"||body["producer"]!=self.source.namespace()||
                     body["revision"]!=self.source.revision()||body["ownerAuthorized"]!=true||
-                    body["taxonomy"]["namespace"]!=configuration["taxonomy"]["namespace"]||body["taxonomy"]["revision"]!=configuration["taxonomy"]["revision"]{
+                    body["taxonomy"]["namespace"]!=configuration["taxonomy"]["namespace"]{
                     return Err("E_PERMISSION: approved collection subset must bind exact E09 and current K07 authority".into());
                 }
                 let ids=body["identities"].as_array().filter(|v|v.len()as u64<=policy.max_tasks&&v.len()<=4096).ok_or("E_RESOURCE: approved roster extent")?;
@@ -218,15 +239,36 @@ impl NativeSession{
                     return Err("E_CONFLICT: admitted roster differs from the selected approved submission".into());
                 }
                 if selected_research.is_some()&&ids.is_empty(){return Err("E_UNAVAILABLE: no approved Character in this research run".into());}
-                let mut unique=BTreeSet::new();for id in ids{let id=id.as_str().ok_or("E_IDENTITY: approved CH")?;if !unique.insert(id){return Err("E_IDENTITY: duplicate approved CH".into());}}
+                let mut unique=BTreeSet::new();for id in ids{let id=id.as_str().ok_or("E_IDENTITY: approved CH")?;if !unique.insert(id.to_owned()){return Err("E_IDENTITY: duplicate approved CH".into());}}
+                if body["taxonomy"]["revision"]!=configuration["taxonomy"]["revision"]{
+                    // The host must already authorize the actual current K07
+                    // above. Never transplant an old grant, a mirror effect,
+                    // a statically supplied queue or a pre-witness queue.
+                    let selected=selected_research.ok_or("E_PERMISSION: opening-pinned roster requires its exact K07 revision")?;
+                    let expected=body["localRosterDigest"].as_str().ok_or("E_REBASE_REQUIRED: no signed local roster continuity proof")?;
+                    Digest::from_str(expected)?;
+                    let actual=taxonomy.local_research_roster_digest(operative::field(&body,"series")?,&unique,None,b)?;
+                    if body["run"]!=selected||actual!=expected{
+                        return Err("E_REBASE_REQUIRED: selected Series, Character, or K07 authority changed after approval".into());
+                    }
+                    configuration["approvedResearchContinuity"]=json!({"run":selected,"submission":body["submission"],
+                        "from":body["taxonomy"]["revision"],"to":taxonomy.source.revision(),"localRosterDigest":actual});
+                }
+                if !research_taxonomy_bound(&configuration,&body){
+                    return Err("E_PERMISSION: actual approved roster is not bound to the granted K07".into());
+                }
                 body
             }else{Value::Null};
+            let scope=self.collection_scope(&configuration)?;
             let mut body=json!({"schema":"asterion.native-collection/1","run":id,"scope":scope,"producer":self.source.namespace(),"producerRevision":self.source.revision(),
                 "taxonomy":configuration["taxonomy"],"pageOperation":operation,"approvedResearch":approved,
                 "canonicalIdentityAuthority":"actual-K07","claimsCanonicalCompleteness":false});
             if let Some(selected)=selected_research{
                 body["approvedResearchRun"]=json!(selected);
                 body["approvedResearchProof"]=configuration["approvedResearch"]["proof"].clone();
+                if !configuration["approvedResearchContinuity"].is_null(){
+                    body["approvedResearchContinuity"]=configuration["approvedResearchContinuity"].clone();
+                }
                 body["initialResearchRenewal"]=configuration["researchConstructionRenewal"].clone();
             }
             let authorization=sign(self.signing.as_ref().ok_or("E_AUTHORITY: native collection journal owner")?,"native-collection-authority",&body,b)?;

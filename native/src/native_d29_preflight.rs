@@ -47,6 +47,7 @@ fn observed_fields(receipt:&Value,policy:&Value)->Result<Value>{
     let scope=&policy["deviceScope"];
     if receipt["schema"]!="asterion.authorized-physical-preflight/1"||receipt["status"]!="physical-preflight-passed"||
         receipt["physicalDeviceObserved"]!=true||receipt["embeddedBuildVerified"]!=true||
+        receipt["nativeClosureVerified"]!=true||receipt["qualificationFixtures"]!=false||
         FIELDS.iter().any(|key|receipt[*key]!=scope[*key]){
         return Err("E_EVIDENCE: independently reopened physical device and installed APK differ from the D29 target".into());
     }
@@ -77,7 +78,8 @@ pub(crate) fn read(assigned:&Value,policy:&Value,b:&mut Budget<'_>)->Result<Opti
     let actual:Value=serde_json::from_slice(&bytes)?;
     let observed=observed_fields(&actual,policy)?;
     Ok(Some(json!({"schema":"asterion.d29-reopened-physical-preflight/1","receipt":pin,
-        "device":observed,"embeddedBuildVerified":true,"physicalPreflightOnly":true})))
+        "device":observed,"embeddedBuildVerified":true,"physicalPreflightOnly":true,
+        "nativeClosureVerified":true,"qualificationFixtures":false})))
 }
 pub(crate) fn verify_presentation(policy:&Value,presentation:&Value)->Result<()>{
     if !applies(policy){return Ok(());}
@@ -85,7 +87,8 @@ pub(crate) fn verify_presentation(policy:&Value,presentation:&Value)->Result<()>
     let observed=&presentation["observedD29PhysicalPreflight"];
     if observed["schema"]!="asterion.d29-reopened-physical-preflight/1"||
         observed["receipt"]!=policy["d29PhysicalDevicePreflight"]||observed["physicalPreflightOnly"]!=true||
-        observed["embeddedBuildVerified"]!=true||
+        observed["embeddedBuildVerified"]!=true||observed["nativeClosureVerified"]!=true||
+        observed["qualificationFixtures"]!=false||
         FIELDS.iter().any(|key|observed["device"][*key]!=policy["deviceScope"][*key]){
         return Err("E_EVIDENCE: signed Samsung presentation lacks its independently reopened exact physical installed-build evidence".into());
     }

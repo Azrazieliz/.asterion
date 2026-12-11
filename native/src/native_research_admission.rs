@@ -114,11 +114,121 @@ fn local_pending_rebase_evidence(session:&NativeSession,frontier:&(String,BTreeS
     Ok(json!({"namespace":session.source.namespace(),"profile":profile,"signers":signers,"definition":definition["definition"],
         "nameAlternatives":alternatives,"seriesTargets":parents}))
 }
+// Only a row actually created under this same frozen submission may
+// extend the owner's reviewed name alternatives. A different new owner,
+// changed entry, or new external collision must force explicit review.
+fn include_reviewed_peers(previous:&mut Value,current:&Value,admission:&Value,choice:&Value,b:&mut Budget<'_>)->Result<()>{
+    if choice["distinctRoster"].is_null(){return Ok(());}
+    pin(choice,"distinctRoster")?;
+    let submission=pin(admission,"submission")?;
+    let mut peers=BTreeMap::new();
+    for(key,row)in admission["characters"].as_object().ok_or("E_INTEGRITY: exact approved CH peers")?{
+        b.charge(1,0)?;
+        let provenance=&row["researchProvenance"];
+        if provenance["submission"]==submission&&provenance["candidate"]==key.as_str(){
+            peers.insert(entry_id(row)?,pin(row,"entryDigest")?);
+        }
+    }
+    for(name,actual)in current["nameAlternatives"].as_object().ok_or("E_INTEGRITY: exact live aliases")?{
+        let expected=previous["nameAlternatives"].get_mut(name).and_then(Value::as_object_mut)
+            .ok_or("E_INTEGRITY: retained owner name lookup")?;
+        for(id,digest)in actual.as_object().ok_or("E_INTEGRITY: exact alias owners")?{
+            b.charge(1,0)?;
+            if !expected.contains_key(id)&&peers.get(id).is_some_and(|pin|digest.as_str()==Some(pin.as_str())){
+                expected.insert(id.clone(),digest.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+impl NativeSession{
+    fn check_reviewed_allocation(&self,c:&Value,s:&Value,current:&NativeSession,action:&Value,choice:&Value,b:&mut Budget<'_>)->Result<()>{
+        let baseline=pin(&c["taxonomy"],"revision")?;
+        if current.source.revision()==baseline{return Ok(());}
+        let frontier=local_pending_rebase_frontier(action)?;
+        let mut original=frontier.clone();
+        let new_series=frontier.0=="CH"&&s["submission"]["body"]["placement"]["mode"]!="existing";
+        if new_series{original.2.clear();}
+        let mut prior={
+            let (reviewed,_memory)=self.collection_taxonomy(c,Some(&baseline),false,b)?;
+            local_pending_rebase_evidence(&reviewed,&original,b)?
+        };
+        let latest=local_pending_rebase_evidence(current,&frontier,b)?;
+        if new_series{
+            // The new Series was not present when this roster was reviewed.
+            // Permit only the exact independently reopened admitted SE.
+            let series=&s["admission"]["series"];
+            let id=entry_id(series)?;
+            prior["seriesTargets"][&id]=json!(pin(series,"entryDigest")?);
+        }
+        if frontier.0=="CH"{include_reviewed_peers(&mut prior,&latest,&s["admission"],choice,b)?;}
+        if prior!=latest{
+            return Err("E_REBASE_REQUIRED: canonical alternatives changed after owner review; no identity allocated".into());
+        }
+        Ok(())
+    }
+}
+
 fn actual_entry(session:&NativeSession,code:&str,id:&str,b:&mut Budget<'_>)->Result<Value>{
     let result=crate::canonical_catalog::query(&session.source.reader,&json!({"revision":session.source.revision(),"canonicalNamespace":code,"mode":"get","canonicalId":id}),&session.lease(),session.now,b)?;
     let entries=array(&result,"entries",1)?;let row=entries.first().ok_or("E_UNAVAILABLE: actual approved canonical identity")?;
     if row["lifecycle"]=="retired"||entry_id(row)?!=id{return Err("E_STALE: approved canonical identity retired or changed".into());}Ok(row.clone())
 }
+fn check_admitted_selection(admission:&Value,series:&Value,characters:&BTreeMap<String,(String,String)>)->Result<()>{
+    let series_id=entry_id(series)?;
+    let selected=&admission["series"];
+    if ["canonicalId","entryDigest","object"].iter().any(|key|selected[*key]!=series[*key]){
+        return Err("E_REBASE_REQUIRED: selected Series changed during roster admission".into());
+    }
+    let rows=admission["characters"].as_object().ok_or("E_INTEGRITY: admitted Character roster")?;
+    if rows.len()!=characters.len(){return Err("E_INTEGRITY: approved Character roster extent".into());}
+    let mut seen=BTreeSet::new();
+    for row in rows.values(){
+        let id=entry_id(row)?;
+        if !seen.insert(id.clone())||!series_member(row,&series_id)||
+            !characters.get(&id).is_some_and(|(object,digest)|row["object"]==object.as_str()&&row["entryDigest"]==digest.as_str()){
+            return Err("E_REBASE_REQUIRED: selected Character changed during roster admission".into());
+        }
+    }
+    Ok(())
+}
+
+impl NativeSession{
+    // Called on the exact K07, never a caller-provided row projection. A
+    // sibling Series may change counters and unrelated leaves; it cannot
+    // change the signed profile identity, authority, selected SE/CH leaves,
+    // taxonomy semantics or any existing independent K01 association.
+    pub(in crate::native_session) fn local_research_roster_digest(&self,series:&str,ids:&BTreeSet<String>,
+        admission:Option<&Value>,b:&mut Budget<'_>)->Result<String>{
+        let reader=&self.source.reader;
+        let profile=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed K07 profile")?.object.to_string();
+        self.lease().select(&profile,"")?;
+        let root=self.source.record("objects",&profile,b)?.ok_or("E_INCOMPLETE: signed K07 selection profile")?;
+        let taxonomy=&root["payload"]["data"]["taxonomy"];
+        crate::canonical_catalog::require_mutable_native_view(taxonomy)?;
+        let current=actual_entry(self,"SE",series,b)?;
+        let bound=crate::native_program::value_bytes(taxonomy,b.limits.memory_bytes,0)?
+            .checked_add((ids.len() as u64).checked_mul(2048).ok_or("E_LIMIT: selected Character extent")?)
+            .and_then(|n|n.checked_add(65536)).filter(|n|*n<=b.limits.memory_bytes/2)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact approved K07 roster binding")?;
+        let _held=self.reserve_external(bound)?;
+        b.charge(bound.div_ceil(16)+1,0)?;
+        let available=b.limits.memory_bytes-bound;
+        let characters=b.with_memory_cap(available,|b|
+            crate::canonical_catalog::checked_research_characters(reader,taxonomy,ids,&self.lease(),self.now,b))?;
+        if let Some(admission)=admission{check_admitted_selection(admission,&current,&characters)?;}
+        let signers=reader.manifest().signatures.iter().map(|signature|signature.key).collect::<BTreeSet<_>>();
+        operative::digest("native-research-local-roster/v1",&json!({
+            "namespace":self.source.namespace(),"profile":profile,"signers":signers,
+            "characterDefinition":taxonomy["canonicalIndex"]["namespaces"]["CH"]["definition"],
+            "seriesDefinition":taxonomy["seriesIndex"]["source"]["definition"],
+            "families":taxonomy["families"],"terms":taxonomy["terms"],"subjectOrder":taxonomy["subjectOrder"],
+            "series":{"canonicalId":series,"object":current["object"],"entryDigest":current["entryDigest"]},
+            "characters":characters}))
+    }
+}
+
 fn evidence(rows:&Value)->Result<Vec<String>>{
     let mut pins=BTreeSet::new();
     for row in rows.as_array().ok_or("E_EVIDENCE: actual source assertions")?{
@@ -140,7 +250,15 @@ fn approved_entry(row:&Value,choice:&Value,objective:&Value)->Result<Value>{
         // A same-name distinct identity needs an explicit owner decision, not
         // an automatic duplicate. K07 remains responsible for allocation.
         if !matches.is_empty()&&choice["distinctFromMatches"]!=true{return Err("E_AMBIGUOUS: resolve existing CH alternatives or explicitly confirm distinct identity".into());}
-        Ok(json!({"mode":"new","distinctFromMatches":!matches.is_empty()}))
+        let mut result=json!({"mode":"new","distinctFromMatches":!matches.is_empty()});
+        if !row["rosterNameOverlap"].is_null(){
+            let overlap=pin(row,"rosterNameOverlap")?;
+            if choice["distinctRoster"]!=overlap{
+                return Err("E_AMBIGUOUS: confirm this new identity is separate from the exact overlapping roster candidates".into());
+            }
+            result["distinctRoster"]=json!(overlap);
+        }
+        Ok(result)
     }else{Err("E_TYPE: Character identity choice".into())}
 }
 fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<Value>{
@@ -629,6 +747,7 @@ impl NativeSession{
                 "intent":format!("Owner-approved research submission {submission}: series placement"),
                 "contextId":submission,"evidence":placement["evidence"],"allowAmbiguousAliases":placement["distinctFromMatches"]});
             if placement["mode"]=="new-child"{action["parentId"]=placement["parent"]["canonicalId"].clone();}
+            if authority.is_null(){self.check_reviewed_allocation(c,s,&taxonomy,&action,placement,b)?;}
             s["admission"]["pending"]=json!({"expectedRevision":current,"action":action,"candidate":null});
             return Ok(());
         }
@@ -682,7 +801,8 @@ impl NativeSession{
                         "classification":candidate["classification"],"continuity":candidate["continuity"],"affiliations":candidate["affiliations"],"portraitReview":visual,
                         "transformations":candidate["transformations"],"unresolved":candidate["unresolved"]}},
                 "intent":format!("Owner-approved research submission {submission}: {key}"),"contextId":submission,"evidence":pins,
-                "allowAmbiguousAliases":choice["distinctFromMatches"]});
+                "allowAmbiguousAliases":choice["distinctFromMatches"]==true||(authority.is_null()&&choice["distinctRoster"].is_string())});
+            if authority.is_null(){self.check_reviewed_allocation(c,s,&taxonomy,&action,choice,b)?;}
             s["admission"]["pending"]=json!({"expectedRevision":current,"action":action,"candidate":key});
             return Ok(());
         }
@@ -747,10 +867,17 @@ impl NativeSession{
         drop(bind_original);
         let bindings=Value::Object(bindings);
         let(original_sources,missing)=construction_sources(s,&bindings,b)?;
-        let queue=json!({"protocol":"asterion.research-approved-construction/1","producer":s["owner"],"revision":s["baseline"],"run":s["id"],
+        // Per-step admission may have spanned several K07 revisions. Bind
+        // the complete retained selection against one actual local snapshot
+        // before signing. An external mirror stays revision-exact.
+        let local_roster=if authority.is_null()&&!identities.is_empty(){
+            Some(taxonomy.local_research_roster_digest(&series,&identities,Some(&s["admission"]),b)?)
+        }else{None};
+        let mut queue=json!({"protocol":"asterion.research-approved-construction/1","producer":s["owner"],"revision":s["baseline"],"run":s["id"],
             "submission":submission,"taxonomy":{"namespace":taxonomy.source.namespace(),"revision":taxonomy.source.revision()},
             "series":series,"identities":identities,"evidenceByIdentity":evidence_by_identity,"sourceBindings":bindings,
             "originalSources":original_sources,"missingConstructionGrants":missing,"ownerAuthorized":true,"independentlyAdmitted":false});
+        if let Some(digest)=local_roster{queue["localRosterDigest"]=json!(digest);}
         s["admission"]["constructionQueue"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research queue owner")?,"native-research-construction-queue",&queue,b)?;
         s["constructionQueueRenewalRequired"]=json!(false);
         s["phase"]=json!("admitted");Ok(())
@@ -783,6 +910,23 @@ impl NativeSession{
 mod tests{
     use super::*;
     #[test]
+    fn queue_signing_rechecks_every_earlier_approved_identity_and_series(){
+        let series=json!({"canonicalId":"SE0042","entryDigest":"series-pin","object":"series-object"});
+        let mut admission=json!({"series":series,"characters":{
+            "first":{"canonicalId":"CH000001","entryDigest":"one","object":"a","series_code":"SE0042"},
+            "last":{"canonicalId":"CH000002","entryDigest":"two","object":"b","series_code":"SE0042"}}});
+        let mut pins=BTreeMap::from([("CH000001".into(),("a".into(),"one".into())),("CH000002".into(),("b".into(),"two".into()))]);
+        assert!(check_admitted_selection(&admission,&series,&pins).is_ok());
+        pins.get_mut("CH000001").unwrap().1="changed".into();
+        assert!(check_admitted_selection(&admission,&series,&pins).is_err());
+        pins.get_mut("CH000001").unwrap().1="one".into();
+        admission["series"]["entryDigest"]=json!("other-series-pin");
+        assert!(check_admitted_selection(&admission,&series,&pins).is_err());
+        admission["series"]=series.clone();
+        admission["characters"]["first"]=admission["characters"]["last"].clone();
+        assert!(check_admitted_selection(&admission,&series,&pins).is_err());
+    }
+    #[test]
     fn pending_local_rebind_selects_only_existing_approved_names_and_series_targets(){
         let mut action=json!({"operation":"add","canonicalNamespace":"CH","entry":{"canonicalName":"Same name","aliases":["Alias",{"text":"Second alias"}],
             "series_code":"SE0042","relationships":[{"target":{"canonicalNamespace":"SE","canonicalId":"SE0042"}}]}});
@@ -792,6 +936,28 @@ mod tests{
         action["entry"]["relationships"][0]["target"]["canonicalNamespace"]=json!("CH");
         assert!(local_pending_rebase_frontier(&action).is_err());
         assert!(local_pending_rebase_frontier(&json!({"operation":"retire","canonicalNamespace":"CH"})).is_err());
+    }
+    #[test]
+    fn reviewed_alias_permission_covers_only_the_same_submissions_unchanged_new_peer(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:100000,..Default::default()},&cancel);
+        let overlap="ab".repeat(32);let digest="cd".repeat(32);let submission="ef".repeat(32);
+        let candidate=json!({"canonicalMatches":{"entries":[]},"rosterNameOverlap":overlap});
+        assert!(approved_entry(&candidate,&json!({"mode":"new"}),&json!({})).is_err());
+        let choice=approved_entry(&candidate,&json!({"mode":"new","distinctRoster":overlap}),&json!({})).unwrap();
+        let admission=json!({"submission":submission,"characters":{"first":{"canonicalId":"CH000001","entryDigest":digest,
+            "researchProvenance":{"submission":submission,"candidate":"first"}}}});
+        let original=json!({"nameAlternatives":{"Shared":{}}});
+        let current=json!({"nameAlternatives":{"Shared":{"CH000001":digest}}});
+        let mut expected=original.clone();
+        include_reviewed_peers(&mut expected,&current,&admission,&choice,&mut b).unwrap();
+        assert_eq!(expected,current);
+        for actual in [json!({"nameAlternatives":{"Shared":{"CH000001":"changed"}}}),
+            json!({"nameAlternatives":{"Shared":{"CH000001":digest,"CH000002":"other"}}})]{
+            let mut expected=original.clone();
+            include_reviewed_peers(&mut expected,&actual,&admission,&choice,&mut b).unwrap();
+            assert_ne!(expected,actual);
+        }
     }
     #[test]
     fn exact_existing_unassociated_character_can_bootstrap_without_allocating_again(){

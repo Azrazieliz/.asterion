@@ -130,7 +130,7 @@ def operand(value, variable_ids):
     fail("invalid_scene_operand", "Unknown native scene operand source")
 
 
-def constraint_terms(constraint, variable_ids):
+def constraint_terms(constraint, variable_ids, *, ratio_target=None):
     """Compile actual semantic residuals; all quantities retain their own units."""
     get = lambda name: operand(constraint[name], variable_ids)
     kind = constraint["kind"]
@@ -215,9 +215,11 @@ def constraint_terms(constraint, variable_ids):
             fail("invalid_light_ratio", "An actual light ratio requires a declared positive fill illumination domain")
         if not 0 <= finite(constraint["minimum"]) <= finite(constraint["maximum"]):
             fail("invalid_light_ratio", "Actual nonnegative key/fill illumination intervals must be ordered")
+        lower = C(finite(constraint["minimum"])) if ratio_target is None else ratio_target
+        upper = C(finite(constraint["maximum"])) if ratio_target is None else ratio_target
         return L([("fill", fill), ("ratio", A("div", key, A("max", V("fill"), C(minimum_fill))))], List(
-            A("max", C(0.0), A("sub", C(finite(constraint["minimum"])), V("ratio"))),
-            A("max", C(0.0), A("sub", V("ratio"), C(finite(constraint["maximum"])))),
+            A("max", C(0.0), A("sub", lower, V("ratio"))),
+            A("max", C(0.0), A("sub", V("ratio"), upper)),
             A("div", A("max", C(0.0), A("sub", C(minimum_fill), V("fill"))), C(minimum_fill))))
     if kind == "ray-visibility":
         tolerances = [finite(constraint[name]) for name in ("determinantTolerance", "planeTolerance", "barycentricTolerance", "startFraction", "endFraction")]
@@ -234,7 +236,7 @@ def constraint_terms(constraint, variable_ids):
     fail("unsupported_native_constraint", "Theme constraint has no implemented native residual", kind=kind)
 
 
-def compile_solver(prefix, construction, functions):
+def compile_solver(prefix, construction, functions, *, live_ratios=None):
     """Feasibility-first bounded Gauss–Newton with guarded soft improvement.
 
     A failed or truncated local solve is explicitly unresolved. It never proves
@@ -281,7 +283,9 @@ def compile_solver(prefix, construction, functions):
             fail("untyped_mixed_residual", "Projection/illumination constraints require explicit per-component units, scales and tolerances", constraint=identity)
         if constraint["kind"] == "projected-point" and (len(components) != 5 or finite(components[4]["tolerance"]) >= 1):
             fail("invalid_projection_depth_tolerance", "A projection constraint must retain its positive camera halfspace independently of screen tolerances", constraint=identity)
-        residual = constraint_terms(constraint, names)
+        target = (At(G(V("state"), "/lightTargets"), C(live_ratios[identity]))
+                  if live_ratios and identity in live_ratios else None)
+        residual = constraint_terms(constraint, names, ratio_target=target)
         parameters = At(C(components), V("index")) if components else C(constraint)
         scaled = Map(V("residual"), A("mul", A("div", V("item"), G(parameters, "/scale")), A("sqrt", G(parameters, "/weight"))))
         satisfied = Q("eq", Len(Filter(Map(V("residual"), Q("le", A("abs", V("item")), G(parameters, "/tolerance"))), V("item"))), Len(V("residual")))
@@ -463,6 +467,54 @@ def compile_authority(prefix, construction, functions):
           canonicalMutation=C(False)))}
 
 
+def _live_light_policy(rules, constraints, bindings):
+    """Late-bind only an explicitly linked, same-authority preferred light objective.
+
+    No rule may be added, removed, reclassified or rebound by an edit. Policies
+    may narrow but not expand the originally compiled envelope. The target
+    supplied to the residual comes from the authenticated resolved version,
+    never the caller's context. All unrelated rules retain exact equality.
+    """
+    live, targets, changed, guards = {}, [], [], []
+    actual = G(V("resolved"), "/rules")
+    for identity, rule in rules.items():
+        variation = rule.get("variation", {})
+        allowed = variation.get("parameters", {}).get("ratio", {})
+        linked = bindings.get(identity, ())
+        if (rule.get("obligation") != "preferred" or allowed.get("mode") != "range"
+                or "ratio" not in rule.get("parameters", {}) or not linked):
+            continue
+        ratio = finite(rule["parameters"]["ratio"])
+        rows = [constraints.get(name, {}) for name in linked]
+        if any(row.get("kind") != "light-ratio" or row.get("obligation") != "preferred"
+               or row.get("authority") != rule.get("authority") or row.get("scope") != rule.get("scope")
+               or row.get("minimum") != ratio or row.get("maximum") != ratio for row in rows):
+            continue
+        for name in linked:
+            if name in live:
+                fail("ambiguous_Theme_light_policy", "One preferred residual cannot follow two light authorities")
+            live[name] = identity
+        current = At(actual, C(identity))
+        value = G(current, "/parameters/ratio")
+        def narrow(original, path):
+            low, high = (G(current, path + "/" + key) for key in ("minimum", "maximum"))
+            guards.extend([Q("ge", A("add", low, C(0.0)), C(finite(original["minimum"]))),
+                           Q("le", A("add", high, C(0.0)), C(finite(original["maximum"]))),
+                           Q("le", low, high)])
+            return Merge(C(original), R(minimum=low, maximum=high))
+        limits = narrow(allowed, "/variation/parameters/ratio")
+        outer = narrow(variation, "/variation") if variation.get("mode") == "range" else C(variation)
+        guards.extend([Q("ge", A("add", value, C(0.0)), G(limits, "/minimum")),
+                       Q("le", A("add", value, C(0.0)), G(limits, "/maximum"))])
+        targets.append(List(C(identity), value))
+        changed.append(List(C(identity), Merge(C(rule), R(
+            parameters=Merge(C(rule["parameters"]), R(ratio=value)),
+            variation=Merge(outer, R(parameters=Merge(C(variation["parameters"]), R(ratio=limits))))))))
+    expected = Merge(C(rules), Obj(List(*changed))) if changed else C(rules)
+    equality = Q("eq", actual, expected)
+    return live, Obj(List(*targets)) if targets else C({}), Both(equality, *guards) if guards else equality
+
+
 def compile_theme_construction(theme, profile_id, *, task_operation=None):
     """Emit typed guarded forward search and the Theme's own geometric solves."""
     functions = {**theme_program_functions(), **scene_math()}
@@ -485,7 +537,9 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
                 if row["authority"] != rule["authority"] or row["scope"] != rule["scope"] or row["obligation"] != rule["obligation"]:
                     fail("Theme_constraint_authority_mismatch", "A rule's actual native residual must retain its scope, obligation and independent authority", version=version_id, rule=rule_id, constraint=identity)
         prefix = "theme.scene/" + version_id
-        compile_solver(prefix, construction, functions)
+        live_ratios, light_targets, rules_current = _live_light_policy(
+            resolved_versions[version_id]["rules"], constraints, rule_bindings)
+        compile_solver(prefix, construction, functions, live_ratios=live_ratios)
         slots, productions = keyed(construction["slots"]), keyed(construction["productions"])
         dependency_order(slots)
         compile_support(prefix, construction, slots, functions)
@@ -536,6 +590,7 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
         accepted = Merge(V("next"), R(solutions={"op": "unique", "key": G(V("item"), "/native"),
             "value": Concat(G(V("search"), "/solutions"), List(Merge(V("solution"), R(
                 bindings=G(V("current"), "/bindings"), constructionTrace=G(V("current"), "/trace"),
+                lightTargets=G(V("current"), "/lightTargets", C({})),
                 support=V("support"), authority=V("authorityResult")))))}))
         unresolved = Merge(V("next"), R(unresolved=Concat(G(V("search"), "/unresolved"), List(V("solution")))))
         unsupported = Merge(V("next"), R(rejected=Concat(G(V("search"), "/rejected"), List(R(
@@ -560,7 +615,8 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
         context_digest = {"op": "digest", "domain": "owned-Theme-scene-context/v1", "value": R(version=C(version_id),
             revision=G(V("themePage"), "/revision"), construction=C(construction), resolved=V("resolved"), context=I("/context"), seed=I("/seed"))}
         initial = R(frontier=List(R(native=Call(prefix + "/initial", V("resolved"), I("/context"), I("/seed")),
-            bindings=C({}), settled=C([]), trace=C([]))), solutions=C([]), unresolved=C([]), rejected=C([]), explored=C(0), resourceBound=C(False))
+            bindings=C({}), settled=C([]), trace=C([]), lightTargets=light_targets)),
+            solutions=C([]), unresolved=C([]), rejected=C([]), explored=C(0), resourceBound=C(False))
         if task_operation is not None:
             initial = T(Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0)), initial,
                 L([("retained", G(V("taskContext"), "/continuation"))], Require(Q("eq", G(V("retained"), "/context"), context_digest),
@@ -573,11 +629,21 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
         ranked = Fold(G(V("search"), "/solutions"), C([]), Concat(Filter(V("ordered"), lower, "ranked"), List(V("solution")),
             Filter(V("ordered"), {"op": "not", "value": lower}, "ranked")), "solution", "ordered")
         complete = Q("eq", Len(G(V("search"), "/frontier")), C(0))
+        # A finite, parameter-free grammar can exhaust all its alternatives.
+        # Missing inputs, unsupported candidates and failed numerical searches
+        # remain unresolved; none proves a continuous or global impossibility.
+        failed = G(V("search"), "/unresolved")
+        fixed_exhausted = Both(C(not keyed(construction["variables"])), complete,
+            Q("eq", Len(G(V("search"), "/rejected")), C(0)), Q("gt", Len(failed), C(0)),
+            Q("eq", Len(Filter(failed, Both(
+                Q("ne", G(V("item"), "/native", C(None)), C(None)),
+                Q("eq", G(V("item"), "/verification/hardValid", C(None)), C(False))))), Len(failed)))
         result = L([("search", search)], R(version=C(version_id), solutions=ranked, unresolved=G(V("search"), "/unresolved"),
             rejected=G(V("search"), "/rejected"), explored=G(V("search"), "/explored"), remainingBranches=Len(G(V("search"), "/frontier")),
             completeDiscreteSearch=complete, requestedSolutionsReached=Q("ge", Len(G(V("search"), "/solutions")), I("/maximumSolutions")),
             globalContinuousInfeasibilityProved=C(False),
-            state=T(Q("gt", Len(G(V("search"), "/solutions")), C(0)), C("native-constructions-available"), C("unresolved-native-construction")),
+            state=T(Q("gt", Len(G(V("search"), "/solutions")), C(0)), C("native-constructions-available"),
+                    T(fixed_exhausted, C("infeasible-enumerated-native-construction"), C("unresolved-native-construction"))),
             source=R(profile=C(profile_id), version=C(version_id), revision=G(V("themePage"), "/revision"),
                 mandatoryRules=C(sorted(name for name, rule in resolved_versions[version_id]["rules"].items()
                     if rule.get("obligation") == "mandatory"))), receiverModified=C(False),
@@ -586,7 +652,7 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
                 coverage=C("authenticated-durable-task-state" if task_operation is not None else "requires-authorized-pinned-task-state"))),
             requiredAcceptance=C("independent-thematic-fidelity-rendering-and-authority-verification")))
         current_source = Both(Q("eq", G(At(G(V("theme"), "/versions"), I("/version")), "/construction"), C(construction)),
-            Q("eq", G(V("resolved"), "/rules"), C(resolved_versions[version_id]["rules"])))
+            rules_current)
         dispatch = T(Q("eq", I("/version"), C(version_id)), Require(current_source, result, "Theme-construction-closure-must-match-current-native-rules"), dispatch)
     program = Program(Require(Both(Q("gt", I("/maximumBranches"), C(0)), Q("gt", I("/maximumSolutions"), C(0)), Q("gt", I("/maximumFrontierStates"), C(0))),
         L([("themePage", {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}),
@@ -696,6 +762,9 @@ def compile_theme_study(namespace, produce_operation):
     result=V("realizations")
     realization_identity=R(selection=G(V("item"),"/selection"),
         construction=G(V("item"),"/object/id"),artwork=G(V("item"),"/artwork/id"),
+        bindingIDs=Obj(Map(Entries(G(V("item"),"/solution/bindings")),List(At(V("entry"),C(0)),
+            Map(At(V("entry"),C(1)),G(V("bound"),"/candidate/id"),"bound")),"entry")),
+        lightTargets=G(V("item"),"/solution/lightTargets",C({})),
         provenance=G(V("item"),"/artwork/provenance"),
         renderedArtifact=R(id=G(V("item"),"/artwork/artifact/id"),sha256=G(V("item"),"/artwork/artifact/sha256")),
         themeSource=G(V("item"),"/object/payload/source"))

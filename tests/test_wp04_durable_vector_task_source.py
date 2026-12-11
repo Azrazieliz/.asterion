@@ -104,6 +104,23 @@ def test_future_native_vector_journal_reopens_every_phase_and_retains_same_actua
             if baseline:=form.get("baselineTask"):
                 restored=session.request({**port,"operation":"result","task":baseline})
                 assert restored["construction"]==request["previousVectorAnimation"]
+                # Read only actual retained source frames. Their exact clock
+                # and pixels must match the independent predecessor decoding.
+                output,=restored["outputs"]
+                inspect={**port,"method":"nativeRetainedAnimationCorrection","operation":"inspect-frame",
+                         "object":output["object"],"expected":port["revision"],"maxEdge":64}
+                expected=case["revisionObserver"]["previousOrderedRgbaDigests"]
+                duration=Fraction(**case["expectedDuration"])
+                assert len(expected)==n
+                for index,digest in enumerate(expected):
+                    sample=session.request({**inspect,"frame":index})
+                    assert sample["frame"]==index and sample["frameCount"]==n
+                    assert sample["namespace"]==port["namespace"] and sample["revision"]==port["revision"]
+                    assert sample["object"]==output["object"] and sample["conventionalExport"] is False
+                    assert sample["decodedRgbaSha256"]==digest
+                    assert len(sample["argb"])==sample["width"]*sample["height"]<=64*64
+                    for key,tick in (("start",index),("end",index+1),("duration",n)):
+                        assert Fraction(*map(int,sample["clock"][key]))==duration*tick/n
             prompt=session.request({**card,"operation":"prepare"})["taskPrompt"]
             control,=[row for row in prompt["parameterControls"] if row["id"]=="previousVectorAnimation"]
             offered={row["value"] for row in control["options"]}

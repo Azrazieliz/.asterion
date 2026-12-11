@@ -170,6 +170,8 @@ def inspect_private_clinical_panel(path, issued, *, open_options, maximum_packag
                 panel = record.field("payload")
                 if expect(panel.field("canonical"), "bool") or not _matches_source(panel.field("source"), issued["sourceCandidate"]):
                     fail("The signed clinical draft no longer identifies its exact measured original-bound body")
+                if expect(panel.field("layout"), "text") != "retained-two-native-editable-viewports":
+                    fail("Missing signed private clinical atlas layout")
                 views = expect(panel.field("studies"), "array")
                 if len(views) != 2 or [expect(node.field("role"), "text") for node in views] != ["fit", "heldout"]:
                     fail("The signed private panel did not retain both actual authoring perspectives")
@@ -179,7 +181,10 @@ def inspect_private_clinical_panel(path, issued, *, open_options, maximum_packag
                     canvas = [uint(value, 16384) for value in expect(node.field("canvas"), "array")]
                     role = expect(node.field("role"), "text")
                     drawing_pin = _digest(node.field("editableDrawingDigest"))
+                    bounds = [uint(value, 1000) for value in expect(node.field("bounds"), "array")]
                     if (len(canvas) != 2 or min(canvas) == 0
+                            or bounds != [10 if not selectors else 512, 10, 478, 980]
+                            or issued_view.get("bounds") != bounds
                             or drawing_pin != issued_view.get("editableDrawingDigest")
                             or (study, asset, canvas, role) != tuple(issued_view.get(key) for key in ("study", "resource", "canvas", "role"))
                             or not all(item.startswith(issued["namespace"] + ":") for item in (study, asset))):
@@ -462,6 +467,29 @@ def _observe_roles(view, review, index, budget):
     entries = expect(view.field("legend").field("entries"), "array")
     if len(swatches) != len(entries) or _text(view.field("palette").field("colorSpace")) != "srgb":
         fail("Clinical card color and legend bindings are incomplete")
+    if "display" in review:
+        if not swatches:
+            fail("Missing per-view pigment key")
+        visible = []
+        for swatch, entry in zip(swatches, entries):
+            budget.charge(work=64)
+            label = _text(swatch.field("label"))
+            channels = [uint(c, 255) for c in expect(swatch.field("rgb"), "array")]
+            color = _vector(swatch.field("rgba"), 4)
+            if (not label.strip() or label != _text(entry.field("text"))
+                    or _text(swatch.field("kind")) != _text(entry.field("kind"))
+                    or _text(swatch.field("source")) != _text(entry.field("source"))
+                    or any(not 0 <= c <= 1 for c in color)
+                    or channels != [math.floor(.5 + 255*c) for c in color[:3]]):
+                fail("A private view has a mismatched illustration pigment or legend")
+            if len(visible) < 8:
+                visible.append(channels)
+        paged = len(swatches) > 8
+        multiline = len(entries) > 1 or len(_text(entries[0].field("text")).encode()) > 924/8
+        below = 84 + 30*paged + 32*multiline
+        review["display"].append({"left": 36 + index*1004, "height": 916-below,
+            "paletteTop": 982-below, "legendTop": 982-below+45+28*paged,
+            "swatches": visible, "entries": len(entries)})
     for pair in review["pairs"]:
         mark = pair[role]["registration"]
         path = view
@@ -497,6 +525,8 @@ def _observe_roles(view, review, index, budget):
 def _observe_pixels(frame, depth, review, index, png_hash, budget):
     role = _ROLES[index]
     width, height, rgba = frame["width"], frame["height"], frame["rgba"]
+    if "display" in review:
+        _atlas_probes(review["display"][index], width, height, rgba, depth, budget)
     for pair in review["pairs"]:
         point = pair[role]["registration"]["footprints"][0]
         x, y = point["pixel"]
@@ -517,15 +547,101 @@ def _observe_pixels(frame, depth, review, index, png_hash, budget):
                     fail("The complete independently decoded landmark patch differs from its cross-view palette")
 
 
-def observe_private_pair(session, step, steps, results, fixed):
+# Physical samples are taken from the independent PNG reader above, not
+# from a producer-supplied digest or the native report. The 2000 x 1000
+# owner frame has two signed 956 x 980 tiles with separate captions/keys.
+_CARD = (24, 36, 42)
+
+
+def _atlas_probes(tile, width, height, rgba, depth, budget):
+    if depth not in (8, 16):
+        fail("Clinical display check requires a native sRGB drawing")
+    scale = min(924 / width, tile["height"] / height)
+    x0 = tile["left"] + (924 - width*scale)/2
+    y0 = 58 + (tile["height"] - height*scale)/2
+
+    def axis(origin, pixels):
+        lo, end = math.ceil(origin), math.floor(origin + pixels*scale)
+        if end <= lo:
+            fail("A private clinical drawing collapsed in the ordinary atlas")
+        size = min(21, end-lo)
+        for i in range(size):
+            screen = lo + math.floor((i+.5)*(end-lo)/size)
+            source = min(pixels-1, max(0, (screen+.5-origin)/scale-.5))
+            k = math.floor(source)
+            yield screen, ((k, 1-(source-k)), (min(pixels-1, k+1), source-k))
+
+    samples = []
+    for y, ys in axis(y0, height):
+        budget.charge(work=21*512)
+        for x, xs in axis(x0, width):
+            mixed = [0., 0., 0.]
+            for row, wy in ys:
+                for col, wx in xs:
+                    start = 4*(row*width+col)
+                    codes = (rgba[start:start+4] if depth == 8 else rgba[row, col])
+                    alpha = int(codes[3]) / ((1 << depth)-1)
+                    for k in range(3):
+                        color = int(codes[k]) / (257 if depth == 16 else 1)
+                        mixed[k] += wx*wy*(color*alpha + _CARD[k]*(1-alpha))
+            samples.append((x, y, mixed))
+    tile["samples"] = samples
+
+
+def _capture_atlas(session, owner, panel, display, identity, deadline):
+    from .package_observation import native_deadline
+    view = {key: panel[key] for key in ("namespace", "revision", "object")}
+    width, height = 2000, 1000
+    budget = session.budget
+    budget.charge(work=session.grant.work)
+    with reserved(budget, width*height*40 + (1 << 20)), native_deadline(
+            session.sessions[owner], deadline, budget.cancelled):
+        raw = session.sessions[owner].frame(width, height, view=view)
+        with decode_images(raw, budget, maximum_frames=1, maximum_pixels=width*height) as frames:
+            if len(frames) != 1 or (frames[0]["width"], frames[0]["height"]) != (width, height):
+                fail("Missing ordinary private atlas owner frame")
+            rgba = frames[0]["rgba"]
+
+            def pixel(x, y):
+                i = 4*(y*width+x)
+                if rgba[i+3] != 255:
+                    fail("Unexpected transparency in composed clinical owner frame")
+                return tuple(rgba[i:i+3])
+
+            measurements = []
+            for role, tile in zip(_ROLES, display, strict=True):
+                budget.charge(work=128*(924*16 + len(tile["samples"])))
+                for x, y, expected in tile["samples"]:
+                    # Allow for f32 placement and 16-to-8 bit display conversion.
+                    if any(abs(a-b) > 4 for a, b in zip(pixel(x, y), expected)):
+                        fail("The displayed clinical perspective differs from the signed image")
+                spacing = min(160, 924 / len(tile["swatches"]))
+                for i, color in enumerate(tile["swatches"]):
+                    x = tile["left"] + int((i+.5)*spacing) - 4
+                    if pixel(x, tile["paletteTop"]+8) != tuple(color):
+                        fail("The first displayed pigment page is not this view's actual palette")
+                if not any(pixel(x, y) != _CARD
+                           for y in range(tile["legendTop"], tile["legendTop"]+16)
+                           for x in range(tile["left"], tile["left"]+924)):
+                    fail("The per-view legend is missing below the clinical illustration")
+                measurements.append({"role": role, "imageSamples": len(tile["samples"]),
+                        "firstPageSwatches": len(tile["swatches"]), "legendInk": True,
+                        "signedLegendEntries": tile["entries"]})
+        artifact = session._capture(raw, identity=identity, role=owner)
+    return artifact, {"view": view, "width": width, "height": height,
+        "slot": "character.clinical", "artifact": identity, "sha256": artifact.sha256,
+        "measurements": measurements, "scope": "sampled-display-not-ocr-or-whole-body-acceptance"}
+
+
+def observe_private_pair(session, step, steps, results, fixed, *, artifacts=None, deadline=None):
     """Subsequent protected observation, never callable as a Creator stage."""
     try:
-        return _observe_private_pair(session, step, steps, results, fixed)
+        return _observe_private_pair(session, step, steps, results, fixed, artifacts, deadline)
     except (TypeError, KeyError, AttributeError, IndexError, ValueError, OverflowError, StopIteration) as error:
         raise OwnedFault("invalid_private_clinical_panel", "Malformed signed paired clinical evidence") from error
 
 
-def _observe_private_pair(session, step, steps, results, fixed):
+def _observe_private_pair(session, step, steps, results, fixed, artifacts, deadline):
     from .contracts import digest
     from .native_experiments import resolve_observed
 
@@ -533,7 +649,7 @@ def _observe_private_pair(session, step, steps, results, fixed):
     file, external = session.files[owner], session.files[reviewer]
     issued, selections = step["issued"], step["pairs"]
     if ("independent_evaluation" not in set(session.phase_grants)
-            or set(step) != {"id", "kind", "file", "reviewer", "issued", "pairs"}
+            or set(step) - {"atlasArtifact"} != {"id", "kind", "file", "reviewer", "issued", "pairs"}
             or file.profile != "K01" or file.namespace == external.namespace
             # ExperimentFile requires the edit grant on a disposable copy
             # even for transient clip attachment. Never authorize publication
@@ -556,7 +672,14 @@ def _observe_private_pair(session, step, steps, results, fixed):
     pairs = []
     used = set()
     review = {"pairs": pairs, "reviewer": external.namespace}
-    with reserved(budget, 65536 + 131072 * len(selections)):
+    capture = "atlasArtifact" in step
+    if capture:
+        name = step["atlasArtifact"]
+        if (not isinstance(name, str) or not name or artifacts is None or name in artifacts
+                or session.capture_root is None or deadline is None):
+            fail("An ordinary clinical frame requires a unique host-granted artifact")
+        review["display"] = []
+    with reserved(budget, 65536 + 131072 * len(selections) + ((1 << 20) if capture else 0)):
         with session.paths[reviewer].open("rb") as stream, IndependentPackageReader(stream, budget,
                 limits=Limits(read_bytes=ceiling, closure_bytes=ceiling), revision=external.revision,
                 trusted_keys=external.options["trustedKeys"], revoked_keys=external.options.get("revokedKeys", ()),
@@ -601,7 +724,7 @@ def _observe_private_pair(session, step, steps, results, fixed):
         measured = inspect_private_clinical_panel(session.paths[owner], issued, open_options=trust,
             maximum_package_bytes=ceiling, maximum_image_bytes=ceiling, maximum_pixels=16_777_216,
             budget=budget, grants=session.phase_grants, _review=review)
-        return {"schema": "asterion.independently-measured-private-clinical-pairs/1",
+        report = {"schema": "asterion.independently-measured-private-clinical-pairs/1",
                 "panel": measured["source"], "studies": measured["studies"], "body": review["body"],
                 "reviewer": {key: summary[key] for key in ("namespace", "revision", "signedManifestChunk")},
                 "observed": [{"feature": pair["fit"]["feature"], "legend": pair["legend"],
@@ -610,3 +733,9 @@ def _observe_private_pair(session, step, steps, results, fixed):
                               "steps": selected} for pair, selected in zip(pairs, selections)],
                 "scope": "registered-landmarks-and-visible-palette-only", "wholeBodyEstablished": False,
                 "canonicalMutation": False, "empiricalAcceptance": False}
+        if capture:
+            # Only after both native registrations, independent pixel patches,
+            # body geometry, cameras and signed paint records have matched.
+            artifacts[name], report["atlas"] = _capture_atlas(
+                session, owner, measured["source"], review["display"], name, deadline)
+        return report

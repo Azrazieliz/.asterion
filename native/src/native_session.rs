@@ -649,6 +649,9 @@ impl NativeSession {
             Some(PublicationSnapshot{journal,participant,vector,coherence})
         }else{None};
         retained=retained.checked_add(reader.resident_bytes()?).ok_or("E_LIMIT: opened source metadata")?;
+        if publication.is_some()||task_runtime.is_some()||options["construct"]==true{
+            crate::native_construct::deny_clinical_publication(&reader.manifest().manifest)?;
+        }
         let signing=if options["edit"]==true {
             if let Some(path)=options["signingKeyFile"].as_str(){
                 opening.charge(6_400_000,33)?;
@@ -1150,7 +1153,7 @@ impl NativeSession {
             let forwarded=self.limits_for(&q)?;
             let revision=operative::field(&q,"revision")?;
             let preview=self.candidate_preview.as_ref().is_some_and(|target|target.source.namespace()==namespace&&target.source.revision()==revision);
-            if preview&&!matches!(q["method"].as_str(),Some("capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"derivativeSelect"|"derivativeDescribe"|"derivativeValidate"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"resultConsumption"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence")){
+            if preview&&!matches!(q["method"].as_str(),Some("capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"derivativeSelect"|"derivativeDescribe"|"derivativeValidate"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"resultConsumption"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewSection"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewPalette"|"viewMenu"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence")){
                 return Err("E_PERMISSION: private candidate preview grants inspection only".into());
             }
             let target=if preview{self.candidate_preview.as_mut()}else{self.registered_views.get_mut(&namespace).filter(|target|target.source.revision()==revision)};
@@ -1406,6 +1409,26 @@ impl NativeSession {
                 Ok(result)
             }
             "derivativeProfiles"=>crate::derivatives::request(&Value::Null,&q),
+            // Actual K02 constructions go through the same file-owned gate
+            // as direct and resumed Laboratory production. Preserve the legacy
+            // projection only for descriptor-only non-Broad diagnostics.
+            "methodologyPopulation" if !self.foreign_request(&q)
+                &&matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Knowledge(2)))
+                &&self.source.reader.manifest().manifest.exports.contains_key("methodology.population")
+                &&q["candidates"].as_array().is_some_and(|rows|rows.iter().all(|row|row.get("native").is_some()))=>{
+                let mut request=json!({"operation":"methodology.population","inputs":{}});
+                request["inputs"]["candidates"]=q["candidates"].take();
+                request["inputs"]["requested"]=q["requested"].take();
+                let mut invocation=self.invoke_metered(&request,&mut b,cancel.clone())?;
+                let mut result=invocation["result"].take();
+                if !result.is_object()||!result["dimensions"].is_array(){return Err("E_EVIDENCE: owned population measurement".into());}
+                let coverage=result.as_object_mut().and_then(|object|object.remove("dimensions"))
+                    .ok_or("E_EVIDENCE: owned population dimensions")?;
+                result["coverage"]=coverage;
+                result["pin"]=json!({"namespace":self.source.namespace(),"revision":self.source.revision()});
+                b.output(&result)?;
+                Ok(result)
+            },
             "nativeInvoke"=>self.invoke_metered(&q,&mut b,cancel.clone()),
             "nativeSaveE03Scene"=>self.save_local_e03_scene(&q,&mut b,cancel.clone()),
             "derivativeInvoke"=>self.derivative_invoke(&q,&mut b,cancel.clone()),

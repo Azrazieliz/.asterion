@@ -4,17 +4,32 @@ set -euo pipefail
 python_bin=${ASTERION_PYTHON:-python3}
 windows_ndk=0
 here=$(cd "$(dirname "$0")" && pwd)
-# A qualified Nexus/runtime handoff supplies its immutable expected vendor
-# commit. Provisional/exported-source builds stay compatible, but produce
-# no sourceCheckpoint receipt and cannot stand in for the final paired pin.
+# Nexus invokes this script directly from its vendor gitlink. Read the
+# committed parent pin, never a floating branch or the submodule's own HEAD.
+# Standalone builds use the explicit pin; unpinned exports remain provisional.
 source_expected=${ASTERION_EXPECTED_SOURCE_REVISION:-}
 source_tree=
+source_root=$(cd -P "$here/../.." && pwd)
+source_host=
+if [[ "$source_root" == */vendor/asterion-format && -e "$source_root/.git" ]] && command -v git >/dev/null; then
+ source_host=$(git -C "$source_root" rev-parse --show-superproject-working-tree)
+ if [[ -n "$source_host" ]]; then
+  [[ "$(cd -P "$source_host/vendor/asterion-format" && pwd)" == "$source_root" ]] || {
+   echo "Unexpected parent checkout for the Asterion runtime" >&2; exit 2; }
+ fi
+fi
 verify_source_checkpoint() {
+ if [[ -n "$source_host" ]]; then
+  local pinned
+  pinned=$(git -C "$source_host" rev-parse --verify HEAD:vendor/asterion-format)
+  [[ -n "$source_expected" ]] || source_expected=$pinned
+  [[ "$pinned" == "$source_expected" && "$(git -C "$source_host" ls-tree HEAD -- vendor/asterion-format)" == "$(printf '160000 commit %s\tvendor/asterion-format' "$pinned")" ]] || {
+   echo "Expected Asterion runtime differs from the committed parent gitlink" >&2; exit 2; }
+ fi
  [[ -n "$source_expected" ]] || return 0
  [[ "$source_expected" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected Asterion source must be a full Git commit" >&2; exit 2; }
  command -v git >/dev/null || { echo "Pinned Asterion runtime builds require local Git" >&2; exit 2; }
- local source_root root_prefix observed observed_tree dirty
- source_root=$(cd "$here/../.." && pwd)
+ local root_prefix observed observed_tree dirty
  root_prefix=$(git -C "$source_root" rev-parse --show-prefix)
  observed=$(git -C "$source_root" rev-parse --verify 'HEAD^{commit}')
  observed_tree=$(git -C "$source_root" rev-parse --verify 'HEAD^{tree}')
@@ -46,7 +61,7 @@ case "$profile" in
   ;;
  *) echo "Unsupported Android host profile $profile" >&2; exit 2;;
 esac
-[[ -f "$jar_file" ]] || { echo "Provide locally installed API 35 Android Java platform" >&2; exit 2; }
+[[ -f "$jar_file" ]] || { echo "Provide the locally installed Android Java platform (standalone API 35 or the host's ANDROID_JAR)" >&2; exit 2; }
 [[ "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:-}" == 1 ]] || { echo "Review QAIRT license/packaging terms and explicitly acknowledge permitted local packaging" >&2; exit 2; }
 out=${1:-"$here/build"}
 shift || true

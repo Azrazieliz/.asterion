@@ -330,7 +330,8 @@ class AcquiredModelResolver:
         return {"schema": "asterion.knowledge-model-catalog/1", "models": rows, "revision": digest(rows),
             "scope": "authorized-immutable-registry-selectors", "acquisitionVerificationRequired": True}
 
-    def __call__(self, specification, item, context, budget, *, include_registered_tokenizer=False):
+    def _verified_source(self, specification, item, budget):
+        """One authorized manifest read shared by direct executable and Knowledge lowering."""
         model = specification.get("model")
         if model not in self.models or "owned_model" in specification:
             fail("permission_denied", "Native acquisition must select an actual authorized model registry identity")
@@ -365,6 +366,24 @@ class AcquiredModelResolver:
             fail("unacquired", "Initialized or absent parameters cannot become Knowledge intelligence")
         if not manifest.get("parameters") or not manifest.get("lineage") or not manifest.get("evidence_roots"):
             fail("incomplete_closure", "Knowledge intelligence lacks actual acquired parameters and source lineage")
+        return model, admitted, root, manifest, revision, profile
+
+    def initial_executable(self, specification, item, budget):
+        """An executable's owned constructor, not a Knowledge clip, emits its operations."""
+        if (type(specification) is not dict or set(specification) != {"model", "revision"}
+                or type(specification["model"]) is not str or not specification["model"]
+                or not isinstance(specification["revision"], str)
+                or not re.fullmatch(r"[a-f0-9]{64}", specification["revision"])):
+            fail("invalid_model_registry", "Initial executable requires the exact admitted model identity and revision")
+        model, admitted, root, manifest, revision, profile = self._verified_source(specification, item, budget)
+        if profile != item.derivative or profile not in {f"E{i:02}" for i in range(1, 10)}:
+            fail("incompatible_closure", "Acquired seed topology and requested executable differ")
+        return {"owned_model": str(root), "revision": revision, "profile": profile,
+                "registryIdentity": model, "architecture": manifest["architecture"],
+                "registeredTokenizer": deepcopy(admitted.get("tokenizer"))}
+
+    def __call__(self, specification, item, context, budget, *, include_registered_tokenizer=False):
+        model, admitted, root, manifest, revision, profile = self._verified_source(specification, item, budget)
         entries = deepcopy(specification.get("entries", ()))
         if not entries:
             fail("incomplete_closure", "Owned Knowledge model declares no actual inference entry")
@@ -460,12 +479,20 @@ def pools_for_taxonomy(taxonomy):
     excluded = set(taxonomy.get("excludedLeaves", ()))
     def pool(identity):
         if identity in entries:
-            return [] if identity in excluded or entries[identity].get("eligible") is False else [identity]
+            return [] if identity in excluded or any(entries[identity].get(key) is False
+                for key in ("eligible", "canonical", "selectable")) else [identity]
         node = nodes[identity]
         return sorted(set(leaf for target in (*node.get("leaves", ()), *node.get("children", ())) for leaf in pool(target)))
     branches, leaves = {}, {}
-    def register(table, name, ids):
+    precedence = {}
+    def register(table, name, ids, rank=0):
         name = " ".join(name.casefold().split())
+        key = (table is branches, name)
+        if rank > precedence.get(key, rank):
+            return
+        if rank < precedence.get(key, rank):
+            table.pop(name, None)
+        precedence[key] = rank
         choices = table.setdefault(name, [])
         if ids not in choices:
             choices.append(ids)
@@ -475,11 +502,14 @@ def pools_for_taxonomy(taxonomy):
     for identity, node in nodes.items():
         for name in (identity, node["name"]):
             register(branches, name, pool(identity))
-    for alias in (*taxonomy.get("aliases", ()), *taxonomy.get("domains", ()), *taxonomy.get("semanticLexicon", ())):
-        ids = sorted(set(leaf for target in alias["targets"] for leaf in pool(target)))
-        table = leaves if alias.get("kind") == "leaf" else branches
-        for name in (*alias.get("terms", ()), *([alias["name"]] if alias.get("name") else [])):
-            register(table, name, ids)
+    # Canonical names outrank aliases/views, then owned semantic readings.
+    # Preserve ambiguity within one level; never widen an empty exact pool.
+    for field, rank in (("aliases", 1), ("domains", 1), ("semanticLexicon", 2)):
+        for alias in taxonomy.get(field, ()):
+            ids = sorted(set(leaf for target in alias["targets"] for leaf in pool(target)))
+            table = leaves if alias.get("kind") == "leaf" else branches
+            for name in (*alias.get("terms", ()), *([alias["name"]] if alias.get("name") else [])):
+                register(table, name, ids, rank)
     return {"all": sorted(set(leaf for root in taxonomy["roots"] for leaf in pool(root))),
             "branches": branches, "leaves": leaves}
 
@@ -1490,7 +1520,10 @@ def compile_character_geometry(namespace, decoder_operation):
 
 def compile_selection(methodology):
     """Compile complete source pools and actual unbiased multi-slot sampling."""
-    pools = pools_for_taxonomy(methodology["taxonomy"])
+    policy = methodology.get("selectionPolicy", {})
+    taxonomy = methodology["taxonomy"]
+    excluded = set(taxonomy.get("excludedLeaves", ())) | set(policy.get("excludedLeaves", ()))
+    pools = pools_for_taxonomy({**taxonomy, "excludedLeaves": sorted(excluded)})
     functions = random_functions()
     normalized = {"op": "normalize", "value": G(V("selection"), "/value", C("")), "lowercase": True, "trim": True}
     # `at` is evaluated only after membership, preserving an absent literal as
@@ -1502,31 +1535,53 @@ def compile_selection(methodology):
     constrained = T(Q("gt", Len(V("branchPools")), C(0)), V("branchPools"), V("leafPools"))
     functions["resolve"] = {"parameters": ["selection"], "body": L([
         ("query", normalized), ("branchPools", branch_choice), ("leafPools", leaf_choice),
-        ("choices", T(Q("eq", G(V("selection"), "/kind"), C("constrained")), constrained, ordinary))],
+        ("choices", T(Q("in", G(V("selection"), "/kind"), C(["constrained", "branch"])), constrained, ordinary))],
         T(Q("eq", G(V("selection"), "/kind"), C("wildcard")),
           R(state=C("bound"), kind=C("canonical"), pool=C(pools["all"])),
           T(Q("eq", Len(V("choices")), C(1)),
             R(state=C("bound"), kind=C("canonical"), pool=At(V("choices"), C(0))),
-            T(Both(Q("eq", Len(V("choices")), C(0)), Q("eq", G(V("selection"), "/kind"), C("fixed"))),
+            T(Both(Q("eq", Len(V("choices")), C(0)), Q("gt", Len(V("query")), C(0)), Q("eq", G(V("selection"), "/kind"), C("fixed"))),
               R(state=C("bound"), kind=C("temporary-literal"), pool=List(G(V("selection"), "/value")),
                 literal=G(V("selection"), "/value"), operativeFragment=G(V("selection"), "/operativeFragment", C(None)),
                 canonicalAdmission=C(False), constructionRequired=Q("eq", G(V("selection"), "/operativeFragment", C(None)), C(None))),
               R(state=C("clarification-required"), query=G(V("selection"), "/value"), alternatives=V("choices"))))))}
-    resolved = Map(I("/selections"), Call("resolve", V("item")))
-    bindings = Map(V("resolved"), L([
-        ("identity", Call("draw", G(V("choice"), "/pool"), R(seed=I("/seed"), candidate=V("candidate"), slot=V("index")), C(0)))],
-        R(slot=V("index"), identity=V("identity"), selection=V("choice"),
+    resolved = Map(I("/selections"), Merge(Call("resolve", V("item")), R(requested=V("item"))))
+    ready = Q("eq", Len(Filter(V("resolved"), Both(Q("eq", G(V("item"), "/state"), C("bound")),
+        Q("gt", Len(G(V("item"), "/pool", C([]))), C(0))))), Len(V("resolved")))
+    distinct = policy.get("distinctWithinCandidate") is True
+    if distinct:
+        from .knowledge_methodology import distinct_slot_pools
+        distinct_slot_pools(functions)
+        # Feasibility is identical before each candidate's independent first draw.
+        suffix = Filter(V("resolved"), Q("gt", V("index"), V("slot")))
+        eligible = Call("methodology.selection.eligible", G(V("choice"), "/pool"), suffix,
+            Map(V("prior"), G(V("item"), "/identity")))
+        possible = Call("methodology.selection.eligible", G(At(V("resolved"), C(0)), "/pool"),
+            Filter(V("resolved"), Q("gt", V("index"), C(0))), C([]))
+        ready = Both(ready, Q("gt", Len(possible), C(0)))
+    else:
+        eligible = G(V("choice"), "/pool")
+    binding = L([("slot", V("index")), ("eligible", eligible),
+        ("identity", Call("draw", V("eligible"), R(seed=I("/seed"), candidate=V("candidate"), slot=V("slot")), C(0)))],
+        R(slot=V("slot"), identity=V("identity"),
+          selection=Merge(V("choice"), R(eligiblePool=V("eligible"))) if distinct else V("choice"),
           native=T(Q("eq", G(V("choice"), "/kind"), C("canonical")),
-                   At(C(methodology["taxonomy"]["entries"]), V("identity")), G(V("choice"), "/operativeFragment", C(None))))), "choice")
-    candidates = Map(Range(C(0), I("/count")), R(index=V("candidate"), group=Z("div", V("candidate"), C(5)),
-                     bindings=bindings, frozen=C(True)), "candidate")
-    main = L([("resolved", resolved)], T(Q("eq", Len(Filter(V("resolved"), Q("eq", G(V("item"), "/state"), C("bound")))), Len(V("resolved"))),
+                   At(C(keyed(methodology["taxonomy"]["entries"])), V("identity")), G(V("choice"), "/operativeFragment", C(None)))))
+    bindings = Fold(V("resolved"), C([]), Concat(V("prior"), List(binding)), "choice", "prior") if distinct else Map(V("resolved"), binding, "choice")
+    broad = policy.get("phaseOnePopulation") == 15
+    candidates = Map(Range(C(0), I("/count")), R(index=V("candidate"),
+        group=Z("div", V("candidate"), C(5)) if broad else C(None), bindings=bindings, frozen=C(True)), "candidate")
+    main = L([("resolved", resolved)], T(ready,
         R(state=C("bound-selection"), candidates=candidates, seed=I("/seed"), replacementAcrossCandidates=C(True),
           taxonomyUnchanged=C(True), producedArtwork=C(False), selections=V("resolved")),
-        R(state=C("clarification-required"), candidates=C(None), seed=I("/seed"), replacementAcrossCandidates=C(True),
+        R(state=C("clarification-required"), candidates=C([]), seed=I("/seed"), replacementAcrossCandidates=C(True),
           taxonomyUnchanged=C(True), producedArtwork=C(False), selections=V("resolved"))))
-    if methodology.get("selectionPolicy", {}).get("phaseOnePopulation") == 15:
+    if broad:
         main = Require(Q("eq", I("/count"), C(15)), main, "source-phase-one-fifteen-candidates")
+    if "maximumTerms" in policy:
+        if type(policy["maximumTerms"]) is not int or policy["maximumTerms"] < 1:
+            fail("invalid_selection_limit", "A declared local concept multiplicity must be a positive integer")
+        main = Require(Q("le", Len(I("/selections")), C(policy["maximumTerms"])), main, "owned-methodology-concept-multiplicity")
     main = Require(Both(Q("gt", I("/count"), C(0)), Q("gt", Len(I("/selections")), C(0))), main, "nonempty-population-and-concept-selection")
     return Program(main, functions)
 
@@ -1603,19 +1658,32 @@ def compile_methodology_population(methodology):
     if total_weight <= 0:
         fail("invalid_differentiation", "At least one actual native measurement must contribute")
     values = {name: T(Q("eq", G(V("candidate"), "/native", C(None)), C(None)), C(None), value) for name, value in values.items()}
-    measured = Map(I("/candidates"), R(index=V("index"), values=R(**values),
+    broad = methodology.get("selectionPolicy", {}).get("phaseOnePopulation") == 15
+    matrix = {"slots": Len(G(V("candidate"), "/bindings", C([]))),
+              "effects": Len(G(V("candidate"), "/integrationEvidence/effects", C([])))} if broad else {}
+    # Repeated pair comparisons need the native observations, not a copy of
+    # every successful candidate's complete intervention lattice and receipts.
+    # Preserve the actual failing witnesses for targeted repair.
+    def evidence(path):
+        actual = G(V("candidate"), path, C(None))
+        return T(Q("eq", G(V("candidate"), path + "/valid", C(None)), C(True)), R(valid=C(True)), actual)
+    measured = Map(I("/candidates"), R(index=V("index"), values=R(**values), **matrix,
         nativeStateDigest={"op": "digest", "domain": "Methodology-archive-native-state/1",
             "value": G(V("candidate"), "/native", C(None))},
-        invariantValidation=G(V("candidate"), "/validation", C(None)), integrationEvidence=G(V("candidate"), "/integrationEvidence", C(None))), "candidate")
+        invariantValidation=evidence("/validation"), integrationEvidence=evidence("/integrationEvidence")), "candidate")
+    if broad:
+        from .knowledge_methodology_phase_one import phase_one_pair, phase_one_groups
+    floor = T(Q("eq", Z("div", V("i"), C(5)), Z("div", V("j"), C(5))), C(minimum), C(0.0)) if broad else C(minimum)
+    pair = R(pair=List(V("i"), V("j")), values=V("distances"), distance=V("distance"), minimum=floor,
+        state=T(V("observed"), T(Both(
+            Q("ne", G(V("left"), "/nativeStateDigest"), G(V("right"), "/nativeStateDigest")),
+            Q("gt", V("distance"), C(0.0)), Q("ge", V("distance"), floor)),
+            C("distinct-under-native-metric"), C("native-population-collision")), C("unobserved-native-diversity")))
     pairs = Fold(Range(C(0), Len(V("measured"))), C([]), Concat(V("acc"), Map(Range(Z("add", V("i"), C(1)), Len(V("measured"))),
         L([("left", At(V("measured"), V("i"))), ("right", At(V("measured"), V("j"))), ("distances", R(**distances)),
             ("observed", Q("eq", Len(Filter(Entries(V("distances")), Q("ne", At(V("item"), C(1)), C(None)))), C(len(descriptors)))),
             ("distance", T(V("observed"), A("div", A("add", *[A("mul", C(weight), At(V("distances"), C(identity))) for identity, weight in weights.items()]), C(total_weight)), C(None)))],
-            R(pair=List(V("i"), V("j")), values=V("distances"), distance=V("distance"), minimum=C(minimum),
-              state=T(V("observed"), T(Both(
-                  Q("ne", G(V("left"), "/nativeStateDigest"), G(V("right"), "/nativeStateDigest")),
-                  Q("gt", V("distance"), C(0.0)), Q("ge", V("distance"), C(minimum))),
-                  C("distinct-under-native-metric"), C("native-population-collision")), C("unobserved-native-diversity")))), "j")), "i")
+            phase_one_pair(descriptors, pair) if broad else pair), "j")), "i")
     dimensions = List(*[L([("values", Map(V("measured"), At(G(V("item"), "/values"), C(identity))))],
         R(descriptor=C(identity), count=Len({"op": "unique", "value": Filter(V("values"), Q("ne", V("item"), C(None)))}),
           required=C(descriptor.get("minimumDistinct", 1)), observations=Len(Filter(V("values"), Q("ne", V("item"), C(None)))),
@@ -1630,7 +1698,12 @@ def compile_methodology_population(methodology):
         Map(Filter(V("measured"), Q("ne", G(V("item"), "/integrationEvidence/valid", C(None)), C(True))),
             R(code=C("joint-integration-unproven"), candidate=G(V("item"), "/index"), witness=G(V("item"), "/integrationEvidence"))),
         T(Q("eq", Len(V("measured")), I("/requested")), C([]), List(R(code=C("incomplete-population"), requested=I("/requested"), available=Len(V("measured"))))))
-    return Program(L([("measured", measured), ("pairs", pairs), ("dimensions", dimensions), ("failures", failures)],
+    checks = [("measured", measured), ("pairs", pairs), ("dimensions", dimensions), ("failures", failures)]
+    if broad:
+        checks.extend([("review", phase_one_groups()),
+            ("dimensions", Concat(V("dimensions"), G(V("review"), "/dimensions"))),
+            ("failures", Concat(V("failures"), G(V("review"), "/failures")))])
+    return Program(L(checks,
         R(state=T(Q("eq", Len(V("failures")), C(0)), C("native-predicates-satisfied"), C("incomplete")), pairs=V("pairs"), dimensions=V("dimensions"), failures=V("failures"),
           accepted=C(False), artisticDifferentiation=C("requires-independent-comparison"))))
 

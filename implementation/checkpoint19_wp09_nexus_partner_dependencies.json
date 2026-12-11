@@ -27,7 +27,7 @@
       ],
       "evidence": "Exact gitlink, merged AAR/manifest, installed build identity; all host openings use inherited full read-only Library with owner-authorized compute separately.",
       "latestStaticObservation": "Nexus vendor/asterion-format pins ebb84bf9d9830455f5f4ec3054606c775cc53f84, the pre-WP04 WP09 parent. Existing same-APK source is not proof of final packaging. Pin final audited WP09 only in the authorized partner phase.",
-      "protectedRuntimeReceiptContract": "At final handoff set ASTERION_EXPECTED_SOURCE_REVISION to the independently verified vendor gitlink. The AAR stores sourceCheckpoint commit/tree only after exact clean Git checkout verification before build and packaging. Protected D29 must reopen the installed APK’s exact matching receipt and native ARM64 bytes; an unbound provisional build or supplied source-pin string alone cannot qualify."
+      "protectedRuntimeReceiptContract": "The Asterion submodule reads the committed Nexus vendor/asterion-format gitlink and checks it against any ASTERION_EXPECTED_SOURCE_REVISION. Final handoff requires a separately verified final pin. Preserve the AAR receipt and all native/DSP bytes. For protected Samsung preflight use --require-d29-build-receipt and --runtime-receipt-sha256 with the independent receiptSha256 from nexus.native-runtime-handoff/1, not a value copied from the installed APK. No unbound export, fixture-mode build or store-only preflight qualifies."
     },
     {
       "id": "NXP-02",

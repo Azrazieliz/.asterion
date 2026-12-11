@@ -35,7 +35,7 @@ fn closure(reader:&Reader,roots:&BTreeSet<Digest>,b:&mut Budget<'_>)->Result<cra
 /// merely because the owner omitted a caller-selected validation predicate.
 /// This is structural admission over the signed candidate, not an
 /// observation of rendered focal visibility or an empirical quality check.
-fn verify_theme_publication(reader:&Reader,b:&mut Budget<'_>)->Result<()>{
+pub(crate) fn verify_theme_publication(reader:&Reader,b:&mut Budget<'_>)->Result<()>{
     let manifest=&reader.manifest().manifest;
     if manifest.profile!=Some(crate::neutral::identity::Profile::parse("K03")?){return Ok(());}
     let profile=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed Theme profile export")?;
@@ -246,6 +246,7 @@ impl PackageAdmission{
                 _=>error,
             }
         })?;
+        crate::native_construct::deny_clinical_publication(&reader.manifest().manifest)?;
         if reader.manifest().manifest.namespace.to_string()!=namespace{return Err("E_AUTHORITY: participant namespace".into());}Ok(reader)
     }
     fn latest(&self,path:&Path,b:&mut Budget<'_>)->Result<Reader>{

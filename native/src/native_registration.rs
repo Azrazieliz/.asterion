@@ -78,6 +78,7 @@ impl NativeSession{
         let object=operative::field(target,"object")?;
         if namespace==self.source.namespace(){return Err("E_AUTHORITY: native Character must have an independent owner".into());}
         let source=self.source_at(namespace,revision)?;
+        crate::native_construct::deny_clinical_publication(&source.manifest().manifest)?;
         if source.manifest().manifest.profile!=Some(Profile::Knowledge(1))||
             source.manifest().manifest.exports.get("asterion.profile").map(|export|export.object.to_string()).as_deref()!=Some(object)||
             target["manifestChunk"]!=source.manifest().chunk_digest()?.to_string(){
@@ -116,6 +117,7 @@ impl NativeSession{
             Self::open_metered(&path,&options,budget)
         })?;
         let reader=target.source.reader.clone();
+        crate::native_construct::deny_clinical_publication(&reader.manifest().manifest)?;
         if reader.manifest().manifest.namespace!=owner||q["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string(){
             return Err("E_STALE: constructed file identity or manifest changed".into());
         }

@@ -10,6 +10,7 @@ impl NativeSession{
             return Err("E_PERMISSION: current selective re-admission must bind the actual existing independent Character".into());
         }
         let path=Path::new(operative::field(target,"path")?);let(reader,_reservation)=self.creator_child(path,operative::field(retained,"revision")?,configuration,b,None)?;
+        crate::native_construct::deny_clinical_publication(&reader.source.reader.manifest().manifest)?;
         let export=reader.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual retained profile export")?;
         let profile=reader.source.record("objects",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual retained native Character profile")?;
         let previous=&profile["payload"]["data"]["collectionSource"];let current=&request["objective"]["collectionSource"];

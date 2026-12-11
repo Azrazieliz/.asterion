@@ -107,6 +107,9 @@ fn authority_scope(configuration:&Value)->Result<String>{
 }
 pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result<()>{
     let review=&state["review"];let candidate=&state["candidate"];
+    if candidate["privateClinicalDraft"]==true||candidate["nativeProfileValid"]==false{
+        return Err("E_INCOMPLETE: an original-bound private clinical source cannot pass K01 admission".into());
+    }
     if review["verifier"]!=evaluator["revision"]||review["independent"]!=true||review["candidateDigest"]!=state["candidateDigest"]||
         review["candidateRevision"]!=candidate["revision"]||review["candidateSha256"]!=candidate["candidateSha256"]{
         return Err("E_EVALUATION: independent review does not bind the actual staged candidate bytes".into());
@@ -229,6 +232,11 @@ fn summary(state:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
             "completedMechanisms":state["mechanismSearch"]["entries"].as_object().map(|rows|rows.values().filter(|row|row["checkpoint"]["state"]=="ready").count()).unwrap_or(0),
             "latestReceipt":state["discoveryReceipt"]},
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
+    if !published&&state["candidate"]["privateClinicalDraft"]==true{
+        let source=&state["candidate"];
+        result["privateClinicalSource"]=json!({"namespace":source["namespace"],"revision":source["revision"],
+            "manifestChunk":source["manifestChunk"],"object":source["object"],"nativeProfileValid":false,"published":false});
+    }
     if !draining&&state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
     if let Some(evidence)=direct_e08_evidence_receipt(state,configuration,b)?{result["directConstructionLineage"]=evidence;}
     if !draining&&published&&state["phase"]=="complete"&&configuration["successorProductionTrace"]==true{
@@ -330,6 +338,9 @@ impl NativeSession{
         }
         if operation=="preview"{
             let state=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;
+            if q.get("clinicalPanel").is_some(){
+                return self.preview_clinical_panel(work,configuration,&state,q,b);
+            }
             let candidate=&state["candidate"];
             if state["publication"]["published"]==true||candidate["state"]!="private_unpublished_candidate"||candidate["profile"]=="K07"{
                 return Err("E_PERMISSION: an unpublished human-facing materialized candidate is required".into());
@@ -793,7 +804,17 @@ impl NativeSession{
             "fitting"=>{self.creator_fit(work,configuration,state,b,cancel)?;},
             "assembly"=>{self.creator_source(work,configuration,state,b,cancel)?;
                 if state["native"].is_object()&&state["phase"]!="rejected"{state["phase"]=json!("materialization");}},
-            "materialization"=>{self.creator_materialize(work,configuration,state,b,cancel)?;state["phase"]=json!("inspection");},
+            "materialization"=>{
+                self.creator_materialize(work,configuration,state,b,cancel)?;
+                if state["candidate"]["privateClinicalDraft"]==true{
+                    // End this publication attempt. Private study operations
+                    // read the preserved signed fit without advancing the job.
+                    state["phase"]=json!("rejected");
+                    state["pending"]=json!({"missingRole":"character.clinical","nativeProfileValid":false,
+                        "privatePanelAvailableForConstruction":true,"canonicalMutation":false,
+                        "reason":"The original-bound fit is private. Construct and independently review its first clinical views before a separate complete candidate."});
+                }else{state["phase"]=json!("inspection");}
+            },
             "inspection"=>{self.creator_inspect(configuration,state,b,cancel)?;},
             "verification"=>{self.creator_task(configuration,state,b,cancel)?;},
             "succession"=>{self.creator_successor(configuration,state,b,cancel)?;},

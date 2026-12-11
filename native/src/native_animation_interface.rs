@@ -71,7 +71,10 @@ pub(super) fn correction_rect(value:&Value,width:usize,height:usize)->Result<[us
     Ok(rect)
 }
 fn animation_preview(scope:&AnimationScope<'_>,frame:usize,edge:usize,b:&mut Budget<'_>)->Result<Value>{
-    let [_,channels,frames,height,width]=scope.extent;
+    animation_tensor_preview(scope.state,scope.extent,frame,edge,b)
+}
+fn animation_tensor_preview(state:&Value,extent:[usize;5],frame:usize,edge:usize,b:&mut Budget<'_>)->Result<Value>{
+    let [_,channels,frames,height,width]=extent;
     if frame>=frames||edge==0||edge>256{return Err("E_RANGE: selected frame or preview viewport".into());}
     let largest=width.max(height);
     let pw=if largest<=edge{width}else{width.checked_mul(edge).ok_or("E_LIMIT: preview extent")?.div_ceil(largest).max(1)};
@@ -79,7 +82,7 @@ fn animation_preview(scope:&AnimationScope<'_>,frame:usize,edge:usize,b:&mut Bud
     let pixels=pw.checked_mul(ph).ok_or("E_LIMIT: preview pixels")?;
     let bytes=(pixels as u64).checked_mul(96).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: animation preview storage")?;
     if bytes>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: selected frame preview".into());}
-    let values=scope.state["media"]["values"].as_array().ok_or("E_INTEGRITY: retained samples")?;
+    let values=state["media"]["values"].as_array().ok_or("E_INTEGRITY: retained samples")?;
     let mut rgba=Vec::<u32>::new();rgba.try_reserve_exact(pixels)?;
     // The enrolled producer's actual signed-unit NCTHW codec was checked
     // before entering this bounded nearest-sample presentation. This is a
@@ -101,6 +104,107 @@ fn animation_preview(scope:&AnimationScope<'_>,frame:usize,edge:usize,b:&mut Bud
     Ok(json!({"frame":frame,"width":pw,"height":ph,"sourceExtent":[width,height],"argb":rgba,
         "projection":"nearest-native-signed-unit-samples","conventionalExport":false}))
 }
+// A retained vector source is neither an editable dense correction state
+// nor a planar learned window. Inspect the producer's actual source samples
+// without asking for a correction capability, redrawing or decoding a GIF.
+fn vector_frame_hash(state:&Value,extent:[usize;5],frame:usize,b:&mut Budget<'_>)->Result<String>{
+    use sha2::{Digest as _,Sha256};
+    let [_,channels,frames,h,w]=extent;
+    if channels!=4||frame>=frames{return Err("E_RANGE: actual vector RGBA frame".into());}
+    let area=w.checked_mul(h).ok_or("E_LIMIT: vector source area")?;
+    let stride=frames.checked_mul(area).ok_or("E_LIMIT: vector source stride")?;
+    let values=state["media"]["values"].as_array().ok_or("E_INTEGRITY: actual vector tensor values")?;
+    if stride.checked_mul(4)!=Some(values.len()){return Err("E_INTEGRITY: vector tensor extent".into());}
+    let mut sha=Sha256::new();
+    let mut bytes=[0u8;4096];
+    for start in (0..area).step_by(1024){
+        let n=(area-start).min(1024);
+        b.charge(n as u64*24,0)?;b.check()?;
+        for i in 0..n{for c in 0..4{
+            let value=values[c*stride+frame*area+start+i].as_f64()
+                .filter(|v|(-1.0..=1.0).contains(v)).ok_or("E_INTEGRITY: vector signed-unit sample")?;
+            bytes[i*4+c]=((value+1.)*127.5).round()as u8;
+        }}
+        sha.update(&bytes[..n*4]);
+    }
+    Ok(format!("{:x}",sha.finalize()))
+}
+
+impl NativeSession{
+    fn retained_vector_frame(&self,id:&str,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let row=self.generated.get(id).ok_or("E_REFERENT: vector animation")?;
+        let native=&row["payload"];
+        let construction=operative::field(native,"construction")?;
+        let resource=operative::field(native,"resource")?;
+        let record=self.generated.get(construction).ok_or("E_REFERENT: vector construction")?;
+        let state=&record["payload"];
+        let observed=&state["rendererObservation"];
+        let operation=operative::field(native,"vectorProducer")?;
+        let info=self.resource_info_bounded(resource,b)?;
+        if row["type"]!="media:animation"||native["role"]!="executable.results"||native["native2D"]!=true||
+            native["vectorAnimation"]!=true||record["type"]!="owned:E04-construction"||state["producer"]!=operation||
+            observed["terminalFrameEmitted"]!=false||observed["digestCodec"]!="raw-straight-rgba8-row-major-sha256"||
+            info["construction"]!=construction||info["mime"]!=native["mime"]||!self.artifacts.contains_key(resource){
+            return Err("E_INTEGRITY: actual retained vector animation and renderer".into());
+        }
+        for (key,value) in [(id,native),(construction,state),(resource,&info)]{
+            self.retained_output_right(key,value,"local")?;
+            self.check_output_retention(&value["consumption"],"local",cancel)?;
+        }
+        let extent=|field:&str|->Result<usize>{Ok(usize::try_from(native[field].as_u64().filter(|n|*n>0)
+            .ok_or("E_INTEGRITY: retained vector source extent")?)?)};
+        let (width,height,frames)=(extent("width")?,extent("height")?,extent("frameCount")?);
+        let frame=usize::try_from(q["frame"].as_u64().ok_or("E_TYPE: actual vector source sample")?)?;
+        let edge=usize::try_from(q["maxEdge"].as_u64().unwrap_or(192))?;
+        if frame>=frames||edge==0||edge>256{return Err("E_RANGE: retained vector source sample".into());}
+        if observed["width"]!=native["width"]||observed["height"]!=native["height"]{
+            return Err("E_INTEGRITY: actual vector renderer canvas".into());
+        }
+        let (mut preview,tick)=match state["schema"].as_str(){
+            Some("asterion.native-vector-animation-state/1") if operation.starts_with("produce/planar-vector/")=>{
+                if !state["media"].is_object(){return Ok(json!({"available":false,"reason":"no-retained-vector-tensor"}));}
+                let shape=animation_extent(state)?;
+                if shape!=[1,4,frames,height,width]||observed["nativeRasterDigests"].as_array().is_none_or(|rows|rows.len()!=frames){
+                    return Err("E_INTEGRITY: actual vector source tensor or frame digests".into());
+                }
+                uniform_clock(state,frames,b)?;
+                if state["durations"]!=native["durations"]{return Err("E_INTEGRITY: vector source clock differs".into());}
+                let hash=vector_frame_hash(state,shape,frame,b)?;
+                if observed["nativeRasterDigests"][frame]!=hash{return Err("E_INTEGRITY: vector source RGBA digest".into());}
+                let _retained=self.reserve_external((edge as u64).pow(2)*96+65536)?;
+                let mut value=animation_tensor_preview(state,shape,frame,edge,b)?;
+                value["decodedRgbaSha256"]=json!(hash);
+                (value,&state["durations"][0])
+            }
+            Some("asterion.native-vector-animation-state/2") if operation.starts_with("produce/planar-vector-task/")=>{
+                let journal=state["frameJournal"].as_array().filter(|rows|rows.len()==frames)
+                    .ok_or("E_INTEGRITY: retained vector journal extent")?;
+                let entry=&journal[frame];
+                if observed["frameCount"]!=frames as u64||observed["frame"]!=frames as u64||observed["endpointIsObservationOnly"]!=true||
+                    observed["startRasterDigest"]!=journal[0]["rawDigest"]||entry["index"]!=frame as u64||entry["duration"]!=state["clock"]{
+                    return Err("E_INTEGRITY: retained vector frame clock or terminal observation".into());
+                }
+                let name=operative::field(entry,"name")?;
+                let prefix=format!("{}@{}/",self.source.namespace(),self.source.revision());
+                let image=name.strip_prefix(&prefix).ok_or("E_INTEGRITY: exact vector frame namespace and revision")?;
+                let png=self.resource_info_bounded(image,b)?;
+                if png["mime"]!="image/png"||png["sha256"]!=entry["sha256"]||png["construction"]!=construction||
+                    !self.artifacts.contains_key(image){return Err("E_INTEGRITY: actual vector PNG identity".into());}
+                self.retained_output_right(image,&png,"local")?;
+                self.check_output_retention(&png["consumption"],"local",cancel)?;
+                let value=self.retained_journal_preview(image,&png,frame,[width,height],edge,b)?;
+                if value["decodedRgbaSha256"]!=entry["rawDigest"]{return Err("E_INTEGRITY: decoded vector source RGBA digest".into());}
+                (value,&state["clock"])
+            }
+            _=>return Err("E_SCOPE: vector animation producer and retained state differ".into())
+        };
+        preview["clock"]=retained_frame_clock(tick,frame,frames)?;
+        preview["namespace"]=json!(self.source.namespace());preview["revision"]=json!(self.source.revision());
+        preview["object"]=json!(id);preview["frameCount"]=json!(frames);
+        b.output(&preview)?;Ok(preview)
+    }
+}
+
 // Read only the actual authored region/point and the corresponding solved
 // sample. UI positions are not trusted as authored point identities.
 fn planar_point(scope:&AnimationScope<'_>,region:&str,point:usize,frame:usize,b:&mut Budget<'_>)->Result<Value>{
@@ -207,6 +311,9 @@ impl NativeSession{
             q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){return Err("E_PERMISSION: open the exact local Animation producer".into());}
         if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(4)){return Ok(json!({"available":false,"reason":"not-an-animation-producer"}));}
         let id=operative::field(q,"object")?;
+        if q["operation"]=="inspect-frame"&&self.generated.get(id).is_some_and(|row|row["payload"]["vectorAnimation"]==true){
+            return self.retained_vector_frame(id,q,b,&cancel);
+        }
         if self.generated.get(id).and_then(|row|row["payload"]["construction"].as_str()).and_then(|id|self.generated.get(id))
             .is_some_and(|row|row["payload"]["animationSourceState"]["schema"]=="asterion.native-planar-animation-source/1"){
             return self.retained_planar_animation_correction(q,b,cancel);
@@ -370,6 +477,22 @@ mod tests{
     #[test]fn frame_region_is_half_open_and_bounded(){
         assert_eq!(correction_rect(&json!([1,2,7,8]),7,8).unwrap(),[1,2,7,8]);
         for bad in [json!([0,0,0,3]),json!([2,0,1,1]),json!([0,0,8,2]),json!([0,0,1.5,2]),json!([-1,0,2,2])]{assert!(correction_rect(&bad,7,8).is_err());}
+    }
+    #[test]fn vector_frame_hash_binds_channel_order_and_original_rgba_before_scaling()->Result<()>{
+        use sha2::{Digest as _,Sha256};
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(Limits::default(),&cancel);
+        let mut state=json!({"media":{"shape":[1,4,2,1,1],"values":[-1,1,1,-1,-1,1,1,1]}});
+        let shape=animation_extent(&state)?;
+        for (frame,rgba,argb) in [(0usize,[0u8,255,0,255],0xff00ff00u32),(1,[255,0,255,255],0xffff00ff)]{
+            assert_eq!(vector_frame_hash(&state,shape,frame,&mut budget)?,format!("{:x}",Sha256::digest(rgba)));
+            let preview=animation_tensor_preview(&state,shape,frame,192,&mut budget)?;
+            assert_eq!(preview["argb"],json!([argb]));
+        }
+        assert!(vector_frame_hash(&state,shape,2,&mut budget).is_err());
+        state["media"]["values"][1]=json!(2);
+        assert!(vector_frame_hash(&state,shape,1,&mut budget).is_err());
+        Ok(())
     }
     #[test]fn native_animation_extent_requires_complete_tensor(){
         assert_eq!(animation_extent(&json!({"media":{"shape":[1,1,2,1,2],"values":[0,1,2,3]}})).unwrap(),[1,1,2,1,2]);

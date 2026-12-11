@@ -554,9 +554,9 @@ impl NativeSession{
         let mut state=json!({"phase":"complete","experienceAssignment":{"publishMemory":true},"experienceEvents":[{},{}],"experienceCursor":1,
             "publication":{"published":true},"targetFile":{"hostView":true}});
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
-        let result=super::super::summary(&state,&mut b).unwrap();assert_eq!(result["phase"],"memory-enrollment");
+        let result=super::super::summary(&state,&json!({}),&mut b).unwrap();assert_eq!(result["phase"],"memory-enrollment");
         assert_eq!(result["constructionPhase"],"complete");assert_eq!(result["pendingMemoryEpisodes"],1);assert!(result["outputs"].is_null());
-        state["experienceCursor"]=json!(2);let result=super::super::summary(&state,&mut b).unwrap();assert_eq!(result["phase"],"complete");assert!(result["outputs"].is_array());
+        state["experienceCursor"]=json!(2);let result=super::super::summary(&state,&json!({}),&mut b).unwrap();assert_eq!(result["phase"],"complete");assert!(result["outputs"].is_array());
         state["experienceCursor"]=json!(3);assert!(pending(&state).is_err());
     }
     #[test]fn a_native_source_record_is_referenced_without_copying_its_original_payload(){

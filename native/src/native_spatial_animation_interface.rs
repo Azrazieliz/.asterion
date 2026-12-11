@@ -195,7 +195,7 @@ impl NativeSession{
         }
         if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|
             "object"|"sourceTask"|"productionObject"|"action"|"firstStep"|"lastStepExclusive"|"instruction"|"after"|"limit"|"budget")&&
-            !(frame_inspection&&key=="frame"))){
+            !(frame_inspection&&matches!(key.as_str(),"frame"|"maxEdge")))){
             return Err("E_PERMISSION: spatial correction accepts actual retained selectors only".into());
         }
         let id=operative::field(q,"object")?;
@@ -235,12 +235,18 @@ impl NativeSession{
             self.retained_output_right(frame_resource,&info,"local")?;
             self.check_output_retention(&info["consumption"],"local",&cancel)?;
             let pair=|time:operative::contracts::Rational|json!([time.numerator.to_string(),time.denominator.to_string()]);
-            let result=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,
+            let mut result=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,
                 "frame":frame,"frameCount":scope.frames,"width":scope.native["width"],"height":scope.native["height"],
                 "sourceTime":pair(at),"sourceDuration":pair(duration),
                 "resource":frame_resource,"mime":info["mime"],"sha256":info["sha256"],
                 "mechanicalInterval":selected,"mechanicalStart":pair(spatial_exact_clock(&clock["start"])?),
                 "mechanicalEnd":pair(spatial_exact_clock(&clock["end"])?),"conventionalExport":false});
+            if let Some(edge)=q.get("maxEdge"){
+                let edge=usize::try_from(edge.as_u64().ok_or("E_TYPE: spatial sample viewport")?)?;
+                let width=usize::try_from(scope.native["width"].as_u64().ok_or("E_TYPE: spatial source width")?)?;
+                let height=usize::try_from(scope.native["height"].as_u64().ok_or("E_TYPE: spatial source height")?)?;
+                result["sample"]=self.retained_journal_preview(frame_resource,&info,frame,[width,height],edge,b)?;
+            }
             b.output(&result)?;return Ok(result);
         }
         if q["operation"]=="intervals"{
@@ -332,8 +338,13 @@ impl NativeSession{
         if instruction.is_empty(){return Err("E_TYPE: describe the actual temporal correction".into());}
         let source=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":scope.construction});
         let edit=json!({"schema":"asterion.spatial-animation-correction/1","source":source,"firstStep":first,"lastStepExclusive":end});
-        let provenance=json!({"source":id,"construction":scope.construction,"resource":scope.resource,"firstStep":first,"lastStepExclusive":end,
+        let mut provenance=json!({"source":id,"construction":scope.construction,"resource":scope.resource,"firstStep":first,"lastStepExclusive":end,
             "schema":"asterion.retained-spatial-animation-correction/1","edit":edit,"verification":"requires-owned-exact-cut-and-interval-verifier","canonicalPublication":false});
+        if scope.durable{
+            // The original task, stage and checkpoint were authenticated by
+            // retained_spatial_task_inputs; never persist UI playback state.
+            provenance["sourceTask"]=json!({"task":q["sourceTask"]["task"],"stage":q["sourceTask"]["stage"],"checkpoint":q["sourceTask"]["checkpoint"]});
+        }
         let mut inputs=json!({"instruction":instruction,"nativeInputs":{},"nativeScene":null,"nativeDynamics":null,
             "nativeSpatialCorrection":edit,"motionSources":previous["motionSources"],"view":null,
             "nativeConstruction":previous["nativeConstruction"],"outputFormat":scope.format,"playback":previous["playback"]});

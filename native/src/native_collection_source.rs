@@ -155,7 +155,7 @@ impl NativeSession{
         let body=verify(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
         if body["protocol"]!="asterion.research-approved-construction/1"||body["producer"]!=self.source.namespace()||
             body["revision"]!=self.source.revision()||body["ownerAuthorized"]!=true||
-            body["taxonomy"]["namespace"]!=configuration["taxonomy"]["namespace"]||body["taxonomy"]["revision"]!=configuration["taxonomy"]["revision"]{
+            !research_taxonomy_bound(configuration,&body){
             return Err("E_PERMISSION: original source grant must bind the exact approved roster queue".into());
         }
         let source=if let Some(renewal)=configuration.get("researchConstructionRenewal").filter(|v|!v.is_null()){
@@ -413,6 +413,21 @@ impl NativeSession{
 #[cfg(test)]
 mod approved_reconstruction_evidence_tests{
     use super::*;
+    #[test]fn roster_continuity_never_authorizes_a_different_submission_selection_or_current_revision(){
+        let mut queue=json!({"run":"a","submission":"owner","taxonomy":{"namespace":"taxonomy","revision":"r1"},"localRosterDigest":"selected-leaves"});
+        let mut configuration=json!({"approvedResearchRun":"a","taxonomy":{"namespace":"taxonomy","revision":"r1"}});
+        assert!(research_taxonomy_bound(&configuration,&queue));
+        configuration["taxonomy"]["revision"]=json!("r2");
+        assert!(!research_taxonomy_bound(&configuration,&queue));
+        configuration["approvedResearchContinuity"]=json!({"run":"a","submission":"owner","from":"r1","to":"r2","localRosterDigest":"selected-leaves"});
+        assert!(research_taxonomy_bound(&configuration,&queue));
+        for key in ["run","submission","from","to","localRosterDigest"]{
+            let mut changed=configuration.clone();changed["approvedResearchContinuity"][key]=json!("substitution");
+            assert!(!research_taxonomy_bound(&changed,&queue));
+        }
+        queue["localRosterDigest"]=Value::Null;
+        assert!(!research_taxonomy_bound(&configuration,&queue));
+    }
     #[test]fn renewed_sources_need_current_handles_and_cannot_fall_back_to_omitted_old_roots(){
         let mut book=operative::leases::LeaseBook::default();
         let mut handle=json!({"lease":"unchanged-lease-id","lease_epoch":0,"generation":0});

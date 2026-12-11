@@ -34,3 +34,16 @@ test("non-reduced planar clocks align with spatial clocks; a rounded alias canno
   assert.throws(()=>ctx.inspectedClock({...planar,clock:{...planar.clock,end:alias}},false));
   assert.throws(()=>ctx.inspectedTime(["1","0"]));
 });
+test("cold correction review admits only a reopened immutable source",()=>{
+  const pin={namespace:"owner",revision:"revision"};
+  const sourceTask={task:"before",stage:4,checkpoint:"exact"};
+  const receipt={sourceTask,source:"original",construction:"original-program"};
+  const output={...pin,object:receipt.source};
+  const taskCheckpoint={...sourceTask,newExecution:false,recoveredActualBytes:true};
+  const restored={...pin,outputs:[output],construction:receipt.construction,taskCheckpoint};
+  ctx.verifyReopenedAnimationSource(receipt,restored,pin);
+  for(const changed of [{revision:"other"},{construction:"changed"},{outputs:[output,output]},
+    {outputs:[{...output,outputView:true}]},{taskCheckpoint:{...taskCheckpoint,stage:5}},
+    {taskCheckpoint:{...taskCheckpoint,checkpoint:"other"}},{taskCheckpoint:{...taskCheckpoint,newExecution:true}}])
+    assert.throws(()=>ctx.verifyReopenedAnimationSource(receipt,{...restored,...changed},pin));
+});

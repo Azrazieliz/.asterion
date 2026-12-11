@@ -500,6 +500,29 @@ impl NativeSession {
         p.reserve(131072)?;
         let definition = crate::derivatives::profile(&profile)?;
         let selection = q["object"].as_str();
+        // An ordinary local K01 owner view may show this revision's signed
+        // review pair alongside the atlas. Never add either study to the
+        // character.clinical content role, read lease or validator.
+        if !header_only && !output_only && profile=="K01" && lease.is_none() &&
+            source.reader.authority()==AuthorityState::Authorized && q["method"]!="derivativeValidate" &&
+            (selection.is_some() || q["method"]=="derivativeDescribe") {
+            if let Some(marker)=crate::native_construct::clinical_draft(manifest) {
+                p.reserve(16384)?;
+                let marker=projection_bounded(marker,16384)?;
+                if marker["phase"]=="retained-pair" {
+                    let panel=operative::field(&marker,"panel")?;
+                    if marker["schema"]!="asterion.private-clinical-draft/1" || marker["canonical"]!=false ||
+                        marker["slot"]!="character.clinical" || SemanticId::from_str(panel)?.namespace!=manifest.namespace ||
+                        manifest.parents.len()!=1 || marker["parent"]!=manifest.parents[0].to_string() {
+                        return Err("E_INTEGRITY: signed clinical locator must bind this exact K01 owner and parent".into());
+                    }
+                    if selection.is_none() || selection==Some(panel) {
+                        p.queue(panel,CARD | EXPAND)?;
+                        p.put("privateClinicalDraft",marker)?;
+                    }
+                }
+            }
+        }
         if !header_only { if let Some(id) = selection { p.queue(id, CARD | EXPAND)?; }
         else {
             let section = q["section"].as_str();
@@ -553,7 +576,22 @@ impl NativeSession {
         let mut projection = json!({"schema":"asterion.snapshot-projection/1",
             "content":{"complete":!header_only,"roles":[]},"objects":{"complete":false,"absent":p.absent},
             "relations":{"complete":false,"incidentTo":p.incident}});
-        if !theme_scope.is_null() { projection["theme"] = theme_scope; }
+        if !theme_scope.is_null() {
+            // Report the actual hydration walk, including references pulled
+            // transitively by native cards, not just the requested version.
+            let proof_bytes = p.loaded.keys().try_fold(1024u64, |sum, id|
+                sum.checked_add(128).and_then(|n| n.checked_add(id.len() as u64))
+                    .ok_or("E_LIMIT: Theme projection identity proof"))?;
+            p.reserve(proof_bytes)?;
+            let mut hydrated = Vec::new();
+            hydrated.try_reserve_exact(p.loaded.len())?;
+            for id in p.loaded.keys() {
+                p.budget.charge(1, 0)?;
+                hydrated.push(Value::String(id.clone()));
+            }
+            theme_scope["hydrated"] = Value::Array(hydrated);
+            projection["theme"] = theme_scope;
+        }
         if profile == "K01" && !header_only { projection["character"] = json!({"correspondenceFor":feature.into_iter().collect::<Vec<_>>()}); }
         p.put("projection", projection)?;
         p.put("authorityStatus", json!(if source.reader.authority() == AuthorityState::Authorized { "authorized" } else { "verified_origin_only" }))?;

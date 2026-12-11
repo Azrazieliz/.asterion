@@ -99,17 +99,17 @@ def original_pin(report, required, info, artwork):
     if (report.get("profile")!="K03" or report.get("authority")!="authorized-for-observation"
             or report.get("retainedLogicalRevision") is not False or report.get("ignoredTailBytes")!=0
             or required.get("complete") is not True
-            or any(key not in exports for key in ("theme.resolve","theme.study"))):
+            or any(key not in exports for key in ("theme.resolve","theme.study","theme.construct"))):
         fail("D16 independently reopened the wrong actual current original or its complete Theme exports are absent")
-    ordered = [exports[name] for name in ("theme.resolve", "theme.study")]
+    ordered = [exports[name] for name in ("theme.resolve", "theme.study", "theme.construct")]
     owner = UUID(report["namespace"]).bytes
     if (any(not isinstance(entry, tuple) or len(entry) != 3 or any(
                 not isinstance(part, bytes) or len(part) != 32 for part in entry) or entry[0][:16] != owner for entry in ordered)
-            or any(left == right for left, right in zip(*ordered, strict=True))):
-        fail("D16 exact ordinary Theme resolve and study must be distinct owned mechanism, contract and closure identities")
+            or any(len(set(parts)) != len(ordered) for parts in zip(*ordered, strict=True))):
+        fail("D16 exact ordinary Theme resolve, study and construction must be distinct owned mechanism, contract and closure identities")
     return {"namespace":report["namespace"],"revision":report["revision"],"manifestChunk":report["signedManifestChunk"],
             "closureDigest":required["closureDigest"],"resolveMechanism":_identity(ordered[0][0]),
-            "studyMechanism":_identity(ordered[1][0])}
+            "studyMechanism":_identity(ordered[1][0]),"constructMechanism":_identity(ordered[2][0])}
 
 
 def _expected_contracts():
@@ -118,6 +118,11 @@ def _expected_contracts():
     return {
         "theme.resolve": ordinary_contract("theme", "resolve", ["version"],
             ["version", "identity", "rules", "origins", "order", "content", "objects", "systems", "relations", "source", "state"]),
+        "theme.construct": ordinary_contract("theme", "construct",
+            ["version", "context", "seed", "maximumBranches", "maximumSolutions", "maximumFrontierStates"],
+            ["version", "solutions", "unresolved", "rejected", "explored", "remainingBranches", "completeDiscreteSearch",
+             "requestedSolutionsReached", "globalContinuousInfeasibilityProved", "state", "source", "receiverModified",
+             "resourceLimit", "continuation", "requiredAcceptance"]),
         "theme.study": ordinary_contract("theme", "study",
             ["title", "sides", "controlledPaths", "changedPaths", "seed", "maximumBranches", "maximumSolutions",
              "maximumFrontierStates", "instruction", "producer"],
@@ -150,7 +155,7 @@ def verify_original_export_contracts(reader, budget):
                 fail("D16 original operative mechanism contract, calling convention or read-only scope differs")
             program = expect(payload.field("program"),"text")
         if program in programs:
-            fail("D16 original resolve and study cannot alias one portable native program")
+            fail("D16 original resolve, study and construction cannot alias one portable native program")
         programs.add(program)
         with reader.semantic_record("objects",program) as record:
             if record is None or expect(record.field("type"),"text") != "owned:native-program":
@@ -209,6 +214,8 @@ def run_continuation(runner, step, path, physical, captured, target_options, art
     left=int(deadline-time.monotonic())
     if left<=0:
         fail("D16 actual same-original study has no remaining authorized wall allowance")
+    if len(recipe["steps"])>runner.grant.maximum_steps:
+        fail("D16 same-original study and intervention calls exceed the granted step bound")
     grant=replace(runner.grant,wall_seconds=min(left,runner.grant.wall_seconds),maximum_steps=len(recipe["steps"]))
     with NativeExperimentSession(runner.library,files,primary="created",grant=grant,budget=runner.budget,
             phase_grants=runner.phase_grants,artifact_roots=runner.artifact_roots,capture_root=runner.capture_root) as child:
@@ -225,7 +232,7 @@ def observe_continuation(outcome,records,publication,clean,continuation,budget):
     pin=value.get("original") if isinstance(value,dict) else None
     if isinstance(value,dict) and value.get("unavailable"):
         fail("D16 actual publication is captured, but its same-original study is unavailable: "+str(value.get("detail", "")))
-    if (not isinstance(pin,dict) or set(pin)!={"namespace","revision","manifestChunk","closureDigest","resolveMechanism","studyMechanism"}
+    if (not isinstance(pin,dict) or set(pin)!={"namespace","revision","manifestChunk","closureDigest","resolveMechanism","studyMechanism","constructMechanism"}
             or value.get("schema")!=SCOPE or value.get("physicalSha256")!=publication["physicalSha256"]
             or not isinstance(value.get("nativeState"),dict)):
         fail("D16 same-original native observations are missing or refer to a different physical publication")

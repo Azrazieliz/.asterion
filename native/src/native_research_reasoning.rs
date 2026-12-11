@@ -259,6 +259,37 @@ fn original_fits(hit:&Value,remaining:Option<u64>)->bool{
         _=>true,
     }
 }
+// Distinct source identities may share a name before any CH exists.
+// Bind the exact overlapping proposal keys for explicit owner review;
+// a spelling or alias alone must neither merge nor authorize them.
+fn mark_roster_overlaps(candidates:&mut [Value],b:&mut Budget<'_>)->Result<()>{
+    let mut names=BTreeMap::<String,BTreeSet<String>>::new();
+    let mut retained=0u64;
+    for row in candidates.iter(){
+        let key=operative::field(row,"key")?;
+        for value in std::iter::once(&row["name"]).chain(rows(&row["aliases"],4096)?.iter()){
+            let name=crate::canonical_series::normalize(value.as_str().ok_or("E_TYPE: actual provisional name")?)?;
+            let size=u64::try_from(name.len()+key.len()+768)?;
+            retained=retained.checked_add(size).filter(|n|*n<=b.limits.memory_bytes/4)
+                .ok_or("E_RESOURCE_EXHAUSTED: provisional name overlap index")?;
+            b.charge(size.div_ceil(16)+1,0)?;
+            names.entry(name).or_default().insert(key.to_owned());
+        }
+    }
+    let mut overlaps=BTreeMap::<String,BTreeSet<String>>::new();
+    for(name,keys)in names{
+        if keys.len()<2{continue;}
+        let group=digest("research-provisional-name-group",&json!({"name":name,"keys":keys}),b)?;
+        for key in keys{overlaps.entry(key).or_default().insert(group.clone());}
+    }
+    for row in candidates{
+        if let Some(groups)=overlaps.get(operative::field(row,"key")?){
+            row["rosterNameOverlap"]=json!(digest("research-provisional-name-overlap",&json!(groups),b)?);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
     if input["operation"]=="comparePortrait"{return portrait_comparison(policy,input,b);}
     let maximum_claims=bounded(policy,"maximumClaims",32768)?;
@@ -406,6 +437,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         candidate["recommendation"]=if previously_excluded{json!({"suggestion":"exclude","reason":"prior-owner-exclusion","ownerAuthorized":false})}else if possible_exclusion{json!({"suggestion":"undecided","reason":"possible-prior-owner-exclusion-review-required","ownerAuthorized":false})}else{preference(&candidate,preferences)};
         candidates.push(candidate);
     }
+    mark_roster_overlaps(&mut candidates,b)?;
     candidates.sort_by(|a,b|{
         let p=|v:&Value|v["recommendation"]["probability"].as_f64().unwrap_or(0.0);
         p(b).total_cmp(&p(a)).then(a["key"].as_str().cmp(&b["key"].as_str()))
@@ -545,6 +577,19 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
 #[cfg(test)]
 mod future_research_exact_shared_portrait{
     use super::*;
+    #[test]fn provisional_overlap_is_normalized_and_rebound_when_a_peer_changes(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:1<<20,work:1<<20,..Default::default()},&cancel);
+        let mut roster=vec![json!({"key":"first","name":"One","aliases":["Same Name"]}),
+            json!({"key":"second","name":"  same   NAME","aliases":[]}),json!({"key":"third","name":"Other","aliases":["Other"]})];
+        mark_roster_overlaps(&mut roster,&mut b).unwrap();
+        let original=roster[0]["rosterNameOverlap"].clone();
+        assert!(original.is_string());assert_eq!(original,roster[1]["rosterNameOverlap"]);
+        assert!(roster[2]["rosterNameOverlap"].is_null());
+        roster[1]["key"]=json!("replacement");
+        mark_roster_overlaps(&mut roster,&mut b).unwrap();
+        assert_ne!(original,roster[0]["rosterNameOverlap"]);
+    }
     #[test]fn selection_filters_only_known_unaffordable_originals(){
         let hit=json!({"originalPin":{"originalBytes":12}});
         assert!(original_fits(&hit,None));

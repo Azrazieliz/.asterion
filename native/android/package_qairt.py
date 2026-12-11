@@ -4,6 +4,7 @@ Only the pinned archive's explicitly demonstrated runtime subset is copied.
 """
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -75,13 +76,41 @@ def package(sdk, stage):
                 "files": files}
     (dsp / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
 
+# The phone fixture feature adds actual fault injection to both ELF files.
+# Reopen the linked exports rather than describing the consuming host's flags.
+RUNTIME_EXPORTS = {
+    "libasterion_store.so": ("Java_org_asterion_runtime_NativeAcceleration_initialize0",
+                             {"Java_org_asterion_runtime_PhoneNativeAccelerationFixture_run0"}),
+    "libasterion_accel.so": ("asterion_accel_dispatch_v1",
+                             {"asterion_accel_fixture_arm_v1", "asterion_accel_fixture_observed_v1"}),
+}
+
+def verify_fixture_exports(name, symbols, fixtures):
+    ordinary, probes = RUNTIME_EXPORTS[name]
+    exports = set()
+    for line in symbols.splitlines():
+        fields = line.split()
+        if (len(fields) >= 8 and fields[3] == "FUNC" and fields[4] in ("GLOBAL", "WEAK")
+                and fields[6] != "UND"):
+            exports.add(fields[7].split("@", 1)[0])
+    if ordinary not in exports or (exports & probes) != (probes if fixtures else set()):
+        raise SystemExit("Native runtime exports differ from requested qualification mode: " + name)
+
 def receipt(stage, readelf, profile, api, lock, jar, source_checkpoint=()):
+    mode = os.environ.get("ASTERION_PHONE_QUALIFICATION_FIXTURES", "0")
+    if mode not in ("0", "1") or (mode == "1" and profile != "phone"):
+        raise SystemExit("Invalid runtime qualification mode")
     entries = []
     for abi in sorted((stage / "jni").iterdir()):
         libraries = {p.name for p in abi.glob("*.so")}
+        if not RUNTIME_EXPORTS.keys() <= libraries or (abi.name == "arm64-v8a" and not set(ARM) <= libraries):
+            raise SystemExit("Incomplete native runtime dependency closure: " + abi.name)
         for path in sorted(abi.glob("*.so")):
             header = subprocess.check_output([readelf, "-h", str(path)], text=True)
             dyn = subprocess.check_output([readelf, "-d", str(path)], text=True)
+            if path.name in RUNTIME_EXPORTS:
+                symbols = subprocess.check_output([readelf, "--dyn-syms", "--wide", str(path)], text=True)
+                verify_fixture_exports(path.name, symbols, mode == "1")
             machine = "AArch64" if abi.name == "arm64-v8a" else "X86-64"
             if not re.search(r"Machine:\s*.*" + re.escape(machine), header, re.I):
                 raise SystemExit("Incorrect JNI ELF architecture: " + path.name)
@@ -100,8 +129,11 @@ def receipt(stage, readelf, profile, api, lock, jar, source_checkpoint=()):
             "cargoLockSha256": digest(lock), "androidJavaPlatformSha256": digest(jar),
             "driverSourceDigest": (stage / "driver_fingerprint.txt").read_text().strip(),
             "libraryReceipts": entries, "sdkLicenseLocalPackagingAcknowledged": True,
+            "qualificationFixtures": mode == "1",
             "apkSigningIdentity": "host-owned; not changed by this AAR build",
             "qualification": "artifact identity and ELF closure only; no runtime competence established"}
+    if (stage / "jni/arm64-v8a").is_dir():
+        body["qairtDspManifestSha256"] = digest(stage / "assets/asterion/qairt/v81/manifest.json")
     if source_checkpoint:
         if len(source_checkpoint) != 2 or not all(re.fullmatch(r"[a-f0-9]{40}", value) for value in source_checkpoint):
             raise SystemExit("Exact clean source commit/tree receipt required")

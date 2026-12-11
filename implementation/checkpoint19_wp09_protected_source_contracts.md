@@ -47,7 +47,13 @@ a route or by freezing its expected observations.
   `model`, `revision` and `entries`. These are scoped acquired components
   (E01–E08 profiles), not mounted Executables. A K plan never takes an
   `acquired_model` as its primary file. E01–E09 each require `model_registry`
-  and a matching primary `acquired_model` with real parameter update lineage.
+  and a matching primary `acquired_model` with exactly `model` and `revision`,
+  real parameter update lineage and the registered tokenizer when used.
+  The executable constructor derives the actual entries from `native_product`
+  and `owned_assets`; no placeholder Knowledge entries are required. If a
+  previous plan includes `entries`, each declaration must match the emitted
+  operation, entry and all declared fields. The signed selector digest and
+  model revision must match on checkpoint recovery.
 - Keep the original signed packages, not just pins. Independently deliver the
   manifest digest separately from the roster. Reopen with
   `initial_seed.reopen_initial_baselines` and a receiver-selected
@@ -60,15 +66,50 @@ a route or by freezing its expected observations.
   bind `initialBenchmarkBaseline` to the reopened original's absolute `path`,
   `revision` and `sha256` (whole-file candidateSha256); keep it separate from
   the current work file, which may differ only by operational memory. Supply
-  `initialMatchedExperiment` with `authorized` true and positive finite
-  `maximumEpisodes`, `maximumDevelopmentCases`, `maximumProtectedCases`
+  `initialMatchedExperiment` with `authorized` true, `cycle` equal to the one
+  owner-selected fresh cycle ID, and positive finite `maximumEpisodes`,
+  `maximumDevelopmentCases`, `maximumProtectedCases`
   (each at most 64) and `maximumOwnedSteps` (at most 1,000,000). These are
   upper bounds, not suggested workloads or permission. The normal signed
   evaluator, sealed allocation, rights and runtime budgets still apply.
-  Use `advance` and `inspect` on that cycle; retain the signed independent
-  review of matched cases, including no improvement or regression. No
-  promotion is permitted. Broader learning and later evolution require a
-  separate allocation, evidence, authorization and release decision.
+  Use the same private journal and cycle for retries, `advance`, `inspect`
+  or `cancel`. The restricted opening cannot start an ordinary cycle,
+  spend the grant again on another ID, roll back or promote. Keep the
+  original and editable copy physically separate. Retain the signed
+  independent review of matched cases, including no improvement or
+  regression. Broader learning and later evolution require a separate
+  opening without these initial-only grants, a new allocation, evidence,
+  authorization and release decision.
+
+## D16 held-out Theme construction and same-original G11 continuation
+
+The ordinary K03 read-only child requires five independently bounded calls:
+two `theme.resolve`, one paired `theme.study` with its exact optional E01,
+then one `theme.construct` per original version. All three K03 mechanisms,
+contracts and signed closures must be distinct. Retain the same seed and
+search bounds. The E01 receives the study, not the held-out answer data.
+
+- In version order, supply the Guide/Visitor beacon scene then the courtyard.
+  In `brief.interventions[version]`, bind `heightPath` and `radiusPath` to
+  existing metre-valued Guide eye height above the foot and beacon radius
+  in that side's context; supply different positive `height` and `radius`.
+  Only those two scalar operands change on each new construction call.
+- Freeze `truth.staging[version]` outside the producer: `slots` maps guide,
+  visitor, ground, beacon, key and fill to the exact original role IDs;
+  `window` is [left,right,bottom,top] in normalized camera coordinates;
+  `occluderCount` covers the sampled environment triangles;
+  `expectedRevision` is valid, framing, overlap or occlusion.
+- Bind every `SCENE_COORDINATES` selector in `truth.coordinates[version]`
+  to actual scene data. Use metres, +Y optical axis, +Z up, unit gaze,
+  Guide foot/support for contactLeft/contactRight and separate Visitor
+  foot/support. Supply the actual ascending-power cubic coefficients on
+  normalized time and duration in seconds. Key and fill use one sample
+  and normal; 120 and 10 lux are both measured on the first version.
+- Only a fully enumerated parameter-free grammar with materialized hard
+  failures can return the scoped infeasibility result. Every alternative
+  must independently reproduce the frozen geometry failure. A truncated
+  search, missing input, or failed continuous solve is not that result.
+  The witness covers this sampled regime, not general artistic quality.
 
 ## D23 ordered direct roster, first E09 and successor
 

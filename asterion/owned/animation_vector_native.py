@@ -195,6 +195,10 @@ def vector_program(namespace,plan,operations):
                 nativeLawDigest=G(V("item"),"/nativeLawDigest"),correspondenceDigest=G(V("item"),"/correspondenceDigest"),
                 calibratedHinge=G(V("item"),"/hingeCalibration",C(None)))),
             finiteHingeTimeline=Filter(V("motions"),Q("eq",G(V("item"),"/effect"),C("observed-hinge"))),
+            # Preserve the source renderer's bounded short NCTHW samples.
+            # A GIF or other conventional encoding is never the native plate.
+            # Long vectors retain individual authenticated PNGs instead.
+            media=G(V("raster"),"/media"),
             vectorTimeline=G(V("raster"),"/timeline"),durations=V("durations"),playback=V("playback"),
             rendererObservation=G(V("raster"),"/observation"),empiricalAcceptance=C("pending"))),
     ],native_result("E04",namespace,plan,payload=R(native2D=C(True),vectorAnimation=C(True),vectorProducer=C(plan["operation"]),frameCount=C(count),

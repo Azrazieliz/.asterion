@@ -689,6 +689,70 @@ fn audio_card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
         music::draw(s,snapshot,card,f,[r[0],top,r[2],r[1]+r[3]-top],grant,ui.held,c)?;}
     Ok(())
 }
+/// Render the existing signed clinical pair through ordinary K01 image,
+/// swatch, legend, hit-testing and full-resolution selection machinery.
+/// The private preview is a sibling of the canonical card, never its source.
+fn clinical_pair(s:&NativeSession,snapshot:&Value,panel:&Value,f:&mut Frame,r:[f32;4],
+        grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    let marker=&snapshot["privateClinicalDraft"];
+    let data=&panel["native"];
+    if snapshot["profile"]!="K01"||snapshot["authorityStatus"]!="authorized"||
+        panel["handle"]["type"]!="character:unaccepted-native-clinical-panel"||
+        marker["panel"]!=panel["id"]||marker["canonical"]!=false||marker["slot"]!="character.clinical"||
+        data["source"]["revision"]!=marker["parent"]||data["source"]["namespace"]!=snapshot["namespace"]||
+        data["canonical"]!=false||data["layout"]!="retained-two-native-editable-viewports"||
+        data["independentAnatomicalAndPaletteAcceptance"]!="pending"{
+        return Err("E_AUTHORITY: the clinical pair must be an unaccepted study on this signed Character".into());
+    }
+    let views=data["studies"].as_array().filter(|v|v.len()==2).ok_or("E_INCOMPLETE: private clinical pair")?;
+    if views[0]["study"]==views[1]["study"]||views[0]["resource"]==views[1]["resource"]{
+        return Err("E_INTEGRITY: two actual private clinical studies are required".into());
+    }
+    let stacked=r[2]<660.;
+    let ui=Ui{session:s,grant,held,cancel:c};
+    for (i,view) in views.iter().enumerate(){
+        check(c)?;grant.charge(1024)?;
+        let role=["fit","heldout"][i];
+        let bounds=[if i==0{10u32}else{512},10,478,980];
+        if view["role"]!=role||view["bounds"]!=json!(bounds){
+            return Err("E_INTEGRITY: private anatomical study order and viewport bounds".into());
+        }
+        let [x,y,w,h]=bounds.map(|value|value as f32/1000.);
+        let rect=if stacked{[r[0],r[1]+(r[3]+12.)*0.5*i as f32,r[2],(r[3]-12.)*0.5]}
+            else{[r[0]+x*r[2],r[1]+y*r[3],w*r[2],h*r[3]]};
+        if rect[2]<124.||rect[3]<240.{return Err("E_LIMIT: enlarge the private clinical pair or open an individual study".into());}
+        if rect[1]>=f.pixels.height()as f32||rect[1]+rect[3]<=0.{continue;}
+        let id=view["study"].as_str().ok_or("E_TYPE: private clinical drawing ID")?;
+        let _scope=grant.cap(available(s,held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: clinical atlas frame")?)?)?;
+        let child=card_for(snapshot,id,grant)?;
+        let size=value_memory(&[&child])?;
+        let _card=grant.hold(size)?;
+        let live=held.checked_add(size).ok_or("E_LIMIT: clinical study retention")?;
+        let native=&child["native"];
+        let attachment=view["resource"].as_str().ok_or("E_TYPE: private clinical resource ID")?;
+        let resource=&snapshot["resources"][attachment];
+        let extent=value_memory(&[&native["palette"],&native["legend"]])?;
+        grant.charge(extent.max(1))?;
+        let paints=swatch_rows(&child).filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: study pigments")?;
+        if child["handle"]["type"]!="character:unaccepted-native-clinical-view"||
+            native["sourceCandidate"]!=data["source"]||native["camera"]["view"]!=role||
+            native["empiricalAcceptance"]!=false||native["editableDrawingDigest"]!=view["editableDrawingDigest"]||
+            native["resource"]!=attachment||resource["origin"]!="asterion-developed-unaccepted-clinical-study"||
+            resource["mime"]!="image/png"||resource["width"]!=native["width"]||resource["height"]!=native["height"]||
+            view["canvas"]!=json!([native["width"],native["height"]])||
+            native["palette"]!=native["native"]["palette"]||native["legend"]!=native["native"]["legend"]||
+            legend_rows(&child).1.is_none_or(|entries|entries.len()!=paints.len()){
+            return Err("E_INTEGRITY: private atlas lost a drawing, original PNG, pigment or legend binding".into());
+        }
+        let title=if i==0{"Draft · Fit view"}else{"Draft · Held-out view"};
+        ui.fill(f,rect,CARD)?;
+        let mut select=select_action(snapshot,id);select["pane"]=json!("representation");
+        ui.interaction(f,rect,select,Some(("group",title)))?;
+        ui.text(f,rect[0]+16.,rect[1]+29.,18.,title,INK,rect[2]-32.,Face::Serif)?;
+        draw_content(s,snapshot,&child,f,[rect[0]+16.,rect[1]+48.,rect[2]-32.,rect[3]-64.],false,grant,live,c)?;
+    }
+    Ok(())
+}
 fn draw_content(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     draw_content_at(s,snapshot,card,f,r,expanded,0,grant,held,c)
 }
@@ -696,6 +760,9 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     if depth>32{return Err("E_LIMIT: representation reference depth".into());}
     let ui=Ui{session:s,grant,held,cancel:c};
     let medium=card["medium"].as_str().unwrap_or("native");let v=&card["native"];
+    if card["handle"]["type"]=="character:unaccepted-native-clinical-panel"{
+        return clinical_pair(s,snapshot,card,f,r,grant,held,c);
+    }
     if studies::applicable(card){return studies::draw(s,snapshot,card,f,r,expanded,depth,grant,held,c);}
     if identification::applicable(v){return identification::draw(s,snapshot,card,f,r,expanded,grant,held,c);}
     if editorial::available(v){return editorial::draw(s,snapshot,card,f,r,grant,held,c);}
@@ -936,6 +1003,14 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
                 let columns=if width>=700.{2}else{1};let cw=(available-gap*(columns-1) as f32)/columns as f32;
                 for (i,card_value) in cards.iter().filter(grouped).enumerate(){card(s,&snapshot,card_value,&mut f,[24.+(i%columns) as f32*(cw+gap),y+(i/columns) as f32*540.,cw,520.],&grant,held,c)?;}
                 y+=count.div_ceil(columns) as f32*540.;
+                if roles[1]=="character.clinical"&&section["privateClinicalPanel"].is_object(){
+                    let row=if available>=660.{540.}else{1052.};
+                    let rect=[24.,y,available,row];
+                    if visible(&f,rect){
+                        clinical_pair(s,&snapshot,&section["privateClinicalPanel"],&mut f,rect,&grant,held,c)?;
+                    }
+                    y+=row+gap;
+                }
             }
         }else{
             if descriptor["profile"]=="E09"&&section["id"]=="laboratory"&&s.research_view_capability()["available"]==true{
@@ -1335,6 +1410,17 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
                 asset.describe()["animation"]["clips"].as_array().is_some_and(|clips|!clips.is_empty())
             }else{image||audio};
             let mut out=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],"title":card["title"],"medium":card["medium"],"mesh":mesh,"image":image,"text":crate::operative::text::available(native),"playable":false});
+            // This descriptor advertises a source selector, not a decoded
+            // frame or correction grant. inspect-frame reopens and validates
+            // the actual retained source (including journal and read rights).
+            if snapshot["profile"]=="E04"&&native["role"]=="executable.results"&&
+                (native["native2D"]==true||native["native3D"]==true)&&
+                ["frameCount","width","height"].iter().all(|&key|native[key].as_u64().is_some_and(|n|n>0&&n<=i32::MAX as u64)){
+                let bytes=value_memory(&[&native["construction"],&native["resource"]])?;
+                let _copy=grant.hold(bytes)?;grant.charge(bytes.div_ceil(32)+4)?;
+                out["retainedAnimation"]=json!({"spatial":native["native3D"]==true,"frameCount":native["frameCount"],
+                    "width":native["width"],"height":native["height"],"construction":native["construction"],"resource":native["resource"]});
+            }
             if mesh{
                 let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
                 let description=asset.describe();
@@ -1377,6 +1463,10 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
         "imagePick"=>{
             let child=q["object"].as_str().ok_or("E_TYPE: illustration object")?;
             let pair=paired_asset(snapshot,q,child,"illustration",grant)?;
+            if object(snapshot,child)?["type"]=="character:unaccepted-native-clinical-view"&&state["selected"]["object"]!=child{
+                state["palettePage"]=json!(0);state["legendPage"]=json!(0);state["detailPane"]=json!("representation");
+                state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);state["imageZoom"]=json!(1.);
+            }
             let mut result=image_pick(snapshot,q,grant,state,c)?;
             if let Some(pair)=pair.filter(|_|result["selection"].is_object()){
                 result["pairedAsset"]=json!(pair);

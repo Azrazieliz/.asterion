@@ -221,6 +221,8 @@ class FullProductValidation:
                         frozen.get("gate") == "G16" or frozen.get("workedObservations", {}).get("D28")):
                     from .wp09_shared_trials import verify_d28_route
                     verify_d28_route(request, task["truth"], frozen, budget)
+                from .d03_protected_theme import verify as require_d03
+                require_d03(request, task["truth"], frozen, budget)
                 from .d20_graph_replay import OUTPUT as D20_OUTPUT, observe as observe_d20_graph, verify_route as d20_graph_route
                 d20_graph=d20_graph_route(request,frozen,task["truth"])
                 from .d20_dispatch_cache import OUTPUT as D20_DISPATCH_OUTPUT, observe as observe_d20_dispatch, verify_route as d20_dispatch_route

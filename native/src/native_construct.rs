@@ -13,6 +13,27 @@ use ed25519_dalek::SigningKey;
 use std::cell::RefCell;
 #[path="native_construct_budget.rs"]mod accounting;
 
+// A signed K01 observation can predate its first clinical pair. This
+// is a private review boundary, never admission of the missing role.
+pub(crate) fn clinical_draft(manifest:&RevisionManifest)->Option<&cbor::Value>{
+    if manifest.profile!=Some(Profile::Knowledge(1)){return None;}
+    if let cbor::Value::Map(fields)=&manifest.discovery{
+        return fields.iter().find_map(|(k,v)|
+            matches!(k,cbor::Value::Text(field) if field=="privateClinicalDraft").then_some(v));
+    }
+    None
+}
+pub(crate) fn deny_clinical_publication(manifest:&RevisionManifest)->Result<()>{
+    if clinical_draft(manifest).is_some(){
+        return Err("E_PERMISSION: a private clinical draft is not an admitted Character publication".into());
+    }
+    Ok(())
+}
+pub(crate) fn missing_only_clinical(admission:&Value)->bool{
+    admission["profile"]=="K01"&&admission["state"]=="incomplete"&&
+        admission["failures"]==json!([{"role":"character.clinical","code":"E_CARDINALITY","count":0}])
+}
+
 fn table_kind(table:&str)->Result<ChunkKind>{match table{
     "objects"=>Ok(ChunkKind::OBJECT),"assertions"=>Ok(ChunkKind::ASSERTION),
     "relations"=>Ok(ChunkKind::RELATION),"mechanisms"=>Ok(ChunkKind::MECHANISM),_=>Err("E_TYPE: semantic table".into())}}
@@ -181,6 +202,10 @@ pub(crate) fn construct_owned_metered(q:&Value,cancel:&AtomicBool,key:&SigningKe
     accounting::run(q,budget,|budget|construct_inner(q,cancel,key,budget))
 }
 fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
+    construct_variant(q,cancel,key,budget,None)
+}
+fn construct_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>,
+        clinical:Option<&Value>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
     let path=Path::new(operative::field(q,"path")?);let namespace=NamespaceId::from_str(operative::field(q,"namespace")?)?;
     let profile=Profile::parse(operative::field(q,"profile")?)?;let trust=trust(q)?;let limits=crate::native_storage::limits(budget.limits.memory_bytes)?;
@@ -192,6 +217,29 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
     if existing.as_ref().is_some_and(|r|r.manifest().manifest.namespace!=namespace||r.manifest().manifest.profile!=Some(profile)){
         return Err("E_AUTHORITY: update changes independent file identity/profile".into());
     }
+    if q["discovery"].get("privateClinicalDraft").is_some(){
+        return Err("E_PERMISSION: only the internal clinical writer may index private studies".into());
+    }
+    let mut incomplete_parent=false;
+    if let Some(marker)=clinical{
+        let parent=existing.as_ref().ok_or("E_INCOMPLETE: signed private clinical parent")?;
+        let root=&parent.manifest().manifest;
+        if profile!=Profile::Knowledge(1)||marker["parent"]!=q["expectedRevision"]||
+            marker["phase"]!="retained-pair"||marker["canonical"]!=false||
+            marker["slot"]!="character.clinical"||marker["schema"]!="asterion.private-clinical-draft/1"||
+            q["records"]["objects"][operative::field(marker,"panel")?]["type"]!="character:unaccepted-native-clinical-panel"||
+            q.get("discovery").is_some()||q["exports"].as_object().is_none_or(|rows|!rows.is_empty()){
+            return Err("E_PERMISSION: isolated signed K01 panel retention requires the exact private writer".into());
+        }
+        if let Some(prior)=clinical_draft(root){
+            let prior=crate::native_session::projection_bounded(prior,16384)?;
+            if prior["schema"]!="asterion.private-clinical-draft/1"||prior["phase"]!="awaiting-views"||
+                prior["slot"]!="character.clinical"||prior["canonical"]!=false{
+                return Err("E_INTEGRITY: only an original-bound private parent may precede the clinical pair".into());
+            }
+            incomplete_parent=true;
+        }
+    }else if let Some(parent)=&existing{deny_clinical_publication(&parent.manifest().manifest)?;}
     let resident=existing.as_ref().map(Reader::resident_bytes).transpose()?.unwrap_or(0);
     budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(resident).filter(|n|*n>=1<<20)
         .ok_or("E_RESOURCE_EXHAUSTED: construction retained parent")?;
@@ -508,7 +556,18 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
         }
         writer.budget.get_mut().charge(retained_records.checked_mul(32).ok_or("E_LIMIT: native structural admission work")?,0)?;
         let admission=crate::derivatives::validate_bounded(&snapshot,&json!({"method":"derivativeValidate"}),writer.budget.get_mut())?;
-        if admission["state"]!="structurally-admissible"{return Err(format!("E_INCOMPLETE: native profile {}",admission).into());}
+        let profile_valid=admission["state"]=="structurally-admissible";
+        if (!profile_valid&&!(clinical.is_some()&&incomplete_parent&&missing_only_clinical(&admission)))||
+            (profile_valid&&incomplete_parent){
+            return Err(format!("E_INCOMPLETE: native profile {}",admission).into());
+        }
+        if let Some(marker)=clinical{
+            let cbor::Value::Map(fields)=&mut manifest.discovery else{
+                return Err("E_TYPE: private clinical discovery must remain the original signed map".into());
+            };
+            fields.retain(|(key,_)|!matches!(key,cbor::Value::Text(s) if s=="privateClinicalDraft"));
+            fields.push((cbor::Value::text("privateClinicalDraft"),native_value(marker)?));
+        }
         // Closure verification here checks real materialized bytes. It does
         // not assert production competence or substitute empirical release.
         let epoch=q["authorityEpoch"].as_u64().unwrap_or_else(||existing.as_ref().and_then(|r|r.manifest().signatures.iter().map(|s|s.scope.epoch).max()).unwrap_or(0));
@@ -523,7 +582,7 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
         let manifest_chunk=commit.manifest_digest.to_string();
         Ok(json!({"path":path,"namespace":namespace.to_string(),"revision":revision.to_string(),"profile":profile.to_string(),
             "object":object,"manifestChunk":manifest_chunk,
-            "nativeProfileValid":true,"closureVerified":true,"profileAdmission":admission,
+            "nativeProfileValid":profile_valid,"closureVerified":true,"profileAdmission":admission,
             "empiricalReleaseVerified":false,"implementationComplete":false,"nexusOriginalReceipts":nexus_receipts,
             "canonicalMaintenance":canonical_receipt,"canonicalIndexAccounting":canonical_accounting,
             "canonicalSeriesMaintenance":if q.get("canonicalSeriesMaintenance").is_some(){canonical_receipt.clone()}else{Value::Null}}))
@@ -575,7 +634,20 @@ pub(crate) fn stage_candidate_standalone_metered(q:&Value,cancel:&AtomicBool,bud
 pub(crate) fn stage_candidate_owned_metered(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
     accounting::run(q,budget,|budget|stage_candidate_inner(q,cancel,key,budget))
 }
+// Deliberately not a wire flag. Public construct/stage cannot opt into
+// incomplete materialization or remove the private signed marker.
+pub(crate) fn stage_clinical_panel(q:&Value,marker:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
+    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: clinical candidate staging grant".into());}
+    accounting::run(q,budget,|budget|{
+        let key=accounting::key(q,budget)?;
+        stage_variant(q,cancel,&key,budget,Some(marker))
+    })
+}
 fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
+    stage_variant(q,cancel,key,budget,None)
+}
+fn stage_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>,
+        clinical:Option<&Value>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
     let staging=Path::new(operative::field(q,"stagingPath")?);let target=Path::new(operative::field(q,"path")?);
     if staging==target||staging.exists(){return Err("E_CONFLICT: candidate staging must be a separate unused destination".into());}
@@ -587,7 +659,7 @@ fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut
         crate::native_storage::materialize(&reader,staging,&trust,budget,maximum)?;
     }
     let mut request=q.clone();request["path"]=json!(staging);
-    let mut result=construct_inner(&request,cancel,key,budget)?;
+    let mut result=construct_variant(&request,cancel,key,budget,clinical)?;
     let(hash,bytes)=file_hash(staging,maximum,budget)?;
     result["candidateFile"]=json!(staging);result["candidateSha256"]=json!(hash);result["candidateBytes"]=json!(bytes);
     result["targetPath"]=json!(target);result["state"]=json!("private_unpublished_candidate");result["published"]=json!(false);
@@ -621,6 +693,7 @@ fn publish_candidate_inner<'a>(q:&Value,cancel:&AtomicBool,budget:&mut operative
     let mut candidate=std::fs::OpenOptions::new().read(true).open(source)?;
     FileExt::try_lock_shared(&candidate)?;
     let reader=crate::native_open::reader(source,crate::native_storage::limits(budget.limits.memory_bytes)?,None,Some(&trust),budget)?;
+    deny_clinical_publication(&reader.manifest().manifest)?;
     if reader.revision()!=revision||reader.manifest().manifest.namespace!=namespace||q["manifestChunk"]!=reader.commit().manifest_digest.to_string(){
         return Err("E_STALE: reviewed candidate file identity changed".into());
     }

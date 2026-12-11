@@ -15,7 +15,7 @@ from asterion.knowledge_providers import (
     Assembly, Program, C, V, I, G, R, Q, L, Call, At,
     ordinary_contract, resolve_theme, compile_theme,
 )
-from asterion.knowledge_scene import compile_solver, constraint_terms, scene_math
+from asterion.knowledge_scene import compile_solver, constraint_terms, scene_math, _live_light_policy
 from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.creator import WorkItem
@@ -170,6 +170,32 @@ class NativeThemeInputTests(unittest.TestCase):
         observed = self.invoke(Program(R(result=R(valid=guarded(view), invalid=guarded(invalid))), compiled["functions"]))
         self.assertTrue(observed["valid"]["accepted"])
         self.assertFalse(observed["invalid"]["accepted"])
+
+    def test_preferred_light_edits_reach_actual_residual_without_rebinding_mandatory_rules(self):
+        def rules(value, bound):
+            return {"focal": {"obligation": "mandatory"}, "light": {
+                "authority": "owned", "scope": "key-fill", "obligation": "preferred",
+                "parameters": {"ratio": value}, "variation": {"mode": "range", "minimum": 2.0,
+                    "maximum": bound, "parameters": {"ratio": {"mode": "range", "minimum": 2.0, "maximum": bound}}}}}
+        lamp = {"kind": "light-ratio", "obligation": "preferred", "authority": "owned", "scope": "key-fill",
+                "minimum": 3.5, "maximum": 3.5, "minimumFillLux": 0.1, "keyCandela": {"value": 3.0},
+                "fillCandela": {"value": 1.0}, "keyPosition": {"value": [0., 0., 1.]},
+                "fillPosition": {"value": [0., 0., 1.]}, "sample": {"value": [0., 0., 0.]},
+                "normal": {"value": [0., 0., 1.]}}
+        linked, targets, guard = _live_light_policy(rules(3.5, 4.), {"lamp": lamp}, {"light": ["lamp"]})
+        residual = constraint_terms(lamp, [], ratio_target=At(targets, C(linked["lamp"])))
+        def observe(current):
+            return L([("resolved", C({"rules": current}))], R(valid=guard, measured=residual))
+        removed = rules(3., 3.)
+        del removed["focal"]
+        result = self.invoke(Program(R(result=R(original=observe(rules(3.5, 4.)), local=observe(rules(3., 4.)),
+            shared=observe(rules(3., 3.)), conflict=observe(rules(3.5, 3.)), lost=observe(removed),
+            expanded=observe(rules(3., 5.)))), scene_math()))
+        self.assertEqual(result["original"], {"valid": True, "measured": [0.5, 0., 0.]})
+        for case in ("local", "shared"):
+            self.assertEqual(result[case], {"valid": True, "measured": [0., 0., 0.]})
+        for case in ("conflict", "lost", "expanded"):
+            self.assertFalse(result[case]["valid"])
 
     def test_native_2D_window_and_semantic_distinction_are_actual_predicates(self):
         functions = scene_math()

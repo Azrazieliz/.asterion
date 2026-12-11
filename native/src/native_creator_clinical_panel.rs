@@ -50,7 +50,76 @@ fn study_id(owner:&str,pin:&str,label:&str)->Result<String>{
     Ok(id)
 }
 
+fn atlas_marker(panel:&str,pin:&str,parent:&str)->Value{
+    json!({"schema":"asterion.private-clinical-draft/1","phase":"retained-pair","slot":"character.clinical",
+        "panel":panel,"panelPin":pin,"parent":parent,"canonical":false})
+}
+fn has_atlas_marker(read:&Reader,marker:&Value)->Result<bool>{
+    let signed=crate::native_construct::clinical_draft(&read.manifest().manifest)
+        .ok_or("E_INTEGRITY: missing signed private clinical atlas locator")?;
+    Ok(projection_bounded(signed,16384)?==*marker)
+}
+
 impl NativeSession{
+    // Reopen exactly the child under its frozen job. This is inspection,
+    // not enrollment. No request path, independent verdict or write key.
+    pub(super) fn preview_clinical_panel(&mut self,work:&Work,configuration:&Value,state:&Value,q:&Value,
+            b:&mut Budget<'_>)->Result<Value>{
+        let pinning=&q["clinicalPanel"];
+        let candidate=&state["candidate"];
+        let owner=operative::field(candidate,"namespace")?;
+        let parent=operative::field(candidate,"revision")?;
+        let root=Path::new(operative::field(candidate,"candidateFile")?);
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+                "method"|"operation"|"job"|"clinicalPanel"|"budget"|"maximumReplyBytes")))||
+            pinning.as_object().is_none_or(|fields|fields.len()!=6)||
+            configuration["privateClinicalPanelStageGrant"]!=true||configuration["privateClinicalStudyGrant"]!=true||
+            state["publication"]["published"]==true||candidate["state"]!="private_unpublished_candidate"||
+            candidate["profile"]!="K01"||root.parent()!=Some(work.root.as_path())||
+            target(configuration,&state["request"])?["namespace"]!=owner||owner==self.source.namespace(){
+            return Err("E_PERMISSION: private clinical preview requires the unchanged unpublished owner job".into());
+        }
+        let pin=operative::field(pinning,"panelPin")?;
+        let revision=operative::field(pinning,"revision")?;
+        if Digest::from_str(pin)?.to_string()!=pin||Digest::from_str(revision)?.to_string()!=revision{
+            return Err("E_TYPE: exact private clinical child pin".into());
+        }
+        let id=study_id(owner,pin,"panel")?;
+        let path=work.root.join(format!("clinical-panel-{pin}.asterion"));
+        if pinning["object"]!=id||!std::fs::symlink_metadata(&path)?.file_type().is_file()||
+            Path::new(operative::field(target(configuration,&state["request"])?,"path")?)==path.as_path(){
+            return Err("E_AUTHORITY: private clinical preview must remain in this job".into());
+        }
+        let maximum=configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: signed clinical preview extent")?;
+        let (hash,size)=store::digest_file(&path,maximum,b)?;
+        if pinning["candidateSha256"]!=hash||pinning["candidateBytes"]!=size{
+            return Err("E_STALE: private clinical preview bytes changed".into());
+        }
+        self.candidate_preview=None;
+        let (child,reservation)=self.creator_child(&path,revision,configuration,b,Some(&json!({
+            "compute":false,"edit":false,"caller":"private-candidate-inspection"})))?;
+        let read=&child.source.reader;
+        if read.authority()!=AuthorityState::Authorized||child.source.namespace()!=owner||
+            read.manifest().manifest.profile!=Some(Profile::Knowledge(1))||read.commit().committed_end!=size||
+            read.manifest().manifest.parents!=vec![Digest::from_str(parent)?]||
+            read.manifest().chunk_digest()?.to_string()!=pinning["manifestChunk"]||
+            !has_atlas_marker(read,&atlas_marker(&id,pin,parent))?||
+            read.manifest().manifest.exports.get("asterion.profile").is_none_or(|entry|entry.object.to_string()!=candidate["object"]){
+            return Err("E_STALE: private clinical child differs from the signed candidate and exact parent".into());
+        }
+        let panel=child.source.record("objects",&id,b)?.ok_or("E_INCOMPLETE: actual private anatomical panel")?;
+        let source=&panel["payload"]["source"];
+        if panel["type"]!="character:unaccepted-native-clinical-panel"||panel["payload"]["canonical"]!=false||
+            ["namespace","revision","manifestChunk","candidateSha256"].iter().any(|key|source[*key]!=candidate[*key]){
+            return Err("E_INTEGRITY: reopened clinical panel does not bind this exact unpublished source".into());
+        }
+        let result=json!({"namespace":owner,"revision":revision,"object":candidate["object"],"profile":"K01",
+            "hostView":true,"privateCandidate":true,"readOnly":true,"published":false,
+            "privateClinicalPanel":id,"canonicalMutation":false,"empiricalAcceptance":false});
+        b.output(&result)?;b.check()?;
+        drop(reservation);self.candidate_preview=Some(Box::new(child));Ok(result)
+    }
+
     pub(super) fn creator_clinical_panel(&self,work:&Work,configuration:&Value,state:&Value,q:&Value,
             b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if configuration["privateClinicalPanelStageGrant"]!=true||
@@ -118,8 +187,11 @@ impl NativeSession{
         let bind=json!({"source":lineage,"producer":authority,"images":images,
             "editableDrawings":drawing_pins,"producerConstructions":construction_ids,"seed":seed,
             "originalCameras":[fit["cameraProvenance"],held["cameraProvenance"]]});
-        let pin=operative::digest("native-private-clinical-panel",&bind)?;
+        // Separate deterministic generation from older private copies
+        // without an atlas locator. Never mutate or shadow a retained copy.
+        let pin=operative::digest("native-private-clinical-panel-atlas/v1",&bind)?;
         let panel_id=study_id(ns,&pin,"panel")?;
+        let marker=atlas_marker(&panel_id,&pin,revision);
         let stable=work.root.join(format!("clinical-panel-{pin}.asterion"));
         let missing=match std::fs::symlink_metadata(&stable){
             Ok(m)if m.file_type().is_file()=>false,
@@ -173,7 +245,8 @@ impl NativeSession{
                 // These are the already materialized image-plane primitives
                 // of this new drawing. Do not relabel its 3D analytic state
                 // or project the original body to manufacture a study path.
-                let visible=json!({"frame":format!("native-private-clinical-{role}-pixels"),"units":"px",
+                let visible=json!({"title":if index==0{"Draft · Fit view"}else{"Draft · Held-out view"},
+                    "frame":format!("native-private-clinical-{role}-pixels"),"units":"px",
                     "width":width,"height":height,"background":native["background"],"colorSpace":native["colorSpace"],
                     "regions":native["regions"],"paths":native["paths"],"layers":native["layers"]});
                 let mut editable=visible;
@@ -207,7 +280,7 @@ impl NativeSession{
             }
             objects.insert(panel_id.clone(),json!({"id":panel_id,"kind":"Object","type":"character:unaccepted-native-clinical-panel",
 
-                "authority":ns,"payload":{"source":lineage,"studies":views,"layout":"retained-two-native-editable-viewports",
+                "authority":ns,"payload":{"title":"Private anatomical studies","source":lineage,"studies":views,"layout":"retained-two-native-editable-viewports",
                     "canonical":false,"independentAnatomicalAndPaletteAcceptance":"pending"}}));
             let mut options=trust_options(&self.trust);
             options["construct"]=json!(true);options["edit"]=json!(true);
@@ -223,14 +296,15 @@ impl NativeSession{
             let spare=stage_memory.checked_sub(staging_extent).filter(|n|*n>=1<<20)
                 .ok_or("E_RESOURCE_EXHAUSTED: signed private clinical panel request and staging workspace")?;
             let _retained=self.reserve_external(staging_extent)?;
-            let staged=b.with_memory_cap(spare,|b|crate::native_construct::stage_candidate_metered(&options,cancel,b))?;
+            let staged=b.with_memory_cap(spare,|b|crate::native_construct::stage_clinical_panel(&options,&marker,cancel,b))?;
             if staged["published"]!=false||staged["namespace"]!=ns{return Err("E_INTEGRITY: only a private same-owner clinical panel copy may be staged".into());}
             std::fs::hard_link(&temp,&stable)?;operative::durable::sync_directory(&work.root)?;
         }
         let read=memory::open_reader(&stable,None,false,&self.trust,0,b)?;
         if read.authority()!=AuthorityState::Authorized||read.manifest().manifest.namespace.to_string()!=ns||
             read.manifest().manifest.profile!=Some(Profile::Knowledge(1))||
-            read.manifest().manifest.parents!=vec![Digest::from_str(revision)?]{
+            read.manifest().manifest.parents!=vec![Digest::from_str(revision)?]||
+            !has_atlas_marker(&read,&marker)?{
             return Err("E_INTEGRITY: private clinical panel lost its exact independently inspectable Character parent".into());
         }
         let read=PackageSnapshot::new(Arc::new(read));
@@ -266,6 +340,8 @@ impl NativeSession{
             "candidateFile":stable,"candidateSha256":sha,"candidateBytes":bytes,"namespace":ns,
             "revision":read.revision(),"manifestChunk":read.reader.manifest().chunk_digest()?.to_string(),
             "object":panel_id,"panelPin":pin,"sourceCandidate":lineage,"views":panel["payload"]["studies"],
+            "preview":{"object":panel_id,"panelPin":pin,"candidateSha256":sha,"candidateBytes":bytes,
+                "revision":read.revision(),"manifestChunk":read.reader.manifest().chunk_digest()?.to_string()},
             "published":false,"canonicalMutation":false,"independentAnatomicalAndPaletteAcceptance":"pending"});
         b.output(&result)?;b.check()?;
         Ok(result)

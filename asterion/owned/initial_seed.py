@@ -232,9 +232,10 @@ def _verify_initial_executable(reader, profile, profile_object, budget, expected
         payload = root.field("payload")
         bound = payload.field("data").field("initialOwnedAcquisition")
         revision = expect(bound.field("modelRevision"), "text")
+        selector = expect(bound.field("selectorDigest"), "text")
         if (expect(bound.field("profile"), "text") != profile or not pin(revision)
-                or expected_model is not None and revision != expected_model
-                or not pin(expect(bound.field("selectorDigest"), "text"))
+                or expected_model is not None and (revision, selector) != expected_model
+                or not pin(selector)
                 or expect(bound.field("qualityAccepted"), "bool") is not False):
             fail("Initial executable differs from its admitted acquired model or claims unobserved quality")
         enrolled = expect(bound.field("primaryOperations"), "array")
@@ -329,8 +330,10 @@ def stage_authored_initial_seed(item, candidate, materializer, *, maximum_signed
         model = candidate.get("owned_model_revision")
         acquisition = native.get("data", {}).get("initialOwnedAcquisition")
         if (not pin(model) or not isinstance(acquisition, dict) or acquisition.get("modelRevision") != model
+                or not pin(acquisition.get("selectorDigest"))
                 or acquisition.get("primaryOperations") != _initial_primary_operations(native)):
             fail("Private executable staging requires the admitted primary model and its exact lowered operations")
+        model = (model, acquisition["selectorDigest"])
     else:
         specialists = {}
         for descriptor in native.get("owned_models", ()):
@@ -431,6 +434,37 @@ def _initial_knowledge_resolver(registry):
     return resolve
 
 
+def _primary_selector(selector):
+    if (type(selector) is not dict or set(selector) not in ({"model", "revision"}, {"model", "revision", "entries"})
+            or type(selector["model"]) is not str or not selector["model"] or not pin(selector["revision"])
+            or "entries" in selector and (not isinstance(selector["entries"], (list, tuple)) or not selector["entries"])):
+        fail("An initial executable requires an exact primary model identity and revision")
+    return {"model": selector["model"], "revision": selector["revision"]}
+
+
+def _verify_primary_declarations(native, selector, registered_tokenizer, budget):
+    # Older plans supplied Knowledge-style entry descriptors just to pass
+    # registry admission. Never invoke, invent or silently ignore them.
+    if "entries" not in selector:
+        return
+    entries = native["native_entries"]
+    if len(selector["entries"]) > len(entries):
+        fail("Initial executable declares more entries than the actual owned constructor emitted")
+    with reserved(budget, (len(entries) + 1) * 256):
+        budget.charge(work=len(entries))
+        actual = {entry["operation"]: entry for entry in entries}
+        for declaration in selector["entries"]:
+            if (type(declaration) is not dict or type(declaration.get("operation")) is not str
+                    or "entry" not in declaration or declaration["operation"] not in actual):
+                fail("Initial executable selector names a missing or repeated operation")
+            entry = actual.pop(declaration["operation"])
+            for key, requested in declaration.items():
+                budget.charge(work=1)
+                emitted = registered_tokenizer if key == "tokenizer" else entry.get(key)
+                if key not in entry or digest(requested) != digest(emitted):
+                    fail("Initial executable entry declaration differs from actual constructor output")
+
+
 def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximum_signed_bytes,
                                open_options, budget, phase_grants, model_registry=None, acquired_model=None):
     """Direct K01..K07 / E01..E09 authoring through existing owner mechanisms.
@@ -441,7 +475,6 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
     """
     _validate_scope(item, materializer, maximum_signed_bytes, open_options, phase_grants)
 
-    import json
     from ..knowledge_providers import AcquiredModelResolver, FileEvidenceResolver, KnowledgeProvider
     from .executable_providers import ExecutableNativeConstructor
     if type(evidence) is not FileEvidenceResolver:
@@ -452,34 +485,19 @@ def prepare_initial_owned_seed(item, evidence, materializer, *, resolver, maximu
         candidate = KnowledgeProvider(item.derivative, evidence, resolver=deepcopy(resolver),
             model_resolver=_initial_knowledge_resolver(model_registry)).construct(item, None, budget)
     else:
-        if (type(model_registry) is not AcquiredModelResolver or not isinstance(acquired_model, dict)
-                or not pin(acquired_model.get("revision"))):
+        if type(model_registry) is not AcquiredModelResolver:
             fail("An initial executable requires an exact independently acquired model registry revision")
-        acquired = model_registry(acquired_model, item, None, budget, include_registered_tokenizer=True)
-        if acquired["profile"] != item.derivative:
-            fail("Acquired seed topology and requested derivative differ")
-        path = Path(acquired["owned_model"]) / "manifest.json"
-        with open_regular(path) as stream:
-            before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= model_registry.maximum_manifest_bytes:
-                fail("The acquired model manifest exceeds its exact registry extent")
-            with reserved(budget, before.st_size + 1):
-                budget.charge(work=before.st_size)
-                raw = stream.read(before.st_size + 1)
-                if len(raw) != before.st_size or stamp(before) != stamp(os.fstat(stream.fileno())):
-                    fail("The registered acquired topology changed during direct authoring")
-                manifest = json.loads(raw)
-                if digest(manifest) != acquired["revision"]:
-                    fail("The independently acquired manifest changed before direct authoring")
-                spec = Architecture(**manifest["architecture"])
+        acquired = model_registry.initial_executable(_primary_selector(acquired_model), item, budget)
+        spec = Architecture.from_record(acquired["architecture"])
         native = ExecutableNativeConstructor(resolver=deepcopy(resolver), evidence_resolver=evidence)(
             item, SimpleNamespace(spec=spec), None, budget)
         tokenizer_revision = _initial_executable_tokenizer(native, acquired["registeredTokenizer"], spec.vocabulary, budget)
+        _verify_primary_declarations(native, acquired_model, acquired["registeredTokenizer"], budget)
         if "initialOwnedAcquisition" in native["data"]:
             fail("Initial acquisition lineage can only be bound by the exact private staging entry")
         native["data"]["initialOwnedAcquisition"] = {
             "profile": item.derivative, "modelRevision": acquired["revision"],
-            "selectorDigest": digest({"model": acquired["registryIdentity"], "revision": acquired["revision"]}),
+            "selectorDigest": digest(acquired_model),
             "tokenizerRevision": tokenizer_revision, "qualityAccepted": False,
             "primaryOperations": _initial_primary_operations(native),
         }
@@ -725,10 +743,10 @@ def iter_prepared_initial_owned_roster(plans, *, budget, phase_grants, retained=
                 expected = fields | {"model_registry"}
         if not isinstance(plan, dict) or set(plan) != expected or type(plan["evidence"]) is not FileEvidenceResolver:
             fail("The roster requires exact per-derivative recognized authoring, evidence and output plans")
-        if profile.startswith("E") and (type(plan["model_registry"]) is not AcquiredModelResolver or
-                                          not isinstance(plan["acquired_model"], dict) or
-                                          not pin(plan["acquired_model"].get("revision"))):
-            fail("Every initial executable needs its actual acquired owned registry revision")
+        if profile.startswith("E"):
+            if type(plan["model_registry"]) is not AcquiredModelResolver:
+                fail("Every initial executable needs its actual acquired owned registry revision")
+            _primary_selector(plan["acquired_model"])
         writer = plan["materializer"]
         item = plan["item"]
         _validate_scope(item, writer, plan["maximum_signed_bytes"], plan["open_options"], phase_grants)
@@ -745,7 +763,8 @@ def iter_prepared_initial_owned_roster(plans, *, budget, phase_grants, retained=
             plan = plans[profile]
             verified[profile] = _reopen_retained_initial_seed(item, retained[profile], target,
                     plan["maximum_signed_bytes"], plan["open_options"], budget,
-                    expected_model=plan["acquired_model"]["revision"] if profile.startswith("E") else None)
+                    expected_model=(plan["acquired_model"]["revision"], digest(plan["acquired_model"]))
+                    if profile.startswith("E") else None)
     for profile in order:
         budget.charge(work=1)
         if profile in verified:

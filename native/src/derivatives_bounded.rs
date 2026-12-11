@@ -376,6 +376,19 @@ pub fn describe_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'
         let mut section_out = p.object()?;
         put!(&mut p, &mut section_out, "id", p.string(section.id)?); put!(&mut p, &mut section_out, "title", p.string(section.title)?);
         put!(&mut p, &mut section_out, "loaded", p.scalar(Value::Bool(loaded))?);
+        if loaded && id=="K01" && section.id=="atlas" {
+            if let Some(panel)=snapshot["privateClinicalDraft"]["panel"].as_str() {
+                let actual=view.object(panel,&mut p)?;
+                if actual["type"]!="character:unaccepted-native-clinical-panel" || body(actual)["canonical"]!=false ||
+                    body(actual)["source"]["revision"]!=snapshot["privateClinicalDraft"]["parent"] {
+                    return Err("E_INTEGRITY: private clinical atlas locator and actual signed pair disagree".into());
+                }
+                // A presentation for the clinical slot, not a second singleton
+                // or a substitute for missing accepted content.
+                let private=card(&view,panel,"character.clinical","private-clinical-pair",&mut p,0)?;
+                p.put(&mut section_out,"privateClinicalPanel",private)?;
+            }
+        }
         p.put(&mut section_out, "cards", cards)?; p.push(&mut sections, section_out)?;
     }
     let complete = missing.as_array().is_some_and(|a| a.is_empty());
@@ -765,7 +778,11 @@ pub fn select_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'_>
             p.drop_value(ids)?;
         }
     }
-    let (role, medium) = selection_kind.unwrap_or(("selected.native", "native"));
+    let (role, medium) = selection_kind.unwrap_or_else(||match object["type"].as_str(){
+        Some("character:unaccepted-native-clinical-view")=>("private.clinical.view","illustration"),
+        Some("character:unaccepted-native-clinical-panel")=>("private.clinical.panel","private-clinical-pair"),
+        _=>("selected.native", "native"),
+    });
     let content = card(&view, id, role, medium, &mut p, 0)?;
     let mut related = p.array()?;
     {
@@ -851,6 +868,18 @@ pub fn select_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'_>
     let mut context = p.object()?; p.put_copy(&mut context, "native", body(object))?;
     p.put_copy(&mut context, "relations", &content["relations"])?;
     for key in ["requirements", "dependencies", "variation", "interaction", "verification", "evidence"] { p.put_copy(&mut context, key, &body(object)[key])?; }
+    if role == "theme.systems" {
+        // Keep the selected object's independent authority intact. Expose
+        // resolved rules and their attribution beside it, not in its payload.
+        let resolved = view.resolved.as_ref().unwrap_or(&snapshot["resolvedTheme"]);
+        if resolved["state"] == "resolved" {
+            let mut scope = p.object()?;
+            for key in ["pin", "version", "rules", "origins", "requiredVerification"] {
+                p.put_copy(&mut scope, key, &resolved[key])?;
+            }
+            p.put(&mut context, "resolvedTheme", scope)?;
+        }
+    }
     let mut out = p.object()?;
     for (field, value) in [("selection", selection), ("content", content), ("related", related), ("featureRecord", feature_record),
         ("correspondence", correspondence), ("featureRelations", feature_relations), ("featureMatches", feature_matches), ("context", context)] { p.put(&mut out, field, value)?; }

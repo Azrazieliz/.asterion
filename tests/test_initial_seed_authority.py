@@ -62,6 +62,30 @@ class InitialSeedAuthorityTests(unittest.TestCase):
             self.assertEqual(budget.reservations, 0)
             self.assertIsNone(_initial_knowledge_resolver(None))
 
+            # A primary E closure is not a Knowledge clip. Its constructor
+            # generates the entries; a registry selector is not a mock one.
+            from asterion.owned.initial_seed import _primary_selector, _verify_primary_declarations
+            primary = {"model": "voice", "revision": revision}
+            owner = SimpleNamespace(derivative="E06", grant="direct-primary")
+            source = registry.initial_executable(_primary_selector(primary), owner, budget)
+            self.assertEqual(source["architecture"], manifest["architecture"])
+            self.assertEqual(source["revision"], revision)
+            self.assertEqual(calls[-1], ("direct-primary", "knowledge-owned-intelligence"))
+            with self.assertRaises(OwnedFault):
+                select(primary, item, None, budget)
+            with self.assertRaises(OwnedFault):
+                registry.initial_executable(primary, SimpleNamespace(derivative="E01", grant="wrong"), budget)
+            with self.assertRaises(OwnedFault):
+                _primary_selector({**primary, "owned_model": directory})
+            native = {"native_entries": [{"entry": "tensor.program", "operation": "speech", "root": "voice"}]}
+            _verify_primary_declarations(native, primary, None, budget)
+            _verify_primary_declarations(native, {**primary, "entries": native["native_entries"]}, None, budget)
+            for declared in (entries, [{"operation": "speech", "entry": "wrong"}],
+                             [{"operation": "speech", "entry": "tensor.program", "root": "foreign"}]):
+                with self.assertRaises(OwnedFault):
+                    _verify_primary_declarations(native, {**primary, "entries": declared}, None, budget)
+            self.assertEqual(budget.reservations, 0)
+
     def test_primary_operations_are_distinct_lowered_routes(self):
         from asterion.owned.initial_seed import _initial_primary_operations
         entries = [{"operation": "model.second"}, {"operation": "model.first"}]

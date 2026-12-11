@@ -109,8 +109,15 @@ impl NativeSession{
         if info["sha256"]!=row["sha256"]||info["mime"]!="image/png"||info["construction"]!=scope.construction||
             !self.artifacts.contains_key(id){return Err("E_INTEGRITY: actual signed planar frame resource".into());}
         self.retained_output_right(id,&info,"local")?;self.check_output_retention(&info["consumption"],"local",cancel)?;
+        self.retained_journal_preview(id,&info,frame,[scope.width,scope.height],edge,b)
+    }
+    // Callers bind the actual journal row to its construction, digest and
+    // local read right first. The same bounded PNG reader serves both
+    // planar and spatial inspection; never redraw a scene to fill a gap.
+    pub(super) fn retained_journal_preview(&self,id:&str,info:&Value,frame:usize,[width,height]:[usize;2],edge:usize,b:&mut Budget<'_>)->Result<Value>{
+        if width==0||height==0||!(1..=256).contains(&edge){return Err("E_RANGE: retained journal preview".into());}
         let size=info["size"].as_u64().filter(|n|*n>0).ok_or("E_INTEGRITY: actual frame byte extent")?;
-        let pixels=scope.width.checked_mul(scope.height).ok_or("E_LIMIT: actual frame extent")? as u64;
+        let pixels=width.checked_mul(height).ok_or("E_LIMIT: actual frame extent")? as u64;
         let reserve=pixels.checked_mul(20).and_then(|n|n.checked_add(size)).and_then(|n|n.checked_add(256*256*96+65536))
             .filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: exact retained frame presentation")?;
         let _memory=self.reserve_external(reserve)?;
@@ -118,20 +125,28 @@ impl NativeSession{
         b.charge(pixels.checked_mul(256).and_then(|n|size.checked_mul(4).and_then(|bytes|n.checked_add(bytes))).ok_or("E_LIMIT: actual PNG decode work")?,0)?;
         b.check()?;
         let mut reader=image::ImageReader::with_format(std::io::Cursor::new(raw),image::ImageFormat::Png);
-        let mut limits=image::Limits::default();limits.max_image_width=Some(u32::try_from(scope.width)?);
-        limits.max_image_height=Some(u32::try_from(scope.height)?);limits.max_alloc=Some(pixels*16+65536);reader.limits(limits);
+        let mut limits=image::Limits::default();limits.max_image_width=Some(u32::try_from(width)?);
+        limits.max_image_height=Some(u32::try_from(height)?);limits.max_alloc=Some(pixels*16+65536);reader.limits(limits);
         let decoded=reader.decode()?.into_rgba8();b.check()?;
-        if decoded.width()!=scope.width as u32||decoded.height()!=scope.height as u32{return Err("E_INTEGRITY: retained frame extent changed".into());}
-        let largest=scope.width.max(scope.height);
-        let w=scope.width.checked_mul(edge.min(largest)).ok_or("E_LIMIT: frame preview")?.div_ceil(largest).max(1);
-        let h=scope.height.checked_mul(edge.min(largest)).ok_or("E_LIMIT: frame preview")?.div_ceil(largest).max(1);
+        // A vector journal binds both the PNG and the source renderer's
+        // raw straight RGBA pixels. Hash decoded bytes before downsampling.
+        use sha2::{Digest as _,Sha256};
+        let mut digest=Sha256::new();
+        for block in decoded.as_raw().chunks(16384){
+            b.charge((block.len()as u64)*2,0)?;b.check()?;digest.update(block);
+        }
+        if decoded.width()!=width as u32||decoded.height()!=height as u32{return Err("E_INTEGRITY: retained frame extent changed".into());}
+        let largest=width.max(height);
+        let w=width.checked_mul(edge.min(largest)).ok_or("E_LIMIT: frame preview")?.div_ceil(largest).max(1);
+        let h=height.checked_mul(edge.min(largest)).ok_or("E_LIMIT: frame preview")?.div_ceil(largest).max(1);
         let mut rgba=Vec::new();rgba.try_reserve_exact(w*h)?;
         for y in 0..h{b.charge(w as u64,0)?;for x in 0..w{
-            let px=decoded.get_pixel((x*scope.width/w)as u32,(y*scope.height/h)as u32).0;
+            let px=decoded.get_pixel((x*width/w)as u32,(y*height/h)as u32).0;
             rgba.push((u32::from(px[3])<<24)|(u32::from(px[0])<<16)|(u32::from(px[1])<<8)|u32::from(px[2]));
         }}
-        Ok(json!({"frame":frame,"width":w,"height":h,"sourceExtent":[scope.width,scope.height],"argb":rgba,
-            "projection":"actual-retained-window-png","frameSha256":info["sha256"],"conventionalExport":false}))
+        Ok(json!({"frame":frame,"width":w,"height":h,"sourceExtent":[width,height],"argb":rgba,
+            "projection":"actual-retained-window-png","frameSha256":info["sha256"],
+            "decodedRgbaSha256":format!("{:x}",digest.finalize()),"conventionalExport":false}))
     }
     pub(super) fn capture_planar_presentation(&self,selection:&Value,request:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let edit=&selection["edit"];let scope=self.long_planar_scope(operative::field(selection,"source")?,b,cancel)?;
@@ -247,7 +262,10 @@ impl NativeSession{
         let source=json!({"namespace":base["namespace"],"revision":base["revision"],"object":scope.construction});
         let edit=json!({"schema":"asterion.animation-correction/1","source":source,"firstFrame":first,"lastFrameExclusive":end,
             "region":{"shape":[scope.height,scope.width],"values":mask},"kinematicTargets":targets});
+        // Persist only the completed stage already authenticated against
+        // this exact source by retained_animation_task_inputs above.
         let provenance=json!({"schema":"asterion.retained-planar-animation-correction/1","source":id,"construction":scope.construction,
+            "sourceTask":{"task":q["sourceTask"]["task"],"stage":q["sourceTask"]["stage"],"checkpoint":q["sourceTask"]["checkpoint"]},
             "resource":scope.resource,"firstFrame":first,"lastFrameExclusive":end,"rect":rect,"edit":edit,"canonicalPublication":false});
         let mut inputs=original;inputs["instruction"]=json!(instruction);inputs["nativeAnimationCorrection"]=edit;
         let request=json!({"operation":"start","namespace":base["namespace"],"revision":base["revision"],"object":choice["object"],

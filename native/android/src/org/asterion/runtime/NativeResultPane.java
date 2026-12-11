@@ -58,7 +58,44 @@ final class NativeResultPane {
     private final ArrayList<Slot> slots=new ArrayList<>();
     private Slot playing;
     private CheckBox linked;
-    private boolean compareVisible=false;
+    private boolean compareVisible=false,exactAnimationPair=false;
+    private Button nativeFrames;
+    private NativeAnimationTimeline timeline;
+    private void refreshNativeFrames(){
+        if(nativeFrames==null)return;
+        int count=compareVisible?2:1;
+        boolean available=slots.size()>=count;
+        for(int i=0;available&&i<count;i++){
+            Slot slot=slots.get(i);
+            available=slot.presentation!=null&&slot.presentation.optJSONObject("retainedAnimation")!=null&&
+                !slot.currentHandle.optBoolean("hostView")&&!slot.currentHandle.optBoolean("outputView");
+        }
+        nativeFrames.setText(compareVisible?"Compare synchronized native frames":"Inspect native frames");
+        nativeFrames.setVisibility(available?View.VISIBLE:View.GONE);
+    }
+    private void openNativeFrames(){
+        if(!open)return;
+        try{
+            NativeAnimationTimeline.Source[] sources=new NativeAnimationTimeline.Source[compareVisible?2:1];
+            for(int i=0;i<sources.length;i++){
+                Slot slot=slots.get(i);
+                if(slot.currentHandle.optBoolean("hostView")||slot.currentHandle.optBoolean("outputView"))
+                    throw new IOException("Open the local Animation producer for source frame inspection.");
+                slot.pause();
+                sources[i]=new NativeAnimationTimeline.Source(slot.presentation);
+            }
+            if(exactAnimationPair){
+                JSONObject receipt=currentOutput.getJSONObject("correction");
+                if(!sources[0].object.equals(receipt.opt("source"))||!sources[0].construction.equals(receipt.opt("construction"))||
+                   !sources[0].resource.equals(receipt.opt("resource"))||
+                   (sources.length==2&&!sources[1].construction.equals(currentOutput.opt("construction"))))
+                    throw new IOException("The retained original or corrected construction changed.");
+            }
+            if(timeline!=null)timeline.close();
+            timeline=new NativeAnimationTimeline(context,file,worker,sources);
+            timeline.open();
+        }catch(Exception error){failure.report(error);}
+    }
 
     NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,PackageView.InputPicker inputPicker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText,
                      java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection,java.util.function.Consumer<JSONObject> openAudioForm,java.util.function.Consumer<JSONObject> openPromotion,java.util.function.Consumer<JSONObject> observeRetainedAudio){
@@ -144,6 +181,51 @@ final class NativeResultPane {
             if(candidate.equals(actual)){if(b>=0)return null;b=i;}
         }
         return a>=0&&b>=0?new int[]{a,b}:null;
+    }
+    static boolean matchesAnimationBaseline(JSONObject current,JSONObject previous)throws Exception{
+        JSONObject receipt=current.getJSONObject("correction"),expected=receipt.getJSONObject("sourceTask");
+        JSONObject actual=previous.getJSONObject("taskCheckpoint");
+        JSONObject source=receipt.getJSONObject("edit").getJSONObject("source");
+        if(!Boolean.TRUE.equals(actual.opt("recoveredActualBytes"))||!Boolean.FALSE.equals(actual.opt("newExecution"))||
+           !Boolean.FALSE.equals(receipt.opt("canonicalPublication"))||!source.getString("object").equals(receipt.opt("construction"))||
+           !receipt.getString("construction").equals(previous.opt("construction"))||
+           !source.getString("revision").equals(previous.opt("revision"))||!source.getString("namespace").equals(previous.opt("namespace")))
+            return false;
+        for(String field:new String[]{"task","stage","checkpoint"})if(!expected.get(field).equals(actual.opt(field)))return false;
+        JSONArray outputs=previous.getJSONArray("outputs");
+        int found=0;
+        for(int i=0;i<outputs.length();i++){
+            JSONObject row=outputs.getJSONObject(i);
+            if(receipt.getString("source").equals(row.opt("object"))&&!row.optBoolean("hostView")&&!row.optBoolean("outputView")&&
+               source.getString("namespace").equals(row.opt("namespace"))&&source.getString("revision").equals(row.opt("revision")))found++;
+        }
+        return found==1;
+    }
+    private void offerAnimationBaseline(LinearLayout form,JSONObject current)throws Exception{
+        JSONObject receipt=current.optJSONObject("correction");
+        if(receipt==null||receipt.optBoolean("canonicalPublication",true)||receipt.optJSONObject("sourceTask")==null||
+           !Arrays.asList("asterion.retained-planar-animation-correction/1","asterion.retained-spatial-animation-correction/1").contains(receipt.optString("schema")))return;
+        JSONObject source=receipt.getJSONObject("edit").getJSONObject("source");
+        JSONObject witness=receipt.getJSONObject("sourceTask");
+        if(!source.getString("namespace").equals(current.opt("namespace"))||!source.getString("revision").equals(current.opt("revision"))||
+           !source.getString("object").equals(receipt.opt("construction"))||current.getJSONArray("outputs").length()!=1)return;
+        JSONObject candidate=current.getJSONArray("outputs").getJSONObject(0);
+        if(candidate.optBoolean("hostView")||candidate.optBoolean("outputView"))return;
+        Button reopen=new Button(context);reopen.setAllCaps(false);reopen.setText("Reopen exact original and compare");
+        form.addView(reopen);
+        reopen.setOnClickListener(v->{
+            if(!open)return;
+            reopen.setEnabled(false);if(playing!=null)playing.pause();
+            worker.execute(()->{try{
+                JSONObject q=pin(source,"derivativeTask").put("operation","result")
+                    .put("task",witness.getString("task")).put("stage",witness.getLong("stage"));
+                JSONObject previous=new JSONObject(file.request(q.toString()));
+                if(!matchesAnimationBaseline(current,previous))
+                    throw new IOException("The recovered original differs from the correction checkpoint.");
+                JSONObject pair=new JSONObject().put("previousResult",previous).put("currentResult",current);
+                ui.post(()->{if(open){close();openCorrection.accept(pair);}});
+            }catch(Exception e){ui.post(()->{if(open){reopen.setEnabled(true);failure.report(e);}});}});
+        });
     }
     static boolean rasterRestoration(JSONObject correction){
         if(correction==null||correction.optBoolean("canonicalPublication",true))return false;
@@ -367,6 +449,8 @@ final class NativeResultPane {
         ScrollView scroll=new ScrollView(context);scroll.addView(form);
         for(JSONObject request:sceneSaves.values())form.addView(action("Save editable scene",()->openSceneSave.accept(request)));
         final int[] correctedPair=animationCorrectionPair(previous,current,objects);
+        exactAnimationPair=correctedPair!=null;
+        if(previous==null)offerAnimationBaseline(form,current);
         if(correctedPair==null)prepareRestorationPair(output,previous,current);
         if(restorationRaw!=null){
             restorationStatus=new TextView(context);
@@ -381,10 +465,12 @@ final class NativeResultPane {
                 correctedPair!=null?correctedPair[0]:restorationRawIndex>=0?restorationRawIndex:0);
             if(correctedPair!=null)first.selection.setEnabled(false);
             slots.add(first);form.addView(first.root);
+            nativeFrames=action("Inspect native frames",this::openNativeFrames);
+            nativeFrames.setVisibility(View.GONE);
             if(objects.size()>1){
                 LinearLayout secondary=new LinearLayout(context);secondary.setOrientation(1);
                 CheckBox compare=new CheckBox(context);compare.setText(correctedPair==null?"Compare another retained result":"Compare exact corrected animation");form.addView(compare);
-                linked=new CheckBox(context);linked.setText("Link elapsed time · listen to one result at a time");linked.setVisibility(View.GONE);form.addView(linked);form.addView(secondary);
+                linked=new CheckBox(context);linked.setText("Link player time in milliseconds · one audio result at a time");linked.setVisibility(View.GONE);form.addView(linked);form.addView(secondary);
                 compare.setOnCheckedChangeListener((b,checked)->{
                     compareVisible=checked;
                     if(checked){if(secondary.getChildCount()==0){
@@ -394,11 +480,14 @@ final class NativeResultPane {
                         Slot second=new Slot(correctedPair==null?"Result B":"Corrected animation",initial);
                         if(correctedPair!=null)second.selection.setEnabled(false);
                         slots.add(second);secondary.addView(second.root);}
-                        secondary.setVisibility(View.VISIBLE);linked.setVisibility(View.VISIBLE);if(correctedPair!=null)linked.setChecked(true);}
+                        secondary.setVisibility(View.VISIBLE);linked.setVisibility(View.VISIBLE);}
                     else{if(slots.size()>1)slots.get(1).pause();secondary.setVisibility(View.GONE);linked.setVisibility(View.GONE);linked.setChecked(false);}
+                    refreshNativeFrames();
                 });
                 linked.setOnCheckedChangeListener((b,checked)->{if(checked&&slots.size()>1)syncPeer(playing==null?first:playing,()->{});});
+                if(correctedPair!=null)compare.setChecked(true);
             }
+            form.addView(nativeFrames);refreshNativeFrames();
         }
         JSONArray candidates=current.optJSONArray("methodologyCandidates");
         if(candidates!=null&&candidates.length()>0){
@@ -564,6 +653,7 @@ final class NativeResultPane {
     void close(){
         if(!open)return;
         open=false;
+        if(timeline!=null){timeline.close();timeline=null;}
         for(Slot slot:slots){slot.closePixelDialog();slot.pause();slot.clearFrame();}
         if(dialog!=null&&dialog.isShowing())dialog.dismiss();
         dismissed.run();
@@ -827,7 +917,9 @@ final class NativeResultPane {
         }
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
+            if(timeline!=null){timeline.close();timeline=null;}
             closePixelDialog();pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
+            refreshNativeFrames();
             pickCoordinates.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");pickedMaterial.setVisibility(View.GONE);orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             enlarge.setVisibility(View.GONE);
@@ -847,15 +939,17 @@ final class NativeResultPane {
                     try{structuralOffer=new JSONObject(file.request(pin(handle,"nativeStructuralCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
                     catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
                 }
-                JSONObject animationOffer=null;
-                if(!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")&&!info.optBoolean("mesh")&&("animation".equals(info.optString("medium"))||info.optBoolean("image"))){
+                JSONObject animationOffer=null,nativeSequence=info.optJSONObject("retainedAnimation");
+                if(!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")&&!info.optBoolean("mesh")&&
+                    (nativeSequence!=null?!nativeSequence.optBoolean("spatial"):"animation".equals(info.optString("medium"))||info.optBoolean("image"))){
                     try{JSONObject q=pin(handle,"nativeRetainedAnimationCorrection").put("operation","prepare").put("object",handle.getString("object"));
                         JSONObject sourceTask=exactCheckpoint(handle);if(sourceTask!=null)q.put("sourceTask",sourceTask);
                         animationOffer=new JSONObject(file.request(q.toString()));}
                     catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
                 }
                 JSONObject spatialOffer=null;
-                if(!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")&&"animation".equals(info.optString("medium"))){
+                if(!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")&&
+                   (nativeSequence!=null?nativeSequence.optBoolean("spatial"):"animation".equals(info.optString("medium")))){
                     try{
                         JSONObject q=pin(handle,"nativeRetainedSpatialAnimationCorrection").put("operation","prepare").put("object",handle.getString("object"));
                         JSONObject sourceTask=exactCheckpoint(handle);if(sourceTask!=null)q.put("sourceTask",sourceTask);
@@ -877,6 +971,7 @@ final class NativeResultPane {
                     spatialCorrection=spatialAvailable;spatialEdit.setVisibility(spatialAvailable!=null&&spatialAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     recognitionReview.setVisibility(!handle.optBoolean("hostView")&&!handle.optBoolean("outputView")&&("identification".equals(info.optString("medium"))||currentOutput.optJSONObject("reinspection")!=null)?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
+                    refreshNativeFrames();
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native")+(unavailableCorrection==null?"":"\nCorrection unavailable: "+unavailableCorrection));
                     if(audible){audioHandle=handle;mixDuration=duration;audioSource.setText("Complete retained audio");mix.setEnabled(false);audioTools.setVisibility(View.VISIBLE);view.setVisibility(View.GONE);}

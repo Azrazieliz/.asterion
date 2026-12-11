@@ -52,6 +52,33 @@ def matching_functions(functions, prefix="methodology.roles"):
         "actual-native-role-cost-incidence"))
 
 
+def distinct_slot_pools(functions):
+    """Compile feasibility for an explicitly distinct local selector only.
+
+    An early wildcard must not steal a later fixed leaf or the last distinct
+    representative of several overlapping branches. For k remaining slots,
+    a pool with more than k available leaves cannot obstruct a completion:
+    after this draw and the other k-1 slots it still has a free member.
+    Only tight pools need the actual augmenting-path match. No prior candidate
+    contributes to 'used', and we never resample after a construction failure.
+    """
+    prefix = "methodology.selection"
+    matching_functions(functions, prefix)
+    available = lambda pool: Filter(pool, {"op": "not", "value": Q("in", V("leaf"), V("used"))}, "leaf")
+    costs = Map(V("tight"), Map(V("domain"),
+        T(Q("in", V("leaf"), V("pool")), C(0), C(None)), "leaf"), "pool")
+    feasibility = lambda matrix: G(Call(prefix + ".feasibility", matrix, Len(V("domain"))), "/feasible")
+    without = Map(V("costs"), Map(V("row"),
+        T(Q("eq", At(V("domain"), V("index")), V("choice")), C(None), V("item"))), "row")
+    functions[prefix + ".eligible"] = {"parameters": ["current", "suffix", "used"], "body": L([
+        ("remaining", Map(V("suffix"), available(G(V("later"), "/pool")), "later")),
+        ("tight", Filter(V("remaining"), Q("le", Len(V("item")), Len(V("suffix"))))),
+        ("domain", {"op": "unique", "value": Fold(V("tight"), C([]), Concat(V("acc"), V("item")))}),
+        ("costs", costs)],
+        T(feasibility(V("costs")), Filter(available(V("current")),
+            Either({"op": "not", "value": Q("in", V("choice"), V("domain"))}, feasibility(without)), "choice"), C([])))}
+
+
 def assignment_functions(functions, prefix="methodology.roles"):
     """Partition exact compatible assignments without inventing penalty edges.
 

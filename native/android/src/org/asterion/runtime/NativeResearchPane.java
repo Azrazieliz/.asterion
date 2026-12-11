@@ -501,8 +501,12 @@ final class NativeResearchPane implements AutoCloseable {
             for(int i=0;i<matches.length();i++){JSONObject match=matches.getJSONObject(i);if(!portraitMatchInScope(objective,match))continue;
                 labels.add("Existing "+match.getString("canonicalId")+" · "+match.optString("canonicalName"));
                 choices.add(new JSONObject().put("mode","existing").put("canonicalId",match.getString("canonicalId")));}
-            labels.add(matches.length()>0?"New Character, distinct from existing name matches":"New Character");
-            choices.add(new JSONObject().put("mode","new").put("distinctFromMatches",matches.length()>0));
+            boolean overlapping=!candidate.isNull("rosterNameOverlap");
+            String fresh=matches.length()>0?"New Character, distinct from existing name matches":"New Character";
+            labels.add(overlapping?fresh+" · separate from other same-name roster candidates":fresh);
+            JSONObject create=new JSONObject().put("mode","new").put("distinctFromMatches",matches.length()>0);
+            if(overlapping)create.put("distinctRoster",candidate.getString("rosterNameOverlap"));
+            choices.add(create);
             choose("Select exact identity",labels,index->{try{
                 JSONObject choice=choices.get(index);JSONObject witness=obj(portrait,"nativeIdentityWitness");JSONObject source=obj(portrait,"source");
                 boolean seen=portrait!=null&&source.optString("sha256").equals(viewedHash)&&portrait.optString("receipt").equals(viewedReceipt);
@@ -517,7 +521,7 @@ final class NativeResearchPane implements AutoCloseable {
                 if(seen)choice.put("portraitInspection",new JSONObject().put("state","owner-attested-original-preview")
                     .put("sha256",source.getString("sha256")).put("receipt",portrait.get("receipt")).put("resource",source.getJSONObject("resource")));
                 if(!compatible){choice.put("acknowledgeUnverifiedPortrait",true);
-                    confirm("Unresolved visual evidence","This original is not independently verified for the chosen identity, or was not available to inspect. Inclusion does not verify it.",()->select(candidate,"include",choice));}
+                    confirm("Unresolved visual evidence",candidate.optString("name")+" · "+labels.get(index)+"\nThis original is not independently verified for the chosen identity, or was not available to inspect. Inclusion does not verify it.",()->select(candidate,"include",choice));}
                 else confirm("Include reviewed Character",candidate.optString("name")+" · "+labels.get(index),()->select(candidate,"include",choice));
             }catch(Exception e){error(e);}});
         }catch(Exception e){error(e);}

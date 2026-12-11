@@ -1115,6 +1115,72 @@ class PortableKnowledgeTests(unittest.TestCase):
             self.assertAlmostEqual(row["derivative"]["value"], row["expected"]["derivative"][0], places=8)
             self.assertEqual(row["value"]["gradient"], [0.0])
 
+    def test_frozen_local_draw_reserves_later_singletons_and_excludes_noncanonical_material(self):
+        from asterion.knowledge_providers import compile_selection
+        entries = {name: {"name": name, "fragment": {"local": name}, "canonical": name != "variant"}
+                   for name in ("A", "B", "C", "excluded", "variant")}
+        method = {"taxonomy": {"roots": ["branch"], "nodes": {
+            "branch": {"name": "All", "leaves": list(entries)}}, "entries": entries,
+            "aliases": [{"name": "Narrow", "targets": ["A", "B"]}]},
+            "selectionPolicy": {"excludedLeaves": ["excluded"], "maximumTerms": 3,
+                                "distinctWithinCandidate": True}}
+        program = compile_selection(method)
+        inputs = {"selections": [{"kind": "wildcard"}, {"kind": "constrained", "value": "Narrow"},
+                                 {"kind": "fixed", "value": "A"}], "count": 2, "seed": 71}
+        outputs = ["state", "candidates", "seed", "replacementAcrossCandidates",
+                   "taxonomyUnchanged", "producedArtwork", "selections"]
+        selected = self.invoke(program, inputs, outputs)
+        self.assertEqual(selected["state"], "bound-selection")
+        self.assertEqual(selected["selections"][0]["pool"], ["A", "B", "C"])
+        for candidate in selected["candidates"]:
+            self.assertEqual([x["identity"] for x in candidate["bindings"]], ["C", "B", "A"])
+            self.assertEqual(candidate["bindings"][0]["selection"]["eligiblePool"], ["C"])
+            self.assertTrue(candidate["frozen"])
+        for value in ("A", "excluded", "variant"):
+            inputs["selections"][0] = {"kind": "fixed", "value": value}
+            conflict = self.invoke(program, inputs, outputs)
+            self.assertEqual(conflict["state"], "clarification-required")
+            self.assertEqual(conflict["candidates"], [])
+
+    def test_broad_specialist_local_floors_clusters_and_cross_sheet_reflection(self):
+        from asterion.knowledge_methodology_phase_one import ROLES
+        descriptors = {key: {"path": "/shape/" + key, "metric": "categorical"} for key in ROLES}
+        descriptors["chassis"].update(metric="normalized-l2", scale=1., minimumDifference=0.25,
+                                       mirrorPermutation=[2, 3, 0, 1], negatedCoordinates=[0, 2])
+        method = {"selectionPolicy": {"phaseOnePopulation": 15},
+                  "differentiation": {"minimumDistance": 0.1, "descriptors": descriptors}}
+        def body(i):
+            return {**{key: [key, i] for key in ROLES}, "chassis": [i + 1., 1., i + 2., 2.],
+                    "pairInteractions": [[pair, i] for pair in ("AB", "AC", "BC")]}
+        rows = [{"native": {"shape": body(i)}, "validation": {"valid": True},
+                 "bindings": [{"identity": role} for role in "ABC"],
+                 "integrationEvidence": {"valid": True, "effects": [{"concept": role} for role in "ABC"]}}
+                for i in range(15)]
+        program = compile_methodology_population(method)
+        def run():
+            return self.invoke(program, {"candidates": rows, "requested": 15},
+                ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"])
+        result = run()
+        self.assertEqual(result["state"], "native-predicates-satisfied")
+        self.assertFalse(result["accepted"])
+        self.assertEqual(sum(pair["phaseOne"]["withinSheet"] for pair in result["pairs"]), 30)
+        self.assertEqual([x["count"] for x in result["dimensions"][-3:]], [10, 10, 10])
+        # Cosmetic/other variation cannot compensate for only two changed
+        # central systems. A second sheet repeats one dominant strategy.
+        for key in ("shoulders", "torso", "waist", "hips"):
+            rows[1]["native"]["shape"][key] = body(0)[key]
+        for i in (5, 6, 7):
+            rows[i]["native"]["shape"]["dominantStrategy"] = ["same", 1]
+        rows[10]["native"]["shape"]["chassis"] = [-2., 2., -1., 1.]
+        rows[12]["native"]["shape"]["pairInteractions"] = [["AB", 12]]
+        result = run()
+        self.assertEqual(result["state"], "incomplete")
+        failures = result["failures"]
+        self.assertTrue(any(f.get("pair") == [0, 1] and f["code"] == "phase-one-sheet-divergence" for f in failures))
+        self.assertTrue(any(f.get("pair") == [0, 10] and f["code"] == "phase-one-severe-reuse" for f in failures))
+        self.assertTrue(any(f["code"] == "unobserved-phase-one-matrix" for f in failures))
+        self.assertEqual({f["candidate"] for f in failures if f["code"] == "phase-one-strategy-cluster"}, {5, 6, 7})
+
     def test_population_pairwise_difference_does_not_replace_whole_population_coverage(self):
         method = {"differentiation": {"minimumDistance": 0.1, "descriptors": {
             "torso": {"path": "/torso", "metric": "categorical", "weight": 1.0, "minimumDistinct": 3},

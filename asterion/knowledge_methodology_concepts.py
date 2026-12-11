@@ -26,7 +26,7 @@ def compile_concept_materialization(methodology, profile_id, operations):
     """
     entries = keyed(methodology["taxonomy"]["entries"])
     functions = {}
-    dispatch = R(available=C(False), binding=V("binding"), contributions=C([]),
+    unavailable = R(available=C(False), binding=V("binding"), contributions=C([]),
         unavailable=C("unknown-canonical-methodology-leaf"))
     for identity, entry in reversed(sorted(entries.items())):
         chain = R(available=C(True), fragment=C(entry["fragment"]), contributions=C([]), unavailable=C(None))
@@ -76,7 +76,22 @@ def compile_concept_materialization(methodology, profile_id, operations):
             "selected-canonical-leaf-must-be-the-current-owned-entry")
         function = "methodology.leaf/" + identity
         functions[function] = {"parameters": ["binding", "state"], "body": body}
-        dispatch = T(Q("eq", G(V("binding"), "/identity"), C(identity)), Call(function, V("binding"), V("state")), dispatch)
+    # K02 must service the entire local registry. A linear if/else spine makes
+    # later leaves unreachable at the VM depth limit even for a single draw.
+    # Compile a balanced tree of static owned calls. Never derive a function
+    # name from a caller string; preserve exact native-entry checks above.
+    ordered = sorted(entries)
+    def branch(start, stop):
+        if start == stop:
+            return unavailable
+        if start + 1 == stop:
+            return Call("methodology.leaf/" + ordered[start], V("binding"), V("state"))
+        middle = (start + stop) // 2
+        return T(Q("lt", V("ordinal"), C(middle)), branch(start, middle), branch(middle, stop))
+    dispatch = L([("identity", G(V("binding"), "/identity"))],
+        T(Q("in", V("identity"), C(ordered)),
+            L([("ordinal", At(C({identity: i for i, identity in enumerate(ordered)}), V("identity")))],
+                branch(0, len(ordered))), unavailable))
     literal = R(available=Q("ne", G(V("binding"), "/native", C(None)), C(None)), binding=V("binding"),
         contributions=List(R(kind=C("temporary-literal"), fragment=G(V("binding"), "/native", C(None)),
             evidence=G(V("binding"), "/literalEvidence", C(None)), receipt=G(V("binding"), "/literalReceipt", C(None)), canonicalAdmission=C(False))),

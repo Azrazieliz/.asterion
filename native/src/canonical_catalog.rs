@@ -1192,6 +1192,51 @@ fn prepare(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,budge
     let result=json!({"interpretations":interpretations,"complete":true,"contextId":context_id,"revision":q["revision"]});budget.output(&result)?;Ok(result)
 }
 
+// Native research rechecks one selected Series, not the entire CH catalog.
+// The caller supplies the taxonomy from this reader's signed profile. Open
+// its canonical index once and cross-check each selected leaf against the
+// independent signed semantic tree. No alias, latest-version or scan fallback.
+pub(crate) fn checked_research_characters(reader:&Reader,taxonomy:&Value,ids:&BTreeSet<String>,
+    lease:&operative::leases::Lease,now:u64,b:&mut Budget<'_>)->Result<BTreeMap<String,(String,String)>>{
+    let manifest=&reader.manifest().manifest;
+    let namespace=manifest.namespace;
+    lease.check(&namespace.to_string(),&reader.revision().to_string(),"query",now)?;
+    if manifest.profile!=Some(Profile::Knowledge(7))||reader.authority()!=AuthorityState::Authorized||
+        ids.is_empty()||ids.len()>4096||ids.iter().any(|id|id.is_empty()||id.len()>128){
+        return Err("E_AUTHORITY: exact bounded K07 research selection required".into());
+    }
+    require_mutable_native_view(taxonomy)?;
+    let memory=b.limits.memory_bytes;
+    let extent=u64::try_from(ids.len())?.checked_mul(1024).ok_or("E_LIMIT: reviewed Character bindings")?;
+    let available=memory.checked_sub(extent).filter(|n|*n>=262144)
+        .ok_or("E_RESOURCE_EXHAUSTED: reviewed Character bindings")?;
+    for _ in ids{b.branch()?;}
+    b.charge(extent.div_ceil(16)+1,0)?;
+    let maximum=usize::try_from(b.limits.work.saturating_sub(b.work))?;
+    let cancel=b.cancellation();
+    let store=reader.checked(|reference|{
+        b.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
+        Ok(available/4)
+    },cancel);
+    reader.verify_semantic_index("objects",&store,maximum,usize::try_from(available/4)?,cancel)?;
+    let objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};
+    let catalog=Catalog::load(&store,&taxonomy["canonicalIndex"])?;
+    let definition=&catalog.namespace("CH",true)?.definition;
+    let mut bindings=BTreeMap::new();
+    for identity in ids{
+        let reference=Reference{canonical_namespace:"CH".into(),canonical_id:identity.clone()};
+        let(hash,row)=catalog.entry(&store,&reference)?.ok_or("E_REBASE_REQUIRED: reviewed CH absent at current K07")?;
+        validate_record(definition,&row,namespace)?;
+        let object=SemanticId::from_str(operative::field(&row,"id")?)?;
+        lease.select(&object.to_string(),"")?;
+        if !active(&row)||row["type"]!="taxonomy:candidate"||objects.get(&store,&object.key())?!=Some(hash){
+            return Err("E_REBASE_REQUIRED: reviewed CH retired or not its signed K07 object".into());
+        }
+        bindings.insert(identity.clone(),(object.to_string(),hash.to_string()));
+    }
+    Ok(bindings)
+}
+
 fn recognition_term<'a>(taxonomy:&'a Value,id:&str)->Result<&'a str>{
     let term=named(&taxonomy["terms"],id).ok_or("E_RELATION: recognition term is not in this K07 revision")?;
     let family=operative::field(term,"family")?;

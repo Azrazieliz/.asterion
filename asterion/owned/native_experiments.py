@@ -1746,7 +1746,10 @@ class NativeExperimentSession:
                             observation={"operation":"independent_signed_character_history","implementation":"asterion.independent-python-reader/1"}
                     elif kind == "observePrivateClinicalPair":
                         from .creator_clinical_panel_observation import observe_private_pair
-                        result = observe_private_pair(self, step, steps, results, fixed)
+                        result = observe_private_pair(self, step, steps, results, fixed,
+                                                      artifacts=artifacts, deadline=deadline)
+                        if "atlasArtifact" in step:
+                            owner.claim(artifacts)
                         if time.monotonic() >= deadline:
                             fail("resource_exhausted", "Independent paired clinical observation exceeded its wall grant")
                         owner.claim(result)

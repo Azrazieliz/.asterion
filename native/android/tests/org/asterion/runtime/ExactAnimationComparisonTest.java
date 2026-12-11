@@ -89,7 +89,61 @@ public final class ExactAnimationComparisonTest {
         unadmitted.getJSONArray("alternatives").getJSONObject(1).put("individuallyAdmissible",false);
         rejectsSelection(unadmitted,raw,known);
     }
+    private static JSONArray time(String n,String d){return new JSONArray().put(n).put(d);}
+    private static void rejectSample(NativeAnimationTimeline.Source source,JSONObject sample)throws Exception{
+        try{new NativeAnimationTimeline.Sample(source,1,sample);}
+        catch(java.io.IOException rejected){return;}
+        throw new AssertionError("Invalid native frame witness was accepted.");
+    }
+    private static void verifyNativeFrames()throws Exception{
+        int[] counts={2,3};long[] cuts={0,2,3,4,6};
+        int[][] indices={{0,0},{0,1},{1,1},{1,2}};
+        for(int i=0;i<indices.length;i++){
+            NativeAnimationTimeline.Cut cut=new NativeAnimationTimeline.Cut(counts,cuts[i]);
+            if(!Arrays.equals(cut.indices,indices[i])||cut.previous!=cuts[Math.max(0,i-1)]||cut.next!=cuts[i+1])
+                throw new AssertionError("The pair must move on the union of actual native cuts.");
+        }
+        try{new NativeAnimationTimeline.Cut(counts,6);throw new AssertionError("A terminal frame was duplicated.");}
+        catch(IllegalArgumentException end){}
+        JSONObject meta=new JSONObject().put("width",1).put("height",1).put("frameCount",2)
+            .put("construction","original-program").put("resource","original-movie").put("spatial",false);
+        JSONObject frame=output("before","owner","exact").put("retainedAnimation",meta);
+        NativeAnimationTimeline.Source planar=new NativeAnimationTimeline.Source(frame);
+        JSONObject pixels=new JSONObject().put("width",1).put("height",1).put("frame",1)
+            .put("sourceExtent",new JSONArray().put(1).put(1)).put("argb",new JSONArray().put(4294967295L))
+            .put("conventionalExport",false);
+        JSONObject clock=new JSONObject().put("start",time("3","6")).put("end",time("6","6")).put("duration",time("6","6"));
+        JSONObject flat=new JSONObject(pixels.toString()).put("namespace","owner").put("revision","exact")
+            .put("object","before").put("frameCount",2).put("clock",clock);
+        NativeAnimationTimeline.Sample a=new NativeAnimationTimeline.Sample(planar,1,flat);
+        if(a.pixels[0]!=-1)throw new AssertionError("Unsigned ARGB sample was changed.");
+        rejectSample(planar,flat.put("revision","other"));flat.put("revision","exact");
+        rejectSample(planar,flat.put("conventionalExport",true));flat.put("conventionalExport",false);
+        clock.put("end",time("9007199254740993","9007199254740992"));rejectSample(planar,flat);
+        meta.put("spatial",true);
+        NativeAnimationTimeline.Source spatial=new NativeAnimationTimeline.Source(frame);
+        JSONObject volume=output("before","owner","exact").put("frame",1).put("frameCount",2)
+            .put("width",1).put("height",1).put("resource","frame-png").put("mime","image/png")
+            .put("sourceTime",time("1","2")).put("sourceDuration",time("1","1")).put("mechanicalInterval",1)
+            .put("mechanicalStart",time("1","2")).put("mechanicalEnd",time("3","4")).put("conventionalExport",false)
+            .put("sha256",RASTER_SHA).put("sample",pixels.put("projection","actual-retained-window-png").put("frameSha256",RASTER_SHA));
+        NativeAnimationTimeline.Sample b=new NativeAnimationTimeline.Sample(spatial,1,volume);
+        if(a.duration.compareTo(b.duration)!=0)throw new AssertionError("Equivalent clocks must agree.");
+        rejectSample(spatial,volume.put("mechanicalEnd",time("1","2")));volume.put("mechanicalEnd",time("3","4"));
+        pixels.put("frameSha256","different");rejectSample(spatial,volume);
+        JSONObject witness=new JSONObject().put("stage",2).put("task","before-task").put("checkpoint","original-checkpoint");
+        JSONObject restored=new JSONObject(witness.toString()).put("recoveredActualBytes",true).put("newExecution",false);
+        JSONObject receipt=new JSONObject().put("source","before").put("sourceTask",witness).put("canonicalPublication",false)
+            .put("construction","original-program").put("edit",new JSONObject().put("source",output("original-program","owner","exact")));
+        JSONObject current=new JSONObject().put("correction",receipt);
+        JSONObject previous=new JSONObject().put("taskCheckpoint",restored).put("outputs",new JSONArray().put(frame))
+            .put("namespace","owner").put("revision","exact").put("construction","original-program");
+        if(!NativeResultPane.matchesAnimationBaseline(current,previous))throw new AssertionError("Exact reopened checkpoint expected.");
+        restored.put("stage",3);
+        if(NativeResultPane.matchesAnimationBaseline(current,previous))throw new AssertionError("Substituted stage was accepted.");
+    }
     public static void verify()throws Exception{
+        verifyNativeFrames();
         verifyRasterCorrectionReceipts();
         verifyRestorationCohortSelection();
         JSONObject unrelated=output("unrelated","owner","exact");

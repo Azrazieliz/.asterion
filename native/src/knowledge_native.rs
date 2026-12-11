@@ -252,7 +252,7 @@ fn leaves(nodes:&BTreeMap<String,Value>,id:&str,stack:&mut BTreeSet<String>)->Re
     let node=nodes.get(id).ok_or("E_UNAVAILABLE: taxonomy branch or leaf")?;
     let mut result=Vec::new();
     if selectable_leaf(node,id){
-        if node["canonical"]!=false&&node["eligible"]!=false{result.push(id.to_owned());}
+        if node["canonical"]!=false&&node["eligible"]!=false&&node["selectable"]!=false{result.push(id.to_owned());}
     }else{
         for leaf in strings(&node["leaves"])?{
             let entry=nodes.get(&leaf).ok_or("E_UNAVAILABLE: taxonomy leaf definition")?;
@@ -304,7 +304,8 @@ pub fn methodology_select(snapshot:&Value,q:&Value)->Result<Value>{
     let seed=q["seed"].as_u64().ok_or("E_REPLAY: recorded seed required")?;let mut random=Random(seed);
     let roots=strings(&taxonomy["roots"])?;let mut all=Vec::new();
     for root in roots{all.extend(leaves(&nodes,&root,&mut BTreeSet::new())?);}all.sort();all.dedup();
-    let exclusions:BTreeSet<_>=strings(&methodology["selectionPolicy"]["excludedLeaves"])?.into_iter().collect();
+    let exclusions:BTreeSet<_>=strings(&methodology["selectionPolicy"]["excludedLeaves"])?.into_iter()
+        .chain(strings(&taxonomy["excludedLeaves"])?).collect();
     all.retain(|id|!exclusions.contains(id));
     let mut pools=Vec::new();let mut literals=BTreeMap::new();let mut unresolved=Vec::new();
     for (slot,selection) in selections.iter().enumerate(){
@@ -433,6 +434,12 @@ pub fn methodology_rewrite(snapshot:&Value,q:&Value)->Result<Value>{
 
 pub fn methodology_population(snapshot:&Value,q:&Value)->Result<Value>{
     let methodology=knowledge(snapshot,"methodology");let candidates=array(&q["candidates"])?;
+    // This compatibility helper sees caller-projected descriptor maps, not
+    // the signed Methodology's actual native construction. It cannot certify
+    // a Broad population. The session routes native rows to the owned gate.
+    if methodology["selectionPolicy"]["phaseOnePopulation"]==15{
+        return Err("E_INCOMPLETE: Broad Phase-1 requires native candidates and the signed methodology.population closure".into());
+    }
     let expected=q["requested"].as_u64().ok_or("E_TYPE: requested population")? as usize;
     if candidates.len().checked_mul(candidates.len()).is_none_or(|n|n>MAX_WORK){return Err("E_LIMIT: pairwise population evaluation".into());}
     let descriptors=keyed(&methodology["differentiation"]["descriptors"])?;

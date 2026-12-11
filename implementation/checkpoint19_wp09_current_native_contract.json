@@ -2480,8 +2480,17 @@
       "cargo": "locked",
       "javaPlatform": 35
     },
+    "nexusJavaPlatform": {
+      "partnerRevision": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
+      "standaloneDefaultsAbove": true,
+      "hostOverride": "ANDROID_JAR",
+      "hostPlatform": 36,
+      "source": "scripts/build_asterion_runtime.sh and scripts/admit_asterion_runtime.py",
+      "verification": "The Nexus wrapper sets the actual local android-36/android.jar on both routes. Compare androidJavaPlatformSha256 and cargoLockSha256 in the private AAR admission. This is not a target SDK or signer change."
+    },
     "production": {
       "qualificationFixtureFeature": false,
+      "fixtureEvidence": "The build reopens linked Rust JNI and accelerator ELF exports, checks their ordinary and fixture symbols against the requested mode and binds qualificationFixtures in the receipt. An absent, inconsistent or enabled flag cannot qualify for D29.",
       "canonicalPublication": "separate owner-authorized capability",
       "referenceBackend": "owned CPU reference remains required; acceleration does not grant competence or authority"
     },
@@ -2489,6 +2498,7 @@
     "immutableSourceBinding": {
       "requiredForFinalHandoff": true,
       "openingOption": "ASTERION_EXPECTED_SOURCE_REVISION",
+      "nexusGitlink": "A vendor/asterion-format submodule reads the committed host HEAD gitlink before build and before AAR assembly. An explicit pin must match it. Standalone protected builds require the explicit pin. Provenance is not a final-source decision.",
       "receiptKey": "sourceCheckpoint",
       "fields": [
         "commit",
@@ -2496,6 +2506,14 @@
         "scope"
       ],
       "unboundProvisionalBuildsDoNotQualify": true
+    },
+    "installedProductionPreflight": {
+      "entry": "native/qa/physical_device.py",
+      "profile": "SM-S948B-native",
+      "requiredInputs": ["--authorized", "--serial", "--package", "--apk-sha256", "--runtime-pin", "--require-d29-build-receipt", "--runtime-receipt-sha256", "--output"],
+      "independentReceiptPin": "Use receiptSha256 from the separately retained nexus.native-runtime-handoff/1 record, not from the installed APK. The verified build manifest supplies the final runtime pin; the owner supplies the exact signed APK digest.",
+      "reopened": "Installed base APK; matched embedded production receipt; ARM64 store, accelerator, five QAIRT native libraries and optional packaged libc++_shared; pinned V81 manifest and all three digest-bound DSP assets. This is not operational or artistic acceptance.",
+      "reviewBinding": "Bind the measured deviceScope, exact preflight file and independent preflight pin under D29. Native review rejects legacy store-only or qualification-fixture presentations."
     }
   },
   "remainingAuthorizedVerification": [

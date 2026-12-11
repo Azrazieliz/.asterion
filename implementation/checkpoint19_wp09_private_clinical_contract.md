@@ -41,3 +41,38 @@ operations do not imply canonical authority, quality, training or device
 qualification. A draft can be refused, rebuilt or independently edited.
 
 The approved private K01 candidate includes character.surface.observe-private-clinical-landmark as an effect-free output. The independently clipped reviewer-authorized existing original-to-study registration must name the exact new signed study revision, editable path and actual PNG SHA-256. A distinct actual held-out calibrated original ray, separate from both producer camera-conditioning originals, verifies the common body feature. The protected native experiment can retain the real newly staged panel file only under its exact independently granted private journal and artifact scope, never from a path supplied in a reply. This still does not declare automatic landmark inference or bless a clinical/artistic palette.
+
+## First independent pair and ordinary K01 atlas
+
+A new reconstruction with both owner grants, an original-bound measured
+surface, private editable body, exact semantic report, two actual calibrated
+cameras and signed read/registration operations need not supply a prior
+clinical illustration. Ordinary K01 admission must fail for exactly that
+missing singleton. The signed, job-local original is a private source, not a
+successful publication: the job ends rejected, reports privateClinicalSource,
+nativeProfileValid remains false, and no existing target is replaced.
+Use its exact revision for the two separate owner-approved E01 leases.
+A complete unpublished source may still stage a separate pair for review.
+
+After clinicalCandidatePanel, use nativeCreator operation preview, the
+same job, and clinicalPanel set to the returned preview object unchanged.
+No path, image, verdict or signing key is accepted. The owner session
+reopens the exact local signed child and checks the original parent and
+profile, file extent, digest, manifest and private marker. The returned
+hostView is read-only. The ordinary K01 atlas shows both draft views
+together, stacked on narrow screens. Each selects its own retained image,
+pigments and pageable legend. The local derivativeDescribe atlas section
+exposes privateClinicalPanel separately from cards and missing. An exact
+object frame for that panel displays the same two views. Neither private
+study fills an absent character.clinical role, displaces an existing card,
+or authorizes publication. Corrections require a new candidate.
+
+For a protected observePrivateClinicalPair step, optional atlasArtifact is
+a unique output identity, not a path or supplied image. It requires the
+existing host capture grant. Only after independent paired registrations,
+signed camera/mesh checks and original paint and PNG readback, capture
+the actual 2000 x 1000 panel. Compare its two image areas with independent
+bilinear probes of the retained PNGs; check the first visible swatch page,
+legend ink beneath each view, and all signed legend-to-pigment bindings.
+The retained frame permits owner inspection. This samples presentation,
+not OCR, total body correspondence, empirical fitness, or artistic approval.

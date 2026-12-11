@@ -80,6 +80,7 @@ impl NativeSession{
     /// budget. Both paths must produce the identical signed revision.
     pub(super) fn write_snapshot(&self,writer:&mut Writer,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<(SignedManifest,BTreeSet<String>)>{
         use sha2::Digest as _;
+        crate::native_construct::deny_clinical_publication(&self.source.reader.manifest().manifest)?;
         if expected!=self.source.revision()||snapshot["namespace"]!=self.source.namespace(){return Err("E_STALE: snapshot publication parent or owner".into());}
         if self.source.reader.manifest().manifest.profile==Some(Profile::Knowledge(7)){
             let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
@@ -198,6 +199,13 @@ impl NativeSession{
         drop(writer_reservation);
         let resident=reader.resident_bytes()?;
         let read_scope_memory=memory.checked_sub(resident).ok_or("E_RESOURCE_EXHAUSTED: private staged read scope")?;
+        // A standalone native patch has no journal participant to perform
+        // all-version admission. Inspect the signed private reader both at
+        // stage time and on the mandatory re-stage immediately before publish.
+        if self.publication.is_none(){
+            budget.with_memory_cap(read_scope_memory,|budget|
+                crate::native_transactions::verify_theme_publication(&reader,budget))?;
+        }
         let scope=budget.with_memory_cap(read_scope_memory,|budget|self.staged_read_scope(&reader,budget,read_scope_memory))?;
         let scope_bytes=scope.as_ref().map(|value|value.resident_bytes()).unwrap_or(0);
         let private_retention=resident.checked_add(scope_bytes).ok_or("E_LIMIT: private validation retention")?;

@@ -1276,6 +1276,29 @@ function animationPair(cards,box,expanded){
 }
 // The correction receipt, not the current selection, identifies the baseline.
 // A durable task can be reopened before its original has been restored.
+function verifyReopenedAnimationSource(receipt,original,pin){
+  const wanted=receipt.sourceTask,actual=original?.taskCheckpoint;
+  if(!actual||actual.recoveredActualBytes!==true||actual.newExecution!==false||
+     ["task","checkpoint","stage"].some(key=>actual[key]!==wanted[key])||
+     original.namespace!==pin.namespace||original.revision!==pin.revision||original.construction!==receipt.construction||
+     !Array.isArray(original.outputs)||original.outputs.filter(row=>row.object===receipt.source&&row.namespace===pin.namespace&&
+       row.revision===pin.revision&&!row.outputView&&!row.hostView).length!==1)
+    throw Error("The recovered original differs from the correction checkpoint.");
+}
+async function resolveAnimationBaseline(receipt,pin,owner){
+  const resolve=()=>resolveCard({...pin,object:receipt.source},owner);
+  try{return await resolve();}catch(missing){
+    const task=receipt.sourceTask,source=receipt.edit?.source;
+    if(owner.viewScope?.disposed||!task?.task||!task.checkpoint||!Number.isSafeInteger(task.stage)||task.stage<0||
+       !["asterion.retained-planar-animation-correction/1","asterion.retained-spatial-animation-correction/1"].includes(receipt.schema)||
+       source?.namespace!==pin.namespace||source.revision!==pin.revision||source.object!==receipt.construction)throw missing;
+    // Read the immutable completed result, never start or rerun a producer.
+    const original=await rpc("derivativeTask",{...pin,operation:"result",task:task.task,stage:task.stage});
+    verifyReopenedAnimationSource(receipt,original,pin);
+    if(owner.viewScope?.disposed)throw missing;
+    return resolve();
+  }
+}
 function retainedCorrectionPair(result,owner,box,expanded){
   const receipt=result.correction,output=result.outputs?.length===1?result.outputs[0]:null,pin=nativePin(owner);
   if(!receipt?.source||!receipt.construction||!receipt.resource||receipt.canonicalPublication!==false||!output||
@@ -1287,7 +1310,7 @@ function retainedCorrectionPair(result,owner,box,expanded){
   const open=button("Review original and corrected motion together",async node=>{
     node.disabled=true;note.textContent="";
     try{
-      const [before,after]=await Promise.all([receipt.source,target].map(object=>resolveCard({...pin,object},owner)));
+      const [before,after]=await Promise.all([resolveAnimationBaseline(receipt,pin,owner),resolveCard({...pin,object:target},owner)]);
       if(owner.viewScope?.disposed||!panel.isConnected)return;
       if(before.id!==receipt.source||before.native?.resource!==receipt.resource||
          before.native.construction!==receipt.construction||after.id!==target||
