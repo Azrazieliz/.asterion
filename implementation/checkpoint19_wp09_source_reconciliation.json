@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "18469ac3fa9185174862e5a614a118a4cc49255b",
+  "sourceAnchor": "44bc354e21cf4400520541af24f8cecc6d9d06d3",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -919,6 +919,14 @@
     [
       "18469ac3fa9185174862e5a614a118a4cc49255b",
       "Bind G11 Creator succession to its actual separately authorized D23 evidence [skip ci]"
+    ],
+    [
+      "ff4019f5a5a61afeeb9d12dbf2c27c80bc897a7e",
+      "Bind G11 Identification holdouts to actual direct Creator source lineage [skip ci]"
+    ],
+    [
+      "44bc354e21cf4400520541af24f8cecc6d9d06d3",
+      "Protect exact original byte roots within acquired construction cohorts [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -3137,7 +3145,15 @@
       "E08": {
         "source": "asterion/owned/g11_clean_identification.py",
         "kind": "g11CleanIdentification",
-        "scope": "held-out actual original; independent subject mask comparison, cue order and abstention without canonical clips"
+        "scope": "held-out actual original; independent subject mask comparison, cue order and abstention without canonical clips",
+        "lineageFollowup": {
+          "sourceAnchor": "44bc354e21cf4400520541af24f8cecc6d9d06d3",
+          "receipt": "asterion.e08-direct-construction-lineage/1",
+          "hostGrant": "constructionEvidenceReceiptGrant",
+          "enforced": "Before reading the held-out original, match job and published revision to the actual retained direct construction. Require its exact held-out byte root plus independently allocated source and work groups among protected groups, and reject any actual consumed overlap. Reconcile all actual direct source roots to the independently frozen roster on observation.",
+          "learnedBoundary": "Native corpus windows additionally exclude exact original byte roots. A complete independently attributable acquired-corpus membership receipt is still required for the acquired E08 clean route; it cannot substitute the proposal input roster for actual acquired membership.",
+          "empiricallyVerified": false
+        }
       },
       "E09": {
         "source": "asterion/owned/g11_clean_creator.py",
