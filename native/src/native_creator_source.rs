@@ -19,6 +19,24 @@ pub(super) fn actual_source<'a>(configuration:&'a Value,id:&str,now:u64)->Result
         return Err("E_PERMISSION: actual construction evidence must be an exact native source capability".into());
     }Ok(source)
 }
+/// Reconstruct the scope from the signed job, never from an advance request.
+pub(super) fn creator_evidence_grant_names(state:&Value)->Result<BTreeSet<&str>>{
+    let mut names=state["request"]["evidence"].as_array().ok_or("E_INTEGRITY: frozen Creator evidence roster")?
+        .iter().map(|name|name.as_str().ok_or_else(||"E_TYPE: actual Creator source grant selector".into()))
+        .collect::<Result<BTreeSet<&str>>>()?;
+    if let Some(bindings)=state["experienceAssignment"]["sourceBindings"].as_object(){
+        names.extend(bindings.keys().map(String::as_str));
+    }
+    Ok(names)
+}
+fn creator_check_grants_at(configuration:&Value,state:&Value,now:u64,b:&mut Budget<'_>)->Result<()>{
+    for name in creator_evidence_grant_names(state)?{
+        b.branch()?;
+        actual_source(configuration,name,now)?;
+    }
+    Ok(())
+}
+
 pub(super) fn creator_granted_evidence_root(source:&Value)->Result<&str>{
     let field=match source["kind"].as_str(){
         Some("original-media")=>"sha256",
@@ -600,6 +618,14 @@ impl NativeSession{
         drop(child);drop(reservation);
         Ok((evidence,buffers))
     }
+    pub(super) fn creator_evidence_time(&self)->Result<u64>{
+        Ok(self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))
+    }
+
+    pub(super) fn creator_check_evidence_grants(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<()>{
+        creator_check_grants_at(configuration,state,self.creator_evidence_time()?,b)
+    }
+
     pub(super) fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
         let names=request["evidence"].as_array().filter(|rows|rows.len()<=256).ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
         if request["mode"]=="reconstruction"&&names.is_empty(){return Err("E_EVIDENCE: reconstruction requires actual granted source evidence".into());}
@@ -607,7 +633,7 @@ impl NativeSession{
         // Fail before invoking any observer: host aliases, copies and
         // repeated selection cannot inflate the construction frontier.
         let mut roots=BTreeSet::new();
-        let now=||->Result<u64>{Ok(self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))};
+        let now=||self.creator_evidence_time();
         for id in names{
             b.branch()?;let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual source evidence key")?,now()?)?;
             creator_retain_evidence_root(source,&mut roots)?;
@@ -805,7 +831,7 @@ impl NativeSession{
         let mut media=state["mediaAssets"].clone();
         let mut original_assets=BTreeSet::new();
         for id in request["evidence"].as_array().into_iter().flatten(){
-            let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual evidence key")?,self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))?;
+            let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual evidence key")?,self.creator_evidence_time()?)?;
             if source["kind"]!="retained-methodology-candidate"{continue;}
             let (current,buffers)=self.creator_methodology_evidence(configuration,request,source,b,cancel)?;
             if observed.as_array().is_none_or(|rows|!rows.iter().any(|row|row["root"]==current["root"]&&row["native"]==current["native"])){
@@ -1028,6 +1054,23 @@ fn actual_roots(evidence:&Value)->Result<BTreeSet<String>>{
         assert!(creator_auto_selection(&configuration,&recipe,"E07",5,|_,_|Ok(true),&mut b).is_err());
         recipe["roles"][0]["candidates"]=json!(["not-granted"]);
         assert!(creator_auto_selection(&configuration,&recipe,"E07",5,|_,_|Ok(true),&mut b).is_err());
+    }
+    #[test]fn durable_effect_checks_expiry_and_exact_assigned_source_roster(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let owner=NamespaceId::mint().unwrap();
+        let source=json!({"kind":"original-media","sha256":"ab".repeat(32),
+            "resource":{"namespace":owner.to_string(),"revision":"01".repeat(32),"object":SemanticId::mint(owner).unwrap().to_string()},
+            "groups":["allowed"],"rightsReceipt":"owner-test-grant","purposes":["construct_owned_file"],
+            "notBefore":10,"expires":20});
+        let mut configuration=json!({"evidence":{"direct":source,"assigned":source}});
+        let state=json!({"request":{"evidence":["direct"]},"experienceAssignment":{"sourceBindings":{"assigned":{}}}});
+        assert!(creator_check_grants_at(&configuration,&state,9,&mut b).is_err());
+        assert!(creator_check_grants_at(&configuration,&state,19,&mut b).is_ok());
+        assert!(creator_check_grants_at(&configuration,&state,20,&mut b).is_err());
+        configuration["evidence"]["direct"]["expires"]=json!(30);
+        assert!(creator_check_grants_at(&configuration,&state,20,&mut b).is_err());
+        configuration["evidence"]["assigned"]["expires"]=json!(30);
+        assert!(creator_check_grants_at(&configuration,&state,20,&mut b).is_ok());
     }
     #[test]fn original_observer_cannot_replace_the_granted_raw_source(){
         let source=json!({"resource":{"object":"actual"},"embeddedImage":2});

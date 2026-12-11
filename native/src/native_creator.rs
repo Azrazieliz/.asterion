@@ -304,6 +304,17 @@ impl NativeSession{
         let _state=self.reserve_external(retained)?;let saved=b.limits.memory_bytes;
         b.limits.memory_bytes=saved.checked_sub(retained).filter(|memory|*memory>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: actual Creator state and next bounded phase")?;
         let changed=(||->Result<()>{
+            if operation=="cancel"{
+                // Stopping a known signed job does not reuse any of its
+                // source grants, append learning memory or run pending work.
+                // First acknowledge an exact already-durable publication;
+                // it cannot be undone by cancellation or expired evidence.
+                self.creator_recover_publication(configuration,&mut state,b)?;
+                if state["publication"]["published"]!=true{state["phase"]=json!("cancelled");}
+                else{self.creator_restore_view(configuration,&mut state,b,&cancel)?;}
+                return work.save(&mut state,&key,configuration,b);
+            }
+            if matches!(state["phase"].as_str(),Some("cancelled")){return Ok(());}
             if operation!="start"{self.creator_experience_anchor(work,configuration,&mut state,b)?;}
             if !state["experienceCapturePending"].is_null(){
                 self.creator_experience_recover_capture(configuration,&mut state,b)?;
@@ -321,12 +332,7 @@ impl NativeSession{
                 self.creator_refresh_evidence_grants(configuration,&mut state,b)?;
             }
             self.creator_recover_publication(&configuration,&mut state,b)?;
-            if operation=="cancel"{
-                // A durable publication is irreversible within this work
-                // item. Cancellation stops pending effects and inspections.
-                if state["publication"]["published"]!=true{state["phase"]=json!("cancelled");}
-                else{self.creator_restore_view(&configuration,&mut state,b,&cancel)?;}
-            }else if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){
+            if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){
                 let mut before=self.creator_experience_before(&state,b)?;
                 let original_limits=self.creator_experience_stage_grant(configuration,&state,b)?;
                 let advanced=self.advance_creator(&work,&configuration,&mut state,b,&cancel);

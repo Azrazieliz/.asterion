@@ -380,6 +380,7 @@ impl NativeSession{
     }
 
     pub(super) fn creator_materialize(&self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        self.creator_check_evidence_grants(configuration,state,b)?;
         let target=target(configuration,&state["request"])?;let native=&state["native"];
         let namespace=NamespaceId::from_str(operative::field(target,"namespace")?)?;let profile=Profile::parse(operative::field(&state["request"],"derivative")?)?;
         if native["namespace"]!=namespace.to_string()||native["derivative"]!=profile.to_string()||native["portableClosure"]!=true{
@@ -501,6 +502,9 @@ impl NativeSession{
                 require_signed_character_identity(existing,&state["request"],memory/4,b)?;
             },_=>return Err("E_CONFLICT: canonical target changed since independent construction admission".into()),
         }
+        // An existing exact publication was handled above. A new copy
+        // still needs current construction authority over its frozen inputs.
+        self.creator_check_evidence_grants(configuration,state,b)?;
         let expected=candidate["candidateBytes"].as_u64().filter(|size|*size<=maximum).ok_or("E_RESOURCE: exact independently reviewed publication extent")?;
         if input.metadata()?.len()!=expected{return Err("E_STALE: actual reviewed physical file extent changed".into());}
         let mut staged=tempfile::NamedTempFile::new_in(parent)?;let mut hash=Sha256::new();let mut size=0u64;let mut block=[0u8;65536];
@@ -516,6 +520,9 @@ impl NativeSession{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native Creator promotion cancelled".into());}
         b.charge(6_400_000u64.checked_mul(reader.manifest().signatures.len()as u64).ok_or("E_LIMIT: publication signature work")?,0)?;
         self.trust.authorize(reader.manifest())?;
+        // A large staged copy and signature verification may span expiry.
+        // Leave the canonical target untouched if the grant lapsed.
+        self.creator_check_evidence_grants(configuration,state,b)?;
         if existing.is_some(){let(file,temporary)=staged.keep()?;drop(file);let outcome=operative::durable::replace(&temporary,destination);if outcome.is_err(){let _=std::fs::remove_file(temporary);}outcome?;}
         else{staged.persist_noclobber(destination)?;operative::durable::sync_directory(parent)?;}
         drop(target_lock);

@@ -202,11 +202,9 @@ impl NativeSession{
     }
 
     pub(super) fn creator_refresh_evidence_grants(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>)->Result<()> {
-        let mut names=state["request"]["evidence"].as_array().into_iter().flatten().map(|name|name.as_str().map(str::to_owned).ok_or_else(||"E_TYPE: actual Creator source grant selector".into()))
-            .collect::<Result<BTreeSet<String>>>()?;
-        if let Some(bindings)=state["experienceAssignment"]["sourceBindings"].as_object(){names.extend(bindings.keys().cloned());}
-        let mut sources=BTreeMap::new();for id in &names{
-            let source=evidence::actual_source(configuration,id,self.now)?;
+        let mut sources=BTreeMap::new();for id in evidence::creator_evidence_grant_names(state)?{
+            b.branch()?;
+            let source=evidence::actual_source(configuration,id,self.creator_evidence_time()?)?;
             let root=if source["kind"]=="original-media"{operative::field(source,"sha256")?}else{operative::field(source,"digest")?};
             if let Some(bound)=state["experienceAssignment"]["sourceBindings"].get(id){if source_scope(source)!=*bound{return Err("E_STALE: renewed Creator original/work/rights differ from its frozen assignment".into());}}
             let handle=&source["resource"];let key=operative::digest("creator-exact-original-scope",&native_source(handle))?;
