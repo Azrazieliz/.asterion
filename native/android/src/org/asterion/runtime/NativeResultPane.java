@@ -398,7 +398,10 @@ final class NativeResultPane {
         JSONObject correction,structural,animationCorrection,surfaceCorrection,spatialCorrection;
         JSONObject audioHandle,phraseRange;
         long mixDuration,waveStart=-1,waveEnd;
-        final TextView audioSource=new TextView(context),waveLabel=new TextView(context);
+        final TextView audioSource=new TextView(context),waveLabel=new TextView(context),binLabel=new TextView(context),binEvidence=new TextView(context);
+        final Spinner waveformBin=new Spinner(context);
+        int waveformRate;
+        final Button seekBin=action("Seek to selected waveform bin",()->seekWaveBin(waveformBin.getSelectedItemPosition()));
         final Button inspectAudio=action("Inspect audio structure",()->audioPage("panels",0));
         final Button mix=action("Listen to complete result",()->restoreMix());
         final Button waveButton=action("Read waveform at current time",()->loadWave());
@@ -485,7 +488,14 @@ final class NativeResultPane {
             audioTools.setOrientation(1);audioTools.addView(audioSource);audioTools.addView(mix);
             audioTools.addView(inspectAudio);audioTools.addView(waveButton);audioTools.addView(waveLabel);
             audioTools.addView(wave,new LinearLayout.LayoutParams(-1,Math.round(140*context.getResources().getDisplayMetrics().density)));
-            root.addView(audioTools);audioTools.setVisibility(View.GONE);
+            waveformBin.setId(View.generateViewId());binLabel.setLabelFor(waveformBin.getId());binLabel.setText("Actual PCM sample interval");
+            binEvidence.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            audioTools.addView(binLabel);audioTools.addView(waveformBin);audioTools.addView(binEvidence);audioTools.addView(seekBin);
+            waveformBin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View item,int index,long id){describeWaveBin(index);}
+                public void onNothingSelected(AdapterView<?> parent){describeWaveBin(-1);}
+            });
+            resetWave();root.addView(audioTools);audioTools.setVisibility(View.GONE);
             selection.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onItemSelected(AdapterView<?> parent,View item,int position,long id){load(position);}
                 public void onNothingSelected(AdapterView<?> parent){}
@@ -686,7 +696,32 @@ final class NativeResultPane {
                 });
             }catch(Exception error){ui.post(()->{if(open&&playing==this&&g==generation){pause();failure.report(error);}});}});
         }
-        void resetWave(){wave.ticket++;waveButton.setEnabled(true);waveStart=-1;waveEnd=0;wave.rows.clear();waveLabel.setText("Select a waveform window to inspect the actual retained samples.");wave.invalidate();}
+        void waveControls(boolean available){
+            int visibility=available?View.VISIBLE:View.GONE;
+            binLabel.setVisibility(visibility);waveformBin.setVisibility(visibility);binEvidence.setVisibility(visibility);seekBin.setVisibility(visibility);
+        }
+        void resetWave(){
+            wave.ticket++;waveButton.setEnabled(true);waveStart=-1;waveEnd=0;waveformRate=0;wave.rows.clear();
+            waveformBin.setAdapter(null);binEvidence.setText("");waveControls(false);
+            waveLabel.setText("Read a waveform window to inspect actual retained samples.");wave.invalidate();
+        }
+        void describeWaveBin(int index){
+            if(waveformRate<=0||index<0||index>=wave.rows.size()){binEvidence.setText("");seekBin.setEnabled(false);return;}
+            JSONObject bin=wave.rows.get(index);JSONArray channels=bin.optJSONArray("channels");
+            StringBuilder report=new StringBuilder("Samples ").append(bin.optLong("startFrame")).append(" to ")
+                .append(bin.optLong("endFrame")).append(" (end not included), ").append(waveformRate).append(" Hz");
+            for(int i=0;i<channels.length();i++){
+                JSONObject c=channels.optJSONObject(i);
+                report.append(String.format(Locale.ROOT,"\nChannel %d: minimum %.6g, maximum %.6g, RMS %.6g",
+                    i+1,c.optDouble("min"),c.optDouble("max"),c.optDouble("rms")));
+            }
+            binEvidence.setText(report.toString());seekBin.setEnabled(true);
+        }
+        void seekWaveBin(int index){
+            if(!open||!audible||duration<=0||waveformRate<=0||index<0||index>=wave.rows.size())return;
+            pauseTimelineSeek();position=Math.max(0,Math.min(duration-1,wave.rows.get(index).optLong("startFrame")*1000/waveformRate));
+            updateClock();draw();
+        }
         void restoreMix(){
             if(!audible||currentHandle==null)return;pause();
             audioHandle=currentHandle;duration=mixDuration;position=0;phraseRange=null;mix.setEnabled(false);
@@ -694,26 +729,64 @@ final class NativeResultPane {
         }
         void loadWave(){
             if(!open||!audible||audioHandle==null||duration<=0)return;
-            final JSONObject handle=audioHandle;final long start=(position/2000)*2000,end=Math.min(duration,start+2000);
-            if(end<=start)return;waveButton.setEnabled(false);waveLabel.setText("Reading exact PCM sample extrema…");
+            final JSONObject handle=audioHandle;final long sourceDuration=duration,start=(position/2000)*2000,end=Math.min(duration,start+2000);
+            if(end<=start)return;resetWave();waveButton.setEnabled(false);waveLabel.setText("Reading exact PCM sample extrema…");
             final ArrayList<JSONObject> rows=new ArrayList<>();final long token=++wave.ticket;
             worker.execute(()->{try{
-                long cursor=0,total=-1;
-                do{JSONObject q=pin(handle,"mediaWaveform").put("object",handle.getString("object"))
-                    .put("startSeconds",start/1000.).put("endSeconds",end/1000.).put("bins",192).put("startBin",cursor);
+                long cursor=0,total=-1,from=-1,to=-1,nextFrame=-1;int rate=0,channels=0;String resource=null;
+                do{
+                    JSONObject q=pin(handle,"mediaWaveform").put("object",handle.getString("object"))
+                        .put("startSeconds",start/1000.).put("bins",192).put("startBin",cursor);
+                    // At the last window the native reader supplies the exact final sample, including submillisecond tails.
+                    if(end<sourceDuration)q.put("endSeconds",end/1000.);
                     JSONObject page=new JSONObject(file.request(q.toString()));
-                    if(!handle.getString("object").equals(page.getString("object"))||!handle.getString("revision").equals(page.getString("revision")))throw new IOException("E_INTEGRITY: waveform source changed");
-                    long bins=page.getLong("totalBins");if(total>=0&&bins!=total)throw new IOException("E_INTEGRITY: waveform bins changed");total=bins;
-                    JSONArray points=page.getJSONArray("bins");for(int k=0;k<points.length();k++){JSONObject row=points.getJSONObject(k);if(row.getLong("index")!=rows.size())throw new IOException("E_INTEGRITY: waveform order");rows.add(row);}
-                    if(page.isNull("nextBin"))break;long next=page.getLong("nextBin");if(next<=cursor||next!=rows.size()||next>=total)throw new IOException("E_INTEGRITY: waveform page cursor");cursor=next;
+                    if(!handle.getString("object").equals(page.getString("object"))||!handle.getString("revision").equals(page.getString("revision"))||
+                        page.getLong("durationMs")!=sourceDuration)throw new IOException("E_INTEGRITY: waveform source or duration changed");
+                    long bins=page.getLong("totalBins");int sampleRate=page.getInt("sampleRate"),channelCount=page.getInt("channels");
+                    JSONArray points=page.getJSONArray("bins");JSONObject range=page.getJSONObject("range");
+                    long first=range.getLong("startFrame"),last=range.getLong("endFrame");String source=page.getString("resource");
+                    if(bins<1||bins>192||sampleRate<8000||sampleRate>384000||channelCount<1||channelCount>8||source.isEmpty()||
+                        first!=start/1000*sampleRate||last<=first||last>0xffff_ffffL||
+                        (end==sourceDuration?last*1000/sampleRate!=sourceDuration:last!=end/1000*sampleRate)||
+                        points.length()==0||points.length()>bins-cursor)
+                        throw new IOException("E_INTEGRITY: invalid waveform sample extent");
+                    if(total<0){total=bins;rate=sampleRate;channels=channelCount;from=first;to=last;nextFrame=first;resource=source;}
+                    else if(total!=bins||rate!=sampleRate||channels!=channelCount||from!=first||to!=last||!resource.equals(source))
+                        throw new IOException("E_INTEGRITY: paged waveform representation changed");
+                    for(int k=0;k<points.length();k++){
+                        JSONObject bin=points.getJSONObject(k);JSONArray measures=bin.getJSONArray("channels");
+                        long a=bin.getLong("startFrame"),z=bin.getLong("endFrame");
+                        if(bin.getLong("index")!=rows.size()||a!=nextFrame||z<=a||z>to||measures.length()!=channels)
+                            throw new IOException("E_INTEGRITY: waveform sample intervals are discontinuous");
+                        for(int c=0;c<channels;c++){
+                            JSONObject value=measures.getJSONObject(c);double lo=value.getDouble("min"),hi=value.getDouble("max"),rms=value.getDouble("rms");
+                            if(!Double.isFinite(lo)||!Double.isFinite(hi)||!Double.isFinite(rms)||lo>hi||rms<0)
+                                throw new IOException("E_INTEGRITY: invalid actual PCM statistics");
+                        }
+                        rows.add(bin);nextFrame=z;
+                    }
+                    if(page.isNull("nextBin"))break;
+                    long next=page.getLong("nextBin");if(next<=cursor||next!=rows.size()||next>=total)throw new IOException("E_INTEGRITY: waveform page cursor");cursor=next;
                 }while(rows.size()<192);
-                if(rows.size()!=total)throw new IOException("E_INTEGRITY: incomplete waveform window");
-                ui.post(()->{if(open&&wave.ticket==token&&audioHandle==handle){wave.rows.clear();wave.rows.addAll(rows);waveStart=start;waveEnd=end;waveLabel.setText(String.format(Locale.ROOT,"Actual PCM extrema · %.2f–%.2f s",start/1000.,end/1000.));wave.invalidate();waveButton.setEnabled(true);}});
+                if(rows.size()!=total||nextFrame!=to)throw new IOException("E_INTEGRITY: incomplete waveform window");
+                final int confirmedRate=rate;final long first=from,last=to;
+                ui.post(()->{if(open&&wave.ticket==token&&audioHandle==handle){
+                    wave.rows.addAll(rows);waveformRate=confirmedRate;waveStart=first*1000/confirmedRate;waveEnd=(last*1000+confirmedRate-1)/confirmedRate;
+                    waveLabel.setText(String.format(Locale.ROOT,"Actual PCM extrema · %.2f–%.2f s",first/(double)confirmedRate,last/(double)confirmedRate));
+                    ArrayList<String> labels=new ArrayList<>();int active=0;
+                    for(int i=0;i<rows.size();i++){
+                        JSONObject bin=rows.get(i);long a=bin.optLong("startFrame"),z=bin.optLong("endFrame");
+                        labels.add(String.format(Locale.ROOT,"%.3f–%.3f s · bin %d",a/(double)confirmedRate,z/(double)confirmedRate,i+1));
+                        if(position*confirmedRate>=a*1000&&position*confirmedRate<z*1000)active=i;
+                    }
+                    waveformBin.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));
+                    waveformBin.setSelection(active);describeWaveBin(active);waveControls(true);wave.invalidate();waveButton.setEnabled(true);
+                }});
             }catch(Exception e){ui.post(()->{if(open&&wave.ticket==token&&audioHandle==handle){waveButton.setEnabled(true);waveLabel.setText("Waveform unavailable: "+e.getMessage());}});}});
         }
         final class Waveform extends View{
             final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final ArrayList<JSONObject> rows=new ArrayList<>();long ticket;
-            Waveform(){super(context);setContentDescription("Actual multichannel PCM waveform. Tap to seek within the inspected window.");}
+            Waveform(){super(context);setContentDescription("Actual multichannel PCM waveform. Select a bin below for its sample values.");}
             @Override protected void onDraw(Canvas canvas){
                 super.onDraw(canvas);if(rows.isEmpty()||waveEnd<=waveStart)return;
                 JSONArray first=rows.get(0).optJSONArray("channels");if(first==null||first.length()==0)return;
@@ -724,8 +797,11 @@ final class NativeResultPane {
                 if(position>=waveStart&&position<=waveEnd){paint.setColor(Color.WHITE);float x=(float)(position-waveStart)*getWidth()/(waveEnd-waveStart);canvas.drawLine(x,0,x,getHeight(),paint);}
             }
             @Override public boolean onTouchEvent(android.view.MotionEvent e){
-                if(rows.isEmpty()||waveEnd<=waveStart)return false;
-                if(e.getAction()==android.view.MotionEvent.ACTION_UP){pause();phraseRange=null;position=Math.max(0,Math.min(duration-1,waveStart+Math.round((waveEnd-waveStart)*Math.max(0,Math.min(1,e.getX()/getWidth())))));updateClock();performClick();}
+                if(rows.isEmpty()||waveEnd<=waveStart||getWidth()<=0)return false;
+                if(e.getAction()==android.view.MotionEvent.ACTION_UP){
+                    int index=Math.max(0,Math.min(rows.size()-1,(int)(rows.size()*e.getX()/getWidth())));
+                    waveformBin.setSelection(index);seekWaveBin(index);performClick();
+                }
                 return true;
             }
             @Override public boolean performClick(){super.performClick();return true;}
