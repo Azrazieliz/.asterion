@@ -1912,12 +1912,13 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
         R(archive=V("archive"), population=Concat(G(V("generation"), "/population"), List(V("child")))))
     generation = Fold(V("population"), R(archive=G(V("prior"), "/archive"), population=C([])), offspring, "candidate", "generation")
     selected_population = T(Q("eq", G(V("selectionSearch"), "/best"), C(None)), V("population"), G(V("selectionSearch"), "/best/population"))
-    functions["methodology.choose-population"] = {"parameters": ["archive", "population"], "body": L([
-        ("selectionSearch", archive("select-batch", archive("select-initial", V("archive"), V("population"), I("/context"))))],
+    functions["methodology.choose-population"] = {"parameters": ["archive", "population", "incumbent"], "body": L([
+        ("selectionSearch", archive("select-batch", archive("select-initial", V("archive"), V("population"), I("/context"), V("incumbent"))))],
         R(population=selected_population, search=V("selectionSearch")))}
     repair = L([("prior", V("acc")), ("population", G(V("prior"), "/population")),
         ("failures", G(V("prior"), "/validation/failures")), ("generation", generation),
-        ("chosen", Call("methodology.choose-population", G(V("generation"), "/archive"), G(V("generation"), "/population"))),
+        ("chosen", Call("methodology.choose-population", G(V("generation"), "/archive"), G(V("generation"), "/population"),
+            G(V("prior"), "/selectionSearch/best", C(None)))),
         ("population", G(V("chosen"), "/population")), ("validationCall", population_call(V("population")))],
         R(population=V("population"), validation=G(V("validationCall"), "/result"), archive=G(V("generation"), "/archive"),
           generation=Z("add", V("repair"), C(2)), selectionSearch=G(V("chosen"), "/search"),
@@ -1939,7 +1940,7 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
             R(state=C("clarification-required"), population=C([]), validation=V("selection"), outputs=C([]), journal=List(V("selectionCall")), receiverModified=C(False), empiricalAcceptance=C("pending")),
             L([("controls", control_values), ("population", initial),
                 ("archive", archive("observe-population", archive("initial"), V("population"), I("/context"))),
-                ("chosen", Call("methodology.choose-population", V("archive"), V("population"))),
+                ("chosen", Call("methodology.choose-population", V("archive"), V("population"), C(None))),
                 ("population", G(V("chosen"), "/population")), ("validationCall", population_call(V("population"))),
                 ("initial", R(population=V("population"), validation=G(V("validationCall"), "/result"), archive=V("archive"),
                     generation=C(1), selectionSearch=G(V("chosen"), "/search"),

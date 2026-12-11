@@ -475,12 +475,17 @@ def _selection_functions(functions, call, define, policy, invoke):
         "value": Filter(Map(eligible, observed, "candidate"), Q("ne", V("item"), C(None)))}
     choices = Map(V("population"), Map(Filter(Range(C(0), Len(V("pool"))),
         Q("eq", G(At(V("pool"), V("item")), "/cohort"), cohort(V("slot")))), V("item")), "slot")
-    define("select-initial", ["archive", "population", "context"], L([("pool", pool), ("choices", choices),
+    # Only a previous search within this same pinned request may supply the
+    # incumbent. An explored generation or a MAP-Elites cell replacement
+    # cannot invalidate an already checked population.
+    define("select-initial", ["archive", "population", "context", "incumbent"], L([("pool", pool), ("choices", choices),
         ("missing", Map(Filter(Range(C(0), Len(V("choices"))), Q("eq", Len(At(V("choices"), V("item"))), C(0))), V("item")))],
         R(pool=V("pool"), choices=V("choices"), frontier=T(Q("eq", Len(V("missing")), C(0)), C([[]]), C([])),
-            examined=C(0), compared=C(0), best=C(None), comparisons=C([]), complete=Q("gt", Len(V("missing")), C(0)),
+            examined=C(0), compared=C(0), best=V("incumbent"), comparisons=C([]), complete=Q("gt", Len(V("missing")), C(0)),
             blocked=C(None), unavailableSlots=V("missing"), requested=Len(V("population")),
-            state=T(Q("gt", Len(V("missing")), C(0)), C("no-admissible-native-design-for-frozen-slot"), C("joint-population-search")))))
+            state=T(Q("gt", Len(V("missing")), C(0)),
+                T(Q("eq", V("incumbent"), C(None)), C("no-admissible-native-design-for-frozen-slot"), C("retained-native-population")),
+                C("joint-population-search")))))
 
     selected = Map(V("node"), Merge(G(At(G(V("search"), "/pool"), V("choice")), "/candidate"), R(index=V("index"))), "choice")
     # Cohort-bound candidate digests retain the origin of each alternative.

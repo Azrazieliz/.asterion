@@ -253,7 +253,8 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
             T(Q("ne", G(V("failure"), "/pair", C(None)), C(None)), List(At(G(V("failure"), "/pair"), C(1))), Range(C(0), I("/count"))))),
         "failure", "targets")}}
     prepare_selection = changed(phase=C("select-population"),
-        selectionSearch=archive("select-initial", G(V("search"), "/archive"), G(V("search"), "/population"), I("/context")))
+        selectionSearch=archive("select-initial", G(V("search"), "/archive"), G(V("search"), "/population"), I("/context"),
+            G(V("search"), "/selectionSearch/best", C(None))))
     selection_step = L([("selectionSearch", archive("select-step", G(V("search"), "/selectionSearch")))],
         changed(selectionSearch=V("selectionSearch"),
             phase=T(Either(G(V("selectionSearch"), "/complete"), Q("ne", G(V("selectionSearch"), "/blocked"), C(None))),
