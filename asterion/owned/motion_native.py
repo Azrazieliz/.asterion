@@ -1196,8 +1196,8 @@ def retained_character_element_functions():
     # skeleton are handled separately, never installed over the body.
     carry=["vertices","normals","tangents","uv","uvSets","texcoords","colors","morphTargets","morph_targets",
            "morphWeights","morph_weights","faceMaterials","faceLabels","faceOwnership","sourceFaces","topologyVertices",
-           "topologyFaces","uvVertices","uvMode","sourceVertexWeights","surfaceFeatureIndexSpace","isolation",
-           "originalArticulationCorrespondence"]
+           "topologyFaces","uvVertices","uvMode","sourceVertexWeights","sourceFaceAuthority",
+           "sourceVertexAuthorityDenominator","surfaceFeatureIndexSpace","isolation","originalArticulationCorrespondence"]
     inherited={"op":"object","entries":filter_({"op":"entries","value":native},"entry",
         compare("in",at(var("entry"),const(0)),const(carry)))}
     materials=get(native,"/materials",[])

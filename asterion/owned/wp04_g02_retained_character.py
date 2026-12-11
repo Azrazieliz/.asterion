@@ -287,6 +287,21 @@ def observe_retained_character(native,records,binding,budget):
     if (not acquired_media<=set(char["constructionMediaSha256"]) or
             any(row["sha256"] in acquired_media or row["evidenceRoot"] in acquired_roots for row in policy["captures"])):
         fail("Independent receiving pose evaluation reused actual native garment acquisition captures")
+    if partial.get("sourceVertexAuthorityDenominator")!=full.get("sourceVertexAuthorityDenominator"):
+        fail("Actual retained sparse garment changed its original rational vertex denominator")
+    for field,original_ordinals in (("sourceVertexWeights",vertices),("sourceFaceAuthority",faces)):
+        whole=full.get(field)
+        kept=partial.get(field)
+        if whole is not None:
+            budget.charge(work=64*len(original_ordinals))
+            if not isinstance(whole,list) or not isinstance(kept,list):
+                fail("Actual retained sparse garment refinement lacks an exact original authority roster")
+            if (len(kept)!=(len(original_ordinals) if whole else 0) or
+                    any(type(i) is not int or not 0<=i<len(whole) or actual!=whole[i]
+                        for i,actual in zip(original_ordinals,kept))):
+                fail("Actual retained sparse garment refinement no longer traces exact original authority")
+        elif kept is not None:
+            fail("Actual retained sparse garment invented original refinement authority")
     for i,original in enumerate(vertices):
         if full["vertices"][original]!=partial["vertices"][i]:
             fail("Actual retained sparse garment vertex no longer refers to its original full element")
@@ -323,6 +338,8 @@ def observe_retained_character(native,records,binding,budget):
             selected,=(v for v in received["components"] if v["id"]==char["component"])
             if (selected["originalArticulationCorrespondence"]!=link or selected["triangles"]!=partial["faces"]
                     or selected["vertices"]!=partial["vertices"] or selected["weights"]!=partial["weights"]
+                    or any(selected.get(field)!=partial.get(field) for field in
+                           ("sourceVertexWeights","sourceFaceAuthority","sourceVertexAuthorityDenominator"))
                     or received["joints"]!=rigged["nativeMesh"]["joints"]
                     or not any(r["operation"]==ELEMENT or r.get("selector")=="/payload/operations/"+ELEMENT for r in leases)):
                 fail("Ordinary clipped sparse garment was flattened, altered, rebound to another skeleton or changed original face ownership")
