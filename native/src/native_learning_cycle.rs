@@ -69,6 +69,8 @@ fn persist_work_envelope(mut pending:tempfile::NamedTempFile,path:&Path,bytes:u6
     }
 }
 
+#[derive(Clone,Copy)]
+pub(super) struct WorkFootprint{pub(super) bytes:u64,pub(super) files:u64}
 pub(super) struct Work{pub(super) root:PathBuf,_lock:File,maximum:u64,pub(super) storage:u64}
 // Only a fully verified history under this Work lock can authorize the
 // Storage opening pass to retire an unprotected numerical payload.
@@ -87,14 +89,17 @@ impl Work{
         let storage=configuration["maximumJournalBytes"].as_u64().filter(|n|*n>=maximum).ok_or("E_RESOURCE: complete learning journal storage grant")?;
         Ok(Self{root,_lock:lock,maximum,storage})
     }
-    pub(super) fn admit_growth(&self,additional:u64,b:&mut Budget<'_>)->Result<()> {
+    pub(super) fn storage_footprint(&self,b:&mut Budget<'_>)->Result<WorkFootprint> {
         let mut size=0u64;let mut files=0u64;
         for entry in std::fs::read_dir(&self.root)?{
             b.charge(1,0)?;files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: learning work directory entries".into());}
             let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work subdirectory, symlink or special file".into());}
             size=size.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: learning work storage")?;
         }
-        if size.checked_add(additional).is_none_or(|n|n>self.storage){return Err("E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant".into());}Ok(())
+        Ok(WorkFootprint{bytes:size,files})
+    }
+    pub(super) fn admit_growth(&self,additional:u64,b:&mut Budget<'_>)->Result<()> {
+        if self.storage_footprint(b)?.bytes.checked_add(additional).is_none_or(|n|n>self.storage){return Err("E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant".into());}Ok(())
     }
     fn current_pin(&self,b:&mut Budget<'_>)->Result<Option<String>>{
         let pointer=self.root.join("CURRENT");if !pointer.exists(){return Ok(None);}

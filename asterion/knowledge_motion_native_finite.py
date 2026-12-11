@@ -88,7 +88,10 @@ def finite_motion_functions(policy):
     affine_authored=lambda row:Both(Q("eq",g(segment,"/interpolation",None),C(None)),affine_call("authored",row))
     rotation_authored=lambda row:Both(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),
         orientation_fit_call("authored",row))
-    authored=lambda row:T(rotation_authored(row),C(True),affine_authored(row))
+    step_authored=lambda row:Both(Q("eq",g(segment,"/interpolation",None),C(None)),affine_call("authored-step",row))
+    cubic_authored=lambda row:Both(Q("eq",g(segment,"/interpolation",None),C(None)),affine_call("authored-cubic",row))
+    authored=lambda row:T(rotation_authored(row),C(True),T(affine_authored(row),C(True),
+        T(step_authored(row),C(True),cubic_authored(row))))
     interior=Filter(V("checks"),Both(Q("gt",exact_key(V("item")),start),Q("lt",exact_key(V("item")),end)))
     ordinary=L([("checks",Map(selected_knots,measured,"knot"))],R(work=g(V("work"),"/sourceWork"),
         scope=C("independently-visible-original-samples"),complete=Q("gt",Len(interior),C(0)),checks=V("checks")))
@@ -98,8 +101,15 @@ def finite_motion_functions(policy):
     rotation_span=L([("span",orientation_fit_call("span",V("work"),segment))],
         T(g(V("span"),"/complete"),V("span"),Merge(V("span"),
             R(checks=Concat(g(V("span"),"/checks"),g(ordinary,"/checks"))))))
+    step_span=L([("span",affine_call("step-span",V("work"),segment))],
+        T(g(V("span"),"/complete"),V("span"),Merge(V("span"),
+            R(checks=Concat(g(V("span"),"/checks"),g(ordinary,"/checks"))))))
+    cubic_span=L([("span",affine_call("cubic-span",V("work"),segment))],
+        T(g(V("span"),"/complete"),V("span"),Merge(V("span"),
+            R(checks=Concat(g(V("span"),"/checks"),g(ordinary,"/checks"))))))
     observe_work=T(rotation_authored(V("work")),rotation_span,
-        T(affine_authored(V("work")),affine_call("span",V("work"),segment),ordinary))
+        T(affine_authored(V("work")),affine_call("span",V("work"),segment),
+            T(step_authored(V("work")),step_span,T(cubic_authored(V("work")),cubic_span,ordinary))))
     checks=lambda rows:Flat(Map(rows,g(V("item"),"/checks")))
     within=lambda rows:All(rows,Q("le",g(V("item"),"/maximumNormalizedError"),C(policy["maximumSelectionRms"])))
     # Even an incomplete selection source cannot have its known contradictory

@@ -237,6 +237,32 @@ pub(crate) fn decode_bmp_managed_projection(source:&mut impl ImageByteSource,max
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: BMP output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: BMP projection accounting")?);result
 }
+// Direct-color BMP carries fixed-width, fully defined samples after the
+// validated masks/header. A narrow observation need not reconstruct pixels
+// outside its source rectangle. Reader remains forward-only and includes
+// every unselected row/byte in the exact original digest.
+fn direct_exact_codes<S:ImageByteSource>(r:&mut Reader<'_,S>,h:&Header,origin:[usize;2],valid:[usize;2],
+    output_width:usize,tile:&mut [Pixel],b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let [x,y]=origin;let [width,height]=valid;
+    let bytes_per_pixel=usize::from(h.bits/8);
+    let extent=mul(width,bytes_per_pixel)?;
+    let raw_first=if h.top_down{y}else{h.height-add(y,height)?};
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(extent)?)?;
+        let mut packed=Vec::new();packed.try_reserve_exact(extent)?;packed.resize(extent,0);
+        for raw_y in raw_first..add(raw_first,height)?{
+            let row_at=add(h.pixel_start,mul(raw_y,h.stride)?)?;
+            let start=add(row_at,mul(x,bytes_per_pixel)?)?;
+            r.skip_to(start,b,c)?;
+            r.read(&mut packed,h.pixel_end,b,c)?;
+            b.charge(u64::try_from(width)?.checked_mul(4).ok_or("E_LIMIT: BMP tile work")?,c)?;
+            let target=mul(h.y(raw_y)-y,output_width)?;
+            let pixels=tile.get_mut(target..add(target,width)?).ok_or("E_INVARIANT: BMP direct tile extents")?;
+            for (column,pixel) in pixels.iter_mut().enumerate(){*pixel=h.direct(&packed,column)?;}
+        }
+        mul(width,height)
+    })
+}
 pub(crate) fn decode_bmp_exact_tile(source:&mut impl ImageByteSource,maximum:usize,origin:[u32;2],
     output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<ExactPngTile>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
@@ -246,13 +272,23 @@ pub(crate) fn decode_bmp_exact_tile(source:&mut impl ImageByteSource,maximum:usi
         if n==0||n>maximum||x>=h.width||y>=h.height{return Err("E_SCOPE: BMP exact tile extent".into());}
         b.reserve(u64::try_from(mul(n,8)?)?)?;
         let mut tile=Vec::new();tile.try_reserve_exact(n)?;tile.resize(n,[0;4]);
-        let vw=w.min(h.width-x);let vh=z.min(h.height-y);let mut covered=0usize;
-        rows(&mut r,&h,b,c,|ry,row,b,c|{
-            if ry>=y&&ry-y<vh{
-                b.charge(u64::try_from(vw)?.checked_mul(4).ok_or("E_LIMIT: BMP tile work")?,c)?;
-                tile[(ry-y)*w..(ry-y)*w+vw].copy_from_slice(&row[x..x+vw]);covered+=vw;
-            }Ok(())
-        })?;
+        let vw=w.min(h.width-x);let vh=z.min(h.height-y);
+        let covered=if matches!(h.bits,16|24|32){
+            // Header admission guarantees direct BI_RGB/bitfields for
+            // these depths, so every omitted word is a valid sample.
+            direct_exact_codes(&mut r,&h,[x,y],[vw,vh],w,&mut tile,b,c)?
+        }else{
+            // Indexed data and RLE can be invalid outside the selected
+            // region. Keep the existing complete code/run validation.
+            let mut covered=0usize;
+            rows(&mut r,&h,b,c,|ry,row,b,c|{
+                if ry>=y&&ry-y<vh{
+                    b.charge(u64::try_from(vw)?.checked_mul(4).ok_or("E_LIMIT: BMP tile work")?,c)?;
+                    tile[(ry-y)*w..(ry-y)*w+vw].copy_from_slice(&row[x..x+vw]);covered+=vw;
+                }Ok(())
+            })?;
+            covered
+        };
         let digest=r.finish(b,c)?;
         if covered!=mul(vw,vh)?{return Err("E_INTEGRITY: BMP exact tile coverage".into());}
         b.charge(u64::try_from(n)?.checked_mul(4).ok_or("E_LIMIT: BMP tile padding")?,c)?;
@@ -301,6 +337,27 @@ mod tests{
         let t=decode_bmp_exact_tile(&mut SliceSource(&raw),8,[0,0],[8,1],&mut b,&c)?;
         let p=[[0,0,0,65535],[65535,0,0,65535],[0,65535,0,65535],[0,0,65535,65535]];
         assert_eq!(t.pixels,[p[1],p[2],p[1],p[3],p[0],p[2],p[1],p[2]]);Ok(())
+    }
+    #[test]fn narrow_bottom_up_direct_tile_hashes_omitted_pixels_without_allocating_full_rows()->Result<()>{
+        let width=32768usize;let stride=width*3;
+        let mut pixels=vec![0u8;2*stride];
+        pixels[stride-3..stride].copy_from_slice(&[0,0,255]); // displayed bottom, red
+        pixels[2*stride-3..2*stride].copy_from_slice(&[0,255,0]); // displayed top, green
+        let mut raw=bmp(i32::try_from(width)?,2,24,0,&[],&pixels);
+        let c=AtomicBool::new(false);
+        let origin=[u32::try_from(width-1)?,0];
+        let mut budget=Budget::new(64<<10,1_000_000);
+        let tile=decode_bmp_exact_tile(&mut SliceSource(&raw),width*2,origin,[2,3],&mut budget,&c)?;
+        let red=[65535,0,0,65535];let green=[0,65535,0,65535];
+        assert_eq!(tile.pixels,[green,green,red,red,red,red]);
+        assert_eq!(tile.digest,format!("{:x}",Sha256::digest(&raw)));
+        assert!(budget.peak_bytes<(stride as u64));assert_eq!(budget.live_bytes,48);
+        raw[54]=255; // a direct-color sample outside the selected rectangle
+        let mut budget=Budget::new(64<<10,1_000_000);
+        let changed=decode_bmp_exact_tile(&mut SliceSource(&raw),width*2,origin,[2,3],&mut budget,&c)?;
+        assert_eq!(changed.pixels,tile.pixels);assert_ne!(changed.digest,tile.digest);
+        assert_eq!(changed.digest,format!("{:x}",Sha256::digest(&raw)));
+        Ok(())
     }
     #[test]fn top_down_bgr_and_budgeted_projection()->Result<()>{
         let raw=bmp(2,-2,24,0,&[],&[0,0,255,0,255,0,0,0,255,0,0,255,255,255,0,0]);

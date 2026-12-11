@@ -7,6 +7,23 @@ from asterion.owned.g11_clean_sound import pcm_digest, score_clock
 
 
 class G11CreatedTrackSourceTest(unittest.TestCase):
+    def test_clean_creator_retains_actual_grandchild_as_its_own_output(self):
+        from dataclasses import replace
+        from asterion.owned.conformance import Artifact
+        from asterion.owned.g11_clean_creator import child_artifact_identity, require_retained_child
+        identity = child_artifact_identity("clean-created")
+        actual = Artifact(identity, "application/x-asterion", "a" * 64, 1705, "distinct-child", "b" * 64,
+                          path="/private/observed-child.asterion")
+        child = {"artifact": identity, "namespace": actual.namespace, "revision": actual.revision,
+                 "sha256": actual.sha256, "bytes": actual.size}
+        require_retained_child({identity: actual}, child, "clean-created")
+        for changed in (None, replace(actual, sha256="c" * 64), replace(actual, size=1),
+                        replace(actual, path=None, resource="producer-only"), replace(actual, revision="d" * 64)):
+            with self.assertRaises(OwnedFault):
+                require_retained_child({identity: changed}, child, "clean-created")
+        with self.assertRaises(OwnedFault):
+            require_retained_child({identity: actual}, child, "different-terminal-step")
+
     def fixture(self):
         target = "private-writer"
         body = {"target": "qualified-writer", "derivative": "E07", "mode": "original",

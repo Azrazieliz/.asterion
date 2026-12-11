@@ -219,6 +219,9 @@ class FullProductValidation:
                 d22_crash=verify_crash_request(request,frozen)
                 from .d13_writing_trials import OUTPUT as D13_OUTPUT, freeze_route as d13_route, observe_trial as observe_d13
                 d13_writing = d13_route(request, frozen, task["truth"], budget)
+                from .d12_voice_trials import (OUTPUT as D12_OUTPUT, freeze_route as d12_route,
+                                               observe_trial as observe_d12, validate_session as validate_d12_session)
+                d12_voice = d12_route(request, frozen, task["truth"], budget)
                 from .d14_identification_trials import verify_d14_request
                 d14_attribution=verify_d14_request(request,frozen,task["truth"],budget)
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
@@ -384,6 +387,8 @@ class FullProductValidation:
                                             session.close()
                                         fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
                                     actual_execution.enter_context(session)
+                                    if side == "candidate" and d12_voice is not None:
+                                        validate_d12_session(session, d12_voice)
                                     if side == "candidate" and d13_writing is not None and session.primary != d13_writing["producer"]:
                                         fail("incompatible_host", "D13 must invoke the exact frozen primary Writer")
                                     if shared_enrollment:
@@ -536,6 +541,13 @@ class FullProductValidation:
                                     owner = lifetime.enter_context(MemoryOwner(budget))
                                     owner.claim(witness)
                                     decoded.records[key] = witness
+                            if side == "candidate" and d12_voice is not None:
+                                if D12_OUTPUT in decoded.records:
+                                    fail("invalid_observation", "An artifact cannot impersonate the D12 independent voice observation")
+                                witness = observe_d12(result, decoded.records, d12_voice, budget)
+                                observer_owner = lifetime.enter_context(MemoryOwner(budget))
+                                observer_owner.claim(witness)
+                                decoded.records[D12_OUTPUT] = witness
                             if side == "candidate" and d13_writing is not None:
                                 if D13_OUTPUT in decoded.records or primary != d13_writing["producer"]:
                                     fail("invalid_observation", "An artifact or alternate Writer cannot substitute the D13 independent observation")

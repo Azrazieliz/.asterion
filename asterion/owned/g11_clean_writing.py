@@ -279,7 +279,8 @@ def execute(runner, role, step, results, artifacts, deadline):
                 elif desired_profile=="K05":
                     observed_output={"artistObservation":g11_clean_artist.capture_artist(dispatched["result"],operation,runner.budget)}
                 elif desired_profile=="E09":
-                    observed_output={"successorObservation":g11_clean_creator.capture_successor(dispatched["result"],operation,runner,role,results,physical,deadline)}
+                    observed_output={"successorObservation":g11_clean_creator.capture_successor(
+                        dispatched["result"],operation,runner,role,results,physical,artifacts,step["id"],deadline)}
                 elif desired_profile=="K06":
                     observed_output={"motionObservation":g11_clean_motion.capture_motion(dispatched["result"],operation,runner.budget)}
                 elif desired_profile in {"E01","E02"}:

@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 pub(super) struct Viscous{mass:Vec<f64>,drag:Vec<f64>,massless:usize}
 #[derive(Clone,Copy)]
-struct Reaction<'a>{constraint:&'a Value,pivot:usize,maximum:f64,gap:f64,pivot_floor:f64,unilateral:bool}
+struct Reaction<'a>{constraint:&'a Value,pivot:usize,maximum:f64,gap:f64,pivot_floor:f64,unilateral:bool,finite_proof:bool}
 
 /// Continuous load is admitted only on two independently observed finite
 /// surfaces with an exact active boundary covering the whole source cell.
@@ -169,9 +169,22 @@ impl Viscous{
         let potential=optional(inputs,"potentialExpression");
         let equality=optional(policy,"activeEqualityReaction");
         let unilateral=optional(policy,"activeUnilateralReaction");
-        if equality.is_some()&&unilateral.is_some(){return Err("E_SCOPE: choose one physically isolated continuous mixed reaction".into());}
-        let mut active_proof=true;
-        let prescribed=if let Some(spec)=equality.or(unilateral){
+        let group=optional(policy,"activeUnilateralReactions").map(|v|v.as_array()
+            .filter(|v|v.len()>=2&&v.len()<=axes.len())
+            .ok_or("E_SCOPE: exact separately pivoted simultaneous mixed contact roster")).transpose()?;
+        if usize::from(equality.is_some())+usize::from(unilateral.is_some())+usize::from(group.is_some())>1{
+            return Err("E_SCOPE: choose a single mixed-reaction form".into());
+        }
+        let count=group.map_or(usize::from(equality.is_some()||unilateral.is_some()),Vec::len);
+        b.reserve(bytes(count,256)?)?;
+        let specs=group.map(Vec::as_slice).unwrap_or_else(||
+            equality.or(unilateral).map_or(&[],std::slice::from_ref));
+        let mut prescribed=Vec::new();prescribed.try_reserve_exact(count)?;
+        let mut ids=std::collections::BTreeSet::new();
+        let mut pivots=std::collections::BTreeSet::new();
+        for spec in specs{
+            b.charge(u64::try_from(constraints.len())?.checked_add(u64::try_from(axes.len())?)
+                .and_then(|n|n.checked_mul(96)).ok_or("E_LIMIT: mixed reaction source selection")?,c)?;
             let id=spec["constraint"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: signed actual mixed reaction identity")?;
             let pivot=size(&spec["pivotCoordinate"])?;
             let maximum_force=real(&spec["maximumAbsoluteReactionNewtons"])?;
@@ -179,21 +192,25 @@ impl Viscous{
             let minimum_pivot=real(&spec["minimumAbsolutePivotGradient"])?;
             let mut rows=constraints.iter().filter(|row|row["id"]==id);
             let row=rows.next().ok_or("E_BINDING: signed mixed reaction missing from actual constraints")?;
-            let single=unilateral.is_some();
-            let schema=if single{"asterion.native-independent-mixed-unilateral-normal-reaction/1"}
+            let positive=unilateral.is_some()||group.is_some();
+            let schema=if positive{"asterion.native-independent-mixed-unilateral-normal-reaction/1"}
                 else{"asterion.native-independent-mixed-equality-reaction/1"};
             if spec["schema"]!=schema
                 ||rows.next().is_some()||pivot>=self.mass.len()||!axes.iter().any(|node|node.as_u64()==Some(pivot as u64))
-                ||maximum_force<=0.||maximum_gap<0.||minimum_pivot<=0.||row["kind"]!=(if single{"nonnegative"}else{"equal"})||row["unit"]!="m"
+                ||!ids.insert(id)||!pivots.insert(pivot)
+                ||maximum_force<=0.||maximum_gap<0.||minimum_pivot<=0.||row["kind"]!=(if positive{"nonnegative"}else{"equal"})||row["unit"]!="m"
                 ||real(&row["compliance"])?!=0.
-                ||(if single{!optional(row,"friction").is_some_and(|law|law["coefficient"].as_f64()==Some(0.))}
+                ||(if positive{!optional(row,"friction").is_some_and(|law|law["coefficient"].as_f64()==Some(0.))}
                     else{optional(row,"friction").is_some()})
                 ||optional(row,"normalDampingNewtonSecondsPerMetre").is_some()||optional(row,"prescribedCompliance").is_some(){
-                return Err("E_SCOPE: one explicit hard frictionless equation and a separately measured mixed pivot are required".into());
+                return Err("E_SCOPE: distinct explicit hard frictionless equations and separately measured mixed pivots are required".into());
             }
-            if single{active_proof=complete_active_contact(geometry,inputs,&spec["sourceTriangles"],id,b,c)?;}
-            Some(Reaction{constraint:row,pivot,maximum:maximum_force,gap:maximum_gap,pivot_floor:minimum_pivot,unilateral:single})
-        }else{None};
+            let finite_proof=!positive||complete_active_contact(geometry,inputs,&spec["sourceTriangles"],id,b,c)?;
+            prescribed.push(Reaction{constraint:row,pivot,maximum:maximum_force,gap:maximum_gap,
+                pivot_floor:minimum_pivot,unilateral:positive,finite_proof});
+        }
+        let legacy=prescribed.first().copied().filter(|_|group.is_none());
+        let all_supports=prescribed.iter().all(|row|row.finite_proof);
         b.reserve(bytes(depth_limit+2,86)?.checked_add(bytes(axes.len(),2048)?)
             .ok_or("E_LIMIT: actual mixed continuous proof workspace")?)?;
         for coordinate in axes{
@@ -213,7 +230,8 @@ impl Viscous{
                 let unaffected=|degree:usize,b:&mut Budget|->Result<bool>{
                     for constraint in constraints{
                         b.charge(48,c)?;
-                        if prescribed.is_some_and(|active|active.constraint["id"]==constraint["id"]){continue;}
+                        let signed=constraint["id"].as_str().is_some_and(|id|ids.contains(id));
+                        if signed{continue;}
                         let (gap,partial)=interval::evaluate_with_coordinate_partial(&constraint["expression"],&state,degree,program,b,c)?;
                         if constraint["kind"]=="nonnegative"&&gap.defined&&gap.low>0.{
                             // A strictly open unilateral gap carries neither
@@ -245,28 +263,51 @@ impl Viscous{
                 let mut reason="not-proved-uncoupled-from-continuous-constraint-load";
                 let mut definitely_outside=false;
                 let candidate=if !unaffected(index,b)?{None}
-                    else if let Some(active)=prescribed{
+                    else if prescribed.is_empty(){Some((original_residual(index,b)?,0.))}
+                    else{
                         reason="unproved-actual-hard-boundary-or-conditioned-reaction";
-                        let pivot=active.pivot;
-                        let constraint=&active.constraint["expression"];
-                        let (gap,axis)=interval::evaluate_with_coordinate_partial(constraint,&state,pivot,program,b,c)?;
-                        if active_proof&&gap.defined&&gap.low>= -active.gap&&gap.high<=active.gap&&axis.defined
-                            &&(axis.low>=active.pivot_floor||axis.high<= -active.pivot_floor)&&
-                            (pivot==index||unaffected(pivot,b)?){
-                            let load=original_residual(pivot,b)?.div(axis);
-                            if load.defined&&load.low>=(if active.unilateral{0.}else{-active.maximum})&&load.high<=active.maximum{
-                                let residual=if pivot==index{Range::exact(0.)}else{
+                        // A separate physical pivot may explain one load
+                        // only if every other signed contact is exactly
+                        // absent from its virtual-work column throughout
+                        // this cell. A coupled reaction system must not
+                        // inherit a sum of independent scalar proofs.
+                        let recover=|b:&mut Budget|->Result<Option<(Range,f64)>>{
+                            if !all_supports{return Ok(None);}
+                            let mut effect=Range::exact(0.);
+                            let mut maximum=0f64;
+                            for active in &prescribed{
+                                b.charge(96,c)?;
+                                let pivot=active.pivot;
+                                let constraint=&active.constraint["expression"];
+                                let (gap,axis)=interval::evaluate_with_coordinate_partial(constraint,&state,pivot,program,b,c)?;
+                                if !gap.defined||gap.low< -active.gap||gap.high>active.gap||!axis.defined
+                                    ||!(axis.low>=active.pivot_floor||axis.high<= -active.pivot_floor)||
+                                    (pivot!=index&&!unaffected(pivot,b)?){return Ok(None);}
+                                for other in &prescribed{
+                                    if other.pivot==pivot{continue;}
+                                    let (_,cross)=interval::evaluate_with_coordinate_partial(
+                                        &other.constraint["expression"],&state,pivot,program,b,c)?;
+                                    if !cross.defined||cross.low!=0.||cross.high!=0.{return Ok(None);}
+                                }
+                                let load=original_residual(pivot,b)?.div(axis);
+                                if !load.defined||load.low<(if active.unilateral{0.}else{-active.maximum})
+                                    ||load.high>active.maximum{return Ok(None);}
+                                maximum=maximum.max(load.low.abs()).max(load.high.abs());
+                                if !pivots.contains(&index){
                                     let (_,gradient)=interval::evaluate_with_coordinate_partial(constraint,&state,index,program,b,c)?;
-                                    original_residual(index,b)?.sub(gradient.mul(load))
-                                };
-                                Some((residual,load))
-                            }else{None}
-                        }else{None}
-                    }else{Some((original_residual(index,b)?,Range::exact(0.)))};
+                                    effect=effect.add(gradient.mul(load));
+                                }
+                            }
+                            let r=if pivots.contains(&index){Range::exact(0.)}
+                                else{original_residual(index,b)?.sub(effect)};
+                            Ok(Some((r,maximum)))
+                        };
+                        recover(b)?
+                    };
                 if let Some((residual,load))=candidate{
                     if residual.defined&&residual.low>= -threshold.low&&residual.high<=threshold.low{
                         maximum_error=maximum_error.max(residual.low.abs()).max(residual.high.abs());
-                        maximum_reaction=maximum_reaction.max(load.low.abs()).max(load.high.abs());
+                        maximum_reaction=maximum_reaction.max(load);
                         verified+=1;continue;
                     }
                     definitely_outside=residual.defined&&(residual.low>threshold.high||residual.high< -threshold.high);
@@ -280,19 +321,25 @@ impl Viscous{
             }
             complete&=unresolved.is_none();
             reports.push(json!({"coordinate":index,"provedCells":verified,"maximumObservedAbsoluteResidualNewtons":maximum_error,
-                 "completePartition":unresolved.is_none(),"maximumObservedAbsoluteEqualityReactionNewtons":prescribed.filter(|v|!v.unilateral).is_some().then_some(maximum_reaction),
-                "maximumObservedAbsoluteUnilateralReactionNewtons":prescribed.filter(|v|v.unilateral).is_some().then_some(maximum_reaction),
+                 "completePartition":unresolved.is_none(),"maximumObservedAbsoluteEqualityReactionNewtons":legacy.filter(|v|!v.unilateral).is_some().then_some(maximum_reaction),
+                "maximumObservedAbsoluteUnilateralReactionNewtons":legacy.filter(|v|v.unilateral).is_some().then_some(maximum_reaction),
+                "maximumObservedAbsoluteSimultaneousReactionNewtons":group.is_some().then_some(maximum_reaction),
                 "firstUnprovedCell":unresolved.map(|(cell,reason)|json!({"parameter":cell,"reason":reason}))}));
         }
         Ok(json!({"schema":"asterion.native-mixed-viscous-continuous-observation/1",
             "state":if complete{"proved"}else{"unresolved"},"wholeIntervalCovered":complete,"actualObservedCells":checked,
             "maximumAbsoluteResidualNewtons":threshold.low,"actualCoordinateReports":reports,
-             "independentlyReconstructedEquality":prescribed.filter(|v|!v.unilateral).map(|row|json!({"constraint":row.constraint["id"],
+             "independentlyReconstructedEquality":legacy.filter(|v|!v.unilateral).map(|row|json!({"constraint":row.constraint["id"],
                 "forcePivotCoordinate":row.pivot,"source":"retained-pivot-trajectory-and-original-SI-forces-not-producer-multipliers"})),
-            "independentlyReconstructedUnilateralNormal":prescribed.filter(|v|v.unilateral).map(|row|json!({
-                "constraint":row.constraint["id"],"forcePivotCoordinate":row.pivot,"exactFiniteBoundaryThroughout":active_proof,
-                "loadNonnegativeThroughout":complete&&active_proof,"frictionInferred":false,
+            "independentlyReconstructedUnilateralNormal":legacy.filter(|v|v.unilateral).map(|row|json!({
+                "constraint":row.constraint["id"],"forcePivotCoordinate":row.pivot,"exactFiniteBoundaryThroughout":row.finite_proof,
+                "loadNonnegativeThroughout":complete&&row.finite_proof,"frictionInferred":false,
                 "source":"retained-pivot-trajectory-and-original-SI-forces-not-producer-multipliers"})),
+            "independentlyReconstructedSimultaneousUnilateralNormals":group.map(|_|json!({
+                "allCrossPivotVirtualWorkIdenticallyZero":complete,"loadsNonnegativeThroughout":complete&&all_supports,
+                "frictionInferred":false,"source":"retained-pivot-trajectories-and-original-SI-forces-not-producer-multipliers",
+                "supports":prescribed.iter().map(|row|json!({"constraint":row.constraint["id"],
+                    "forcePivotCoordinate":row.pivot,"exactFiniteBoundaryThroughout":row.finite_proof})).collect::<Vec<_>>()})),
             "unobservedConstraintLoadsInferred":false,"exactForceIdentityOrTruncationErrorClaimed":false}))
     }
 
@@ -411,6 +458,54 @@ mod future_mixed_motion_fixtures{
         geometry["pairs"][0]["intervals"][1]["classification"]=json!("proved-separated");
         assert!(!complete_active_contact(&geometry,&inputs,&triangles,"contact",&mut b,&c).unwrap());
     }
+    #[test]
+    fn mixed_observer_requires_separately_proved_frictionless_pivots_for_simultaneous_finite_loads()->Result<()>{
+        use super::super::continuous::Path;
+        let mut p=program();
+        let locator=|component:&str|json!({"component":component,"triangle":0});
+        let a=[locator("cloth-a"),locator("support-a")];let z=[locator("cloth-z"),locator("support-z")];
+        let reaction=|id:&str,axis:usize,triangles:&[Value;2]|json!({
+            "schema":"asterion.native-independent-mixed-unilateral-normal-reaction/1",
+            "constraint":id,"pivotCoordinate":axis,"maximumAbsoluteReactionNewtons":4.,
+            "maximumConstraintResidualMetres":0.001,"minimumAbsolutePivotGradient":0.5,
+            "sourceTriangles":triangles});
+        p["forceSolve"]["independentViscousContinuousBalance"]=json!({
+            "schema":"asterion.native-independent-mixed-viscous-continuous-balance/1",
+            "coordinates":[0,1],"maximumAbsoluteResidualNewtons":1e-8,"maximumIntervals":16,"maximumDepth":4,
+            "activeUnilateralReactions":[reaction("first",0,&a),reaction("last",1,&z)]});
+        let mut q=input();
+        let axis=|index:usize|json!({"op":"coordinate","index":index});
+        let constraint=|id:&str,index:usize|json!({"id":id,"kind":"nonnegative","unit":"m","compliance":0.,
+            "expression":axis(index),"friction":{"coefficient":0.}});
+        q["forces"]=json!([-2.,-3.]);q["constraints"]=json!([constraint("first",0),constraint("last",1)]);
+        q["collisionGeometry"]=json!({"triangles":[{"source":a[0]},{"source":a[1]},{"source":z[0]},{"source":z[1]}]});
+        // Isolated observer fixture. This is the actual independently verified
+        // geometry contract, not a purported end-to-end independently solved scene.
+        let receipt=|id:&str,first:usize|json!({"state":"proved","coverageComplete":true,
+            "triangles":[first,first+1],"intervals":[{"parameter":[0.,1.],
+                "classification":"proved-admitted-opposed-zero-thickness-contact",
+                "coplanarContactWitness":{"admittedConstraint":id}}]});
+        let geometry=json!({"state":"proved","coverageComplete":true,"pairs":[receipt("first",0),receipt("last",2)]});
+        let zero=[0.;2];
+        let path=Path{previous:&zero,previous_velocity:&zero,current:&zero,current_velocity:&zero,dt:0.125,cubic:true};
+        let run=|p:&Value,q:&Value,geometry:&Value|->Result<Value>{
+            let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+            Viscous::read(q,p,2,&mut b,&c)?.ok_or("actual mixed source")?
+                .observe_continuous(q,p,&path,geometry,&mut b,&c)
+        };
+        let observed=run(&p,&q,&geometry)?;
+        assert_eq!(observed["wholeIntervalCovered"],true);
+        assert_eq!(observed["independentlyReconstructedSimultaneousUnilateralNormals"]["loadsNonnegativeThroughout"],true);
+        assert_eq!(observed["actualCoordinateReports"][0]["maximumObservedAbsoluteSimultaneousReactionNewtons"],3.);
+        let mut missing=geometry.clone();missing["pairs"][1]["intervals"][0]["parameter"]=json!([0.25,1.]);
+        assert_eq!(run(&p,&q,&missing)?["wholeIntervalCovered"],false);
+        q["constraints"][1]["expression"]=json!({"op":"add","args":[axis(0),axis(1)]});
+        assert_eq!(run(&p,&q,&geometry)?["wholeIntervalCovered"],false);
+        q["constraints"][1]=constraint("last",1);q["forces"][1]=json!(1.);
+        assert_eq!(run(&p,&q,&geometry)?["wholeIntervalCovered"],false);
+        Ok(())
+    }
+
     #[test]
     fn resumed_actual_state_dependent_overdamped_step_matches_direct_solve(){
         let mut q=input();

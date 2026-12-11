@@ -94,6 +94,92 @@ impl Range{
     fn min(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.min(z.low),self.high.min(z.high))}}
     pub(super) fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
 }
+/// Compare one clipped actual scalar/vector glTF Hermite cell with an affine
+/// fitted candidate over the same rational clock.  Directed de Casteljau
+/// bounds the polynomial difference, not just its endpoint locators.
+pub(crate) fn bound_motion_curve(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use serde_json::json;
+    fn unsigned(n:u64)->Range{
+        let high=(n>>32) as u32;let low=n as u32;
+        Range::exact(f64::from(high)*4294967296.).add(Range::exact(f64::from(low)))
+    }
+    fn scalar(v:&Value)->Result<Range>{
+        if let Some(n)=v.as_u64(){return Ok(unsigned(n));}
+        if let Some(n)=v.as_i64(){return Ok(unsigned(n.unsigned_abs()).neg());}
+        Ok(Range::exact(v.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual Motion control")?))
+    }
+    fn rational(v:&Value)->Result<Range>{
+        let n=v["numerator"].as_u64().ok_or("E_CLOCK: nonnegative exact local Motion duration")?;
+        let d=v["denominator"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: positive exact Motion denominator")?;
+        Ok(unsigned(n).div(unsigned(d)))
+    }
+    fn blend(x:Range,y:Range,t:Range)->Range{
+        if t.defined&&t.low==0.&&t.high==0.{return x;}
+        if t.defined&&t.low==1.&&t.high==1.{return y;}
+        x.mul(Range::exact(1.).sub(t)).add(y.mul(t))
+    }
+    fn cubic(v:[Range;4],t:Range)->Range{
+        let a=blend(v[0],v[1],t);let m=blend(v[1],v[2],t);let z=blend(v[2],v[3],t);
+        blend(blend(a,m,t),blend(m,z,t),t)
+    }
+    fn slope(v:[Range;4],t:Range)->Range{
+        let a=v[1].sub(v[0]);let m=v[2].sub(v[1]);let z=v[3].sub(v[2]);
+        // This is one third of the normalized-time derivative, already
+        // the scaled tangent needed to restrict a cubic Bezier interval.
+        blend(blend(a,m,t),blend(m,z,t),t)
+    }
+    fn progress(offset:Range,duration:Range)->Result<Range>{
+        let t=offset.div(duration);
+        if !t.defined||t.low>1.||t.high<0.{return Err("E_CLOCK: exact Motion window escapes its source support".into());}
+        Ok(Range::interval(t.low.max(0.),t.high.min(1.)))
+    }
+    b.reserve(1024)?;b.charge(512,c)?;
+    let names=["sourceFirst","sourceLast","sourceOutgoing","sourceIncoming","candidateFirst","candidateLast"];
+    let rows=names.map(|name|request[name].as_array().map(Vec::as_slice));
+    let [Some(a),Some(z),Some(out),Some(inc),Some(first),Some(last)]=rows else{
+        return Err("E_TYPE: actual complete native cubic and affine Motion controls".into());
+    };
+    if a.is_empty()||[z,out,inc,first,last].iter().any(|row|row.len()!=a.len()){
+        return Err("E_SHAPE: commensurable native Motion control lanes".into());
+    }
+    let source=rational(&request["sourceDuration"])?;let candidate=rational(&request["candidateDuration"])?;
+    let from_source=rational(&request["sourceOffset"])?;let from_candidate=rational(&request["candidateOffset"])?;
+    let window=rational(&request["window"])?;
+    if [source,candidate,window].iter().any(|v|!v.defined||v.low<=0.){
+        return Err("E_CLOCK: positive actual native Motion source, candidate and window durations".into());
+    }
+    let lo=progress(from_source,source)?;let hi=progress(from_source.add(window),source)?;
+    let plo=progress(from_candidate,candidate)?;let phi=progress(from_candidate.add(window),candidate)?;
+    let width=progress(window,source)?;let third=Range::exact(1.).div(Range::exact(3.));
+    let tangent_clock=source.mul(third);
+    let source_sigma=scalar(&request["sourceSigma"])?;let candidate_sigma=scalar(&request["candidateSigma"])?;
+    if source_sigma.low<=0.||candidate_sigma.low<=0.{return Err("E_RANGE: positive native Motion uncertainties".into());}
+    let mut bound=0f64;
+    for i in 0..a.len(){
+        b.charge(4096,c)?;
+        let p=scalar(&a[i])?;let q=scalar(&z[i])?;
+        let chart=[p,p.add(tangent_clock.mul(scalar(&out[i])?)),
+            q.sub(tangent_clock.mul(scalar(&inc[i])?)),q];
+        let s0=cubic(chart,lo);let s3=cubic(chart,hi);
+        let source_controls=[s0,s0.add(width.mul(slope(chart,lo))),
+            s3.sub(width.mul(slope(chart,hi))),s3];
+        let p0=blend(scalar(&first[i])?,scalar(&last[i])?,plo);
+        let p3=blend(scalar(&first[i])?,scalar(&last[i])?,phi);
+        let delta=p3.sub(p0).mul(third);
+        let predicted=[p0,p0.add(delta),p3.sub(delta),p3];
+        for (u,v) in source_controls.into_iter().zip(predicted){
+            let d=u.sub(v);
+            if !d.defined{return Err("E_RANGE: unresolved directed native Motion difference".into());}
+            bound=bound.max(d.low.abs().max(d.high.abs()));
+        }
+    }
+    let raw=Range::exact(bound).div(source_sigma);
+    let selection=Range::exact(bound).div(Range::interval(source_sigma.low.max(candidate_sigma.low),
+        source_sigma.high.max(candidate_sigma.high)));
+    if !raw.defined||!selection.defined{return Err("E_RANGE: unresolved independent Motion score".into());}
+    Ok(json!({"maximumSourceNormalizedError":raw.high,"maximumNormalizedError":selection.high}))
+}
+
 /// Directed Schur pivots for an interval enclosure of a symmetric matrix.
 /// Positive lower bounds certify the actual matrix for all entries in the
 /// supplied envelope, rather than merely the nominal rounded candidate.

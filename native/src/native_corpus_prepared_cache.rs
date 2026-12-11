@@ -43,7 +43,41 @@ fn with_slot_projection<T>(key:&str,fields:&mut serde_json::Map<String,Value>,re
     outcome
 }
 
-pub(super) struct Cache<'a>{work:&'a Work,scope:String,slots:usize,limit:u64,entries:serde_json::Map<String,Value>}
+use super::super::learning_cycle::WorkFootprint;
+
+fn slot_extent(path:&Path)->Result<Option<u64>>{
+    match std::fs::symlink_metadata(path){
+        Ok(meta) if !meta.file_type().is_file()=>Err("E_PERMISSION: private preparation slot must be a regular file".into()),
+        Ok(meta)=>Ok(Some(meta.len())),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+        Err(e)=>Err(e.into()),
+    }
+}
+fn account_discard(footprint:WorkFootprint,discarded:u64)->Result<WorkFootprint>{
+    Ok(WorkFootprint{
+        bytes:footprint.bytes.checked_sub(discarded).ok_or("E_INTEGRITY: discarded preparation bytes absent from work inventory")?,
+        files:footprint.files.checked_sub(1).ok_or("E_INTEGRITY: discarded preparation slot absent from work inventory")?,
+    })
+}
+fn account_stage(footprint:WorkFootprint,old:Option<u64>,length:u64,limit:u64)->Result<Option<WorkFootprint>>{
+    // A replacement admits both received payloads at once. Only after a
+    // successful atomic replace can the old accounted file be released.
+    let Some(staged)=footprint.bytes.checked_add(length).filter(|n|*n<=limit)else{return Ok(None)};
+    // The pending slot coexists with the old slot until atomic replace.
+    let staged_files=footprint.files.checked_add(1).filter(|n|*n<=100_000)
+        .ok_or("E_RESOURCE_EXHAUSTED: learning work directory entries")?;
+    let files=if old.is_some(){footprint.files}else{staged_files};
+    let old=old.unwrap_or(0);
+    if old>footprint.bytes{return Err("E_INTEGRITY: replaced preparation bytes absent from work inventory".into());}
+    Ok(Some(WorkFootprint{bytes:staged-old,files}))
+}
+
+pub(super) struct Cache<'a>{
+    work:&'a Work,scope:String,slots:usize,limit:u64,entries:serde_json::Map<String,Value>,
+    // Only during the sequential preparation loop under Work's exclusive
+    // lock. Never signed, reused at reopen, or used to authorize source data.
+    footprint:Option<WorkFootprint>,
+}
 impl<'a> Cache<'a>{
     pub(super) fn open(work:&'a Work,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<Self>{
         // Half of each slot's share leaves room for atomic replacement
@@ -74,7 +108,7 @@ impl<'a> Cache<'a>{
         let scope=operative::digest("native-preparation-work-scope",&json!({
             "job":state["id"],"scope":state["scope"],"baseline":state["baseline"],"requestDigest":state["requestDigest"]
         }))?;
-        Ok(Self{work,scope,slots,limit,entries})
+        Ok(Self{work,scope,slots,limit,entries,footprint:None})
     }
     pub(super) fn index(self)->Value{if self.entries.is_empty(){Value::Null}else{json!({"schema":CACHE_SCHEMA,"slots":self.entries})}}
     pub(super) fn key(&self,source:&Value,b:&mut Budget<'_>)->Result<String>{
@@ -148,30 +182,32 @@ impl<'a> Cache<'a>{
             let label=format!("prepared-observation-{name}");
             let path=self.work.root.join(format!("{label}.json"));
             let scratch=self.work.root.join(format!("{label}.pending"));
-            for (file,discard) in [(&path,false),(&scratch,true)]{
-                match std::fs::symlink_metadata(file){
-                    Ok(meta) if !meta.file_type().is_file()=>return Err("E_PERMISSION: private preparation slot must be a regular file".into()),
-                    Ok(_) if discard=>std::fs::remove_file(file)?,
-                    Ok(_)=>{},
-                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-                    Err(e)=>return Err(e.into()),
-                }
-            }
-            match self.work.admit_growth(length,b){
-                Ok(())=>{},
-                Err(error) if error.to_string()=="E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant"=>return Ok(()),
-                Err(error)=>return Err(error),
-            }
+            // Take the census out before touching files. Any failed or
+            // uncertain mutation invalidates it and forces a fresh census.
+            let cached=self.footprint.take();
+            let prior=slot_extent(&path)?;
+            let discarded=slot_extent(&scratch)?;
+            if discarded.is_some(){std::fs::remove_file(&scratch)?;}
+            let footprint=match (cached,discarded){
+                (Some(footprint),Some(bytes))=>account_discard(footprint,bytes)?,
+                (Some(footprint),None)=>footprint,
+                (None,_)=>self.work.storage_footprint(b)?,
+            };
+            let Some(committed)=account_stage(footprint,prior,length,self.work.storage)?else{
+                self.footprint=Some(footprint);return Ok(())
+            };
             input_store::retain_output(b,length)?;
             let result=(||->Result<String>{
                 let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&scratch)?;
                 let digest=write_slot(BufWriter::with_capacity(8192,&mut file),body,length,b)?;
+                if file.metadata()?.len()!=length{return Err("E_INTEGRITY: staged preparation slot physical extent changed".into());}
                 file.sync_all()?;drop(file);b.check()?;
                 operative::durable::replace(&scratch,&path)?;
                 Ok(digest)
             })();
             if result.is_err(){let _=std::fs::remove_file(&scratch);}
             let digest=result?;
+            self.footprint=Some(committed);
             self.entries.insert(name,json!({"key":key,"bytes":length,"sha256":digest}));
             Ok(())
         })
@@ -241,6 +277,23 @@ pub(super) fn transferable(value:&Value,b:&mut Budget<'_>,depth:u32)->Result<boo
         assert_eq!(fields["image"].as_array().unwrap().as_ptr(),field_ptr);
         assert_eq!(receipts.as_ptr(),receipt_ptr);
         assert_eq!(receipts[0]["operation"],"signed-original");
+        Ok(())
+    }
+    #[test]fn staged_preparation_footprint_uses_physical_bytes_and_atomic_coexistence()->Result<()>{
+        let at_open=WorkFootprint{bytes:190,files:5};
+        let after_abandoned=account_discard(at_open,20)?;
+        assert_eq!((after_abandoned.bytes,after_abandoned.files),(170,4));
+        // A 60-byte retained slot cannot be replaced with 40 bytes unless
+        // both coexist under the live grant. The 60 bytes are released only after replace.
+        assert!(account_stage(after_abandoned,Some(60),40,209)?.is_none());
+        let installed=account_stage(after_abandoned,Some(60),40,210)?.ok_or("expected exact staging admission")?;
+        assert_eq!((installed.bytes,installed.files),(150,4));
+        let next=account_stage(installed,None,11,161)?.ok_or("expected fresh slot")?;
+        assert_eq!((next.bytes,next.files),(161,5));
+        assert!(account_stage(next,Some(162),1,164).is_err());
+        assert!(account_discard(WorkFootprint{bytes:0,files:0},1).is_err());
+        assert!(account_stage(WorkFootprint{bytes:0,files:100_000},None,1,1).is_err());
+        assert!(account_stage(WorkFootprint{bytes:1,files:100_000},Some(1),1,2).is_err());
         Ok(())
     }
     #[test]fn renewable_authority_is_never_the_content_pin_or_a_second_source(){

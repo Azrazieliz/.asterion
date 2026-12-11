@@ -83,6 +83,26 @@ def reconstruction_loss(actual, target, dimensions):
     return loss
 
 
+def _visual_flow_protection(sample, media):
+    """Admit aligned protected evidence for the learned E01/E02 edit endpoint."""
+    original = sample.get("source")
+    if original is None:
+        original = media
+    mask = sample["protected"]
+    if (not isinstance(original, torch.Tensor) or not isinstance(mask, torch.Tensor)
+            or original.shape != media.shape or original.device != media.device
+            or mask.shape not in (media.shape, media[:, :1].shape) or mask.device != media.device
+            or not torch.isfinite(mask).all() or ((mask < 0) | (mask > 1)).any()):
+        raise OwnedFault("invalid_target", "Visual locality needs an aligned source and finite protected weights in [0,1]")
+    protected = mask.expand_as(media) > 0
+    coverage = mask.float().expand_as(media)
+    if not (coverage > 0).any():
+        raise OwnedFault("invalid_target", "Declared visual protection must cover actual aligned samples")
+    if original is not media and torch.any(protected & (original != media)):
+        raise OwnedFault("invalid_target", "A visual edit target changes protected original samples")
+    return original.detach(), coverage
+
+
 def hungarian(cost):
     """Exact rectangular minimum-cost assignment, without a learned evaluator."""
     n = len(cost)
@@ -277,6 +297,8 @@ def loss_for(model, sample, plan, generator):
     if plan.objective == "flow":
         flow = getattr(model, plan.media_root) if plan.media_root else getattr(model, "audio", getattr(model, "waveform", model))
         media = sample["media"]
+        visual_protection = (_visual_flow_protection(sample, media)
+                             if model.spec.profile in ("E01", "E02") and "protected" in sample else None)
         if plan.audio_prefix_samples:
             prefix=plan.audio_prefix_samples;previous=sample.get("source")
             if model.spec.profile!="E05" or previous is None or media.ndim!=3 or previous.shape!=media.shape or prefix+2>media.shape[-1] or not torch.equal(previous[...,:prefix],media[...,:prefix]) or torch.count_nonzero(previous[...,prefix:]).item()!=0:
@@ -288,7 +310,8 @@ def loss_for(model, sample, plan, generator):
         time = torch.rand(target.shape[0], device=target.device, generator=generator)
         broadcast = time.reshape(-1, *([1] * (target.ndim - 1)))
         state, target_velocity = flow_training_coordinates(target, noise, broadcast)
-        source = flow.codec.encode(sample["source"]).detach() if "source" in sample else None
+        source_media = sample.get("source")
+        source = flow.codec.encode(source_media).detach() if source_media is not None else None
         if plan.media_root == "surface_texture":
             predicted = flow(state, time, native, source=source, native_mask=native_mask)
         elif model.spec.profile == "E05":
@@ -305,7 +328,17 @@ def loss_for(model, sample, plan, generator):
             prefix=plan.audio_prefix_samples
             loss=loss+plan.locality_weight*F.l1_loss(estimate[...,:prefix],media[...,:prefix])
             loss=loss+plan.temporal_weight*F.l1_loss(estimate[...,prefix-2:prefix+2].diff(dim=-1),media[...,prefix-2:prefix+2].diff(dim=-1))
-        if "protected" in sample:
+        if visual_protection is not None:
+            # The protected region supervises the learned candidate, not the
+            # identity autoencoder. From x_t the flow predicts the remaining
+            # segment to the target, matching the rectified-flow objective.
+            original, coverage = visual_protection
+            estimate = flow.codec.decode(state + (1 - broadcast) * predicted, media.shape[2:])
+            # Accumulate in float32 even during bf16 acquisition; a shared
+            # one-channel mask is normalized over every represented code.
+            error = (estimate.float() - original.float()).abs()
+            loss = loss + plan.locality_weight * (error * coverage).sum() / coverage.sum()
+        elif "protected" in sample:
             protection = sample["protected"]
             if protection.shape != reconstructed.shape and protection.shape != reconstructed[:, :1].shape:
                 raise OwnedFault("invalid_target", "Protected native mask shape")

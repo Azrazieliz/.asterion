@@ -11,17 +11,59 @@ from hashlib import sha256
 from copy import deepcopy
 import json
 import math
+import os
+import stat
 import uuid
 
 from .contracts import OwnedFault, canonical, digest
-from .bundle import read_record, hashlib_file, source_closure
+from .bundle import read_record, source_closure
 from .portable import lower, lower_decoder, lower_context, lower_flow, lower_tokenizer
 from .resolver_native import native_role
 
 
 def construct_digest(kind, data):
     domain = b"chunk/v1/" + int(kind).to_bytes(2, "little")
-    return sha256(b"ASTERION\0SHA256\0" + len(domain).to_bytes(8, "little") + domain + len(data).to_bytes(8, "little") + data).hexdigest()
+    fingerprint = sha256(b"ASTERION\0SHA256\0" + len(domain).to_bytes(8, "little") + domain + len(data).to_bytes(8, "little"))
+    fingerprint.update(data)
+    return fingerprint.hexdigest()
+
+
+def _owned_parameter_spans(path, extent, expected, budget, *, span_bytes=4 << 20):
+    """Read the actual acquired parameter exactly once for native staging.
+
+    Whole-file digest and exact range digests are computed from the same
+    open file. The native writer still verifies each range on materialization.
+    """
+    if type(extent) is not int or extent < 0 or type(span_bytes) is not int or not 0 < span_bytes <= 4 << 20:
+        raise OwnedFault("corrupt_closure", "Invalid owned parameter extent")
+    fingerprint, spans = sha256(), []
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(descriptor, "rb", buffering=0) as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size != extent:
+            raise OwnedFault("corrupt_closure", "Owned parameter chunk extent is unavailable")
+        offset = 0
+        while offset < extent:
+            count = min(span_bytes, extent - offset)
+            budget.charge(work=count, reserve=count + 512)
+            try:
+                raw = stream.read(count)
+                if len(raw) != count:
+                    raise OwnedFault("corrupt_closure", "Owned parameter chunk was truncated while reading")
+                fingerprint.update(raw)
+                spans.append((offset, count, construct_digest(6, raw), sha256(raw).hexdigest()))
+                del raw
+            finally:
+                budget.release(count + 512)
+            offset += count
+        budget.charge(work=1)
+        if stream.read(1):
+            raise OwnedFault("corrupt_closure", "Owned parameter chunk grew while reading")
+        after = os.fstat(stream.fileno())
+        stamp = lambda status: (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+        if stamp(before) != stamp(after) or fingerprint.hexdigest() != expected:
+            raise OwnedFault("corrupt_closure", "Owned parameter chunk changed or differs from its acquired revision")
+    return spans
 
 
 def _unsigned(value):
@@ -232,19 +274,13 @@ class OwnedNeutralMaterializer:
                 chunk_path = (root / "chunks" / descriptor["sha256"]).resolve()
                 if chunk_path.parent != root / "chunks":
                     raise OwnedFault("corrupt_closure", "Parameter path is outside owned closure")
-                with chunk_path.open("rb") as stream:
-                    if chunk_path.stat().st_size != descriptor["bytes"] or hashlib_file(stream) != descriptor["sha256"]:
-                        raise OwnedFault("corrupt_closure", "Owned parameter chunk is unavailable", parameter=name)
                 spans = []
-                with chunk_path.open("rb") as stream:
-                    offset = 0
-                    while raw := stream.read(4 << 20):
-                        budget.charge(work=len(raw))
-                        native_hash = construct_digest(6, raw)
-                        chunks.append({"kind": 6, "path": str(chunk_path), "offset": offset, "length": len(raw), "expectedSha256": sha256(raw).hexdigest()})
-                        owned_roots.append(native_hash)
-                        spans.append({"chunk": native_hash, "kind": 6, "bytes": len(raw)})
-                        offset += len(raw)
+                for offset, length, native_hash, exact in _owned_parameter_spans(
+                        chunk_path, descriptor["bytes"], descriptor["sha256"], budget):
+                    chunks.append({"kind": 6, "path": str(chunk_path), "offset": offset,
+                                   "length": length, "expectedSha256": exact})
+                    owned_roots.append(native_hash)
+                    spans.append({"chunk": native_hash, "kind": 6, "bytes": length})
                 parameter_descriptors[name] = {**descriptor, "dtype": "<f4", "chunks": spans}
             for name, expected in manifest["sources"].items():
                 source_path = (root / "sources" / name).resolve()

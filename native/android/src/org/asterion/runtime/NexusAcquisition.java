@@ -332,6 +332,10 @@ public final class NexusAcquisition {
         try{
             JSONObject request=new JSONObject(encoded);NexusCorpusClient.require("nativeAcquisition".equals(request.getString("method"))&&"advance".equals(request.getString("operation")),"E_TYPE: actual native acquisition continuation");
             String job=request.getString("job");
+            String reuseFrom=request.optString("reuseFromJob","");
+            request.remove("reuseFromJob");
+            NexusCorpusClient.require(reuseFrom.isEmpty()||(!reuseFrom.equals(job)&&reuseFrom.matches("[A-Za-z0-9_-]{1,128}")),
+                "E_SCOPE: exact separately authorized sibling acquisition job required");
             String expected=request.has("expected")?request.getString("expected"):null;
             check(token);signal.throwIfCanceled();
             JSONObject plan=invoke(file,new JSONObject().put("operation","index-plan").put("job",job),expected);
@@ -379,8 +383,10 @@ public final class NexusAcquisition {
                 String transport=source.optString("transportPurpose","train_owned_candidate");
                 NexusCorpusClient.require(transport.equals(client.isEmbedded()?"library_read":"train_owned_candidate"),"E_PERMISSION: source window cannot change the actual provider read purpose");
                 NexusCorpusClient.Original original=client.original(pin,asset,transport,signal);opened.add(original);original.checkLive();
-                JSONObject bound=invoke(file,new JSONObject().put("operation","bind-original").put("job",job).put("key",key)
-                    .put("path","/proc/self/fd/"+original.descriptor()).put("sourceReceipt",original.receipt),expected);
+                JSONObject bind=new JSONObject().put("operation","bind-original").put("job",job).put("key",key)
+                    .put("path","/proc/self/fd/"+original.descriptor()).put("sourceReceipt",original.receipt);
+                if(!reuseFrom.isEmpty())bind.put("reuseFromJob",reuseFrom);
+                JSONObject bound=invoke(file,bind,expected);
                 NexusCorpusClient.require(key.equals(bound.getString("key"))&&bound.getString("job").equals(request.getString("job")),"E_INTEGRITY: native source binding changed");original.checkLive();
             }
             check(token);for(NexusCorpusClient.Original original:opened)original.checkLive();String result=file.requestDirect(request.toString());

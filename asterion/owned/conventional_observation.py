@@ -90,8 +90,13 @@ def _frames(raw, mime, request, budget, owner, projector=None):
 
 
 def _audio(raw, request, budget, owner):
+    codec = request.get("pcm24Container")
+    if "pcm24Container" in request and codec not in ("wav", "flac"):
+        fail("invalid_observation", "Audio PCM24 reader requires its exact frozen WAV or FLAC container")
+    containers = {"WAV", "WAVEX"} if codec == "wav" else {"FLAC"} if codec == "flac" else None
     with decode_audio(raw, budget, maximum_frames=limit(request, "maximumFrames"),
-                      maximum_channels=limit(request, "maximumChannels")) as actual:
+                      maximum_channels=limit(request, "maximumChannels"), containers=containers,
+                      subtype="PCM_24" if codec is not None else None) as actual:
         result = {"decoder": "independent-libsndfile/1", **actual, "originFrame": 0}
         if "truePeakPhases" in request:
             result["reconstructionPeak"] = frozen_true_peak(actual, request["truePeakPhases"], budget)

@@ -557,6 +557,63 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.assertRaises(Fault):
             fit(track("independent-selection","selection",[0,1,2]))
 
+    def test_native_finite_step_sources_verify_both_sides_without_turning_into_linear_fit_knots(self):
+        p={**policy(),"minimumTrackSamples":3,"minimumFitWorks":1,"maximumInterpolationGap":1.01}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        def track(work,partition,values,step=False):
+            row={"sourceWork":work,"sourceRoots":[work],"partition":partition,"frame":"world",
+                "representation":"native-3d","units":["m"],"domain":{"quantity":"translation-displacement"},
+                "samples":[{"time":[t,1],"value":[value],"visible":[True],"sigma":.01}
+                           for t,value in enumerate(values)]}
+            if step:
+                row.update(originalInterpolation="STEP",sourceChannelPath="translation",
+                    extraction={"kind":"actual-original-native-animation-accessors",
+                        "sourceValuesRecomputed":True,"target":{"path":"translation"}})
+            return row
+        program=Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions)
+        contract=ordinary_contract("fixture","finite-authored-step-original-observation",["tracks"],["finite"])
+        def fit(a,b):
+            return self.invoke(program,{"tracks":[a,b]},contract)["finite"]["segments"]
+        candidate=track("fit","fit",[0.,0.,0.])
+        step=track("selection","selection",[0.,0.,0.],True)
+        actual=fit(candidate,step)
+        self.assertEqual(len(actual),2)
+        self.assertEqual(actual[0]["selectionSourceSpans"][0]["scope"],"complete-authored-step-source-curve")
+        self.assertEqual([x["kind"] for x in actual[0]["selectionObservations"]],
+            ["authored-step-hold-first","authored-step-hold-limit","authored-step-post-jump"])
+        with self.assertRaises(Fault):  # matching endpoint keys do not turn a jump into interpolation
+            fit(track("fit","fit",[0.,1.,0.]),track("selection","selection",[0.,1.,0.],True))
+        step["samples"][1]["visible"]=[False]
+        with self.assertRaises(Fault):
+            fit(candidate,step)
+
+    def test_native_finite_cubic_observation_encloses_between_key_tangent_disagreement(self):
+        p={**policy(),"minimumTrackSamples":3,"minimumFitWorks":1,"maximumInterpolationGap":1.01}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        def track(work,partition):
+            return {"sourceWork":work,"sourceRoots":[work],"partition":partition,"frame":"world",
+                "representation":"native-3d","units":["m"],"domain":{"quantity":"translation-displacement"},
+                "samples":[{"time":[t,1],"value":[float(t)],"incoming":[1.],"outgoing":[1.],
+                            "visible":[True],"sigma":.01} for t in (0,1,2)]}
+        candidate=track("fit","fit")
+        observed=track("selection","selection")
+        observed.update(originalInterpolation="CUBICSPLINE",sourceChannelPath="translation",
+            extraction={"kind":"actual-original-native-animation-accessors",
+                "sourceValuesRecomputed":True,"target":{"path":"translation"}})
+        program=Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions)
+        contract=ordinary_contract("fixture","finite-authored-cubic-original-observation",["tracks"],["finite"])
+        def fit():
+            return self.invoke(program,{"tracks":[candidate,observed]},contract)["finite"]["segments"]
+        actual=fit()
+        self.assertEqual(len(actual),2)
+        self.assertEqual(actual[0]["selectionObservations"][0]["kind"],"authored-cubic-Hermite-interval")
+        observed["samples"][0]["outgoing"]=[2.]
+        actual=fit()  # all value keys still agree; an interior excursion does not
+        self.assertEqual([x["start"] for x in actual],[1])
+        observed["samples"][2]["incoming"]=[0.]
+        with self.assertRaises(Fault):
+            fit()
+
     def test_native_finite_original_curve_cannot_be_substituted_by_a_sampled_or_nonlinear_track(self):
         p={**policy(),"maximumInterpolationGap":1.01}
         functions={**common_functions(p,"K06"),**motion_functions(p)}

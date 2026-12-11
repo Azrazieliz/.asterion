@@ -13,7 +13,7 @@ import os
 import stat
 import time
 
-from .conformance import reserved
+from .conformance import Artifact, reserved
 from .contracts import OwnedFault, digest
 from .independent_package import IndependentPackageReader, Limits as ReaderLimits
 
@@ -87,7 +87,13 @@ def request(scope, revision):
             "seed": scope["seed"], "inputs": inputs}
 
 
-def _exact_child(runner, creator, scope, produced, review, physical, deadline):
+def child_artifact_identity(clean_step):
+    # Runtime output identity belongs to the exact terminal step, not a
+    # producer-selected artifact label or ambient path.
+    return "g11-held-out-child-" + digest({"terminal": clean_step})
+
+
+def _exact_child(runner, creator, scope, produced, review, physical, artifacts, identity, deadline):
     target = creator.created_package_targets.get(scope["grandchildGrant"])
     revision = produced.get("revision")
     if (target is None or target.namespace != produced.get("namespace") or target.profile != produced.get("profile")
@@ -104,7 +110,9 @@ def _exact_child(runner, creator, scope, produced, review, physical, deadline):
     if not isinstance(trust, dict) or not trust.get(target.namespace):
         _fail("No independent public trust for the actual distinguishing child")
     cap = min(target.maximum_bytes, runner.grant.read_bytes)
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    if identity in artifacts:
+        _fail("The held-out child must have its own unoccupied output identity")
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(descriptor, "rb") as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= cap or produced.get("bytes") != before.st_size:
@@ -143,12 +151,17 @@ def _exact_child(runner, creator, scope, produced, review, physical, deadline):
                     and row.get("revision") == revision and row.get("profile") == target.profile for row in profiles)
             or any(row.get("namespace") in {creator.namespace, physical.namespace} for row in profiles)):
         _fail("Actual held-out output must be independently reopenable without either Creator")
+    # The independent trial store now retains and re-verifies these actual
+    # bytes with the other outputs. The successful observation is not only
+    # a digested reference to a file outside the retained trial.
+    artifacts[identity] = Artifact(identity, "application/x-asterion", produced["sha256"], before.st_size,
+                                   target.namespace, revision, path=str(path))
     return {"namespace": target.namespace, "revision": revision, "profile": target.profile,
             "sha256": produced["sha256"], "bytes": before.st_size, "signedManifestChunk": produced["manifestChunk"],
-            "requiredClosureDigest": closure["closureDigest"], "creatorRequired": False}
+            "requiredClosureDigest": closure["closureDigest"], "creatorRequired": False, "artifact": identity}
 
 
-def capture_successor(dispatched, scope, runner, role, results, physical, deadline):
+def capture_successor(dispatched, scope, runner, role, results, physical, artifacts, clean_step, deadline):
     # The actual child was constructed under the narrow D23-specific effect
     # authority. This entire ordinary probe uses only read-only sessions.
     from .native_experiments import exact_pointer
@@ -181,12 +194,25 @@ def capture_successor(dispatched, scope, runner, role, results, physical, deadli
     value = exact_pointer(dispatched.get("result"), scope["pointer"])
     if value != successor.get("value") or value == predecessor.get("value"):
         _fail("Fresh E09 replay failed to reproduce the actual changed held-out behavior")
-    child = _exact_child(runner, creator, scope, trial["produced"], trial["independentReview"], physical, deadline)
+    child = _exact_child(runner, creator, scope, trial["produced"], trial["independentReview"], physical,
+                         artifacts, child_artifact_identity(clean_step), deadline)
     return {"planDigest": evidence["planDigest"], "requestDigest": receipt["requestDigest"],
             "hostBinding": receipt["hostBinding"], "recordedEvidenceDigest": receipt["resultDigest"],
             "predecessorOperation": behavior["operations"]["predecessor"], "creatorManifestChunk": child_pin["manifestChunk"],
             "expectedWitness": {"predecessor": predecessor["value"], "successor": value},
             "childTrial": scope["trialId"], "child": child, "creatorAbsent": True}
+
+
+def require_retained_child(outputs, child, clean_step):
+    identity = child_artifact_identity(clean_step)
+    artifact = outputs.get(identity)
+    if (child.get("artifact") != identity or not isinstance(artifact, Artifact)
+            or artifact.identity != identity or artifact.media_type != "application/x-asterion"
+            or artifact.path is None or artifact.resource is not None
+            or type(artifact.size) is not int or artifact.size <= 0
+            or (artifact.namespace, artifact.revision, artifact.sha256, artifact.size) !=
+                tuple(child.get(key) for key in ("namespace", "revision", "sha256", "bytes"))):
+        _fail("The retained trial does not include the independently observed exact held-out package")
 
 
 def observe_retained(outcome, route, budget):
@@ -212,5 +238,6 @@ def observe_retained(outcome, route, budget):
             or child.get("creatorRequired") is not False
             or any(not _pin(child.get(key)) for key in ("revision", "sha256", "signedManifestChunk", "requiredClosureDigest"))):
         _fail("The admitted actual child or clean E09 replay differs from the independently frozen successor case")
+    require_retained_child(outcome.outputs, child, route["clean"])
     return {**result, "dispatch": proof, "independentSuccessionAndBehaviorReplayEstablished": True,
             "completeCreatorCompetenceEstablished": False}

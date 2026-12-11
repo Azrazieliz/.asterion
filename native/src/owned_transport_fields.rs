@@ -79,6 +79,7 @@ impl Binding{
         if !value.is_finite(){return Err("E_NUMERIC: sampled native physical field overflow".into());}Ok(value)
     }
     pub fn normal(self,textures:&[Texture],sets:&[Uv],points:[V;3],barycentric:[f64;3],geometric:V,b:&mut Budget,c:&AtomicBool)->Result<V>{
+        b.charge(sets.len()as u64+128,c)?;
         let uv=sets.iter().find(|uv|uv.set==self.uv_set).ok_or("E_TYPE: missing normal field UV correspondence")?;
         let mapped=[self.transform_uv(uv.values[0])?,self.transform_uv(uv.values[1])?,self.transform_uv(uv.values[2])?];
         let a=[mapped[1][0]-mapped[0][0],mapped[1][1]-mapped[0][1]];let z=[mapped[2][0]-mapped[0][0],mapped[2][1]-mapped[0][1]];let determinant=a[0]*z[1]-a[1]*z[0];
@@ -86,7 +87,11 @@ impl Binding{
         let e1=points[1].sub(points[0]);let e2=points[2].sub(points[0]);let du=e1.scale(z[1]).sub(e2.scale(a[1])).scale(1./determinant);
         let dv=e2.scale(a[0]).sub(e1.scale(z[0])).scale(1./determinant);let tangent=du.sub(geometric.scale(du.dot(geometric))).unit()?;
         let mut bitangent=geometric.cross(tangent);if bitangent.dot(dv)<0.{bitangent=bitangent.scale(-1.);}
-        let local=V([self.sample(textures,sets,barycentric,0,0.,b,c)?,self.sample(textures,sets,barycentric,1,0.,b,c)?,self.sample(textures,sets,barycentric,2,0.,b,c)?]).unit()?;
+        let point=std::array::from_fn(|axis|uv.values.iter().zip(barycentric).map(|(uv,w)|uv[axis]*w).sum());
+        let point=self.transform_uv(point)?;
+        let texture=&textures[self.texture];
+        let local=V([texture.sample_component(point,0,Some(0))?,
+            texture.sample_component(point,1,Some(1))?,texture.sample(point,2)?]).unit()?;
         let normal=tangent.scale(local.0[0]).add(bitangent.scale(local.0[1])).add(geometric.scale(local.0[2])).unit()?;
         if normal.dot(geometric)<=0.{return Err("E_NUMERIC: normal-field interpolation crossed its declared hemisphere".into());}Ok(normal)
     }
@@ -95,10 +100,53 @@ impl Texture{
     fn coordinate(value:f64,wrap:Wrap)->Result<f64>{if !value.is_finite(){return Err("E_NUMERIC: nonfinite actual texture coordinate".into());}Ok(match wrap{Wrap::Clamp=>value.clamp(0.,1.),Wrap::Repeat=>value.rem_euclid(1.),Wrap::Mirror=>{let v=value.rem_euclid(2.);if v>1.{2.-v}else{v}}})}
     fn index(value:i64,extent:usize,wrap:Wrap)->usize{let n=extent as i64;match wrap{Wrap::Clamp=>value.clamp(0,n-1)as usize,Wrap::Repeat=>value.rem_euclid(n)as usize,Wrap::Mirror=>{let v=value.rem_euclid(n*2);if v>=n{(n*2-v-1)as usize}else{v as usize}}}}
     fn sample(&self,uv:[f64;2],channel:usize)->Result<f64>{
-        if channel>=self.channels{return Err("E_TYPE: native physical texture channel".into());}let x=Self::coordinate(uv[0],self.wrap[0])?*self.width as f64;let y=Self::coordinate(uv[1],self.wrap[1])?*self.height as f64;
-        let at=|x:i64,y:i64|self.values[(Self::index(y,self.height,self.wrap[1])*self.width+Self::index(x,self.width,self.wrap[0]))*self.channels+channel];
+        self.sample_component(uv,channel,None)
+    }
+    fn sample_component(&self,uv:[f64;2],channel:usize,tangent_axis:Option<usize>)->Result<f64>{
+        if channel>=self.channels{return Err("E_TYPE: native physical texture channel".into());}
+        // Ordinary fields and the Z normal component are even under reflection.
+        // Tangent U/V are odd only along their own mirrored material axis.
+        // Keep the unfolded two-tile coordinate through tap selection so the
+        // signs of neighboring taps at a bilinear fold are combined correctly.
+        let mirrored=|axis:usize|tangent_axis==Some(axis)&&matches!(self.wrap[axis],Wrap::Mirror);
+        let coordinate=|axis:usize,extent:usize|->Result<f64>{
+            let folded=Self::coordinate(uv[axis],self.wrap[axis])?;
+            Ok((if mirrored(axis){uv[axis].rem_euclid(2.)}else{folded})*extent as f64)
+        };
+        let x=coordinate(0,self.width)?;let y=coordinate(1,self.height)?;
+        let odd=|value:i64,extent:usize|{let n=extent as i64;value.rem_euclid(2*n)>=n};
+        let at=|x:i64,y:i64|{
+            let value=self.values[(Self::index(y,self.height,self.wrap[1])*self.width+Self::index(x,self.width,self.wrap[0]))*self.channels+channel];
+            if mirrored(0)&&odd(x,self.width)||mirrored(1)&&odd(y,self.height){-value}else{value}
+        };
         let result=match self.filter{Filter::Nearest=>at(libm::floor(x)as i64,libm::floor(y)as i64),Filter::Bilinear=>{let x=x-0.5;let y=y-0.5;let left=libm::floor(x);let top=libm::floor(y);let u=x-left;let v=y-top;
             let a=at(left as i64,top as i64)*(1.-u)+at(left as i64+1,top as i64)*u;let z=at(left as i64,top as i64+1)*(1.-u)+at(left as i64+1,top as i64+1)*u;a*(1.-v)+z*v}};
         if !result.is_finite(){return Err("E_NUMERIC: physical texture interpolation overflow".into());}Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_triangle_mirrored_normal_field_follows_material_parity()->Result<()>{
+        let textures=[Texture{width:1,height:1,channels:3,values:vec![0.6,0.3,1.],
+            wrap:[Wrap::Mirror,Wrap::Mirror],filter:Filter::Bilinear}];
+        let binding=Binding{texture:0,uv_set:0,transform:[1.,0.,0.,0.,1.,0.],multiply:false};
+        let uv=[Uv{set:0,values:[[0.,0.],[2.,0.],[0.,2.]]}];
+        let points=[V([0.,0.,0.]),V([2.,0.,0.]),V([0.,2.,0.])];
+        let up=V([0.,0.,1.]);let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<20,1<<20);
+        let primary=binding.normal(&textures,&uv,points,[0.75,0.125,0.125],up,&mut b,&cancel)?;
+        let mirrored_u=binding.normal(&textures,&uv,points,[0.25,0.625,0.125],up,&mut b,&cancel)?;
+        let mirrored_v=binding.normal(&textures,&uv,points,[0.25,0.125,0.625],up,&mut b,&cancel)?;
+        let fold_u=binding.normal(&textures,&uv,points,[0.375,0.5,0.125],up,&mut b,&cancel)?;
+        assert!(primary.0[0]>0.&&primary.0[1]>0.&&primary.0[2]>0.);
+        for(axis,sign)in[-1.,1.,1.].into_iter().enumerate(){assert!((primary.0[axis]*sign-mirrored_u.0[axis]).abs()<1e-12);}
+        for(axis,sign)in[1.,-1.,1.].into_iter().enumerate(){assert!((primary.0[axis]*sign-mirrored_v.0[axis]).abs()<1e-12);}
+        assert!(fold_u.0[0].abs()<1e-12&&fold_u.0[1]>0.&&fold_u.0[2]>0.);
+        assert!((binding.sample(&textures,&uv,[0.25,0.625,0.125],0,0.,&mut b,&cancel)?-0.6).abs()<1e-12);
+        Ok(())
     }
 }

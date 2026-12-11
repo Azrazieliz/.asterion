@@ -1571,6 +1571,9 @@ impl NativeSession{
                     rows.insert((name,ordinal),actual);
                 }
                 drop(prepared);drop(nexus_index);
+                // Close the preparation-only inventory before numeric
+                // storage or consumed-corpus staging can mutate this journal.
+                let prepared_index=preparation_cache.index();
                 held=held.checked_add(crate::native_program::value_bytes(&checked.program,b.limits.memory_bytes,0)?).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: complete owned acquisition context")?;
                 for graph in checked.graphs.values(){held=held.checked_add(crate::native_program::value_bytes(graph,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: complete owned graph context")?;}
                 let _context=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: actual acquisition context residency")?)?;
@@ -1605,7 +1608,7 @@ impl NativeSession{
                 }
                 state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"sampleCursors":outcome["result"]["checkpoint"]["cursors"],"last":outcome["result"]["last"],"dispatch":outcome["result"]["dispatch"],"receipt":outcome["receipt"]});
                 state["corpora"]=json!(banks);
-                state["preparedObservationCache"]=preparation_cache.index();
+                state["preparedObservationCache"]=prepared_index;
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}
             }
             "fitting"=>{

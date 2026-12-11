@@ -381,6 +381,27 @@ fn admit_nexus_capture_path(registered:Option<&std::path::Path>,target:&std::pat
     Ok(())
 }
 
+// Every recipient has its own live transport grant and its own private file
+// name. A sibling may only offer the same authenticated immutable capture;
+// its native lease, curriculum and usage receipts never cross the boundary.
+fn sibling_capture<'a>(donor:&'a Value,receiver:&Value,id:&str,key:&str,required:&Value,now:u64)->Result<Option<(&'a Value,&'a str)>>{
+    if donor["schema"]!="asterion.native-corpus-acquisition/1"||donor["id"]!=id||donor["id"]==receiver["id"]||
+        ["owner","baseline","scope"].iter().any(|field|donor[*field]!=receiver[*field]){
+        return Ok(None);
+    }
+    let Some(capture)=donor["capturedOriginals"].get(key).filter(|v|v.is_object())else{return Ok(None);};
+    if capture["pin"]!=required["pin"]||capture["nativeIdentity"]!=required["nativeIdentity"]||
+        capture["expires"].as_u64().is_none_or(|expires|expires<=now){
+        return Ok(None);
+    }
+    let retained=donor["requiredOriginals"].get(key).or_else(||donor["proposalOriginals"].get(key));
+    let Some(prior)=retained else{return Ok(None);};
+    if ["key","pin","nativeIdentity","transportPurpose"].iter().any(|field|prior[*field]!=required[*field]){
+        return Ok(None);
+    }
+    let(_,revision,_)=retiring_capture(key,capture)?;
+    Ok(Some((prior,revision)))
+}
 /// A durable cleanup row may retire only its own recorded private capture,
 /// never a canonical or unrelated dependency with a reused transport handle.
 fn retiring_capture<'a>(key:&str,row:&'a Value)->Result<(&'a str,&'a str,NamespaceId)>{
@@ -495,6 +516,58 @@ impl NativeSession{
         state["requiredOriginals"]=required.clone();state["requiredOriginalsPhase"]=state["phase"].clone();state["requiredOriginalsStep"]=state["acquisitionCheckpoint"]["step"].clone();
         let result=json!({"protocol":"asterion.nexus-acquisition-window/1","job":state["id"],"phase":state["phase"],"sources":required,"sourceRevision":self.source.revision(),"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
     }
+    fn link_sibling_nexus_capture(&self,configuration:&Value,state:&Value,id:&str,key:&str,required:&Value,
+        path:&std::path::Path,available:u64,expected:Option<&str>,now:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Option<String>>{
+        if state["id"]==id||path.try_exists()?{return Ok(None);}
+        // Never let an optional donor scan monopolize the receiving job's
+        // live grant. Charge actual meters even when the donor is unavailable.
+        let mut limits=b.limits.clone();
+        limits.work=(limits.work.saturating_sub(b.work)/4).min(24_000_000);
+        limits.read_bytes=(limits.read_bytes.saturating_sub(b.read_bytes)/4).min(4<<20);
+        limits.branches=(limits.branches.saturating_sub(b.branches)/4).min(4096);
+        limits.memory_bytes=(limits.memory_bytes.min(self.available_memory()?)/4).min(16<<20);
+        if limits.work<6_500_000||limits.read_bytes<4096||limits.memory_bytes<1<<20{return Ok(None);}
+        let Ok(_held)=self.reserve_external(limits.memory_bytes)else{return Ok(None);};
+        let mut local=Budget::new(limits,cancel);
+        let attempted=(||->Result<Option<String>>{
+            // The target Work is already exclusively locked. Work::open
+            // acquires this sibling read lock without waiting, so simultaneous
+            // cross-offers degrade to the ordinary capture path.
+            let donor=Work::open(configuration,id,false)?;
+            if !std::fs::symlink_metadata(&donor.root)?.file_type().is_dir(){return Ok(None);}
+            let Some(saved)=donor.load(self.source.namespace(),&self.trust,&mut local)? else{return Ok(None);};
+            let Some((prior,revision))=sibling_capture(&saved,state,id,key,required,now)? else{return Ok(None);};
+            admit_live_original_occurrences(configuration,prior,now,&mut local)?;
+            if expected.is_some_and(|pin|pin!=revision){return Ok(None);}
+            let from=donor.root.join(path.file_name().ok_or("E_PATH: exact acquisition source file")?);
+            let meta=std::fs::symlink_metadata(&from)?;
+            if !meta.file_type().is_file()||meta.len()>available{return Ok(None);}
+            local.charge(1,0)?;local.check()?;
+            if std::fs::hard_link(&from,path).is_err(){return Ok(None);}
+            // The target journal still owns this new link. Its normal
+            // independent reopen below supplies byte/range/metadata checks.
+            Ok(Some(revision.to_owned()))
+        })();
+        let linked=attempted.unwrap_or(None);
+        let settled=(||->Result<()>{
+            b.charge(local.work,local.read_bytes)?;
+            b.branches=b.branches.checked_add(local.branches).filter(|n|*n<=b.limits.branches)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact sibling index accounting")?;
+            if linked.is_some(){operative::durable::sync_directory(path.parent().ok_or("E_PATH: exact acquisition source parent")?)?;}
+            Ok(())
+        })();
+        if let Err(error)=settled{
+            if linked.is_some(){
+                // Only this call minted the receiving path. Do not retain
+                // an unadmitted link if accounting or durability rejects it.
+                std::fs::remove_file(path)?;
+                operative::durable::sync_directory(path.parent().ok_or("E_PATH: exact acquisition source parent")?)?;
+            }
+            return Err(error);
+        }
+        Ok(linked)
+    }
+
     pub(super) fn nexus_bind_original(&mut self,work:&Work,configuration:&Value,state:&mut Value,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if state["requiredOriginalsPhase"]!=state["phase"]||state["requiredOriginalsStep"]!=state["acquisitionCheckpoint"]["step"]{return Err("E_STALE: exact source window must be selected for the current acquisition checkpoint".into());}
         let key=operative::field(q,"key")?;let required=state["requiredOriginals"].get(key).cloned().ok_or("E_PERMISSION: original source is outside the actual next curriculum window")?;
@@ -514,16 +587,31 @@ impl NativeSession{
             let metadata=crate::native_program::value_bytes(&required["pin"],b.limits.memory_bytes,0)?;let chunk=identity["chunkBytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: fixed original chunks")?;
             let admitted=bytes.checked_add(bytes.div_ceil(chunk).checked_mul(8192).ok_or("E_LIMIT: original chunk directory")?).and_then(|v|v.checked_add(metadata.checked_mul(16)?)).and_then(|v|v.checked_add(262144)).ok_or("E_LIMIT: original source cache bound")?.min(remaining);
             work.admit_growth(admitted,b)?;admitted};
-        let capture=crate::native_session::input::Capture{namespace,object,metadata,path,chunk_bytes:identity["chunkBytes"].as_u64().ok_or("E_TYPE: fixed original chunk layout")?,maximum_file_bytes:available,maximum_work,
-            expected_revision:state["capturedOriginals"][key]["handle"]["revision"].as_str().map(str::to_owned)};
+        let expected=state["capturedOriginals"][key]["handle"]["revision"].as_str().map(str::to_owned);
+        let mut reused=if let Some(id)=q["reuseFromJob"].as_str(){
+            self.link_sibling_nexus_capture(configuration,state,id,key,&required,&path,available,expected.as_deref(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),b,cancel)?
+        }else{None};
+        let mut capture=crate::native_session::input::Capture{namespace,object,metadata,path,chunk_bytes:identity["chunkBytes"].as_u64().ok_or("E_TYPE: fixed original chunk layout")?,maximum_file_bytes:available,maximum_work,
+            expected_revision:reused.clone().or_else(||expected.clone())};
         let request=json!({"path":q["path"],"mime":required["pin"]["mime"],"filename":required["pin"]["assetId"],"maximumBytes":bytes,"expectedBytes":bytes,"expectedSha256":required["pin"]["originalSha256"],"sourceReceipt":q["sourceReceipt"],"purpose":"Nexus native acquisition original"});
-        let result=self.import_resource_capture(&request,b,cancel,Some(&capture))?;
+        let result=match self.import_resource_capture(&request,b,cancel,Some(&capture)){
+            Ok(actual)=>actual,
+            Err(error) if reused.take().is_some()=>{
+                // Only this call's new link is eligible. A bad optional
+                // sibling cannot pin the receiving job to its damaged file.
+                std::fs::remove_file(&capture.path)?;operative::durable::sync_directory(&work.root)?;
+                b.check()?;let _=error;capture.expected_revision=expected;
+                self.import_resource_capture(&request,b,cancel,Some(&capture))?
+            }
+            Err(error)=>return Err(error),
+        };
         let mut handle=serde_json::Map::new();for field in ["namespace","revision","object","lease","lease_epoch","generation","selector"]{handle.insert(field.to_owned(),result[field].clone());}
         let captured=json!({"key":key,"pin":required["pin"],"nativeIdentity":identity,"handle":handle,"metadataObject":result["metadataObject"],"metadataDigest":result["metadataDigest"],"expires":result["sourceGrantExpires"],"retainedNativeBytes":result["retainedNativeBytes"]});
         if !state["capturedOriginals"].is_object(){state["capturedOriginals"]=json!({});}state["capturedOriginals"][key]=captured.clone();
         if let Some(assets)=state["mediaAssets"].as_object_mut(){for asset in assets.values_mut(){if asset["resource"]["namespace"]==captured["handle"]["namespace"]{let object=asset["resource"]["object"].clone();asset["resource"]=captured["handle"].clone();asset["resource"]["object"]=object;}}}
         Ok(json!({"protocol":"asterion.nexus-acquisition-bound-original/1","job":state["id"],"key":key,"handle":captured["handle"],"expires":captured["expires"],"retainedNativeBytes":captured["retainedNativeBytes"],"originalPayloadBytesRead":result["originalPayloadBytesRead"],
-            "nativeInputPackageBuilt":result["nativeInputPackageBuilt"],"canonicalWrite":false}))
+            "nativeInputPackageBuilt":result["nativeInputPackageBuilt"],"reusedFromAuthenticatedJob":reused.is_some(),"canonicalWrite":false}))
     }
     pub(super) fn nexus_runtime_configuration(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let required=self.nexus_needed(configuration,state,b,cancel)?;
         let current=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();for(key,pin)in required.as_object().ok_or("E_TYPE: exact live source window")?{
@@ -633,6 +721,29 @@ mod future_source_and_recovery_cases{
         assert!(admit_nexus_capture_path(Some(first),other).unwrap_err().to_string().contains("isolated native session"));
         // The second job may bind after cleanup or with a separate registry.
         assert!(admit_nexus_capture_path(None,other).is_ok());
+    }
+    #[test]fn sibling_capture_reuses_only_the_exact_authenticated_occurrence(){
+        let ns=NamespaceId::mint().unwrap();
+        let original=SemanticId::mint(ns).unwrap().to_string();
+        let metadata=SemanticId::mint(ns).unwrap().to_string();
+        let owner=ns.to_string();let revision="ba".repeat(32);
+        let identity=json!({"namespace":owner,"object":original,"metadata":metadata});
+        let occurrence=json!({"key":"same-key","pin":{"originalSha256":"a".repeat(64),"originalBytes":1000},
+            "nativeIdentity":identity,"transportPurpose":"library_read","rightsReceipt":"donor"});
+        let mut donor=json!({"schema":"asterion.native-corpus-acquisition/1","id":"E01",
+            "owner":"creator","baseline":"creator-revision","scope":"opening","proposalOriginals":{"same-key":occurrence},
+            "capturedOriginals":{"same-key":{"key":"same-key","pin":occurrence["pin"],"nativeIdentity":identity,
+            "handle":{"namespace":owner,"object":original,"revision":revision},"metadataObject":metadata,"expires":50}}});
+        let receiver=json!({"id":"E07","owner":"creator","baseline":"creator-revision","scope":"opening"});
+        let mut selection=occurrence.clone();selection["rightsReceipt"]=json!("receiver");
+        assert_eq!(sibling_capture(&donor,&receiver,"E01","same-key",&selection,49).unwrap().unwrap().1,revision);
+        assert!(sibling_capture(&donor,&receiver,"E01","same-key",&selection,50).unwrap().is_none());
+        let mut other=receiver.clone();other["scope"]=json!("other-grant");
+        assert!(sibling_capture(&donor,&other,"E01","same-key",&selection,49).unwrap().is_none());
+        selection["pin"]["originalSha256"]=json!("b".repeat(64));
+        assert!(sibling_capture(&donor,&receiver,"E01","same-key",&selection,49).unwrap().is_none());
+        donor["proposalOriginals"]=json!({});
+        assert!(sibling_capture(&donor,&receiver,"E01","same-key",&occurrence,49).unwrap().is_none());
     }
     #[test]fn adjacent_window_reuses_only_exact_live_originals_under_a_repeated_occurrence(){
         let one=json!({"pin":{"originalSha256":"aa"},"nativeIdentity":{"namespace":"one"},

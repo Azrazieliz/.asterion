@@ -11,6 +11,53 @@ from asterion.owned.graph_contract import GraphArchitecture, infer_node, validat
 from asterion.owned.graph_training import GraphModel, _primitive, validate_acquisition_plan
 
 
+@pytest.mark.parametrize("profile", ["E01", "E02"])
+def test_visual_locality_supervises_learned_edit_flow_not_an_identity_codec(profile):
+    from types import SimpleNamespace
+    from asterion.owned.training import TrainingPlan, loss_for
+
+    class IdentityCodec:
+        def encode(self, media):
+            return media
+
+        def decode(self, latent, extent):
+            assert list(latent.shape[2:]) == list(extent)
+            return latent
+
+    class ControlledFlow(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.spec = SimpleNamespace(profile=profile)
+            self.dimensions = 2
+            self.codec = IdentityCodec()
+            self.velocity = torch.nn.Parameter(torch.tensor(10.0))
+
+        def forward(self, state, time, native, *, source, native_mask):
+            assert source is not None and source.shape == state.shape
+            return source + self.velocity
+
+    model = ControlledFlow()
+    plan = TrainingPlan("flow", steps=1, seed=7, learning_rate=0.01, codec_weight=0.0, locality_weight=2.0)
+    original = torch.zeros(1, 3, 2, 2)
+    target = original.clone()
+    target[:, :, 1, 1] = 0.4
+    protected = torch.tensor([[[[1.0, 0.0], [0.0, 0.0]]]])
+    sample = {"media": target, "source": original, "native": torch.zeros(1, 1, 1)}
+
+    def compute(extra):
+        return loss_for(model, {**sample, **extra}, plan, torch.Generator().manual_seed(7))
+
+    locality = compute({"protected": protected}) - compute({})
+    assert locality.item() > 0
+    (gradient,) = torch.autograd.grad(locality, model.velocity)
+    assert torch.isfinite(gradient) and gradient.item() > 0
+    torch.testing.assert_close(compute({"protected": protected}), compute({"protected": protected.expand_as(target)}))
+    conflicting = target.clone()
+    conflicting[:, :, 0, 0] = 0.1
+    with pytest.raises(OwnedFault, match="changes protected original"):
+        compute({"protected": protected, "media": conflicting})
+
+
 LIMITS = {"maximum_nodes": 128, "maximum_parameters": 32, "maximum_tensor_elements": 4096, "maximum_total_elements": 16384}
 
 

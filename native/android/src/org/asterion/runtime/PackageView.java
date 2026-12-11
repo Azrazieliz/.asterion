@@ -919,6 +919,7 @@ public final class PackageView extends View implements AutoCloseable {
         final java.util.Map<String,String> failures=new java.util.HashMap<>();
         final java.util.Set<String> indexes=new java.util.HashSet<>();
         int inspectAt=-1;
+        String lastAcquired;
         boolean inFlight,driving,runAfterInspect;
         AcquisitionBatchPanel(java.util.Map<String,NativePackage> jobs,String namespace,String revision){
             receivers=jobs;cursor=new AcquisitionBatchCursor(new java.util.ArrayList<>(jobs.keySet()));
@@ -943,7 +944,7 @@ public final class PackageView extends View implements AutoCloseable {
         void close(){driving=false;runAfterInspect=false;inspectAt=-1;dialog.dismiss();}
         void inspect(boolean run){
             if(active())return;
-            runAfterInspect=run;inspectAt=0;failures.clear();indexes.clear();states.clear();dispatch();
+            runAfterInspect=run;inspectAt=0;lastAcquired=null;failures.clear();indexes.clear();states.clear();dispatch();
         }
         String status(String job){JSONObject state=states.get(job);return state==null?"":state.optString("status");}
         boolean allowed(String job){return AcquisitionBatchCursor.eligible(status(job),failures.containsKey(job));}
@@ -958,10 +959,11 @@ public final class PackageView extends View implements AutoCloseable {
             if(job==null){driving=false;update();return;}
             JSONObject previous=states.get(job);
             final long sequence=previous==null?-1:previous.optLong("sequence",-1);
+            final String sibling="advance".equals(operation)&&lastAcquired!=null&&!lastAcquired.equals(job)?lastAcquired:null;
             inFlight=true;update();
             worker.execute(()->{
                 try{
-                    JSONObject value=requestAcquisition(receivers.get(job),operation,job,namespace,revision);
+                    JSONObject value=requestAcquisition(receivers.get(job),operation,job,namespace,revision,sibling);
                     final boolean preparing="asterion.nexus-acquisition-index-frontier/1".equals(value.getString("protocol"));
                     if(!preparing&&"advance".equals(operation)){
                         long next=value.getLong("sequence");
@@ -972,7 +974,10 @@ public final class PackageView extends View implements AutoCloseable {
                         if(closed||acquisitionBatch!=this)return;
                         inFlight=false;
                         if(preparing)indexes.add(job);
-                        else{indexes.remove(job);states.put(job,value);}
+                        else{
+                            indexes.remove(job);states.put(job,value);
+                            if("advance".equals(operation)&&"active".equals(value.optString("status")))lastAcquired=job;
+                        }
                         dispatch();
                     });
                 }catch(Exception failure){
@@ -1039,7 +1044,7 @@ public final class PackageView extends View implements AutoCloseable {
         void open(){dialog.show();if(!active())command="inspect";dispatch();}
         void close(){driving=false;command=null;dialog.dismiss();}
         JSONObject request(String operation)throws Exception{
-            return requestAcquisition(file,operation,job,namespace,revision);
+            return requestAcquisition(file,operation,job,namespace,revision,null);
         }
         void dispatch(){
             update();if(inFlight!=null||closed||acquisitionPane!=this)return;
@@ -1094,10 +1099,11 @@ public final class PackageView extends View implements AutoCloseable {
             detail.setText(message);
         }
     }
-    private JSONObject requestAcquisition(NativePackage receiver,String operation,String job,String namespace,String revision)throws Exception{
+    private JSONObject requestAcquisition(NativePackage receiver,String operation,String job,String namespace,String revision,String sibling)throws Exception{
         if(closed)throw new IOException("The acquisition package was closed.");
         JSONObject request=new JSONObject().put("method","nativeAcquisition").put("operation",operation)
             .put("job",job).put("expected",revision);
+        if(sibling!=null)request.put("reuseFromJob",sibling);
         JSONObject value=new JSONObject(receiver.request(request.toString()));
         if(!job.equals(value.getString("job"))||!namespace.equals(value.getString("sourceNamespace"))||!revision.equals(value.getString("sourceRevision")))
             throw new IOException("E_STALE: the authorized acquisition selection changed.");
