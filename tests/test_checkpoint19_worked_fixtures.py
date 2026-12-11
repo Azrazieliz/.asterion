@@ -16,7 +16,10 @@ from asterion.owned.contracts import OwnedFault
 
 def compile_fixture(identity, selectors=None):
     names=numerical_references(identity)
-    return compile_worked_fixture(identity,selectors=selectors or {name:"/native_state/steps/actual/result/"+name for name in names},
+    defaults = {name:"/native_state/steps/actual/result/"+name for name in names}
+    if identity == "D25":
+        defaults["all_subset_factor_masks"] = "/native_state/steps/actual/result/population"
+    return compile_worked_fixture(identity,selectors=selectors or defaults,
         tolerances={name:1e-10 for name in names},export_policy={},max_input_bytes=32<<20,maximum_elements=10000,maximum_checks=100)
 
 
@@ -92,6 +95,7 @@ def test_d25_requires_actual_blind_review_of_the_three_exact_png_roles():
     rows = {name: {"kind":"exact","verdict":"true","receipt":{"scope":"unit-counterexample"},
         "inputDigest":"unit-input","instrumentOwner":"independent-owner","instrumentRevision":"independent-revision"}
         for name in REQUIRED_OBSERVATIONS["D25"]}
+    rows["all_subsets_same_seed"].update(measurement="d25-intervention-lattice",measurementDetail={"d25SameSeedLattice":True})
     outcome = require_complete_worked_observations("D25", rows)
     assert not outcome["exactComplete"]
     assert outcome["rejected"] == [{"observation":"blinded_integration",
@@ -99,6 +103,9 @@ def test_d25_requires_actual_blind_review_of_the_three_exact_png_roles():
     rows["blinded_integration"]["measurementDetail"] = {
         "blinded":True,"d25DistinctExactPngRoles":3,"judgmentDigest":"unit-signed-envelope"}
     assert require_complete_worked_observations("D25", rows)["exactComplete"]
+    rows["all_subsets_same_seed"].pop("measurement")
+    assert require_complete_worked_observations("D25", rows)["rejected"] == [
+        {"observation":"all_subsets_same_seed","verdict":"missing-exact-native-same-seed-role-interventions"}]
 
 
 def _d10_paint_observation_fixture():

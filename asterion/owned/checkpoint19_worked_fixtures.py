@@ -230,7 +230,7 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
         if components is not None:
             descriptor["specification"]["actualComponents"] = deepcopy(components)
         if name=="all_subset_factor_masks":
-            descriptor["specification"].update(measure="canonical-set",maximumLoss=0)
+            descriptor["specification"].update(measure="d25-intervention-lattice",maximumLoss=0)
             descriptor["specification"].pop("scale");descriptor["specification"].pop("aggregation")
         compile_instrument(descriptor)  # Source construction validates and connects the real algorithm, without running it.
         instruments.append(descriptor)
@@ -269,6 +269,11 @@ def require_complete_worked_observations(identity, observations):
         row = observations.get(name)
         if not isinstance(row, dict) or not row.get("receipt") or not row.get("inputDigest") or not row.get("instrumentOwner") or not row.get("instrumentRevision"):
             missing.append(name)
+        elif identity == "D25" and name == "all_subsets_same_seed" and (
+                row.get("kind") != "exact" or row.get("measurement") != "d25-intervention-lattice"
+                or not isinstance(row.get("measurementDetail"), dict)
+                or row["measurementDetail"].get("d25SameSeedLattice") is not True):
+            rejected.append({"observation": name, "verdict": "missing-exact-native-same-seed-role-interventions"})
         elif identity == "D25" and name == "blinded_integration" and not d25_blind_population_observed(row):
             rejected.append({"observation": name, "verdict": "missing-exact-three-blinded-png-observations"})
         elif identity == "D27" and name == "mandatory_visibility" and not d27_focal_observed(row):

@@ -16,7 +16,8 @@ from .resolver_native import const, record
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
     "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "voice-recognition-edits",
-    "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments", "process-observation"})
+    "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments", "process-observation",
+    "d25-intervention-lattice"})
 
 
 def fail(message, **details):
@@ -67,6 +68,12 @@ def validate(specification):
     else:
         positive(spec, "lossNormalization")
     measure = spec["measure"]
+    if measure == "d25-intervention-lattice":
+        actual = spec["actual"].split("/")
+        if (spec["kind"] != "exact" or spec["maximumLoss"] != 0 or maximum < 8 or checks < 24
+                or actual[:3] != ["", "native_state", "steps"] or len(actual) < 6
+                or not actual[3] or actual[4] != "result" or actual[5:] not in (["population"], ["nativeState", "population"])):
+            fail("D25 requires a full exact observation over the actual native production population")
     if measure == "process-observation":
         if (spec["kind"] != "exact" or spec["maximumLoss"] != 0
                 or spec["actual"] != "/native_state/processObservation" or spec["truth"] != "/processObservation"):

@@ -126,6 +126,81 @@ fn sets(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option
     measured(if union==0{0.}else{1.-overlap as f64/union as f64},union.max(1),json!({"intersection":overlap,"union":union,
         "falseAttributions":a.difference(&t).count(),"missedIdentifiers":t.difference(&a).count()}))
 }
+// D25's worked scenario freezes the eight masks for each of three actual
+// constructions. Read the native rows directly, not a producer flag or a
+// list of unconnected factor masks. This is not a perceptual quality test.
+fn d25_intervention_lattice(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    if spec["kind"]!="exact"||spec["maximumLoss"].as_f64()!=Some(0.)||
+        count(&spec["maximumElements"])?<8||count(&spec["maximumChecks"])?<24{
+        return Err("E_TYPE: exact D25 full-population lattice policy".into());
+    }
+    let path=operative::field(spec,"actual")?;
+    component_actual_path(&spec["actual"])?;
+    let mut suffix=path.split('/').skip(5);
+    let population=match suffix.next(){
+        Some("population")=>suffix.next().is_none(),
+        Some("nativeState")=>suffix.next()==Some("population")&&suffix.next().is_none(),
+        _=>false,
+    };
+    if !path.starts_with("/native_state/steps/")||!population{
+        return Err("E_EVIDENCE: D25 requires actual executed native population rows".into());
+    }
+    let masks=list(truth)?;
+    if masks.len()!=8||masks.iter().enumerate().any(|(i,mask)|mask.as_u64()!=Some(i as u64)){
+        return Err("E_EVIDENCE: independently frozen D25 factor masks".into());
+    }
+    let candidates=list(actual)?;
+    let reject=|reason:&str| measured(1.,1,json!({"d25SameSeedLattice":false,"reason":reason}));
+    if candidates.len()!=3{return reject("three actual constructions required");}
+    for candidate in candidates{
+        b.charge(1,0)?;
+        let Some(bindings)=candidate["bindings"].as_array().filter(|v|v.len()==3)else{return reject("three actual role bindings required")};
+        let identities=[bindings[0]["identity"].as_str(),bindings[1]["identity"].as_str(),bindings[2]["identity"].as_str()];
+        if identities.iter().any(|v|v.is_none_or(|id|id.is_empty()||id.len()>1024))||
+            identities[0]==identities[1]||identities[0]==identities[2]||identities[1]==identities[2]{
+            return reject("distinct actual concept bindings required");
+        }
+        let seed=&candidate["seed"];
+        if seed.is_null(){return reject("actual construction seed absent");}
+        let Some(rows)=candidate["integrationEvidence"]["counterfactuals"].as_array().filter(|v|v.len()==8)
+            else{return reject("complete native intervention roster absent")};
+        for(mask,row)in rows.iter().enumerate(){
+            let memory=b.limits.memory_bytes;
+            let seed_bytes=crate::native_program::value_bytes(seed,memory,0)?.saturating_add(
+                crate::native_program::value_bytes(&row["seed"],memory,0)?);
+            b.charge(seed_bytes.div_ceil(16).saturating_add(32),0)?;
+            let receipt=match &row["receipt"]{
+                Value::String(value)=>!value.is_empty(),
+                Value::Object(value)=>!value.is_empty(),
+                _=>false,
+            };
+            if row["mask"].as_u64()!=Some(mask as u64)||&row["seed"]!=seed||!receipt{
+                return reject("wrong mask, changed seed, or missing actual construction receipt");
+            }
+            let Some(active)=row["active"].as_array()else{return reject("actual active roles missing")};
+            let mut selected=active.iter();
+            for (index,identity) in identities.iter().enumerate(){
+                if mask&(1<<index)!=0&&selected.next().and_then(Value::as_str)!=*identity {
+                    return reject("mask does not select exactly the intended native roles");
+                }
+            }
+            if selected.next().is_some(){return reject("extra active roles outside the intervention");}
+            let native=&row["native"];
+            let resolved=row["state"]=="constructed"&&!native.is_null()&&row["subsetValidation"]["valid"]==true;
+            let infeasible=&row["infeasibilityEvidence"];
+            let witnessed=infeasible["feasible"]==false&&infeasible["deficiency"]["roles"].as_array().zip(
+                infeasible["deficiency"]["targets"].as_array()).is_some_and(|(roles,targets)|roles.len()>targets.len());
+            if mask!=7&&!resolved&&!witnessed{return reject("required proper-subset construction remains unobserved");}
+            if mask==7{
+                let bytes=crate::native_program::value_bytes(native,memory,0)?.saturating_add(
+                    crate::native_program::value_bytes(&candidate["native"],memory,0)?);
+                b.charge(bytes.div_ceil(16).saturating_add(1),0)?;
+                if !resolved||native!=&candidate["native"]{return reject("full-mask state is not the selected native construction");}
+            }
+        }
+    }
+    measured(0.,24,json!({"d25SameSeedLattice":true,"actualCandidates":3,"observedRows":24,"objectiveArtisticProof":false}))
+}
 fn points(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let maximum=count(&spec["maximumElements"])?;let a=list(actual)?;let t=list(truth)?;
     if a.len()>maximum||t.len()>maximum{return Err("E_RESOURCE_EXHAUSTED: independent geometric samples".into());}
@@ -377,6 +452,7 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
     }
     match operative::field(spec,"measure")?{
         "numeric"=>numeric(actual,truth,spec,b),"sequence-edits"=>sequence(actual,truth,spec,b),"canonical-set"=>sets(actual,truth,spec,b),
+        "d25-intervention-lattice"=>d25_intervention_lattice(actual,truth,spec,b),
         "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
         "spectral-window"=>spectrum(actual,truth,spec,b),"acoustic-decay"=>audio::decay(actual,truth,spec,b),
         "acoustic-arrivals"=>audio::arrivals(actual,truth,spec,b),
@@ -434,6 +510,39 @@ mod tests{
         let mut spec=policy("numeric");spec["aggregation"]=json!("maximum");
         let mut input=request(Value::Null,json!([1.]));input["candidate"]=json!({"complete":true,"quality":1.});
         let result=observed(&spec,&input)?;assert_eq!(result["verdict"],"unknown");assert_eq!(result["releaseAcceptance"],false);Ok(())
+    }
+    #[test]fn d25_native_factor_lattice_rejects_seed_role_and_full_state_substitution()->Result<()>{
+        // Independently authored counterexamples: no claim of actual artistry.
+        let mut spec=policy("d25-intervention-lattice");
+        spec["actual"]=json!("/native_state/steps/produce/result/population");
+        spec["maximumChecks"]=json!(24);
+        let bindings=["celestial","botanical","ceremonial"];
+        let make=|i|{
+            let seed=json!({"seed":"frozen-study","candidate":i,"repair":0});
+            let rows=(0..8).map(|mask|{
+                let active:Vec<_>=bindings.iter().enumerate().filter(|(index,_)|mask&(1<<*index)!=0)
+                    .map(|(_,role)|*role).collect();
+                json!({"mask":mask,"active":active,"seed":seed,"native":{"panel":i,"active":active},"state":"constructed",
+                    "subsetValidation":{"valid":true},"receipt":"fixture-invocation"})
+            }).collect::<Vec<_>>();
+            json!({"seed":seed,"bindings":bindings.map(|identity|json!({"identity":identity})),
+                "native":{"panel":i,"active":bindings},"integrationEvidence":{"counterfactuals":rows,"counterfactualIntegrity":true}})
+        };
+        let mut input=request(Value::Null,json!([0,1,2,3,4,5,6,7]));
+        input["candidate"]["native_state"]=json!({"steps":{"produce":{"result":{"population":[make(0),make(1),make(2)]}}}});
+        assert_eq!(observed(&spec,&input)?["verdict"],"true");
+        for (pair,path,value) in [
+            (0,"/integrationEvidence/counterfactuals/3/seed",json!("different-seed")),
+            (1,"/integrationEvidence/counterfactuals/4/active",json!(["botanical"])),
+            (2,"/integrationEvidence/counterfactuals/7/native/panel",json!(99)),
+            (0,"/integrationEvidence/counterfactuals/0/receipt",Value::Null),
+        ]{
+            let mut corrupted=input.clone();
+            *corrupted["candidate"]["native_state"]["steps"]["produce"]["result"]["population"][pair]
+                .pointer_mut(path).ok_or("authored D25 fixture path")?=value;
+            assert_eq!(observed(&spec,&corrupted)?["verdict"],"false");
+        }
+        Ok(())
     }
     #[test]fn speech_edits_require_the_exact_audio_and_a_separate_pinned_recognizer()->Result<()>{
         let mut spec=policy("voice-recognition-edits");
