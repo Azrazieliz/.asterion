@@ -570,8 +570,14 @@ fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Resu
     let out = {
         let theme = domain(snapshot, "theme");
         if !theme.is_object() { return Err("E_UNAVAILABLE: Theme native authority".into()); }
-        let versions = keyed(&theme["versions"], p)?;
-        let version = *versions.get(id).ok_or("E_UNAVAILABLE: internal Theme version")?;
+        let legacy_versions;
+        let version = if let Some(versions)=theme["versions"].as_object(){
+            p.budget.charge(u64::from(usize::BITS-(versions.len()+1).leading_zeros()).max(1),0)?;
+            versions.get(id).ok_or("E_UNAVAILABLE: internal Theme version")?
+        }else{
+            legacy_versions=keyed(&theme["versions"],p)?;
+            *legacy_versions.get(id).ok_or("E_UNAVAILABLE: internal Theme version")?
+        };
         let shared = keyed(&theme["shared"]["rules"], p)?;
         let refinements = keyed(&version["delta"]["refinements"], p)?;
         let overrides = keyed(&version["delta"]["overrides"], p)?;
@@ -658,8 +664,22 @@ fn resolve_theme(snapshot: &Value, id: &str, p: &mut Projection<'_, '_>) -> Resu
         for role in ["theme.identity", "theme.representations", "theme.systems", "theme.relations", "theme.versions"] {
             if content.get(role).is_none() {
                 if let Some(value) = snapshot["content"].get(role) { p.put_copy(&mut content, role, value)?; }
-                else { conflict(p, &mut conflicts, "role", role, "E_INCOMPLETE_RESOLVED_VERSION")?; }
             }
+            let complete=if let Some(ids)=content[role].as_array().filter(|ids|role=="theme.relations"||!ids.is_empty()){
+                let workspace=MAP_BASE.checked_add(u64::try_from(ids.len())?.checked_mul(MAP_ENTRY)
+                    .ok_or("E_LIMIT: resolved Theme content roster")?).ok_or("E_LIMIT: resolved Theme content roster")?;
+                p.reserve(workspace)?;
+                let mut unique=BTreeSet::new();
+                let mut nonempty=true;
+                for value in ids{
+                    let Some(id)=value.as_str().filter(|id|!id.is_empty()&&id.len()<=4096)else{nonempty=false;break;};
+                    p.budget.charge((id.len() as u64).saturating_add(1)
+                        .saturating_mul(u64::from(usize::BITS-(unique.len()+1).leading_zeros()).max(1)),0)?;
+                    if !unique.insert(id){nonempty=false;break;}
+                }
+                drop(unique);p.release(workspace)?;nonempty
+            }else{false};
+            if !complete{conflict(p,&mut conflicts,"role",role,"E_INCOMPLETE_RESOLVED_VERSION")?;}
         }
         let mut requirements = p.array()?;
         for (rule_id, rule) in resolved.as_object().ok_or("E_INTERNAL: resolved Theme rules")? {

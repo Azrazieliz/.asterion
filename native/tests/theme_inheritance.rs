@@ -166,3 +166,102 @@ fn parameter_only_refinement_inherits_an_admissible_alternative(){
     assert_eq!(result["rules"]["interaction"]["value"],"shared-contact");
     assert_eq!(result["rules"]["interaction"]["parameters"],json!({"minimum":2.0,"maximum":3.0}));
 }
+
+// Structural publication coverage is separate from the independent rendering
+// and qualitative review required by D27/G15. The native journal and signed
+// package here are real; the authored rule parameters are deliberately small.
+#[test]
+fn d27_signed_shared_theme_narrowing_cannot_publish_half_resolved_versions()->asterion_store::Result<()>{
+    use asterion_store::{
+        native_session::{native_value,PackageSnapshot},
+        native_transactions::publish_local,
+        neutral::{self,cbor,ChunkKind,container::{Writer,Reader,ReadLimits},
+            identity::{AuthorityScope,DependencyClass,Digest,Export,Genesis,NamespaceId,Profile,
+                RevisionManifest,SemanticId,SignedManifest,TrustedKeys},merkle::MerkleMap},
+        operative::{Snapshot,transactions::Journal},
+    };
+    use ed25519_dalek::SigningKey;
+    use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
+    let root=tempfile::tempdir()?;
+    let package=root.path().join("two-versions.asterion");
+    let journal=Journal::open(root.path().join("publication"))?;
+    let key=SigningKey::from_bytes(&[111;32]); // independently authored fixture key
+    let owner=NamespaceId([0x6f,0x6f,0x6f,0x6f,0x6f,0x6f,0x4f,0x6f,0xaf,0x6f,0x6f,0x6f,0x6f,0x6f,0x6f,0x6f]);
+    let owner_text=owner.to_string();
+    let profile=SemanticId::mint(owner)?;
+    let mut trust=TrustedKeys::default();
+    trust.keys.insert(owner,BTreeSet::from([key.verifying_key().to_bytes()]));
+    let cancel=AtomicBool::new(false);
+    let mut scene=snapshot()["theme"].clone();
+    let mut other=scene["versions"]["one"].clone();
+    other["content"]["theme.versions"]=json!(["two"]);
+    other["content"]["theme.representations"]=json!(["work-two"]);
+    scene["versions"]["two"]=other;
+    scene["shared"]["rules"]["light"]=json!({"obligation":"preferred","scope":"lighting","authority":"theme-owner",
+        "roles":["host"],"value":2.0,"dependencies":[],"verification":"observe-light-ratio","parameters":{"ratio":2.0},
+        "variation":{"mode":"range","minimum":2.0,"maximum":4.0,"parameters":{"ratio":{"mode":"range","minimum":2.0,"maximum":4.0}}}});
+    scene["versions"]["one"]["delta"]["refinements"]["light"]=json!({"parameters":{"ratio":2.5}});
+    scene["versions"]["two"]["delta"]["refinements"]["light"]=json!({"parameters":{"ratio":3.5}});
+
+    let stage=|writer:&mut Writer,mut manifest:RevisionManifest,content:&Value|->asterion_store::Result<Digest>{
+        let row=json!({"id":profile.to_string(),"type":"asterion:profile","kind":"Object","authority":owner_text,
+            "payload":{"data":{"theme":content},"content":{},"operations":{}}});
+        let hash=writer.put(ChunkKind::OBJECT,&cbor::encode(&native_value(&row)?,Default::default())?)?;
+        let map=MerkleMap::default().insert(writer,&profile.key(),hash)?;
+        manifest.semantic_roots.insert("objects".into(),map.root.ok_or("fixture Theme profile index")?);
+        let edge=neutral::closure::Edge{target:writer.reference(hash)?,class:DependencyClass::Operative,scope:"asterion.profile".into()};
+        let contract=writer.put(ChunkKind::NATIVE,&cbor::encode(&cbor::Value::Null,Default::default())?)?;
+        let closure=writer.put(ChunkKind::CLOSURE,&neutral::closure::Closure{operation:"asterion.profile".into(),roots:vec![edge]}.bytes()?)?;
+        manifest.exports.insert("asterion.profile".into(),Export{object:profile,contract,closure,policy:cbor::Value::Null});
+        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(owner,0),&key)?;
+        let revision=signed.manifest.digest()?;
+        writer.commit(signed,|row|trust.authorize(row),&cancel)?;
+        Ok(revision)
+    };
+    let mut writer=Writer::create(&package,ReadLimits::default())?;
+    let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(owner,"D27-signed-Theme-fixture",&key)?.bytes()?)?;
+    let initial=stage(&mut writer,RevisionManifest::new(owner,genesis,Some(Profile::parse("K03")?))?,&scene)?;
+    drop(writer);
+    journal.initialize(BTreeMap::from([(owner_text.clone(),initial.to_string())]),|_|Ok(()))?;
+    let root_manifest=Reader::open_revision(&package,ReadLimits::default(),initial,|row|trust.authorize(row))?
+        .manifest().manifest.clone();
+    let read=|revision:Digest,version:&str|->asterion_store::Result<Value>{
+        let reader=Reader::open_revision(&package,ReadLimits::default(),revision,|row|trust.authorize(row))?;
+        let snapshot=PackageSnapshot::new(Arc::new(reader));
+        let mut b=Budget::new(Limits::default(),&cancel);
+        let record=snapshot.record("objects",&profile.to_string(),&mut b)?.ok_or("Theme profile readback")?;
+        resolve_theme_bounded(&json!({"namespace":owner_text,"revision":revision.to_string(),"data":record["payload"]["data"]}),version,&mut b)
+    };
+    let publish=|revision:Digest|->asterion_store::Result<_>{
+        let mut limits=Limits::default();limits.work=450_000_000;
+        publish_local(&journal,"D27",journal.current()?,&owner_text,&revision.to_string(),
+            BTreeMap::from([(owner_text.clone(),package.clone())]),trust.clone(),&key,
+            BTreeSet::from([profile.to_string()]),limits,&cancel)
+    };
+    let baseline=journal.current()?;
+    assert_eq!(read(initial,"one")?["rules"]["light"]["parameters"]["ratio"],2.5);
+    assert_eq!(read(initial,"two")?["rules"]["light"]["parameters"]["ratio"],3.5);
+    let mut next=root_manifest.clone();next.parents=vec![initial];
+    scene["shared"]["rules"]["light"]["variation"]["maximum"]=json!(3.0);
+    scene["shared"]["rules"]["light"]["variation"]["parameters"]["ratio"]["maximum"]=json!(3.0);
+    let mut writer=Writer::append(&package,ReadLimits::default(),initial,|row|trust.authorize(row))?;
+    let unresolved=stage(&mut writer,next.clone(),&scene)?;drop(writer);
+    assert_eq!(read(unresolved,"one")?["state"],"resolved");
+    assert_eq!(read(unresolved,"two")?["state"],"conflict");
+    let failure=publish(unresolved).err().ok_or("incompatible second version incorrectly published")?;
+    assert!(failure.to_string().contains("unresolved version: two"));
+    assert_eq!(journal.current()?,baseline);
+
+    scene["versions"]["two"]["delta"]["refinements"]["light"]["parameters"]["ratio"]=json!(3.0);
+    let mut writer=Writer::append_branch(&package,ReadLimits::default(),unresolved,initial,|row|trust.authorize(row))?;
+    let repaired=stage(&mut writer,next,&scene)?;drop(writer);
+    let finished=publish(repaired)?;
+    assert_eq!(finished.heads[&owner_text],repaired.to_string());
+    assert_eq!(finished.epoch,baseline.epoch+1);
+    let reopened=Journal::open(root.path().join("publication"))?.current()?;
+    assert_eq!(reopened,finished);
+    assert_eq!(read(repaired,"one")?["rules"]["light"]["parameters"]["ratio"],2.5);
+    assert_eq!(read(repaired,"two")?["rules"]["light"]["parameters"]["ratio"],3.0);
+    assert_eq!(read(initial,"two")?["rules"]["light"]["parameters"]["ratio"],3.5);
+    Ok(())
+}

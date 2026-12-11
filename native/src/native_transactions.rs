@@ -31,6 +31,58 @@ fn closure(reader:&Reader,roots:&BTreeSet<Digest>,b:&mut Budget<'_>)->Result<cra
     for table in ["objects","assertions","relations","mechanisms"]{store.admit(table)?;}
     crate::neutral::closure::plan_metered(&store,roots,policy,store.cancel,&|work|store.budget.borrow_mut().charge(work,0))
 }
+/// An authored K03 edit cannot publish an internally incompatible version
+/// merely because the owner omitted a caller-selected validation predicate.
+/// This is structural admission over the signed candidate, not an
+/// observation of rendered focal visibility or an empirical quality check.
+fn verify_theme_publication(reader:&Reader,b:&mut Budget<'_>)->Result<()>{
+    let manifest=&reader.manifest().manifest;
+    if manifest.profile!=Some(crate::neutral::identity::Profile::parse("K03")?){return Ok(());}
+    let profile=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed Theme profile export")?;
+    let store=BudgetRead::new(reader,b);
+    store.admit("objects")?;
+    let table=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};
+    let hash=table.get(&store,&profile.object.key())?.ok_or("E_INCOMPLETE: signed Theme profile object")?;
+    let chunk=store.get(hash)?;
+    drop(store);
+    if chunk.kind!=crate::neutral::ChunkKind::OBJECT{return Err("E_INTEGRITY: signed Theme profile object kind".into());}
+    let mut record=crate::native_session::decode_projection(&chunk.bytes,b.limits.memory_bytes)?;
+    drop(chunk);
+    if record["id"]!=profile.object.to_string()||record["type"]!="asterion:profile"{
+        return Err("E_INTEGRITY: signed Theme profile object identity".into());
+    }
+    let theme=record.pointer_mut("/payload/data/theme").map(Value::take)
+        .or_else(||record.pointer_mut("/payload/theme").map(Value::take)).filter(Value::is_object)
+        .ok_or("E_INCOMPLETE: signed Theme authority for publication")?;
+    drop(record);
+    // No top-level default content is provided: a named internal version
+    // must resolve its own full content plus legitimately shared content.
+    let mut snapshot=json!({"namespace":manifest.namespace.to_string(),"revision":reader.revision().to_string(),"data":{}});
+    snapshot["data"]["theme"]=theme;
+    let memory=b.limits.memory_bytes;
+    let retained=crate::native_program::value_bytes(&snapshot,memory,0)?;
+    b.charge(retained.div_ceil(32).saturating_add(1),0)?;
+    b.limits.memory_bytes=memory.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: signed Theme authority plus resolved version")?;
+    let result=(||->Result<()>{
+        let versions=&snapshot["data"]["theme"]["versions"];
+        let check=|version:&str,b:&mut Budget<'_>|->Result<()>{
+            b.charge(1,0)?;
+            let resolved=crate::derivatives::resolve_theme_bounded(&snapshot,version,b)?;
+            if resolved["state"]!="resolved"{
+                return Err(format!("E_CONFLICT: signed Theme candidate has an unresolved version: {version}").into());
+            }
+            Ok(())
+        };
+        match versions{
+            Value::Object(rows) if !rows.is_empty()=>for id in rows.keys(){check(id,b)?;},
+            Value::Array(rows) if !rows.is_empty()=>for row in rows{check(operative::field(row,"id")?,b)?;},
+            _=>return Err("E_INCOMPLETE: signed Theme candidate has no internal versions".into()),
+        }
+        Ok(())
+    })();
+    b.limits.memory_bytes=memory;
+    result
+}
 pub(crate) fn local_publication_id(participant:&str,parent:&HeadVector,namespace:&str,revision:&str)->Result<String>{
     operative::digest("local-publication",&json!({"participant":participant,"parent":parent,"namespace":namespace,"revision":revision}))
 }
@@ -264,6 +316,7 @@ impl Admission for PackageAdmission{
             }
             let grant=grants.iter().find(|grant|grant["namespace"]==*namespace).ok_or("E_AUTHORITY: missing file-owner signature")?;
             verify_statement(&self.trust,namespace,"transaction-proposal",&body,&grant["proof"])?;
+            verify_theme_publication(&target,b)?;
         }
         if let Some(coordinator)=&p.coordinator{
             if !self.coordinators.contains(coordinator){return Err("E_AUTHORITY: coordinator is not granted".into());}
