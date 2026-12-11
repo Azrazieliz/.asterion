@@ -32,6 +32,103 @@ fn region_options(asset:&Value,b:&mut Budget<'_>)->Result<Value>{
     }
     Ok(Value::Array(result))
 }
+// Join only named incidences from this retained native construction. Never
+// project a grant, lease, latent, image, unrestricted source record or a
+// guessed one-to-one feature link from the whole-result consumption list.
+fn component_study(body:&Value,component:&str,b:&mut Budget<'_>)->Result<Value>{
+    let mut found=None;
+    for part in body["asset"]["components"].as_array().into_iter().flatten(){
+        b.charge(1,0)?;
+        if part["id"]==component&&found.replace(part).is_some(){
+            return Err("E_INTEGRITY: ambiguous retained component".into());
+        }
+    }
+    let part=found.ok_or("E_SCOPE: unknown native component")?;
+    let count=|v:&Value|v.as_array().map_or(0,Vec::len);
+    let scalar=|v:&Value|match v{
+        Value::Number(n)=>n.to_string(),
+        Value::String(s) if s.len()<=128&&!s.chars().any(char::is_control)=>s.clone(),
+        _=>"not specified".to_owned()
+    };
+    let mut notes=vec![format!("{} vertices · {} triangles · {} UV pairs",
+        count(&part["vertices"]),count(&part["triangles"]),count(&part["uv"]))];
+    let requirements=&body["surfaceRequirements"];
+    let mut matched=false;
+    for row in requirements["components"].as_array().into_iter().flatten(){
+        b.charge(1,0)?;
+        if row["component"]!=component{continue;}
+        if matched{return Err("E_INTEGRITY: ambiguous component requirements".into());}matched=true;
+        notes.push(format!("Targets · connected {} · open loops {} · genus {} · UV {}",
+            scalar(&row["connectedComponents"]),scalar(&row["boundaryLoops"]),scalar(&row["genusSum"]),scalar(&row["uvMode"])));
+        notes.push(format!("{} protected vertices · {} constrained edges · target length {} m",
+            count(&row["protectedVertices"]),count(&row["featureEdges"]),scalar(&row["targetEdgeLength"])));
+    }
+    let mut interfaces=0usize;let mut clearance=None;
+    for row in requirements["radialInterfaces"].as_array().into_iter().flatten(){
+        b.charge(1,0)?;
+        if row["innerComponent"]==component||row["outerComponent"]==component{
+            interfaces+=1;clearance=Some(&row["minimumRadialClearanceMetres"]);
+        }
+    }
+    if let Some(value)=clearance{
+        notes.push(if interfaces==1{format!("Radial interface · required clearance {} m",scalar(value))}
+            else{format!("{} radial clearance constraints",interfaces)});
+    }
+    let (mut fit,mut held)=(0usize,0usize);
+    for row in body["referenceAcquisition"]["observations"].as_array().into_iter().flatten(){
+        b.charge(1,0)?;
+        if row["component"]==component{match row["partition"].as_str(){
+            Some("fit")=>fit+=1,Some("heldout")=>held+=1,_=>{}
+        }}
+    }
+    if fit+held>0{notes.push(format!("Reference correspondences · {} fitting · {} held out (not acceptance)",fit,held));}
+    if let Some(slot)=part["material"].as_u64(){
+        let material=&body["asset"]["materials"][usize::try_from(slot)?];
+        notes.push(format!("Material {} · {} · metallic {} · roughness {}",slot,scalar(&material["id"]),
+            scalar(&material["metallic"]),scalar(&material["roughness"])));
+        for row in body["learnedSurfaceTextures"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;
+            if row["index"]==slot&&row["id"]==material["id"]{
+                notes.push(format!("Generated UV appearance · reopened RGBA SHA-256 {}",scalar(&row["reopenedRgbaSha256"])));break;
+            }
+        }
+    }
+    let mut link=|role:&str,pin:&Value|{
+        if let (Some(ns),Some(rev))=(pin["namespace"].as_str(),pin["revision"].as_str()){
+            if !ns.is_empty()&&!rev.is_empty()&&ns.len()<=128&&rev.len()<=128&&
+                !ns.chars().chain(rev.chars()).any(char::is_control){
+                notes.push(format!("{} · {} @ {}",role,ns,rev));
+            }
+        }
+    };
+    let previous=&body["surfaceCorrection"]["priorEvidence"];
+    let origin=if body["nativeCharacterSource"].is_object(){&body["nativeCharacterSource"]}else{&previous["inheritedCharacter"]};
+    let supplements=if body["nativeCharacterSupplements"].is_array(){&body["nativeCharacterSupplements"]}else{&previous["inheritedCharacterElements"]};
+    let mut element=None;
+    for row in supplements.as_array().into_iter().flatten(){
+        b.charge(1,0)?;
+        for id in row["independentAdditionalComponentIds"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;
+            if id==component&&element.replace(row).is_some(){return Err("E_INTEGRITY: ambiguous retained element".into());}
+        }
+    }
+    if let Some(row)=element{link("Additional element origin",&row["independentCharacterElementSource"]);}
+    else if body["nativeCharacterSource"].is_object(){link("Character geometry origin",origin);}
+    else if origin.is_object(){link("Predecessor Character (not a new measurement)",origin);}
+    link("Whole-design Theme",&body["themeBinding"]["theme"]["source"]);
+    link("Whole-design style variant",&body["styleConstruction"]["source"]);
+    let mut probes=0usize;
+    for sample in body["articulationCompatibility"]["observations"].as_array().into_iter().flatten(){
+        b.charge(1,0)?;
+        for row in sample["components"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;if row["component"]==component{probes+=1;break;}
+        }
+    }
+    if probes>0{link("Sampled Motion compatibility",&body["articulationCompatibility"]["source"]);}
+    if probes>0{notes.push(format!("{} poses checked on this component · not independent evidence",probes));}
+    Ok(json!({"component":component,"facts":notes}))
+}
+
 fn select_regions(choices:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
     let rows=request.as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: select actual surface regions")?;
     let options=choices.as_array().ok_or("E_INTEGRITY: native surface region choices")?;
@@ -232,6 +329,16 @@ impl NativeSession{
         }
         let operation=operative::field(body,"surfaceProducer")?;
         let _projection=self.reserve_external(b.limits.memory_bytes/8)?;
+        if q["operation"]=="inspect-component"{
+            let _context=self.reserve_external(65536)?;
+            if operative::field(q,"component")?.len()>4096{return Err("E_LIMIT: component study identity".into());}
+            if q["construction"]!=construction||info["sha256"]!=body["exportVerification"]["sourceSha256"]||
+                !info["sha256"].is_string(){return Err("E_INTEGRITY: retained surface study authority".into());}
+            let mut page=component_study(body,operative::field(q,"component")?,b)?;
+            page["namespace"]=json!(self.source.namespace());page["revision"]=json!(self.source.revision());
+            page["object"]=json!(id);page["construction"]=json!(construction);
+            b.output(&page)?;return Ok(page);
+        }
         let regions=region_options(&body["asset"],b)?;
         let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: native producer profile")?;
         let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: native profile record")?;
@@ -378,6 +485,21 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn component_context_is_scoped_to_retained_source_and_never_exposes_leases(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let mut body=json!({"asset":{"components":[{"id":"cloth"},{"id":"body"}]},
+            "surfaceRequirements":{"components":[{"component":"cloth","boundaryLoops":2,"uvMode":"recover"}]},
+            "nativeCharacterSource":{"namespace":"body-file","revision":"r1"},
+            "nativeCharacterSupplements":[{"independentAdditionalComponentIds":["cloth"],
+                "independentCharacterElementSource":{"namespace":"cloth-file","revision":"r3","lease":"hidden"}}],
+            "themeBinding":{"theme":{"source":{"namespace":"theme-file","revision":"r2"}}}});
+        let cloth=component_study(&body,"cloth",&mut b).unwrap().to_string();
+        assert!(cloth.contains("open loops 2")&&cloth.contains("cloth-file")&&cloth.contains("theme-file"));
+        assert!(!cloth.contains("body-file")&&!cloth.contains("hidden"));
+        assert!(component_study(&body,"unknown",&mut b).is_err());
+        body["asset"]["components"][1]["id"]=json!("cloth");
+        assert!(component_study(&body,"cloth",&mut b).is_err());
+    }
     #[test]fn selection_is_resolved_against_actual_component_and_label_incidence(){
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(Limits::default(),&cancel);

@@ -126,6 +126,12 @@ public final class ExactAnimationComparisonTest {
         catch(java.io.IOException expected){}
         try{new NativeAnimationTimeline.Overlay(study,1,1);throw new AssertionError("A different track passed.");}
         catch(java.io.IOException expected){}
+        study.put("dependencies",new JSONArray().put("Motion driver · source @ r1"));
+        if(!new NativeAnimationTimeline.Overlay(study,1,0).note.contains("source @ r1"))
+            throw new AssertionError("Actual Motion source was dropped.");
+        study.put("dependencies",new JSONArray().put(new JSONObject()));
+        try{new NativeAnimationTimeline.Overlay(study,1,0);throw new AssertionError("Unbounded source record passed.");}
+        catch(java.io.IOException expected){}
         if(a.pixels[0]!=-1)throw new AssertionError("Unsigned ARGB sample was changed.");
         rejectSample(planar,flat.put("revision","other"));flat.put("revision","exact");
         rejectSample(planar,flat.put("conventionalExport",true));flat.put("conventionalExport",false);

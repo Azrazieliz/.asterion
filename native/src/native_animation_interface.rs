@@ -202,6 +202,10 @@ impl NativeSession{
         preview["clock"]=retained_frame_clock(tick,frame,frames)?;
         preview["namespace"]=json!(self.source.namespace());preview["revision"]=json!(self.source.revision());
         preview["object"]=json!(id);preview["frameCount"]=json!(frames);
+        if q.get("studyTrack").is_some(){
+            let _context=self.reserve_external(65536)?;
+            preview["overlay"]=study::vector(q,state,frame)?;
+        }
         b.output(&preview)?;Ok(preview)
     }
 }
@@ -329,7 +333,7 @@ impl NativeSession{
             result["namespace"]=json!(self.source.namespace());result["revision"]=json!(self.source.revision());result["object"]=json!(id);
             result["frameCount"]=json!(frames);
             result["clock"]=retained_frame_clock(&scope.state["durations"][0],index,frames)?;
-            if q.get("studyTrack").is_some()&&scope.record["motionConstruction"]["solved"]["converged"]==true{
+            if q.get("studyTrack").is_some(){
                 let _overlay=self.reserve_external(65536)?;
                 result["overlay"]=study::planar(q,scope.record,index,&scope.state["durations"][0],[width,height],b)?;
             }

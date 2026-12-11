@@ -166,7 +166,7 @@ impl NativeSession{
             result["namespace"]=json!(self.source.namespace());result["revision"]=json!(self.source.revision());result["object"]=json!(id);
             result["frameCount"]=json!(scope.frames);
             result["clock"]=super::animation_interface::retained_frame_clock(&scope.state["delay"],frame,scope.frames)?;
-            if q.get("studyTrack").is_some()&&scope.body["motionConstruction"]["solved"]["converged"]==true{
+            if q.get("studyTrack").is_some(){
                 let _overlay=self.reserve_external(65536)?;
                 result["overlay"]=super::animation_interface::study::planar(q,scope.body,frame,&scope.state["delay"],[scope.width,scope.height],b)?;
             }

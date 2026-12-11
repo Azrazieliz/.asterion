@@ -714,6 +714,7 @@ final class NativeResultPane {
         final Button structure=action("Correct native feature",()->correctStructure());
         final Button animationEdit=action("Correct selected frames and region",()->correctAnimation());
         final Button surfaceEdit=action("Correct selected native surface",()->correctSurface());
+        final Button componentStudy=action("Component sources and constraints",()->inspectSurfaceComponent());
         final Button spatialEdit=action("Correct selected mechanical intervals",()->correctSpatialAnimation());
         final Button recognitionReview=action("Review protected Identification alternatives",()->reviewRecognition());
         JSONObject correction,structural,animationCorrection,surfaceCorrection,spatialCorrection;
@@ -763,6 +764,7 @@ final class NativeResultPane {
             pickedMaterial.setVisibility(View.GONE);root.addView(pickedMaterial);read.setVisibility(View.GONE);root.addView(read);
             consumption.setVisibility(View.GONE);root.addView(consumption);
             correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);enlarge.setVisibility(View.GONE);root.addView(enlarge);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);recognitionReview.setVisibility(View.GONE);root.addView(recognitionReview);
+            componentStudy.setVisibility(View.GONE);root.addView(componentStudy);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -923,6 +925,7 @@ final class NativeResultPane {
             pickCoordinates.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");pickedMaterial.setVisibility(View.GONE);orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             enlarge.setVisibility(View.GONE);
+            componentStudy.setVisibility(View.GONE);
             correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;nextWaveOrigin=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
@@ -968,6 +971,8 @@ final class NativeResultPane {
                     structural=structuralAvailable;structure.setVisibility(structural!=null&&structural.optBoolean("available")?View.VISIBLE:View.GONE);
                     animationCorrection=animationAvailable;animationEdit.setVisibility(animationAvailable!=null&&animationAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     surfaceCorrection=surfaceAvailable;surfaceEdit.setVisibility(surfaceAvailable!=null&&surfaceAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
+                    JSONArray parts=surfaceAvailable==null?null:surfaceAvailable.optJSONArray("regions");
+                    componentStudy.setVisibility(parts!=null&&parts.length()>0?View.VISIBLE:View.GONE);
                     spatialCorrection=spatialAvailable;spatialEdit.setVisibility(spatialAvailable!=null&&spatialAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     recognitionReview.setVisibility(!handle.optBoolean("hostView")&&!handle.optBoolean("outputView")&&("identification".equals(info.optString("medium"))||currentOutput.optJSONObject("reinspection")!=null)?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
@@ -1320,6 +1325,36 @@ final class NativeResultPane {
                     draw();
                 });
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
+        void inspectSurfaceComponent(){
+            if(!open||surfaceCorrection==null||currentHandle==null)return;
+            pause();final int g=generation;final JSONObject offer=surfaceCorrection,handle=currentHandle;
+            try{
+                JSONArray parts=offer.getJSONArray("regions");String[] names=new String[parts.length()],keys=new String[parts.length()];
+                for(int i=0;i<keys.length;i++){
+                    JSONObject row=parts.getJSONObject(i);keys[i]=row.getString("component");
+                    names[i]=row.optString("label",keys[i])+" · "+keys[i];
+                }
+                new AlertDialog.Builder(context).setTitle("Inspect component").setItems(names,(dialog,index)->{
+                    if(!open||g!=generation||currentHandle!=handle)return;
+                    worker.execute(()->{try{
+                        JSONObject q=pin(handle,"nativeRetainedSurfaceCorrection").put("operation","inspect-component")
+                            .put("object",handle.getString("object")).put("construction",offer.getString("construction"))
+                            .put("component",keys[index]);
+                        JSONObject page=new JSONObject(file.request(q.toString()));
+                        for(String key:new String[]{"namespace","revision","object","construction","component"})
+                            if(!q.getString(key).equals(page.getString(key)))throw new IOException("The inspected surface identity changed.");
+                        JSONArray facts=page.getJSONArray("facts");if(facts.length()>16)throw new IOException("Unexpected component context length.");
+                        StringBuilder text=new StringBuilder();
+                        for(int i=0;i<facts.length();i++){
+                            if(!(facts.get(i) instanceof String)||facts.getString(i).length()>768)throw new IOException("Invalid component fact.");
+                            if(i!=0)text.append("\n\n");text.append(facts.getString(i));
+                        }
+                        ui.post(()->{if(open&&g==generation&&currentHandle==handle)
+                            new AlertDialog.Builder(context).setTitle(names[index]).setMessage(text.toString()).setPositiveButton("Close",null).show();});
+                    }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+                }).setNegativeButton("Cancel",null).show();
+            }catch(Exception e){failure.report(e);}
         }
         void correctSurface(){
             if(!open||surfaceCorrection==null||!surfaceCorrection.optBoolean("available")||currentHandle==null)return;

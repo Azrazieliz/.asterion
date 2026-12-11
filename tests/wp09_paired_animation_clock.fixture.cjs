@@ -13,7 +13,10 @@ test("motion inspection rejects another frame, another track and outside-image o
   const data={schema:"asterion.native-motion-overlay/1",frame:3,track:2,trackCount:4,
     strokes:[[0,0.2,0.3,0.6,0.7],[1,0.3,0.8,0.3,0.8]],notes:["actual contact"]};
   assert.equal(ctx.checkedMotionStudy(data,3,2),data);
-  for(const changed of [{frame:2},{track:1},{trackCount:2},{strokes:[[1,0,1.1,0,0]]},{strokes:[[4,0,0,0,0]]}])
+  const bound={...data,dependencies:["Style observed on this posed frame · style @ revision"]};
+  assert.equal(ctx.checkedMotionStudy(bound,3,2),bound);
+  for(const changed of [{frame:2},{track:1},{trackCount:2},{strokes:[[1,0,1.1,0,0]]},{strokes:[[4,0,0,0,0]]},
+      {dependencies:[{}]},{dependencies:Array(7).fill("a")},{dependencies:["a".repeat(401)]}])
     assert.throws(()=>ctx.checkedMotionStudy({...data,...changed},3,2));
 });
 test("two and three frame sources step forward and back on the union of real cuts",()=>{

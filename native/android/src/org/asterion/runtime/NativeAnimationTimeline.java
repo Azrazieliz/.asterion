@@ -132,6 +132,17 @@ final class NativeAnimationTimeline {
                     throw new IOException("Invalid retained track label.");
                 description.append("\n").append(labels.getString(i));
             }
+            if(data.has("dependencies")){
+                if(!(data.get("dependencies") instanceof JSONArray))
+                    throw new IOException("Invalid retained source links.");
+                JSONArray links=data.getJSONArray("dependencies");
+                if(links.length()>6||track>=count)throw new IOException("Invalid retained source extent.");
+                for(int i=0;i<links.length();i++){
+                    if(!(links.get(i) instanceof String)||links.getString(i).length()>400)
+                        throw new IOException("Invalid retained source label.");
+                    description.append("\n").append(links.getString(i));
+                }
+            }
             note=description.toString();
             strokes=new float[lines.length()][5];
             for(int i=0;i<lines.length();i++){
@@ -273,7 +284,7 @@ final class NativeAnimationTimeline {
         forward=new Button(context);forward.setText(pair?"Next cut":"Next frame");
         steps.addView(back,new LinearLayout.LayoutParams(0,-2,1));
         steps.addView(forward,new LinearLayout.LayoutParams(0,-2,1));
-        study=new CheckBox(context);study.setText("Inspect motion overlays");form.addView(study);
+        study=new CheckBox(context);study.setText("Inspect motion overlays and sources");form.addView(study);
         LinearLayout tracks=new LinearLayout(context);form.addView(tracks);
         previousTrack=new Button(context);previousTrack.setText("Previous track");
         nextTrack=new Button(context);nextTrack.setText("Next track");

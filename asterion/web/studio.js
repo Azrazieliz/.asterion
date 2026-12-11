@@ -716,6 +716,32 @@ async function mesh(card, expanded) {
     timeline.append(clipPicker, play, seek, clock, label); box.append(timeline); setClip(); }
   if(state.file.profile==="E03"&&card.native.role==="executable.results"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
     try{const offer=await rpc("nativeRetainedSurfaceCorrection",{...pin,operation:"prepare",object:card.id});
+      if(offer.namespace===pin.namespace&&offer.revision===pin.revision&&offer.object===card.id&&offer.construction&&
+          Array.isArray(offer.regions)&&offer.regions.length){
+        const panel=el("details",null,"native-details"),select=el("select"),facts=el("div",null,"detail-section");
+        select.setAttribute("aria-label","Inspect native surface component");
+        for(const row of offer.regions){
+          const option=el("option",(row.label||row.component)+" · "+row.component);option.value=row.component;select.append(option);
+        }
+        let controller=null,read=0;
+        const show=async()=>{
+          controller?.abort();const version=++read,key=select.value;
+          if(!panel.open||disposed)return;
+          controller=new AbortController();facts.replaceChildren(el("p","Reading the retained construction…","caption"));
+          try{
+            const data=await rpc("nativeRetainedSurfaceCorrection",{...pin,operation:"inspect-component",object:card.id,
+              construction:offer.construction,component:key},controller.signal);
+            if(disposed||version!==read)return;
+            if(data.namespace!==pin.namespace||data.revision!==pin.revision||data.object!==card.id||
+                data.construction!==offer.construction||data.component!==key||!Array.isArray(data.facts)||
+                data.facts.length>16||!data.facts.every(line=>typeof line==="string"&&line.length<=768))
+              throw Error("The inspected component or source changed.");
+            facts.replaceChildren(...data.facts.map(line=>el("p",line,"copy")));
+          }catch(reason){if(!disposed&&version===read&&reason.name!=="AbortError")facts.replaceChildren(el("p",reason.message,"caption"));}
+        };
+        panel.append(el("summary","Component sources and constraints"),select,facts);box.append(panel);
+        panel.ontoggle=show;select.onchange=show;retain(()=>{read++;controller?.abort();},expanded,card.viewScope);
+      }
       if(offer.available)box.append(button("Correct selected native surface",()=>retainedSurfaceCorrection(card,offer,box,expanded)));
     }catch(problem){box.append(el("p","Surface correction unavailable: "+problem.message,"caption"));}
   }
@@ -1166,6 +1192,8 @@ function checkedMotionStudy(value,frame,track) {
      !Number.isSafeInteger(value.trackCount)||value.trackCount<0||value.trackCount>2147483647||
      !Array.isArray(value.strokes)||value.strokes.length>80||!Array.isArray(value.notes)||value.notes.length>4||
      !value.notes.every(note=>typeof note==="string"&&note.length<=400)||
+     (value.dependencies!==undefined&&(!Array.isArray(value.dependencies)||value.dependencies.length>6||
+       track>=value.trackCount||!value.dependencies.every(line=>typeof line==="string"&&line.length<=400)))||
      (track>=value.trackCount&&(value.strokes.length>0||value.notes.length>0))||
      !value.strokes.every(s=>Array.isArray(s)&&s.length===5&&Number.isInteger(s[0])&&s[0]>=0&&s[0]<4&&
        s.slice(1).every(n=>Number.isFinite(n)&&n>=0&&n<=1)))
@@ -1193,7 +1221,7 @@ function withMotionStudy(node,clock,data,index,track) {
   }
   overlay.append(scene);holder.append(node,overlay);
   return {...clock,node:holder,tracks:study.trackCount,
-    label:clock.label+" · "+(track+1)+" / "+study.trackCount+" · "+study.notes.join(" · ")};
+    label:clock.label+" · "+(track+1)+" / "+study.trackCount+" · "+[...study.notes,...(study.dependencies||[])].join(" · ")};
 }
 async function inspectAnimationSample({card,pin,spatial},index,signal,track=null) {
   const request=track==null?{}:{studyTrack:track};
@@ -1242,7 +1270,7 @@ function retainedTimeline(arms,expanded) {
   frame.type="range";frame.min=1;frame.max=counts[base];frame.value=1;
   frame.setAttribute("aria-label",pair?"Seek both native animations":spatial?"Inspect retained spatial frame":"Inspect native animation frame");
   const show=el("input"),option=el("label"),tracks=el("span"),legend=el("p",null,"caption");
-  show.type="checkbox";option.append(show," Inspect motion overlays");
+  show.type="checkbox";option.append(show," Inspect motion overlays and sources");
   legend.textContent="Cyan: solved point trail or observed surface only. Amber: contact or interval impact. Violet: phase or mechanical coordinate history. The track number selects each list independently, not a correspondence.";
   legend.hidden=tracks.hidden=true;
   let track=0,available=0;

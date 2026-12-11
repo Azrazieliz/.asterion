@@ -69,11 +69,52 @@ fn study(frame:usize,index:usize,count:usize,ink:Vec<Value>,notes:Vec<String>)->
     json!({"schema":"asterion.native-motion-overlay/1","frame":frame,"track":index,
         "trackCount":count,"strokes":ink,"notes":notes})
 }
+// Keep only stable source identities, never grants or complete input bodies.
+// These are joined to the selected frame or declared whole-sequence scope;
+// a whole-scene dependency is not a claim about a particular visible pixel.
+fn pin(rows:&mut Vec<String>,role:&str,source:&Value){
+    if let (Some(ns),Some(rev))=(source["namespace"].as_str(),source["revision"].as_str()){
+        if !ns.is_empty()&&!rev.is_empty()&&ns.len()<=128&&rev.len()<=128&&!ns.chars().chain(rev.chars()).any(char::is_control){
+            rows.push(format!("{} · {} @ {}",role,ns,rev));
+        }
+    }
+}
+fn contextual(mut view:Value,rows:Vec<String>)->Value{
+    if !rows.is_empty(){
+        if view["trackCount"]==0{view["trackCount"]=json!(1);}
+        if view["track"].as_u64()<view["trackCount"].as_u64(){view["dependencies"]=json!(rows);}
+    }
+    view
+}
+
+pub(crate) fn vector(q:&Value,body:&Value,frame:usize)->Result<Value>{
+    let index=track(q)?;let mut rows=Vec::new();let clips=&body["motionClips"];
+    pin(&mut rows,"Original editable paths",&body["sourcePin"]);
+    if let Some(clip)=clips.get(index){
+        pin(&mut rows,"Motion clip",&clip["source"]);
+        rows.push(format!("Driver {} · layer {}",label(&clip["driver"]),label(&clip["layer"])));
+    }
+    Ok(contextual(study(frame,index,clips.as_array().map_or(0,Vec::len),Vec::new(),Vec::new()),rows))
+}
 fn track(q:&Value)->Result<usize>{Ok(usize::try_from(q["studyTrack"].as_u64().ok_or("E_TYPE: actual motion track index")?)?)}
 
 pub(crate) fn planar(q:&Value,body:&Value,frame:usize,delay:&Value,extent:[usize;2],b:&mut Budget<'_>)->Result<Value>{
     let index=track(q)?;let mut ink=Vec::new();let mut notes=Vec::new();
     let motion=&body["motionConstruction"];
+    let state=&body["animationSourceState"];
+    let mut sources=Vec::new();
+    pin(&mut sources,"Whole-sequence Theme",&state["themeBinding"]["theme"]["source"]);
+    if let Some(digest)=state["sourceSha256"].as_str().or_else(||body["nativeRaster"]["sourceSha256"].as_str())
+        .filter(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit())){
+        sources.push(format!("Original artwork SHA-256 {}",digest));
+    }
+    let pixels=&body["nativeRaster"]["frameProvenance"][frame];
+    if pixels["frame"]==frame as u64{
+        if let Some(count)=pixels["inferredPixels"].as_u64(){sources.push(format!("{} inferred pixels at this frame",count));}
+    }
+    if motion["solved"]["converged"]!=true{
+        return Ok(contextual(study(frame,index,0,ink,notes),sources));
+    }
     let art=&motion["artwork"];
     let poses=motion["solved"]["frames"].as_array().ok_or("E_INTEGRITY: actual solved motion samples")?;
     let points=poses.get(frame).and_then(|row|row["points"].as_array()).ok_or("E_INTEGRITY: retained point samples")?;
@@ -121,8 +162,16 @@ pub(crate) fn planar(q:&Value,body:&Value,frame:usize,delay:&Value,extent:[usize
         let sample=&field["samples"][frame];
         let at=if !field["placement"].is_null(){exact(&sample["sourceTime"])?}else{time};
         phase_marker(field,at,&mut ink,&mut notes)?;
+        if let Some(source)=field["sourceIndex"].as_u64(){
+            let source=&motion["sources"][usize::try_from(source)?]["pin"];
+            if field["source"].is_object()&&(source["namespace"]!=field["source"]["namespace"]||
+                source["revision"]!=field["source"]["revision"]){
+                return Err("E_INTEGRITY: planar field and retained Motion source differ".into());
+            }
+            pin(&mut sources,"Motion driver at this sample",source);
+        }
     }
-    Ok(study(frame,index,points.len().max(contacts.len()).max(fields.len()),ink,notes))
+    Ok(contextual(study(frame,index,points.len().max(contacts.len()).max(fields.len()),ink,notes),sources))
 }
 
 fn same_probe(probe:&Value,current:&Value)->bool{
@@ -175,6 +224,20 @@ pub(crate) fn spatial(q:&Value,body:&Value,frame:usize,step:usize,now:Rational,e
     let index=track(q)?;let mut ink=Vec::new();let mut notes=Vec::new();
     let journal=body["frameJournal"].as_array().ok_or("E_INTEGRITY: actual spatial samples")?;
     let current=&journal[frame];
+    let mut sources=Vec::new();
+    pin(&mut sources,"Rest-scene Character",&body["spatialRevision"]["restScene"]["nativeCharacterSource"]);
+    pin(&mut sources,"Retained scene",&body["retainedE03Scene"]);
+    pin(&mut sources,"Whole-sequence Theme",&body["themeBinding"]["theme"]["source"]);
+    let style=&current["nativeStyleObservation"];
+    let binding=&body["nativeStyleBinding"];
+    if style.is_object(){
+        if exact(&style["clock"])?!=now||style["namespace"]!=binding["namespace"]||style["revision"]!=binding["revision"]{
+            return Err("E_INTEGRITY: posed style source or sample clock changed".into());
+        }
+        pin(&mut sources,"Style observed on this posed frame",style);
+    }else{
+        pin(&mut sources,"Style bound · not sampled on this frame",binding);
+    }
     let probes=&current["sampledSurfacePointObservation"]["points"];
     let probe_count=probes.as_array().map_or(0,Vec::len);
     if let Some(selected)=probes.get(index){
@@ -200,17 +263,36 @@ pub(crate) fn spatial(q:&Value,body:&Value,frame:usize,step:usize,now:Rational,e
         b.charge(1,0)?;
         if let Some(fields)=call["result"]["fields"].as_array(){
             if index>=drivers{
-                if let Some(field)=fields.get(index-drivers){phase_marker(field,now,&mut ink,&mut notes)?;}
+                if let Some(field)=fields.get(index-drivers){
+                    phase_marker(field,now,&mut ink,&mut notes)?;
+                    let pin_at_step=&call["result"]["source"];
+                    if pin_at_step.is_object()&&field["source"].is_object()&&
+                        (pin_at_step["namespace"]!=field["source"]["namespace"]||pin_at_step["revision"]!=field["source"]["revision"]){
+                        return Err("E_INTEGRITY: spatial field and retained Motion source differ".into());
+                    }
+                    pin(&mut sources,"Motion driver for this interval",if pin_at_step.is_object(){pin_at_step}else{&field["source"]});
+                }
             }
             drivers=drivers.checked_add(fields.len()).ok_or("E_LIMIT: spatial driver count")?;
         }
     }
-    Ok(study(frame,index,probe_count.max(q_count).max(drivers),ink,notes))
+    Ok(contextual(study(frame,index,probe_count.max(q_count).max(drivers),ink,notes),sources))
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn vector_sources_follow_the_selected_clip_without_disclosing_a_live_handle()->Result<()>{
+        let body=json!({"sourcePin":{"namespace":"paths","revision":"r1","lease":"secret"},
+            "motionClips":[{"source":{"namespace":"motion-a","revision":"r2"},"driver":"a","layer":"first"},
+                {"source":{"namespace":"motion-b","revision":"r3"},"driver":"b","layer":"second"}]});
+        let view=vector(&json!({"studyTrack":1}),&body,4)?;
+        assert_eq!(view["frame"],4);assert_eq!(view["trackCount"],2);
+        let text=view["dependencies"].to_string();
+        assert!(text.contains("paths")&&text.contains("motion-b")&&text.contains("second"));
+        assert!(!text.contains("secret")&&!text.contains("motion-a"));
+        assert!(vector(&json!({"studyTrack":2}),&body,4)?["dependencies"].is_null());Ok(())
+    }
     #[test]fn phase_reduces_the_source_clock_before_display()->Result<()>{
         let driver=json!({"period":[2,1],"phase":0.125});
         assert_eq!(phase(&driver,Rational::new(9007199254740993,1)?)?,0.625);
