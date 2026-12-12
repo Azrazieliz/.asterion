@@ -1652,8 +1652,9 @@ impl NativeSession{
             "fitting"=>{
                 self.revalidate_ordinary_corpus_sources(configuration,state,RetainedCorpusUse::LiveOriginals,b,&cancel)?;
                 self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;
-                let actual_evidence=if derivative=="K06"{self.motion_fit_evidence(configuration,state,b,&cancel)?}else{state["evidence"].clone()};
-                let _source=if derivative=="K06"{
+                let restore_motion_evidence=derivative=="K06";
+                let actual_evidence=if restore_motion_evidence{self.motion_fit_evidence(configuration,state,b,&cancel)?}else{state["evidence"].clone()};
+                let _source=if restore_motion_evidence{
                     let passed=crate::native_program::value_bytes(&actual_evidence,b.limits.memory_bytes,0)?;
                     Some(self.reserve_external(passed.checked_mul(3).ok_or("E_LIMIT: exact Motion fitting evidence residency")?)?)
                 }else{None};
@@ -1675,7 +1676,7 @@ impl NativeSession{
                             "outputRoots":fit["fitting"]["evidence"],"receipt":fit["fittingReceipt"]})
                     }else{json!({"schema":"asterion.e08-fit-input-lineage/1","notUsed":true})};
                 }
-                if derivative=="K06"{state["evidence"]=actual_evidence;}
+                if restore_motion_evidence{state["evidence"]=actual_evidence;}
                 state["fitting"]=fit["fitting"].clone();state["fittingReceipt"]=fit["fittingReceipt"].clone();
                 state["pending"]=fit["pending"].clone();state["phase"]=fit["phase"].clone();
             }

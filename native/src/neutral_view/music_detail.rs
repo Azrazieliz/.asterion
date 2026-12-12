@@ -177,7 +177,7 @@ fn acoustic(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,r:[f32;4],gran
             let power=power.as_f64().filter(|n|n.is_finite()&&*n>=0.).ok_or("E_NUMERIC: actual spectral power")?;
             let db=if power>0.{10.*libm::log10(power)}else{f64::NEG_INFINITY};let intensity=((db+120.)/120.).clamp(0.,1.);
             pixels.put_pixel(x as u32,bins as u32-1-y as u32,image::Rgba([(16.+210.*intensity)as u8,(25.+195.*intensity.sqrt())as u8,(30.+115.*intensity)as u8,255]));
-        }}let pixels=Arc::new(pixels);s.media_cache.borrow_mut().insert(cache_key,Arc::clone(&pixels));pixels
+        }}let pixels=Arc::new(pixels);s.media_cache.borrow_mut().insert(cache_key,Arc::clone(&pixels),None);pixels
     };
     let mut top=r[1];ui.text(f,r[0],top+13.,12.,&format!("Channel {} · {:.2}–{:.2} s · power/Hz",channel+1,first as f64/rate as f64,(first+(windows-1)*hop+width).min(samples)as f64/rate as f64),MUTED,r[2],Face::Sans)?;top+=24.;
     if channels>1{let button_width=(r[2]-8.)*0.5;for(next,label,x)in[(channel.checked_sub(1),"Previous channel",r[0]),((channel+1<channels).then_some(channel+1),"Next channel",r[0]+button_width+8.)]{
