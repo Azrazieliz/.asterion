@@ -64,7 +64,7 @@ impl std::error::Error for PredicateFailure{}
 
 /// Only an actual owned-program predicate (possibly wrapped by a host work
 /// receipt) can enter independent native domain-failure observations.
-pub(crate) fn owned_predicate_marker(mut error:&(dyn std::error::Error+'static))->Option<&str>{
+pub(crate) fn owned_predicate_marker<'a>(mut error:&'a (dyn std::error::Error+'static))->Option<&'a str>{
     for _ in 0..16{
         if let Some(predicate)=error.downcast_ref::<PredicateFailure>(){return Some(&predicate.message);}
         error=error.source()?;

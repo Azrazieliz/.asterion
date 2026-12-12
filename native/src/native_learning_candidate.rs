@@ -286,7 +286,8 @@ impl NativeSession{
             if envelope["body"]!=intent{return Err("E_INTEGRITY: retained materialization intent differs".into());}
         }else{
             if stage.exists(){return Err("E_PERMISSION: existing staging has no signed owner materialization intent".into());}
-            let envelope=json!({"body":intent,"proof":proof(self.signing.as_ref().ok_or("E_AUTHORITY")?,"learning-materialization-intent",&intent)?});
+            let (signature,_)=proof(self.signing.as_ref().ok_or("E_AUTHORITY")?,"learning-materialization-intent",&intent,b)?;
+            let envelope=json!({"body":intent,"proof":signature});
             let bytes=operative::canonical(&envelope)?;work.admit_growth((bytes.len()as u64).checked_mul(2).ok_or("E_LIMIT: materialization intent storage")?,b)?;
             b.charge(bytes.len()as u64,0)?;operative::durable::create_immutable(&intent_path,&bytes)?;
         }
@@ -320,7 +321,8 @@ impl NativeSession{
             return Err("E_INTEGRITY: actual private signed candidate admission".into());
         }
         let body=json!({"requestDigest":request_digest,"candidate":candidate,"writes":writes});
-        let envelope=json!({"body":body,"proof":proof(self.signing.as_ref().ok_or("E_AUTHORITY")?,"learning-materialization-receipt",&body)?});
+        let (signature,_)=proof(self.signing.as_ref().ok_or("E_AUTHORITY")?,"learning-materialization-receipt",&body,b)?;
+        let envelope=json!({"body":body,"proof":signature});
         let bytes=operative::canonical(&envelope)?;if bytes.len()as u64>work.maximum{return Err("E_RESOURCE_EXHAUSTED: candidate receipt checkpoint extent".into());}
         work.admit_growth((bytes.len()as u64).checked_mul(2).ok_or("E_LIMIT: materialization receipt storage")?,b)?;
         b.charge(bytes.len()as u64,0)?;operative::durable::create_immutable(&receipt_path,&bytes)?;
@@ -374,7 +376,8 @@ impl NativeSession{
             else{operative::digest("local-publication",&json!({"participant":publication.participant,"parent":state["publicationParent"],"namespace":owner,"revision":revision}))?}
         }else{operative::digest("learning-promotion",&json!({"cycle":state["id"],"ownerGrant":body}))?};
         let heads=json!({(owner.clone()):revision});
-        let witness=self.cycle_authority(configuration,plan,state,"promotionWitness",b,json!({"ownerGrant":{"body":body,"proof":proof(&key,"evolution-publication-grant",&body)?},
+        let (signature,_)=proof(&key,"evolution-publication-grant",&body,b)?;
+        let witness=self.cycle_authority(configuration,plan,state,"promotionWitness",b,json!({"ownerGrant":{"body":body,"proof":signature},
             "transaction":transaction,"heads":heads}))?;
         verify_statement(&self.trust,operative::field(&witness,"issuer")?,"transaction-witness",&witness["statement"],&witness["proof"])?;
         if witness["statement"]["candidate"]!=revision||witness["statement"]["baseline"]!=baseline||witness["statement"]["heads"]!=heads{

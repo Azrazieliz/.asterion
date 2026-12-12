@@ -56,7 +56,7 @@ fn solved(value:&Value)->bool{
 struct Seen{used:bool,hit:bool,cold:Option<Value>,outer_agrees:bool}
 
 pub(super) struct Execution{
-    task:TaskReadBinding,scope:Value,operands:String,seen:Mutex<Seen>,
+    task:Arc<TaskReadBinding>,scope:Value,operands:String,seen:Mutex<Seen>,
 }
 impl Execution{
     pub(super) fn select(router:&NativeRouter,pin:&PackageSnapshot,head:&projection_head::HeadGuard,

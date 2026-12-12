@@ -108,7 +108,7 @@ fn genesis_independent_originals(ancestry:&Value,raw:&[Value],b:&mut Budget,c:&A
             .ok_or("E_EVIDENCE: complete original semantic capture lineage")?;
         Ok(["evidence","evidenceRoot","sourceWork","sourceGroup","sourceMediaSha256"].into_iter()
             .filter_map(|k|row.get(k)).filter(|v|!v.is_null()).chain(lineage.iter())
-            .chain(["nativeDepth","nativeMask","nativeColor"].into_iter().flat_map(|key|
+            .chain(["nativeDepth","nativeMask","nativeColor"].into_iter().flat_map(move |key|
                 ["sourceRoot","sha256"].into_iter().filter_map(move |pin|row[key].get(pin)))))
     }
     let mut previous=BTreeSet::new();
