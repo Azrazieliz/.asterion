@@ -459,7 +459,7 @@ fn advance(
             work,
             &request,
             &revision,
-            &checked.recipe,
+            &checked,
             &saved,
             &mut b,
         )?)

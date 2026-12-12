@@ -257,10 +257,11 @@ impl Window {
         work: Work,
         request: &Value,
         revision: &str,
-        recipe: &Value,
+        checked: &crate::owned_graph::Checked,
         saved: &Value,
         b: &mut Budget<'_>,
     ) -> Result<Self> {
+        let recipe = &checked.recipe;
         let mut stage_map = BTreeMap::new();
         for row in recipe["stages"].as_array().ok_or("E_TYPE: stages")? {
             stage_map.insert(
@@ -313,7 +314,7 @@ impl Window {
             fields.insert("ordinal".into(), json!(ordinal));
             rows.insert((stage, ordinal), Arc::new(sample));
         }
-        let samples = SampleBatch {
+        let mut samples = SampleBatch {
             identity: json!({"schema":DOMAIN,"requestSha256":revision}),
             counts,
             rows,
@@ -333,6 +334,9 @@ impl Window {
             .ok_or("E_RESOURCE_EXHAUSTED: span index")?;
         let reads = b.nested_read_meter((b.limits.read_bytes - b.read_bytes) / 2);
         store.grant(reads.clone(), work.storage.min(2u64 << 30))?;
+        // The acquired codec is read through the same metered storage
+        // capability as the optimizer. Never use an embedded teacher tensor.
+        image::flow::derive(request, checked, saved, &store, &mut samples, b)?;
         Ok(Self {
             work,
             reads,

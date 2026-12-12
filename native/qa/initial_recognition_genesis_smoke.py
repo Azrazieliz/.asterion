@@ -4,6 +4,7 @@ python3 native/qa/initial_recognition_genesis_smoke.py <libasterion_store.so> <o
 Ephemeral signatures and an independent file readback are engineering
 controls, not canonical attribution, calibration or empirical acceptance.
 """
+from functools import partial
 from hashlib import sha256
 import json
 import math
@@ -142,7 +143,29 @@ def confirm(target, resolver, plan_bytes, packed):
     return plan
 
 
-def exercise(handle, request, spans, plan, limits, revision):
+def review_live(handle, retained, selection, classpath):
+    """Relay only the three pinned, read-only host requests from the Android reader."""
+    pin = {key: selection[key] for key in ('namespace', 'revision', 'object')}
+    presentation = handle.request(dict(method='resultPresentation', expected=pin['revision'], **pin))
+    budget = dict(work=1 << 24, read_bytes=4 << 20, output_bytes=1 << 20, memory_bytes=48 << 20,
+                  depth=32, branches=256)
+    common = dict(namespace=pin['namespace'], revision=pin['revision'], expected=pin['revision'], budget=budget)
+    policy = dict(method='resultConsumption', object=pin['object'], after=0, limit=1, **common)
+    get = dict(method='nativeQuery', operation='get', kind='objects', id=pin['object'], pointer='/payload', **common)
+    with subprocess.Popen(['java', '-XX:-UsePerfData', '-Xmx96m', '-cp', classpath, 'org.asterion.runtime.InitialRecognitionObservationTest'],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8') as verifier:
+        for record in (retained, presentation):
+            print(json.dumps(record), file=verifier.stdin, flush=True)
+        for allowed in (policy, get, policy):
+            wire = json.loads(verifier.stdout.readline())
+            assert wire == allowed
+            print(json.dumps(handle.request(wire)), file=verifier.stdin, flush=True)
+        receipt = verifier.stdout.readline().strip()
+        assert verifier.wait(timeout=15) == 0 and receipt.startswith('PASS selected local E08 review:')
+        print(receipt)
+
+
+def exercise(handle, request, spans, plan, limits, revision, *, review_classpath=None):
     from asterion.store import Fault
     source = request['proposal']['architecture']['source']
     lex = ByteTokenizer(source['ownedAssets']['tokenizer']['merges'])
@@ -208,6 +231,8 @@ def exercise(handle, request, spans, plan, limits, revision):
     selection, = retained['outputs']
     assert selection['outputView'] is False and selection['state'] == 'retained-native-production'
     assert selection['revision'] == revision and selection['namespace'] == plan['namespace']
+    if review_classpath is not None:
+        review_live(handle, retained, selection, review_classpath)
     reopened = handle.request(dict(method='nativeQuery', operation='get', kind='objects', id=selection['object'],
                                    pointer='/payload', namespace=plan['namespace'], revision=revision, budget=limits))
     row, = reopened['records']
@@ -276,8 +301,11 @@ if __name__ == '__main__':
         output.mkdir()
         subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '-source', '8', '-target', '8',
                         '-cp', str(jar), '-d', str(root), str(src / 'InitialAcquisition.java'),
-                        str(src / 'InitialResolverBinding.java'), str(NATIVE / 'qa/InitialResolverBindingSmoke.java')], check=True)
+                        str(src / 'InitialResolverBinding.java'), str(NATIVE / 'qa/InitialResolverBindingSmoke.java'),
+                        str(src / 'InitialRecognitionObservation.java'),
+                        str(NATIVE / 'android/tests/org/asterion/runtime/InitialRecognitionObservationTest.java')], check=True)
         subprocess.run(['java', '-Xmx220m', '-Djava.library.path=' + str(binary.parent), '-cp',
                         os.pathsep.join([str(root), str(jar)]), 'InitialResolverBindingSmoke', action,
                         str(target), str(resolver), str(output), 'E08'], check=True)
-        stage(NativeLibrary(binary), target, resolver, output, confirm=confirm, exercise=exercise, heads=5)
+        checked = partial(exercise, review_classpath=os.pathsep.join([str(root), str(jar)]))
+        stage(NativeLibrary(binary), target, resolver, output, confirm=confirm, exercise=checked, heads=5)

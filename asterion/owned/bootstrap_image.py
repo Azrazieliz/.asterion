@@ -340,6 +340,14 @@ def _proposal(expected, spec, resource_profile, owned_assets, *, approval_bindin
                  'A private original catalog needs bounded exact image digests and admitted codecs')
         arch['source']['imageProfile']['originalProjection'] = 'asterion.initial-image-originals/1'
         arch['source']['ownedAssets']['initialImages'] = deepcopy(originals)
+    if 'flowProjection' in resource_profile or 'initialImageSupervision' in owned_assets:
+        study = owned_assets.get('initialImageSupervision')
+        _require(isinstance(study, str) and 0 < len(study.encode('utf-8')) <= 16384
+                 and resource_profile.get('flowProjection') == 'asterion.initial-owned-codec-flow/1'
+                 and 'initialImages' in owned_assets and checkpoint_every == 1,
+                 'Live codec supervision requires projected originals and one-step signed checkpoints')
+        arch['source']['imageProfile']['flowProjection'] = resource_profile['flowProjection']
+        arch['source']['ownedAssets']['initialImageSupervision'] = study
     for stage in template['stages']:
         graph = arch['programs'][stage['entry']]
         sizes = {k: math.prod(d['shape']) for k, d in graph['inputs'].items()}

@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "bootstrap_animation.rs"]
 mod animation;
+#[path = "bootstrap_creator.rs"]
+mod creator;
 #[path = "bootstrap_finish.rs"]
 mod finish;
 #[path = "bootstrap_geometry.rs"]
@@ -135,6 +137,42 @@ pub(super) fn compile_paired(
             "E_INCOMPLETE: no complete paired producer admitted for this acquired profile".into(),
         ),
     }
+}
+
+pub(super) fn check_creator_page(
+    request: &Value,
+    role: &str,
+    page: &Value,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    creator::validate(request, role, page, b)
+}
+
+// Called only after independently authenticated Creator gate validation.
+pub(super) fn compile_creator(
+    target: Acquired<'_>,
+    resolver: Acquired<'_>,
+    scope_sha256: &str,
+    namespace: &str,
+    epoch: u64,
+    maximum: u64,
+    seed: &str,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>,
+    c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    creator::compile(
+        target,
+        resolver,
+        scope_sha256,
+        namespace,
+        epoch,
+        maximum,
+        seed,
+        sink,
+        b,
+        c,
+    )
 }
 
 const MAX_PLAN: usize = 6 << 20;
@@ -345,6 +383,7 @@ fn selectors(request: &Value) -> Result<(u64, u64, u64)> {
 pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
     let assets = &request["proposal"]["architecture"]["source"]["ownedAssets"];
     match request["profile"].as_str() {
+        Some("E09") => creator::source_bound(request, work, b),
         Some("E01") => image_genesis::source_bound(request, work, b),
         Some("E02") => radiometric::source_bound(request, work, b),
         Some("E03") => geometry::source_bound(request, work, b),
@@ -429,6 +468,7 @@ struct Emitter<'a> {
     lineage: Vec<Value>,
     primary: BTreeSet<String>,
     projection: u64,
+    creator_seed: Option<String>,
 }
 impl Emitter<'_> {
     fn id(&self, label: &str) -> String {
@@ -915,6 +955,7 @@ fn new_emitter<'a>(
         lineage: vec![],
         primary: BTreeSet::new(),
         projection: 0,
+        creator_seed: None,
     })
 }
 

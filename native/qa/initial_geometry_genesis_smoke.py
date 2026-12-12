@@ -79,8 +79,12 @@ def confirm(target, resolver, plan_bytes, packed):
         pos += len(raw)
     assert pos == len(packed) and set(plan['ownedRoots']) == set(chunks)
     known = {source['ownedAssets']['initialGeometry']['mesh'].encode()}
-    for row in left['samples']:
-        for obs in page(target, left, row['stage']).get('geometryOriginals', []):
+    observed = {stage['entry']: page(target, left, f'stage-{i}')
+                for i, stage in enumerate(left['proposal']['acquisition']['stages'])}
+    assert len(observed) == len(left['samples']) == 8
+    inspect_surface_flow(observed)
+    for row in observed.values():
+        for obs in row.get('geometryOriginals', []):
             known.add(obs.encode() if type(obs) is str else bytes.fromhex(obs['bytes']))
     assert known == {chunks[k] for k in plan['evidenceRoots']}
     assert set(left['authority']['originals']) == {sha256(raw).hexdigest() for raw in known}
@@ -141,6 +145,59 @@ def confirm(target, resolver, plan_bytes, packed):
     assert competencies == {'topology', 'reconstruction', 'rigging', 'correction', 'materials'}
     print('PASS 13 E03 graphs, exact acquired values, E07 resolver, dispatch and original observation closure')
     return plan
+
+
+def decode_png(png, *, tagged):
+    """Unpack exactly one RGBA8 image from this synthetic window."""
+    assert png[:8] == b'\x89PNG\r\n\x1a\n'
+    pos = 8
+    kinds = (b'IHDR', b'sRGB', b'IDAT', b'IEND') if tagged else (b'IHDR', b'IDAT', b'IEND')
+    for kind in kinds:
+        assert len(png) - pos >= 12
+        size, tag = struct.unpack_from('>I4s', png, pos)
+        assert tag == kind and size <= len(png) - pos - 12
+        body = png[pos+8:pos+8+size]
+        assert zlib.crc32(kind + body) == struct.unpack_from('>I', png, pos+8+size)[0]
+        if kind == b'IHDR':
+            assert body == struct.pack('>IIBBBBB', 4, 4, 8, 6, 0, 0, 0)
+        elif kind == b'sRGB':
+            assert body == b'\0'
+        elif kind == b'IDAT':
+            decoder = zlib.decompressobj()
+            data = decoder.decompress(body, 69)
+            assert len(data) == 68 and not any(data[::17])
+            assert decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail
+        else:
+            assert not body
+        pos += size + 12
+    assert pos == len(png)
+    return np.frombuffer(data, 'u1').reshape(4, 17)[:, 1:].reshape(4, 4, 4)
+
+
+def inspect_texture(png, texture):
+    """Check the complete, straight RGBA8 sRGB image used by the E03 producer."""
+    assert texture['shape'] == [4, 4, 4] and len(texture['values']) == 64
+    assert decode_png(png, tagged=True).flatten().tolist() == texture['values']
+
+
+def inspect_surface_flow(observed):
+    """Recover the detached source endpoint without using the training helper."""
+    codec, flow = observed['surface-codec'], observed['surface-flow']
+    original, = codec['geometryOriginals']
+    raw = bytes.fromhex(original['bytes'])
+    assert codec['evidence'] == [sha256(raw).hexdigest()] == flow['evidence'][1:]
+    pixels = decode_png(raw, tagged=False)[:, :, :2] / 127.5 - 1.
+    blocks = np.empty((1, 2, 2, 2))
+    for y, x in np.ndindex(2, 2):
+        blocks[0, :, y, x] = pixels[2*y:2*y+2, 2*x:2*x+2].mean(axis=(0, 1))
+    def read(name, shape):
+        port = flow['fields'][name]
+        assert port['shape'] == list(shape) and port['dtype'] == 'f32le'
+        return np.asarray(port['values']).reshape(shape)
+    time, = read('time', [1])
+    assert time == np.float32(.35)
+    endpoint = read('state', blocks.shape) + (1. - time) * read('target_velocity', blocks.shape)
+    np.testing.assert_allclose(endpoint, blocks, rtol=0., atol=5e-7)
 
 
 def reopen(raw, asset):
@@ -210,21 +267,26 @@ def reopen(raw, asset):
     assert doc['materials'][prim['material']]['doubleSided'] is asset['material']['doubleSided']
     image = doc['images'][doc['textures'][pbr['baseColorTexture']['index']]['source']]
     assert image['mimeType'] == 'image/png'
-    # Decode the PNG independently of the GLB and native image encoders.
-    png = view(image['bufferView'])
-    assert png[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack_from('>II', png, 16) == (4, 4)
+    inspect_texture(view(image['bufferView']), asset['material']['texture_rgba'])
 
-    pos, stream = 8, bytearray()
-    while pos < len(png):
-        size, kind = struct.unpack_from('>I4s', png, pos)
-        body = png[pos+8:pos+8+size]
-        assert zlib.crc32(kind + body) == struct.unpack_from('>I', png, pos+8+size)[0]
-        if kind == b'IDAT':
-            stream.extend(body)
-        pos += size + 12
-    pixels = np.frombuffer(zlib.decompress(stream), np.uint8).reshape(4, 17)
-    assert pos == len(png) and not pixels[:, 0].any()
-    assert pixels[:, 1:].flatten().tolist() == asset['material']['texture_rgba']['values']
+
+def inspect_projections(state):
+    """Do not accept a matching GLB and editable state detached from the heads."""
+    geometry, asset = state['geometry'], state['asset']
+    for role, field, width in [('coordinates', 'vertices', 3), ('normals', 'normals', 3),
+                               ('uv', 'uv', 2), ('skin_weights', 'weights', 2)]:
+        rows = np.asarray(geometry[role]['values'][:3*width]).reshape(3, width)
+        np.testing.assert_array_equal(rows, asset[field])
+    pivots = np.asarray(geometry['joint']['values'][:32]).reshape(2, 16)[:, :3]
+    np.testing.assert_array_equal(-pivots, np.asarray(asset['inverse_bind_matrices'])[:, 3, :3])
+    material = asset['material']
+    coefficients = np.clip(geometry['material']['values'][:6], 0., 1.)
+    np.testing.assert_array_equal(coefficients, [*material['base_color'], material['metallic'], material['roughness']])
+    decoded = state['decoded']
+    assert decoded['shape'] == [1, 4, 4, 4]
+    hwc = np.asarray(decoded['values']).reshape(4, 4, 4).transpose(1, 2, 0)
+    expected = np.rint((hwc.clip(-1., 1.) + 1.) * 127.5).astype('u1')
+    np.testing.assert_array_equal(expected.flatten(), material['texture_rgba']['values'])
 
 
 def exercise(handle, request, spans, plan, limits, revision):
@@ -261,13 +323,13 @@ def exercise(handle, request, spans, plan, limits, revision):
     raw = bytes(data['bytes']['nativeBytes'])
     assert data['mime'] == 'model/gltf-binary' and sha256(raw).hexdigest() == data['sha256']
     reopen(raw, asset)
+    inspect_projections(state)
     # Exhaustively solve this tiny independent pointer assignment, checking
     # the exported triangle was actually selected by the learned scores.
     scores = state['geometry']['vertex_pointer']['values'][:9]
     def support(face):
         return sum(scores[corner * 3 + vertex] for corner, vertex in enumerate(face))
     assert support(asset['faces'][0]) == max(map(support, itertools.permutations(range(3))))
-    assert np.asarray(state['geometry']['coordinates']['values'][:9]).tolist() == np.asarray(asset['vertices']).flatten().tolist()
     for invalid in [dict(args, instruction=''), dict(args, construction=''), dict(args, instruction='too long for this resource')]:
         try:
             invoke('produce/geometry', **invalid)

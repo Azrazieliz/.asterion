@@ -140,6 +140,75 @@ def prepare(root):
     return target, resolver
 
 
+def read_study(request, spans):
+    """Audit the seven synthetic pages independently of JNI's journal checks."""
+    source = request['proposal']['architecture']['source']
+    study, = source['ownedAssets']['initialAnimation']['studies']
+    clip = bytes.fromhex(study['apng'])
+    notes = json.loads(study['annotations'])
+    originals = [sha256(clip).hexdigest(), sha256(study['annotations'].encode()).hexdigest()]
+    assert notes['clipSha256'] == originals[0] and request['authority']['originals'] == originals
+    rates = [60, 30, 60, 24]
+    assert notes['plays'] == 1 and notes['durations'] == [dict(numerator=1, denominator=d) for d in rates]
+    stages = request['proposal']['acquisition']['stages']
+    assert len(stages) == len(request['samples']) == 7
+    pages = {}
+    for i, stage in enumerate(stages):
+        role = stage['entry']
+        assert stage['corpus'] == role and role not in pages
+        row, = (s for s in request['samples'] if s['stage'] == f'stage-{i}')
+        data = (spans / ('sample-' + row['sampleSha256'] + '.json')).read_bytes()
+        assert len(data) == row['sampleBytes'] and sha256(data).hexdigest() == row['sampleSha256']
+        sample = json.loads(data)
+        expected = originals[:1] if role == 'temporal-codec' else originals
+        assert sample['stage'] == row['stage'] and sample['evidence'] == row['evidence'] == expected
+        pages[role] = sample['fields']
+
+    def array(port, shape):
+        assert port['shape'] == shape and port['dtype'] == 'f32le'
+        return np.asarray(port['values']).reshape(shape)
+
+    samples = array(pages['temporal-codec']['media'], [1, 4, 4, 4, 4])
+    rgba = np.rint((samples[0].transpose(1, 2, 3, 0) + 1.) * 127.5).astype('u1')
+    inspect_apng(clip, rgba, rates)
+    np.testing.assert_array_equal(samples[0], (rgba.transpose(3, 0, 1, 2) / 127.5 - 1.).astype('<f4'))
+    assert not all(np.array_equal(rgba[0], frame) for frame in rgba[1:])
+    for role, name in [('native-conditioning', 'image'), ('artwork-correspondence', 'media'),
+                       ('edit-localization', 'image')]:
+        np.testing.assert_array_equal(array(pages[role][name], [1, 4, 4, 4]), samples[:, :, 0])
+    for role, group in [('native-conditioning', 'construction'), ('spatial-motion', 'construction'),
+                        ('edit-localization', 'correction')]:
+        assert all(pages[role][name] == item for name, item in notes[group].items())
+
+    # This fixture uses the unmerged, eight-reserved-code byte alphabet.
+    # Check every teacher-forcing position without reusing the tokenizer.
+    brief = [1, *(8 + b for b in notes['instruction'].encode()), 2]
+    brief += [0] * (8 - len(brief))
+    for role, fields in pages.items():
+        if role != 'temporal-codec':
+            assert fields['brief_tokens'] == dict(shape=[1, 8], dtype='int32', values=brief)
+    for role in ('spatial-motion', 'spatial-construction', 'artwork-correspondence'):
+        ids = [8 + b for b in notes['plans'][role].encode()]
+        pad = 24 - len(ids) - 1
+        assert pad >= 0
+        assert pages[role]['tokens'] == dict(shape=[1, 24], dtype='int32', values=[1, *ids] + [0]*pad)
+        assert pages[role]['targets'] == dict(shape=[1, 24], dtype='f32le', values=[*ids, 2] + [-100]*pad)
+
+    # Invert both detached numerical probes. The clean endpoint is the
+    # measured 2x2x2 block mean, not a learned codec or quality witness.
+    blocks = np.empty((1, 2, 2, 2, 2))
+    for t, y, x in np.ndindex(2, 2, 2):
+        blocks[:, :, t, y, x] = samples[:, :2, 2*t:2*t+2, 2*y:2*y+2, 2*x:2*x+2].mean(axis=(2, 3, 4))
+    for role in ('temporal-flow', 'native-conditioning'):
+        values = pages[role]
+        time, = array(values['time'], [1])
+        assert time == np.float32(.35)
+        recovered = array(values['state'], list(blocks.shape)) + (1. - time) * array(
+            values['target_velocity'], list(blocks.shape))
+        np.testing.assert_allclose(recovered, blocks, rtol=0., atol=5e-7)
+    return pages
+
+
 def confirm(target, resolver, plan_bytes, packed):
     from asterion.owned.package import native_dispatch_body
     from asterion.owned.resolver_native import normalize_catalog, request_program
@@ -164,6 +233,7 @@ def confirm(target, resolver, plan_bytes, packed):
     study, = source['ownedAssets']['initialAnimation']['studies']
     original = [bytes.fromhex(study['apng']), study['annotations'].encode()]
     assert {blocks[k] for k in plan['evidenceRoots']} == set(original)
+    read_study(left, target)
     records = plan['records']
     objects = records['objects']
     profile = objects[plan['exports']['asterion.profile']['object']]['payload']
@@ -231,6 +301,8 @@ def confirm(target, resolver, plan_bytes, packed):
         for demo, raw in zip(entry['demonstrations'], original, strict=True):
             artifact = objects[demo['object']]['payload']
             resource = objects[artifact['resource']]['payload']
+            assert artifact['sha256'] == resource['sha256'] == sha256(raw).hexdigest()
+            assert artifact['bytes'] == resource['size'] == len(raw)
             assert blocks[resource['chunks'][0]['chunk']] == raw
     assert sorted(covered) == sorted(routes[name] for name in heads)
     print('PASS 11 E04 graphs, 2 E07 resolver graphs, dispatch and exact APNG + original annotations')
@@ -258,21 +330,12 @@ def exercise(handle, request, spans, plan, limits, revision):
                 assert len(field['values']) == math.prod(field['shape']) and all(map(math.isfinite, field['values']))
         return outputs
 
-    def page(component):
-        stages = request['proposal']['acquisition']['stages']
-        i, = (i for i, stage in enumerate(stages) if stage['entry'] == component)
-        row, = (s for s in request['samples'] if s['stage'] == f'stage-{i}')
-        data = (spans / ('sample-' + row['sampleSha256'] + '.json')).read_bytes()
-        assert len(data) == row['sampleBytes'] and sha256(data).hexdigest() == row['sampleSha256']
-        sample = json.loads(data)
-        assert sample['stage'] == row['stage'] and sample['evidence'] == row['evidence']
-        return sample['fields']
-
     def join(left, right, shape):
         return dict(shape=shape, values=left['values'] + right['values'])
 
     context = invoke('context', text='turn')
-    journal = page('native-conditioning')
+    pages = read_study(request, spans)
+    journal = pages['native-conditioning']
     typed = invoke('native-construction', **{k: journal[k] for k in ('fields', 'labels', 'adjacency', 'valid')})
     native = join(context['context'], typed['context'], [1, 10, 4])
     mask = join(context['mask'], typed['mask'], [1, 1, 1, 10])
@@ -291,7 +354,7 @@ def exercise(handle, request, spans, plan, limits, revision):
         ctx, pad = native, mask
         if name == 'artwork-correspondence':
             ctx, pad = join(native, art, [1, 14, 4]), join(mask, dict(values=[1]*4), [1, 1, 1, 14])
-        logits = invoke(name, native=ctx, native_mask=pad, tokens=page(role)['tokens'])['logits']
+        logits = invoke(name, native=ctx, native_mask=pad, tokens=pages[role]['tokens'])['logits']
         assert logits['shape'] == [1, 24, 264] and min(logits['values']) < max(logits['values'])
     assert len(visited) == 11
 

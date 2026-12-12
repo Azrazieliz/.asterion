@@ -202,6 +202,21 @@ fn motion(lineage: &Value, originals: &BTreeSet<Digest>, b: &mut Budget<'_>) -> 
     Ok(())
 }
 
+// A signed Creator permission is not an issuance lineage: the plan does
+// not exist yet. Require the exact same ordered prefix and frozen independent
+// measurement, including evaluation separation from *both* input journals.
+pub(super) fn check_creator_gate(
+    lineage: &Value,
+    excluded: &BTreeSet<Digest>,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    if lineage["profile"] != "E09" {
+        return Err("E_PERMISSION: reserved Creator gate".into());
+    }
+    roster(lineage, "E09", b)?;
+    motion(lineage, excluded, b)
+}
+
 fn hashes(list: &Value, maximum: usize, b: &mut Budget<'_>) -> Result<BTreeSet<Digest>> {
     let values = list
         .as_array()

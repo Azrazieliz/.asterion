@@ -19,6 +19,12 @@ import java.security.interfaces.ECPublicKey;
 public final class InitialAcquisition {
     private InitialAcquisition() {}
 
+    /** Capability of this exact admitted Java/native artifact. No job is
+     * started, and this marker is not a training or publication grant. */
+    public static String initialImageProjectionSchema() {
+        return "asterion.initial-owned-codec-flow/1";
+    }
+
     static byte[] checked(byte[] input, byte[] signature, int maximum,
                                   PublicKey key) throws GeneralSecurityException, IOException {
         if (input == null || input.length == 0 || input.length > maximum ||

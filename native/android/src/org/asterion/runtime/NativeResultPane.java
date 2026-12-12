@@ -481,7 +481,7 @@ final class NativeResultPane {
                         if(correctedPair!=null)second.selection.setEnabled(false);
                         slots.add(second);secondary.addView(second.root);}
                         secondary.setVisibility(View.VISIBLE);linked.setVisibility(View.VISIBLE);}
-                    else{if(slots.size()>1)slots.get(1).pause();secondary.setVisibility(View.GONE);linked.setVisibility(View.GONE);linked.setChecked(false);}
+                    else{if(slots.size()>1){slots.get(1).pause();slots.get(1).clearObservation();}secondary.setVisibility(View.GONE);linked.setVisibility(View.GONE);linked.setChecked(false);}
                     refreshNativeFrames();
                 });
                 linked.setOnCheckedChangeListener((b,checked)->{if(checked&&slots.size()>1)syncPeer(playing==null?first:playing,()->{});});
@@ -654,7 +654,7 @@ final class NativeResultPane {
         if(!open)return;
         open=false;
         if(timeline!=null){timeline.close();timeline=null;}
-        for(Slot slot:slots){slot.closePixelDialog();slot.pause();slot.clearFrame();}
+        for(Slot slot:slots){slot.clearObservation();slot.closePixelDialog();slot.pause();slot.clearFrame();}
         if(dialog!=null&&dialog.isShowing())dialog.dismiss();
         dismissed.run();
     }
@@ -716,6 +716,10 @@ final class NativeResultPane {
         final Button surfaceEdit=action("Correct selected native surface",()->correctSurface());
         final Button componentStudy=action("Component sources and constraints",()->inspectSurfaceComponent());
         final Button spatialEdit=action("Correct selected mechanical intervals",()->correctSpatialAnimation());
+        final Button initialReview=action("Inspect observed fields",this::toggleObservation);
+        final FrameLayout initialFields=new FrameLayout(context);
+        InitialRecognitionObservation.Pin initialPin;
+        java.util.concurrent.atomic.AtomicBoolean observationRead;
         final Button recognitionReview=action("Review protected Identification alternatives",()->reviewRecognition());
         JSONObject correction,structural,animationCorrection,surfaceCorrection,spatialCorrection;
         JSONObject audioHandle,phraseRange;
@@ -762,6 +766,8 @@ final class NativeResultPane {
             selectedTarget.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             root.addView(detail);root.addView(selectedTarget);pickedMaterial.setTextIsSelectable(true);
             pickedMaterial.setVisibility(View.GONE);root.addView(pickedMaterial);read.setVisibility(View.GONE);root.addView(read);
+            initialReview.setVisibility(View.GONE);root.addView(initialReview);
+            initialFields.setVisibility(View.GONE);root.addView(initialFields);
             consumption.setVisibility(View.GONE);root.addView(consumption);
             correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);enlarge.setVisibility(View.GONE);root.addView(enlarge);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);recognitionReview.setVisibility(View.GONE);root.addView(recognitionReview);
             componentStudy.setVisibility(View.GONE);root.addView(componentStudy);
@@ -917,9 +923,52 @@ final class NativeResultPane {
             if(!dragging)seek.setProgress(duration==0?0:(int)Math.min(10000,Math.round((double)position*10000/duration)));
             clock.setText(String.format(Locale.ROOT,"%.2f / %.2f s",position/1000.,duration/1000.));wave.invalidate();
         }
+        void clearObservation(){
+            if(observationRead!=null)observationRead.set(false);
+            observationRead=null;
+            initialFields.removeAllViews();initialFields.setVisibility(View.GONE);
+            initialReview.setEnabled(true);initialReview.setText("Inspect observed fields");
+        }
+
+        private boolean selectedObservation(InitialRecognitionObservation.Pin pin,JSONObject handle,int version){
+            int index=selection.getSelectedItemPosition();
+            return open&&generation==version&&pin!=null&&pin==initialPin&&handle==currentHandle&&
+                index>=0&&index<objects.size()&&objects.get(index)==handle&&exactResult(handle)==currentOutput&&
+                pin.current(currentOutput,handle,presentation);
+        }
+
+        private void toggleObservation(){
+            if(observationRead!=null){clearObservation();return;}
+            final InitialRecognitionObservation.Pin pin=initialPin;
+            final JSONObject handle=currentHandle;
+            final int version=generation;
+            if(!selectedObservation(pin,handle,version))return;
+            final java.util.concurrent.atomic.AtomicBoolean ticket=new java.util.concurrent.atomic.AtomicBoolean(true);
+            observationRead=ticket;initialReview.setEnabled(false);initialReview.setText("Checking retained output…");
+            worker.execute(()->{try{
+                InitialRecognitionObservation data=pin.load(request->{
+                    if(!ticket.get())throw new IOException("Observation closed");
+                    return file.request(request);
+                });
+                ui.post(()->{
+                    if(observationRead!=ticket)return;
+                    if(!selectedObservation(pin,handle,version)){clearObservation();return;}
+                    initialFields.addView(new InitialRecognitionPanel(context,data));
+                    initialFields.setVisibility(View.VISIBLE);
+                    initialReview.setText("Hide observed fields");initialReview.setEnabled(true);
+                });
+            }catch(Exception error){ui.post(()->{
+                if(observationRead!=ticket)return;
+                clearObservation();
+                if(selectedObservation(pin,handle,version))
+                    detail.setText("Cannot verify this retained observation. No identity assigned.");
+            });}});
+        }
+
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
             if(timeline!=null){timeline.close();timeline=null;}
+            clearObservation();initialPin=null;initialReview.setVisibility(View.GONE);
             closePixelDialog();pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);consumption.setVisibility(View.GONE);
             refreshNativeFrames();
             pickCoordinates.setVisibility(View.GONE);
@@ -929,9 +978,26 @@ final class NativeResultPane {
             correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;nextWaveOrigin=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
+            final JSONObject result=exactResult(handle);
+            final boolean initial=result==currentOutput&&InitialRecognitionObservation.candidate(result)&&
+                result.optJSONArray("outputs")!=null&&result.optJSONArray("outputs").opt(0)==handle;
             worker.execute(()->{try{
                 JSONObject info=new JSONObject(file.request(pin(handle,"resultPresentation").put("object",handle.getString("object")).toString()));
                 if(!handle.getString("object").equals(info.getString("object"))||!handle.getString("namespace").equals(info.getString("namespace"))||!handle.getString("revision").equals(info.getString("revision")))throw new IOException("E_INTEGRITY: presentation identity changed");
+                if(initial){
+                    // An unaccepted foreground observation is not a calibrated
+                    // alternative or a live correction. Do not prepare either.
+                    InitialRecognitionObservation.Pin candidate=new InitialRecognitionObservation.Pin(result,handle,info);
+                    ui.post(()->{
+                        if(!open||g!=generation||currentHandle!=handle||!candidate.current(exactResult(handle),handle,info))return;
+                        initialPin=candidate;presentation=info;mesh=false;playable=false;audible=false;
+                        view.setVisibility(View.GONE);clip.setVisibility(View.GONE);
+                        detail.setText("Initial observation · Read only\nNo identity or confidence score assigned.");
+                        consumption.setVisibility(View.VISIBLE);initialReview.setVisibility(View.VISIBLE);
+                        refreshNativeFrames();updateClock();
+                    });
+                    return;
+                }
                 JSONObject prepared=null;String correctionError=null;
                 if(info.optBoolean("image")&&!handle.optBoolean("hostView")&&!handle.optBoolean("outputView")){
                     try{prepared=new JSONObject(file.request(pin(handle,"nativeResultCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}

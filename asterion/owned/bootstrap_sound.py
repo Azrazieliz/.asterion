@@ -194,6 +194,30 @@ def _boundary(name, graph):
     return boundary('E05', name, graph)
 
 
+def sound_template(spec, resource_profile, *, maximum_sample_bytes=1 << 20):
+    """Emit only the fixed E05 programs, tensor shapes and objective table.
+
+    The topology can ship without a grant. No dummy selection, recording,
+    tokenizer, score, model state, seed or schedule is needed to lower it.
+    """
+    _profile(spec, resource_profile)
+    _require(type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= 1 << 20,
+             'Invalid bounded sample envelope')
+    source, heads = _product(spec, resource_profile)
+    programs, components, stages = _curriculum(spec, resource_profile, source, heads)
+    for graph in programs.values():
+        _require(sum(math.prod(row['shape']) * 4 for row in graph['inputs'].values()) <= maximum_sample_bytes,
+                 'An E05 source cannot fit even its input fields under this grant')
+    parameters = _parameters(source['parameters'])
+    lineage = dict(author='asterion-developed', purpose='initial-owned-acquisition',
+                   ownedArchitecture=spec.record(),
+                   acquisitionComponents=components, soundProfile=deepcopy(resource_profile),
+                   parameterNames={key: key.removeprefix('parameter/') for key in parameters})
+    architecture = GraphArchitecture('E05', programs, parameters, {k: _boundary(k, g) for k, g in programs.items()},
+                                     lineage, _LIMITS)
+    return dict(architecture=architecture.record(), stages=stages)
+
+
 def sound_proposal(spec, resource_profile, owned_assets, *, approval_binding, steps, seed,
                    checkpoint_every, learning_rate, weight_decay=0.01, gradient_clip=1.0,
                    maximum_sample_bytes=1 << 20):
@@ -230,22 +254,14 @@ def sound_proposal(spec, resource_profile, owned_assets, *, approval_binding, st
         total += sizes[264 + i]
         _require(total <= 1 << 20, 'Tokenizer exceeds the bounded bootstrap envelope')
     ByteTokenizer(merges)
-    source, heads = _product(spec, resource_profile)
-    programs, components, stages = _curriculum(spec, resource_profile, source, heads)
-    for graph in programs.values():
-        _require(sum(math.prod(row['shape']) * 4 for row in graph['inputs'].values()) <= maximum_sample_bytes,
-                 'An E05 source cannot fit even its input fields under this grant')
-    parameters = _parameters(source['parameters'])
-    lineage = dict(author='asterion-developed', purpose='initial-owned-acquisition', approvalBinding=approval_binding,
-                   ownedArchitecture=spec.record(), ownedAssets=deepcopy(owned_assets),
-                   acquisitionComponents=components, soundProfile=deepcopy(resource_profile),
-                   parameterNames={key: key.removeprefix('parameter/') for key in parameters})
-    architecture = GraphArchitecture('E05', programs, parameters, {k: _boundary(k, g) for k, g in programs.items()},
-                                     lineage, _LIMITS)
+    template = sound_template(spec, resource_profile, maximum_sample_bytes=maximum_sample_bytes)
+    architecture = template['architecture']
+    architecture['source'].update(approvalBinding=approval_binding, ownedAssets=deepcopy(owned_assets))
+    stages = template['stages']
     plan = dict(steps=steps, seed=seed, checkpoint_every=checkpoint_every, learning_rate=learning_rate,
                 weight_decay=weight_decay, gradient_clip=gradient_clip, maximum_sample_bytes=maximum_sample_bytes,
                 device='cpu', stages=stages)
-    proposal = dict(architecture=architecture.record(), acquisition=plan)
+    proposal = dict(architecture=architecture, acquisition=plan)
     _require(len(canonical(proposal)) < 1 << 20, 'The E05 proposal exceeds the signed request ceiling')
     return proposal
 

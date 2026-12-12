@@ -22,6 +22,20 @@ class SoundBootstrapTest(TestCase):
         self.proposal = sound_proposal(self.spec, self.profile, self.assets, **self.args)
         self.arch = self.proposal['architecture']
 
+    def test_symbolic_topology_is_exact_and_contains_no_selection_or_session_data(self):
+        from asterion.owned.bootstrap_sound import sound_template
+        template = sound_template(self.spec, self.profile)
+        self.assertEqual(set(template), {'architecture', 'stages'})
+        signed = deepcopy(self.proposal['architecture'])
+        signed['source'].pop('approvalBinding')
+        signed['source'].pop('ownedAssets')
+        self.assertEqual(template['architecture'], signed)
+        self.assertEqual(template['stages'], self.proposal['acquisition']['stages'])
+        self.assertEqual(set(signed['source']), {'author', 'purpose', 'ownedArchitecture',
+            'acquisitionComponents', 'soundProfile', 'parameterNames'})
+        with self.assertRaises(OwnedFault):
+            sound_template(self.spec, self.profile, maximum_sample_bytes=0)
+
     def test_exact_v2_graphs_and_ordinary_slots_are_the_same_set(self):
         programs = verify_sound_proposal(json.loads(canonical(self.proposal)), approval_binding=self.approval)
         self.assertEqual(len(programs), 9)

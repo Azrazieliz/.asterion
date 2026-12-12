@@ -13,6 +13,71 @@ use std::{
 };
 
 const SCOPE: &str = "asterion.initial-native-genesis-pair-lowering/1";
+const CREATOR_SCOPE: &str = "asterion.initial-native-genesis-creator-lowering/1";
+
+// Java authenticates the observer with an independently enrolled key. The
+// operator's scope commits the full, unmodified gate bytes, not just a seed
+// label, and no unsigned witness can flow through the normal pair ABI.
+pub(super) struct Witness<'a> {
+    pub raw: &'a [u8],
+    pub statement: &'a [u8],
+    pub signature: &'a [u8],
+    pub checker: &'a [u8],
+}
+
+fn check_creator(
+    scope: &Value,
+    witness: &Witness<'_>,
+    target: &Reopened,
+    resolver: &Reopened,
+    b: &mut Budget<'_>,
+) -> Result<(Value, String)> {
+    b.charge((witness.raw.len() as u64) * 4, 0)?;
+    if scope["creatorGateSha256"] != sha(witness.raw) {
+        return Err("E_INTEGRITY: Creator authorization names different gate bytes".into());
+    }
+    let mut gate = parse(witness.raw, b)?;
+    exact(&gate, &["schema", "predecessors", "preCreator"])?;
+    let shadow = &gate["preCreator"];
+    if gate["schema"] != "asterion.initial-native-pre-creator-gate/1"
+        || shadow["signed"].as_str().map(str::as_bytes) != Some(witness.statement)
+        || shadow["signatureDerHex"] != super::hex(witness.signature)
+        || shadow["checkerSpkiHex"] != super::hex(witness.checker)
+        || witness.signature.is_empty()
+        || witness.statement.is_empty()
+        || witness.checker.is_empty()
+    {
+        return Err("E_PERMISSION: independent Creator checker or K06 statement differs".into());
+    }
+    let mut reserved = BTreeSet::new();
+    for job in [target, resolver] {
+        reserved.extend(super::super::roots(&job.request["authority"]["originals"])?);
+        for page in job.request["samples"]
+            .as_array()
+            .ok_or("E_EVIDENCE: Creator samples")?
+        {
+            b.charge(128, 0)?;
+            reserved.insert(pin(&page["sampleSha256"])?);
+        }
+    }
+    let prefix = gate["predecessors"]
+        .as_array()
+        .filter(|v| v.len() == 15)
+        .ok_or("E_AUTHORITY: ordered Creator predecessors required")?;
+    if prefix
+        .iter()
+        .any(|row| row["namespace"] == target.row["job"] || row["namespace"] == resolver.row["job"])
+    {
+        return Err("E_AUTHORITY: Creator predecessors cannot alias training jobs".into());
+    }
+    gate["namespace"] = scope["namespace"].clone();
+    gate["profile"] = scope["target"]["profile"].clone();
+    gate["operatorSpkiPin"] = scope["operatorSpkiPin"].clone();
+    gate["signerSha256"] = scope["hostSpkiPin"].clone();
+    bootstrap_authority::check_creator_gate(&gate, &reserved, b)?;
+    Ok((gate, sha(witness.statement)))
+}
+
 const PINS: [&str; 7] = [
     "approvalBinding",
     "checkpointSha256",
@@ -64,26 +129,28 @@ fn check_time(scope: &Value, now: u64) -> Result<()> {
     Ok(())
 }
 
-fn validate_scope(scope: &Value, host: Digest, operator: Digest) -> Result<()> {
-    exact(
-        scope,
-        &[
-            "authorityEpoch",
-            "expiresAtUtcMs",
-            "heldOutSha256",
-            "hostSpkiPin",
-            "maximumSourceBytes",
-            "namespace",
-            "notBeforeUtcMs",
-            "operatorSpkiPin",
-            "resolver",
-            "schema",
-            "target",
-        ],
-    )?;
+fn validate_scope(scope: &Value, host: Digest, operator: Digest, creator: bool) -> Result<()> {
+    let mut fields = vec![
+        "authorityEpoch",
+        "expiresAtUtcMs",
+        "heldOutSha256",
+        "hostSpkiPin",
+        "maximumSourceBytes",
+        "namespace",
+        "notBeforeUtcMs",
+        "operatorSpkiPin",
+        "resolver",
+        "schema",
+        "target",
+    ];
+    if creator {
+        fields.push("creatorGateSha256");
+        pin(&scope["creatorGateSha256"])?;
+    }
+    exact(scope, &fields)?;
     let namespace = operative::field(scope, "namespace")?;
     let _: NamespaceId = namespace.parse()?;
-    if scope["schema"] != SCOPE
+    if scope["schema"] != (if creator { CREATOR_SCOPE } else { SCOPE })
         || host != pin(&scope["hostSpkiPin"])?
         || operator != pin(&scope["operatorSpkiPin"])?
         || operator == host
@@ -106,6 +173,8 @@ fn validate_scope(scope: &Value, host: Digest, operator: Digest) -> Result<()> {
         let _: NamespaceId = job.parse()?;
         let valid = if name == "resolver" {
             selection["profile"] == "E07"
+        } else if creator {
+            selection["profile"] == "E09"
         } else {
             matches!(
                 selection["profile"].as_str(),
@@ -181,10 +250,12 @@ pub(super) fn lower(
     operator: Digest,
     memory: u64,
     review: Option<Review<'_>>,
+    witness: Option<Witness<'_>>,
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
     compile: impl FnOnce(
         &Reopened,
         &Reopened,
+        Option<&str>,
         &str,
         &str,
         u64,
@@ -197,7 +268,7 @@ pub(super) fn lower(
     let c = AtomicBool::new(false);
     let mut b = budget(memory, &c)?;
     let scope = parse(raw, &mut b)?;
-    validate_scope(&scope, host, operator)?;
+    validate_scope(&scope, host, operator, witness.is_some())?;
     check_time(&scope, instant()?)?;
     let roster = scope["heldOutSha256"].as_array().map_or(0, Vec::len);
     b.limits.memory_bytes = b
@@ -245,6 +316,10 @@ pub(super) fn lower(
         &c,
     )?;
     validate_reopened(&scope["resolver"], &resolver_open, &held, &mut b)?;
+    let creator = witness
+        .as_ref()
+        .map(|w| check_creator(&scope, w, &target_open, &resolver_open, &mut b))
+        .transpose()?;
     let namespace = operative::field(&scope, "namespace")?;
     let epoch = scope["authorityEpoch"]
         .as_u64()
@@ -267,6 +342,9 @@ pub(super) fn lower(
         let signed_plan = sha(review.plan);
         let lineage_sha = sha(review.lineage);
         let lineage = parse(review.lineage, &mut b)?;
+        if creator.as_ref().is_some_and(|(gate,_)|lineage["predecessors"]!=gate["predecessors"] || lineage["preCreator"]!=gate["preCreator"]) {
+            return Err("E_AUTHORITY: Creator issuance changes the signed predecessors or reviewed K06".into());
+        }
         if lineage["namespace"] != namespace
             || lineage["operatorSpkiPin"] != operator.to_string()
             || lineage["planSha256"] != signed_plan
@@ -284,6 +362,7 @@ pub(super) fn lower(
     let result = compile(
         &target_open,
         &resolver_open,
+        creator.as_ref().map(|(_, digest)| digest.as_str()),
         &scope_sha256,
         namespace,
         epoch,

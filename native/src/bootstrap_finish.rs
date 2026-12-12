@@ -197,7 +197,8 @@ pub(super) fn paired<'a>(
     let domain = nonempty(registry, "profile")?;
     let namespace = em.owner.to_string();
     if scope_sha256.parse::<Digest>()? == Digest::default()
-        || !matches!(domain, "E01" | "E02" | "E03" | "E04" | "E05" | "E06" | "E08")
+        || (domain == "E09") != em.creator_seed.is_some()
+        || !matches!(domain, "E01" | "E02" | "E03" | "E04" | "E05" | "E06" | "E08" | "E09")
         || resolver.registry["profile"] != "E07"
         || registry["productionSourceBound"] != true
         || resolver.registry["productionSourceBound"] != true
@@ -314,6 +315,9 @@ pub(super) fn paired<'a>(
     let mut plan = json!({"schema":"nexus.first-file-plan/1","namespace":namespace,"profile":domain,
         "authorityEpoch":epoch,"ownedRoots":em.roots,"evidenceRoots":evidence_roots,
         "dependencies":[],"discovery":{"initialOwnedRegistry":pin(registry),"requestResolver":resolver_pin}});
+    if let Some(seed) = em.creator_seed {
+        plan["seedObservationSha256"] = json!(seed);
+    }
     plan["records"] = em.records;
     plan["exports"] = em.exports;
     plan["chunks"] = Value::Array(em.chunks);

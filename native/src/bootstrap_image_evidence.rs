@@ -139,6 +139,23 @@ pub(super) fn observe(
     // At most sixteen original digests in one V2 scope. Budget one
     // retained copy each before opening additional signed pages.
     let mut held = 0;
+    if let Some(study) = source["ownedAssets"].get("initialImageSupervision") {
+        let raw = study
+            .as_str()
+            .filter(|s| s.len() <= 16384)
+            .ok_or("E_EVIDENCE: bounded original visual annotation")?
+            .as_bytes();
+        let digest = hash(raw);
+        if !approved.contains(&digest)
+            || images.contains(&digest)
+            || source["imageProfile"]["flowProjection"] != "asterion.initial-owned-codec-flow/1"
+        {
+            return Err("E_PERMISSION: unapproved visual annotation".into());
+        }
+        b.charge(raw.len() as u64 * 4 + 1, 0)?;
+        held = raw.len() as u64 + 512;
+        out.originals.insert(digest, raw.to_vec());
+    }
     for row in samples {
         let stage_id = nonempty(row, "stage")?
             .strip_prefix("stage-")
@@ -188,7 +205,12 @@ pub(super) fn observe(
             ) {
                 let raw = label(&page["fields"], lex, b)?;
                 let id = hash(&raw);
-                if !selected.contains(&id) || images.contains(&id) {
+                if !selected.contains(&id)
+                    || images.contains(&id)
+                    || source["ownedAssets"]["initialImageSupervision"]
+                        .as_str()
+                        .is_some_and(|v| hash(v.as_bytes()) == id)
+                {
                     return Err(
                         "E_EVIDENCE: structured target differs from authorized document".into(),
                     );

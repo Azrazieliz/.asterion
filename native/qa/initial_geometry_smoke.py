@@ -30,10 +30,9 @@ def field(values, index=False):
     return dict(shape=list(arr.shape), dtype='int32' if index else 'f32le', values=arr.flatten().tolist())
 
 
-def png(rgba):
+def png(pixels):
     def chunk(tag, data):
         return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
-    pixels = np.rint((rgba[0].transpose(1, 2, 0) + 1.) * 127.5).astype('uint8')
     data = b''.join(b'\x00' + row.tobytes() for row in pixels)
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 4, 4, 8, 6, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(data)) + chunk(b'IEND', b''))
@@ -62,7 +61,11 @@ def fixture(*, with_mesh=False):
     y, x = np.indices((4, 4))
     occupied = x + y < 4
     rgba[0, :3, occupied] = (2 * np.asarray(material[:3]) - 1)
-    reference = png(rgba)
+    pixels = np.rint((rgba[0].transpose(1, 2, 0) + 1.) * 127.5).astype('uint8')
+    reference = png(pixels)
+    # Derive the detached flow observation from the same octets the surface
+    # codec will see, never from unquantized pre-export colour coefficients.
+    rgba = (pixels.transpose(2, 0, 1)[None] / 127.5 - 1.).astype('<f4')
     shot = sha256(reference).hexdigest()
     depth = canonical(dict(schema='asterion.depth-observations/1', depthConvention='projective-denominator',
         width=4, height=4, sourceGroup='generated-triangle', frame='metres', measurementState='synthetic',

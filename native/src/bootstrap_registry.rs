@@ -582,6 +582,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_lower0(
         operator,
         Some(pack),
         None,
+        None,
     )
 }
 
@@ -618,6 +619,50 @@ pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_verify0(
         operator,
         None,
         Some((lineage, plan)),
+        None,
+    )
+}
+
+// Distinct ABI: an ordinary pair or a single-job pre-Creator hash is not
+// sufficient. No plan is written or accepted before gate authentication.
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_creator0(
+    env: JNIEnv,
+    _: JClass,
+    tr: JByteArray,
+    tp: JByteArray,
+    td: JByteArray,
+    tm: jlong,
+    rr: JByteArray,
+    rp: JByteArray,
+    rd: JByteArray,
+    rm: jlong,
+    scope: JByteArray,
+    host: JByteArray,
+    operator: JByteArray,
+    pack: JObject,
+    lineage: JByteArray,
+    plan: JByteArray,
+    witness: JObjectArray,
+) -> jbyteArray {
+    let pack = (!pack.is_null()).then_some(pack);
+    let review = (!lineage.is_null() || !plan.is_null()).then_some((lineage, plan));
+    invoke_pair(
+        env,
+        tr,
+        tp,
+        td,
+        tm,
+        rr,
+        rp,
+        rd,
+        rm,
+        scope,
+        host,
+        operator,
+        pack,
+        review,
+        Some(witness),
     )
 }
 
@@ -636,6 +681,7 @@ fn invoke_pair(
     operator: JByteArray,
     pack: Option<JObject>,
     review: Option<(JByteArray, JByteArray)>,
+    witness: Option<JObjectArray>,
 ) -> jbyteArray {
     use bootstrap_pair_lowering::Journal;
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
@@ -682,6 +728,28 @@ fn invoke_pair(
                 Ok((bytes(lineage, 1, 256 << 10)?, bytes(plan, 1, PLAN)?))
             })
             .transpose()?;
+        let witness = witness
+            .as_ref()
+            .map(|items| -> Result<_> {
+                if items.is_null() || env.get_array_length(items)? != 4 {
+                    return Err("E_PERMISSION: exact Creator witness required".into());
+                }
+                let mut field = |i: i32, max: usize| -> Result<Vec<u8>> {
+                    let arr = JByteArray::from(env.get_object_array_element(items, i)?);
+                    if arr.is_null() || !(1..=max).contains(&(env.get_array_length(&arr)? as usize))
+                    {
+                        return Err("E_LIMIT: Creator witness field".into());
+                    }
+                    Ok(env.convert_byte_array(&arr)?)
+                };
+                Ok((
+                    field(0, 256 << 10)?,
+                    field(1, 96 << 10)?,
+                    field(2, 128)?,
+                    field(3, 512)?,
+                ))
+            })
+            .transpose()?;
         let result = bootstrap_pair_lowering::lower(
             target,
             resolver,
@@ -692,6 +760,16 @@ fn invoke_pair(
             review
                 .as_ref()
                 .map(|(lineage, plan)| bootstrap_pair_lowering::Review { lineage, plan }),
+            witness
+                .as_ref()
+                .map(
+                    |(raw, statement, signature, checker)| bootstrap_pair_lowering::Witness {
+                        raw,
+                        statement,
+                        signature,
+                        checker,
+                    },
+                ),
             &mut |block| {
                 let stream = pack
                     .as_ref()
@@ -700,20 +778,36 @@ fn invoke_pair(
                 env.call_method(stream, "write", "([B)V", &[JValue::Object(&array)])?;
                 Ok(())
             },
-            |target, resolver, scope_sha256, namespace, epoch, maximum, sink, b, c| {
+            |target, resolver, seed, scope_sha256, namespace, epoch, maximum, sink, b, c| {
+                let target = bootstrap_lower::Acquired {
+                    request: &target.request,
+                    proof: &target.proof,
+                    registry: &target.row,
+                    work: &target.work,
+                };
+                let resolver = bootstrap_lower::Acquired {
+                    request: &resolver.request,
+                    proof: &resolver.proof,
+                    registry: &resolver.row,
+                    work: &resolver.work,
+                };
+                if let Some(seed) = seed {
+                    return bootstrap_lower::compile_creator(
+                        target,
+                        resolver,
+                        scope_sha256,
+                        namespace,
+                        epoch,
+                        maximum,
+                        seed,
+                        sink,
+                        b,
+                        c,
+                    );
+                }
                 bootstrap_lower::compile_paired(
-                    bootstrap_lower::Acquired {
-                        request: &target.request,
-                        proof: &target.proof,
-                        registry: &target.row,
-                        work: &target.work,
-                    },
-                    bootstrap_lower::Acquired {
-                        request: &resolver.request,
-                        proof: &resolver.proof,
-                        registry: &resolver.row,
-                        work: &resolver.work,
-                    },
+                    target,
+                    resolver,
                     scope_sha256,
                     namespace,
                     epoch,

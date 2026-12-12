@@ -3,8 +3,12 @@
 //! an edited pixel as protected. Values generated here are window-local.
 use super::{check_fields, exact, json, operative, parse, Budget, Result, Value};
 
+#[path = "initial_image_flow.rs"]
+pub(super) mod flow;
 #[path = "initial_image_inverse.rs"]
 mod inverse;
+#[path = "initial_image_study.rs"]
+mod study;
 
 const ORIGINALS: &str = "asterion.initial-image-originals/1";
 const DELTAS: &str = "asterion.nchw-adjacent-differences/1";
@@ -84,10 +88,12 @@ fn project_originals(
     }) {
         return Err("E_PERMISSION: image outside authorized selection".into());
     }
+    let live = flow::selected_flow(request, role)?;
     let keys: &[&str] = match role {
         "codec" | "radiometric-construction" => &["media"],
         "native-conditioning" => &["source", "media"],
         "edit-localization" => &["image"],
+        _ if live => &["media"],
         _ => return Ok(()),
     };
     exact(sample, &["stage", "evidence", "fields", "imageOriginals"])?;
@@ -244,6 +250,24 @@ pub(super) fn project(
         return Ok(());
     }
     let shape = grid(request, maximum)?;
+    study::project(request, role, sample, shape, b)?;
+    if flow::selected_flow(request, role)? {
+        // Immutable pages contain only the observations. No caller-supplied
+        // time, velocity, latent, noise, decoded image or alternative target.
+        let keys: &[&str] = if role == "native-conditioning" {
+            &[
+                "brief_tokens",
+                "labels",
+                "fields",
+                "adjacency",
+                "valid",
+                "protected",
+            ]
+        } else {
+            &["brief_tokens"]
+        };
+        exact(&sample["fields"], keys)?;
+    }
     project_originals(request, role, sample, b)?;
     if role == "radiometric-inverse" && request["profile"] == "E02" {
         inverse::project(request, sample, b)?;

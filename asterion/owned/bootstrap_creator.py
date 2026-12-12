@@ -215,6 +215,8 @@ def creator_proposal(spec, resource_profile, owned_assets, *, approval_binding, 
     ByteTokenizer(merges)
     arch = template['architecture']
     arch['source'].update(approvalBinding=approval_binding, ownedAssets=dict(tokenizer=dict(merges=deepcopy(merges))))
+    if 'initialCreator' in owned_assets:
+        arch['source']['ownedAssets']['initialCreator'] = _retained(owned_assets['initialCreator'])
     for stage in template['stages']:
         graph = arch['programs'][stage['entry']]
         sizes = {k: math.prod(d['shape']) for k, d in graph['inputs'].items()}
@@ -249,3 +251,142 @@ def verify_creator_proposal(proposal, *, approval_binding):
         return {f"owned/{profile['id']}/{entry}": graph for entry, graph in heads.items()}
     except (ValueError, KeyError, TypeError, OverflowError) as error:
         raise OwnedFault('invalid_creator_bootstrap', 'Incomplete signed creator selection') from error
+
+
+def _retained(policy):
+    """Retained UTF-8 lessons, not a model or a grant. Media stays in sample pages."""
+    _require(type(policy) is dict and set(policy) == {'lessons', 'declaredBoundaries'},
+             'Expected retained Creator lessons and limitations')
+    lessons, limits = policy['lessons'], policy['declaredBoundaries']
+    _require(type(lessons) is dict and len(lessons) == len(_ROLES) and
+             all(type(lessons.get(role)) is str and 0 < len(lessons[role].encode()) <= 65536 for role in _ROLES)
+             and type(limits) is list and 1 <= len(limits) <= 64 and
+             all(type(v) is str and v.strip() and len(v.encode()) <= 2048 for v in limits),
+             'Eight original lessons and explicit boundaries required')
+    return deepcopy(policy)
+
+
+def creator_samples(proposal, media, *, approval_binding):
+    """Prepare a bounded, single observed example per stage, not synthetic features.
+
+    media contains exact, uncompressed signed-unit little-endian f32 observations
+    in the selected channel-first grids, never feature vectors. The immutable
+    lesson names their full raw SHA-256 and shape. Geometry retains its literal
+    typed scene; text retains its actual UTF-8. The native reader independently
+    checks every source and supervised field before fit, replay and lowering.
+    Caller must separately grant and disjointly partition the returned roots.
+    """
+    import hashlib
+    import json
+    import struct
+    from ..knowledge_providers import decode_native_candidate, encode_native_candidate
+    from .contracts import Budget
+
+    verify_creator_proposal(proposal, approval_binding=approval_binding)
+    arch = proposal['architecture']
+    source = arch['source']
+    profile = source['creatorProfile']
+    assets = source['ownedAssets']
+    policy = _retained(assets.get('initialCreator'))
+    tok = ByteTokenizer(assets['tokenizer']['merges'])
+    context, capacity = profile['context_capacity'], profile['token_capacity']
+    _require(context >= 7 and capacity >= 2, 'Insufficient Creator decoding capacities')
+    _require(type(media) is dict and set(media) == set(_MEDIA),
+             'Separate raw image, audio and video observations required')
+
+    def sha(raw):
+        return hashlib.sha256(raw).hexdigest()
+
+    def tensor(shape, values, index=False):
+        _require(type(values) is list and len(values) == math.prod(shape) and all(
+            (type(x) is int and 0 <= x < source['ownedArchitecture']['vocabulary']) if index else
+            (type(x) in (float, int) and math.isfinite(x) and abs(x) <= 3.4028234e38) for x in values),
+            'Invalid Creator observation extent, value or token index')
+        return dict(shape=shape, dtype='int32' if index else 'f32le', values=values)
+
+    def decode(text):
+        def unique(rows):
+            _require(len(dict(rows)) == len(rows), 'Duplicate lesson field')
+            return dict(rows)
+        try:
+            def reject(value):
+                raise ValueError(f'not a JSON number: {value}')
+            return json.loads(text, object_pairs_hook=unique, parse_constant=reject)
+        except (ValueError, RecursionError, TypeError) as error:
+            raise OwnedFault('invalid_creator_bootstrap', 'Expected bounded original JSON') from error
+
+    result = []
+    for i, role in enumerate(_ROLES):
+        raw = policy['lessons'][role]
+        lesson = decode(raw)
+        modality = role[7:] if role.startswith('source-') else None
+        induction = role == 'operator-induction'
+        _require(type(lesson) is dict and set(lesson) == {'schema', 'role', 'brief', 'answer'} |
+                 ({'source'} if modality and modality != 'text' else {'induction'} if induction else set()) and
+                 lesson['schema'] == 'asterion.creator-lesson/1' and lesson['role'] == role
+                 and all(type(lesson[k]) is str and lesson[k].strip() for k in ('brief', 'answer'))
+                 and isinstance(decode(lesson['answer']), dict) and decode(lesson['answer']),
+                 'Exact role-specific Creator observation, nonempty JSON target and brief required')
+        brief, answer = lesson['brief'], lesson['answer']
+        if role == 'native-construction':
+            tree = decode(answer)
+            _require(isinstance(tree.get('nodes'), list) and 3 <= len(tree['nodes']) <= 1024
+                     and all(type(row) is dict for row in tree['nodes']),
+                     'Bounded native construction tree required')
+            try:
+                budget = Budget(4 << 20, 1 << 16, 1 << 20)
+                candidate = decode_native_candidate(tree, budget)
+                _require(len(candidate) >= 2 and brief.startswith(candidate['derivative'] + ':')
+                         and brief[4:].strip() and canonical(encode_native_candidate(candidate, budget)) == canonical(tree),
+                         'Distinct bounded Knowledge tree and matching derivative brief required')
+            except (TypeError, KeyError, ValueError, AttributeError, RecursionError, OverflowError) as error:
+                raise OwnedFault('invalid_creator_bootstrap', 'Invalid typed native construction tree') from error
+        ids = tok.encode(brief, bos=True, eos=True)
+        words = tok.encode(answer)
+        pad = capacity - len(words) - 1
+        _require(pad >= 0 and len(ids) <= context, 'No truncation of Creator observations')
+        fields = {'terms' if induction else 'tokens': tensor([1, capacity], [1, *words, *([0] * pad)], True),
+                  'targets': tensor([1, capacity], [*words, 2, *([-100] * pad)])}
+        evidence = [sha(raw.encode())]
+        sample = dict(stage=f'stage-{i}', evidence=evidence, fields=fields)
+        inputs = arch['programs'][role]['inputs']
+        if modality == 'text':
+            sample['creatorText'] = brief
+            evidence.insert(0, sha(brief.encode()))
+        else:
+            name = 'architecture_brief' if role == 'architecture-synthesis' else 'brief_tokens'
+            fields[name] = tensor([1, context], ids + [0] * (context - len(ids)), True)
+        if modality in _MEDIA:
+            original = media[modality]
+            shape = inputs['media']['shape']
+            _require(type(original) is bytes and len(original) == math.prod(shape) * 4 and
+                     lesson['source'] == dict(shape=shape, dtype='f32le', sha256=sha(original)),
+                     'Wrong Creator source extent, type or original digest')
+            values = [v for (v,) in struct.iter_unpack('<f', original)]
+            _require(all(-1 <= v <= 1 for v in values), 'Signed-unit raw observations required')
+            fields['media'] = tensor(shape, values)
+            evidence.append(sha(original))
+        if modality == 'geometry':
+            raw_scene = lesson['source']
+            scene = decode(raw_scene)
+            _require(type(raw_scene) is str and type(scene) is dict and set(scene) == set(_TYPED),
+                     'Separate original geometry record required')
+            for k in _TYPED:
+                fields[k] = tensor(inputs[k]['shape'], scene[k], k == 'labels')
+            _require(1 in scene['valid'] and set(scene['valid']) <= {0, 1},
+                     'At least one observed geometry node required')
+            evidence.append(sha(raw_scene.encode()))
+        if induction:
+            aux = lesson['induction']
+            dims = dict(family=0, obligations=source['ownedArchitecture']['context_width'],
+                        parameters=8, resource_prediction=3)
+            _require(type(aux) is dict and set(aux) == set(dims), 'Full induction annotations required')
+            for k, width in dims.items():
+                fields[k] = tensor([1, capacity, width] if width else [1, capacity], aux[k])
+            _require(all(type(x) is int and 0 <= x < 16 for x in aux['family'][:len(words)+1])
+                     and aux['family'][len(words)+1:] == [-100] * pad
+                     and all(x >= 0 for x in aux['resource_prediction']), 'Wrong induction labels or resources')
+        _require(len(canonical(sample)) <= 4 << 20, 'Creator page exceeds immutable page limit')
+        result.append(sample)
+    _require(len({k for row in result for k in row['evidence']}) == 13, 'Distinct Creator source roots required')
+    return result

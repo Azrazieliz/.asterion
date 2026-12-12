@@ -15,6 +15,13 @@ pub(super) fn project(
     sample: &mut Value,
     b: &mut Budget<'_>,
 ) -> Result<()> {
+    if selected(request)
+        && request["proposal"]["architecture"]["source"]["ownedAssets"]
+            .get("initialCreator")
+            .is_some()
+    {
+        bootstrap_lower::check_creator_page(request, role, sample, b)?;
+    }
     if !selected(request) || role != "source-text" {
         return Ok(());
     }
@@ -83,7 +90,11 @@ pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_
         .parse::<usize>()?;
     let plan = &request["proposal"]["acquisition"];
     let role = operative::field(&plan["stages"][index], "corpus")?;
-    if role != "source-text" {
+    if role != "source-text"
+        && request["proposal"]["architecture"]["source"]["ownedAssets"]
+            .get("initialCreator")
+            .is_none()
+    {
         return Ok(());
     }
     let memory = b.limits.memory_bytes.saturating_sub(raw.len() as u64);

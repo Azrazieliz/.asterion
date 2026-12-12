@@ -33,6 +33,7 @@ public final class InitialResolverBinding {
 
     private static final String SCHEMA = "asterion.initial-native-resolver-pair/1";
     private static final String LOWERING = "asterion.initial-native-genesis-pair-lowering/1";
+    private static final String CREATOR = "asterion.initial-native-genesis-creator-lowering/1";
     private static final String[] PINS = {"approvalBinding", "checkpointSha256", "job",
             "modelRevision", "profile", "requestSha256", "selectorDigest"};
     private static final String[] WRITING = {"discourse-plan", "discourse-revision",
@@ -240,7 +241,7 @@ public final class InitialResolverBinding {
         return paired(targetRequest, targetSignature, targetProgress, targetProgressSignature, targetHost, targetRoot,
                 targetMaximum, resolverRequest, resolverSignature, resolverProgress, resolverProgressSignature,
                 resolverHost, resolverRoot, resolverMaximum, scopeUtf8, signatureDer, pinnedOperator,
-                privatePack, null, null);
+                privatePack, null, null, null);
     }
 
     /**
@@ -264,11 +265,84 @@ public final class InitialResolverBinding {
             return paired(targetRequest, targetSignature, targetProgress, targetProgressSignature, targetHost, targetRoot,
                     targetMaximum, resolverRequest, resolverSignature, resolverProgress, resolverProgressSignature,
                     resolverHost, resolverRoot, resolverMaximum, scopeUtf8, signatureDer, pinnedOperator,
-                    null, lineage, plan);
+                    null, lineage, plan, null);
         } catch (GeneralSecurityException failure) {
             throw new IOException("E_PERMISSION: authenticated paired Genesis verification unavailable", failure);
         }
     }
+
+    /**
+     * Prepare E09 only from a separately signed Creator scope. The scope
+     * commits to the 15 ordered predecessors, the exact checker statement,
+     * signature, key and frozen trial. No package is issued by this operation.
+     * The caller must pin the observer independently of all inputs, reopen
+     * each signed predecessor and discard the private pack on every failure.
+     */
+    public static byte[] lowerCreatorStored(
+            byte[] targetRequest, byte[] targetSignature, byte[] targetProgress,
+            byte[] targetProgressSignature, PublicKey targetHost, File targetRoot, long targetMaximum,
+            byte[] resolverRequest, byte[] resolverSignature, byte[] resolverProgress,
+            byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
+            byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator, byte[] gateUtf8,
+            byte[] checkerUtf8, byte[] checkerSignature, PublicKey pinnedChecker, OutputStream privatePack)
+            throws IOException {
+        require(privatePack != null, "private disposable Creator pack required");
+        byte[][] witness = creatorWitness(gateUtf8, checkerUtf8, checkerSignature, pinnedChecker,
+                targetHost, pinnedOperator);
+        return paired(targetRequest, targetSignature, targetProgress, targetProgressSignature, targetHost, targetRoot,
+                targetMaximum, resolverRequest, resolverSignature, resolverProgress, resolverProgressSignature,
+                resolverHost, resolverRoot, resolverMaximum, scopeUtf8, signatureDer, pinnedOperator,
+                privatePack, null, null, witness);
+    }
+
+    /** Read-only replay. An operator-signed plan or a signed acquisition
+     * cannot stand in for the enrolled observer's K06 measurement. */
+    public static byte[] verifyCreatorStored(
+            byte[] targetRequest, byte[] targetSignature, byte[] targetProgress,
+            byte[] targetProgressSignature, PublicKey targetHost, File targetRoot, long targetMaximum,
+            byte[] resolverRequest, byte[] resolverSignature, byte[] resolverProgress,
+            byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
+            byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator, byte[] gateUtf8,
+            byte[] checkerUtf8, byte[] checkerSignature, PublicKey pinnedChecker,
+            byte[] lineageUtf8, byte[] lineageSignature, byte[] planUtf8, byte[] planSignature)
+            throws IOException {
+        byte[][] witness = creatorWitness(gateUtf8, checkerUtf8, checkerSignature, pinnedChecker,
+                targetHost, pinnedOperator);
+        try {
+            byte[] lineage = InitialAcquisition.checked(lineageUtf8, lineageSignature, 256 << 10, pinnedOperator);
+            byte[] plan = InitialAcquisition.checked(planUtf8, planSignature, 6 << 20, pinnedOperator);
+            return paired(targetRequest, targetSignature, targetProgress, targetProgressSignature, targetHost, targetRoot,
+                    targetMaximum, resolverRequest, resolverSignature, resolverProgress, resolverProgressSignature,
+                    resolverHost, resolverRoot, resolverMaximum, scopeUtf8, signatureDer, pinnedOperator,
+                    null, lineage, plan, witness);
+        } catch (GeneralSecurityException failure) {
+            throw new IOException("E_PERMISSION: authenticated Creator verification unavailable", failure);
+        }
+    }
+
+    private static byte[][] creatorWitness(byte[] gate, byte[] statement, byte[] signature,
+            PublicKey checker, PublicKey host, PublicKey operator) throws IOException {
+        try {
+            String pin = fingerprint(checker);
+            require(!pin.equals(fingerprint(host)) && !pin.equals(fingerprint(operator)),
+                    "independent Creator checker enrollment required");
+            require(gate != null && gate.length > 0 && gate.length <= 256 << 10 &&
+                    signature != null && signature.length > 0 && signature.length <= 128,
+                    "Creator gate and signature bounds");
+            byte[] proof = signature.clone();
+            byte[] checked = InitialAcquisition.checked(statement, proof, 96 << 10, checker);
+            byte[] spki = checker.getEncoded().clone();
+            require(pin.equals(hash(spki)), "checker enrollment changed");
+            return new byte[][] {gate.clone(), checked, proof, spki};
+        } catch (GeneralSecurityException failure) {
+            throw new IOException("E_PERMISSION: independently checked K06 required", failure);
+        }
+    }
+
+    private static native byte[] creator0(byte[] targetRequest, byte[] targetProgress,
+            byte[] targetPath, long targetMaximum, byte[] resolverRequest, byte[] resolverProgress,
+            byte[] resolverPath, long resolverMaximum, byte[] scope, byte[] hostDigest, byte[] operatorDigest,
+            OutputStream pack, byte[] lineage, byte[] plan, byte[][] witness) throws IOException;
 
     private static byte[] paired(
             byte[] targetRequest, byte[] targetSignature, byte[] targetProgress,
@@ -276,7 +350,7 @@ public final class InitialResolverBinding {
             byte[] resolverRequest, byte[] resolverSignature, byte[] resolverProgress,
             byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
             byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator, OutputStream privatePack,
-            byte[] verifiedLineage, byte[] verifiedPlan)
+            byte[] verifiedLineage, byte[] verifiedPlan, byte[][] witness)
             throws IOException {
         try {
             require((verifiedLineage == null) == (verifiedPlan == null)
@@ -297,7 +371,8 @@ public final class InitialResolverBinding {
             JSONObject grant = new JSONObject(raw);
             JSONObject target = grant.getJSONObject("target");
             JSONObject resolver = grant.getJSONObject("resolver");
-            require(text(target, "profile").matches("E0(?:[1-6]|8)"), "unsupported paired target");
+            require(witness != null ? text(target,"profile").equals("E09") : text(target, "profile").matches("E0(?:[1-6]|8)"),
+                    "unsupported paired target");
             String namespace = text(grant, "namespace");
             String job = text(target, "job");
             String other = text(resolver, "job");
@@ -326,11 +401,13 @@ public final class InitialResolverBinding {
                 held.append('"').append(previous).append('"');
             }
             held.append(']');
-            String expected = "{\"authorityEpoch\":" + authorityEpoch + ",\"expiresAtUtcMs\":" + until +
+            String expected = "{\"authorityEpoch\":" + authorityEpoch +
+                    (witness != null ? ",\"creatorGateSha256\":\"" + hash(witness[0]) + "\"" : "") +
+                    ",\"expiresAtUtcMs\":" + until +
                     ",\"heldOutSha256\":" + held + ",\"hostSpkiPin\":\"" + host +
                     "\",\"maximumSourceBytes\":" + maximumSourceBytes + ",\"namespace\":\"" + namespace +
                     "\",\"notBeforeUtcMs\":" + from + ",\"operatorSpkiPin\":\"" + operator +
-                    "\",\"resolver\":" + selection(resolver, true) + ",\"schema\":\"" + LOWERING +
+                    "\",\"resolver\":" + selection(resolver, true) + ",\"schema\":\"" + (witness != null ? CREATOR : LOWERING) +
                     "\",\"target\":" + selection(target, false) + "}";
             require(raw.equals(expected), "exact signed lowering scope required");
             live(from, until);
@@ -346,6 +423,9 @@ public final class InitialResolverBinding {
             System.loadLibrary("asterion_store");
             byte[] targetPath = targetRoot.getPath().getBytes(StandardCharsets.UTF_8);
             byte[] resolverPath = resolverRoot.getPath().getBytes(StandardCharsets.UTF_8);
+            if (witness != null)
+                return creator0(tr, tp, targetPath, targetMaximum, rr, rp, resolverPath, resolverMaximum,
+                        scope, hostDigest, operatorDigest, privatePack, verifiedLineage, verifiedPlan, witness);
             if (privatePack != null)
                 return lower0(tr, tp, targetPath, targetMaximum, rr, rp, resolverPath, resolverMaximum,
                         scope, hostDigest, operatorDigest, privatePack);
