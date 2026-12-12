@@ -708,7 +708,7 @@ final class NativeResultPane {
         final Button play=action("Play",()->toggle());
         final Button pickCoordinates=action("Inspect viewport pixel",()->selectFramePixel());
         final Button read=action("Read actual written work",()->readText());
-        final Button consumption=action("Knowledge used for this result",()->inspectConsumption(currentHandle,0));
+        final Button consumption=action("Knowledge used for this result",()->inspectConsumption(this.currentHandle,0));
         final Button correct=action("Correct selected image region",()->correctRegion());
         final Button enlarge=action("Enlarge from the retained original",()->enlargeRaster());
         final Button structure=action("Correct native feature",()->correctStructure());

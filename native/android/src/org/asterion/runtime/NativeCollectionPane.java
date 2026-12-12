@@ -9,6 +9,8 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -20,10 +22,10 @@ final class NativeCollectionPane implements Closeable {
     private final NativePackage file;
     private final ExecutorService worker;
     private final Consumer<Exception> failure;
-    private final Consumer<JSONObject> openFile;
+    private final BiConsumer<JSONObject,BooleanSupplier> openFile;
     private Panel current;
     private boolean closed;
-    NativeCollectionPane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> failure,Consumer<JSONObject> openFile){
+    NativeCollectionPane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> failure,BiConsumer<JSONObject,BooleanSupplier> openFile){
         this.view=view;this.file=file;this.worker=worker;this.failure=failure;this.openFile=openFile;
     }
     void show(JSONObject actual,boolean run){
@@ -238,7 +240,7 @@ final class NativeCollectionPane implements Closeable {
                             }catch(Exception error){postError(error);}}));
                         }
                         if("associated".equals(item.optString("status"))||"unchanged".equals(item.optString("status"))){
-                            Button inspect=button(entries,"Open "+identity);inspect.setOnClickListener(ignored->worker.execute(()->{try{JSONObject actual=request("inspectEntry",new JSONObject().put("identity",identity));view.post(()->{if(live())openFile.accept(actual.optJSONObject("targetFile"));});}catch(Exception error){postError(error);}}));
+                            Button inspect=button(entries,"Open "+identity);inspect.setOnClickListener(ignored->worker.execute(()->{try{JSONObject actual=request("inspectEntry",new JSONObject().put("identity",identity));view.post(()->{if(live())openFile.accept(actual.optJSONObject("targetFile"),this::live);});}catch(Exception error){postError(error);}}));
                         }
                     }
                     more.setVisibility(result.optBoolean("complete")?View.GONE:View.VISIBLE);more.setEnabled(true);
