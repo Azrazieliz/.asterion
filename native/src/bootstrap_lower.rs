@@ -16,8 +16,22 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "bootstrap_animation.rs"]
+mod animation;
+#[path = "bootstrap_finish.rs"]
+mod finish;
+#[path = "bootstrap_geometry.rs"]
+mod geometry;
+#[path = "bootstrap_image_genesis.rs"]
+mod image_genesis;
+#[path = "bootstrap_radiometric.rs"]
+mod radiometric;
+#[path = "bootstrap_recognition.rs"]
+mod recognition;
 #[path = "bootstrap_sound.rs"]
 mod sound;
+#[path = "bootstrap_voice.rs"]
+mod voice;
 
 /// Both views must be created while their authenticated, independently
 /// admitted journal leases are alive. Never accept a caller's manifest.
@@ -39,22 +53,88 @@ pub(super) fn compile_paired(
     b: &mut Budget<'_>,
     c: &AtomicBool,
 ) -> Result<Vec<u8>> {
-    if target.request["profile"] != "E05" {
-        return Err(
+    match target.request["profile"].as_str() {
+        Some("E01") => image_genesis::compile(
+            target,
+            resolver,
+            scope_sha256,
+            namespace,
+            epoch,
+            maximum,
+            sink,
+            b,
+            c,
+        ),
+        Some("E02") => radiometric::compile(
+            target,
+            resolver,
+            scope_sha256,
+            namespace,
+            epoch,
+            maximum,
+            sink,
+            b,
+            c,
+        ),
+        Some("E03") => geometry::compile(
+            target,
+            resolver,
+            scope_sha256,
+            namespace,
+            epoch,
+            maximum,
+            sink,
+            b,
+            c,
+        ),
+        Some("E04") => animation::compile(
+            target,
+            resolver,
+            scope_sha256,
+            namespace,
+            epoch,
+            maximum,
+            sink,
+            b,
+            c,
+        ),
+        Some("E05") => sound::compile(
+            target,
+            resolver,
+            scope_sha256,
+            namespace,
+            epoch,
+            maximum,
+            sink,
+            b,
+            c,
+        ),
+        Some("E06") => voice::compile(
+            target,
+            resolver,
+            scope_sha256,
+            namespace,
+            epoch,
+            maximum,
+            sink,
+            b,
+            c,
+        ),
+        Some("E08") => recognition::compile(
+            target,
+            resolver,
+            scope_sha256,
+            namespace,
+            epoch,
+            maximum,
+            sink,
+            b,
+            c,
+        ),
+        _ => Err(
             "E_INCOMPLETE: no complete paired producer admitted for this acquired profile".into(),
-        );
+        ),
     }
-    sound::compile(
-        target,
-        resolver,
-        scope_sha256,
-        namespace,
-        epoch,
-        maximum,
-        sink,
-        b,
-        c,
-    )
 }
 
 const MAX_PLAN: usize = 6 << 20;
@@ -263,17 +343,24 @@ fn selectors(request: &Value) -> Result<(u64, u64, u64)> {
 }
 
 pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
-    if request["profile"] == "E05" {
-        if request["proposal"]["architecture"]["source"]["ownedAssets"]
-            .get("initialSound")
-            .is_none()
-        {
-            return Ok(false);
+    let assets = &request["proposal"]["architecture"]["source"]["ownedAssets"];
+    match request["profile"].as_str() {
+        Some("E01") => image_genesis::source_bound(request, work, b),
+        Some("E02") => radiometric::source_bound(request, work, b),
+        Some("E03") => geometry::source_bound(request, work, b),
+        Some("E06") => voice::source_bound(request, work, b),
+        Some("E04") if assets.get("initialAnimation").is_some() => {
+            animation::observations(request, work, b)?;
+            Ok(true)
         }
-        sound::observations(request, work, b)?;
-        return Ok(true);
+        Some("E05") if assets.get("initialSound").is_some() => {
+            sound::observations(request, work, b)?;
+            Ok(true)
+        }
+        Some("E07") => Ok(selectors(request).is_ok() && studies(request).is_ok()),
+        Some("E08") => recognition::source_bound(request, work, b),
+        _ => Ok(false),
     }
-    Ok(selectors(request).is_ok() && studies(request).is_ok())
 }
 
 pub(super) fn tokenizer(

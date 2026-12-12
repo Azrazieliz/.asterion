@@ -186,7 +186,7 @@ public final class InitialResolverBindingSmoke {
         statement.put("signerSha256",target.row.getString("signerSha256"));
         statement.put("namespace",grant.getString("namespace")).put("operatorSpkiPin",grant.getString("operatorSpkiPin"));
         statement.put("planSha256",hash(plan)).put("preCreator",JSONObject.NULL).put("heldOutSha256",grant.getJSONArray("heldOutSha256"));
-        String[] names = {"K01","K02","K03","K04","K05","K06","K07","E01","E02","E03","E04","E05"};
+        String[] names = {"K01","K02","K03","K04","K05","K06","K07","E01","E02","E03","E04","E05","E06","E07"};
         int n = 6 + Integer.parseInt(target.row.getString("profile").substring(1));
         JSONArray chain = new JSONArray();
         for (int i=0;i<n;++i) {

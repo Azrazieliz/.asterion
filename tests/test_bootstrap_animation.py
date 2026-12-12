@@ -141,3 +141,38 @@ class AnimationBootstrapTest(TestCase):
                           {'construction': {'nodes': 3_000, 'label_tokens': 500_000}}):
             with self.assertRaises(OwnedFault):
                 animation_template(self.spec, {**self.profile, **overrides})
+
+    def test_selected_apng_annotation_scope_must_survive_reconstruction(self):
+        from pathlib import Path
+        import sys
+        from unittest.mock import patch
+        qa = str(Path(__file__).resolve().parents[1] / 'native' / 'qa')
+        with patch.object(sys, 'path', [qa, *sys.path]):
+            from initial_animation_genesis_smoke import digital
+            candidate, originals, samples = digital()
+        from hashlib import sha256
+        assets = candidate['architecture']['source']['ownedAssets']
+        bank = assets['initialAnimation']
+        entry, = bank['studies']
+        self.assertEqual(originals, [sha256(bytes.fromhex(entry['apng'])).hexdigest(),
+                                     sha256(entry['annotations'].encode()).hexdigest()])
+        self.assertEqual([x['evidence'] for x in samples], [originals[:1]] + [originals] * 6)
+        self.assertEqual(len(verify_animation_proposal(candidate, approval_binding=self.args['approval_binding'])), 11)
+        for attack in ('changed', 'alias', 'timing', 'sealed', 'no-boundary'):
+            modified = deepcopy(assets)
+            bank = modified['initialAnimation']
+            entry, = bank['studies']
+            if attack == 'changed':
+                entry['apng'] += '00'
+            elif attack == 'alias':
+                bank['studies'].append(deepcopy(entry))
+            elif attack == 'timing':
+                notes = json.loads(entry['annotations'])
+                notes['durations'][1]['numerator'] = 0
+                entry['annotations'] = canonical(notes).decode()
+            elif attack == 'sealed':
+                entry['heldOut'] = True
+            else:
+                bank['declaredBoundaries'] = []
+            with self.subTest(attack=attack), self.assertRaises(OwnedFault):
+                animation_proposal(self.spec, self.profile, modified, **self.args)

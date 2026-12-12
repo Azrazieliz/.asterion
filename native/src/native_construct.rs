@@ -12,6 +12,7 @@ use sha2::{Digest as HashDigest,Sha256};
 use ed25519_dalek::SigningKey;
 use std::cell::RefCell;
 #[path="native_construct_budget.rs"]mod accounting;
+#[path="native_construct_pack.rs"]mod private_pack;
 
 // A signed K01 observation can predate its first clinical pair. This
 // is a private review boundary, never admission of the missing role.
@@ -245,6 +246,7 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
     budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(resident).filter(|n|*n>=1<<20)
         .ok_or("E_RESOURCE_EXHAUSTED: construction retained parent")?;
     let memory=budget.limits.memory_bytes;let limits=crate::native_storage::limits(memory)?;
+    let mut pack=private_pack::Pack::open(q.get("sourcePack"),budget)?;
     // A create is staged in the destination directory and is exposed by a
     // create-only hard link only after its complete commit is durable.
     let staging=if expected.is_none(){
@@ -274,9 +276,12 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                 return Err("E_PERMISSION: caller cannot forge container indexes or manifests".into());
             }
             writer.budget.get_mut().branch()?;
-            let data=source_chunk(descriptor,limits,writer.budget.get_mut())?;let digest=writer.put(chunk_kind,&data)?;
+            let data=if let Some(source)=&mut pack{source.read(descriptor,limits,writer.budget.get_mut())?}
+                else{source_chunk(descriptor,limits,writer.budget.get_mut())?};
+            let digest=writer.put(chunk_kind,&data)?;
             if descriptor.get("expectedDigest").is_some_and(|v|v.as_str()!=Some(digest.to_string().as_str())){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
+        if let Some(source)=pack.take(){source.finish(writer.budget.get_mut())?;}
         if profile==Profile::Knowledge(7)&&existing.is_some(){
             let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object.to_string();
             let(_,root,_)=stored_record(&writer,&manifest,&object,memory)?;

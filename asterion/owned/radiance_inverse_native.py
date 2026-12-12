@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 from .contracts import OwnedFault
-from .resolver import object_schema
+from .resolver_native import object_schema
 from .radiance_native import physical_schema
 from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require
 from .production_native import native_invocation,native_result,uuid_functions,value_functions,resource_functions,scoped_request,bounded_image_projection
@@ -131,7 +131,16 @@ def acquired_radiometric_calibration(assets,transport,evidence,item,budget):
         "independentAcceptance":"pending","canonicalWrite":False}
 
 def inverse_schema(profile,physical_limits,spectral_count):
-    p=inverse_profile(profile);physical=physical_schema(physical_limits,spectral_count)["properties"]
+    return inverse_proposal_schema(inverse_profile(profile),physical_limits,spectral_count)
+
+
+def inverse_proposal_schema(p,physical_limits,spectral_count):
+    """Value grammar only. Never assume transport or calibration for a proposal.
+
+    A fit still requires inverse_profile(), the acquired sensor policy,
+    immutable original observations and its independent held-out evidence.
+    """
+    physical=physical_schema(physical_limits,spectral_count)["properties"]
     scalar={"type":"number","maxDigits":24};positive={**scalar,"exclusiveMinimum":0}
     integer={"type":"integer","minimum":0,"maxDigits":20};path={"type":"string","minLength":1,"maxLength":p["maximumPathBytes"]}
     arr=lambda row,n,minimum=0:{"type":"array","items":row,"minItems":minimum,"maxItems":n}

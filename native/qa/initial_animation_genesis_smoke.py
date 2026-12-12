@@ -1,0 +1,359 @@
+"""Fresh E04 + E07 private JNI regression, using no owner content or durable keys.
+
+python3 native/qa/initial_animation_genesis_smoke.py <libasterion_store.so> <org.json.jar> [--verify] [--compact]
+The tiny moving mark and detached flow observations are synthetic probes only.
+This never publishes, assesses quality or claims a physical K06 witness.
+"""
+from hashlib import sha256
+from fractions import Fraction
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import zlib
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from initial_animation_smoke import field, fixture, selected, animation_proposal, flow_training_coordinates
+from initial_resolver_binding_smoke import materialize, selected as writing, writing_proposal, writing_samples
+from initial_sound_genesis_smoke import stage
+from asterion.owned.bootstrap_animation import verify_animation_proposal
+from asterion.owned.contracts import canonical
+from asterion.owned.tokenization import ByteTokenizer
+
+PNG = b'\x89PNG\r\n\x1a\n'
+
+
+def apng(frames, frequency):
+    def chunk(name, data):
+        return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+
+    t, h, w, c = frames.shape
+    assert c == 4 and len(frequency) == t
+    raw = PNG + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
+    raw += chunk(b'acTL', struct.pack('>II', t, 1))
+    seq = 0
+    for i, rgba in enumerate(frames):
+        raw += chunk(b'fcTL', struct.pack('>IIIIIHHBB', seq, w, h, 0, 0, 1, frequency[i], 0, 0))
+        seq += 1
+        data = zlib.compress(b''.join(b'\0' + row.tobytes() for row in rgba))
+        raw += chunk(b'IDAT' if not i else b'fdAT', data if not i else struct.pack('>I', seq) + data)
+        seq += int(i != 0)
+    return raw + chunk(b'IEND', b'')
+
+
+def inspect_apng(raw, frames, frequency):
+    """Independently unpack every exact clock, byte, sequence number and CRC."""
+    t, h, w, c = frames.shape
+    assert c == 4 and raw.startswith(PNG) and t == len(frequency)
+    pos = 8
+    seq = i = 0
+    tags = []
+    while pos < len(raw):
+        assert len(raw) - pos >= 12
+        n = int.from_bytes(raw[pos:pos+4], 'big')
+        assert n <= len(raw) - pos - 12
+        tag, body = raw[pos+4:pos+8], raw[pos+8:pos+8+n]
+        pos += 12 + n
+        assert zlib.crc32(tag + body) == int.from_bytes(raw[pos-4:pos], 'big')
+        tags.append(tag)
+        if tag == b'IHDR':
+            assert tags == [b'IHDR']
+            assert struct.unpack('>IIBBBBB', body) == (w, h, 8, 6, 0, 0, 0)
+        elif tag == b'sRGB':
+            assert tags == [b'IHDR', b'sRGB'] and body == b'\x00'
+        elif tag == b'acTL':
+            assert tags[:-1] in ([b'IHDR'], [b'IHDR', b'sRGB'])
+            assert struct.unpack('>II', body) == (t, 1)
+        elif tag == b'fcTL':
+            assert i < t and tags[-2] == (b'acTL' if not i else b'IDAT' if i == 1 else b'fdAT')
+            assert struct.unpack('>IIIIIHHBB', body) == (seq, w, h, 0, 0, 1, frequency[i], 0, 0)
+            seq += 1
+        elif tag in (b'IDAT', b'fdAT'):
+            assert tags[-2] == b'fcTL' and (tag == b'IDAT') == (i == 0)
+            if i:
+                assert int.from_bytes(body[:4], 'big') == seq
+                seq += 1
+                body = body[4:]
+            expected = b''.join(b'\0' + row.tobytes() for row in frames[i])
+            decoder = zlib.decompressobj()
+            assert decoder.decompress(body, len(expected) + 1) == expected
+            assert decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail
+            i += 1
+        else:
+            assert tag == b'IEND' and not body and i == t and pos == len(raw)
+    assert pos == len(raw) and tags[0] == b'IHDR' and tags[-1] == b'IEND'
+    assert i == t == tags.count(b'fcTL') and tags.count(b'acTL') == 1
+
+
+def digital():
+    spec, profile, assets, args = selected()
+    request = fixture(raw_clip=True)
+    rows = request['samples']
+    stages = request['proposal']['acquisition']['stages']
+    examples = {s['entry']: row['fields'] for s, row in zip(stages, rows, strict=True)}
+    media = examples['temporal-codec']['media']
+    rgba = np.asarray(media['values']).reshape(media['shape'])[0].transpose(1, 2, 3, 0)
+    rgba = np.rint((rgba + 1.) * 127.5).astype('u1')
+    rates = [60, 30, 60, 24]
+    clip = apng(rgba, rates)
+    inspect_apng(clip, rgba, rates)
+    samples = (rgba.transpose(3, 0, 1, 2)[None] / 127.5 - 1.).astype('<f4')
+    examples['temporal-codec']['media'] = field(samples)
+    for name in ('native-conditioning', 'artwork-correspondence', 'edit-localization'):
+        examples[name]['media' if name == 'artwork-correspondence' else 'image'] = field(samples[:, :, 0])
+    # Detached numerical coordinates only; never used as production latents.
+    latent = samples[:, :2].reshape(1, 2, 2, 2, 2, 2, 2, 2).mean(axis=(3, 5, 7))
+    for seed, name in enumerate(('temporal-flow', 'native-conditioning'), 1):
+        noise = np.random.default_rng(seed).standard_normal(latent.shape).astype('<f4')
+        state, target = flow_training_coordinates(latent, noise, np.float32(.35))
+        examples[name].update(state=field(state), target_velocity=field(target))
+    plans = {k: ByteTokenizer().decode(examples[k]['tokens']['values'])
+             for k in ('spatial-motion', 'spatial-construction', 'artwork-correspondence')}
+    digest = sha256(clip).hexdigest()
+    notes = canonical(dict(schema='asterion.digital-animation-study/1', clipSha256=digest, instruction='move',
+        durations=[dict(numerator=1, denominator=x) for x in rates], plays=1, plans=plans,
+        construction={k: examples['native-conditioning'][k] for k in ('fields', 'labels', 'adjacency', 'valid')},
+        correction={k: examples['edit-localization'][k] for k in ('editable', 'editable_valid')}))
+    originals = [digest, sha256(notes).hexdigest()]
+    for s, row in zip(stages, rows, strict=True):
+        row['evidence'] = [digest] if s['entry'] == 'temporal-codec' else originals
+    assets['initialAnimation'] = dict(studies=[dict(apng=clip.hex(), annotations=notes.decode())],
+        declaredBoundaries=['Neutral digital clip regression; no owner data, motion qualification or quality claim.'])
+    proposal = animation_proposal(spec, profile, assets, **args)
+    verify_animation_proposal(proposal, approval_binding=args['approval_binding'])
+    return proposal, originals, rows
+
+
+def prepare(root):
+    target = materialize(root, 'E04', *digital())
+    spec, args, assets, originals, examples = writing()
+    proposal = writing_proposal(spec, assets, **args)
+    pages = writing_samples(proposal, originals, examples, approval_binding=args['approval_binding'])
+    resolver = materialize(root, 'E07', proposal, [sha256(v).hexdigest() for v in originals.values()], pages)
+    return target, resolver
+
+
+def confirm(target, resolver, plan_bytes, packed):
+    from asterion.owned.package import native_dispatch_body
+    from asterion.owned.resolver_native import normalize_catalog, request_program
+    plan = json.loads(plan_bytes)
+    left, right = (json.loads((job.parent / 'request.json').read_bytes()) for job in (target, resolver))
+    source = left['proposal']['architecture']['source']
+    heads = verify_animation_proposal(left['proposal'], approval_binding=source['approvalBinding'])
+    assert plan['profile'] == 'E04' and plan['namespace'] not in {left['job'], right['job']}
+    blocks = {}
+    pos = 0
+    for span in plan['chunks']:
+        assert span['kind'] == 6 and span['offset'] == pos
+        raw = packed[pos:pos + span['length']]
+        assert len(raw) == span['length'] and sha256(raw).hexdigest() == span['expectedSha256']
+        domain = b'chunk/v1/' + (6).to_bytes(2, 'little')
+        digest = sha256(b'ASTERION\0SHA256\0' + len(domain).to_bytes(8, 'little') + domain +
+                        len(raw).to_bytes(8, 'little') + raw).hexdigest()
+        assert digest == span['expectedDigest']
+        blocks[digest] = raw
+        pos += len(raw)
+    assert pos == len(packed) and set(plan['ownedRoots']) == set(blocks)
+    study, = source['ownedAssets']['initialAnimation']['studies']
+    original = [bytes.fromhex(study['apng']), study['annotations'].encode()]
+    assert {blocks[k] for k in plan['evidenceRoots']} == set(original)
+    records = plan['records']
+    objects = records['objects']
+    profile = objects[plan['exports']['asterion.profile']['object']]['payload']
+    routes = profile['operations']
+    bound = profile['data']['initialOwnedAcquisition']
+    prefix = 'owned/' + source['animationProfile']['id'] + '/'
+    assert bound['primaryOperations'] == sorted(heads) and bound['qualityAccepted'] is False
+    assert len(heads) == 11 and 'produce/document' not in routes
+    assert bound['requestResolver']['job'] == right['job'] and 'asterion.request.decode' not in plan['exports']
+    assert bound['requestResolver']['modelRevision'] != bound['modelRevision']
+    catalog, = (i for i, row in objects.items() if row['type'] == 'owned:request-catalog')
+    stored = objects[catalog]['payload']
+    assert normalize_catalog(stored, plan['namespace'], records) == stored
+    decoder = routes['asterion.request.decode']
+    assert set(routes) == set(heads) | {prefix + 'export', 'produce/animation', 'asterion.request.decode',
+                                         'asterion.request.resolve', 'asterion.acquire.parameters'}
+
+    def check_graph(graph, expected, body, directory):
+        assert dict(graph, parameters=expected['parameters']) == expected
+        assert set(graph['parameters']) == set(expected['parameters'])
+        for wire, desc in graph['parameters'].items():
+            ideal = expected['parameters'][wire]
+            assert ideal['shape'] == desc['shape'] and desc['owned_name'] == ideal['owned_name']
+            assert body['parameterAcquisition'][desc['owned_name']]['updates'] > 0
+            raw = b''.join(blocks[c['chunk']] for c in desc['chunks'])
+            assert sha256(raw).hexdigest() == desc['sha256'] and len(raw) == desc['bytes']
+            for row in desc['chunks']:
+                piece = blocks[row['chunk']]
+                assert piece == (directory / ('acquisition-span-' + sha256(piece).hexdigest())).read_bytes()
+
+    for name, mid in routes.items():
+        body = records['mechanisms'][mid]['payload']
+        program = objects[body['program']]['payload']
+        if name in heads:
+            assert body['nativeModelRevision'] == bound['modelRevision']
+            suffix = name[len(prefix):]
+            kernel = {'context': 'sequence.encode', 'flow': 'tensor.flow',
+                      'flow-source': 'tensor.flow'}.get(suffix, 'tensor.program')
+            nested = {'sequence.encode': 'encoder', 'tensor.flow': 'field'}.get(kernel)
+            check_graph(program[nested] if nested else program, heads[name], body, target)
+        elif name == 'asterion.request.decode':
+            assert body['nativeModelRevision'] == bound['requestResolver']['modelRevision']
+            kernel = 'sequence.decode'
+            for key, entry in [('encoder', 'request-encoder'), ('forward', 'request-decoder')]:
+                check_graph(program[key], right['proposal']['architecture']['programs'][entry], body, resolver)
+        elif name == 'asterion.request.resolve':
+            kernel = 'native.program'
+            assert request_program(plan['namespace'], catalog, decoder) == program
+        elif name == 'asterion.acquire.parameters':
+            kernel = 'tensor.acquire'
+            assert len(program['graphs']) == 13 and body['acquisitionGrantRequired']
+        elif name == 'produce/animation':
+            kernel = 'native.program'
+            assert body['mode'] == 'creative' and plan['exports'][name]['object'] == mid
+        else:
+            assert name == prefix + 'export' and program['format'] == 'apng'
+            kernel = 'media.encode'
+        wasm = native_dispatch_body(body['program'], max_input_bytes=4 << 20, kernel=kernel)
+        assert sha256(wasm).hexdigest() == body['bodySha256'] and blocks[body['body']['chunk']] == wasm
+    covered = []
+    for item in profile['content']['executable.mechanisms']:
+        entry = objects[item]['payload']
+        covered.extend(entry['mechanism'])
+        assert entry['evidence'] == [sha256(raw).hexdigest() for raw in original]
+        for demo, raw in zip(entry['demonstrations'], original, strict=True):
+            artifact = objects[demo['object']]['payload']
+            resource = objects[artifact['resource']]['payload']
+            assert blocks[resource['chunks'][0]['chunk']] == raw
+    assert sorted(covered) == sorted(routes[name] for name in heads)
+    print('PASS 11 E04 graphs, 2 E07 resolver graphs, dispatch and exact APNG + original annotations')
+    return plan
+
+
+def exercise(handle, request, spans, plan, limits, revision):
+    from asterion.store import Fault
+    prefix = 'owned/' + request['proposal']['architecture']['source']['animationProfile']['id'] + '/'
+    visited = set()
+
+    def invoke(name, **args):
+        operation = name if name == 'produce/animation' else prefix + name
+        reply = handle.request(dict(method='nativeInvoke', operation=operation, inputs=args,
+                                    budget=limits, revision=revision, seed=[0] * 32))
+        assert not reply['acquisitionGranted'] and reply['receipt']['calls']
+        assert reply['mechanism'] == plan['exports'][operation]['object'] and reply['revision'] == revision
+        result = reply['result']
+        if name == 'produce/animation':
+            return result
+        visited.add(name)
+        outputs = result if name == 'context' else result['outputs']
+        for field in outputs.values():
+            if isinstance(field, dict) and 'values' in field:
+                assert len(field['values']) == math.prod(field['shape']) and all(map(math.isfinite, field['values']))
+        return outputs
+
+    def page(component):
+        stages = request['proposal']['acquisition']['stages']
+        i, = (i for i, stage in enumerate(stages) if stage['entry'] == component)
+        row, = (s for s in request['samples'] if s['stage'] == f'stage-{i}')
+        data = (spans / ('sample-' + row['sampleSha256'] + '.json')).read_bytes()
+        assert len(data) == row['sampleBytes'] and sha256(data).hexdigest() == row['sampleSha256']
+        sample = json.loads(data)
+        assert sample['stage'] == row['stage'] and sample['evidence'] == row['evidence']
+        return sample['fields']
+
+    def join(left, right, shape):
+        return dict(shape=shape, values=left['values'] + right['values'])
+
+    context = invoke('context', text='turn')
+    journal = page('native-conditioning')
+    typed = invoke('native-construction', **{k: journal[k] for k in ('fields', 'labels', 'adjacency', 'valid')})
+    native = join(context['context'], typed['context'], [1, 10, 4])
+    mask = join(context['mask'], typed['mask'], [1, 1, 1, 10])
+    source = invoke('source-encode', media=journal['image'])['latent']
+    args = dict(native=native, native_mask=mask, time=dict(shape=[1], values=[0]), state=journal['state'])
+    latent = invoke('flow', **args)['state']
+    conditioned = invoke('flow-source', source=source, **args)['state']
+    assert latent['shape'] == conditioned['shape'] == [1, 2, 2, 2, 2] and latent['values'] != conditioned['values']
+    assert invoke('decode', latent=conditioned)['media']['shape'] == [1, 4, 4, 4, 4]
+    edit = invoke('edit-localization', image=journal['image'], native=native, native_mask=mask)
+    np.testing.assert_allclose(edit['probability']['values'], 1. / (1. + np.exp(-np.asarray(edit['logits']['values']))),
+                               rtol=2e-6, atol=1e-7)
+    art = invoke('artwork-source', media=journal['image'])['context']
+    for role, name in [('spatial-motion', 'spatial-motion'), ('spatial-construction', 'spatial-scene'),
+                       ('artwork-correspondence', 'artwork-correspondence')]:
+        ctx, pad = native, mask
+        if name == 'artwork-correspondence':
+            ctx, pad = join(native, art, [1, 14, 4]), join(mask, dict(values=[1]*4), [1, 1, 1, 14])
+        logits = invoke(name, native=ctx, native_mask=pad, tokens=page(role)['tokens'])['logits']
+        assert logits['shape'] == [1, 24, 264] and min(logits['values']) < max(logits['values'])
+    assert len(visited) == 11
+
+    def render(**overrides):
+        args = dict(instruction='turn', frameRate=60, seed='e04-neutral', revision=revision)
+        return invoke('produce/animation', **dict(args, **overrides))
+
+    first = render()
+    assert first['state'] == 'unaccepted-candidate' and first == render()
+    state, = (row['payload'] for row in first['objects'] if row['id'] == first['construction'])
+    assert state['source_revision'] == revision and state['empiricalAcceptance'] == 'pending'
+    assert state['rawFrames'] == invoke('decode', latent=state['latent'])['media']
+    changed = render(instruction='slide')
+    other, = (row['payload'] for row in changed['objects'] if row['id'] == changed['construction'])
+    assert other['latent'] != state['latent']
+    frames = np.asarray(state['rawFrames']['values']).reshape(4, 4, 4, 4).transpose(1, 2, 3, 0)
+    rgba = np.rint((frames.clip(-1, 1) + 1.) * 127.5).astype('u1')
+    for reply, rate in ((first, 60), (render(frameRate=24), 24)):
+        saved, = (row['payload'] for row in reply['objects'] if row['id'] == reply['construction'])
+        assert saved['latent'] == state['latent'] and saved['rawFrames'] == state['rawFrames']
+        assert saved['durations'] == [dict(numerator=1, denominator=rate)] * 4
+        proof = saved['exportObservation']
+        duration = Fraction(4, rate)
+        assert proof['duration'] == dict(numerator=duration.numerator, denominator=duration.denominator)
+        assert proof['decodedFrames'] == 4 and proof['extent'] == [4, 4]
+        assert proof['decodedOrderedRgba'] == 'exact' and proof['decodedOrderedTiming'] == 'exact-rational'
+        assert proof['loopCountChecked'] is True and proof['decodedPlayCount'] == 1
+        assert proof['artisticAcceptance'] is False
+        data, = reply['artifacts']
+        raw = bytes(data['bytes']['nativeBytes'])
+        assert data['mime'] == 'image/apng' and sha256(raw).hexdigest() == data['sha256']
+        inspect_apng(raw, rgba, [rate]*4)
+    for invalid in [dict(instruction=''), dict(frameRate=0), dict(frameRate=65536), dict(instruction='far too long')]:
+        try:
+            render(**invalid)
+        except Fault as error:
+            assert 'E_PREDICATE' in str(error) or 'E_BUDGET' in str(error), error
+        else:
+            raise AssertionError('Invalid brief or clock was accepted')
+    print('PASS 11 signed E04 invocations, exact APNG clocks and pixels, replay, conditioning and invalid controls')
+
+
+if __name__ == '__main__':
+    from asterion.native_host import NativeLibrary
+    options = set(sys.argv[3:])
+    if len(sys.argv) < 3 or options - {'--verify', '--compact'} or len(options) != len(sys.argv[3:]) or not __debug__:
+        raise SystemExit('Pass the shared library and host org.json jar [--verify] [--compact]; assertions required')
+    binary, jar = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
+    if binary.name != 'libasterion_store.so':
+        raise SystemExit('Use the same Linux libasterion_store.so for JNI and native readback')
+    action = '--synthetic-verify' if '--verify' in options else '--synthetic-lower'
+    src = HERE.parent / 'android/src/org/asterion/runtime'
+    with TemporaryDirectory(prefix='private-animation-') as name:
+        root = Path(name).resolve()
+        target, resolver = prepare(root)
+        output = root / 'output'
+        output.mkdir()
+        subprocess.run(['java', '-m', 'jdk.compiler/com.sun.tools.javac.Main', '-source', '8', '-target', '8',
+                        '-cp', str(jar), '-d', str(root), str(src / 'InitialAcquisition.java'),
+                        str(src / 'InitialResolverBinding.java'), str(HERE / 'InitialResolverBindingSmoke.java')], check=True)
+        subprocess.run(['java', '-Xmx220m', '-Djava.library.path=' + str(binary.parent), '-cp',
+                        os.pathsep.join([str(root), str(jar)]), 'InitialResolverBindingSmoke', action,
+                        str(target), str(resolver), str(output), 'E04'], check=True)
+        stage(NativeLibrary(binary), target, resolver, output, confirm=confirm, exercise=exercise, heads=11,
+              compact='--compact' in options)

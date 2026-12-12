@@ -245,7 +245,7 @@ def exercise(handle, request, spans, plan, limits, revision):
     print('PASS nine signed E05 invocations, exact 24-bit WAV, replay, changed score and rejected invalid inputs')
 
 
-def stage(library, target, resolver, output, *, confirm=confirm, exercise=exercise, heads=9):
+def stage(library, target, resolver, output, *, confirm=confirm, exercise=exercise, heads=9, compact=False, session_jar=None):
     """Private host test only. Profiles supply independent graph and invocation probes.
 
     Keep authority, reopening, signed-closure checks and nonpublication identical
@@ -274,8 +274,11 @@ def stage(library, target, resolver, output, *, confirm=confirm, exercise=exerci
         assert all(row[k] == v for k, v in scope[side].items()) and row['productionSourceBound']
         assert not any(row[k] for k in ('accepted', 'qualityVerified', 'packageCreated', 'canonicalWrite'))
         assert all(entry[k] == row[k] for k in ('selectorDigest', 'modelRevision', 'checkpointSha256', 'requestSha256'))
-    for chunk in plan['chunks']:
-        chunk['path'] = str(pack)
+    if compact:
+        plan['sourcePack'] = {'path': str(pack), 'bytes': pack.stat().st_size}
+    else:
+        for chunk in plan['chunks']:
+            chunk['path'] = str(pack)
     owner = Ed25519PrivateKey.generate()
     public = owner.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
     trust = dict(trustedKeys={plan['namespace']: [public]}, revokedKeys=[], minimumEpochs={})
@@ -290,7 +293,13 @@ def stage(library, target, resolver, output, *, confirm=confirm, exercise=exerci
     with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as f:
         f.write(owner.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))
     try:
-        signed = library.stage_candidate(plan)
+        if session_jar is None:
+            signed = library.stage_candidate(plan)
+        else:
+            # Explicit, separately signed private host. Never retry a failed
+            # standalone call or silently relax the host parser's defaults.
+            from initial_session_smoke import stage_in_host
+            signed = stage_in_host(library, plan, session_jar)
     finally:
         key.unlink()
     assert signed['state'] == 'private_unpublished_candidate' and not signed['published']
@@ -313,10 +322,11 @@ if __name__ == '__main__':
     from tempfile import TemporaryDirectory
     from asterion.native_host import NativeLibrary
 
-    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ['--verify']) or not __debug__:
-        raise SystemExit('Pass the compiled shared library and host org.json jar [--verify]; assertions required')
+    options = set(sys.argv[3:])
+    if len(sys.argv) < 3 or options - {'--verify', '--compact'} or len(options) != len(sys.argv[3:]) or not __debug__:
+        raise SystemExit('Pass the compiled shared library and host org.json jar [--verify] [--compact]; assertions required')
     binary, jar = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
-    qa_action = '--synthetic-verify' if sys.argv[3:] else '--synthetic-lower'
+    qa_action = '--synthetic-verify' if '--verify' in options else '--synthetic-lower'
     if binary.name != 'libasterion_store.so':
         raise SystemExit('This host smoke targets the ordinary Linux JNI artifact')
     src = HERE.parent / 'android/src/org/asterion/runtime'
@@ -331,4 +341,4 @@ if __name__ == '__main__':
         subprocess.run(['java', '-Xmx220m', '-Djava.library.path=' + str(binary.parent), '-cp',
                         os.pathsep.join([str(root), str(jar)]), 'InitialResolverBindingSmoke', qa_action,
                         str(target), str(resolver), str(output)], check=True)
-        stage(NativeLibrary(binary), target, resolver, output)
+        stage(NativeLibrary(binary), target, resolver, output, compact='--compact' in options)

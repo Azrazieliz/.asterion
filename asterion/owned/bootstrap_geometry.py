@@ -309,6 +309,25 @@ def geometry_proposal(spec, resource_profile, owned_assets, *, approval_binding,
     ByteTokenizer(merges)
     arch = template['architecture']
     arch['source'].update(approvalBinding=approval_binding, ownedAssets=dict(tokenizer=dict(merges=deepcopy(merges))))
+    if 'initialGeometry' in owned_assets:
+        # Keep the actual, exact mesh text (including number spelling). The
+        # retained sample index pins its digest. Camera originals stay in the
+        # independently verified signed acquisition pages, never in this selector.
+        initial = owned_assets['initialGeometry']
+        _require(type(initial) is dict and set(initial) == {'mesh', 'declaredBoundaries'} and
+                 type(initial['mesh']) is str and 0 < len(initial['mesh'].encode()) <= 1 << 18 and
+                 type(initial['declaredBoundaries']) is list and 1 <= len(initial['declaredBoundaries']) <= 64 and
+                 all(type(v) is str and v.strip() and len(v.encode()) <= 2048 for v in initial['declaredBoundaries']),
+                 'Exact measured mesh and explicit private study limits required')
+        try:
+            mesh = json.loads(initial['mesh'])
+        except (ValueError, RecursionError) as error:
+            raise OwnedFault('invalid_geometry_bootstrap', 'Unreadable measured mesh') from error
+        _require(isinstance(mesh, dict) and set(mesh) == {'surface', 'triangles', 'parents'} and
+                 isinstance(mesh['surface'], dict) and set(mesh['surface']) == {*_CONTINUOUS, 'skin_weights'} and
+                 all(isinstance(v, list) and v for v in [mesh['triangles'], mesh['parents'], *mesh['surface'].values()]),
+                 'Incomplete measured geometry source')
+        arch['source']['ownedAssets']['initialGeometry'] = deepcopy(initial)
     for stage in template['stages']:
         sizes = _fields(arch['programs'][stage['entry']], stage)
         _require(sum(math.prod(s) for s in sizes.values()) * 4 <= maximum_sample_bytes,

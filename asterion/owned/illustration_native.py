@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from .contracts import OwnedFault
-from .resolver import object_schema
+from .resolver_native import object_schema
 from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj
 from ..knowledge_style import style_math,contour_functions,compile_contours
 from ..knowledge_scene import compile_solver
@@ -48,7 +48,11 @@ def drawing_profile(value):
 
 
 def drawing_schema(profile):
-    p=drawing_profile(profile)
+    return drawing_proposal_schema(drawing_profile(profile))
+
+
+def drawing_proposal_schema(p):
+    """Value grammar only; does not authorize or solve an anatomical study."""
     real={"type":"number","maxDigits":24};unit={**real,"minimum":0,"maximum":1}
     label={"type":"string","minLength":1,"maxLength":p["maximumLabelBytes"]}
     optional_label={"oneOf":[label,{"type":"null"}]}

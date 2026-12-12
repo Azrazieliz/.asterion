@@ -8,6 +8,8 @@ state is embedded in the unsigned topology. This is not a package writer.
 from __future__ import annotations
 
 from copy import deepcopy
+from hashlib import sha256
+import json
 import math
 import re
 
@@ -197,17 +199,64 @@ def animation_template(spec, resource_profile):
     return result
 
 
+def _digital_studies(policy, spec, profile, steps):
+    """Bound the selected original bank before the enclosing request is signed.
+
+    Each entry contains an unchanged lower-case hex APNG and its original
+    UTF-8 annotation string. The codec page has [clipSHA] as evidence; each
+    other page has [clipSHA, annotationSHA]. Native replay independently
+    decodes the APNG and checks its clock, exact signed-unit RGBA samples
+    (round once to f32), frame-zero conditioning, tokens and measured labels.
+    """
+    _require(type(policy) is dict and set(policy) == {'studies', 'declaredBoundaries'}
+             and spec.input_channels == 4 and type(policy['studies']) is list
+             and 1 <= len(policy['studies']) <= min(8, steps // 7)
+             and type(policy['declaredBoundaries']) is list and 1 <= len(policy['declaredBoundaries']) <= 64
+             and all(type(t) is str and t.strip() and len(t.encode()) <= 2048 for t in policy['declaredBoundaries']),
+             'Select only reached digital RGBA studies and state their limitations')
+    ids = set()
+    for study in policy['studies']:
+        _require(type(study) is dict and set(study) == {'apng', 'annotations'}
+                 and type(study['apng']) is str and len(study['apng']) <= 1 << 20
+                 and study['apng'].startswith('89504e470d0a1a0a') and len(study['apng']) % 2 == 0
+                 and re.fullmatch('[a-f0-9]+', study['apng']) and type(study['annotations']) is str
+                 and 0 < len(study['annotations'].encode()) <= 1 << 20, 'Expected an intact APNG and annotated source')
+        clip = sha256(bytes.fromhex(study['apng'])).hexdigest()
+        notes = sha256(study['annotations'].encode()).hexdigest()
+        _require(clip not in ids and notes not in ids and clip != notes, 'Duplicate digital study source')
+        ids.update((clip, notes))
+        try:
+            row = json.loads(study['annotations'])
+        except (ValueError, RecursionError) as error:
+            raise OwnedFault('invalid_animation_bootstrap', 'Unreadable digital annotation document') from error
+        _require(type(row) is dict and set(row) == {'schema', 'clipSha256', 'durations', 'plays',
+                 'instruction', 'plans', 'construction', 'correction'}
+                 and row['schema'] == 'asterion.digital-animation-study/1' and row['clipSha256'] == clip
+                 and type(row['instruction']) is str and row['instruction'].strip()
+                 and type(row['plays']) is int and 0 <= row['plays'] < 2**32
+                 and type(row['durations']) is list and len(row['durations']) == profile['extent'][0]
+                 and all(type(t) is dict and set(t) == {'numerator', 'denominator'}
+                         and all(type(v) is int and v > 0 for v in t.values()) for t in row['durations'])
+                 and type(row['plans']) is dict and set(row['plans']) == {x[0] for x in _PLANNERS}
+                 and all(type(t) is str and t.strip() for t in row['plans'].values())
+                 and type(row['construction']) is dict and set(row['construction']) == set(_TYPED)
+                 and type(row['correction']) is dict and set(row['correction']) == {'editable', 'editable_valid'},
+                 'Digital annotations do not match the animation, clock, plans and correction')
+    return deepcopy(policy)
+
+
 def animation_proposal(spec, resource_profile, owned_assets, *, approval_binding, steps, seed,
                        checkpoint_every, learning_rate, weight_decay=.01, gradient_clip=1.,
                        maximum_sample_bytes=1 << 20):
-    """Select the V2 schedule, not the original bank, grant, or any study.
+    """Select the V2 schedule and, optionally, explicit digital originals.
 
     A V2 temporal-codec page can carry only the signed media clip. Native
     intake derives all adjacent targets from that exact grid; any separately
     supplied targets must be complete and agree. Flow rows require detached
     flow_training_coordinates at the codec's full
     NCTHW latent extent. Edit supervision has its own measured validity mask.
-    Independent truth and study material do not enter this training projection.
+    Independent truth never enters this projection. No initialAnimation bank
+    means a study journal only, not a production-bound E04 input.
     """
     _require(type(approval_binding) is str and re.fullmatch('[a-f0-9]{64}', approval_binding)
              and approval_binding != '0' * 64, 'Independent approval binding required')
@@ -235,6 +284,9 @@ def animation_proposal(spec, resource_profile, owned_assets, *, approval_binding
     ByteTokenizer(merges)
     arch = template['architecture']
     arch['source'].update(approvalBinding=approval_binding, ownedAssets=dict(tokenizer=dict(merges=deepcopy(merges))))
+    if 'initialAnimation' in owned_assets:
+        arch['source']['ownedAssets']['initialAnimation'] = _digital_studies(
+            owned_assets['initialAnimation'], spec, resource_profile, steps)
     for stage in template['stages']:
         graph = arch['programs'][stage['entry']]
         sizes = {k: math.prod(d['shape']) for k, d in graph['inputs'].items()}

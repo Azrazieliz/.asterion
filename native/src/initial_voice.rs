@@ -12,6 +12,12 @@ fn recording(request: &Value) -> bool {
         && request["proposal"]["architecture"]["source"]["purpose"] == "initial-owned-acquisition"
 }
 
+fn retained(request: &Value) -> bool {
+    request["proposal"]["architecture"]["source"]["ownedAssets"]
+        .get("initialVoice")
+        .is_some()
+}
+
 fn measured(corpus: &str) -> bool {
     matches!(
         corpus,
@@ -303,7 +309,19 @@ pub(super) fn project(
     sample: &mut Value,
     b: &mut Budget<'_>,
 ) -> Result<()> {
-    if !recording(request) || !measured(corpus) {
+    if !recording(request) {
+        return Ok(());
+    }
+    if !measured(corpus) {
+        // Preserve unbound component studies as such. Once a retained
+        // first-edition source is selected, check the literal supervision
+        // before any optimizer step, not just during final lowering.
+        if retained(request) {
+            b.with_memory_cap(b.limits.memory_bytes, |b| {
+                super::voice_labels::verify(request, corpus, sample, b)?;
+                Ok(())
+            })?;
+        }
         return Ok(());
     }
     let fields = observe(request, corpus, sample, b)?;
@@ -334,7 +352,7 @@ pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_
         .parse::<usize>()?;
     let schedule = &request["proposal"]["acquisition"]["stages"];
     let corpus = operative::field(&schedule[index], "corpus")?;
-    if !measured(corpus) {
+    if !measured(corpus) && !retained(request) {
         return Ok(());
     }
     let available = b

@@ -183,8 +183,23 @@ fn protected(codec: &Value, typed: &Value, slot: &str, b: &mut Budget<'_>) -> Re
     Ok(())
 }
 
+// A projected selection must be able to encode even one nonempty brief
+// between BOS and EOS, and predict a structured token followed by EOS.
+// Do this before registry selection, not only while creating a candidate.
+fn production_windows(profile: &str, selected: &Value) -> Result<()> {
+    if selected.get("originalProjection").is_some()
+        && (positive(selected, "context_capacity")? < 3
+            || positive(selected, "token_capacity")? < 2
+            || (profile == "E02" && positive(&selected["inverse"], "tokenCapacity")? < 2))
+    {
+        return Err("E_MODEL: no room for a visual brief or complete proposal".into());
+    }
+    Ok(())
+}
+
 pub(super) fn profile(arch: &Value, m: &Model<'_>, b: &mut Budget<'_>) -> Result<()> {
     let selected = &arch["source"]["imageProfile"];
+    production_windows(m.profile, selected)?;
     let [h, w]: [u64; 2] = numbers(&selected["extent"])?
         .try_into()
         .map_err(|_| "E_MODEL: NCHW grid")?;
@@ -324,6 +339,30 @@ impl Graph<'_, '_> {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn projected_windows_fit_a_brief_and_complete_answer() -> Result<()> {
+        let minimum = json!({"originalProjection":"asterion.initial-image-originals/1",
+            "context_capacity":3,"token_capacity":2,"inverse":{"tokenCapacity":2}});
+        for role in ["E01", "E02"] {
+            production_windows(role, &minimum)?;
+            for (field, n) in [
+                ("context_capacity", 1),
+                ("context_capacity", 2),
+                ("token_capacity", 1),
+            ] {
+                let mut short = minimum.clone();
+                short[field] = json!(n);
+                assert!(production_windows(role, &short).is_err());
+                short.as_object_mut().unwrap().remove("originalProjection");
+                production_windows(role, &short)?;
+            }
+        }
+        let mut inverse = minimum;
+        inverse["inverse"]["tokenCapacity"] = json!(1);
+        assert!(production_windows("E02", &inverse).is_err());
+        Ok(())
+    }
 
     #[test]
     fn protected_loss_requires_a_separate_paired_target() -> Result<()> {

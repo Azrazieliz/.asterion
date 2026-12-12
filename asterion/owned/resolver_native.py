@@ -13,6 +13,10 @@ from copy import deepcopy
 from .contracts import OwnedFault
 
 
+def object_schema(fields):
+    return {"type": "object", "properties": fields, "required": sorted(fields), "additionalProperties": False}
+
+
 def const(value):
     return {"op": "const", "value": value}
 

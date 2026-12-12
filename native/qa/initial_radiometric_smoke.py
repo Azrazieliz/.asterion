@@ -33,7 +33,7 @@ def chart():
                  environmentRadiance=[.02, .04, .06], pointLights=[])
     camera = dict(lengthUnit='m', projection='thin-lens', position=[0, 0, 1], target=[0, 0, 0], up=[0, 1, 0],
                   focalLength=.01, sensorWidth=.02, sensorHeight=.02, focusDistance=1, apertureRadius=0,
-                  principalPoint=[0, 0], radialDistortion=[0, 0, 0], tangentialDistortion=[0, 0],
+                  principalPoint=[.5, .5], radialDistortion=[0, 0, 0], tangentialDistortion=[0, 0],
                   inverseDistortionTolerance=1e-8, inverseDistortionIterations=4, containingMedia=[])
     physical = dict(scene=scene, camera=camera, uncertainty=0, evidence=[], unobserved=[])
     inverse = dict(native=dict(scene=scene, cameras=[camera, camera], exposures=[1, 1.5], unobserved=[]),
@@ -49,7 +49,8 @@ def observation(document, exposure):
     # Chief-ray centers in world coordinates. For the chart vertices, the two
     # sloping edges meet y=1 at x=0 and the bottom edge lies at y=-1.
     y, x = np.indices((4, 4))
-    x, y = ((x + .5) / 4 - .5) * scale, (.5 - (y + .5) / 4) * scale
+    cx, cy = camera['principalPoint']
+    x, y = ((x + .5) / 4 - cx) * scale, (cy - (y + .5) / 4) * scale
     active = (y >= -1) & (2 * np.abs(x) <= 1 - y)
     radiance = np.where(active[..., None], scene['materials'][0]['emissionRadiance'], scene['environmentRadiance'])
     codes = np.rint(255 * exposure * radiance).astype('uint8')
@@ -81,7 +82,8 @@ def fixture(*, projected=True):
                         latent_channels=2, context_width=4, vocabulary=tokenizer.vocabulary, window=4, memory_slots=2)
     profile = dict(id='neutral', extent=[4, 4], context_capacity=8, token_capacity=capacities[0],
                    construction=dict(nodes=2, label_tokens=4), steps=2, maximum_steps=4,
-                   physical=dict(inverse=dict(maximumViews=3, tokenCapacity=capacities[1])))
+                   physical=dict(spectralCount=len(physical['scene']['environmentRadiance']),
+                                 inverse=dict(maximumViews=3, tokenCapacity=capacities[1])))
     assets = dict(tokenizer=dict(merges=tokenizer.merges))
     if projected:
         assets['initialImages'] = originals

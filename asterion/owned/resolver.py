@@ -14,12 +14,9 @@ import unicodedata
 import torch
 
 from .contracts import OwnedFault, canonical, digest
+from .resolver_native import object_schema
 from .structured import DecodePolicy, decode_values, validate
 from .tokenization import ByteTokenizer
-
-
-def object_schema(fields):
-    return {"type": "object", "properties": fields, "required": sorted(fields), "additionalProperties": False}
 
 
 def selected_native_catalog(context, catalog, native_query, budget):

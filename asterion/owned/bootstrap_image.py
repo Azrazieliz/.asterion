@@ -236,10 +236,41 @@ def _template(spec, resource_profile, expected):
     table = parameters(source['parameters'])
     selected = {k: deepcopy(resource_profile[k]) for k in
                 ('id', 'extent', 'context_capacity', 'token_capacity', 'steps', 'maximum_steps')}
+    # A stand-alone curve command has no parent variable or joint table.
+    # A complete analytic document must carry the selected coordinate frame;
+    # neither branch infers one from artwork or enables clinical release.
+    if expected == 'E01' and ('drawingFrame' in resource_profile or 'drawing' in resource_profile):
+        frame = resource_profile.get('drawingFrame')
+        if 'drawing' in resource_profile:
+            drawing = resource_profile['drawing']
+            _require(type(drawing) is dict and ('drawingFrame' not in resource_profile or drawing.get('frame') == frame),
+                     'The selected drawing and acquisition frames disagree')
+            frame = drawing.get('frame')
+        _require(type(frame) is str and frame.strip() and len(frame.encode()) <= 256, 'A drawing frame is required')
+        selected['drawingFrame'] = frame
     selected['adjacentDifferences'] = 'asterion.nchw-adjacent-differences/1'
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
     if expected == 'E02':
         selected['inverse'] = dict(maximumViews=shapes['reference_valid'][1], tokenCapacity=shapes['inverse_tokens'][1])
+        # A camera's output-channel count does not determine the spectral
+        # extent of the source scene. Preserve the explicitly selected band
+        # count for both native proposal grammars. Older topology-only
+        # studies stay readable without pretending they supply this fact.
+        physical = resource_profile.get('physical', resource_profile)
+        if 'spectralCount' in physical or 'transport' in physical:
+            count = physical.get('spectralCount')
+            if 'transport' in physical:
+                transport = physical['transport']
+                wavelengths = transport.get('wavelengthsNm') if type(transport) is dict else None
+                _require(type(wavelengths) in (tuple, list) and 0 < len(wavelengths) <= (1 << 17) and
+                         all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in wavelengths) and
+                         all(a < b for a, b in zip(wavelengths, wavelengths[1:])) and
+                         ('spectralCount' not in physical or type(count) is int and count == len(wavelengths)),
+                         'The physical wavelength selection and measured channel count must agree')
+                count = len(wavelengths)
+            _require(type(count) is int and 0 < count <= (1 << 17),
+                     'The signed physical spectrum must fit the bounded native 2x2x2 material grid')
+            selected['spectralCount'] = count
     lineage = dict(author='asterion-developed', purpose='initial-owned-acquisition', imageProfile=selected,
                    ownedArchitecture=spec.record(), acquisitionComponents=components,
                    parameterNames={k: k.removeprefix('parameter/') for k in table})
@@ -295,6 +326,13 @@ def _proposal(expected, spec, resource_profile, owned_assets, *, approval_bindin
     arch = template['architecture']
     arch['source'].update(approvalBinding=approval_binding, ownedAssets=dict(tokenizer=dict(merges=deepcopy(merges))))
     if 'initialImages' in owned_assets:
+        # A projected journal can become an operative file. Do not spend
+        # its signed schedule on a grid whose first brief or supervised
+        # answer cannot possibly fit. Numeric studies remain separate.
+        image = arch['source']['imageProfile']
+        _require(image['context_capacity'] >= 3 and image['token_capacity'] >= 2 and
+                 (expected != 'E02' or image['inverse']['tokenCapacity'] >= 2),
+                 'Projected image training needs BOS/brief/EOS and a structured token plus EOS')
         originals = owned_assets['initialImages']
         _require(type(originals) is dict and 0 < len(originals) <= 16 and
                  all(type(key) is str and re.fullmatch('[a-f0-9]{64}', key) and key != '0' * 64

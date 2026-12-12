@@ -39,9 +39,8 @@ def png(rgba):
             + chunk(b'IDAT', zlib.compress(data)) + chunk(b'IEND', b''))
 
 
-def fixture():
+def fixture(*, with_mesh=False):
     spec, profile, assets, args = selected()
-    proposal = geometry_proposal(spec, profile, assets, **args)
     length = profile['token_capacity']
     tokenizer = ByteTokenizer()
     # Independent labels at the three mesh vertices and two hinge pivots.
@@ -51,7 +50,13 @@ def fixture():
     surface = dict(coordinates=vertices, normals=[[0, 0, 1]] * 3, uv=[[0, 0], [1, 0], [0, 1]],
                    material=[material], skin_weights=[[1, 0], [0, 1], [.5, .5]],
                    joint=[[*p, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1] for p in joints])
-    mesh = sha256(canonical(dict(surface=surface, triangles=[[0, 1, 2]], parents=[None, 0]))).hexdigest()
+    measured_mesh = canonical(dict(surface=surface, triangles=[[0, 1, 2]], parents=[None, 0]))
+    mesh = sha256(measured_mesh).hexdigest()
+    if with_mesh:
+        assets['initialGeometry'] = dict(mesh=measured_mesh.decode(), declaredBoundaries=[
+            'Generated articulated triangle and synthetic camera; not scanned evidence.',
+            'Single surface window and detached latent test. Not artistic, rig or motion acceptance.'])
+    proposal = geometry_proposal(spec, profile, assets, **args)
     rgba = np.full((1, 4, 4, 4), -1., dtype='<f4')
     rgba[0, 3] = 1
     y, x = np.indices((4, 4))

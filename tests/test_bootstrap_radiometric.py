@@ -145,3 +145,28 @@ class RadiometricBootstrapTest(TestCase):
             with self.subTest(views=views, tokens=tokens), self.assertRaises(OwnedFault):
                 profile = {**self.profile, 'physical': dict(inverse=dict(maximumViews=views, tokenCapacity=tokens))}
                 radiometric_template(self.spec, profile)
+
+    def test_spectral_extent_bound_independently_of_rgba_and_fit_count(self):
+        for physical, bands in ((dict(spectralCount=3), 3),
+                                (dict(transport=dict(wavelengthsNm=[430, 475, 512, 566, 620])), 5)):
+            profile = dict(self.profile, physical={**self.profile['physical'], **physical})
+            proposal = radiometric_proposal(self.spec, profile, self.assets, **self.args)
+            chosen = proposal['architecture']['source']['imageProfile']
+            self.assertEqual(chosen['spectralCount'], bands)
+            self.assertEqual(chosen['inverse']['maximumViews'], 3)
+            self.assertNotIn('transport', chosen)
+            self.assertEqual(len(verify_radiometric_proposal(proposal,
+                             approval_binding=self.args['approval_binding'])), 10)
+        # Old acquisition-only topologies do not acquire a made-up spectral
+        # extent just because the codec is RGB(A).
+        self.assertNotIn('spectralCount', self.arch['source']['imageProfile'])
+
+    def test_spectral_selection_rejects_ambiguous_or_unbounded_quadrature(self):
+        for physical in (dict(spectralCount=0), dict(spectralCount=True), dict(spectralCount=(1 << 17) + 1),
+                         dict(transport=dict(wavelengthsNm=[530, 500])),
+                         dict(transport=dict(wavelengthsNm=[540, 540])),
+                         dict(transport=dict(wavelengthsNm=[410, float('nan')])),
+                         dict(transport=dict(wavelengthsNm=[420, 510, 590]), spectralCount=4)):
+            profile = dict(self.profile, physical={**self.profile['physical'], **physical})
+            with self.subTest(physical=physical), self.assertRaises(OwnedFault):
+                radiometric_proposal(self.spec, profile, self.assets, **self.args)

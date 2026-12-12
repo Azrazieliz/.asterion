@@ -109,7 +109,7 @@ fn validate_scope(scope: &Value, host: Digest, operator: Digest) -> Result<()> {
         } else {
             matches!(
                 selection["profile"].as_str(),
-                Some("E01" | "E02" | "E03" | "E04" | "E05" | "E06")
+                Some("E01" | "E02" | "E03" | "E04" | "E05" | "E06" | "E08")
             )
         };
         if namespace == job || !valid {

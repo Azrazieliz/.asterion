@@ -9,7 +9,7 @@ approximate lights for physical inference or silently accept Monte Carlo noise.
 from __future__ import annotations
 
 from .contracts import OwnedFault
-from .resolver import object_schema
+from .resolver_native import object_schema
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
 from .production_native import arithmetic,integer,length,native_invocation,native_result,uuid_functions,value_functions,resource_functions
 from .construction_native import native_functions,condition_bindings,range_,flat,and_

@@ -36,6 +36,8 @@ pub(super) const DOMAIN: &str = "asterion.initial-native-acquisition/2";
 pub(super) const RECEIPT: &str = "asterion.initial-native-progress/2";
 #[path = "initial_voice.rs"]
 mod voice;
+#[path = "initial_voice_labels.rs"]
+pub(super) mod voice_labels;
 pub(super) struct Grant {
     pub root: PathBuf,
     pub maximum: u64,
