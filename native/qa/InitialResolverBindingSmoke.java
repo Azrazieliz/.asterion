@@ -332,7 +332,7 @@ public final class InitialResolverBindingSmoke {
             File output = new File(args[3]).getCanonicalFile();
             require(output.isDirectory() && output.list().length==0);
             String profile = args.length == 5 ? args[4] : "E05";
-            require(profile.matches("E0[1-6]"));
+            require(profile.matches("E0(?:[1-6]|8)"));
             new InitialResolverBindingSmoke(new File(args[1]), new File(args[2]), profile)
                 .runLowering(output.toPath(), "--synthetic-verify".equals(args[0]));
             return;

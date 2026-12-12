@@ -297,7 +297,7 @@ public final class InitialResolverBinding {
             JSONObject grant = new JSONObject(raw);
             JSONObject target = grant.getJSONObject("target");
             JSONObject resolver = grant.getJSONObject("resolver");
-            require(text(target, "profile").matches("E0[1-6]"), "unsupported paired target");
+            require(text(target, "profile").matches("E0(?:[1-6]|8)"), "unsupported paired target");
             String namespace = text(grant, "namespace");
             String job = text(target, "job");
             String other = text(resolver, "job");
