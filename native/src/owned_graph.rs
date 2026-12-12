@@ -218,9 +218,13 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
         let objectives=stage["objectives"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_MODEL: actual curriculum objectives")?;let mut actual=Vec::new();
         for objective in objectives{
             let port=named(&objective["output"])?;let reached=dependencies[entry].get(port).ok_or("E_MODEL: objective has no actual computed graph output")?;
-            if !matches!(objective["kind"].as_str(),Some("mse"|"l1"|"huber"|"cross_entropy"|"binary_cross_entropy"|"cosine"))||scalar(&objective["weight"])?<=0.0{return Err("E_MODEL: actual native objective and positive weight required".into());}
+            if !matches!(objective["kind"].as_str(),Some("mse"|"l1"|"huber"|"cross_entropy"|"binary_cross_entropy"|"cosine"|"ctc"))||scalar(&objective["weight"])?<=0.0{return Err("E_MODEL: actual native objective and positive weight required".into());}
             if objective.as_object().is_none_or(|fields|fields.keys().any(|name|!matches!(name.as_str(),"kind"|"output"|"target"|"validity"|"weight"|"class_axis"|"ignore_index"|"axis"|"epsilon"|"delta"))){
                 return Err("E_MODEL: objective fields must have actual implemented numerical semantics".into());
+            }
+            if objective["kind"]=="ctc" && objective.as_object().is_some_and(|fields|
+                fields.keys().any(|name|!matches!(name.as_str(),"kind"|"output"|"target"|"weight"))){
+                return Err("E_MODEL: blank-zero CTC accepts only its exact BTC output and packed measured label rows".into());
             }
             named(&objective["target"])?;
             learned.extend(reached.iter().cloned());let mut objective=objective.clone();

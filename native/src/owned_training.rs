@@ -13,6 +13,8 @@ mod streamed;
 pub(crate) mod paged;
 #[path="owned_training_paged_objective.rs"]
 mod paged_objective;
+#[path="owned_ctc.rs"]
+mod ctc;
 
 /// A host capability bound to one private acquisition checkpoint directory.
 /// Implementations must meter actual streaming I/O, verify complete immutable
@@ -322,6 +324,11 @@ fn objective(prediction:&Tensor,target:&Tensor,validity:Option<&Tensor>,objectiv
     let protection=image_protection(&prediction.shape,objective)?;
     let size=prediction.values.len();b.reserve(bytes(size,8)?)?;b.charge(bytes(size,32)?,c)?;
     let mut gradient=vec![0.0;size];
+    if kind=="ctc"{
+        if validity.is_some(){return Err("E_MODEL: CTC lengths belong to the exact observed label rows".into());}
+        let loss=ctc::loss(prediction,target,weight,&mut gradient,b,c)?;
+        return Ok((loss,gradient));
+    }
     if kind=="cross_entropy"{
         if validity.is_some(){return Err("E_MODEL: categorical acquisition validity uses its exact ignore_index".into());}
         let axis=integer(objective,"class_axis")?;if axis>=prediction.shape.len(){return Err("E_MODEL: class axis".into());}
@@ -551,7 +558,7 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
                     let raw_validity=objective_spec["validity"].as_str().map(|pointer|sample["fields"].pointer(pointer).ok_or("E_EVIDENCE: validity evidence absent")).transpose()?;
                     validate_image_protection_evidence(&prediction.shape,target,raw_validity,objective_spec)?;
                     b.reserve(bytes(prediction.values.len(),8)?.checked_add(4096).ok_or("E_LIMIT: targets and validity residency")?)?;
-                    let conversion=if objective_spec["kind"]=="cross_entropy"&&!matches!(target["dtype"].as_str(),None|Some("float32"|"f32"|"<f4"|"f32le")){json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],"rounding":"exact","purpose":"lossless-integer-index"}})}else{Value::Null};
+                    let conversion=if matches!(objective_spec["kind"].as_str(),Some("cross_entropy"|"ctc"))&&!matches!(target["dtype"].as_str(),None|Some("float32"|"f32"|"<f4"|"f32le")){json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],"rounding":"exact","purpose":"lossless-integer-index"}})}else{Value::Null};
                     let target=parse(target,&conversion)?;
                     let validity=raw_validity.map(|value|parse(value,&Value::Null)).transpose()?;
                     let(value,gradient)=objective(prediction,&target,validity.as_ref(),objective_spec,b,c)?;loss+=value;add_gradient(&mut tape,edge,gradient,b)?;

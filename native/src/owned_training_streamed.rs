@@ -334,10 +334,10 @@ impl<'a> Parameters<'a>{
                 let edge=graph["outputs"][field(spec,"output")?].as_str().ok_or("E_MODEL: objective output edge")?;
                 let shape=self.edge_shape(edge,&values,locals)?;
                 let target=sample["fields"].pointer(field(spec,"target")?).ok_or("E_EVIDENCE: actual objective target absent")?;
-                let conversion=if spec["kind"]=="cross_entropy"&&!matches!(target["dtype"].as_str(),None|Some("float32"|"f32"|"<f4"|"f32le")){json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],"rounding":"exact","purpose":"lossless-integer-index"}})}else{Value::Null};
+                let conversion=if matches!(spec["kind"].as_str(),Some("cross_entropy"|"ctc"))&&!matches!(target["dtype"].as_str(),None|Some("float32"|"f32"|"<f4"|"f32le")){json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],"rounding":"exact","purpose":"lossless-integer-index"}})}else{Value::Null};
                 let mask=spec["validity"].as_str().map(|p|sample["fields"].pointer(p).ok_or("E_EVIDENCE: validity evidence absent")).transpose()?;
                 validate_image_protection_evidence(&shape,target,mask,spec)?;
-                let use_paged=bytes(extent(&shape)?,48)?.checked_add(2<<20).is_none_or(|v|v>b.max_bytes.saturating_sub(b.live_bytes)/2);
+                let use_paged=spec["kind"]!="ctc"&&bytes(extent(&shape)?,48)?.checked_add(2<<20).is_none_or(|v|v>b.max_bytes.saturating_sub(b.live_bytes)/2);
                 let (v,record)=if use_paged{
                     self.prepare_paged(&[edge],&mut values,locals,catalog,source,b,c)?;
                     b.with_live_scope(|b|{
