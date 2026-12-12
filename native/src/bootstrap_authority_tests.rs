@@ -309,3 +309,27 @@ fn cancellation_and_tiny_grants_restore_budget_without_proceeding() {
         assert_eq!(b.limits.memory_bytes, maximum);
     }
 }
+
+#[test]
+fn private_inspection_cannot_relabel_a_fit_or_import_another_stage_bank() {
+    let c = AtomicBool::new(false);
+    let inspect = |s: &Bindings| {
+        check_model(
+            &s.request,
+            &s.progress,
+            &s.checked,
+            &mut Budget::new(Limits::default(), &c),
+        )
+    };
+    let mut s = bindings("E07");
+    inspect(&s).unwrap();
+    s.checked.program["architecture"] = json!({"source":"relabelled"});
+    assert!(inspect(&s).is_err());
+    let mut s = bindings("E07");
+    s.progress["requestSha256"] = json!(sha("different sample bank"));
+    assert!(inspect(&s).is_err());
+    let mut s = bindings("E07");
+    let row = s.request["samples"][0].clone();
+    s.request["samples"].as_array_mut().unwrap().push(row);
+    assert!(inspect(&s).is_err());
+}

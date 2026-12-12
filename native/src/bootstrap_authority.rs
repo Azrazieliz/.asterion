@@ -343,6 +343,28 @@ fn stages(
     Ok(())
 }
 
+/// Registry inspection and private lowering have no package scope yet.
+/// The caller has reopened the exact signed cursor, all spans and full role
+/// coverage. A matching recipe alone is insufficient: bind the complete
+/// lowered program and consumed sample bank to the same checkpoint too.
+/// Verify uses admit() below instead, with its independent held-out set.
+pub(super) fn check_model(
+    request: &Value,
+    proof: &Value,
+    checked: &Checked,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    let live = b
+        .limits
+        .memory_bytes
+        .checked_sub(2 << 20)
+        .ok_or("E_RESOURCE_EXHAUSTED: Genesis model index")?;
+    b.with_memory_cap(live, |b| {
+        let originals = roots(&request["authority"]["originals"])?;
+        stages(request, proof, checked, &originals, &BTreeSet::new(), b)
+    })
+}
+
 pub(super) fn admit(
     request: &Value,
     proof: &Value,
