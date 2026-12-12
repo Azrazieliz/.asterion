@@ -41,7 +41,7 @@ public final class InitialAcquisition {
     public static byte[] advance(byte[] requestUtf8, byte[] requestSignature,
                                  byte[] previousUtf8, byte[] previousSignature,
                                  PublicKey pinnedLocalKey) throws IOException {
-        return invoke(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey, null, 0, false);
+        return invoke(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey, null, 0, false, null);
     }
 
     /** Advance one authenticated private sample window, retaining actual native
@@ -52,7 +52,7 @@ public final class InitialAcquisition {
                                  PublicKey pinnedLocalKey, File privateRoot, long maximumBytes) throws IOException {
         if (privateRoot == null) throw new IOException("E_PERMISSION: private job directory required");
         return invoke(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey,
-                privateRoot, maximumBytes, false);
+                privateRoot, maximumBytes, false, null);
     }
 
     /** Read back every selected sample and every retained parameter, first
@@ -64,13 +64,28 @@ public final class InitialAcquisition {
         if (privateRoot == null || previousUtf8 == null)
             throw new IOException("E_PERMISSION: signed progress and job directory required");
         invoke(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey,
-                privateRoot, maximumBytes, true);
+                privateRoot, maximumBytes, true, null);
+    }
+
+    /** Run only the signed private sequence component. The host selects the
+     * current exact committed checkpoint, never a package, document or URI.
+     * Returned UTF-8 is plain data, including E09; it must not be executed,
+     * imported as a proposal or mistaken for any form of approval. */
+    public static byte[] continueStored(byte[] requestUtf8, byte[] requestSignature,
+                                 byte[] previousUtf8, byte[] previousSignature,
+                                 PublicKey pinnedLocalKey, File privateRoot, long maximumBytes,
+                                 byte[] promptUtf8) throws IOException {
+        if (privateRoot == null || previousUtf8 == null || promptUtf8 == null ||
+                promptUtf8.length == 0 || promptUtf8.length > 512)
+            throw new IOException("E_PERMISSION: exact signed progress, private storage and prompt required");
+        return invoke(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey,
+                privateRoot, maximumBytes, true, promptUtf8.clone());
     }
 
     private static byte[] invoke(byte[] requestUtf8, byte[] requestSignature,
                                  byte[] previousUtf8, byte[] previousSignature,
                                  PublicKey pinnedLocalKey, File privateRoot, long maximumBytes,
-                                 boolean verify) throws IOException {
+                                 boolean verify, byte[] prompt) throws IOException {
         if (!(pinnedLocalKey instanceof ECPublicKey) ||
                 ((ECPublicKey)pinnedLocalKey).getParams().getCurve().getField().getFieldSize() != 256 ||
                 (previousUtf8 == null) != (previousSignature == null)) {
@@ -91,6 +106,11 @@ public final class InitialAcquisition {
                     !privateRoot.isDirectory() || !privateRoot.isAbsolute()) {
                 throw new IOException("E_PERMISSION: private component storage grant");
             }
+            if (prompt != null) {
+                if (!verify) throw new IOException("E_PERMISSION: sequence query must be read only");
+                return sequence0(request, previous, fingerprint,
+                        privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes, prompt);
+            }
             return stored0(request, previous, fingerprint,
                     privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes, verify);
         } catch (GeneralSecurityException ex) {
@@ -98,6 +118,8 @@ public final class InitialAcquisition {
         }
     }
 
+    private static native byte[] sequence0(byte[] request, byte[] previous, byte[] keyDigest,
+            byte[] privatePath, long maximumBytes, byte[] prompt) throws IOException;
     private static native byte[] stored0(byte[] request, byte[] previous, byte[] keyDigest,
             byte[] privatePath, long maximumBytes, boolean verify) throws IOException;
     private static native byte[] advance0(byte[] request, byte[] previous, byte[] keyDigest)

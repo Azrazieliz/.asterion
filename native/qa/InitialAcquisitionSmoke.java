@@ -121,6 +121,22 @@ public final class InitialAcquisitionSmoke {
         final byte[] done = previous, proof = signed;
         rejects(() -> advance(request, signature, done, proof, key.getPublic()));
         if (store != null) {
+            // A successful numerical fit and an E07/E09 label alone do
+            // not authorize a sequence operation on an unrelated graph.
+            final byte[] prompt = "Neutral continuation".getBytes(StandardCharsets.UTF_8);
+            rejects(() -> InitialAcquisition.continueStored(request, signature, done, proof, key.getPublic(),
+                    store, maximum, new byte[513]));
+            rejects(() -> InitialAcquisition.continueStored(request, signature, done, proof, key.getPublic(),
+                    store, maximum, new byte[] {(byte)0x80}));
+            rejects(() -> InitialAcquisition.continueStored(request, signature, done, proof, key.getPublic(),
+                    store, maximum, new byte[] {'a', 0, 'b'}));
+            rejects(() -> InitialAcquisition.continueStored(request, signature, done, proof, other.getPublic(),
+                    store, maximum, prompt));
+            rejects(() -> InitialAcquisition.continueStored(request, signature, done, proof, key.getPublic(),
+                    store, maximum + 1, prompt));
+            if (new String(request, StandardCharsets.UTF_8).contains("\"scope\":\"regression\""))
+                rejects(() -> InitialAcquisition.continueStored(request, signature, done, proof, key.getPublic(),
+                        store, maximum, prompt));
             Call verify = () -> InitialAcquisition.verifyStored(request, signature, done, proof, key.getPublic(), store, maximum);
             rejects(() -> InitialAcquisition.verifyStored(request, signature, done, proof, key.getPublic(), store, maximum + 1));
             Matcher span = Pattern.compile("\"nativeSpans\":\\[\\{[^}]*\"sha256\":\"([a-f0-9]{64})\"")

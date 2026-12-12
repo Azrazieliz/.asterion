@@ -30,6 +30,8 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+#[path = "initial_sequence.rs"]
+mod sequence;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
 use crate::owned_training::CheckpointStorage;
@@ -370,6 +372,7 @@ fn advance(
     signer: Digest,
     memory: u64,
     grant: Option<&Grant>,
+    prompt: Option<&[u8]>,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     if bytes.is_empty()
@@ -378,6 +381,9 @@ fn advance(
         || signer == Digest::default()
     {
         return Err("E_LIMIT: signed initial acquisition envelope".into());
+    }
+    if prompt.is_some() && (!grant.is_some_and(|g| g.verify) || previous.is_empty()) {
+        return Err("E_PERMISSION: private sequence requires read-only signed state".into());
     }
     let available = memory
         .min(MEMORY)
@@ -410,6 +416,16 @@ fn advance(
         Value::Null
     } else {
         let mut prior = parse(previous, &mut b)?;
+        if prompt.is_some()
+            && (prior["complete"] != true
+                || prior["gradientMovement"] != true
+                || prior["last"]["sample"]
+                    .as_u64()
+                    .and_then(|i| i.checked_add(1))
+                    != prior["checkpoint"]["step"].as_u64())
+        {
+            return Err("E_INCOMPLETE: private sequence requires exact completed optimizer movement and sample".into());
+        }
         checkpoint(&mut prior, &request, &revision, &signer, grant)?
     };
     let checked = admit(&request, &mut b)?;
@@ -432,6 +448,11 @@ fn advance(
         let work = g.open(&request, &mut b)?;
         if g.verify {
             storage::verify(&work, &request, &saved, &mut b)?;
+            if let Some(text) = prompt {
+                return sequence::run(
+                    &work, &request, &saved, &checked, previous, text, &mut b, cancel,
+                );
+            }
             return Ok(vec![]);
         }
         Some(storage::Window::open(
@@ -518,7 +539,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_advance0(
     previous: JByteArray,
     key: JByteArray,
 ) -> jbyteArray {
-    call(env, request, previous, key, None)
+    call(env, request, previous, key, None, None)
 }
 
 #[no_mangle]
@@ -538,6 +559,28 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_stored0(
         previous,
         key,
         Some((root, maximum, verify != 0)),
+        None,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_sequence0(
+    env: JNIEnv,
+    _: JClass,
+    request: JByteArray,
+    previous: JByteArray,
+    key: JByteArray,
+    root: JByteArray,
+    maximum: jni::sys::jlong,
+    prompt: JByteArray,
+) -> jbyteArray {
+    call(
+        env,
+        request,
+        previous,
+        key,
+        Some((root, maximum, true)),
+        Some(prompt),
     )
 }
 
@@ -547,6 +590,7 @@ fn call(
     previous: JByteArray,
     key: JByteArray,
     stored: Option<(JByteArray, i64, bool)>,
+    prompt: Option<JByteArray>,
 ) -> jbyteArray {
     let run = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
         let admission = host::begin_abi_admission()?;
@@ -574,12 +618,21 @@ fn call(
         } else {
             None
         };
+        let text = if let Some(input) = prompt {
+            if !(1..=512).contains(&env.get_array_length(&input)?) {
+                return Err("E_LIMIT: bounded sequence prompt".into());
+            }
+            Some(env.convert_byte_array(&input)?)
+        } else {
+            None
+        };
         let bytes = advance(
             &env.convert_byte_array(&request)?,
             &env.convert_byte_array(&previous)?,
             signer,
             admission.memory_limit(),
             grant.as_ref(),
+            text.as_deref(),
             &AtomicBool::new(false),
         )?;
         Ok(env.byte_array_from_slice(&bytes)?.into_raw())
