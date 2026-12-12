@@ -26,6 +26,7 @@ pub(crate) mod native_independent_metrics;
 pub mod owned_inference;
 pub(crate) mod owned_backward;
 pub mod owned_training;
+mod initial_acquisition;
 pub(crate) mod owned_graph;
 pub mod owned_decode;
 pub mod owned_codec;

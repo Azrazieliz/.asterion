@@ -1,0 +1,120 @@
+"""Numerical and signature regression over the actual JNI library, no package or owner inputs.
+
+Run after cargo build --locked --lib; pass the directory containing the native
+library. Only an ephemeral key and artificial scalar observations are used.
+"""
+from pathlib import Path
+import hashlib
+import json
+import math
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+ROOT = hashlib.sha256(b"synthetic-regression-data-only").hexdigest()
+
+
+def fixture(profile, steps=4, checkpoint=2):
+    parameter = dict(shape=[1, 1], trainable=True, dtype="f32le", initializer=dict(kind="constant", value=0))
+    graph = dict(version=1, origin="asterion-developed", parameters={"weight": {"shape": [1, 1]}},
+                 inputs={"x": {"shape": [1, 1], "dtype": "f32le"}},
+                 nodes=[dict(id="out", op="linear", inputs=["x", "weight"], shape=[1, 1], attrs={})],
+                 outputs={"prediction": "out"})
+    port = dict(semantic_id="regression", native_type="tensor", schema_revision="1")
+    boundary = dict(owner_revision="self", numeric_policy="strict-reference-v1", effects=[],
+                    inputs={"x": port}, outputs={"prediction": port})
+    topology = dict(version=1, kind="native-graph", profile=profile, source={"scope": "regression"},
+                    limits=dict(maximum_nodes=2, maximum_parameters=2,
+                                maximum_tensor_elements=8, maximum_total_elements=32),
+                    parameters={"weight": parameter}, programs={"fit": graph}, boundaries={"fit": boundary})
+    objective = dict(kind="mse", output="prediction", target="target", weight=1)
+    stage = dict(corpus="synthetic", weight=1, entry="fit", inputs={"x": "input"}, objectives=[objective])
+    policy = dict(seed=7, steps=steps, checkpoint_every=checkpoint, learning_rate=0.01,
+                  weight_decay=0, gradient_clip=1, stages=[stage], device="cpu", maximum_sample_bytes=1024)
+    sample = dict(stage="stage-0", evidence=[ROOT],
+                  fields={"input": dict(dtype="f32le", shape=[1, 1], values=[1]),
+                          "target": dict(dtype="f32le", shape=[1, 1], values=[2])})
+    return dict(schema="asterion.initial-native-acquisition/1", job="47a63cb3-cc8b-467f-af65-5dc9132ec5b9",
+                profile=profile, authority=dict(partition="construction", learningAllowed=True,
+                                               sealedTruth=False, originals=[ROOT]),
+                proposal=dict(architecture=topology, acquisition=policy), samples=[sample])
+
+
+def run(root, library, request, name, slices):
+    path = root / (name + ".json")
+    path.write_bytes(request)
+    output = root / name
+    subprocess.run(["java", "-Djava.library.path=" + str(library), "-cp", str(root),
+                    "InitialAcquisitionSmoke", str(path), str(output), str(slices)], check=True)
+    prior = None
+    results = []
+    for index in range(slices):
+        body = (output / (str(index) + ".json")).read_bytes()
+        result = json.loads(body)
+        assert result["schema"] == "asterion.initial-native-progress/1"
+        assert result["requestSha256"] == hashlib.sha256(request).hexdigest()
+        assert result["previousSha256"] == prior
+        assert result["complete"] is (index + 1 == slices)
+        assert result["acquisitionPerformed"] and result["phase"] == "private-component-acquisition"
+        assert not any(result[k] for k in ("qualityVerified", "sealedTruthConsumed", "accepted",
+                                           "packageCreated", "canonicalWrite"))
+        prior = hashlib.sha256(body).hexdigest()
+        results.append(result)
+    return results
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run numerical checks without -O")
+    library = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        compiler = ["javac"] if shutil.which("javac") else ["java", "-m", "jdk.compiler/com.sun.tools.javac.Main"]
+        subprocess.run(compiler + ["-source", "8", "-target", "8", "-d", str(root),
+                        str(NATIVE / "android/src/org/asterion/runtime/InitialAcquisition.java"),
+                        str(NATIVE / "qa/InitialAcquisitionSmoke.java")], check=True)
+
+        def encode(request):
+            return json.dumps(request, separators=(",", ":"), sort_keys=True).encode()
+
+        for profile in ("E01", "E09"):
+            first, final = run(root, library, encode(fixture(profile)), profile, 2)
+            direct, = run(root, library, encode(fixture(profile, checkpoint=4)), profile + "direct", 1)
+            assert first["profile"] == final["profile"] == profile
+            assert first["checkpoint"]["step"] == 2 and final["checkpoint"]["step"] == 4
+            assert first["last"]["loss"] > final["last"]["loss"] > 0
+            assert final["gradientMovement"] and final["movedParameters"] == ["weight"]
+            assert final["checkpoint"]["parameters"] == direct["checkpoint"]["parameters"]
+            row = final["checkpoint"]["parameters"]["weight"]
+            assert row["acquisition"]["updates"] == 4 and row["acquisition"]["evidence"] == [ROOT]
+            assert row["acquisition"]["objectives"]
+            raw = bytes(row["tensor"]["bytes"]["nativeBytes"])
+            assert hashlib.sha256(raw).hexdigest() == final["tensorSha256"]["weight"]
+            # With unit clipping, each gradient is -1. Bias-corrected AdamW
+            # with zero decay advances by 0.01/(1+epsilon) per update.
+            assert math.isclose(struct.unpack("<f", raw)[0], 4 * 0.01 / (1 + 1e-8), rel_tol=1e-6)
+
+        zero = fixture("E05", checkpoint=4)
+        zero["samples"][0]["fields"]["target"]["values"] = [0]
+        result, = run(root, library, encode(zero), "stationary", 1)
+        assert not result["movedParameters"] and result["gradientMovement"] is False
+        for key, value in (("learningAllowed", False), ("sealedTruth", True), ("partition", "evaluation"),
+                           ("originals", ["a" * 64])):
+            bad = fixture("E01")
+            bad["authority"][key] = value
+            run(root, library, encode(bad), key, 0)
+        run(root, library, encode(fixture("K06")), "wrong-family", 0)
+        imported = fixture("E07")
+        imported["proposal"]["architecture"]["parameters"]["weight"]["acquisition"] = {"updates": 99}
+        run(root, library, encode(imported), "invented-lineage", 0)
+        duplicate = encode(fixture("E02")).replace(b'"learningAllowed":true', b'"learningAllowed":false,"learningAllowed":true')
+        run(root, library, duplicate, "duplicate-key", 0)
+        print("PASS: actual signed JNI acquisition, resume, numerical movement and refusal boundaries; no product qualification.")
+
+
+if __name__ == "__main__":
+    main()

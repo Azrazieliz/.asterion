@@ -637,7 +637,7 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
     };
     Ok(EncodedReply{bytes,held:host.hold_reply(held)})
 }
-fn count_json(result:&Value,maximum:u64,cancel:&AtomicBool)->Result<usize>{
+pub(crate) fn count_json(result:&Value,maximum:u64,cancel:&AtomicBool)->Result<usize>{
     struct Count<'a>{bytes:u64,maximum:u64,cancel:&'a AtomicBool}
     impl std::io::Write for Count<'_>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
@@ -650,7 +650,7 @@ fn count_json(result:&Value,maximum:u64,cancel:&AtomicBool)->Result<usize>{
     let mut count=Count{bytes:0,maximum,cancel};serde_json::to_writer(&mut count,result)?;
     Ok(usize::try_from(count.bytes)?)
 }
-fn encode_json(result:&Value,extent:usize,cancel:&AtomicBool)->Result<Vec<u8>>{
+pub(crate) fn encode_json(result:&Value,extent:usize,cancel:&AtomicBool)->Result<Vec<u8>>{
     struct Encode<'a>{bytes:Vec<u8>,maximum:usize,cancel:&'a AtomicBool}
     impl std::io::Write for Encode<'_>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{

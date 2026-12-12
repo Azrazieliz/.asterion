@@ -126,7 +126,7 @@ impl Initializer{
         if !value.is_finite(){return Err("E_NUMERIC: initialized parameter is nonfinite".into());}Ok(value)
     }
 }
-fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+pub(crate) fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
     let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;let initializer=Initializer::new(name,descriptor,seed,b,c)?;
     let mut values=Vec::with_capacity(n);
     for i in 0..n{if i%1024==0{b.charge(((n-i).min(1024)as u64).checked_mul(initializer.work()).ok_or("E_LIMIT: initializer work")?,c)?;}values.push(initializer.value(i)?);}

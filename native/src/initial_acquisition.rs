@@ -1,0 +1,420 @@
+//! Independently authored first-acquisition path, not an E09 invocation.
+//!
+//! The trusted Android host verifies the signed request and private continuation
+//! before crossing JNI. No document, authorized parent, network or filesystem
+//! capability exists on this path. Learning is real; the result has **no**
+//! authority to construct, publish, sign or independently qualify any package.
+//! In particular an E09 training result cannot replace the K06/D23 trial.
+use crate::{
+    host,
+    native_kernels::tensor_for,
+    native_program::value_bytes,
+    neutral::identity::{Digest, NamespaceId, Profile},
+    operative::{self, Budget, Limits},
+    owned_graph,
+    owned_inference::{Budget as Numeric, ParameterSource, Tensor},
+    owned_json::StrictValue,
+    owned_training, Result,
+};
+use jni::{
+    objects::{JByteArray, JClass},
+    sys::jbyteArray,
+    JNIEnv,
+};
+use serde_json::{json, Value};
+use sha2::{Digest as Hash, Sha256};
+use std::{
+    collections::BTreeSet,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::atomic::AtomicBool,
+};
+
+const REQUEST: usize = 1 << 20;
+const PROGRESS: usize = 2 << 20;
+const MEMORY: u64 = 128 << 20;
+const DOMAIN: &str = "asterion.initial-native-acquisition/1";
+const RECEIPT: &str = "asterion.initial-native-progress/1";
+
+struct NoParents;
+impl ParameterSource for NoParents {
+    fn load(&self, _: &str, _: &Value, _: &mut Numeric, _: &AtomicBool) -> Result<Tensor> {
+        Err("E_PERMISSION: direct initial acquisition has no parent registry".into())
+    }
+}
+
+fn exact(record: &Value, keys: &[&str]) -> Result<()> {
+    if record
+        .as_object()
+        .is_none_or(|m| m.len() != keys.len() || keys.iter().any(|k| !m.contains_key(*k)))
+    {
+        return Err("E_TYPE: exact initial acquisition fields required".into());
+    }
+    Ok(())
+}
+
+fn parse(bytes: &[u8], b: &mut Budget<'_>) -> Result<Value> {
+    b.charge(bytes.len() as u64, bytes.len() as u64)?;
+    operative::transactions::json_extent(bytes, b)?;
+    let StrictValue(value) = serde_json::from_slice(bytes)?;
+    let used = value_bytes(&value, b.limits.memory_bytes, 0)?;
+    b.limits.memory_bytes = b
+        .limits
+        .memory_bytes
+        .checked_sub(used)
+        .ok_or("E_RESOURCE_EXHAUSTED: initial acquisition envelope")?;
+    b.check()?;
+    Ok(value)
+}
+
+fn roots(value: &Value) -> Result<BTreeSet<Digest>> {
+    let list = value
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 16)
+        .ok_or("E_EVIDENCE: expected one to sixteen distinct actual original hashes")?;
+    let mut keys = BTreeSet::new();
+    for item in list {
+        let digest: Digest = item
+            .as_str()
+            .ok_or("E_EVIDENCE: original digest")?
+            .parse()?;
+        if digest == Digest::default() || !keys.insert(digest) {
+            return Err("E_EVIDENCE: zero or duplicate original digest".into());
+        }
+    }
+    Ok(keys)
+}
+
+fn authorize(request: &Value, b: &mut Budget<'_>) -> Result<()> {
+    exact(
+        request,
+        &[
+            "schema",
+            "job",
+            "profile",
+            "authority",
+            "proposal",
+            "samples",
+        ],
+    )?;
+    let _: NamespaceId = operative::field(request, "job")?.parse()?;
+    let profile = Profile::parse(operative::field(request, "profile")?)?;
+    let authority = &request["authority"];
+    exact(
+        authority,
+        &["partition", "learningAllowed", "sealedTruth", "originals"],
+    )?;
+    if request["schema"] != DOMAIN
+        || !matches!(profile, Profile::Executable(_))
+        || authority["partition"] != "construction"
+        || authority["sealedTruth"] != false
+        || authority["learningAllowed"] != true
+    {
+        return Err("E_PERMISSION: authorized unsealed executable construction only".into());
+    }
+    let proposal = &request["proposal"];
+    exact(proposal, &["architecture", "acquisition"])?;
+    let arch = &proposal["architecture"];
+    if arch["profile"] != request["profile"] {
+        return Err("E_PERMISSION: component profile mismatch".into());
+    }
+    // Do not let caller-supplied chunks, invented optimizer state or descriptive
+    // acquisition lineage enter the kernel in place of its own initializers.
+    for row in arch["parameters"]
+        .as_object()
+        .ok_or("E_TYPE: native parameters")?
+        .values()
+    {
+        exact(row, &["shape", "dtype", "trainable", "initializer"])?;
+        if row["trainable"] != true || row["initializer"]["kind"] == "owned-parent" {
+            return Err(
+                "E_PERMISSION: inherited parameters require the normal package route".into(),
+            );
+        }
+    }
+    let originals = roots(&authority["originals"])?;
+    let mut observed = BTreeSet::new();
+    let maximum = proposal["acquisition"]["maximum_sample_bytes"]
+        .as_u64()
+        .filter(|n| *n <= REQUEST as u64)
+        .ok_or("E_LIMIT: input sample grant")?;
+    let samples = request["samples"]
+        .as_array()
+        .filter(|s| !s.is_empty() && s.len() <= 4096)
+        .ok_or("E_EVIDENCE: actual bounded acquisition samples required")?;
+    for row in samples {
+        b.branch()?;
+        exact(row, &["stage", "fields", "evidence"])?;
+        let evidence = roots(&row["evidence"])?;
+        if !evidence.is_subset(&originals) {
+            return Err("E_EVIDENCE: original outside the authorized source set".into());
+        }
+        observed.extend(evidence);
+        let fields = row["fields"]
+            .as_object()
+            .filter(|f| !f.is_empty())
+            .ok_or("E_TYPE: actual prepared sample fields")?;
+        let mut size = 0u64;
+        for data in fields.values() {
+            exact(data, &["shape", "dtype", "values"])?;
+            if data["dtype"] != "f32le" {
+                return Err("E_TYPE: measured native f32le sample required".into());
+            }
+            let n = data["values"]
+                .as_array()
+                .ok_or("E_TYPE: actual native scalar values")?
+                .len() as u64;
+            size = size
+                .checked_add(n * 4)
+                .filter(|n| *n <= maximum)
+                .ok_or("E_LIMIT: sample exceeds the signed numerical grant")?;
+            b.charge(n + 1, 0)?;
+            b.with_memory_cap(b.limits.memory_bytes, |scope| {
+                if n * 4 + 16384 > scope.limits.memory_bytes {
+                    return Err("E_RESOURCE_EXHAUSTED: sample preflight".into());
+                }
+                tensor_for(data, &Value::Null)?;
+                Ok(())
+            })?;
+        }
+    }
+    if observed != originals {
+        return Err("E_EVIDENCE: selected original has no prepared observations".into());
+    }
+    Ok(())
+}
+
+// The application may narrow this policy in its signed proposal, never widen
+// it. This entry is a bounded component curriculum, not a bulk model import.
+fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
+    let limits = json!({"maximum_nodes":4096,"maximum_parameters":4096,
+        "maximum_tensor_elements":1048576,"maximum_total_elements":4194304});
+    let enrollment = json!({"derivatives":[request["profile"]],"architectureLimits":limits,
+        "policy":{"maximumStepsPerCall":64,"optimizer":{"kind":"adamw","beta1":0.9,
+                    "beta2":0.999,"epsilon":1e-8}}});
+    let authority = json!({"devices":["cpu","native"],"architectureLimits":limits,
+        "maximumSteps":10000000,"maximumSampleBytes":REQUEST,"maximumStages":128,
+        "maximumScheduleWeight":1048576,"learningRateRange":[1e-10,1.0],
+        "weightDecayRange":[0.0,1.0],"gradientClipRange":[1e-9,10000.0]});
+    owned_graph::admit(&request["proposal"], &enrollment, &authority, &json!({}), b)
+}
+
+fn checkpoint(prior: &mut Value, request: &Value, revision: &str, signer: &str) -> Result<Value> {
+    if prior["schema"] != RECEIPT
+        || prior["job"] != request["job"]
+        || prior["profile"] != request["profile"]
+        || prior["requestSha256"] != revision
+        || prior["signerSha256"] != signer
+        || prior["sourceRevision"] != revision
+        || prior["accepted"] != false
+        || prior["qualityVerified"] != false
+        || prior["canonicalWrite"] != false
+        || prior["sealedTruthConsumed"] != false
+        || prior["packageCreated"] != false
+        || prior["acquisitionPerformed"] != true
+        || prior["complete"] != false
+        || prior["checkpoint"]["step"].as_u64().is_none_or(|s| s == 0)
+        || prior["last"]["step"] != prior["checkpoint"]["step"]
+    {
+        return Err("E_STALE: expected this job's prior exact private acquisition receipt".into());
+    }
+    Ok(prior["checkpoint"].take())
+}
+
+fn measure(
+    output: &mut Value,
+    parameters: &Value,
+    seed: &Value,
+    b: &mut Numeric,
+    c: &AtomicBool,
+) -> Result<()> {
+    // Count exact movement from the original initializer separately from the
+    // kernel's optimizer step count. A zero gradient is not evidence of learning.
+    let mut moved = Vec::new();
+    let mut digests = serde_json::Map::new();
+    let mut total = 0u64;
+    let mut gradient_signal = false;
+    for (name, descriptor) in parameters.as_object().ok_or("E_TYPE: parameter catalog")? {
+        let row = &output["checkpoint"]["parameters"][name];
+        let count = row["tensor"]["bytes"]["nativeBytes"]
+            .as_array()
+            .ok_or("E_TYPE: acquired tensor bytes")?
+            .len() as u64;
+        b.reserve(count * 2 + 4096)?;
+        b.charge(count + 1, c)?;
+        let tensor = tensor_for(&row["tensor"], &Value::Null)?;
+        let origin = owned_training::initialize(name, descriptor, seed, b, c)?;
+        if tensor.shape != origin.shape {
+            return Err("E_INTEGRITY: acquired component topology".into());
+        }
+        let mut digest = Sha256::new();
+        for v in &tensor.values {
+            digest.update(v.to_le_bytes());
+        }
+        let changed = tensor.values != origin.values;
+        let signal = row["second"]["bytes"]["nativeBytes"]
+            .as_array()
+            .ok_or("E_TYPE: AdamW second moment")?
+            .chunks_exact(8)
+            .any(|word| word.iter().any(|part| part.as_u64().is_some_and(|x| x > 0)));
+        if changed && signal {
+            moved.push(name.clone());
+            gradient_signal = true;
+        }
+        total += tensor.values.len() as u64;
+        digests.insert(name.clone(), json!(format!("{:x}", digest.finalize())));
+        b.release(count * 2 + 4096);
+    }
+    output["tensorSha256"] = Value::Object(digests);
+    output["movedParameters"] = json!(moved);
+    output["gradientMovement"] = json!(gradient_signal);
+    output["parameterElements"] = json!(total);
+    Ok(())
+}
+
+fn advance(
+    bytes: &[u8],
+    previous: &[u8],
+    signer: Digest,
+    memory: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    if bytes.is_empty()
+        || bytes.len() > REQUEST
+        || previous.len() > PROGRESS
+        || signer == Digest::default()
+    {
+        return Err("E_LIMIT: signed initial acquisition envelope".into());
+    }
+    let available = memory
+        .min(MEMORY)
+        .checked_sub(16 << 20)
+        .ok_or("E_RESOURCE_EXHAUSTED: acquisition wire workspace")?;
+    let mut b = Budget::new(
+        Limits {
+            work: 500_000_000,
+            memory_bytes: available,
+            depth: 64,
+            output_bytes: PROGRESS as u64,
+            ..Limits::default()
+        },
+        cancel,
+    );
+    let mut request = parse(bytes, &mut b)?;
+    authorize(&request, &mut b)?;
+    let revision = format!("{:x}", Sha256::digest(bytes));
+    let signer = signer.to_string();
+    let saved = if previous.is_empty() {
+        Value::Null
+    } else {
+        let mut prior = parse(previous, &mut b)?;
+        checkpoint(&mut prior, &request, &revision, &signer)?
+    };
+    let checked = admit(&request, &mut b)?;
+    let mut held = value_bytes(&checked.program, b.limits.memory_bytes, 0)?;
+    for v in checked
+        .graphs
+        .values()
+        .chain([&checked.recipe, &checked.parameters])
+    {
+        held = held
+            .checked_add(value_bytes(v, b.limits.memory_bytes, 0)?)
+            .ok_or("E_LIMIT: owned graph footprint")?;
+    }
+    let scratch = b
+        .limits
+        .memory_bytes
+        .checked_sub(held)
+        .ok_or("E_RESOURCE_EXHAUSTED: acquisition memory after topology")?;
+    let mut inputs = json!({"revision":revision});
+    inputs["samples"] = request["samples"].take();
+    inputs["recipe"] = checked.recipe;
+    inputs["checkpoint"] = saved;
+    let mut numeric = Numeric::new(scratch, b.limits.work - b.work);
+    let mut output = owned_training::acquire(
+        &checked.program,
+        &checked.graphs,
+        &inputs,
+        &NoParents,
+        &mut numeric,
+        cancel,
+        &tensor_for,
+        None,
+        None,
+    )?;
+    let retained = value_bytes(&output, scratch, 0)?;
+    numeric.reserve(retained)?;
+    measure(
+        &mut output,
+        &checked.parameters,
+        &inputs["recipe"]["seed"],
+        &mut numeric,
+        cancel,
+    )?;
+    output["schema"] = json!(RECEIPT);
+    output["job"] = request["job"].take();
+    output["profile"] = request["profile"].take();
+    output["requestSha256"] = json!(revision);
+    output["previousSha256"] = if previous.is_empty() {
+        Value::Null
+    } else {
+        json!(format!("{:x}", Sha256::digest(previous)))
+    };
+    output["signerSha256"] = json!(signer);
+    output["packageCreated"] = json!(false);
+    output["phase"] = json!("private-component-acquisition");
+    b.charge(numeric.work, 0)?;
+    output["work"] = json!(b.work);
+    output["peakBytes"] = json!(memory.min(MEMORY) - scratch + numeric.peak_bytes);
+    let length = host::count_json(&output, PROGRESS as u64, cancel)?;
+    b.charge((length as u64).div_ceil(4), 0)?;
+    host::encode_json(&output, length, cancel)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_advance0(
+    mut env: JNIEnv,
+    _: JClass,
+    request: JByteArray,
+    previous: JByteArray,
+    key: JByteArray,
+) -> jbyteArray {
+    let run = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
+        let admission = host::begin_abi_admission()?;
+        if admission.memory_limit() < (16 << 20)
+            || !(1..=REQUEST as i32).contains(&env.get_array_length(&request)?)
+            || !(0..=PROGRESS as i32).contains(&env.get_array_length(&previous)?)
+            || env.get_array_length(&key)? != 32
+        {
+            return Err("E_LIMIT: private acquisition wire".into());
+        }
+        let signer = Digest(
+            env.convert_byte_array(&key)?
+                .try_into()
+                .map_err(|_| "E_TYPE: local signing key digest")?,
+        );
+        let bytes = advance(
+            &env.convert_byte_array(&request)?,
+            &env.convert_byte_array(&previous)?,
+            signer,
+            admission.memory_limit(),
+            &AtomicBool::new(false),
+        )?;
+        Ok(env.byte_array_from_slice(&bytes)?.into_raw())
+    }));
+    match run {
+        Ok(Ok(reply)) => reply,
+        failure => {
+            let message = match failure {
+                Ok(Err(e)) => e.to_string(),
+                _ => "E_INTERNAL: acquisition error".to_owned(),
+            };
+            #[cfg(target_os = "android")]
+            crate::android::report_diagnostic(&mut env, &message);
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = env.throw_new("java/io/IOException", message);
+            }
+            std::ptr::null_mut()
+        }
+    }
+}

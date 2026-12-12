@@ -12,7 +12,7 @@ fn shape(value:&Value)->Result<Vec<usize>>{
     value.as_array().ok_or("E_TYPE: tensor shape")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: tensor axis")?)?)).collect()
 }
 fn tensor(value:&Value)->Result<Tensor>{tensor_for(value,&Value::Null)}
-fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
+pub(crate) fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
     let dtype=value["dtype"].as_str().unwrap_or("float32");
     let direct=matches!(dtype,"float32"|"f32"|"<f4"|"f32le");
     let conversion=&signature["conversion"];
