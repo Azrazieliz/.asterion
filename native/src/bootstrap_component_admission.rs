@@ -219,6 +219,43 @@ fn descriptor(profile: &str, c: &str, record: &Value) -> Result<Triple> {
     Ok(expected)
 }
 
+// These are bindings of the actual E05/E07 observation producers, not just
+// the names of the graph ports. owned_graph has normalized each source to a
+// JSON pointer. Accepting prior_plan -> /brief_tokens, for example, would let
+// an ordinary plan exercise stand in for the revision operation.
+fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> {
+    if !matches!(profile, "E05" | "E07") {
+        return Ok(());
+    }
+    for (port, field) in stage["inputs"].as_object().ok_or("E_MODEL: observed field map")? {
+        if field.as_str().and_then(|v| v.strip_prefix('/')) != Some(port.as_str()) {
+            return Err(
+                format!("E_EVIDENCE: {component} does not read its own {port} observation").into(),
+            );
+        }
+    }
+    for loss in stage["objectives"]
+        .as_array()
+        .ok_or("E_MODEL: expected role objectives")?
+    {
+        let target = match text(loss, "output")? {
+            "logits" if component == "semantic-entailment" => "/truth",
+            "logits" => "/targets",
+            "reconstruction" => "/media",
+            "velocity" => "/target_velocity",
+            "retained_prefix" => "/prefix",
+            "splice_delta" => "/boundary_delta",
+            _ => continue,
+        };
+        if loss["target"] != target {
+            return Err(
+                format!("E_EVIDENCE: {component} does not use its own supervised target").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 struct Model<'a> {
     profile: &'a str,
     spec: &'a Value,
@@ -525,6 +562,7 @@ impl<'a> Graph<'a, '_> {
         let m = self.model;
         let g = self.program;
         let (objective, root, media) = plan;
+        observed_fields(m.profile, c, self.stage)?;
         let entry = match objective {
             "flow" => "media.velocity",
             "edit-localization" => "visual.edit-localization",
@@ -1119,6 +1157,20 @@ mod tests {
         descriptor("E05", "audio-continuation", &audio)?;
         let mislabeled = json!({"component":"source-video","objective":"sequence","sequence_root":"observation","media_root":"","observation_modality":"image"});
         assert!(descriptor("E09", "source-video", &mislabeled).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn role_ports_cannot_be_rebound_to_another_observation() -> Result<()> {
+        let mut stage = json!({"inputs":{"prior_plan":"/prior_plan","brief_tokens":"/brief_tokens","tokens":"/tokens"},
+            "objectives":[{"output":"logits","target":"/targets"}]});
+        observed_fields("E07", "discourse-revision", &stage)?;
+        stage["inputs"]["prior_plan"] = json!("/brief_tokens");
+        assert!(observed_fields("E07", "discourse-revision", &stage).is_err());
+        let mut codec = json!({"inputs":{"media":"/media"},"objectives":[{"output":"reconstruction","target":"/media"}]});
+        observed_fields("E05", "audio-codec", &codec)?;
+        codec["objectives"][0]["target"] = json!("/prefix");
+        assert!(observed_fields("E05", "audio-codec", &codec).is_err());
         Ok(())
     }
 
