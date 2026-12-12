@@ -1,0 +1,218 @@
+// Host-only regression. Two fresh synthetic V2 journals in ONE disposable
+// private root, not imported models, user evidence, file signing or a grant.
+// The keys die with this process. No package is produced or qualified.
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.Signature;
+import java.security.spec.ECGenParameterSpec;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+import org.asterion.runtime.InitialAcquisition;
+import org.asterion.runtime.InitialResolverBinding;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class InitialResolverBindingSmoke {
+    private static final long LIMIT = 512L << 20;
+    private static final String[] PINS = {"approvalBinding", "checkpointSha256", "job",
+            "modelRevision", "profile", "requestSha256", "selectorDigest"};
+    private final KeyPair enrollment, operator, foreign;
+    private final Job target, resolver;
+    private int denied;
+
+    private static void require(boolean valid) {
+        if (!valid) throw new AssertionError();
+    }
+    private interface Attempt { void run() throws Exception; }
+    private void refuse(String description, Attempt test) throws Exception {
+        try {
+            test.run();
+            throw new AssertionError("Unexpected permission: " + description);
+        } catch (IOException expected) {
+            denied++;
+            System.out.println("Refused " + description + ": " + expected.getMessage());
+        }
+    }
+    private static byte[] utf8(String value) { return value.getBytes(StandardCharsets.UTF_8); }
+    private static JSONObject json(byte[] raw) { return new JSONObject(new String(raw, StandardCharsets.UTF_8)); }
+    private static byte[] sign(KeyPair who, byte[] raw) throws Exception {
+        Signature signer = Signature.getInstance("SHA256withECDSA");
+        signer.initSign(who.getPrivate());
+        signer.update(raw);
+        return signer.sign();
+    }
+    private static String hash(byte[] bytes) throws Exception {
+        StringBuilder text = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(bytes))
+            text.append(String.format("%02x", b & 255));
+        return text.toString();
+    }
+
+    private final class Job {
+        final File spans;
+        final byte[] request, signature, progress, progressSignature, registry;
+        final JSONObject row;
+        Job(File root, String profile) throws Exception {
+            spans = root.getCanonicalFile();
+            Path parent = spans.getParentFile().toPath();
+            require(!Files.exists(parent.resolve("progress.json")));
+            File[] files = spans.listFiles();
+            require(files != null && files.length > 0);
+            for (File f : files) require(f.getName().matches("sample-[0-9a-f]{64}\\.json"));
+            request = Files.readAllBytes(parent.resolve("request.json"));
+            require(json(request).getString("profile").equals(profile));
+            signature = sign(enrollment, request);
+            byte[] raw = null, signed = null;
+            for (int step=4; step<=16; step+=4) {
+                raw = InitialAcquisition.advanceStored(request, signature, raw, signed,
+                        enrollment.getPublic(), spans, LIMIT);
+                signed = sign(enrollment, raw);
+                require(json(raw).getJSONObject("checkpoint").getInt("step") == step);
+            }
+            progress = raw;
+            progressSignature = signed;
+            registry = inspect(progress);
+            row = json(registry);
+            require(row.getString("profile").equals(profile));
+            require(row.getString("checkpointSha256").equals(hash(progress)));
+            require(row.getString("requestSha256").equals(hash(request)));
+            require(Arrays.equals(registry, inspect(progress)));
+        }
+        byte[] inspect(byte[] proof) throws Exception {
+            return InitialAcquisition.inspectFirstStored(request, signature, proof,
+                    sign(enrollment,proof), enrollment.getPublic(), spans, LIMIT);
+        }
+        // Pin both bytes and mutation times of every source page, parameter
+        // and optimizer span. Replacing with identical content is still a write.
+        Map<String,String> snapshot() throws Exception {
+            Map<String,String> result = new TreeMap<>();
+            Path root = spans.getParentFile().toPath();
+            try (Stream<Path> paths = Files.walk(root)) {
+                for (Path path : (Iterable<Path>)paths::iterator) {
+                    if (!Files.isRegularFile(path)) continue;
+                    BasicFileAttributes a = Files.readAttributes(path, BasicFileAttributes.class);
+                    result.put(root.relativize(path).toString(), hash(Files.readAllBytes(path))
+                            + ":" + a.lastModifiedTime() + ":" + a.fileKey());
+                }
+            }
+            return result;
+        }
+        String pin() {
+            StringBuilder out = new StringBuilder("{");
+            for (String name : PINS) {
+                if (out.length()>1) out.append(',');
+                out.append('"').append(name).append("\":\"").append(row.getString(name)).append('"');
+            }
+            return out.append('}').toString();
+        }
+    }
+
+    private InitialResolverBindingSmoke(File left, File right) throws Exception {
+        KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
+        gen.initialize(new ECGenParameterSpec("secp256r1"));
+        enrollment = gen.generateKeyPair();
+        operator = gen.generateKeyPair();
+        foreign = gen.generateKeyPair();
+        target = new Job(left,"E05");
+        resolver = new Job(right,"E07");
+    }
+
+    private String scope(long start, long end) throws Exception {
+        return "{\"expiresAtUtcMs\":" + end +
+            ",\"hostSpkiPin\":\"" + hash(enrollment.getPublic().getEncoded()) +
+            "\",\"notBeforeUtcMs\":" + start +
+            ",\"operatorSpkiPin\":\"" + hash(operator.getPublic().getEncoded()) +
+            "\",\"resolver\":" + resolver.pin() +
+            ",\"schema\":\"asterion.initial-native-resolver-pair/1\",\"target\":" + target.pin() + "}";
+    }
+    private byte[] inspect(String scope, KeyPair signer, KeyPair source, KeyPair reviewer) throws Exception {
+        return InitialResolverBinding.inspectPairedStored(
+            target.request,target.signature,target.progress,target.progressSignature,
+            enrollment.getPublic(),target.spans,LIMIT,
+            resolver.request,resolver.signature,resolver.progress,resolver.progressSignature,
+            source.getPublic(),resolver.spans,LIMIT,utf8(scope),sign(signer,utf8(scope)),reviewer.getPublic());
+    }
+    private byte[] inspect(String scope) throws Exception {
+        return inspect(scope,operator,enrollment,operator);
+    }
+
+    private void rejectStages() throws Exception {
+        for (String defect : new String[] {"duplicate", "omitted", "foreign"}) {
+            JSONObject progress = json(resolver.progress);
+            JSONObject rows = progress.getJSONObject("checkpoint").getJSONObject("parameters");
+            JSONArray selected = null;
+            for (String key : rows.keySet()) {
+                JSONArray list = rows.getJSONObject(key).getJSONObject("acquisition").getJSONArray("objectives");
+                if (list.length() >= 2) { selected = list; break; }
+            }
+            require(selected != null);
+            if ("duplicate".equals(defect)) selected.put(selected.getString(0));
+            if ("omitted".equals(defect)) selected.remove(0);
+            if ("foreign".equals(defect)) selected.put(0, hash(utf8("foreign-acquisition-objective")));
+            refuse("re-signed " + defect + " multi-stage proof", () -> resolver.inspect(utf8(progress.toString())));
+        }
+        for (String key : new String[] {"program", "samples", "recipe"}) {
+            JSONObject progress = json(resolver.progress);
+            progress.getJSONObject("checkpoint").put(key, hash(utf8("foreign-" + key)));
+            refuse("substituted " + key, () -> resolver.inspect(utf8(progress.toString())));
+        }
+        JSONObject cursor = json(resolver.progress);
+        cursor.getJSONObject("checkpoint").getJSONObject("cursors").remove("stage-0");
+        refuse("omitted cursor", () -> resolver.inspect(utf8(cursor.toString())));
+    }
+
+    private void run() throws Exception {
+        Map<String,String> before = resolver.snapshot();
+        Map<String,String> primary = target.snapshot();
+        long now = System.currentTimeMillis();
+        String grant = scope(now-60000,now+600000);
+        JSONObject verified = json(inspect(grant));
+        require(verified.getString("schema").equals("asterion.initial-native-resolver-inspection/1"));
+        require(verified.getString("scopeSha256").equals(hash(utf8(grant))));
+        require(verified.getString("modelRevision").equals(target.row.getString("modelRevision")));
+        require(verified.getString("resolverRevision").equals(resolver.row.getString("modelRevision")));
+        require(verified.getString("resolverJob").equals(resolver.row.getString("job")));
+        require(verified.getString("job").equals(target.row.getString("job")));
+        for (String key : new String[]{"qualityVerified","accepted","executionGranted","canonicalWrite","packageCreated"})
+            require(Boolean.FALSE.equals(verified.get(key)));
+        rejectStages();
+        refuse("wrong host", () -> inspect(grant,operator,foreign,operator));
+        refuse("foreign signature", () -> inspect(grant,foreign,enrollment,operator));
+        refuse("enrollment cannot issue", () -> inspect(grant,enrollment,enrollment,enrollment));
+        refuse("self-contained approval field", () -> inspect("{\"accept\":true," + grant.substring(1)));
+        refuse("duplicate grant key", () -> inspect("{\"notBeforeUtcMs\":1," + grant.substring(1)));
+        refuse("expired", () -> inspect(scope(now-120000,now-60000)));
+        refuse("not yet valid", () -> inspect(scope(now+600000,now+1200000)));
+        refuse("wrong source profile", () -> inspect(grant.replace("\"E07\"","\"E08\"")));
+        refuse("circular resolver", () -> inspect(grant.replace(target.pin(),resolver.pin())));
+        for (String key : new String[]{"checkpointSha256","requestSha256","approvalBinding","modelRevision","selectorDigest"}) {
+            String actual = resolver.row.getString(key);
+            String altered = grant.replace(resolver.pin(),resolver.pin().replace(actual,hash(utf8("other-"+key))));
+            refuse("re-signed wrong resolver " + key, () -> inspect(altered));
+        }
+        String replay = grant.replace(target.row.getString("job"),resolver.row.getString("job"));
+        refuse("same job", () -> inspect(replay));
+        require(Arrays.equals(resolver.registry,resolver.inspect(resolver.progress)));
+        require(Arrays.equals(target.registry,target.inspect(target.progress)));
+        inspect(grant);
+        require(before.equals(resolver.snapshot()));
+        require(primary.equals(target.snapshot()));
+        System.out.println("PASS: E05 + E07 acquired synthetic journals, " + denied +
+                " refusals, immutable E07/E05 files " + before.size() + "/" + primary.size());
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 3 || !"--synthetic".equals(args[0]))
+            throw new IllegalArgumentException("Expected --synthetic <fresh-E05-spans> <fresh-E07-spans>");
+        new InitialResolverBindingSmoke(new File(args[1]), new File(args[2])).run();
+    }
+}

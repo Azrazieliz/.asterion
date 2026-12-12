@@ -1,0 +1,223 @@
+package org.asterion.runtime;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.interfaces.ECPublicKey;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Read-only admission of a distinct acquired E07 request resolver before its
+ * first package exists. The caller must hold both host job leases, obtain a
+ * current separately approved scope and pin all keys outside that document.
+ * This never opens an E07 package, exports a parameter, signs a claim or
+ * transfers execution, qualification or publication rights to either job.
+ *
+ * The exact signed bytes are compact ASCII JSON, fields sorted, no escapes,
+ * one purpose and no optional fields. The only numbers are bounded positive
+ * UTC millisecond integers. Reencoding them here prevents platform JSON
+ * coercion, duplicate keys and ignored fields from broadening the grant.
+ */
+public final class InitialResolverBinding {
+    private InitialResolverBinding() {}
+
+    private static final String SCHEMA = "asterion.initial-native-resolver-pair/1";
+    private static final String[] PINS = {"approvalBinding", "checkpointSha256", "job",
+            "modelRevision", "profile", "requestSha256", "selectorDigest"};
+    private static final String[] WRITING = {"discourse-plan", "discourse-revision",
+            "language-realization", "document-revision", "semantic-repair",
+            "duplex-semantic-parser", "semantic-entailment"};
+
+    private static void require(boolean valid, String reason) throws IOException {
+        if (!valid) throw new IOException("E_PERMISSION: resolver pair " + reason);
+    }
+
+    private static String hash(byte[] raw) throws GeneralSecurityException {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw);
+        StringBuilder text = new StringBuilder(64);
+        for (byte b : digest) text.append(Character.forDigit((b & 255) >>> 4, 16))
+                .append(Character.forDigit(b & 15, 16));
+        return text.toString();
+    }
+
+    private static String fingerprint(PublicKey key) throws IOException, GeneralSecurityException {
+        require(key instanceof ECPublicKey, "expected independently enrolled P-256 key");
+        byte[] spki = key.getEncoded();
+        // Same named-curve and uncompressed point requirement as the journal.
+        byte[] prefix = {0x30,0x59,0x30,0x13,0x06,0x07,0x2a,(byte)0x86,0x48,(byte)0xce,0x3d,
+                0x02,0x01,0x06,0x08,0x2a,(byte)0x86,0x48,(byte)0xce,0x3d,0x03,0x01,0x07,0x03,0x42,0x00,0x04};
+        require(spki != null && spki.length == prefix.length + 64 &&
+                MessageDigest.isEqual(prefix, Arrays.copyOf(spki, prefix.length)), "key encoding");
+        return hash(spki);
+    }
+
+    private static String text(JSONObject row, String name) throws IOException, JSONException {
+        Object val = row.get(name);
+        require(val instanceof String, "non-string field");
+        return (String)val;
+    }
+
+    private static String selection(JSONObject job, boolean resolver)
+            throws IOException, JSONException {
+        StringBuilder out = new StringBuilder("{");
+        for (String key : PINS) {
+            String value = text(job, key);
+            if ("job".equals(key))
+                require(value.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"), "job UUID");
+            else if ("profile".equals(key))
+                require(resolver ? "E07".equals(value) : value.matches("E0(?:[1-6]|8|9)"), "role");
+            else require(value.matches("[a-f0-9]{64}") && !value.matches("0{64}"), "invalid digest");
+            if (out.length() != 1) out.append(',');
+            out.append('"').append(key).append("\":\"").append(value).append('"');
+        }
+        return out.append('}').toString();
+    }
+
+    private static void live(long from, long until) throws IOException {
+        long now = System.currentTimeMillis();
+        require(0 < from && from <= now && now < until && until <= 9007199254740991L,
+                "grant expired or not yet valid");
+    }
+
+    private static File home(File root, String job) throws IOException {
+        require(root != null && root.isAbsolute() && "spans".equals(root.getName()) &&
+                root.equals(root.getCanonicalFile()) && root.isDirectory(), "storage path");
+        File owner = root.getParentFile();
+        require(owner != null && job.equals(owner.getName()), "job storage");
+        File directory = owner.getParentFile();
+        require(directory != null && "nexus-creator-components".equals(directory.getName()),
+                "private workspace");
+        return directory;
+    }
+
+    private static void reopen(JSONObject pin, boolean resolver, byte[] request,
+            byte[] requestSignature, byte[] checkpoint, byte[] checkpointSignature,
+            PublicKey host, File spans, long maximum)
+            throws IOException, GeneralSecurityException, JSONException {
+        require(request != null && request.length > 0 && request.length <= 1 << 20 &&
+                checkpoint != null && checkpoint.length > 0 && checkpoint.length <= 2 << 20,
+                "signed input bounds");
+        byte[] exactRequest = request.clone();
+        byte[] exactCheckpoint = checkpoint.clone();
+        require(text(pin, "requestSha256").equals(hash(exactRequest)) &&
+                text(pin, "checkpointSha256").equals(hash(exactCheckpoint)), "stale signed inputs");
+        // This is the actual native readback, not imported JSON or a host flag.
+        // It verifies the weighted cursor, all consumed objectives/originals,
+        // full role coverage, every retained span and actual AdamW movement.
+        byte[] raw = InitialAcquisition.inspectFirstStored(exactRequest, requestSignature,
+                exactCheckpoint, checkpointSignature, host, spans, maximum);
+        require(raw != null && raw.length > 0 && raw.length <= 2 << 20, "registry bounds");
+        JSONObject row = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+        require("asterion.initial-native-model-registry/1".equals(row.get("schema")) &&
+                fingerprint(host).equals(row.get("signerSha256")), "untrusted registry");
+        for (String key : PINS)
+            require(pin.get(key).equals(row.get(key)), "selection mismatch: " + key);
+        for (String key : new String[] {"packageCreated","qualityVerified","accepted","canonicalWrite"})
+            require(Boolean.FALSE.equals(row.get(key)), "not a private acquired candidate");
+        JSONObject selector = row.getJSONObject("selector");
+        JSONObject manifest = row.getJSONObject("manifest");
+        require(pin.get("job").equals(selector.get("model")) &&
+                pin.get("modelRevision").equals(selector.get("revision")) &&
+                "asterion.initial-native-owned-model/1".equals(manifest.get("schema")) &&
+                "asterion-developed".equals(manifest.get("origin")) &&
+                "trained_candidate".equals(manifest.get("state")) &&
+                pin.get("profile").equals(manifest.getJSONObject("architecture").get("profile")) &&
+                manifest.getJSONArray("acceptance").length() == 0, "manifest identity");
+        if (!resolver) return;
+        require(Boolean.TRUE.equals(row.get("productionSourceBound")), "unbound E07 source");
+        JSONArray components = manifest.getJSONArray("acquisition_components");
+        JSONArray lineage = manifest.getJSONArray("lineage");
+        require(components.length() == WRITING.length && lineage.length() == 1, "E07 manifest");
+        Set<String> required = new HashSet<>(Arrays.asList(WRITING));
+        for (int i = 0; i < components.length(); ++i)
+            require(required.remove(components.get(i)), "duplicate or unknown E07 component");
+        JSONObject source = lineage.getJSONObject(0);
+        for (String name : new String[] {"job","requestSha256","checkpointSha256","approvalBinding"})
+            require(pin.get(name).equals(source.get(name)), "unbound E07 acquisition");
+        require(row.get("signerSha256").equals(source.get("signerSha256")), "E07 signer");
+        JSONArray stages = source.getJSONArray("stages");
+        JSONObject cursors = source.getJSONObject("cursors");
+        Set<String> completed = new HashSet<>();
+        require(stages.length() == cursors.length() && stages.length() <= 128, "E07 stage count");
+        for (int i = 0; i < stages.length(); ++i) {
+            String role = text(stages.getJSONObject(i), "component");
+            require(cursors.getLong("stage-" + i) > 0 && Arrays.asList(WRITING).contains(role),
+                    "unvisited or out-of-scope E07 stage");
+            completed.add(role);
+        }
+        require(completed.size() == WRITING.length, "missing E07 stage");
+    }
+
+    public static byte[] inspectPairedStored(
+            byte[] targetRequest, byte[] targetSignature, byte[] targetProgress,
+            byte[] targetProgressSignature, PublicKey targetHost, File targetRoot, long targetMaximum,
+            byte[] resolverRequest, byte[] resolverSignature, byte[] resolverProgress,
+            byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
+            byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator) throws IOException {
+        try {
+            require(scopeUtf8 != null && scopeUtf8.length > 0 && scopeUtf8.length <= 4096 &&
+                    signatureDer != null && signatureDer.length > 0 && signatureDer.length <= 128,
+                    "scope bounds");
+            byte[] scope = scopeUtf8.clone();
+            String host = fingerprint(targetHost);
+            String operator = fingerprint(pinnedOperator);
+            require(host.equals(fingerprint(resolverHost)) && !host.equals(operator),
+                    "one host and separate operator required");
+            Signature verifier = Signature.getInstance("SHA256withECDSA");
+            verifier.initVerify(pinnedOperator);
+            verifier.update(scope);
+            require(verifier.verify(signatureDer.clone()), "bad signature");
+            // Refuse nested or oversized shapes before the Android JSON parser.
+            int objects = 0;
+            for (byte ch : scope) {
+                if (ch == '{') objects++;
+                require(ch >= 33 && ch <= 126 && ch != '[' && ch != ']' && objects <= 3,
+                        "noncanonical scope");
+            }
+            String raw = new String(scope, StandardCharsets.US_ASCII);
+            JSONObject grant = new JSONObject(raw);
+            JSONObject target = grant.getJSONObject("target");
+            JSONObject resolver = grant.getJSONObject("resolver");
+            long from = grant.getLong("notBeforeUtcMs");
+            long until = grant.getLong("expiresAtUtcMs");
+            String expected = "{\"expiresAtUtcMs\":" + until +
+                    ",\"hostSpkiPin\":\"" + host + "\",\"notBeforeUtcMs\":" + from +
+                    ",\"operatorSpkiPin\":\"" + operator + "\",\"resolver\":" + selection(resolver, true) +
+                    ",\"schema\":\"" + SCHEMA + "\",\"target\":" + selection(target, false) + "}";
+            require(raw.equals(expected), "exact signed scope required");
+            live(from, until);
+            String job = text(target, "job");
+            String other = text(resolver, "job");
+            require(!job.equals(other), "distinct jobs required");
+            for (String id : new String[] {"requestSha256","checkpointSha256","modelRevision","selectorDigest"})
+                require(!target.get(id).equals(resolver.get(id)), "aliased target and resolver");
+            require(home(targetRoot, job).equals(home(resolverRoot, other)), "one host workspace required");
+            reopen(target, false, targetRequest, targetSignature, targetProgress,
+                    targetProgressSignature, targetHost, targetRoot, targetMaximum);
+            live(from, until);
+            reopen(resolver, true, resolverRequest, resolverSignature, resolverProgress,
+                    resolverProgressSignature, resolverHost, resolverRoot, resolverMaximum);
+            live(from, until);
+            return new JSONObject().put("schema","asterion.initial-native-resolver-inspection/1")
+                    .put("scopeSha256",hash(scope)).put("profile",target.get("profile"))
+                    .put("job",job).put("modelRevision",target.get("modelRevision"))
+                    .put("resolverJob",other).put("resolverRevision",resolver.get("modelRevision"))
+                    .put("hostSpkiPin",host).put("operatorSpkiPin",operator)
+                    .put("expiresAtUtcMs",until).put("executionGranted",false)
+                    .put("packageCreated",false).put("qualityVerified",false)
+                    .put("accepted",false).put("canonicalWrite",false)
+                    .toString().getBytes(StandardCharsets.UTF_8);
+        } catch (JSONException | GeneralSecurityException | LinkageError failure) {
+            throw new IOException("E_PERMISSION: authenticated native resolver binding unavailable", failure);
+        }
+    }
+}
