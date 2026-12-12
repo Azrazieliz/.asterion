@@ -183,19 +183,42 @@ def _assets(assets, vocabulary):
     return roots
 
 
-def writing_proposal(spec, owned_assets, *, approval_binding, context, tokens, request_context,
-                     request_tokens, steps, seed, checkpoint_every, learning_rate, weight_decay=.01,
-                     gradient_clip=1.0, maximum_sample_bytes=1 << 20):
-    """Emit one V2 proposal. A proposal conveys no grant and contains no learned bytes."""
+def writing_template(spec, *, context, tokens, request_context, request_tokens):
+    """Lower only unsigned, reusable topology. No rights, samples, study
+    content, seed, optimizer schedule or learned parameter bytes are baked
+    into a build-time asset. The host must bind all of those independently.
+    """
     _require(type(spec) is Architecture and spec.profile == 'E07' and spec.context_width % 2 == 0
              and spec.depth <= 64 and spec.vocabulary * max(spec.width, spec.context_width) <= 1 << 20,
              'Bounded E07 architecture required')
-    _require(isinstance(approval_binding, str) and re.fullmatch('[a-f0-9]{64}', approval_binding)
-             and approval_binding != '0' * 64, 'Independent approval binding required')
     _require(all(type(n) is int and 1 <= n <= 1 << 20 for n in (context, tokens, request_context, request_tokens))
              and request_context >= 2944 and request_tokens >= 256
              and tokens * spec.vocabulary <= 1 << 20 and request_tokens * spec.vocabulary <= 1 << 20,
              'Invalid exact training or captured request extent')
+    manifest = dict(architecture=spec.record(), parameters=_descriptors(spec))
+    programs, components, stages = _programs(manifest, context, tokens, request_context, request_tokens)
+    parameters = {}
+    for name, slot in manifest['parameters'].items():
+        shape = slot['shape']
+        init = (dict(kind='constant', value=0 if name.endswith('.bias') else 1) if len(shape) == 1 else
+                dict(kind='normal', mean=0, standard_deviation=shape[1] ** -0.5))
+        parameters['parameter/' + name] = {**slot, 'trainable': True, 'initializer': init}
+    source = dict(author='asterion-developed', purpose='initial-owned-acquisition',
+                  ownedArchitecture=spec.record(), acquisitionComponents=components,
+                  parameterNames={k: k.removeprefix('parameter/') for k in parameters})
+    arch = GraphArchitecture('E07', programs, parameters, {k: _boundary(k, g) for k, g in programs.items()},
+                             source, _LIMITS)
+    return dict(architecture=arch.record(), stages=stages)
+
+
+def writing_proposal(spec, owned_assets, *, approval_binding, context, tokens, request_context,
+                     request_tokens, steps, seed, checkpoint_every, learning_rate, weight_decay=.01,
+                     gradient_clip=1.0, maximum_sample_bytes=1 << 20):
+    """Emit one V2 proposal. A proposal conveys no grant and contains no learned bytes."""
+    _require(isinstance(approval_binding, str) and re.fullmatch('[a-f0-9]{64}', approval_binding)
+             and approval_binding != '0' * 64, 'Independent approval binding required')
+    template = writing_template(spec, context=context, tokens=tokens, request_context=request_context,
+                                request_tokens=request_tokens)
     _require(type(steps) is int and len(_STAGES) <= steps <= 10_000_000 and type(seed) is int and 0 <= seed < 2**64
              and type(checkpoint_every) is int and 1 <= checkpoint_every <= 64
              and type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= 1 << 20
@@ -205,23 +228,12 @@ def writing_proposal(spec, owned_assets, *, approval_binding, context, tokens, r
              and 1e-10 <= learning_rate <= 1 and 0 <= weight_decay <= 1 and learning_rate * weight_decay < 1
              and 1e-9 <= gradient_clip <= 1e4, 'Unsupported native E07 optimizer')
     _assets(owned_assets, spec.vocabulary)
-    manifest = dict(architecture=spec.record(), parameters=_descriptors(spec))
-    programs, components, stages = _programs(manifest, context, tokens, request_context, request_tokens)
-    parameters = {}
-    for name, slot in manifest['parameters'].items():
-        shape = slot['shape']
-        init = (dict(kind='constant', value=0 if name.endswith('.bias') else 1) if len(shape) == 1 else
-                dict(kind='normal', mean=0, standard_deviation=shape[1] ** -0.5))
-        parameters['parameter/' + name] = {**slot, 'trainable': True, 'initializer': init}
-    source = dict(author='asterion-developed', purpose='initial-owned-acquisition', approvalBinding=approval_binding,
-                  ownedArchitecture=spec.record(), ownedAssets=deepcopy(owned_assets), acquisitionComponents=components,
-                  parameterNames={k: k.removeprefix('parameter/') for k in parameters})
-    arch = GraphArchitecture('E07', programs, parameters, {k: _boundary(k, g) for k, g in programs.items()},
-                             source, _LIMITS)
+    arch = template['architecture']
+    arch['source'].update(approvalBinding=approval_binding, ownedAssets=deepcopy(owned_assets))
     plan = dict(steps=steps, seed=seed, checkpoint_every=checkpoint_every, learning_rate=learning_rate,
                 weight_decay=weight_decay, gradient_clip=gradient_clip, maximum_sample_bytes=maximum_sample_bytes,
-                device='cpu', stages=stages)
-    proposal = dict(architecture=arch.record(), acquisition=plan)
+                device='cpu', stages=template['stages'])
+    proposal = dict(architecture=arch, acquisition=plan)
     _require(len(canonical(proposal)) < 1 << 20, 'The Writing proposal exceeds the signed request ceiling')
     return proposal
 

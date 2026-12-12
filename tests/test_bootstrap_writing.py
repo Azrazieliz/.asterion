@@ -5,7 +5,7 @@ import json
 from unittest import TestCase
 
 from asterion.owned import portable
-from asterion.owned.bootstrap_writing import verify_writing_proposal, writing_proposal, writing_samples
+from asterion.owned.bootstrap_writing import verify_writing_proposal, writing_proposal, writing_samples, writing_template
 from asterion.owned.contracts import Architecture, OwnedFault, canonical, digest
 from asterion.owned.graph_contract import validate_graph
 from asterion.owned.tokenization import ByteTokenizer
@@ -54,6 +54,16 @@ class WritingBootstrapTest(TestCase):
 
     def samples(self):
         return list(writing_samples(self.proposal, self.originals, self.examples, approval_binding=self.binding))
+
+    def test_build_time_topology_excludes_approvals_and_originals(self):
+        template = writing_template(self.spec, context=12, tokens=16, request_context=2944, request_tokens=256)
+        self.assertEqual({'architecture', 'stages'}, set(template))
+        self.assertEqual(template['stages'], self.proposal['acquisition']['stages'])
+        arch = deepcopy(self.arch)
+        del arch['source']['ownedAssets'], arch['source']['approvalBinding']
+        self.assertEqual(arch, template['architecture'])
+        with self.assertRaises(OwnedFault):
+            verify_writing_proposal(template, approval_binding=self.binding)
 
     def test_exact_native_resolver_not_a_second_trainable_model(self):
         p = json.loads(canonical(self.proposal))
