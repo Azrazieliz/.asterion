@@ -52,6 +52,29 @@ public final class InitialAcquisitionSmoke {
         }
     }
 
+    // The local signature alone does not establish that the node counter
+    // of an older runtime identified the actual sampled row. Exercise this
+    // independently of bad signatures on both readback and continuation.
+    private static void rejectSignedMismatch(KeyPair key, byte[] request, byte[] signature,
+                                              byte[] result, boolean resumable) throws Exception {
+        String body = new String(result, StandardCharsets.UTF_8);
+        for (String pattern : new String[] {
+                "\"sample\":([0-9]+)",
+                "\"cursors\":\\{\"stage-0\":([0-9]+)",
+                "\"last\":\\{[^{}]*\"evidence\":\\[\"([a-f0-9]{64})\""}) {
+            Matcher m = Pattern.compile(pattern).matcher(body);
+            if (!m.find()) throw new AssertionError("Missing regression receipt field");
+            String old = m.group(1);
+            String altered = old.length() == 64 ? (old.startsWith("a") ? "b" : "a") + old.substring(1) :
+                    old.equals("26") ? "25" : "26";
+            byte[] stale = (body.substring(0, m.start(1)) + altered + body.substring(m.end(1)))
+                    .getBytes(StandardCharsets.UTF_8);
+            byte[] proof = sign(key, stale);
+            rejects(() -> InitialAcquisition.verifyStored(request, signature, stale, proof, key.getPublic(), store, maximum));
+            if (resumable) rejects(() -> advance(request, signature, stale, proof, key.getPublic()));
+        }
+    }
+
     /** Input is a generated numerical regression case, never owner evidence. */
     public static void main(String[] args) throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
@@ -78,6 +101,8 @@ public final class InitialAcquisitionSmoke {
             byte[] receipt = sign(key, result);
             if (store != null) {
                 InitialAcquisition.verifyStored(request, signature, result, receipt, key.getPublic(), store, maximum);
+                if (slice == 0 || slice + 1 == slices)
+                    rejectSignedMismatch(key, request, signature, result, slice + 1 < slices);
             }
             Path file = out.resolve(slice + ".json");
             Files.write(file, result);

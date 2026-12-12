@@ -77,6 +77,66 @@ pub(super) fn check_reference(row: &Value) -> Result<()> {
     Ok(())
 }
 
+// Check the signed last observation independently of the optimizer state.
+// A valid signature may predate the streamed node/sample counter correction.
+// Never rewrite that history or use a stale receipt as a continuation.
+fn check_last_sample(receipt: &Value, request: &Value, step: u64) -> Result<()> {
+    let stages = request["proposal"]["acquisition"]["stages"]
+        .as_array()
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .ok_or("E_MODEL: bounded acquisition curriculum")?;
+    let cursors = receipt["checkpoint"]["cursors"]
+        .as_object()
+        .filter(|c| c.len() == stages.len() && step != 0)
+        .ok_or("E_STALE: exact stage cursor set required")?;
+    let samples = request["samples"]
+        .as_array()
+        .ok_or("E_TYPE: signed sample index")?;
+    let total = stages.iter().try_fold(0u64, |sum, s| {
+        s["weight"]
+            .as_u64()
+            .filter(|w| *w > 0)
+            .and_then(|w| sum.checked_add(w))
+            .ok_or("E_MODEL: positive bounded schedule weights")
+    })?;
+    let mut start = 0;
+    let last = &receipt["last"];
+    for (i, stage) in stages.iter().enumerate() {
+        let name = format!("stage-{i}");
+        let weight = stage["weight"].as_u64().ok_or("E_MODEL: stage weight")?;
+        // A stage consumes its contiguous weighted interval in each cycle.
+        // All products and partial sums are bounded by step or total.
+        let consumed = (step / total) * weight + (step % total).saturating_sub(start).min(weight);
+        if cursors.get(&name).and_then(Value::as_u64) != Some(consumed) {
+            return Err("E_STALE: stage cursor disagrees with signed curriculum".into());
+        }
+        let end = start + weight;
+        if (start..end).contains(&((step - 1) % total)) {
+            let mut selected = samples
+                .iter()
+                .filter(|row| row["stage"].as_str() == Some(name.as_str()));
+            let count = selected.clone().count();
+            if count == 0 || consumed == 0 {
+                return Err("E_EVIDENCE: selected stage has no observed sample".into());
+            }
+            let ordinal = (consumed - 1) % count as u64;
+            let source = selected
+                .nth(ordinal as usize)
+                .ok_or("E_EVIDENCE: missing selected sample")?;
+            if last["stage"] != name
+                || last["sample"].as_u64() != Some(ordinal)
+                || last["evidence"] != source["evidence"]
+            {
+                return Err(
+                    "E_STALE: last observation differs from the signed sample cursor".into(),
+                );
+            }
+        }
+        start = end;
+    }
+    Ok(())
+}
+
 pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
     let saved = &receipt["checkpoint"];
     let catalog = request["proposal"]["architecture"]["parameters"]
@@ -95,6 +155,7 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
     {
         return Err("E_INTEGRITY: exact private acquired checkpoint".into());
     }
+    check_last_sample(receipt, request, step)?;
     for (name, descriptor) in catalog {
         let row = rows
             .get(name)

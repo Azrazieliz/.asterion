@@ -366,13 +366,14 @@ impl<'a> Parameters<'a>{
                 loss+=v;put(&mut gradients,edge.to_owned(),record,b)?;
             }
             if !loss.is_finite(){return Err("E_NUMERIC: combined acquisition loss".into());}
-            let mut ordinal=0usize;
-            while ordinal<nodes.len(){
-                let indices=(ordinal..(ordinal+3).min(nodes.len())).map(|i|nodes.len()-1-i).collect::<Vec<_>>();
+            // Reverse traversal counts graph nodes, never sampled corpus rows.
+            let mut reverse_index=0usize;
+            while reverse_index<nodes.len(){
+                let indices=(reverse_index..(reverse_index+3).min(nodes.len())).map(|i|nodes.len()-1-i).collect::<Vec<_>>();
                 let mut wave=None;for width in (2..=indices.len()).rev(){if let Some(records)=self.try_reverse_wave(&indices[..width],nodes,&values,&gradients,locals,catalog,source,b,c)?{wave=Some((width,records));break;}}
                 if let Some((width,records))=wave{
                     for(id,edges)in records{remove(&mut gradients,&id,b)?;for(name,record)in edges{put(&mut gradients,name,record,b)?;}remove(&mut values,&id,b)?;}
-                    ordinal+=width;self.prune(&values,&gradients,&merged,b,c)?;continue;
+                    reverse_index+=width;self.prune(&values,&gradients,&merged,b,c)?;continue;
                 }
                 let node=&nodes[indices[0]];b.charge(1,c)?;let id=field(node,"id")?;
                 if let Some(adjoint)=gradients.get(id){
@@ -420,7 +421,7 @@ impl<'a> Parameters<'a>{
                 }
                 remove(&mut values,id,b)?;
                 // Drop consumed graph edges, never an input-generation span.
-                if ordinal%16==15{self.prune(&values,&gradients,&merged,b,c)?;}ordinal+=1;
+                if reverse_index%16==15{self.prune(&values,&gradients,&merged,b,c)?;}reverse_index+=1;
             }
             for (local,d) in locals{
                 let name=field(d,"acquisitionKey")?;if !trainable.contains(name){continue;}

@@ -4,6 +4,7 @@ Run after cargo build --locked --lib; pass the directory containing the native
 library. Only an ephemeral key and artificial scalar observations are used.
 """
 from pathlib import Path
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -134,6 +135,36 @@ def main():
         _, disk = run(root, library, encode(stored), "stored-results", 2, journal)
         for key in ("tensor", "first", "second"):
             assert reopen(journal, disk["checkpoint"]["parameters"]["weight"][key]) == bytes(row[key]["bytes"]["nativeBytes"])
+
+        # A streamed receipt names the zero-based stage-local sample,
+        # not an edge index, the absolute optimizer step, or a ZIP row.
+        # Interleaved rows, distinct evidence, unequal weights and wrapping
+        # exercise partial, resumed and final short checkpoint windows.
+        for profile in ("E07", "E09"):
+            weighted = fixture(profile, steps=9, checkpoint=2)
+            stages = weighted["proposal"]["acquisition"]["stages"]
+            stages.append(deepcopy(stages[0]))
+            stages[0]["weight"] = 2
+            row = weighted["samples"].pop()
+            evidence = [hashlib.sha256(f"synthetic-{profile}-{i}".encode()).hexdigest() for i in range(5)]
+            weighted["authority"]["originals"] = evidence
+            for i, original in enumerate(evidence):
+                sample = deepcopy(row)
+                sample["stage"] = f"stage-{i % 2}"
+                sample["evidence"] = [original]
+                sample["fields"]["target"]["values"] = [i + 1]
+                weighted["samples"].append(sample)
+            direct = run(root, library, encode(weighted), profile + "-direct", 5)
+            journal = retain(root / (profile + "-pages"), weighted)
+            streamed = run(root, library, encode(weighted), profile + "-streamed", 5, journal)
+            expected = [(2, 0, 1, 2), (3, 1, 2, 4), (4, 2, 1, 3), (6, 2, 2, 4), (6, 3, 0, 1)]
+            for inline, retained, (a, b, ordinal, index) in zip(direct, streamed, expected):
+                assert inline["last"] == retained["last"]
+                assert inline["tensorSha256"] == retained["tensorSha256"]
+                assert retained["checkpoint"]["cursors"] == {"stage-0": a, "stage-1": b}
+                assert retained["last"]["stage"] == f"stage-{index % 2}"
+                assert retained["last"]["sample"] == ordinal
+                assert retained["last"]["evidence"] == [evidence[index]]
 
         # Larger than both inline limits: the signed index and proof stay
         # small while exact optimizer bytes and original samples live outside.
