@@ -19,8 +19,12 @@ use std::{
     sync::Arc,
 };
 
+#[path = "initial_geometry.rs"]
+mod geometry;
 #[path = "initial_animation.rs"]
 mod animation;
+#[path = "initial_image.rs"]
+mod image;
 #[path = "initial_original.rs"]
 mod original;
 #[path = "initial_recognition.rs"]
@@ -223,10 +227,12 @@ pub(super) fn verify(
         .ok_or("E_TYPE: signed sample index")?
     {
         let raw = read(work, row, b)?;
+        geometry::verify(request, row, &raw, b)?;
         voice::verify(request, row, &raw, b)?;
         animation::verify(request, row, &raw, b)?;
         recognition::verify(request, row, &raw, b)?;
         creator_text::verify(request, row, &raw, b)?;
+        image::verify(request, row, &raw, b)?;
     }
     verify_retained_checkpoint(&work.root, saved, b)
 }
@@ -286,9 +292,11 @@ impl Window {
                 .get(usize::try_from(ordinal)?)
                 .ok_or("E_TYPE: sample ordinal")?;
             let mut sample = parse(&read(&work, item, b)?, b)?;
+            geometry::project(request, corpus, &mut sample, b)?;
             voice::project(request, corpus, &mut sample, b)?;
             recognition::project(request, &mut sample, b)?;
             creator_text::project(request, corpus, &mut sample, b)?;
+            image::project(request, corpus, &mut sample, maximum, b)?;
             exact(&sample, &["stage", "evidence", "fields"])?;
             if sample["stage"] != stage || sample["evidence"] != item["evidence"] {
                 return Err("E_INTEGRITY: sample source or stage differs from signed index".into());

@@ -10,6 +10,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "bootstrap_image_admission.rs"]
+mod image;
+#[path = "bootstrap_geometry_admission.rs"]
+mod geometry;
 #[path = "bootstrap_animation_admission.rs"]
 mod animation;
 #[path = "bootstrap_recognition_admission.rs"]
@@ -786,8 +790,13 @@ impl<'a> Graph<'a, '_> {
             }
             _ => return Err("E_MODEL: unknown native objective".into()),
         };
+        if m.profile == "E03" {
+            self.geometry(c, &p, b)?;
+        }
         if m.profile == "E04" {
             self.animation(c, &p, b)?;
+        } else if matches!(m.profile, "E01" | "E02") {
+            self.image(c, &p, b)?;
         }
         if m.profile == "E08" {
             self.recognition(c, &p, b)?;
@@ -1076,8 +1085,13 @@ pub(super) fn admit_checked(
     let source = &arch["source"];
     let model = Model::read(arch, b)?;
     let roster = required(model.profile)?;
+    if model.profile == "E03" {
+        geometry::profile(arch, &model)?;
+    }
     if model.profile == "E04" {
         animation::profile(arch, &model)?;
+    } else if matches!(model.profile, "E01" | "E02") {
+        image::profile(arch, &model, b)?;
     }
     if model.profile == "E09" {
         creator::profile(arch, &model)?;

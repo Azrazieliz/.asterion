@@ -10,7 +10,6 @@ from __future__ import annotations
 from copy import deepcopy
 import math
 from .contracts import OwnedFault
-from .resolver import object_schema
 from .resolver_native import const,var,record,get,at,bind,call,compare,branch,map_,require,function
 from .production_native import native_invocation,length,integer,arithmetic
 from .construction_native import range_,flat
@@ -130,6 +129,7 @@ def poisson_policy(value):
 
 
 def solid_schema(base,policy):
+    from .resolver import object_schema  # Policy-only native selection must not import torch.
     p=poisson_policy(policy)
     label={"type":"string","minLength":1,"maxLength":p["maximumLabelBytes"]}
     count={"type":"integer","minimum":0,"maxDigits":20}

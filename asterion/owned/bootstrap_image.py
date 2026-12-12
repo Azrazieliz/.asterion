@@ -1,9 +1,11 @@
-"""E01 native first-acquisition selection for the owned visual constructor.
+"""Profile-separated E01 and E02 native first-acquisition visual selectors.
 
 The text-to-image field is independent of any source raster. The editable
 field uses those same learned slots plus the encoded reference and the
 typed construction. The protected loss is on its *predicted endpoint*,
 not the autoencoder. The drawing operator decoder is separately supervised.
+E02 instead supervises scene and inverse hypotheses, with a shared owned
+photometric feature path. Only fit observations may reach its inverse model.
 This selects programs, not evidence, authorization or finished parameters.
 """
 from __future__ import annotations
@@ -29,9 +31,9 @@ def _require(ok, message):
         raise OwnedFault('invalid_image_bootstrap', message)
 
 
-def _inputs(spec, profile):
-    _require(type(spec) is Architecture and spec.profile == 'E01' and not spec.context_width % 2,
-             'Expected the E01 owned architecture with paired positional channels')
+def _inputs(spec, profile, expected):
+    _require(type(spec) is Architecture and spec.profile == expected and not spec.context_width % 2,
+             f'Expected the {expected} owned architecture with paired positional channels')
     cap = _LIMITS['maximum_tensor_elements']
     _require(spec.depth <= 100 and len(spec.codec_widths) <= 16 and
              all(n <= cap for n in (spec.memory_slots, spec.window, spec.sample_rate, spec.region_classes,
@@ -42,7 +44,7 @@ def _inputs(spec, profile):
     _require(type(profile) is dict and type(profile.get('construction')) is dict and
              isinstance(profile.get('id'), str) and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', profile['id']) and
              isinstance(profile.get('extent'), (list, tuple)) and len(profile['extent']) == 2,
-             'Select a bounded E01 grid with a native construction context')
+             'Select a bounded image grid with a native construction context')
     height, width = profile['extent']
     nodes, labels = (profile['construction'].get(k) for k in ('nodes', 'label_tokens'))
     context, tokens, steps, maximum = (profile.get(k) for k in
@@ -64,13 +66,33 @@ def _inputs(spec, profile):
              and (count + math.prod(latent)) * spec.context_width <= cap
              and math.ceil(math.prod(latent) / spec.window) * spec.window * spec.width <= cap,
              'A padded image tensor cannot fit the selected native topology')
+    if expected == 'E02':
+        # Production profiles contain the complete physical policy; a
+        # retained topology only needs the selected inverse tensor bounds.
+        physical = profile.get('physical', profile)
+        _require(type(physical) is dict and ('physical' not in profile or 'inverse' not in profile),
+                 'Select one unambiguous E02 physical profile')
+        inverse = physical.get('inverse')
+        _require(type(inverse) is dict, 'Select the actual inverse camera and token bounds')
+        views, capacity = (inverse.get(k) for k in ('maximumViews', 'tokenCapacity'))
+        _require(type(views) is int and 2 <= views and type(capacity) is int and 1 <= capacity
+                 and capacity * spec.vocabulary <= cap
+                 and views * channels * math.prod(latent) * factor**2 <= cap
+                 and (count + views * math.prod(latent)) * spec.context_width <= cap,
+                 'The actual E02 source bank, inverse context or token logits exceed the native grant')
+        shapes.update(reference_images=[1, views, channels, height, width], reference_valid=[1, views],
+                      inverse_tokens=[1, capacity])
     return shapes
 
 
-def _product(spec, profile):
+def _product(spec, profile, expected):
     """Lower the weighted interiors of ExecutableNativeConstructor entries."""
-    s = _inputs(spec, profile)
-    slots = media_shapes(spec, roots=['analytic_drawing'], stem='', dimensions=2, edit=True)
+    s = _inputs(spec, profile, expected)
+    roots = ['analytic_drawing'] if expected == 'E01' else ['radiance_scene', 'radiance_inverse']
+    slots = media_shapes(spec, roots=roots, stem='', dimensions=2, edit=True)
+    if expected == 'E02':
+        slots['radiance_source_context.weight'] = dict(shape=[spec.context_width, spec.latent_channels], dtype='f32le')
+        slots['radiance_source_context.bias'] = dict(shape=[spec.context_width], dtype='f32le')
     source = dict(architecture=spec.record(), parameters=slots)
     native = {k: s[k] for k in ('native', 'native_mask')}
     flow = dict(state=s['state'], time=s['time'], **native)
@@ -83,19 +105,30 @@ def _product(spec, profile):
         'source-encode': portable.lower(source, 'codec.encode', {'media': s['image']},
                                         output_extent=profile['extent']),
         'edit-localization': portable.lower(source, 'visual.edit-localization', {**native, 'image': s['image']}),
-        'analytic-drawing': portable.lower(source, 'sequence', dict(tokens=s['tokens'], **native),
-                                           root='analytic_drawing'),
     }
+    if expected == 'E01':
+        heads['analytic-drawing'] = portable.lower(source, 'sequence', dict(tokens=s['tokens'], **native),
+                                                    root='analytic_drawing')
+    else:
+        heads['physical-source'] = portable.lower(source, 'realistic.source.context', {'media': s['media']})
+        cells = math.prod(s['state'][2:])
+        for name, root, tokens, views in (
+            ('physical-scene', 'radiance_scene', 'tokens', 1),
+            ('inverse-hypotheses', 'radiance_inverse', 'inverse_tokens', s['reference_valid'][1]),
+        ):
+            count = s['native'][1] + views * cells
+            inputs = dict(tokens=s[tokens], native=[1, count, spec.context_width], native_mask=[1, 1, 1, count])
+            heads[name] = portable.lower(source, 'sequence', inputs, root=root)
     for graph in heads.values():
         validate_graph(graph, **_LIMITS)
     _require({d['owned_name'] for g in heads.values() for d in g['parameters'].values()} == set(slots),
-             'The selected E01 slots and the ordinary production graphs disagree')
+             'The selected image slots and the ordinary production graphs disagree')
     return source, heads, s
 
 
-def image_template(spec, resource_profile):
+def _template(spec, resource_profile, expected):
     """Pure reusable topology; no learned parameters, sample bytes or permissions."""
-    source, heads, shapes = _product(spec, resource_profile)
+    source, heads, shapes = _product(spec, resource_profile, expected)
     components, stages, graphs = [], [], {}
 
     def begin(*names):
@@ -154,13 +187,45 @@ def image_template(spec, resource_profile):
                                validity='protected', weight=1))
         finish(name, b, 'flow', outputs, losses, typed=typed)
 
-    field('image-flow')
-    b = begin('brief_tokens', 'tokens')
-    context, mask = direction(b)
-    logits = b.apply(heads['analytic-drawing'], tokens='tokens', native=context, native_mask=mask)
-    finish('analytic-drawing', b, 'sequence', logits, [dict(kind='cross_entropy', output='logits',
-           target='targets', class_axis=2, ignore_index=-100, weight=1)], root='analytic_drawing')
-    field('native-conditioning', typed=True)
+    def sequence(name, root, head, b, context, mask):
+        logits = b.apply(heads[head], tokens='tokens', native=context, native_mask=mask)
+        finish(name, b, 'sequence', logits, [dict(kind='cross_entropy', output='logits',
+               target='targets', class_axis=2, ignore_index=-100, weight=1)], root=root)
+
+    if expected == 'E01':
+        field('image-flow')
+        b = begin('brief_tokens', 'tokens')
+        sequence('analytic-drawing', 'analytic_drawing', 'analytic-drawing', b, *direction(b))
+        field('native-conditioning', typed=True)
+    else:
+        field('realistic-image-flow')
+        field('native-conditioning', typed=True)
+        cells = math.prod(shapes['state'][2:])
+        b = begin('brief_tokens', 'tokens', 'media')
+        context, mask = direction(b)
+        physical = b.apply(heads['physical-source'], media='media')['context']
+        active = b.node('expand', [b.constant([1], [1])], [1, 1, 1, cells], shape=[1, 1, 1, cells])
+        sequence('radiometric-construction', 'radiance_scene', 'physical-scene', b,
+                 b.concatenate([context, physical], 1), b.concatenate([mask, active], 3))
+
+        # RealisticModel.inverse_context: pre-mask source pixels and mask
+        # the projected features again. A zero image alone is insufficient:
+        # learned convolution and linear biases can still encode a view.
+        views = shapes['reference_valid'][1]
+        images = [views, *shapes['media'][1:]]
+        b = Join(source['parameters'], dict(brief_tokens=shapes['brief_tokens'], tokens=shapes['inverse_tokens'],
+                 reference_images=shapes['reference_images'], reference_valid=shapes['reference_valid']))
+        context, mask = direction(b)
+        pixels = b.binary('mul', 'reference_images', b.reshape('reference_valid', [1, views, 1, 1, 1]))
+        features = b.apply(portable.lower(source, 'realistic.source.context', {'media': images}),
+                           media=b.reshape(pixels, images))['context']
+        observed = b.binary('mul', features, b.reshape('reference_valid', [views, 1, 1]))
+        bank = b.reshape(observed, [1, views * cells, spec.context_width])
+        fit = b.node('expand', [b.reshape('reference_valid', [1, views, 1])], [1, views, cells],
+                     shape=[1, views, cells])
+        sequence('radiometric-inverse', 'radiance_inverse', 'inverse-hypotheses', b,
+                 b.concatenate([context, bank], 1),
+                 b.concatenate([mask, b.reshape(fit, [1, 1, 1, views * cells])], 3))
 
     b = begin('brief_tokens', 'image')
     context, mask = direction(b)
@@ -173,20 +238,30 @@ def image_template(spec, resource_profile):
                 ('id', 'extent', 'context_capacity', 'token_capacity', 'steps', 'maximum_steps')}
     selected['adjacentDifferences'] = 'asterion.nchw-adjacent-differences/1'
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
+    if expected == 'E02':
+        selected['inverse'] = dict(maximumViews=shapes['reference_valid'][1], tokenCapacity=shapes['inverse_tokens'][1])
     lineage = dict(author='asterion-developed', purpose='initial-owned-acquisition', imageProfile=selected,
                    ownedArchitecture=spec.record(), acquisitionComponents=components,
                    parameterNames={k: k.removeprefix('parameter/') for k in table})
-    arch = GraphArchitecture('E01', graphs, table, {k: boundary('E01', k, g) for k, g in graphs.items()},
+    arch = GraphArchitecture(expected, graphs, table, {k: boundary(expected, k, g) for k, g in graphs.items()},
                              lineage, _LIMITS)
     result = dict(architecture=arch.record(), stages=stages)
-    _require(len(canonical(result)) < 1 << 20, 'The E01 topology cannot fit its signed request')
+    _require(len(canonical(result)) < 1 << 20, 'The image topology cannot fit its signed request')
     return result
 
 
-def image_proposal(spec, resource_profile, owned_assets, *, approval_binding, steps, seed,
+def image_template(spec, resource_profile):
+    return _template(spec, resource_profile, 'E01')
+
+
+def radiometric_template(spec, resource_profile):
+    return _template(spec, resource_profile, 'E02')
+
+
+def _proposal(expected, spec, resource_profile, owned_assets, *, approval_binding, steps, seed,
                    checkpoint_every, learning_rate, weight_decay=.01, gradient_clip=1.,
                    maximum_sample_bytes=1 << 20):
-    """Bind the schedule and tokenizer to all five production components.
+    """Bind the schedule and tokenizer to the selected production components.
 
     Flow rows use detached signed training coordinates. For the typed edit,
     use matched source/media and a nonempty finite NCHW protected mask;
@@ -194,17 +269,18 @@ def image_proposal(spec, resource_profile, owned_assets, *, approval_binding, st
     """
     _require(type(approval_binding) is str and re.fullmatch('[a-f0-9]{64}', approval_binding)
              and approval_binding != '0' * 64, 'Independent approval binding required')
-    _require(type(steps) is int and 5 <= steps <= 10_000_000 and type(seed) is int and 0 <= seed < 2**64
+    roles = 5 if expected == 'E01' else 6
+    _require(type(steps) is int and roles <= steps <= 10_000_000 and type(seed) is int and 0 <= seed < 2**64
              and type(checkpoint_every) is int and 1 <= checkpoint_every <= 64
              and type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= 1 << 20,
-             'Every E01 role must be visited within its actual acquisition grant')
+             'Every image role must be visited within its actual acquisition grant')
     _require(all(type(x) in (float, int) and math.isfinite(x) for x in (learning_rate, gradient_clip, weight_decay))
              and 1e-10 <= learning_rate <= 1 and 0 <= weight_decay <= 1 and learning_rate * weight_decay < 1
-             and 1e-9 <= gradient_clip <= 1e4, 'Unsupported native E01 optimizer')
-    template = image_template(spec, resource_profile)
+             and 1e-9 <= gradient_clip <= 1e4, 'Unsupported native image optimizer')
+    template = _template(spec, resource_profile, expected)
     _require(type(owned_assets) is dict and type(owned_assets.get('tokenizer')) is dict and
              isinstance(owned_assets['tokenizer'].get('merges'), (list, tuple)),
-             'E01 requires the actual acquired literal tokenizer selection')
+             'Image acquisition requires the actual acquired literal tokenizer selection')
     merges = owned_assets['tokenizer']['merges']
     _require(len(merges) + 264 <= spec.vocabulary, 'Tokenizer exceeds learned embedding')
     pieces = {i: 1 for i in range(8, 264)}
@@ -218,6 +294,14 @@ def image_proposal(spec, resource_profile, owned_assets, *, approval_binding, st
     ByteTokenizer(merges)
     arch = template['architecture']
     arch['source'].update(approvalBinding=approval_binding, ownedAssets=dict(tokenizer=dict(merges=deepcopy(merges))))
+    if 'initialImages' in owned_assets:
+        originals = owned_assets['initialImages']
+        _require(type(originals) is dict and 0 < len(originals) <= 16 and
+                 all(type(key) is str and re.fullmatch('[a-f0-9]{64}', key) and key != '0' * 64
+                     and kind in ('png', 'jpeg', 'webp') for key, kind in originals.items()),
+                 'A private original catalog needs bounded exact image digests and admitted codecs')
+        arch['source']['imageProfile']['originalProjection'] = 'asterion.initial-image-originals/1'
+        arch['source']['ownedAssets']['initialImages'] = deepcopy(originals)
     for stage in template['stages']:
         graph = arch['programs'][stage['entry']]
         sizes = {k: math.prod(d['shape']) for k, d in graph['inputs'].items()}
@@ -233,11 +317,25 @@ def image_proposal(spec, resource_profile, owned_assets, *, approval_binding, st
                 weight_decay=weight_decay, gradient_clip=gradient_clip, maximum_sample_bytes=maximum_sample_bytes,
                 device='cpu', stages=template['stages'])
     proposal = dict(architecture=arch, acquisition=plan)
-    _require(len(canonical(proposal)) < 1 << 20, 'The E01 proposal exceeds the signed request ceiling')
+    _require(len(canonical(proposal)) < 1 << 20, 'The image proposal exceeds the signed request ceiling')
     return proposal
 
 
-def verify_image_proposal(proposal, *, approval_binding):
+def image_proposal(spec, resource_profile, owned_assets, **policy):
+    """E01 only. Select the learned drawing and native image programs."""
+    return _proposal('E01', spec, resource_profile, owned_assets, **policy)
+
+
+def radiometric_proposal(spec, resource_profile, owned_assets, **policy):
+    """E02 only. Select actual physical scene and masked inverse programs.
+
+    Per-view validity identifies observable fit images, not permission to
+    supply held-out pixels. Vacant source-bank slots must contain only zeros.
+    """
+    return _proposal('E02', spec, resource_profile, owned_assets, **policy)
+
+
+def _verify(profile_id, proposal, *, approval_binding):
     """Rebuild the selected visual programs and compare every acquisition edge."""
     try:
         source = proposal['architecture']['source']
@@ -246,9 +344,17 @@ def verify_image_proposal(proposal, *, approval_binding):
         plan = proposal['acquisition']
         args = {k: plan[k] for k in ('steps', 'seed', 'checkpoint_every', 'learning_rate',
                                      'weight_decay', 'gradient_clip', 'maximum_sample_bytes')}
-        expected = image_proposal(spec, profile, source['ownedAssets'], approval_binding=approval_binding, **args)
+        expected = _proposal(profile_id, spec, profile, source['ownedAssets'], approval_binding=approval_binding, **args)
         _require(canonical(expected) == canonical(proposal), 'Image selection, evidence roles or schedule changed')
-        _, heads, _ = _product(spec, profile)
+        _, heads, _ = _product(spec, profile, profile_id)
         return {f"owned/{profile['id']}/{entry}": graph for entry, graph in heads.items()}
     except (ValueError, KeyError, TypeError, OverflowError) as error:
         raise OwnedFault('invalid_image_bootstrap', 'Incomplete signed image selection') from error
+
+
+def verify_image_proposal(proposal, *, approval_binding):
+    return _verify('E01', proposal, approval_binding=approval_binding)
+
+
+def verify_radiometric_proposal(proposal, *, approval_binding):
+    return _verify('E02', proposal, approval_binding=approval_binding)

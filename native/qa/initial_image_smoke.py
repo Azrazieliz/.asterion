@@ -2,16 +2,19 @@
 
 The tiny generated raster, one line command and detached numerical flow
 probe are for checking signed computations, never for a real first edition.
-Run: python3 native/qa/initial_image_smoke.py <dir with libasterion_store>.
+Run: python3 native/qa/initial_image_smoke.py <dir with libasterion_store> [--raw|--projected].
+--projected exercises PNG decoding and native neighbour derivation at both reads.
 """
 from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 from uuid import uuid4
+import zlib
 
 import numpy as np
 
@@ -29,9 +32,20 @@ def field(values, index=False):
     return dict(shape=list(arr.shape), dtype='int32' if index else 'f32le', values=arr.flatten().tolist())
 
 
-def fixture(*, raw=False):
+def projected_line(tensor):
+    """Encode the disposable line on the native 8-bit conditioning grid."""
+    def chunk(name, body):
+        return struct.pack('>I', len(body)) + name + body + struct.pack('>I', zlib.crc32(name + body))
+    pixels = np.rint((tensor + 1) * 127.5).astype('uint8')
+    data = b''.join(bytes(1) + row.tobytes() for row in pixels[0].transpose(1, 2, 0))
+    header = struct.pack('>IIBBBBB', 4, 4, 8, 6, 0, 0, 0)
+    png = bytes.fromhex('89504e470d0a1a0a') + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(data))
+    png += chunk(b'IEND', b'')
+    return dict(sha256=sha256(png).hexdigest(), bytes=png.hex()), pixels.astype('<f4') / 127.5 - 1
+
+
+def fixture(*, raw=False, projected=False):
     spec, profile, assets, args = selected()
-    proposal = image_proposal(spec, profile, assets, **args)
     tokenizer = ByteTokenizer()
     # Pixel-space analytic line: extend a two-code horizontal segment to
     # (3, 2). Exactly the terminal pixel changes. All other codes protected.
@@ -43,6 +57,12 @@ def fixture(*, raw=False):
     command = dict(op='line', point=[dict(constant=3), dict(constant=2)])
     original = sha256(source.tobytes()).hexdigest()
     raster = sha256(target.tobytes()).hexdigest()
+    if projected:
+        source_pin, source = projected_line(source)
+        target_pin, target = projected_line(target)
+        original, raster = source_pin['sha256'], target_pin['sha256']
+        assets['initialImages'] = {original: 'png', raster: 'png'}
+    proposal = image_proposal(spec, profile, assets, **args)
     drawing = sha256(canonical(command)).hexdigest()
     changed = np.any(target != source, axis=1, keepdims=True)
     samples = []
@@ -56,7 +76,7 @@ def fixture(*, raw=False):
             evidence.append(drawing)
         if role == 'codec':
             fields['media'] = field(target)
-            if not raw:
+            if not raw and not projected:
                 for axis, key in enumerate(('row_delta', 'column_delta'), start=2):
                     fields[key] = field(np.diff(target, axis=axis))
             evidence.append(raster)
@@ -88,14 +108,24 @@ def fixture(*, raw=False):
             valid[:, :, -1] = 0
             fields['editable_valid'] = field(valid)
             evidence.extend((original, raster))
-        samples.append(dict(stage=f'stage-{i}', evidence=evidence, fields=fields))
+        sample = dict(stage=f'stage-{i}', evidence=evidence, fields=fields)
+        if projected:
+            for name, pin in (('media', target_pin), ('source', source_pin), ('image', source_pin)):
+                if fields.pop(name, None) is not None:
+                    sample.setdefault('imageOriginals', {})[name] = pin
+        samples.append(sample)
     return dict(job=str(uuid4()), profile='E01', proposal=proposal, samples=samples,
                 authority=dict(partition='construction', learningAllowed=True, sealedTruth=False,
                                originals=[original, raster, drawing]))
 
 
-def execute(root, library, *, raw=False):
-    req = fixture(raw=raw)
+def execute(root, library, *, raw=False, projected=False):
+    return check_visual(root, library, fixture(raw=raw, projected=projected), 5, 202)
+
+
+def check_visual(root, library, req, roles, slots):
+    """The same signed, retained four-slice regression for either image constructor."""
+    profile = req['profile']
     spans = retain(root, req)
     raw = canonical(req)
     original = root / 'request.json'
@@ -117,10 +147,10 @@ def execute(root, library, *, raw=False):
         assert checkpoint['checkpoint']['step'] == 4 * (i + 1)
         assert checkpoint['complete'] is (i == 3)
         previous = sha256(blob).hexdigest()
-    assert checkpoint['checkpoint']['cursors'] == {f'stage-{i}': 4 if i == 0 else 3 for i in range(5)}
+    assert checkpoint['checkpoint']['cursors'] == {f'stage-{i}': 16 // roles + (i < 16 % roles) for i in range(roles)}
     registry = json.loads((out / 'registry.json').read_bytes())
-    assert registry['profile'] == 'E01' and registry['checkpointSha256'] == previous
-    assert registry['parameterCount'] == 202 and len(registry['components']) == 5
+    assert registry['profile'] == profile and registry['checkpointSha256'] == previous
+    assert registry['parameterCount'] == slots and len(registry['components']) == roles
     assert not any(registry[k] for k in ('accepted', 'canonicalWrite', 'packageCreated', 'qualityVerified'))
     assert set(registry['manifest']['evidence_roots']) == set(req['authority']['originals'])
     moved = set()
@@ -133,12 +163,13 @@ def execute(root, library, *, raw=False):
         if (second > 0).any():
             moved.add(key)
     assert moved == set(checkpoint['movedParameters']) == set(checkpoint['checkpoint']['parameters'])
-    print(f"PASS: synthetic E01, 16 updates, 5 roles, {len(moved)}/202 slots moved, "
+    print(f"PASS: synthetic {profile}, 16 updates, {roles} roles, {len(moved)}/{slots} slots moved, "
           "four authenticated checkpoints, no package or qualification.")
 
 
 if __name__ == '__main__':
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ['--raw']) or not __debug__:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ['--raw'], ['--projected']) or not __debug__:
         raise SystemExit('Pass the native library directory, without -O')
     with tempfile.TemporaryDirectory(prefix='initial-image-') as name:
-        execute(Path(name).resolve(), Path(sys.argv[1]).resolve(strict=True), raw=bool(sys.argv[2:]))
+        execute(Path(name).resolve(), Path(sys.argv[1]).resolve(strict=True), raw='--raw' in sys.argv,
+                projected='--projected' in sys.argv)
