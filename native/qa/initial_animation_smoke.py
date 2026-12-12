@@ -1,6 +1,7 @@
 """Fresh E04 JNI acquisition regression on a generated, nonphysical animation.
 
-Usage: python3 native/qa/initial_animation_smoke.py <dir with libasterion_store>.
+Usage: python3 native/qa/initial_animation_smoke.py <dir with libasterion_store> [--raw].
+--raw sends the unmodified synthetic clip alone; the native reader must derive targets.
 No owner evidence, package, ability assessment, or camera recording. All keys,
 media and journals are disposable. The small scene and latent observations are
 for exercising signed numerical paths only, not a curriculum for delivery.
@@ -30,7 +31,7 @@ def field(values, index=False):
     return dict(shape=list(arr.shape), dtype='int32' if index else 'f32le', values=arr.flatten().tolist())
 
 
-def fixture():
+def fixture(*, raw_clip=False):
     spec, profile, assets, args = selected()
     proposal = animation_proposal(spec, profile, assets, **args)
     tokenizer = ByteTokenizer()
@@ -55,8 +56,9 @@ def fixture():
             fields['brief_tokens'] = field([tokenizer.encode('move', bos=True, eos=True) + [0, 0]], True)
         if role == 'temporal-codec':
             fields['media'] = field(clip)
-            for axis, key in enumerate(('frame_delta', 'row_delta', 'column_delta'), start=2):
-                fields[key] = field(np.diff(clip, axis=axis))
+            if not raw_clip:
+                for axis, key in enumerate(('frame_delta', 'row_delta', 'column_delta'), start=2):
+                    fields[key] = field(np.diff(clip, axis=axis))
             evidence.append(shot)
         if role in ('native-conditioning', 'temporal-flow'):
             # Tiny detached numerical probe derived from the exact clip;
@@ -95,8 +97,8 @@ def fixture():
                                originals=[shot, still, notes]))
 
 
-def execute(root, library):
-    req = fixture()
+def execute(root, library, *, raw_clip=False):
+    req = fixture(raw_clip=raw_clip)
     spans = retain(root, req)
     raw = canonical(req)
     original = root / 'request.json'
@@ -139,7 +141,7 @@ def execute(root, library):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2 or not __debug__:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ['--raw']) or not __debug__:
         raise SystemExit('Pass the native library directory, without -O')
     with tempfile.TemporaryDirectory(prefix='initial-motion-') as name:
-        execute(Path(name).resolve(), Path(sys.argv[1]).resolve(strict=True))
+        execute(Path(name).resolve(), Path(sys.argv[1]).resolve(strict=True), raw_clip=bool(sys.argv[2:]))

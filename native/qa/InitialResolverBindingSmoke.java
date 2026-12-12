@@ -3,6 +3,7 @@
 // The keys die with this process. No package is produced or qualified.
 import java.io.File;
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -145,6 +146,59 @@ public final class InitialResolverBindingSmoke {
         return inspect(scope,operator,enrollment,operator);
     }
 
+    private String lowering(long from, long until, String output, long ceiling, String held) throws Exception {
+        return "{\"authorityEpoch\":1,\"expiresAtUtcMs\":" + until +
+            ",\"heldOutSha256\":" + held + ",\"hostSpkiPin\":\"" + hash(enrollment.getPublic().getEncoded()) +
+            "\",\"maximumSourceBytes\":" + ceiling + ",\"namespace\":\"" + output +
+            "\",\"notBeforeUtcMs\":" + from +
+            ",\"operatorSpkiPin\":\"" + hash(operator.getPublic().getEncoded()) +
+            "\",\"resolver\":" + resolver.pin() +
+            ",\"schema\":\"asterion.initial-native-genesis-pair-lowering/1\",\"target\":" + target.pin() + "}";
+    }
+
+    private byte[] lower(String scope, KeyPair signer, ByteArrayOutputStream pack) throws Exception {
+        return InitialResolverBinding.lowerPairedStored(
+            target.request,target.signature,target.progress,target.progressSignature,
+            enrollment.getPublic(),target.spans,LIMIT,
+            resolver.request,resolver.signature,resolver.progress,resolver.progressSignature,
+            enrollment.getPublic(),resolver.spans,LIMIT,
+            utf8(scope),sign(signer,utf8(scope)),operator.getPublic(),pack);
+    }
+
+    private void runLowering(Path output) throws Exception {
+        Map<String,String> before = target.snapshot(), other = resolver.snapshot();
+        long now = System.currentTimeMillis();
+        String identity = "4e4cb4d3-e54f-4728-bd8e-0817b8b95860";
+        long ceiling = 128L << 20;
+        String grant = lowering(now-1000,now+600000,identity,ceiling,"[]");
+        ByteArrayOutputStream pack = new ByteArrayOutputStream();
+        refuse("read-only pairing as lowering authorization", () -> lower(scope(now-1000,now+600000),operator,pack));
+        refuse("foreign lowering signature", () -> lower(grant,foreign,pack));
+        refuse("expired lowering authorization", () -> lower(lowering(now-2000,now-1000,identity,ceiling,"[]"),operator,pack));
+        refuse("existing job as output namespace", () -> lower(grant.replace(identity,target.row.getString("job")),operator,pack));
+        for (Job job : new Job[] {target,resolver}) {
+            String observed = job.row.getJSONObject("manifest").getJSONArray("evidence_roots").getString(0);
+            String jsonHeld = "[\"" + observed + "\"]";
+            refuse("held-out original overlaps " + job.row.getString("profile"),
+                   () -> lower(lowering(now-1000,now+600000,identity,ceiling,jsonHeld),operator,pack));
+        }
+        require(pack.size()==0);
+        refuse("insufficient exact packed-source budget", () -> lower(lowering(now-1000,now+600000,identity,1,"[]"),operator,pack));
+        pack.reset();
+        byte[] raw = lower(grant,operator,pack);
+        JSONObject plan = json(raw);
+        require(plan.getString("profile").equals("E05"));
+        require(plan.getString("namespace").equals(identity));
+        require(plan.getLong("authorityEpoch")==1 && pack.size()>0);
+        Files.write(output.resolve("plan.json"),raw);
+        Files.write(output.resolve("chunks.bin"),pack.toByteArray());
+        Files.write(output.resolve("target.json"),target.registry);
+        Files.write(output.resolve("resolver.json"),resolver.registry);
+        Files.write(output.resolve("scope.json"),utf8(grant));
+        require(before.equals(target.snapshot()) && other.equals(resolver.snapshot()));
+        System.out.println("PASS: E05 paired private lowering, " + denied + " refusals; both V2 journals immutable; not issued");
+    }
+
     private void rejectStages() throws Exception {
         for (String defect : new String[] {"duplicate", "omitted", "foreign"}) {
             JSONObject progress = json(resolver.progress);
@@ -211,6 +265,12 @@ public final class InitialResolverBindingSmoke {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 4 && "--synthetic-lower".equals(args[0])) {
+            File output = new File(args[3]).getCanonicalFile();
+            require(output.isDirectory() && output.list().length==0);
+            new InitialResolverBindingSmoke(new File(args[1]), new File(args[2])).runLowering(output.toPath());
+            return;
+        }
         if (args.length != 3 || !"--synthetic".equals(args[0]))
             throw new IllegalArgumentException("Expected --synthetic <fresh-E05-spans> <fresh-E07-spans>");
         new InitialResolverBindingSmoke(new File(args[1]), new File(args[2])).run();

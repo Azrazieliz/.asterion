@@ -41,30 +41,120 @@ fn shape<const N: usize>(field: &Value) -> Result<[usize; N]> {
     Ok(shape)
 }
 
+const ADJACENT: &str = "asterion.ncthw-adjacent-differences/1";
+const AXES: [(usize, &str); 3] = [(2, "frame_delta"), (3, "row_delta"), (4, "column_delta")];
+
+fn adjacent(
+    source: &[Value],
+    grid: [usize; 5],
+    axis: usize,
+    b: &mut Budget<'_>,
+    mut visit: impl FnMut(usize, f32) -> Result<()>,
+) -> Result<()> {
+    let stride: usize = grid[axis + 1..].iter().product();
+    let plane = stride * (grid[axis] - 1);
+    let count = source.len() / grid[axis] * (grid[axis] - 1);
+    b.charge(6 * count as u64 + 1, 0)?;
+    for i in 0..count {
+        if i % 1024 == 0 {
+            b.check()?;
+        }
+        // Skip the last sample of this axis in each outer slab. Comparing
+        // flat adjacent scalars would cross channels or row boundaries.
+        let k = i + i / plane * stride;
+        let delta = number(&source[k + stride])? - number(&source[k])?;
+        if !delta.is_finite() {
+            return Err("E_TYPE: non-finite E04 clip difference".into());
+        }
+        visit(i, delta)?;
+    }
+    Ok(())
+}
+
+// The raw-only mode is a signed source choice, not authorization inferred
+// from missing data. Enrollment binds the original media field unchanged.
+// Only this private training window contains the three derived targets.
+pub(super) fn derive(
+    request: &Value,
+    role: &str,
+    sample: &mut Value,
+    maximum: u64,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    if !selected(request)
+        || role != "temporal-codec"
+        || request["proposal"]["architecture"]["source"]["animationProfile"]["adjacentDifferences"]
+            != ADJACENT
+    {
+        return Ok(());
+    }
+    let fields = &mut sample["fields"];
+    if fields
+        .as_object()
+        .is_none_or(|m| m.len() != 1 || !m.contains_key("media"))
+    {
+        // Never overwrite, ignore or silently repair supplied supervision.
+        return exact(
+            fields,
+            &["media", "frame_delta", "row_delta", "column_delta"],
+        );
+    }
+    let media = &fields["media"];
+    let grid = shape::<5>(media)?;
+    let source = values(media, &grid)?;
+    if grid[2..].iter().any(|&axis| axis < 2) {
+        return Err("E_EVIDENCE: adjacent targets require an actual temporal image grid".into());
+    }
+    let derived: usize = AXES
+        .iter()
+        .map(|(axis, _)| source.len() / grid[*axis] * (grid[*axis] - 1))
+        .sum();
+    if (source.len() + derived) as u64 * 4 > maximum {
+        return Err("E_LIMIT: E04 decoded targets exceed signed sample bytes".into());
+    }
+    // Reserve scalar arrays and the new map, key and shape storage before
+    // building any targets. All three live until this sample batch drops.
+    let bytes = derived as u64 * std::mem::size_of::<Value>() as u64 + 16_384;
+    b.limits.memory_bytes = b
+        .limits
+        .memory_bytes
+        .checked_sub(bytes)
+        .ok_or("E_RESOURCE_EXHAUSTED: E04 motion supervision")?;
+    let mut targets = Vec::with_capacity(3);
+    for (axis, key) in AXES {
+        let mut size = grid;
+        size[axis] -= 1;
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(size.iter().product())?;
+        adjacent(source, grid, axis, b, |_, delta| {
+            raw.push(json!(delta as f64));
+            Ok(())
+        })?;
+        let mut field = json!({"dtype":"f32le", "shape":size});
+        field["values"] = Value::Array(raw);
+        targets.push((key, field));
+    }
+    for (key, field) in targets {
+        fields[key] = field;
+    }
+    Ok(())
+}
+
 fn clip(fields: &Value, b: &mut Budget<'_>) -> Result<()> {
     let media = &fields["media"];
     let grid = shape::<5>(media)?;
     let source = values(media, &grid)?;
-    for (axis, name) in [(2, "frame_delta"), (3, "row_delta"), (4, "column_delta")] {
+    for (axis, name) in AXES {
         let mut size = grid;
         // values() already checked every dimension and the full product.
         size[axis] -= 1;
         let delta = values(&fields[name], &size)?;
-        let stride: usize = grid[axis + 1..].iter().product();
-        let plane = stride * size[axis];
-        b.charge(6 * delta.len() as u64 + 1, 0)?;
-        for (i, observed) in delta.iter().enumerate() {
-            if i % 1024 == 0 {
-                b.check()?;
-            }
-            // Skip the last sample of this axis in each outer slab. Comparing
-            // flat adjacent scalars would cross channels or row boundaries.
-            let k = i + i / plane * stride;
-            let difference = number(&source[k + stride])? - number(&source[k])?;
-            if number(observed)? != difference {
+        adjacent(source, grid, axis, b, |i, value| {
+            if number(&delta[i])? != value {
                 return Err("E_EVIDENCE: E04 delta differs from the signed clip".into());
             }
-        }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -119,7 +209,7 @@ pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_
     }
     let memory = b.limits.memory_bytes.saturating_sub(raw.len() as u64);
     b.with_memory_cap(memory, |b| {
-        let sample = parse(raw, b)?;
+        let mut sample = parse(raw, b)?;
         exact(&sample, &["stage", "evidence", "fields"])?;
         if sample["stage"] != stage || sample["evidence"] != row["evidence"] {
             return Err("E_INTEGRITY: E04 observation differs from its signed selection".into());
@@ -127,6 +217,7 @@ pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_
         let maximum = plan["maximum_sample_bytes"]
             .as_u64()
             .ok_or("E_LIMIT: E04 sample bytes")?;
+        derive(request, role, &mut sample, maximum, b)?;
         check_fields(&sample, maximum, b)?;
         check(request, role, &sample, b)
     })
@@ -156,6 +247,45 @@ mod tests {
         }
         fields["media"]["shape"] = json!([1, 2, 1, 2, 4]);
         assert!(clip(&fields, &mut b).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn raw_motion_derivation_is_bounded_explicit_and_never_repairs_supplied_labels() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        let mut b = Budget::new(operative::Limits::default(), &cancel);
+        let mut req = json!({"profile":"E04","proposal":{"architecture":{"source":{
+            "purpose":"initial-owned-acquisition","animationProfile":{}}}}});
+        let raw = json!({"fields":{"media":{"dtype":"f32le","shape":[1,1,2,2,2],
+                     "values":[0,1,3,7,10,12,15,20]}}});
+        let mut sample = raw.clone();
+        derive(&req, "temporal-codec", &mut sample, 80, &mut b)?;
+        assert_eq!(sample, raw);
+        req["proposal"]["architecture"]["source"]["animationProfile"]["adjacentDifferences"] =
+            json!(ADJACENT);
+        assert!(derive(&req, "temporal-codec", &mut sample, 79, &mut b).is_err());
+        assert_eq!(sample, raw);
+        let live = b.limits.memory_bytes;
+        assert!(b
+            .with_memory_cap(256, |b| derive(&req, "temporal-codec", &mut sample, 80, b))
+            .is_err());
+        assert_eq!(sample, raw);
+        derive(&req, "temporal-codec", &mut sample, 80, &mut b)?;
+        assert!(b.limits.memory_bytes < live);
+        assert_eq!(sample["fields"]["media"], raw["fields"]["media"]);
+        assert_eq!(
+            sample["fields"]["frame_delta"]["values"],
+            json!([10.0, 11.0, 12.0, 13.0])
+        );
+        check(&req, "temporal-codec", &sample, &mut b)?;
+        sample["fields"]["frame_delta"]["values"][0] = json!(-10.0);
+        derive(&req, "temporal-codec", &mut sample, 80, &mut b)?;
+        assert!(check(&req, "temporal-codec", &sample, &mut b).is_err());
+        sample["fields"]
+            .as_object_mut()
+            .unwrap()
+            .remove("row_delta");
+        assert!(derive(&req, "temporal-codec", &mut sample, 80, &mut b).is_err());
         Ok(())
     }
 

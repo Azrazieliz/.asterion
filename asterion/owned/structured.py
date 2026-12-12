@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 import json
 import math
-import torch
 
 from .contracts import OwnedFault, canonical
 
@@ -24,6 +23,36 @@ class Literal:
 @dataclass(frozen=True)
 class Bytes:
     values: frozenset[int]
+
+
+@dataclass(frozen=True)
+class Text:
+    """One raw UTF-8 scalar, potentially split over several token pieces."""
+    pending: int = 0
+    lo: int = 0x80
+    hi: int = 0xBF
+
+    def advance(self, byte, rest):
+        # The enclosing Repeat has already deducted the first byte. Require
+        # room for the entire scalar, not merely a syntactically valid lead.
+        repeat = rest[0]
+        if self.pending:
+            if not self.lo <= byte <= self.hi or repeat.maximum < self.pending:
+                return None
+            repeat = Repeat(repeat.value, max(0, repeat.minimum - 1), repeat.maximum - 1)
+            prefix = (Text(self.pending - 1),) if self.pending > 1 else ()
+            return prefix + (repeat,) + rest[1:]
+        if 32 <= byte <= 127 and byte not in (34, 92):
+            return rest
+        if 0xC2 <= byte <= 0xDF:
+            step = Text(1)
+        elif 0xE0 <= byte <= 0xEF:
+            step = Text(2, 0xA0 if byte == 0xE0 else 0x80, 0x9F if byte == 0xED else 0xBF)
+        elif 0xF0 <= byte <= 0xF4:
+            step = Text(3, 0x90 if byte == 0xF0 else 0x80, 0x8F if byte == 0xF4 else 0xBF)
+        else:
+            return None
+        return (step,) + rest if step.pending <= repeat.maximum else None
 
 
 @dataclass(frozen=True)
@@ -113,7 +142,7 @@ def grammar(schema, *, max_depth=32):
                     (Bytes(frozenset(b"123456789")), Repeat((digits,), 0, min(20, maximum) - 1)))), Literal(b'"'))
         if "format" in schema:
             raise OwnedFault("invalid_schema", "Unknown native string format", format=schema["format"])
-        ordinary = Bytes(frozenset(range(32, 256)) - {34, 92})
+        ordinary = Text()
         escaped = (Literal(b"\\"), Bytes(frozenset(b'"\\/bfnrt')))
         unicode_escape = (Literal(b"\\u"), *(Bytes(frozenset(b"0123456789abcdefABCDEF")) for _ in range(4)))
         return (Literal(b'"'), Repeat((Choice(((ordinary,), escaped, unicode_escape)),), minimum, maximum), Literal(b'"'))
@@ -192,6 +221,10 @@ class GrammarMachine:
                 next_states.add((Literal(first.value[1:]),) + rest)
             elif isinstance(first, Bytes) and byte in first.values:
                 next_states.add(rest)
+            elif isinstance(first, Text):
+                advanced = first.advance(byte, rest)
+                if advanced is not None:
+                    next_states.add(advanced)
         result = self.closure(frozenset(next_states))
         self.cache[key] = result
         return result
@@ -233,7 +266,13 @@ def validate(value, schema):
     if type_ == "array":
         return isinstance(value, list) and schema.get("minItems", 0) <= len(value) <= schema["maxItems"] and all(validate(v, schema["items"]) for v in value)
     if type_ == "string":
-        if not isinstance(value, str) or not schema.get("minLength", 0) <= len(value.encode("utf-8")) <= schema["maxLength"]:
+        if not isinstance(value, str):
+            return False
+        try:
+            length = len(value.encode("utf-8"))
+        except UnicodeEncodeError:  # Python JSON can return an isolated escaped surrogate.
+            return False
+        if not schema.get("minLength", 0) <= length <= schema["maxLength"]:
             return False
         if schema.get("format") == "canonical-uint64":
             return bool(value) and value.isascii() and value.isdecimal() and str(int(value)) == value and int(value) <= (1 << 64) - 1
@@ -268,6 +307,7 @@ def _unique_json_object(pairs):
 
 def decode_values(sequence, tokenizer, native_context, schema, policy, budget, *, prefix_tokens=(), native_mask=None):
     """Deterministic bounded constrained beam; all distinct surviving values remain."""
+    import torch  # Offline reference execution only. The grammar itself needs no model backend.
     if min(policy.beam_width, policy.max_tokens, policy.max_grammar_states, policy.max_interpretations) <= 0:
         raise OwnedFault("invalid_policy", "Constrained decoder bounds")
     if next(sequence.parameters()).device.type != "cpu":
@@ -318,10 +358,9 @@ def decode_values(sequence, tokenizer, native_context, schema, policy, budget, *
                 break
         if beams:
             truncated = True
-    if not finished:
-        return {"complete": not truncated, "values": [], "decode_policy": policy.revision}
-    best = max(item[0] for item in finished)
-    truncated = truncated or discarded_bound >= best - policy.plausibility_log_margin
+    best = max((item[0] for item in finished), default=-math.inf)
+    truncated = truncated or (math.isfinite(discarded_bound)
+                              and discarded_bound >= best - policy.plausibility_log_margin)
     unique = {}
     for score, key, value, tokens in sorted(finished, key=lambda item: (-item[0], item[1])):
         if score >= best - policy.plausibility_log_margin:

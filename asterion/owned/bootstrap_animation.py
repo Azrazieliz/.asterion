@@ -185,6 +185,7 @@ def animation_template(spec, resource_profile):
     table = parameters(source['parameters'])
     selected = {k: deepcopy(resource_profile[k]) for k in
                 ('id', 'extent', 'context_capacity', 'token_capacity', 'steps', 'maximum_steps')}
+    selected['adjacentDifferences'] = 'asterion.ncthw-adjacent-differences/1'
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
     lineage = dict(author='asterion-developed', purpose='initial-owned-acquisition', animationProfile=selected,
                    ownedArchitecture=spec.record(), acquisitionComponents=components,
@@ -201,7 +202,10 @@ def animation_proposal(spec, resource_profile, owned_assets, *, approval_binding
                        maximum_sample_bytes=1 << 20):
     """Select the V2 schedule, not the original bank, grant, or any study.
 
-    Flow rows require detached flow_training_coordinates at the codec's full
+    A V2 temporal-codec page can carry only the signed media clip. Native
+    intake derives all adjacent targets from that exact grid; any separately
+    supplied targets must be complete and agree. Flow rows require detached
+    flow_training_coordinates at the codec's full
     NCTHW latent extent. Edit supervision has its own measured validity mask.
     Independent truth and study material do not enter this training projection.
     """

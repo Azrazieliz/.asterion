@@ -2,6 +2,7 @@ package org.asterion.runtime;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -31,6 +32,7 @@ public final class InitialResolverBinding {
     private InitialResolverBinding() {}
 
     private static final String SCHEMA = "asterion.initial-native-resolver-pair/1";
+    private static final String LOWERING = "asterion.initial-native-genesis-pair-lowering/1";
     private static final String[] PINS = {"approvalBinding", "checkpointSha256", "job",
             "modelRevision", "profile", "requestSha256", "selectorDigest"};
     private static final String[] WRITING = {"discourse-plan", "discourse-revision",
@@ -220,4 +222,94 @@ public final class InitialResolverBinding {
             throw new IOException("E_PERMISSION: authenticated native resolver binding unavailable", failure);
         }
     }
+
+    /**
+     * Prepare an unpublished E05 plan from two locally authenticated complete
+     * journals. This distinct operator grant cannot be inferred from read-only
+     * pairing. The caller must delete its temporary stream on any failure.
+     * The result cannot be issued without separate Genesis verification.
+     */
+    public static byte[] lowerPairedStored(
+            byte[] targetRequest, byte[] targetSignature, byte[] targetProgress,
+            byte[] targetProgressSignature, PublicKey targetHost, File targetRoot, long targetMaximum,
+            byte[] resolverRequest, byte[] resolverSignature, byte[] resolverProgress,
+            byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
+            byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator, OutputStream privatePack)
+            throws IOException {
+        try {
+            require(privatePack != null, "private disposable pack required");
+            String host = fingerprint(targetHost);
+            String operator = fingerprint(pinnedOperator);
+            require(host.equals(fingerprint(resolverHost)) && !host.equals(operator),
+                    "one host and separate operator required");
+            byte[] scope = InitialAcquisition.checked(scopeUtf8, signatureDer, 288 << 10, pinnedOperator);
+            int objects = 0, arrays = 0;
+            for (byte ch : scope) {
+                if (ch == '{') objects++;
+                if (ch == '[') arrays++;
+                require(ch >= 33 && ch <= 126 && ch != '\\' && objects <= 3 && arrays <= 1, "noncanonical lowering scope");
+            }
+            String raw = new String(scope, StandardCharsets.US_ASCII);
+            JSONObject grant = new JSONObject(raw);
+            JSONObject target = grant.getJSONObject("target");
+            JSONObject resolver = grant.getJSONObject("resolver");
+            require("E05".equals(target.opt("profile")), "E05 is the only supported paired target");
+            String namespace = text(grant, "namespace");
+            String job = text(target, "job");
+            String other = text(resolver, "job");
+            require(namespace.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+                    && !namespace.equals(job) && !namespace.equals(other) && !job.equals(other),
+                    "distinct output and journal namespaces");
+            for (String id : new String[] {"requestSha256","checkpointSha256","modelRevision","selectorDigest"})
+                require(!target.get(id).equals(resolver.get(id)), "aliased target and resolver");
+            long from = grant.getLong("notBeforeUtcMs");
+            long until = grant.getLong("expiresAtUtcMs");
+            long authorityEpoch = grant.getLong("authorityEpoch");
+            long maximumSourceBytes = grant.getLong("maximumSourceBytes");
+            require(authorityEpoch >= 0 && maximumSourceBytes > 0 && maximumSourceBytes <= 8L << 30,
+                    "exact bounded pack authority");
+            JSONArray evaluation = grant.getJSONArray("heldOutSha256");
+            require(evaluation.length() <= 4096, "bounded held-out set");
+            StringBuilder held = new StringBuilder("[");
+            String previous = "";
+            for (int i = 0; i < evaluation.length(); ++i) {
+                Object value = evaluation.get(i);
+                require(value instanceof String && ((String)value).matches("[0-9a-f]{64}")
+                        && !((String)value).matches("0{64}") && previous.compareTo((String)value) < 0,
+                        "strictly sorted nonzero held-out digests");
+                previous = (String)value;
+                if (i != 0) held.append(',');
+                held.append('"').append(previous).append('"');
+            }
+            held.append(']');
+            String expected = "{\"authorityEpoch\":" + authorityEpoch + ",\"expiresAtUtcMs\":" + until +
+                    ",\"heldOutSha256\":" + held + ",\"hostSpkiPin\":\"" + host +
+                    "\",\"maximumSourceBytes\":" + maximumSourceBytes + ",\"namespace\":\"" + namespace +
+                    "\",\"notBeforeUtcMs\":" + from + ",\"operatorSpkiPin\":\"" + operator +
+                    "\",\"resolver\":" + selection(resolver, true) + ",\"schema\":\"" + LOWERING +
+                    "\",\"target\":" + selection(target, false) + "}";
+            require(raw.equals(expected), "exact signed lowering scope required");
+            live(from, until);
+            require(home(targetRoot, job).equals(home(resolverRoot, other)), "one host workspace required");
+            require(targetMaximum >= 4L << 20 && targetMaximum <= 8L << 30 &&
+                    resolverMaximum >= 4L << 20 && resolverMaximum <= 8L << 30, "bounded dedicated journal storage");
+            byte[] tr = InitialAcquisition.checked(targetRequest, targetSignature, 1 << 20, targetHost);
+            byte[] tp = InitialAcquisition.checked(targetProgress, targetProgressSignature, 2 << 20, targetHost);
+            byte[] rr = InitialAcquisition.checked(resolverRequest, resolverSignature, 1 << 20, resolverHost);
+            byte[] rp = InitialAcquisition.checked(resolverProgress, resolverProgressSignature, 2 << 20, resolverHost);
+            byte[] hostDigest = MessageDigest.getInstance("SHA-256").digest(targetHost.getEncoded());
+            byte[] operatorDigest = MessageDigest.getInstance("SHA-256").digest(pinnedOperator.getEncoded());
+            System.loadLibrary("asterion_store");
+            return lower0(tr, tp, targetRoot.getPath().getBytes(StandardCharsets.UTF_8), targetMaximum,
+                    rr, rp, resolverRoot.getPath().getBytes(StandardCharsets.UTF_8), resolverMaximum,
+                    scope, hostDigest, operatorDigest, privatePack);
+        } catch (JSONException | GeneralSecurityException | LinkageError failure) {
+            throw new IOException("E_PERMISSION: authenticated paired private lowering unavailable", failure);
+        }
+    }
+
+    private static native byte[] lower0(byte[] targetRequest, byte[] targetProgress,
+            byte[] targetPath, long targetMaximum, byte[] resolverRequest, byte[] resolverProgress,
+            byte[] resolverPath, long resolverMaximum, byte[] scope, byte[] hostDigest,
+            byte[] operatorDigest, OutputStream privatePack) throws IOException;
 }

@@ -19,7 +19,7 @@ def _require(ok, message):
         raise OwnedFault("invalid_media_bootstrap", message)
 
 
-def media_shapes(spec, *, roots, stem, dimensions, edit=False):
+def media_shapes(spec, *, roots, stem=None, dimensions=None, edit=False):
     """Emit the actual active sequence, intent, construction and flow slots."""
     table = {}
     width, ctx, vocab = spec.width, spec.context_width, spec.vocabulary
@@ -69,6 +69,11 @@ def media_shapes(spec, *, roots, stem, dimensions, edit=False):
         weight(f'construction.norm.{i}', ctx)
         weight(f'construction.edge.{i}', ctx, ctx)
         ff(f'construction.ff.{i}', ctx)
+
+    if stem is None and dimensions is None and not edit:
+        # File Creator shares the sequence, intent and typed context encoders
+        # but has its own perceptual branches, not a velocity field or codec.
+        return table
 
     def residual(base, channels, rank=dimensions):
         for name in ('norm1', 'norm2'):

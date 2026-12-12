@@ -21,6 +21,12 @@ use std::{
 
 #[path = "initial_animation.rs"]
 mod animation;
+#[path = "initial_original.rs"]
+mod original;
+#[path = "initial_recognition.rs"]
+mod recognition;
+#[path = "initial_creator_text.rs"]
+mod creator_text;
 
 pub(super) const DOMAIN: &str = "asterion.initial-native-acquisition/2";
 pub(super) const RECEIPT: &str = "asterion.initial-native-progress/2";
@@ -184,7 +190,7 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
     Ok(())
 }
 
-fn read(work: &Work, index: &Value, b: &mut Budget<'_>) -> Result<Vec<u8>> {
+pub(super) fn read(work: &Work, index: &Value, b: &mut Budget<'_>) -> Result<Vec<u8>> {
     let sha = operative::field(index, "sampleSha256")?;
     let bytes = index["sampleBytes"].as_u64().ok_or("E_TYPE: sample size")?;
     let path = work.root.join(format!("sample-{sha}.json"));
@@ -219,6 +225,8 @@ pub(super) fn verify(
         let raw = read(work, row, b)?;
         voice::verify(request, row, &raw, b)?;
         animation::verify(request, row, &raw, b)?;
+        recognition::verify(request, row, &raw, b)?;
+        creator_text::verify(request, row, &raw, b)?;
     }
     verify_retained_checkpoint(&work.root, saved, b)
 }
@@ -279,10 +287,13 @@ impl Window {
                 .ok_or("E_TYPE: sample ordinal")?;
             let mut sample = parse(&read(&work, item, b)?, b)?;
             voice::project(request, corpus, &mut sample, b)?;
+            recognition::project(request, &mut sample, b)?;
+            creator_text::project(request, corpus, &mut sample, b)?;
             exact(&sample, &["stage", "evidence", "fields"])?;
             if sample["stage"] != stage || sample["evidence"] != item["evidence"] {
                 return Err("E_INTEGRITY: sample source or stage differs from signed index".into());
             }
+            animation::derive(request, corpus, &mut sample, maximum, b)?;
             check_fields(&sample, maximum, b)?;
             animation::check(request, corpus, &sample, b)?;
             let fields = sample.as_object_mut().ok_or("E_TYPE: sample")?;

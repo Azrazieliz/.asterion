@@ -19,7 +19,7 @@ import java.security.interfaces.ECPublicKey;
 public final class InitialAcquisition {
     private InitialAcquisition() {}
 
-    private static byte[] checked(byte[] input, byte[] signature, int maximum,
+    static byte[] checked(byte[] input, byte[] signature, int maximum,
                                   PublicKey key) throws GeneralSecurityException, IOException {
         if (input == null || input.length == 0 || input.length > maximum ||
                 signature == null || signature.length == 0 || signature.length > 128) {

@@ -7,7 +7,9 @@ inventory and schedule. The Android writer never needs Python at runtime.
 from __future__ import annotations
 
 from copy import deepcopy
+from fractions import Fraction
 from hashlib import sha256
+import json
 import math
 import re
 
@@ -15,6 +17,7 @@ from . import portable
 from .bootstrap_media import Join, boundary, media_shapes, parameters
 from .contracts import Architecture, OwnedFault, canonical, digest
 from .graph_contract import GraphArchitecture
+from .tokenization import ByteTokenizer
 
 _LIMITS = dict(maximum_nodes=4096, maximum_parameters=4096,
                maximum_tensor_elements=1 << 20, maximum_total_elements=4 << 20)
@@ -220,9 +223,17 @@ def voice_proposal(spec, resource_profile, owned_assets, *, approval_binding, st
                  'Expected distinct, nonblank articulated phones')
         seen.add(phone['id'])
     arch = template['architecture']
-    for graph in arch['programs'].values():
-        _require(sum(math.prod(r['shape']) * 4 for r in graph['inputs'].values()) <= maximum_sample_bytes,
-                 'Voice inputs exceed the maximum numerical sample extent')
+    # The private numerical grant covers labels and nonduplicated evidence
+    # masks as well as predictors. Count the waveform once for autoencoding.
+    p, t = resource_profile['phone_capacity'], resource_profile['token_capacity']
+    target_counts = {**{k: t for k in _SEQUENCES}, 'speech-transcription': t,
+                     'acoustic-alignment': p + 2, 'waveform-codec': 0,
+                     'waveform-flow': math.prod(arch['programs']['waveform-flow']['inputs']['state']['shape']),
+                     # acoustic, acoustic_valid, and eight per-phone controls.
+                     'performance': p * (2 * spec.context_width + 8)}
+    for role, graph in arch['programs'].items():
+        size = target_counts[role] + sum(math.prod(r['shape']) for r in graph['inputs'].values())
+        _require(size * 4 <= maximum_sample_bytes, 'Observed Voice page exceeds its signed numerical grant')
     arch['source'].update(ownedAssets=deepcopy(owned_assets), approvalBinding=approval_binding)
     policy = dict(steps=steps, seed=seed, checkpoint_every=checkpoint_every, learning_rate=learning_rate,
                   weight_decay=weight_decay, gradient_clip=gradient_clip, maximum_sample_bytes=maximum_sample_bytes,
@@ -271,3 +282,137 @@ def voice_recording_page(proposal, component, original, annotation=None, *, appr
             raise OwnedFault('invalid_voice_bootstrap', 'Invalid annotation encoding') from error
         evidence.append(sha256(annotation).hexdigest())
     return dict(stage=f'stage-{index}', evidence=evidence, voice=observation)
+
+
+def _checked_score(score, text, spec, profile):
+    _require(type(score) is dict and set(score) == {'kind', 'notes'} and type(score['notes']) is list
+             and ((score['kind'] == 'speech' and not score['notes'])
+                  or (score['kind'] == 'singing' and score['notes'])), 'Unobserved singing score')
+    rate = spec['sample_rate']
+
+    def samples(clock):
+        _require(type(clock) is dict and set(clock) == {'numerator', 'denominator'}
+                 and type(clock['numerator']) is int and type(clock['denominator']) is int
+                 and clock['numerator'] >= 0 and clock['denominator'] > 0, 'Invalid note clock')
+        result = Fraction(clock['numerator'] * rate, clock['denominator'])
+        _require(result.denominator == 1, 'Sub-sample note boundary')
+        return result.numerator
+
+    notes = {}
+    end = 0
+    for i, note in enumerate(score['notes']):
+        _require(type(note) is dict and set(note) == {'id', 'start', 'duration', 'frequency_hz', 'text_start',
+                 'text_end', 'register', 'effort', 'dynamics'} and type(note['id']) is str and note['id']
+                 and note['id'] not in notes and type(note['register']) is str and note['register']
+                 and type(note['frequency_hz']) in (int, float) and 1 <= note['frequency_hz'] < rate / 2
+                 and type(note['text_start']) is int and type(note['text_end']) is int
+                 and 0 <= note['text_start'] < note['text_end'] <= len(text)
+                 and all(type(note[k]) in (int, float) and 0 <= note[k] <= 1 for k in ('effort', 'dynamics')),
+                 'Invalid sung identity, literal range, pitch or effort')
+        onset, duration = samples(note['start']), samples(note['duration'])
+        _require(end <= onset and duration > 0 and onset + duration <= profile['extent'][0],
+                 'Sung note is outside the actual waveform clock')
+        end = onset + duration
+        notes[note['id']] = i
+    return notes
+
+
+def voice_sequence_page(proposal, component, original, *, approval_binding, enrolled_sha256):
+    """Project an already reviewed paired construction observation to V2.
+
+    No rule, predicted label, or speaker identity is minted here. The selected
+    original is the canonical UTF-8 pair for one exact sequence objective, not
+    the user's recording or a substitute for its independent authorization.
+    Only captured context enters intent. The complete paired value is shifted
+    by one step, with an explicit EOS and no gradient on padding. The host
+    signs the resulting index; this preparation routine cannot grant access.
+    """
+    verify_voice_proposal(proposal, approval_binding=approval_binding)
+    _require(component in _SEQUENCES and type(original) is bytes and 0 < len(original) <= 65536
+             and sha256(original).hexdigest() == enrolled_sha256, 'Expected one pinned Voice sequence pair')
+    source = proposal['architecture']['source']
+    profile = source['voiceProfile']
+    try:
+        pair = json.loads(original.decode('utf-8'))
+        _require(type(pair) is dict and set(pair) == {'component', 'captured_context', 'value'}
+                 and pair['component'] == component and canonical(pair) == original,
+                 'Duplicate keys, unpaired fields or wrong Voice objective')
+        context, target = pair['captured_context'], pair['value']
+        _require(type(context) is dict and context and type(target) is dict and target
+                 and canonical(target) not in canonical(context), 'Missing context or direct label leakage')
+    except (ValueError, RecursionError, OverflowError) as error:
+        raise OwnedFault('invalid_voice_bootstrap', 'Voice pair requires bounded canonical UTF-8') from error
+
+    if component != 'vocal-identity-construction':
+        text = context.get('transcript')
+        _require(type(text) is str and text.strip(), 'A literal vocal transcript is required')
+        pronunciation = target if component == 'phonology' else context.get('pronunciation')
+        _require(type(pronunciation) is dict and type(pronunciation.get('units')) is list
+                 and 0 < len(pronunciation['units']) <= profile['phone_capacity'],
+                 'Missing complete pronunciation')
+        inventory = {v['id']: v['language'] for v in source['ownedAssets']['phone_inventory']}
+        next_start = 0
+        covered = set()
+        for row in pronunciation['units']:
+            _require(type(row) is dict and set(row) == {'phone', 'stress', 'boundary', 'start', 'end'}
+                     and type(row['phone']) is int and row['phone'] in inventory
+                     and type(row['stress']) in (int, float) and 0 <= row['stress'] <= 1
+                     and row['boundary'] in ('none', 'syllable', 'word', 'phrase', 'sentence')
+                     and inventory[row['phone']] == pronunciation.get('language')
+                     and type(row.get('start')) is int and type(row.get('end')) is int
+                     and next_start <= row['start'] <= row['end'] <= len(text),
+                     'Phone is not grounded in its admitted inventory and literal clock')
+            next_start = row['start']
+            covered.update(range(row['start'], row['end']))
+        _require(all(c.isspace() or i in covered for i, c in enumerate(text)), 'Unobserved pronunciation')
+        if component == 'phonology':
+            _require(set(context) in ({'transcript', 'instruction', 'sourceScore'},
+                                      {'transcript', 'instruction', 'sourceScore', 'locale'})
+                     and type(context['instruction']) is str
+                     and context.get('locale', target['language']) == target['language'],
+                     'Substituted Voice phonology context')
+        else:
+            score = target if component == 'singing-score' else context.get('score')
+            notes = _checked_score(score, text, source['ownedArchitecture'], profile)
+            if component == 'singing-score':
+                _require(set(context) in ({'transcript', 'instruction', 'pronunciation'},
+                                          {'transcript', 'instruction', 'pronunciation', 'deliveryMode'})
+                         and type(context['instruction']) is str
+                         and context.get('deliveryMode', target['kind']) == target['kind'],
+                         'Substituted Voice score context')
+            else:
+                _require(set(context) == {'transcript', 'pronunciation', 'score'}
+                         and score['kind'] == 'singing' and type(target.get('segments')) is list
+                         and 0 < len(target['segments']) <= profile['phone_capacity'],
+                         'Unpaired singing alignment')
+                phones = pronunciation['units']
+                last = (-1, -1)
+                for segment in target['segments']:
+                    _require(type(segment) is dict and type(segment.get('phone_index')) is int
+                             and 0 <= segment['phone_index'] < len(phones)
+                             and type(segment.get('note_id')) is str and segment['note_id'] in notes
+                             and type(segment.get('weight')) in (int, float) and segment['weight'] >= 1e-12,
+                             'Missing observed note or phone assignment')
+                    at = (segment['phone_index'], notes[segment['note_id']])
+                    unit, note = phones[at[0]], score['notes'][at[1]]
+                    _require(max(unit['start'], note['text_start']) < min(unit['end'], note['text_end']),
+                             'Sung segment is detached from its literal range')
+                    _require(all(prior <= now <= prior + 1 for prior, now in zip(last, at)),
+                             'Reordered or omitted singing observation')
+                    last = at
+                _require(last == (len(phones) - 1, len(notes) - 1), 'Incomplete singing alignment')
+
+    def index_row(values):
+        return dict(shape=[1, len(values)], dtype='int32', values=values)
+
+    tokenizer = ByteTokenizer(source['ownedAssets']['tokenizer']['merges'])
+    brief = tokenizer.encode(canonical(context).decode(), bos=True, eos=True)
+    label = tokenizer.encode(canonical(target).decode())
+    n, t = profile['context_capacity'], profile['token_capacity']
+    _require(len(brief) <= n and len(label) < t, 'Voice observation would be truncated')
+    padding = t - len(label) - 1
+    fields = dict(brief_tokens=index_row(brief + [tokenizer.PAD] * (n - len(brief))),
+                  tokens=index_row([tokenizer.BOS] + label + [tokenizer.PAD] * padding),
+                  targets=index_row(label + [tokenizer.EOS] + [-100] * padding))
+    index = next(i for i, s in enumerate(proposal['acquisition']['stages']) if s['corpus'] == component)
+    return dict(stage=f'stage-{index}', evidence=[enrolled_sha256], fields=fields)

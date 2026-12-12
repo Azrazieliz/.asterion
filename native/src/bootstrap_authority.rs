@@ -354,6 +354,16 @@ pub(super) fn check_model(
     checked: &Checked,
     b: &mut Budget<'_>,
 ) -> Result<()> {
+    check_model_held_out(request, proof, checked, &BTreeSet::new(), b)
+}
+
+pub(super) fn check_model_held_out(
+    request: &Value,
+    proof: &Value,
+    checked: &Checked,
+    held_out: &BTreeSet<Digest>,
+    b: &mut Budget<'_>,
+) -> Result<()> {
     let live = b
         .limits
         .memory_bytes
@@ -361,7 +371,10 @@ pub(super) fn check_model(
         .ok_or("E_RESOURCE_EXHAUSTED: Genesis model index")?;
     b.with_memory_cap(live, |b| {
         let originals = roots(&request["authority"]["originals"])?;
-        stages(request, proof, checked, &originals, &BTreeSet::new(), b)
+        if !originals.is_disjoint(held_out) {
+            return Err("E_EVIDENCE: held-out original overlaps construction".into());
+        }
+        stages(request, proof, checked, &originals, held_out, b)
     })
 }
 

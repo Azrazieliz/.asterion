@@ -16,6 +16,42 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "bootstrap_sound.rs"]
+mod sound;
+
+/// Both views must be created while their authenticated, independently
+/// admitted journal leases are alive. Never accept a caller's manifest.
+pub(super) struct Acquired<'a> {
+    pub request: &'a Value,
+    pub proof: &'a Value,
+    pub registry: &'a Value,
+    pub work: &'a Work,
+}
+
+pub(super) fn compile_sound(
+    target: Acquired<'_>,
+    resolver: Acquired<'_>,
+    scope_sha256: &str,
+    namespace: &str,
+    epoch: u64,
+    maximum: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>,
+    c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    sound::compile(
+        target,
+        resolver,
+        scope_sha256,
+        namespace,
+        epoch,
+        maximum,
+        sink,
+        b,
+        c,
+    )
+}
+
 const MAX_PLAN: usize = 6 << 20;
 const STUDIES: [(&str, &str); 4] = [
     ("language", "language-realization"),
@@ -221,11 +257,21 @@ fn selectors(request: &Value) -> Result<(u64, u64, u64)> {
     Ok((contexts, tokens, vocabulary))
 }
 
-pub(super) fn source_bound(request: &Value) -> bool {
-    selectors(request).is_ok() && studies(request).is_ok()
+pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
+    if request["profile"] == "E05" {
+        if request["proposal"]["architecture"]["source"]["ownedAssets"]
+            .get("initialSound")
+            .is_none()
+        {
+            return Ok(false);
+        }
+        sound::observations(request, work, b)?;
+        return Ok(true);
+    }
+    Ok(selectors(request).is_ok() && studies(request).is_ok())
 }
 
-fn tokenizer(assets: &Value, vocabulary: u64, b: &mut Budget<'_>) -> Result<(Value, String)> {
+pub(super) fn tokenizer(assets: &Value, vocabulary: u64, b: &mut Budget<'_>) -> Result<(Value, String)> {
     let merges = assets["tokenizer"]["merges"]
         .as_array()
         .filter(|rows| rows.len() as u64 + 264 <= vocabulary)
@@ -383,12 +429,16 @@ impl Emitter<'_> {
         request: &Value,
         proof: &Value,
         work: &Work,
+        only: Option<&BTreeSet<&str>>,
         b: &mut Budget<'_>,
     ) -> Result<()> {
         for (wire, owned) in object(
             &request["proposal"]["architecture"]["source"],
             "parameterNames",
         )? {
+            if only.is_some_and(|selected| !selected.contains(wire.as_str())) {
+                continue;
+            }
             let key = owned.as_str().ok_or("E_MODEL: acquired slot name")?;
             let saved = &proof["checkpoint"]["parameters"][wire]["tensor"];
             let mut chunks = Vec::new();
@@ -407,7 +457,9 @@ impl Emitter<'_> {
         Ok(())
     }
     fn graph(&self, arch: &Value, key: &str) -> Result<Value> {
-        let mut graph = arch["programs"][key].clone();
+        self.fill(arch, arch["programs"][key].clone())
+    }
+    fn fill(&self, arch: &Value, mut graph: Value) -> Result<Value> {
         let table = graph["parameters"]
             .as_object_mut()
             .ok_or("E_MODEL: concrete learned program")?;
@@ -438,7 +490,8 @@ impl Emitter<'_> {
         let kind = match kernel {
             "native.program" => "owned:native-program",
             "sequence.decode" => "owned:sequence-program",
-            "tensor.program" | "tensor.acquire" => "owned:tensor-program",
+            "tensor.program" | "tensor.acquire" | "tensor.flow" | "sequence.encode"
+            | "media.encode" => "owned:tensor-program",
             _ => return Err("E_CAPABILITY: program kind".into()),
         };
         let id = self.id(&format!("mechanism/{name}"));
@@ -450,11 +503,13 @@ impl Emitter<'_> {
             "program":pid,"numericalPolicy":"strict-reference-v1","mode":"deterministic",
             "origin":"asterion-developed","effects":[]});
         let mut ty = "owned:program-closure";
-        if matches!(kernel, "sequence.decode" | "tensor.program") {
+        if matches!(kernel, "sequence.decode" | "tensor.program" | "tensor.flow")
+            || (kernel == "sequence.encode" && program["encode_only"] != true)
+        {
             let model = nonempty(self.registry, "modelRevision")?;
             let mut used = json!({});
             let mut history = json!({});
-            for pointer in ["", "/forward", "/encoder"] {
+            for pointer in ["", "/forward", "/encoder", "/field"] {
                 let Some(graph) = program.pointer(pointer) else {
                     continue;
                 };
@@ -593,28 +648,8 @@ pub(super) fn compile(
     let arch = &request["proposal"]["architecture"];
     let assets = &arch["source"]["ownedAssets"];
     let (tokenizer, tokenizer_pin) = tokenizer(assets, vocabulary, b)?;
-    let templates = super::parse(include_bytes!("bootstrap_emitter.json"), b)?;
-    let mut emitter = Emitter {
-        owner,
-        templates,
-        registry,
-        pack: sink,
-        maximum,
-        bytes: 0,
-        chunks: vec![],
-        roots: BTreeSet::new(),
-        records: json!({"objects":{},"assertions":{},"relations":{},"mechanisms":{}}),
-        ops: json!({}),
-        exports: json!({}),
-        weights: json!({}),
-        graphs: json!({}),
-        parents: json!({}),
-        bindings: vec![],
-        lineage: vec![],
-        primary: BTreeSet::new(),
-        projection: 0,
-    };
-    emitter.acquired(request, proof, work, b)?;
+    let mut emitter = new_emitter(owner, registry, maximum, sink, b)?;
+    emitter.acquired(request, proof, work, None, b)?;
 
     // Preserve each actual trained operation. Reused programs get one
     // stable exported identity, never an inflated count of aliases.
@@ -634,18 +669,7 @@ pub(super) fn compile(
         }
         by_component.insert(nonempty(stage, "corpus")?, entries[key].clone());
     }
-    let mut policy = json!({"beam_width":4,"max_tokens":tokens-1,
-        "max_grammar_states":32768,"plausibility_log_margin":4.0,"max_interpretations":4});
-    policy["revision"] = json!(hash(&serde_json::to_vec(&policy)?));
-    let mut decode = json!({"version":1,"origin":"asterion-developed",
-        "policy":policy,"tokenizer":tokenizer,"token_input":"tokens","logits_output":"logits",
-        "numerical_policy":"strict-reference-v1","context_inputs":{"native":"context_tensor","native_mask":"context_mask"},
-        "context_encode":{"input":"captured_context","token_input":"tokens","output":"context",
-            "native_port":"context_tensor","mask_port":"context_mask"},
-        "schema":{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":tokens-14}},
-            "required":["text"],"additionalProperties":false}});
-    decode["encoder"] = emitter.graph(arch, "request-encoder")?;
-    decode["forward"] = emitter.graph(arch, "request-decoder")?;
+    let mut decode = request_graph(&emitter, arch, tokenizer, tokens)?;
     let document_id = emitter.mechanism(
         "produce/document",
         decode.clone(),
@@ -684,23 +708,7 @@ pub(super) fn compile(
             "produce/document":{"input_schema":{"type":"object",
                 "properties":{"captured_context":{"type":"string","minLength":1,"maxLength":contexts-2}},
                 "required":["captured_context"],"additionalProperties":false},"referents":[production]}}}),b)?;
-    let mut resolved = emitter.templates["resolver"].take();
-    relocate(&mut resolved, namespace, &catalog, &decoder);
-    emitter.mechanism(
-        "asterion.request.resolve",
-        resolved,
-        "native.program",
-        emitter.templates["resolverContract"].clone(),
-        true,
-        b,
-    )?;
-    let root_refs = emitter.exports["asterion.request.resolve"]["closureRoots"]
-        .as_array_mut()
-        .ok_or("E_INTERNAL: resolver closure")?;
-    root_refs.extend([
-        json!({"table":"objects","id":catalog}),
-        json!({"table":"mechanisms","id":decoder}),
-    ]);
+    attach_resolver(&mut emitter, namespace, &catalog, &decoder, b)?;
 
     // Emit the same persistent learning pointers as portable_acquisition.
     // These are exact graph-to-chunk locations, not mutable parent pointers.
@@ -713,35 +721,7 @@ pub(super) fn compile(
             "E_INTEGRITY: some acquired parameters are not used in the operative closure".into(),
         );
     }
-    let graphs = std::mem::take(&mut emitter.graphs);
-    let params = std::mem::take(&mut emitter.parents);
-    let graph_names = graphs
-        .as_object()
-        .ok_or("E_MODEL: graph bindings")?
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
-    let parameter_names = params
-        .as_object()
-        .ok_or("E_MODEL: acquired bindings")?
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut learn = json!({"schema":"asterion.native-acquisition/1","origin":"asterion-developed",
-        "source":"authenticated-operational-episodes","stateBindings":[],"policy":emitter.templates["acquirePolicy"],
-        "initialCompetence":"retained-actual-acquired-parents","releaseAuthority":"independent-evolution-gates"});
-    learn["graphs"] = graphs;
-    learn["parameters"] = params;
-    learn["bindings"] = Value::Array(std::mem::take(&mut emitter.bindings));
-    learn["lineageBindings"] = Value::Array(std::mem::take(&mut emitter.lineage));
-    let learning = emitter.mechanism(
-        "asterion.acquire.parameters",
-        learn,
-        "tensor.acquire",
-        emitter.templates["acquireContract"].clone(),
-        true,
-        b,
-    )?;
+    let (learning, graph_names, parameter_names) = learning(&mut emitter, b)?;
     // Actual raw observation SHA-256 values stay in the model lineage.
     // A package manifest instead needs *native-domain chunk digests* so
     // independent readers can materialize every required evidence root.
@@ -810,4 +790,118 @@ pub(super) fn compile(
     plan["chunks"] = Value::Array(emitter.chunks);
     let _ = value_bytes(&plan, b.limits.memory_bytes, 0)?;
     document(&plan, MAX_PLAN, b, c)
+}
+
+fn new_emitter<'a>(
+    owner: NamespaceId,
+    registry: &'a Value,
+    maximum: u64,
+    sink: &'a mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>,
+) -> Result<Emitter<'a>> {
+    let templates = super::parse(include_bytes!("bootstrap_emitter.json"), b)?;
+    Ok(Emitter {
+        owner,
+        templates,
+        registry,
+        pack: sink,
+        maximum,
+        bytes: 0,
+        chunks: vec![],
+        roots: BTreeSet::new(),
+        records: json!({"objects":{},"assertions":{},"relations":{},"mechanisms":{}}),
+        ops: json!({}),
+        exports: json!({}),
+        weights: json!({}),
+        graphs: json!({}),
+        parents: json!({}),
+        bindings: vec![],
+        lineage: vec![],
+        primary: BTreeSet::new(),
+        projection: 0,
+    })
+}
+
+fn request_graph(
+    emitter: &Emitter<'_>,
+    arch: &Value,
+    tokenizer: Value,
+    tokens: u64,
+) -> Result<Value> {
+    let mut policy = json!({"beam_width":4,"max_tokens":tokens-1,
+        "max_grammar_states":32768,"plausibility_log_margin":4.0,"max_interpretations":4});
+    policy["revision"] = json!(hash(&serde_json::to_vec(&policy)?));
+    let mut decode = json!({"version":1,"origin":"asterion-developed",
+        "policy":policy,"tokenizer":tokenizer,"token_input":"tokens","logits_output":"logits",
+        "numerical_policy":"strict-reference-v1","context_inputs":{"native":"context_tensor","native_mask":"context_mask"},
+        "context_encode":{"input":"captured_context","token_input":"tokens","output":"context",
+            "native_port":"context_tensor","mask_port":"context_mask"},
+        "schema":{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":tokens-14}},
+            "required":["text"],"additionalProperties":false}});
+    decode["encoder"] = emitter.graph(arch, "request-encoder")?;
+    decode["forward"] = emitter.graph(arch, "request-decoder")?;
+    Ok(decode)
+}
+
+fn attach_resolver(
+    emitter: &mut Emitter<'_>,
+    namespace: &str,
+    catalog: &str,
+    decoder: &str,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    let mut resolved = emitter.templates["resolver"].take();
+    relocate(&mut resolved, namespace, catalog, decoder);
+    emitter.mechanism(
+        "asterion.request.resolve",
+        resolved,
+        "native.program",
+        emitter.templates["resolverContract"].clone(),
+        true,
+        b,
+    )?;
+    let root_refs = emitter.exports["asterion.request.resolve"]["closureRoots"]
+        .as_array_mut()
+        .ok_or("E_INTERNAL: resolver closure")?;
+    root_refs.extend([
+        json!({"table":"objects","id":catalog}),
+        json!({"table":"mechanisms","id":decoder}),
+    ]);
+    Ok(())
+}
+
+fn learning(
+    emitter: &mut Emitter<'_>,
+    b: &mut Budget<'_>,
+) -> Result<(String, Vec<String>, Vec<String>)> {
+    let graphs = std::mem::take(&mut emitter.graphs);
+    let params = std::mem::take(&mut emitter.parents);
+    let graph_names = graphs
+        .as_object()
+        .ok_or("E_MODEL: graph bindings")?
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let parameter_names = params
+        .as_object()
+        .ok_or("E_MODEL: acquired bindings")?
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut learn = json!({"schema":"asterion.native-acquisition/1","origin":"asterion-developed",
+        "source":"authenticated-operational-episodes","stateBindings":[],"policy":emitter.templates["acquirePolicy"],
+        "initialCompetence":"retained-actual-acquired-parents","releaseAuthority":"independent-evolution-gates"});
+    learn["graphs"] = graphs;
+    learn["parameters"] = params;
+    learn["bindings"] = Value::Array(std::mem::take(&mut emitter.bindings));
+    learn["lineageBindings"] = Value::Array(std::mem::take(&mut emitter.lineage));
+    let learning = emitter.mechanism(
+        "asterion.acquire.parameters",
+        learn,
+        "tensor.acquire",
+        emitter.templates["acquireContract"].clone(),
+        true,
+        b,
+    )?;
+    Ok((learning, graph_names, parameter_names))
 }

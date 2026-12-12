@@ -500,16 +500,21 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
                       "parameters": builder.linear(state, "parameter")}
         else:
             b, length, _ = builder.shapes[state]
-            duration = builder.binary("add", builder.unary("softplus", builder.linear(state, "duration")), scalar=1)
+            # A bound score owns its exact duration and pitch center.
+            # Do not enroll disconnected predictor slots for overridden
+            # measurements: graph admission rejects unreachable parameters.
+            if "note_frames" in input_shapes:
+                duration = builder.reshape("note_frames", (b, length, 1))
+            else:
+                duration = builder.binary("add", builder.unary("softplus", builder.linear(state, "duration")), scalar=1)
             pitch = builder.linear(state, "pitch")
-            hz = builder.slice(pitch, (0, 0, 0), (b, length, 1))
-            hz = builder.unary("exp", builder.unary("clamp", hz, min=math.log(30), max=math.log(4000)))
             if "note_hz" in input_shapes:
                 deviation = builder.unary("tanh", builder.linear(state, "note_pitch_delta"))
                 deviation = builder.unary("exp", builder.binary("mul", deviation, scalar=math.log(2) / 12))
                 hz = builder.binary("mul", builder.reshape("note_hz", (b, length, 1)), deviation)
-            if "note_frames" in input_shapes:
-                duration = builder.reshape("note_frames", (b, length, 1))
+            else:
+                hz = builder.slice(pitch, (0, 0, 0), (b, length, 1))
+                hz = builder.unary("exp", builder.unary("clamp", hz, min=math.log(30), max=math.log(4000)))
             voiced = builder.unary("sigmoid", builder.slice(pitch, (0, 0, 1), (b, length, 1)))
             result = {"duration": builder.reshape(duration, (b, length)), "hz": builder.reshape(hz, (b, length)),
                       "voiced": builder.reshape(voiced, (b, length)), "acoustic": builder.linear(state, "acoustic"),

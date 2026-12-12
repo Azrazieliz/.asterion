@@ -12,6 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "bootstrap_animation_admission.rs"]
 mod animation;
+#[path = "bootstrap_recognition_admission.rs"]
+mod recognition;
+#[path = "bootstrap_creator_admission.rs"]
+mod creator;
 
 type Triple = (&'static str, &'static str, &'static str);
 
@@ -785,6 +789,12 @@ impl<'a> Graph<'a, '_> {
         if m.profile == "E04" {
             self.animation(c, &p, b)?;
         }
+        if m.profile == "E08" {
+            self.recognition(c, &p, b)?;
+        }
+        if m.profile == "E09" {
+            self.creator(c, &p, b)?;
+        }
         if record["requires_native_construction"] == true || c == "source-geometry" {
             p.construction(m, g)?;
         }
@@ -1068,6 +1078,9 @@ pub(super) fn admit_checked(
     let roster = required(model.profile)?;
     if model.profile == "E04" {
         animation::profile(arch, &model)?;
+    }
+    if model.profile == "E09" {
+        creator::profile(arch, &model)?;
     }
     let saved = &proof["checkpoint"];
     let authority = &request["authority"];

@@ -189,7 +189,7 @@ fn registry(
         "approvalBinding":source["approvalBinding"],"signerSha256":proof["signerSha256"],
         "requestSha256":proof["requestSha256"],"checkpointSha256":checkpoint_sha,
         "components":components,"step":proof["checkpoint"]["step"],"parameterCount":catalog.len(),
-        "productionSourceBound":bootstrap_lower::source_bound(request),"packageCreated":false,"accepted":false,"qualityVerified":false,"canonicalWrite":false}))
+        "productionSourceBound":bootstrap_lower::source_bound(request, work, b)?,"packageCreated":false,"accepted":false,"qualityVerified":false,"canonicalWrite":false}))
 }
 
 enum Action {
@@ -213,17 +213,16 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|n| format!("{n:02x}")).collect()
 }
 
-fn run(
-    raw: &[u8],
-    progress: &[u8],
-    key: Digest,
-    grant: &Grant,
-    memory: u64,
-    action: Action,
-    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
-) -> Result<Vec<u8>> {
-    let c = AtomicBool::new(false);
-    let mut b = Budget::new(
+pub(super) struct Reopened {
+    request: Value,
+    proof: Value,
+    checked: owned_graph::Checked,
+    work: Work,
+    row: Value,
+}
+
+fn budget(memory: u64, c: &AtomicBool) -> Result<Budget<'_>> {
+    Ok(Budget::new(
         Limits {
             memory_bytes: memory
                 .min(MEMORY)
@@ -236,14 +235,27 @@ fn run(
             output_bytes: PLAN as u64,
             ..Limits::default()
         },
-        &c,
-    );
+        c,
+    ))
+}
+
+// The read lease stays pinned across verification and lowering; neither a
+// registry receipt nor a caller-selected array can substitute the spans.
+fn reopen(
+    raw: &[u8],
+    progress: &[u8],
+    key: Digest,
+    grant: &Grant,
+    validate_without_held_out: bool,
+    b: &mut Budget<'_>,
+    c: &AtomicBool,
+) -> Result<Reopened> {
     if key == Digest::default() || !grant.verify {
         return Err("E_PERMISSION: private registry readback".into());
     }
-    let request = parse(raw, &mut b)?;
-    authorize(&request, Some(grant), &mut b)?;
-    let mut proof = parse(progress, &mut b)?;
+    let request = parse(raw, b)?;
+    authorize(&request, Some(grant), b)?;
+    let mut proof = parse(progress, b)?;
     let saved = checkpoint(
         &mut proof,
         &request,
@@ -259,7 +271,7 @@ fn run(
     {
         return Err("E_INCOMPLETE: private component studies cannot become first editions".into());
     }
-    let checked = admit(&request, &mut b)?;
+    let checked = admit(&request, b)?;
     for v in checked
         .graphs
         .values()
@@ -272,20 +284,55 @@ fn run(
             .checked_sub(n)
             .ok_or("E_RESOURCE_EXHAUSTED: full owned topology")?;
     }
-    let work = grant.open(&request, &mut b)?;
-    storage::verify(&work, &request, &proof["checkpoint"], &mut b)?;
-    roles::admit_checked(&request, &proof, &mut b, &checked.recipe)?;
-    if !matches!(&action, Action::Verify { .. }) {
-        bootstrap_authority::check_model(&request, &proof, &checked, &mut b)?;
+    let work = grant.open(&request, b)?;
+    storage::verify(&work, &request, &proof["checkpoint"], b)?;
+    roles::admit_checked(&request, &proof, b, &checked.recipe)?;
+    if validate_without_held_out {
+        bootstrap_authority::check_model(&request, &proof, &checked, b)?;
     }
     let proof_sha = sha(progress);
-    let mut row = registry(&request, &proof, &checked, &work, &proof_sha, &mut b, &c)?;
+    let row = registry(&request, &proof, &checked, &work, &proof_sha, b, c)?;
     let n = value_bytes(&row, b.limits.memory_bytes, 0)?;
     b.limits.memory_bytes = b
         .limits
         .memory_bytes
         .checked_sub(n)
         .ok_or("E_RESOURCE_EXHAUSTED: retained ownership catalog")?;
+    Ok(Reopened {
+        request,
+        proof,
+        checked,
+        work,
+        row,
+    })
+}
+
+fn run(
+    raw: &[u8],
+    progress: &[u8],
+    key: Digest,
+    grant: &Grant,
+    memory: u64,
+    action: Action,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+) -> Result<Vec<u8>> {
+    let c = AtomicBool::new(false);
+    let mut b = budget(memory, &c)?;
+    let Reopened {
+        request,
+        proof,
+        checked,
+        work,
+        mut row,
+    } = reopen(
+        raw,
+        progress,
+        key,
+        grant,
+        !matches!(&action, Action::Verify { .. }),
+        &mut b,
+        &c,
+    )?;
     let mut lower =
         |namespace: &str, epoch: u64, maximum: u64, seed: Option<&str>, b: &mut Budget<'_>| {
             bootstrap_lower::compile(
@@ -486,6 +533,123 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_genesis0(
             let message = match failed {
                 Ok(Err(err)) => err.to_string(),
                 _ => "E_INTERNAL: first-edition readback failed".to_owned(),
+            };
+            if !env.exception_check().unwrap_or(true) {
+                #[cfg(target_os = "android")]
+                crate::android::report_diagnostic(&mut env, &message);
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = env.throw_new("java/io/IOException", message);
+                }
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[path = "bootstrap_pair_lowering.rs"]
+mod bootstrap_pair_lowering;
+
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_lower0(
+    mut env: JNIEnv,
+    _: JClass,
+    target_request: JByteArray,
+    target_progress: JByteArray,
+    target_path: JByteArray,
+    target_maximum: jlong,
+    resolver_request: JByteArray,
+    resolver_progress: JByteArray,
+    resolver_path: JByteArray,
+    resolver_maximum: jlong,
+    scope: JByteArray,
+    host: JByteArray,
+    operator: JByteArray,
+    pack: JObject,
+) -> jbyteArray {
+    use bootstrap_pair_lowering::Journal;
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
+        let admission = host::begin_abi_admission()?;
+        if pack.is_null() {
+            return Err("E_PERMISSION: private paired chunk sink required".into());
+        }
+        let bytes = |a: &JByteArray, lower: usize, upper: usize| -> Result<Vec<u8>> {
+            if !(lower..=upper).contains(&(env.get_array_length(a)? as usize)) {
+                return Err("E_LIMIT: pair input envelope extent".into());
+            }
+            Ok(env.convert_byte_array(a)?)
+        };
+        let grant = |a: &JByteArray, maximum: jlong| -> Result<Grant> {
+            Ok(Grant {
+                root: String::from_utf8(bytes(a, 1, 4096)?)?.into(),
+                maximum: u64::try_from(maximum)?,
+                verify: true,
+            })
+        };
+        let digest = |a: &JByteArray| -> Result<Digest> {
+            Ok(Digest(
+                bytes(a, 32, 32)?
+                    .try_into()
+                    .map_err(|_| "E_TYPE: key pin")?,
+            ))
+        };
+        let target = Journal {
+            request: &bytes(&target_request, 1, REQUEST)?,
+            progress: &bytes(&target_progress, 1, PROGRESS)?,
+            grant: grant(&target_path, target_maximum)?,
+        };
+        let resolver = Journal {
+            request: &bytes(&resolver_request, 1, REQUEST)?,
+            progress: &bytes(&resolver_progress, 1, PROGRESS)?,
+            grant: grant(&resolver_path, resolver_maximum)?,
+        };
+        let scope = bytes(&scope, 1, 288 << 10)?;
+        let host_pin = digest(&host)?;
+        let operator_pin = digest(&operator)?;
+        let result = bootstrap_pair_lowering::lower(
+            target,
+            resolver,
+            &scope,
+            host_pin,
+            operator_pin,
+            admission.memory_limit(),
+            &mut |block| {
+                let array = env.auto_local(env.byte_array_from_slice(block)?);
+                env.call_method(&pack, "write", "([B)V", &[JValue::Object(&array)])?;
+                Ok(())
+            },
+            |target, resolver, scope_sha256, namespace, epoch, maximum, sink, b, c| {
+                bootstrap_lower::compile_sound(
+                    bootstrap_lower::Acquired {
+                        request: &target.request,
+                        proof: &target.proof,
+                        registry: &target.row,
+                        work: &target.work,
+                    },
+                    bootstrap_lower::Acquired {
+                        request: &resolver.request,
+                        proof: &resolver.proof,
+                        registry: &resolver.row,
+                        work: &resolver.work,
+                    },
+                    scope_sha256,
+                    namespace,
+                    epoch,
+                    maximum,
+                    sink,
+                    b,
+                    c,
+                )
+            },
+        )?;
+        Ok(env.byte_array_from_slice(&result)?.into_raw())
+    }));
+    match result {
+        Ok(Ok(reply)) => reply,
+        failed => {
+            let message = match failed {
+                Ok(Err(err)) => err.to_string(),
+                _ => "E_INTERNAL: paired private lowering failed".to_owned(),
             };
             if !env.exception_check().unwrap_or(true) {
                 #[cfg(target_os = "android")]

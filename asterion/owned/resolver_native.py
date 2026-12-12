@@ -111,11 +111,34 @@ def native_role(semantic_id, native_type):
 
 
 def resolver_contract(*, decoder=False):
+    """The private sequence head proposes values, not grounded operations.
+
+    Only the outer resolver compiles these alternatives against the pinned
+    catalog. The two contracts must not claim interchangeable ports.
+    """
     identity = "asterion.request.decode/1" if decoder else "asterion.request.resolve/1"
+    if decoder:
+        inputs = {"captured_context": native_role("asterion:captured-context-and-catalog", "native:record"),
+                  "value_schema": native_role("asterion:bounded-value-schema", "native:record")}
+        outputs = {"complete": native_role("asterion:complete-search", "native:boolean"),
+                   "values": native_role("asterion:scored-native-values", "native:array"),
+                   "decode_policy": native_role("asterion:decode-policy-revision", "native:text"),
+                   "bounded_search": native_role("asterion:bounded-search", "native:record")}
+        pre = [{"op": "present", "value": {"path": "/" + k}} for k in inputs]
+        post = [{"op": "present", "value": {"path": "/" + k}} for k in outputs]
+        # Presence is not enough: a pruned frontier cannot be presented as
+        # complete, including if either field has the wrong scalar type.
+        post.append({"op": "or", "terms": [
+            {"op": "and", "terms": [
+                {"op": "eq", "left": {"path": "/complete"}, "right": {"literal": complete}},
+                {"op": "eq", "left": {"path": "/bounded_search/truncated"}, "right": {"literal": not complete}},
+            ]} for complete in (True, False)]})
+    else:
+        inputs = {"context": native_role("asterion:captured-context", "native:record")}
+        outputs = {"interpretations": native_role("asterion:guarded-interpretations", "native:record")}
+        pre, post = [], []
     return {"id": identity, "version": 1, "owner_revision": "self",
-            "inputs": {"context": native_role("asterion:captured-context", "native:record")},
-            "outputs": {"interpretations": native_role("asterion:guarded-interpretations", "native:record")},
-            "effects": [], "preconditions": [], "postconditions": [],
+            "inputs": inputs, "outputs": outputs, "effects": [], "preconditions": pre, "postconditions": post,
             "numeric_policy": "strict-reference-v1", "fidelity": {},
             "reference_checks": ["captured-context", "native-grounding", "unchanged-parameters", "bounded-alternatives"],
             "applicability": "owned-native-request-decoding" if decoder else "owned-native-request-resolution"}

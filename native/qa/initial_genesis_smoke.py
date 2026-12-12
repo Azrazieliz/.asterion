@@ -30,7 +30,7 @@ from asterion.owned.bootstrap_writing import writing_proposal, writing_samples
 from asterion.owned.contracts import Budget, canonical
 from asterion.owned.initial_seed import _inspect_initial_seed
 from asterion.owned.package import native_dispatch_body
-from asterion.owned.resolver_native import normalize_catalog, request_program
+from asterion.owned.resolver_native import normalize_catalog, request_program, resolver_contract
 from test_bootstrap_writing import selected
 
 
@@ -106,6 +106,7 @@ def confirm(work):
         body = records['mechanisms'][mechanism]['payload']
         program = objects[body['program']]['payload']
         if name == 'asterion.request.resolve':
+            assert body['contract'] == resolver_contract()
             kernel = 'native.program'
             assert request_program(plan['namespace'], catalog, decoder) == program
         elif name == 'asterion.acquire.parameters':
@@ -115,6 +116,10 @@ def confirm(work):
             kernel = 'tensor.program'
         else:
             assert name in ('produce/document', 'asterion.request.decode')
+            if name == 'asterion.request.decode':
+                assert name not in plan['exports'] and body['contract'] == resolver_contract(decoder=True)
+                assert program['schema_input'] == 'value_schema'
+                assert program['context_encode']['input'] == 'captured_context'
             kernel = 'sequence.decode'
         wasm = native_dispatch_body(body['program'], max_input_bytes=4 << 20, kernel=kernel)
         assert digest(wasm) == body['bodySha256'] and by_digest[body['body']['chunk']] == wasm
@@ -180,6 +185,10 @@ def stage(library, work):
             body = plan['records']['mechanisms'][mechanism]['payload']
             graph = plan['records']['objects'][body['program']]['payload']
             policy, codec = graph['policy'], graph['tokenizer']
+            assert set(fields) == set(body['contract']['inputs'])
+            assert set(result) == set(body['contract']['outputs'])
+            assert 0 < output['budget']['work'] <= limits['work']
+            assert 0 < output['budget']['readBytes'] <= limits['read_bytes']
             assert result['decode_policy'] == policy['revision']
             assert result['bounded_search'] == dict(beam=policy['beam_width'], tokens=policy['max_tokens'],
                                                      truncated=not result['complete'])
@@ -191,7 +200,8 @@ def stage(library, work):
                 raw = bytes(byte for token in tokens[1:-1] for byte in codec['pieces'][str(token)])
                 assert json.loads(raw.decode('utf-8')) == row['value']
             return result
-        request_result = decode('asterion.request.decode', dict(captured_context='Weather',
+        captured = dict(context=dict(utterance='Weather'), native_catalog={})
+        request_result = decode('asterion.request.decode', dict(captured_context=captured,
                                                                  value_schema=dict(type='boolean')))
         assert request_result['complete'] and all(isinstance(r['value'], bool) for r in request_result['values'])
         document = decode('produce/document', dict(captured_context='Weather'))
