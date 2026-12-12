@@ -53,6 +53,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_manifest_metadata.rs"]mod manifest_metadata;
 #[path="native_acquisition.rs"]mod acquisition;
 #[path="native_acquisition_storage.rs"]pub(crate) mod acquisition_storage;
+#[path="initial_acquisition.rs"]mod initial_acquisition;
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 #[path="native_creator.rs"]mod creator;

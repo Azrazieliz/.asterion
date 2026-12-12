@@ -1,6 +1,8 @@
 package org.asterion.runtime;
 
 import java.io.IOException;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.PublicKey;
@@ -39,6 +41,36 @@ public final class InitialAcquisition {
     public static byte[] advance(byte[] requestUtf8, byte[] requestSignature,
                                  byte[] previousUtf8, byte[] previousSignature,
                                  PublicKey pinnedLocalKey) throws IOException {
+        return invoke(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey, null, 0, false);
+    }
+
+    /** Advance one authenticated private sample window, retaining actual native
+     * tensor and optimizer spans. The host chooses only its isolated job path,
+     * never a path taken from a request, URI or external storage selection. */
+    public static byte[] advanceStored(byte[] requestUtf8, byte[] requestSignature,
+                                 byte[] previousUtf8, byte[] previousSignature,
+                                 PublicKey pinnedLocalKey, File privateRoot, long maximumBytes) throws IOException {
+        if (privateRoot == null) throw new IOException("E_PERMISSION: private job directory required");
+        return invoke(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey,
+                privateRoot, maximumBytes, false);
+    }
+
+    /** Read back every selected sample and every retained parameter, first
+     * moment and variance from the exact retained revision. No optimizer work
+     * is performed and no installation or evaluation authority is implied. */
+    public static void verifyStored(byte[] requestUtf8, byte[] requestSignature,
+                                 byte[] previousUtf8, byte[] previousSignature,
+                                 PublicKey pinnedLocalKey, File privateRoot, long maximumBytes) throws IOException {
+        if (privateRoot == null || previousUtf8 == null)
+            throw new IOException("E_PERMISSION: signed progress and job directory required");
+        invoke(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey,
+                privateRoot, maximumBytes, true);
+    }
+
+    private static byte[] invoke(byte[] requestUtf8, byte[] requestSignature,
+                                 byte[] previousUtf8, byte[] previousSignature,
+                                 PublicKey pinnedLocalKey, File privateRoot, long maximumBytes,
+                                 boolean verify) throws IOException {
         if (!(pinnedLocalKey instanceof ECPublicKey) ||
                 ((ECPublicKey)pinnedLocalKey).getParams().getCurve().getField().getFieldSize() != 256 ||
                 (previousUtf8 == null) != (previousSignature == null)) {
@@ -53,12 +85,21 @@ public final class InitialAcquisition {
             byte[] previous = previousUtf8 == null ? new byte[0] :
                     checked(previousUtf8, previousSignature, 2 << 20, pinnedLocalKey);
             System.loadLibrary("asterion_store");
-            return advance0(request, previous, MessageDigest.getInstance("SHA-256").digest(key));
+            byte[] fingerprint = MessageDigest.getInstance("SHA-256").digest(key);
+            if (privateRoot == null) return advance0(request, previous, fingerprint);
+            if (maximumBytes < (4L << 20) || maximumBytes > (8L << 30) ||
+                    !privateRoot.isDirectory() || !privateRoot.isAbsolute()) {
+                throw new IOException("E_PERMISSION: private component storage grant");
+            }
+            return stored0(request, previous, fingerprint,
+                    privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes, verify);
         } catch (GeneralSecurityException ex) {
             throw new IOException("E_PERMISSION: local acquisition authentication", ex);
         }
     }
 
+    private static native byte[] stored0(byte[] request, byte[] previous, byte[] keyDigest,
+            byte[] privatePath, long maximumBytes, boolean verify) throws IOException;
     private static native byte[] advance0(byte[] request, byte[] previous, byte[] keyDigest)
             throws IOException;
 }

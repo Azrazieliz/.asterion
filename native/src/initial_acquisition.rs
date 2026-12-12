@@ -2,7 +2,8 @@
 //!
 //! The trusted Android host verifies the signed request and private continuation
 //! before crossing JNI. No document, authorized parent, network or filesystem
-//! capability exists on this path. Learning is real; the result has **no**
+//! capability is read from the request. The stored form receives only a private
+//! host work directory. Learning is real; the result has **no**
 //! authority to construct, publish, sign or independently qualify any package.
 //! In particular an E09 training result cannot replace the K06/D23 trial.
 use crate::{
@@ -29,6 +30,10 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+#[path = "initial_acquisition_store.rs"]
+mod storage;
+use crate::owned_training::CheckpointStorage;
+use storage::Grant;
 const REQUEST: usize = 1 << 20;
 const PROGRESS: usize = 2 << 20;
 const MEMORY: u64 = 128 << 20;
@@ -84,7 +89,7 @@ fn roots(value: &Value) -> Result<BTreeSet<Digest>> {
     Ok(keys)
 }
 
-fn authorize(request: &Value, b: &mut Budget<'_>) -> Result<()> {
+fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Result<()> {
     exact(
         request,
         &[
@@ -99,11 +104,29 @@ fn authorize(request: &Value, b: &mut Budget<'_>) -> Result<()> {
     let _: NamespaceId = operative::field(request, "job")?.parse()?;
     let profile = Profile::parse(operative::field(request, "profile")?)?;
     let authority = &request["authority"];
-    exact(
-        authority,
-        &["partition", "learningAllowed", "sealedTruth", "originals"],
-    )?;
-    if request["schema"] != DOMAIN
+    let domain = if let Some(g) = grant {
+        exact(
+            authority,
+            &[
+                "partition",
+                "learningAllowed",
+                "sealedTruth",
+                "originals",
+                "maximumStorageBytes",
+            ],
+        )?;
+        if authority["maximumStorageBytes"].as_u64() != Some(g.maximum) {
+            return Err("E_PERMISSION: private storage grant differs from signed envelope".into());
+        }
+        storage::DOMAIN
+    } else {
+        exact(
+            authority,
+            &["partition", "learningAllowed", "sealedTruth", "originals"],
+        )?;
+        DOMAIN
+    };
+    if request["schema"] != domain
         || !matches!(profile, Profile::Executable(_))
         || authority["partition"] != "construction"
         || authority["sealedTruth"] != false
@@ -143,42 +166,59 @@ fn authorize(request: &Value, b: &mut Budget<'_>) -> Result<()> {
         .ok_or("E_EVIDENCE: actual bounded acquisition samples required")?;
     for row in samples {
         b.branch()?;
-        exact(row, &["stage", "fields", "evidence"])?;
+        if grant.is_some() {
+            storage::check_reference(row)?;
+        } else {
+            exact(row, &["stage", "fields", "evidence"])?;
+        }
         let evidence = roots(&row["evidence"])?;
         if !evidence.is_subset(&originals) {
             return Err("E_EVIDENCE: original outside the authorized source set".into());
         }
         observed.extend(evidence);
-        let fields = row["fields"]
-            .as_object()
-            .filter(|f| !f.is_empty())
-            .ok_or("E_TYPE: actual prepared sample fields")?;
-        let mut size = 0u64;
-        for data in fields.values() {
-            exact(data, &["shape", "dtype", "values"])?;
-            if data["dtype"] != "f32le" {
-                return Err("E_TYPE: measured native f32le sample required".into());
-            }
-            let n = data["values"]
-                .as_array()
-                .ok_or("E_TYPE: actual native scalar values")?
-                .len() as u64;
-            size = size
-                .checked_add(n * 4)
-                .filter(|n| *n <= maximum)
-                .ok_or("E_LIMIT: sample exceeds the signed numerical grant")?;
-            b.charge(n + 1, 0)?;
-            b.with_memory_cap(b.limits.memory_bytes, |scope| {
-                if n * 4 + 16384 > scope.limits.memory_bytes {
-                    return Err("E_RESOURCE_EXHAUSTED: sample preflight".into());
-                }
-                tensor_for(data, &Value::Null)?;
-                Ok(())
-            })?;
+        if grant.is_none() {
+            check_fields(row, maximum, b)?;
         }
     }
     if observed != originals {
         return Err("E_EVIDENCE: selected original has no prepared observations".into());
+    }
+    Ok(())
+}
+
+fn check_fields(row: &Value, maximum: u64, b: &mut Budget<'_>) -> Result<()> {
+    let fields = row["fields"]
+        .as_object()
+        .filter(|f| !f.is_empty())
+        .ok_or("E_TYPE: actual prepared sample fields")?;
+    let mut size = 0u64;
+    for data in fields.values() {
+        exact(data, &["shape", "dtype", "values"])?;
+        let signature = match data["dtype"].as_str() {
+            Some("f32le") => Value::Null,
+            // The selected graph must independently permit this exact
+            // lossless integer conversion at execution.
+            Some("int32") => {
+                json!({"conversion":{"from":["int32"],"to":"f32","purpose":"lossless-integer-index","rounding":"exact"}})
+            }
+            _ => return Err("E_TYPE: expected measured f32le or exact int32 index".into()),
+        };
+        let n = data["values"]
+            .as_array()
+            .ok_or("E_TYPE: actual native scalar values")?
+            .len() as u64;
+        size = size
+            .checked_add(n * 4)
+            .filter(|n| *n <= maximum)
+            .ok_or("E_LIMIT: sample exceeds the signed numerical grant")?;
+        b.charge(n + 1, 0)?;
+        b.with_memory_cap(b.limits.memory_bytes, |scope| {
+            if n * 4 + 16384 > scope.limits.memory_bytes {
+                return Err("E_RESOURCE_EXHAUSTED: sample preflight".into());
+            }
+            tensor_for(data, &signature)?;
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -198,8 +238,24 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
     owned_graph::admit(&request["proposal"], &enrollment, &authority, &json!({}), b)
 }
 
-fn checkpoint(prior: &mut Value, request: &Value, revision: &str, signer: &str) -> Result<Value> {
-    if prior["schema"] != RECEIPT
+fn checkpoint(
+    prior: &mut Value,
+    request: &Value,
+    revision: &str,
+    signer: &str,
+    grant: Option<&Grant>,
+) -> Result<Value> {
+    let schema = if let Some(g) = grant {
+        if prior["storage"] != "native-spans"
+            || prior["maximumStorageBytes"].as_u64() != Some(g.maximum)
+        {
+            return Err("E_STALE: wrong private checkpoint representation".into());
+        }
+        storage::RECEIPT
+    } else {
+        RECEIPT
+    };
+    if prior["schema"] != schema
         || prior["job"] != request["job"]
         || prior["profile"] != request["profile"]
         || prior["requestSha256"] != revision
@@ -211,11 +267,17 @@ fn checkpoint(prior: &mut Value, request: &Value, revision: &str, signer: &str) 
         || prior["sealedTruthConsumed"] != false
         || prior["packageCreated"] != false
         || prior["acquisitionPerformed"] != true
-        || prior["complete"] != false
+        || (!grant.is_some_and(|g| g.verify) && prior["complete"] != false)
+        || prior["complete"]
+            != (prior["checkpoint"]["step"] == request["proposal"]["acquisition"]["steps"])
+        || prior["checkpoint"]["sourceRevision"] != revision
         || prior["checkpoint"]["step"].as_u64().is_none_or(|s| s == 0)
         || prior["last"]["step"] != prior["checkpoint"]["step"]
     {
         return Err("E_STALE: expected this job's prior exact private acquisition receipt".into());
+    }
+    if grant.is_some() {
+        storage::check_catalog(prior, request)?;
     }
     Ok(prior["checkpoint"].take())
 }
@@ -224,6 +286,7 @@ fn measure(
     output: &mut Value,
     parameters: &Value,
     seed: &Value,
+    disk: Option<&dyn CheckpointStorage>,
     b: &mut Numeric,
     c: &AtomicBool,
 ) -> Result<()> {
@@ -235,34 +298,64 @@ fn measure(
     let mut gradient_signal = false;
     for (name, descriptor) in parameters.as_object().ok_or("E_TYPE: parameter catalog")? {
         let row = &output["checkpoint"]["parameters"][name];
-        let count = row["tensor"]["bytes"]["nativeBytes"]
-            .as_array()
-            .ok_or("E_TYPE: acquired tensor bytes")?
-            .len() as u64;
-        b.reserve(count * 2 + 4096)?;
-        b.charge(count + 1, c)?;
-        let tensor = tensor_for(&row["tensor"], &Value::Null)?;
+        let n = crate::owned_inference::extent(&crate::owned_inference::integers(
+            &descriptor["shape"],
+        )?)? as u64;
+        b.reserve(n * 8 + 4096)?;
+        b.charge(n * 8 + 1, c)?;
         let origin = owned_training::initialize(name, descriptor, seed, b, c)?;
-        if tensor.shape != origin.shape {
-            return Err("E_INTEGRITY: acquired component topology".into());
-        }
-        let mut digest = Sha256::new();
-        for v in &tensor.values {
-            digest.update(v.to_le_bytes());
-        }
-        let changed = tensor.values != origin.values;
-        let signal = row["second"]["bytes"]["nativeBytes"]
-            .as_array()
-            .ok_or("E_TYPE: AdamW second moment")?
-            .chunks_exact(8)
-            .any(|word| word.iter().any(|part| part.as_u64().is_some_and(|x| x > 0)));
+        let hash = |tensor: &Tensor| {
+            let mut digest = Sha256::new();
+            for v in &tensor.values {
+                digest.update(v.to_le_bytes());
+            }
+            format!("{:x}", digest.finalize())
+        };
+        let (digest, signal) = if let Some(store) = disk {
+            let record = &row["tensor"];
+            let digest = operative::field(record, "sha256")?.to_owned();
+            let mut signal = false;
+            for (i, span) in row["second"]["nativeSpans"]
+                .as_array()
+                .ok_or("E_INTEGRITY: stored second moments")?
+                .iter()
+                .enumerate()
+            {
+                let size = span["bytes"]
+                    .as_u64()
+                    .filter(|n| *n <= 1 << 20)
+                    .ok_or("E_LIMIT: second moment span")?;
+                b.reserve(size + 1024)?;
+                signal = store
+                    .read_numeric_span(&row["second"], i, b, c)?
+                    .iter()
+                    .any(|v| *v > 0.0);
+                b.release(size + 1024);
+                if signal {
+                    break;
+                }
+            }
+            (digest, signal)
+        } else {
+            let tensor = tensor_for(&row["tensor"], &Value::Null)?;
+            if tensor.shape != origin.shape {
+                return Err("E_INTEGRITY: acquired component topology".into());
+            }
+            let signal = row["second"]["bytes"]["nativeBytes"]
+                .as_array()
+                .ok_or("E_TYPE: AdamW second moment")?
+                .chunks_exact(8)
+                .any(|word| word.iter().any(|x| x.as_u64().is_some_and(|v| v > 0)));
+            (hash(&tensor), signal)
+        };
+        let changed = digest != hash(&origin);
         if changed && signal {
             moved.push(name.clone());
             gradient_signal = true;
         }
-        total += tensor.values.len() as u64;
-        digests.insert(name.clone(), json!(format!("{:x}", digest.finalize())));
-        b.release(count * 2 + 4096);
+        total += n;
+        digests.insert(name.clone(), json!(digest));
+        b.release(n * 8 + 4096);
     }
     output["tensorSha256"] = Value::Object(digests);
     output["movedParameters"] = json!(moved);
@@ -276,6 +369,7 @@ fn advance(
     previous: &[u8],
     signer: Digest,
     memory: u64,
+    grant: Option<&Grant>,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     if bytes.is_empty()
@@ -291,7 +385,16 @@ fn advance(
         .ok_or("E_RESOURCE_EXHAUSTED: acquisition wire workspace")?;
     let mut b = Budget::new(
         Limits {
-            work: 500_000_000,
+            work: if grant.is_some() {
+                16_000_000_000
+            } else {
+                500_000_000
+            },
+            read_bytes: if grant.is_some() {
+                2u64 << 30
+            } else {
+                64 << 20
+            },
             memory_bytes: available,
             depth: 64,
             output_bytes: PROGRESS as u64,
@@ -300,14 +403,14 @@ fn advance(
         cancel,
     );
     let mut request = parse(bytes, &mut b)?;
-    authorize(&request, &mut b)?;
+    authorize(&request, grant, &mut b)?;
     let revision = format!("{:x}", Sha256::digest(bytes));
     let signer = signer.to_string();
     let saved = if previous.is_empty() {
         Value::Null
     } else {
         let mut prior = parse(previous, &mut b)?;
-        checkpoint(&mut prior, &request, &revision, &signer)?
+        checkpoint(&mut prior, &request, &revision, &signer, grant)?
     };
     let checked = admit(&request, &mut b)?;
     let mut held = value_bytes(&checked.program, b.limits.memory_bytes, 0)?;
@@ -320,13 +423,36 @@ fn advance(
             .checked_add(value_bytes(v, b.limits.memory_bytes, 0)?)
             .ok_or("E_LIMIT: owned graph footprint")?;
     }
-    let scratch = b
+    b.limits.memory_bytes = b
         .limits
         .memory_bytes
         .checked_sub(held)
         .ok_or("E_RESOURCE_EXHAUSTED: acquisition memory after topology")?;
+    let private = if let Some(g) = grant {
+        let work = g.open(&request, &mut b)?;
+        if g.verify {
+            storage::verify(&work, &request, &saved, &mut b)?;
+            return Ok(vec![]);
+        }
+        Some(storage::Window::open(
+            work,
+            &request,
+            &revision,
+            &checked.recipe,
+            &saved,
+            &mut b,
+        )?)
+    } else {
+        None
+    };
+    let scratch = b.limits.memory_bytes;
+    let disk = private.as_ref().map(|w| &w.store as &dyn CheckpointStorage);
     let mut inputs = json!({"revision":revision});
-    inputs["samples"] = request["samples"].take();
+    inputs["samples"] = if disk.is_some() {
+        json!([])
+    } else {
+        request["samples"].take()
+    };
     inputs["recipe"] = checked.recipe;
     inputs["checkpoint"] = saved;
     let mut numeric = Numeric::new(scratch, b.limits.work - b.work);
@@ -338,19 +464,33 @@ fn advance(
         &mut numeric,
         cancel,
         &tensor_for,
-        None,
-        None,
+        disk,
+        private.as_ref().map(|w| &w.samples),
     )?;
+    if let Some(window) = &private {
+        window.store.verify_result(&output, &mut b)?;
+        window.verify_checkpoint(&output, &mut b)?;
+    }
     let retained = value_bytes(&output, scratch, 0)?;
     numeric.reserve(retained)?;
     measure(
         &mut output,
         &checked.parameters,
         &inputs["recipe"]["seed"],
+        disk,
         &mut numeric,
         cancel,
     )?;
-    output["schema"] = json!(RECEIPT);
+    if let Some(window) = &private {
+        b.observed_precharged_reads(window.reads.used())?;
+        output["schema"] = json!(storage::RECEIPT);
+        output["storage"] = json!("native-spans");
+        output["maximumStorageBytes"] = json!(window.maximum());
+        output["bytesWritten"] = json!(window.store.written());
+        output["bytesRead"] = json!(b.read_bytes);
+    } else {
+        output["schema"] = json!(RECEIPT);
+    }
     output["job"] = request["job"].take();
     output["profile"] = request["profile"].take();
     output["requestSha256"] = json!(revision);
@@ -372,11 +512,41 @@ fn advance(
 
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_advance0(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _: JClass,
     request: JByteArray,
     previous: JByteArray,
     key: JByteArray,
+) -> jbyteArray {
+    call(env, request, previous, key, None)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_stored0(
+    env: JNIEnv,
+    _: JClass,
+    request: JByteArray,
+    previous: JByteArray,
+    key: JByteArray,
+    root: JByteArray,
+    maximum: jni::sys::jlong,
+    verify: jni::sys::jboolean,
+) -> jbyteArray {
+    call(
+        env,
+        request,
+        previous,
+        key,
+        Some((root, maximum, verify != 0)),
+    )
+}
+
+fn call(
+    mut env: JNIEnv,
+    request: JByteArray,
+    previous: JByteArray,
+    key: JByteArray,
+    stored: Option<(JByteArray, i64, bool)>,
 ) -> jbyteArray {
     let run = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
         let admission = host::begin_abi_admission()?;
@@ -392,11 +562,24 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_advance0(
                 .try_into()
                 .map_err(|_| "E_TYPE: local signing key digest")?,
         );
+        let grant = if let Some((root, maximum, verify)) = stored {
+            if !(1..=4096).contains(&env.get_array_length(&root)?) {
+                return Err("E_LIMIT: private work path".into());
+            }
+            Some(Grant {
+                root: String::from_utf8(env.convert_byte_array(&root)?)?.into(),
+                maximum: u64::try_from(maximum)?,
+                verify,
+            })
+        } else {
+            None
+        };
         let bytes = advance(
             &env.convert_byte_array(&request)?,
             &env.convert_byte_array(&previous)?,
             signer,
             admission.memory_limit(),
+            grant.as_ref(),
             &AtomicBool::new(false),
         )?;
         Ok(env.byte_array_from_slice(&bytes)?.into_raw())

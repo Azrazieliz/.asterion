@@ -1,0 +1,252 @@
+//! Host-only private component storage. The signed index selects hashes, never
+//! paths. Reuse the learning journal lock, weighted corpus schedule and native
+//! immutable span/optimizer machinery without opening a Creator document.
+use super::{check_fields, exact, json, operative, parse, Budget, Digest, Result, Value};
+use crate::{
+    native_session::{
+        acquisition_storage::{verify_retained_checkpoint, Storage},
+        corpus_acquisition::expected_window,
+        learning_cycle::Work,
+    },
+    owned_training::SampleBatch,
+};
+use sha2::{Digest as Hash, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::Read,
+    path::PathBuf,
+    sync::Arc,
+};
+
+pub(super) const DOMAIN: &str = "asterion.initial-native-acquisition/2";
+pub(super) const RECEIPT: &str = "asterion.initial-native-progress/2";
+pub(super) struct Grant {
+    pub root: PathBuf,
+    pub maximum: u64,
+    pub verify: bool,
+}
+impl Grant {
+    pub fn open(&self, request: &Value, b: &mut Budget<'_>) -> Result<Work> {
+        let job = operative::field(request, "job")?;
+        let directory = self
+            .root
+            .parent()
+            .ok_or("E_PERMISSION: private component directory")?;
+        if !(4 << 20..=8u64 << 30).contains(&self.maximum)
+            || !self.root.is_absolute()
+            || self.root.file_name().and_then(|v| v.to_str()) != Some("spans")
+            || directory.file_name().and_then(|v| v.to_str()) != Some(job)
+            || directory
+                .parent()
+                .and_then(|v| v.file_name())
+                .and_then(|v| v.to_str())
+                != Some("nexus-creator-components")
+            || self.root.canonicalize()? != self.root
+            || !self.root.is_dir()
+        {
+            return Err("E_PERMISSION: exact dedicated private job storage required".into());
+        }
+        match fs::symlink_metadata(self.root.join("LOCK")) {
+            Ok(info) if info.file_type().is_file() => {}
+            Err(e) if !self.verify && e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err("E_PERMISSION: missing or invalid private journal lock".into()),
+        }
+        let work = Work::open(
+            &json!({"journal":directory,"maximumJournalBytes":self.maximum,"maximumStateBytes":super::PROGRESS}),
+            "spans",
+            !self.verify,
+        )?;
+        if work.root != self.root || work.storage_footprint(b)?.bytes > self.maximum {
+            return Err("E_RESOURCE_EXHAUSTED: private job storage".into());
+        }
+        Ok(work)
+    }
+}
+
+pub(super) fn check_reference(row: &Value) -> Result<()> {
+    exact(row, &["stage", "evidence", "sampleSha256", "sampleBytes"])?;
+    let digest: Digest = operative::field(row, "sampleSha256")?.parse()?;
+    if digest == Digest::default()
+        || row["sampleBytes"]
+            .as_u64()
+            .is_none_or(|n| n == 0 || n > 4 << 20)
+    {
+        return Err("E_LIMIT: bounded immutable sample reference".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
+    let saved = &receipt["checkpoint"];
+    let catalog = request["proposal"]["architecture"]["parameters"]
+        .as_object()
+        .ok_or("E_TYPE: component topology")?;
+    let rows = saved["parameters"]
+        .as_object()
+        .ok_or("E_TYPE: retained parameters")?;
+    let step = saved["step"].as_u64().ok_or("E_TYPE: acquired step")?;
+    if rows.len() != catalog.len()
+        || saved["schema"] != "asterion.native-acquisition-checkpoint/1"
+        || step
+            > request["proposal"]["acquisition"]["steps"]
+                .as_u64()
+                .ok_or("E_TYPE: steps")?
+    {
+        return Err("E_INTEGRITY: exact private acquired checkpoint".into());
+    }
+    for (name, descriptor) in catalog {
+        let row = rows
+            .get(name)
+            .ok_or("E_INTEGRITY: missing acquired parameter")?;
+        if row["tensor"]["sha256"] != receipt["tensorSha256"][name]
+            || row["tensor"]["shape"] != descriptor["shape"]
+            || row["step"].as_u64().is_none_or(|n| n > step)
+            || row["acquisition"]["updates"] != row["step"]
+            || (receipt["complete"] == true
+                && (row["step"] == 0
+                    || row["acquisition"]["evidence"]
+                        .as_array()
+                        .is_none_or(Vec::is_empty)
+                    || row["acquisition"]["objectives"]
+                        .as_array()
+                        .is_none_or(Vec::is_empty)))
+        {
+            return Err("E_INTEGRITY: retained parameter topology, lineage or digest".into());
+        }
+    }
+    Ok(())
+}
+
+fn read(work: &Work, index: &Value, b: &mut Budget<'_>) -> Result<Vec<u8>> {
+    let sha = operative::field(index, "sampleSha256")?;
+    let bytes = index["sampleBytes"].as_u64().ok_or("E_TYPE: sample size")?;
+    let path = work.root.join(format!("sample-{sha}.json"));
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.file_type().is_file() || meta.len() != bytes || bytes > b.limits.memory_bytes / 2 {
+        return Err("E_INTEGRITY: selected sample changed type or size".into());
+    }
+    b.charge(bytes * 3, bytes + 1)?;
+    let file = File::open(path)?;
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(bytes as usize + 1)?;
+    file.take(bytes + 1).read_to_end(&mut buffer)?;
+    if buffer.len() as u64 != bytes || format!("{:x}", Sha256::digest(&buffer)) != sha {
+        return Err("E_INTEGRITY: mismatched signed sample digest".into());
+    }
+    Ok(buffer)
+}
+
+pub(super) fn verify(
+    work: &Work,
+    request: &Value,
+    saved: &Value,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    if saved.is_null() {
+        return Err("E_PERMISSION: signed progress required for readback".into());
+    }
+    for row in request["samples"]
+        .as_array()
+        .ok_or("E_TYPE: signed sample index")?
+    {
+        read(work, row, b)?;
+    }
+    verify_retained_checkpoint(&work.root, saved, b)
+}
+
+pub(super) struct Window {
+    pub store: Storage,
+    pub samples: SampleBatch,
+    pub reads: Arc<operative::ReadMeter>,
+    // Keep the exclusive lock alive until the span capability has dropped.
+    work: Work,
+}
+impl Window {
+    pub fn maximum(&self) -> u64 {
+        self.work.storage
+    }
+    pub fn verify_checkpoint(&self, result: &Value, b: &mut Budget<'_>) -> Result<()> {
+        verify_retained_checkpoint(&self.work.root, &result["checkpoint"], b)
+    }
+    pub fn open(
+        work: Work,
+        request: &Value,
+        revision: &str,
+        recipe: &Value,
+        saved: &Value,
+        b: &mut Budget<'_>,
+    ) -> Result<Self> {
+        let mut stage_map = BTreeMap::new();
+        for row in recipe["stages"].as_array().ok_or("E_TYPE: stages")? {
+            stage_map.insert(
+                operative::field(row, "name")?,
+                (operative::field(row, "corpus")?, Vec::new()),
+            );
+        }
+        for item in request["samples"]
+            .as_array()
+            .ok_or("E_TYPE: signed sample index")?
+        {
+            stage_map
+                .get_mut(operative::field(item, "stage")?)
+                .ok_or("E_TYPE: unknown sample stage")?
+                .1
+                .push(item);
+        }
+        let counts = stage_map
+            .iter()
+            .map(|(k, (_, list))| (k.to_string(), list.len() as u64))
+            .collect();
+        let wanted = expected_window(recipe, saved, &counts)?;
+        let mut rows = BTreeMap::new();
+        let maximum = request["proposal"]["acquisition"]["maximum_sample_bytes"]
+            .as_u64()
+            .ok_or("E_TYPE: prepared extent")?;
+        for (stage, ordinal) in wanted {
+            b.branch()?;
+            let (corpus, refs) = stage_map.get(stage.as_str()).ok_or("E_TYPE: stage")?;
+            let item = refs
+                .get(usize::try_from(ordinal)?)
+                .ok_or("E_TYPE: sample ordinal")?;
+            let mut sample = parse(&read(&work, item, b)?, b)?;
+            exact(&sample, &["stage", "evidence", "fields"])?;
+            if sample["stage"] != stage || sample["evidence"] != item["evidence"] {
+                return Err("E_INTEGRITY: sample source or stage differs from signed index".into());
+            }
+            check_fields(&sample, maximum, b)?;
+            let fields = sample.as_object_mut().ok_or("E_TYPE: sample")?;
+            fields.remove("stage");
+            fields.insert("corpus".into(), json!(corpus));
+            fields.insert("partition".into(), json!("construction"));
+            fields.insert("ordinal".into(), json!(ordinal));
+            rows.insert((stage, ordinal), Arc::new(sample));
+        }
+        let samples = SampleBatch {
+            identity: json!({"schema":DOMAIN,"requestSha256":revision}),
+            counts,
+            rows,
+        };
+        let metadata = (b.limits.memory_bytes / 12).min(8 << 20);
+        let store = Storage::open(
+            &work.root,
+            work.storage,
+            (!saved.is_null()).then_some(saved),
+            b,
+        )?;
+        store.admit_metadata(metadata)?;
+        b.limits.memory_bytes = b
+            .limits
+            .memory_bytes
+            .checked_sub(metadata + (1 << 20))
+            .ok_or("E_RESOURCE_EXHAUSTED: span index")?;
+        let reads = b.nested_read_meter((b.limits.read_bytes - b.read_bytes) / 2);
+        store.grant(reads.clone(), work.storage.min(2u64 << 30))?;
+        Ok(Self {
+            work,
+            reads,
+            samples,
+            store,
+        })
+    }
+}

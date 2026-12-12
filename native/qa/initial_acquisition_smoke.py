@@ -44,18 +44,23 @@ def fixture(profile, steps=4, checkpoint=2):
                 proposal=dict(architecture=topology, acquisition=policy), samples=[sample])
 
 
-def run(root, library, request, name, slices):
+def run(root, library, request, name, slices, store=None):
     path = root / (name + ".json")
     path.write_bytes(request)
     output = root / name
     subprocess.run(["java", "-Djava.library.path=" + str(library), "-cp", str(root),
-                    "InitialAcquisitionSmoke", str(path), str(output), str(slices)], check=True)
+                    "InitialAcquisitionSmoke", str(path), str(output), str(slices)] +
+                   ([str(store), str(json.loads(request)["authority"]["maximumStorageBytes"])]
+                    if store else []), check=True)
     prior = None
     results = []
     for index in range(slices):
         body = (output / (str(index) + ".json")).read_bytes()
         result = json.loads(body)
-        assert result["schema"] == "asterion.initial-native-progress/1"
+        assert result["schema"] == "asterion.initial-native-progress/" + ("2" if store else "1")
+        if store:
+            assert result["storage"] == "native-spans"
+            assert result["bytesRead"] > 0 and result["bytesWritten"] >= 0
         assert result["requestSha256"] == hashlib.sha256(request).hexdigest()
         assert result["previousSha256"] == prior
         assert result["complete"] is (index + 1 == slices)
@@ -65,6 +70,32 @@ def run(root, library, request, name, slices):
         prior = hashlib.sha256(body).hexdigest()
         results.append(result)
     return results
+
+
+def retain(root, request):
+    store = root / "nexus-creator-components" / request["job"] / "spans"
+    store.mkdir(parents=True)
+    request["schema"] = "asterion.initial-native-acquisition/2"
+    request["authority"]["maximumStorageBytes"] = 128 << 20
+    index = []
+    for row in request["samples"]:
+        raw = json.dumps(row, separators=(",", ":"), sort_keys=True).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        (store / ("sample-" + digest + ".json")).write_bytes(raw)
+        index.append(dict(stage=row["stage"], evidence=row["evidence"], sampleSha256=digest, sampleBytes=len(raw)))
+    request["samples"] = index
+    return store
+
+
+def reopen(store, descriptor):
+    parts = []
+    for part in descriptor["nativeSpans"]:
+        raw = (store / ("acquisition-span-" + part["sha256"])).read_bytes()
+        assert len(raw) == part["bytes"] and hashlib.sha256(raw).hexdigest() == part["sha256"]
+        parts.append(raw)
+    combined = b"".join(parts)
+    assert len(combined) == descriptor["bytes"] and hashlib.sha256(combined).hexdigest() == descriptor["sha256"]
+    return combined
 
 
 def main():
@@ -97,6 +128,37 @@ def main():
             # With unit clipping, each gradient is -1. Bias-corrected AdamW
             # with zero decay advances by 0.01/(1+epsilon) per update.
             assert math.isclose(struct.unpack("<f", raw)[0], 4 * 0.01 / (1 + 1e-8), rel_tol=1e-6)
+
+        stored = fixture("E09")
+        journal = retain(root / "stored", stored)
+        _, disk = run(root, library, encode(stored), "stored-results", 2, journal)
+        for key in ("tensor", "first", "second"):
+            assert reopen(journal, disk["checkpoint"]["parameters"]["weight"][key]) == bytes(row[key]["bytes"]["nativeBytes"])
+
+        # Larger than both inline limits: the signed index and proof stay
+        # small while exact optimizer bytes and original samples live outside.
+        large = fixture("E03", steps=2, checkpoint=1)
+        plan = large["proposal"]
+        topology = plan["architecture"]
+        topology["limits"].update(maximum_tensor_elements=100000, maximum_total_elements=110000)
+        topology["parameters"]["weight"]["shape"] = [96, 1024]
+        graph = topology["programs"]["fit"]
+        graph["parameters"]["weight"]["shape"] = [96, 1024]
+        graph["inputs"]["x"]["shape"] = [1, 1024]
+        graph["nodes"][0]["shape"] = [1, 96]
+        plan["acquisition"]["maximum_sample_bytes"] = 8192
+        large["samples"] = [dict(stage="stage-0", evidence=[ROOT], fields={
+            "input": dict(dtype="f32le", shape=[1, 1024], values=[1 / (2 + i)] * 1024),
+            "target": dict(dtype="f32le", shape=[1, 96], values=[2] * 96)}) for i in range(80)]
+        journal = retain(root / "large", large)
+        assert sum(ref["sampleBytes"] for ref in large["samples"]) > 1 << 20
+        first, disk = run(root, library, encode(large), "large-results", 2, journal)
+        assert first["checkpoint"]["step"] == 1 and disk["checkpoint"]["step"] == 2
+        assert disk["parameterElements"] == 96 * 1024 and disk["gradientMovement"]
+        assert len(json.dumps(disk)) < 1 << 16
+        for key, width in (("tensor", 4), ("first", 8), ("second", 8)):
+            raw = reopen(journal, disk["checkpoint"]["parameters"]["weight"][key])
+            assert len(raw) == width * disk["parameterElements"]
 
         zero = fixture("E05", checkpoint=4)
         zero["samples"][0]["fields"]["target"]["values"] = [0]

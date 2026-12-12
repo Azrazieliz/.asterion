@@ -139,7 +139,7 @@ fn require_corpus_right(declaration:&Value,purpose:&str,now:u64)->Result<()>{
 fn current_corpus_time(session:&NativeSession)->Result<u64>{
     Ok(session.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))
 }
-fn expected_window(recipe:&Value,checkpoint:&Value,counts:&BTreeMap<String,u64>)->Result<Vec<(String,u64)>>{
+pub(super) fn expected_window(recipe:&Value,checkpoint:&Value,counts:&BTreeMap<String,u64>)->Result<Vec<(String,u64)>>{
     let stages=recipe["stages"].as_array().ok_or("E_TYPE: actual curriculum stages")?;let mut schedule=Vec::new();let mut total=0u64;let mut cursors=BTreeMap::new();
     for stage in stages{
         let name=operative::field(stage,"name")?;let weight=stage["weight"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: positive curriculum schedule weight")?;
