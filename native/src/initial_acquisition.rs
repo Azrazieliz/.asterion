@@ -654,3 +654,11 @@ fn call(
         }
     }
 }
+#[path = "bootstrap_component_admission.rs"]
+mod bootstrap_component_admission;
+#[path = "bootstrap_authority.rs"]
+mod bootstrap_authority;
+#[path = "bootstrap_registry.rs"]
+mod bootstrap_registry;
+#[path = "bootstrap_lower.rs"]
+mod bootstrap_lower;

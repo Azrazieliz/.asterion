@@ -1,0 +1,813 @@
+//! Native first-edition lowering. Graphs and f32 values originate in one
+//! reverified, held acquisition journal. No imported model, closure, plan,
+//! declarations of success or package-signing keys are input. An E07 can
+//! supply its own acquired request decoder; another profile must not pretend
+//! its main graph is the independently acquired language interpreter.
+use super::{
+    bootstrap_registry::{document, span},
+    exact, json, operative, value_bytes, AtomicBool, Budget, Digest, Hash, Result, Sha256, Value,
+};
+use crate::{
+    native_session::learning_cycle::Work,
+    neutral::{
+        identity::{NamespaceId, SemanticId},
+        ChunkKind,
+    },
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_PLAN: usize = 6 << 20;
+const STUDIES: [(&str, &str); 4] = [
+    ("language", "language-realization"),
+    ("narrative", "discourse-plan"),
+    ("continuity", "semantic-entailment"),
+    ("revision", "document-revision"),
+];
+
+fn hash(raw: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(raw))
+}
+fn nonempty<'a>(row: &'a Value, k: &str) -> Result<&'a str> {
+    row[k]
+        .as_str()
+        .filter(|x| !x.trim().is_empty() && x.len() <= 65536)
+        .ok_or_else(|| format!("E_INCOMPLETE: actual writing content {k}").into())
+}
+fn object<'a>(row: &'a Value, k: &str) -> Result<&'a serde_json::Map<String, Value>> {
+    row[k]
+        .as_object()
+        .filter(|f| !f.is_empty())
+        .ok_or_else(|| format!("E_INCOMPLETE: {k}").into())
+}
+
+fn studies(request: &Value) -> Result<Value> {
+    let source = &request["proposal"]["architecture"]["source"];
+    let writing = &source["ownedAssets"]["initialWriting"];
+    exact(writing, &["studies", "declaredBoundaries"])?;
+    if writing["declaredBoundaries"].as_array().is_none_or(|a| {
+        a.is_empty()
+            || a.len() > 64
+            || a.iter().any(|s| {
+                s.as_str()
+                    .is_none_or(|t| t.trim().is_empty() || t.len() > 2048)
+            })
+    }) {
+        return Err("E_EVIDENCE: explicit writing boundaries required".into());
+    }
+    let inputs = &writing["studies"];
+    exact(inputs, &["language", "narrative", "continuity", "revision"])?;
+    let mut ids = BTreeSet::new();
+    let mut out = json!({});
+    for (role, component) in STUDIES {
+        let text = nonempty(inputs, role)?;
+        let digest = hash(text.as_bytes());
+        if !ids.insert(digest.clone()) {
+            return Err("E_EVIDENCE: different writing studies cannot alias one original".into());
+        }
+        let stages = request["proposal"]["acquisition"]["stages"]
+            .as_array()
+            .ok_or("E_MODEL: stages")?;
+        let samples = request["samples"].as_array().ok_or("E_MODEL: samples")?;
+        let reached = stages.iter().enumerate().any(|(i, stage)| {
+            stage["corpus"] == component
+                && samples.iter().any(|sample| {
+                    sample["stage"] == format!("stage-{i}")
+                        && sample["evidence"]
+                            .as_array()
+                            .is_some_and(|roots| roots.iter().any(|v| *v == digest))
+                })
+        });
+        if !reached {
+            return Err(
+                "E_EVIDENCE: writing study is not the selected original of its acquired component"
+                    .into(),
+            );
+        }
+        out[role] = json!({"text":text,"sha256":digest,"bytes":text.len(),"component":component});
+    }
+    Ok(out)
+}
+
+// Admission of training stages does not imply admission of an inference
+// graph. Its actual output must depend on every exercised language slot
+// and declared port, including the request context and its padding mask.
+fn decoder_path(arch: &Value, graph: &Value, output: &str, intent: bool) -> Result<()> {
+    let realization = arch["programs"]
+        .as_object()
+        .and_then(|programs| programs.get("language-realization"))
+        .ok_or("E_MODEL: direct language acquisition program")?;
+    let inputs = object(graph, "inputs")?;
+    let params = object(graph, "parameters")?;
+    let targets = object(realization, "parameters")?
+        .keys()
+        .filter(|key| {
+            if intent {
+                key.starts_with("parameter/intent.")
+            } else {
+                [
+                    "parameter/tokens.",
+                    "parameter/blocks.",
+                    "parameter/norm.",
+                    "parameter/logits.",
+                ]
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+            }
+        })
+        .collect::<BTreeSet<_>>();
+    if graph["owned_architecture"] != realization["owned_architecture"]
+        || params.keys().collect::<BTreeSet<_>>() != targets
+    {
+        return Err("E_MODEL: decoder slots are not the acquired writing head".into());
+    }
+    exact(&graph["outputs"], &[output])?;
+    let mut used = BTreeSet::from([nonempty(&graph["outputs"], output)?]);
+    for node in graph["nodes"]
+        .as_array()
+        .ok_or("E_MODEL: request program nodes")?
+        .iter()
+        .rev()
+    {
+        let id = nonempty(node, "id")?;
+        if !used.remove(id) {
+            return Err("E_MODEL: disconnected request program".into());
+        }
+        for edge in node["inputs"]
+            .as_array()
+            .ok_or("E_MODEL: request program edge")?
+        {
+            used.insert(edge.as_str().ok_or("E_MODEL: malformed request input")?);
+        }
+    }
+    if used.len() != inputs.len() + params.len()
+        || inputs
+            .keys()
+            .chain(params.keys())
+            .any(|name| !used.contains(name.as_str()))
+    {
+        return Err("E_MODEL: request decoder ignores context, mask or training parameters".into());
+    }
+    Ok(())
+}
+
+fn selectors(request: &Value) -> Result<(u64, u64, u64)> {
+    if request["profile"] != "E07" {
+        return Err("E_INCOMPLETE: this profile requires a separately enrolled, fully acquired E07 request resolver".into());
+    }
+    let arch = &request["proposal"]["architecture"];
+    let spec = &arch["source"]["ownedArchitecture"];
+    let vocabulary = spec["vocabulary"]
+        .as_u64()
+        .filter(|v| *v >= 264)
+        .ok_or("E_MODEL: literal tokenizer vocabulary")?;
+    let width = spec["context_width"]
+        .as_u64()
+        .ok_or("E_MODEL: language context width")?;
+    let encoder = &arch["programs"]["request-encoder"];
+    let forward = &arch["programs"]["request-decoder"];
+    let contexts = encoder["inputs"]["tokens"]["shape"][1]
+        .as_u64()
+        .filter(|n| *n >= 2944)
+        .ok_or("E_INCOMPLETE: actual E07 catalog context encoder required")?;
+    let tokens = forward["inputs"]["tokens"]["shape"][1]
+        .as_u64()
+        .filter(|n| *n >= 256)
+        .ok_or("E_INCOMPLETE: actual E07 request decoder required")?;
+    exact(&encoder["inputs"], &["tokens"])?;
+    exact(&forward["inputs"], &["tokens", "native", "native_mask"])?;
+    let out = |g: &Value, name: &str| -> Result<Value> {
+        let id = nonempty(&g["outputs"], name)?;
+        g["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|r| r["id"] == id))
+            .map(|r| r["shape"].clone())
+            .ok_or_else(|| "E_MODEL: actual language output edge".into())
+    };
+    if encoder["entry"] != "intent"
+        || forward["entry"] != "sequence"
+        || encoder["inputs"]["tokens"]["shape"] != json!([1, contexts])
+        || forward["inputs"]["tokens"]["shape"] != json!([1, tokens])
+        || forward["inputs"]["native"]["shape"] != json!([1, contexts, width])
+        || forward["inputs"]["native_mask"]["shape"] != json!([1, 1, 1, contexts])
+        || out(encoder, "context")? != json!([1, contexts, width])
+        || out(forward, "logits")? != json!([1, tokens, vocabulary])
+        || object(encoder, "parameters")?
+            .keys()
+            .any(|k| !k.starts_with("parameter/intent."))
+        || object(forward, "parameters")?.keys().any(|k| {
+            ![
+                "parameter/tokens.",
+                "parameter/blocks.",
+                "parameter/norm.",
+                "parameter/logits.",
+            ]
+            .iter()
+            .any(|p| k.starts_with(p))
+        })
+        || encoder["parameters"]
+            .get("parameter/intent.tokens.weight")
+            .is_none()
+        || forward["parameters"]
+            .get("parameter/tokens.weight")
+            .is_none()
+        || forward["parameters"]
+            .get("parameter/logits.weight")
+            .is_none()
+    {
+        return Err("E_MODEL: actual learned E07 intent and language heads required".into());
+    }
+    decoder_path(arch, encoder, "context", true)?;
+    decoder_path(arch, forward, "logits", false)?;
+    Ok((contexts, tokens, vocabulary))
+}
+
+pub(super) fn source_bound(request: &Value) -> bool {
+    selectors(request).is_ok() && studies(request).is_ok()
+}
+
+fn tokenizer(assets: &Value, vocabulary: u64, b: &mut Budget<'_>) -> Result<(Value, String)> {
+    let merges = assets["tokenizer"]["merges"]
+        .as_array()
+        .filter(|rows| rows.len() as u64 + 264 <= vocabulary)
+        .ok_or("E_MODEL: actual byte-complete tokenizer")?;
+    let mut pieces: Vec<Vec<u8>> = (0..=255).map(|v| vec![v]).collect();
+    let mut seen = BTreeSet::new();
+    let mut used = 256usize;
+    for pair in merges {
+        let get = |i: usize| -> Result<usize> {
+            pair[i]
+                .as_u64()
+                .and_then(|n| n.checked_sub(8))
+                .filter(|n| *n < (pieces.len() as u64))
+                .map(|n| n as usize)
+                .ok_or_else(|| "E_MODEL: exact BPE merge".into())
+        };
+        let (a, d) = (get(0)?, get(1)?);
+        if pair.as_array().is_none_or(|p| p.len() != 2) || !seen.insert((a, d)) {
+            return Err("E_MODEL: invalid or duplicate BPE merge".into());
+        }
+        let count = pieces[a].len() + pieces[d].len();
+        used = used
+            .checked_add(count)
+            .filter(|n| *n <= 65536)
+            .ok_or("E_RESOURCE_EXHAUSTED: private tokenizer expansion")?;
+        b.charge(count as u64 + 1, 0)?;
+        pieces.push([pieces[a].as_slice(), pieces[d].as_slice()].concat());
+    }
+    let by_id = pieces
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| ((i + 8).to_string(), p))
+        .collect::<BTreeMap<_, _>>();
+    let revision = hash(&serde_json::to_vec(
+        &json!({"version":1,"kind":"literal-byte-bpe","merges":merges}),
+    )?);
+    Ok((
+        json!({"bos":1,"eos":2,"pad":0,"byte_offset":8,"merges":merges,"pieces":by_id}),
+        revision,
+    ))
+}
+
+struct Emitter<'a> {
+    owner: NamespaceId,
+    templates: Value,
+    registry: &'a Value,
+    pack: &'a mut dyn FnMut(&[u8]) -> Result<()>,
+    maximum: u64,
+    bytes: u64,
+    chunks: Vec<Value>,
+    roots: BTreeSet<String>,
+    records: Value,
+    ops: Value,
+    exports: Value,
+    weights: Value,
+    graphs: Value,
+    parents: Value,
+    bindings: Vec<Value>,
+    lineage: Vec<Value>,
+    primary: BTreeSet<String>,
+    projection: u64,
+}
+impl Emitter<'_> {
+    fn id(&self, label: &str) -> String {
+        // Re-opening one retained, randomly minted UUIDv4 authority must
+        // reproduce exactly its own identities, never another namespace's.
+        let mut h = Sha256::new();
+        h.update(b"asterion.initial-owned.semantic-id/1\0");
+        h.update(self.owner.0);
+        h.update(label.as_bytes());
+        let hash = h.finalize();
+        let mut local = [0u8; 16];
+        local.copy_from_slice(&hash[..16]);
+        local[6] = (local[6] & 15) | 64;
+        local[8] = (local[8] & 63) | 128;
+        SemanticId {
+            namespace: self.owner,
+            local,
+        }
+        .to_string()
+    }
+    fn chunk(&mut self, raw: &[u8], b: &mut Budget<'_>) -> Result<Value> {
+        let n = raw.len() as u64;
+        let end = self
+            .bytes
+            .checked_add(n)
+            .filter(|n| *n <= self.maximum)
+            .ok_or("E_RESOURCE_EXHAUSTED: private source pack limit")?;
+        if n == 0 || self.chunks.len() >= 100000 {
+            return Err("E_LIMIT: actual source chunk".into());
+        }
+        b.charge(n * 4, 0)?;
+        let digest = Digest::chunk(ChunkKind::NATIVE, raw).to_string();
+        (self.pack)(raw)?;
+        self.roots.insert(digest.clone());
+        self.chunks
+            .push(json!({"kind":6,"offset":self.bytes,"length":n,
+            "expectedDigest":digest,"expectedSha256":hash(raw)}));
+        self.bytes = end;
+        Ok(json!({"chunk":digest,"kind":6,"bytes":n}))
+    }
+    fn record(
+        &mut self,
+        id: &str,
+        table: &str,
+        kind: &str,
+        ty: &str,
+        body: Value,
+        b: &mut Budget<'_>,
+    ) -> Result<()> {
+        let n = value_bytes(&body, b.limits.memory_bytes, 0)?;
+        self.projection = self
+            .projection
+            .checked_add(n + 4096)
+            .filter(|n| *n <= b.limits.memory_bytes / 2)
+            .ok_or("E_RESOURCE_EXHAUSTED: first-edition native records")?;
+        b.charge(n / 16 + 1, 0)?;
+        let mut row = json!({"id":id,"kind":kind,"type":ty});
+        row["payload"] = body;
+        if self.records[table]
+            .as_object_mut()
+            .ok_or("E_INTERNAL: semantic table")?
+            .insert(id.to_owned(), row)
+            .is_some()
+        {
+            return Err("E_CONFLICT: repeated first-edition identity".into());
+        }
+        Ok(())
+    }
+    fn object(&mut self, label: &str, ty: &str, body: Value, b: &mut Budget<'_>) -> Result<String> {
+        let id = self.id(label);
+        self.record(&id, "objects", "Object", ty, body, b)?;
+        Ok(id)
+    }
+    fn dispatch(&self, kernel: &str, program: &str) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        for i in [0, 1] {
+            let hex = self.templates[kernel][i]
+                .as_str()
+                .ok_or("E_CAPABILITY: admitted portable kernel")?;
+            if !hex.is_ascii() || hex.len() % 2 != 0 || program.len() != 73 {
+                return Err("E_ENCODING: portable emitter".into());
+            }
+            for p in (0..hex.len()).step_by(2) {
+                bytes.push(u8::from_str_radix(&hex[p..p + 2], 16)?);
+            }
+            if i == 0 {
+                bytes.extend_from_slice(program.as_bytes());
+            }
+        }
+        Ok(bytes)
+    }
+    fn acquired(
+        &mut self,
+        request: &Value,
+        proof: &Value,
+        work: &Work,
+        b: &mut Budget<'_>,
+    ) -> Result<()> {
+        for (wire, owned) in object(
+            &request["proposal"]["architecture"]["source"],
+            "parameterNames",
+        )? {
+            let key = owned.as_str().ok_or("E_MODEL: acquired slot name")?;
+            let saved = &proof["checkpoint"]["parameters"][wire]["tensor"];
+            let mut chunks = Vec::new();
+            for s in saved["nativeSpans"]
+                .as_array()
+                .ok_or("E_INTEGRITY: missing parameter spans")?
+            {
+                let raw = span(work, s, b)?;
+                chunks.push(self.chunk(&raw, b)?);
+            }
+            let mut d = self.registry["manifest"]["parameters"][key].clone();
+            d["dtype"] = json!("<f4");
+            d["chunks"] = Value::Array(chunks);
+            self.weights[key] = d;
+        }
+        Ok(())
+    }
+    fn graph(&self, arch: &Value, key: &str) -> Result<Value> {
+        let mut graph = arch["programs"][key].clone();
+        let table = graph["parameters"]
+            .as_object_mut()
+            .ok_or("E_MODEL: concrete learned program")?;
+        for (wire, d) in table {
+            let name = nonempty(&arch["source"]["parameterNames"], wire)?;
+            let owned = self
+                .weights
+                .get(name)
+                .ok_or("E_MODEL: acquired registered value")?;
+            if d["shape"] != owned["shape"] {
+                return Err("E_INTEGRITY: shared parameter shape mismatch".into());
+            }
+            *d = owned.clone();
+            d["owned_name"] = json!(name);
+        }
+        Ok(graph)
+    }
+    fn mechanism(
+        &mut self,
+        name: &str,
+        program: Value,
+        kernel: &str,
+        contract: Value,
+        public: bool,
+        b: &mut Budget<'_>,
+    ) -> Result<String> {
+        let _: operative::contracts::Contract = serde_json::from_value(contract.clone())?;
+        let kind = match kernel {
+            "native.program" => "owned:native-program",
+            "sequence.decode" => "owned:sequence-program",
+            "tensor.program" | "tensor.acquire" => "owned:tensor-program",
+            _ => return Err("E_CAPABILITY: program kind".into()),
+        };
+        let id = self.id(&format!("mechanism/{name}"));
+        let pid = self.id(&format!("program/{name}"));
+        let wasm = self.dispatch(kernel, &pid)?;
+        let body = self.chunk(&wasm, b)?;
+        let mut payload = json!({"contract":contract,"entry":"run","body":body,"bodySha256":hash(&wasm),
+            "abi":"asterion.native/1","imports":["length","read","allocate","write","request"],
+            "program":pid,"numericalPolicy":"strict-reference-v1","mode":"deterministic",
+            "origin":"asterion-developed","effects":[]});
+        let mut ty = "owned:program-closure";
+        if matches!(kernel, "sequence.decode" | "tensor.program") {
+            let model = nonempty(self.registry, "modelRevision")?;
+            let mut used = json!({});
+            let mut history = json!({});
+            for pointer in ["", "/forward", "/encoder"] {
+                let Some(graph) = program.pointer(pointer) else {
+                    continue;
+                };
+                let Some(table) = graph["parameters"].as_object() else {
+                    continue;
+                };
+                let mut correspondence = json!({});
+                let graph_pointer = format!("/payload{pointer}");
+                for (wire, d) in table {
+                    let key = nonempty(d, "owned_name")?;
+                    let parameter = format!("{model}/{key}");
+                    let source = &self.weights[key];
+                    let acquisition = &self.registry["manifest"]["parameter_acquisition"][key];
+                    if !source.is_object() || !acquisition.is_object() {
+                        return Err("E_MODEL: absent lineage".into());
+                    }
+                    used[key] = source.clone();
+                    history[key] = acquisition.clone();
+                    correspondence[wire] = json!(parameter);
+                    if self.parents.get(&parameter).is_none() {
+                        let mut parent = source.clone();
+                        parent["trainable"] = json!(true);
+                        parent["acquisition"] = acquisition.clone();
+                        parent["originModel"] = json!(model);
+                        parent["owned_name"] = json!(key);
+                        self.parents[&parameter] = parent;
+                    }
+                    let local = wire.replace('~', "~0").replace('/', "~1");
+                    self.bindings.push(json!({"table":"objects","id":pid,"pointer":format!("{graph_pointer}/parameters/{local}"),
+                        "parameter":parameter,"kind":"parameter"}));
+                }
+                self.graphs[format!("{pid}#{graph_pointer}")] = json!({"object":pid,"pointer":graph_pointer,
+                    "parameters":correspondence,"inputSignatures":graph["inputs"],"outputs":graph["outputs"],
+                    "entry":graph["entry"],"ownedArchitecture":graph["owned_architecture"]});
+            }
+            for key in used
+                .as_object()
+                .filter(|v| !v.is_empty())
+                .ok_or("E_MODEL: unweighted native program")?
+                .keys()
+            {
+                let parameter = format!("{model}/{key}");
+                self.bindings.push(json!({"table":"mechanisms","id":id,"pointer":format!("/payload/parameters/{key}"),
+                    "parameter":parameter,"kind":"parameter"}));
+                self.lineage.push(json!({"table":"mechanisms","id":id,"pointer":format!("/payload/parameterAcquisition/{key}"),
+                    "parameter":parameter}));
+            }
+            payload["parameters"] = used;
+            payload["parameterAcquisition"] = history;
+            payload["acquisition"] = self.registry["manifest"]["lineage"].clone();
+            payload["acquisitionState"] = json!("trained_candidate");
+            payload["evidence"] = self.registry["manifest"]["evidence_roots"].clone();
+            payload["nativeModelRevision"] = json!(model);
+            ty = "owned:learned-closure";
+            self.primary.insert(name.to_owned());
+        } else if kernel == "tensor.acquire" {
+            payload["acquisitionGrantRequired"] = json!(true);
+            payload["effects"] = json!(["candidate:parameters"]);
+        }
+        self.record(&pid, "objects", "Object", kind, program, b)?;
+        self.record(&id, "mechanisms", "Mechanism", ty, payload, b)?;
+        self.ops[name] = json!(id);
+        if public {
+            self.exports[name] = json!({"object":id,"contract":contract,"policy":{"scope":"private","publication":false},
+                "closureRoots":[{"table":"mechanisms","id":id}]});
+        }
+        Ok(id)
+    }
+}
+
+fn relocate(value: &mut Value, namespace: &str, catalog: &str, decoder: &str) {
+    match value {
+        Value::Array(values) => {
+            for v in values {
+                relocate(v, namespace, catalog, decoder)
+            }
+        }
+        Value::Object(values) => {
+            for v in values.values_mut() {
+                relocate(v, namespace, catalog, decoder)
+            }
+        }
+        Value::String(s) => match s.as_str() {
+            "@owner" => *s = namespace.into(),
+            "@catalog" => *s = catalog.into(),
+            "@decoder" => *s = decoder.into(),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn tensor_contract(name: &str, boundary: &Value) -> Result<Value> {
+    let ports = |role: &str| -> Result<Value> {
+        let mut result = json!({});
+        for (port, row) in object(boundary, role)? {
+            result[port] = json!({"semantic_id":row["semantic_id"],"native_type":row["native_type"],
+                "schema_revision":row["schema_revision"],"shape":[],"unit":null,"frame":null,"orientation":null,
+                "range":{"lower":null,"upper":null},"statuses":["actual"]});
+        }
+        Ok(result)
+    };
+    Ok(
+        json!({"id":format!("asterion.e07.{name}/1"),"version":1,"owner_revision":"self",
+        "inputs":ports("inputs")?,"outputs":ports("outputs")?,"effects":[],
+        "preconditions":[],"postconditions":[],"numeric_policy":"strict-reference-v1",
+        "fidelity":{},"reference_checks":[],"applicability":"owned-native-writing"}),
+    )
+}
+
+/// Pure lowering. The independent namespace owner, P-256 operator and
+/// ordered predecessor approvals are consumed by the ordinary host writer,
+/// not by this emitter. Private pack writes have no publication semantics.
+pub(super) fn compile(
+    request: &Value,
+    proof: &Value,
+    registry: &Value,
+    work: &Work,
+    namespace: &str,
+    epoch: u64,
+    maximum: u64,
+    seed: Option<&str>,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>,
+    c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    let owner: NamespaceId = namespace.parse()?;
+    if namespace == request["job"] || maximum == 0 {
+        return Err("E_PERMISSION: distinct first-edition namespace".into());
+    }
+    let (contexts, tokens, vocabulary) = selectors(request)?;
+    if seed.is_some() {
+        return Err("E_PERMISSION: pre-Creator evidence belongs only to E09".into());
+    }
+    let observed = studies(request)?;
+    let arch = &request["proposal"]["architecture"];
+    let assets = &arch["source"]["ownedAssets"];
+    let (tokenizer, tokenizer_pin) = tokenizer(assets, vocabulary, b)?;
+    let templates = super::parse(include_bytes!("bootstrap_emitter.json"), b)?;
+    let mut emitter = Emitter {
+        owner,
+        templates,
+        registry,
+        pack: sink,
+        maximum,
+        bytes: 0,
+        chunks: vec![],
+        roots: BTreeSet::new(),
+        records: json!({"objects":{},"assertions":{},"relations":{},"mechanisms":{}}),
+        ops: json!({}),
+        exports: json!({}),
+        weights: json!({}),
+        graphs: json!({}),
+        parents: json!({}),
+        bindings: vec![],
+        lineage: vec![],
+        primary: BTreeSet::new(),
+        projection: 0,
+    };
+    emitter.acquired(request, proof, work, b)?;
+
+    // Preserve each actual trained operation. Reused programs get one
+    // stable exported identity, never an inflated count of aliases.
+    let mut entries = BTreeMap::new();
+    let mut by_component = BTreeMap::new();
+    for stage in request["proposal"]["acquisition"]["stages"]
+        .as_array()
+        .ok_or("E_MODEL: stages")?
+    {
+        let key = nonempty(stage, "entry")?;
+        let name = format!("writing/{}", nonempty(stage, "corpus")?);
+        if !entries.contains_key(key) {
+            let program = emitter.graph(arch, key)?;
+            let contract = tensor_contract(&name, &arch["boundaries"][key])?;
+            let id = emitter.mechanism(&name, program, "tensor.program", contract, true, b)?;
+            entries.insert(key, id);
+        }
+        by_component.insert(nonempty(stage, "corpus")?, entries[key].clone());
+    }
+    let mut policy = json!({"beam_width":4,"max_tokens":tokens-1,
+        "max_grammar_states":32768,"plausibility_log_margin":4.0,"max_interpretations":4});
+    policy["revision"] = json!(hash(&serde_json::to_vec(&policy)?));
+    let mut decode = json!({"version":1,"origin":"asterion-developed",
+        "policy":policy,"tokenizer":tokenizer,"token_input":"tokens","logits_output":"logits",
+        "numerical_policy":"strict-reference-v1","context_inputs":{"native":"context_tensor","native_mask":"context_mask"},
+        "context_encode":{"input":"captured_context","token_input":"tokens","output":"context",
+            "native_port":"context_tensor","mask_port":"context_mask"},
+        "schema":{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":tokens-14}},
+            "required":["text"],"additionalProperties":false}});
+    decode["encoder"] = emitter.graph(arch, "request-encoder")?;
+    decode["forward"] = emitter.graph(arch, "request-decoder")?;
+    let document_id = emitter.mechanism(
+        "produce/document",
+        decode.clone(),
+        "sequence.decode",
+        emitter.templates["documentContract"].clone(),
+        true,
+        b,
+    )?;
+    decode["schema"] = json!({"type":"null"});
+    decode["schema_input"] = json!("value_schema");
+    let decoder = emitter.mechanism(
+        "asterion.request.decode",
+        decode,
+        "sequence.decode",
+        emitter.templates["decoderContract"].clone(),
+        false,
+        b,
+    )?;
+    let production = emitter.object(
+        "production",
+        "owned:production-interface",
+        json!({
+        "title":"Writing","actions":{"produce":"produce/document"},
+        "actionLabels":{"produce":"Write a document"},"inputSlots":[],
+        "parameterControls":[{"id":"captured_context","label":"Writing brief","type":"text"}],
+        "nativeStateRetained":true,"tokenCapacity":tokens,"contextCapacity":contexts,
+        "mechanism":document_id}),
+        b,
+    )?;
+    let catalog=emitter.object("catalog","owned:request-catalog",json!({
+        "namespace":namespace,"records":{"objects":[{"id":production,"label":"Writing"}],
+            "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
+        "max_query_depth":1,"max_patch_changes":1,"query_pointers":["","/payload"],
+        "traversal_roles":[],"editable_fields":{},"protected":{},"permitted_effects":[],
+        "retention":"preserve","canonical_maintenance":false,"creative_operations":{
+            "produce/document":{"input_schema":{"type":"object",
+                "properties":{"captured_context":{"type":"string","minLength":1,"maxLength":contexts-2}},
+                "required":["captured_context"],"additionalProperties":false},"referents":[production]}}}),b)?;
+    let mut resolved = emitter.templates["resolver"].take();
+    relocate(&mut resolved, namespace, &catalog, &decoder);
+    emitter.mechanism(
+        "asterion.request.resolve",
+        resolved,
+        "native.program",
+        emitter.templates["resolverContract"].clone(),
+        true,
+        b,
+    )?;
+    let root_refs = emitter.exports["asterion.request.resolve"]["closureRoots"]
+        .as_array_mut()
+        .ok_or("E_INTERNAL: resolver closure")?;
+    root_refs.extend([
+        json!({"table":"objects","id":catalog}),
+        json!({"table":"mechanisms","id":decoder}),
+    ]);
+
+    // Emit the same persistent learning pointers as portable_acquisition.
+    // These are exact graph-to-chunk locations, not mutable parent pointers.
+    if object(registry, "manifest")?["parameters"]
+        .as_object()
+        .map(|m| m.len())
+        != emitter.parents.as_object().map(|m| m.len())
+    {
+        return Err(
+            "E_INTEGRITY: some acquired parameters are not used in the operative closure".into(),
+        );
+    }
+    let graphs = std::mem::take(&mut emitter.graphs);
+    let params = std::mem::take(&mut emitter.parents);
+    let graph_names = graphs
+        .as_object()
+        .ok_or("E_MODEL: graph bindings")?
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let parameter_names = params
+        .as_object()
+        .ok_or("E_MODEL: acquired bindings")?
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut learn = json!({"schema":"asterion.native-acquisition/1","origin":"asterion-developed",
+        "source":"authenticated-operational-episodes","stateBindings":[],"policy":emitter.templates["acquirePolicy"],
+        "initialCompetence":"retained-actual-acquired-parents","releaseAuthority":"independent-evolution-gates"});
+    learn["graphs"] = graphs;
+    learn["parameters"] = params;
+    learn["bindings"] = Value::Array(std::mem::take(&mut emitter.bindings));
+    learn["lineageBindings"] = Value::Array(std::mem::take(&mut emitter.lineage));
+    let learning = emitter.mechanism(
+        "asterion.acquire.parameters",
+        learn,
+        "tensor.acquire",
+        emitter.templates["acquireContract"].clone(),
+        true,
+        b,
+    )?;
+    // Actual raw observation SHA-256 values stay in the model lineage.
+    // A package manifest instead needs *native-domain chunk digests* so
+    // independent readers can materialize every required evidence root.
+    let mut evidence_roots = BTreeSet::new();
+    let mut evidence = vec![];
+    for (name, component) in STUDIES {
+        let text = nonempty(&observed[name], "text")?;
+        let source = emitter.chunk(text.as_bytes(), b)?;
+        evidence_roots.insert(nonempty(&source, "chunk")?.to_owned());
+        let mut study = observed[name].clone();
+        study["source"] = source;
+        let artifact = emitter.object(
+            &format!("artifact/{name}"),
+            "native:representation",
+            study,
+            b,
+        )?;
+        let mechanism = by_component
+            .get(component)
+            .ok_or("E_INCOMPLETE: writing study mechanism")?;
+        let id = emitter.object(
+            &format!("study/{name}"),
+            "owned:mechanism-study",
+            json!({
+            "title":name,"competencies":[name],"mechanism":[mechanism],
+            "evidence":[observed[name]["sha256"]],"status":"construction-evidence",
+            "demonstrations":[{"object":artifact,"label":"Authorized original"}]}),
+            b,
+        )?;
+        evidence.push(id);
+    }
+    let evolution=emitter.object("evolution","owned:evolution-evidence",json!({
+        "title":"Acquired revision","status":"trained-candidate","independentAcceptance":"pending",
+        "acquisitionComponents":registry["components"],"evidence":registry["manifest"]["evidence_roots"],
+        "sourceRevision":registry["modelRevision"],"improvements":[],"regressions":[],
+        "boundaries":assets["initialWriting"]["declaredBoundaries"]}),b)?;
+    let mut roots = emitter
+        .ops
+        .as_object()
+        .ok_or("E_INTERNAL: learned operations")?
+        .values()
+        .map(|v| json!({"table":"mechanisms","id":v}))
+        .collect::<Vec<_>>();
+    let profile=emitter.object("asterion.profile","asterion:profile",json!({
+        "content":{"executable.production":[production],"executable.mechanisms":evidence,"executable.evolution":[evolution]},
+        "operations":emitter.ops,
+        "data":{"domain":"E07","ownedModelState":"trained_candidate","acquisitionSteps":registry["step"],
+            "ownedArchitecture":registry["manifest"]["architecture"],
+            "initialOwnedAcquisition":{"profile":"E07","modelRevision":registry["modelRevision"],
+                "selectorDigest":registry["selectorDigest"],"tokenizerRevision":tokenizer_pin,
+                "qualityAccepted":false,"primaryOperations":emitter.primary},
+            "nativeAcquisitionOperations":{"asterion.acquire.parameters":{"mechanism":learning,
+                "program":emitter.id("program/asterion.acquire.parameters"),"source":"authenticated-operational-episodes",
+                "graphs":graph_names,"parameters":parameter_names,"canonicalWrite":false,"independentReleaseRequired":true}}
+        }}),b)?;
+    roots.push(json!({"table":"objects","id":profile}));
+    emitter.exports["asterion.profile"] = json!({"object":profile,"contract":emitter.templates["profileContract"],
+        "policy":{"scope":"private","publication":false},"closureRoots":roots});
+    let mut plan = json!({"schema":"nexus.first-file-plan/1","namespace":namespace,"profile":"E07",
+        "authorityEpoch":epoch,"ownedRoots":emitter.roots,"evidenceRoots":evidence_roots,
+        "dependencies":[],"discovery":{"initialOwnedRegistry":{
+            "requestSha256":registry["requestSha256"],"checkpointSha256":registry["checkpointSha256"],
+            "modelRevision":registry["modelRevision"],"selectorDigest":registry["selectorDigest"]}}});
+    plan["records"] = emitter.records;
+    plan["exports"] = emitter.exports;
+    plan["chunks"] = Value::Array(emitter.chunks);
+    let _ = value_bytes(&plan, b.limits.memory_bytes, 0)?;
+    document(&plan, MAX_PLAN, b, c)
+}

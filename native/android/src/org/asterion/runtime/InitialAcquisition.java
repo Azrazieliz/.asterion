@@ -118,6 +118,116 @@ public final class InitialAcquisition {
         }
     }
 
+    /**
+     * Reopen a complete, single-source acquisition and derive an immutable
+     * owned registry record. No package is written or accepted. A private
+     * study, including a completed operator study, is not a full curriculum.
+     */
+    public static byte[] inspectFirstStored(byte[] requestUtf8, byte[] requestSignature,
+            byte[] previousUtf8, byte[] previousSignature, PublicKey pinnedLocalKey,
+            File privateRoot, long maximumBytes) throws IOException {
+        return genesis(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey,
+                privateRoot, maximumBytes, new byte[0], 0, 0, new byte[0], null, null);
+    }
+
+    /**
+     * Lower acquired file-owned entries to the existing neutral private
+     * writer. The host owns the new, unpublished chunk stream, discards it
+     * entirely on failure, and confirms the separately enrolled operator's
+     * signature over the exact returned bytes before using it. This method
+     * grants no signing, publication, predecessor or acceptance authority.
+     */
+    public static byte[] lowerFirstStored(byte[] requestUtf8, byte[] requestSignature,
+            byte[] previousUtf8, byte[] previousSignature, PublicKey pinnedLocalKey,
+            File privateRoot, long maximumBytes, String namespace, long authorityEpoch,
+            long maximumSourceBytes, String seedObservationSha256,
+            java.io.OutputStream privateChunkPack) throws IOException {
+        if (privateChunkPack == null || namespace == null || namespace.length() != 36 ||
+                authorityEpoch < 0 || maximumSourceBytes <= 0 ||
+                seedObservationSha256 != null && seedObservationSha256.length() != 64) {
+            throw new IOException("E_PERMISSION: private lowering requires exact namespace and grant");
+        }
+        byte[] seed = seedObservationSha256 == null ? new byte[0] :
+                seedObservationSha256.getBytes(StandardCharsets.UTF_8);
+        return genesis(requestUtf8, requestSignature, previousUtf8, previousSignature, pinnedLocalKey,
+                privateRoot, maximumBytes, namespace.getBytes(StandardCharsets.UTF_8),
+                authorityEpoch, maximumSourceBytes, seed, privateChunkPack, null);
+    }
+
+    /** Re-derive the exact private lowering, not just its declared hashes.
+     * Each public key is selected by independent host enrollment, never from
+     * a caller's signed JSON. E09 additionally requires the detached K06/D23
+     * observation. No private signing key or URI crosses this boundary. */
+    public static byte[] verifyFirstStored(byte[] requestUtf8, byte[] requestSignature,
+            byte[] previousUtf8, byte[] previousSignature, PublicKey pinnedLocalKey,
+            File privateRoot, long maximumBytes, byte[] lineageUtf8, byte[] lineageSignature,
+            byte[] planUtf8, byte[] planSignature, PublicKey pinnedOperatorKey,
+            byte[] checkerUtf8, byte[] checkerSignature, PublicKey pinnedCheckerKey) throws IOException {
+        try {
+            byte[] operator = fingerprint(pinnedOperatorKey);
+            if (MessageDigest.isEqual(operator, fingerprint(pinnedLocalKey)))
+                throw new IOException("E_PERMISSION: separate operator enrollment required");
+            byte[] lineage = checked(lineageUtf8, lineageSignature, 256 << 10, pinnedOperatorKey);
+            byte[] plan = checked(planUtf8, planSignature, 6 << 20, pinnedOperatorKey);
+            byte[] checker = new byte[0], signature = new byte[0], statement = new byte[0];
+            if (pinnedCheckerKey != null || checkerUtf8 != null || checkerSignature != null) {
+                byte[] observer = fingerprint(pinnedCheckerKey);
+                if (MessageDigest.isEqual(observer, operator) ||
+                        MessageDigest.isEqual(observer, fingerprint(pinnedLocalKey)) ||
+                        checkerSignature == null || checkerSignature.length > 128)
+                    throw new IOException("E_PERMISSION: separate K06 checker enrollment required");
+                signature = checkerSignature.clone();
+                statement = checked(checkerUtf8, signature, 96 << 10, pinnedCheckerKey);
+                checker = pinnedCheckerKey.getEncoded().clone();
+            }
+            return genesis(requestUtf8, requestSignature, previousUtf8, previousSignature,
+                    pinnedLocalKey, privateRoot, maximumBytes, new byte[0], 0, 0, new byte[0], null,
+                    new byte[][] {lineage, plan, operator, statement, signature, checker});
+        } catch (GeneralSecurityException ex) {
+            throw new IOException("E_PERMISSION: independent Genesis authentication", ex);
+        }
+    }
+
+    private static byte[] fingerprint(PublicKey key) throws GeneralSecurityException, IOException {
+        if (!(key instanceof ECPublicKey) || ((ECPublicKey)key).getParams() == null ||
+                ((ECPublicKey)key).getParams().getCurve().getField().getFieldSize() != 256 ||
+                key.getEncoded() == null || key.getEncoded().length == 0 || key.getEncoded().length > 512)
+            throw new IOException("E_PERMISSION: independently enrolled P-256 key required");
+        // P-256 named-curve X.509 encoding (not a different 256-bit curve).
+        byte[] spki = key.getEncoded().clone();
+        byte[] prefix = {0x30,0x59,0x30,0x13,0x06,0x07,0x2a,(byte)0x86,0x48,(byte)0xce,0x3d,
+                0x02,0x01,0x06,0x08,0x2a,(byte)0x86,0x48,(byte)0xce,0x3d,0x03,0x01,0x07,0x03,0x42,0x00,0x04};
+        if (spki.length != prefix.length + 64 ||
+                !MessageDigest.isEqual(prefix, java.util.Arrays.copyOf(spki, prefix.length)))
+            throw new IOException("E_PERMISSION: canonical P-256 enrollment");
+        return MessageDigest.getInstance("SHA-256").digest(spki);
+    }
+
+    private static byte[] genesis(byte[] requestUtf8, byte[] requestSignature,
+            byte[] previousUtf8, byte[] previousSignature, PublicKey pinnedLocalKey,
+            File privateRoot, long maximumBytes, byte[] namespace, long epoch,
+            long sourceBytes, byte[] seed, java.io.OutputStream pack, byte[][] review)
+            throws IOException {
+        if (privateRoot == null || !privateRoot.isAbsolute() || !privateRoot.isDirectory() ||
+                maximumBytes < (4L << 20) || maximumBytes > (8L << 30))
+            throw new IOException("E_PERMISSION: private acquisition storage grant required");
+        try {
+            byte[] key = fingerprint(pinnedLocalKey);
+            byte[] request = checked(requestUtf8, requestSignature, 1 << 20, pinnedLocalKey);
+            byte[] progress = checked(previousUtf8, previousSignature, 2 << 20, pinnedLocalKey);
+            System.loadLibrary("asterion_store");
+            return genesis0(request, progress, key,
+                    privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes,
+                    namespace, epoch, sourceBytes, seed, pack, review);
+        } catch (GeneralSecurityException ex) {
+            throw new IOException("E_PERMISSION: local acquisition authentication", ex);
+        }
+    }
+
+    private static native byte[] genesis0(byte[] request, byte[] progress, byte[] keyDigest,
+            byte[] privatePath, long maximumBytes, byte[] namespace, long epoch, long sourceBytes,
+            byte[] seed, java.io.OutputStream pack, byte[][] review) throws IOException;
+
     private static native byte[] sequence0(byte[] request, byte[] previous, byte[] keyDigest,
             byte[] privatePath, long maximumBytes, byte[] prompt) throws IOException;
     private static native byte[] stored0(byte[] request, byte[] previous, byte[] keyDigest,
