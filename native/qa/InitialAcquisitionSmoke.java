@@ -83,7 +83,8 @@ public final class InitialAcquisitionSmoke {
         byte[] request = Files.readAllBytes(Paths.get(args[0]));
         byte[] signature = sign(key, request);
         int slices = Integer.parseInt(args[2]);
-        if (args.length == 5) {
+        boolean inspect = args.length == 6 && "--inspect-first".equals(args[5]);
+        if (args.length == 5 || inspect) {
             store = new File(args[3]);
             maximum = Long.parseLong(args[4]);
         }
@@ -121,6 +122,13 @@ public final class InitialAcquisitionSmoke {
         final byte[] done = previous, proof = signed;
         rejects(() -> advance(request, signature, done, proof, key.getPublic()));
         if (store != null) {
+            if (inspect) {
+                byte[] registry = InitialAcquisition.inspectFirstStored(request, signature, done, proof,
+                        key.getPublic(), store, maximum);
+                if (!Arrays.equals(registry, InitialAcquisition.inspectFirstStored(request, signature, done,
+                        proof, key.getPublic(), store, maximum))) throw new AssertionError("Unstable signed registry");
+                Files.write(out.resolve("registry.json"), registry);
+            }
             // A successful numerical fit and an E07/E09 label alone do
             // not authorize a sequence operation on an unrelated graph.
             final byte[] prompt = "Neutral continuation".getBytes(StandardCharsets.UTF_8);

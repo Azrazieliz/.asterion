@@ -10,6 +10,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "bootstrap_animation_admission.rs"]
+mod animation;
+
 type Triple = (&'static str, &'static str, &'static str);
 
 // Port of owned/training.py REQUIRED_ACQUISITION_COMPONENTS and
@@ -219,12 +222,12 @@ fn descriptor(profile: &str, c: &str, record: &Value) -> Result<Triple> {
     Ok(expected)
 }
 
-// These are bindings of the actual E05/E07 observation producers, not just
+// These are bindings of the actual E05/E06/E07 observation producers, not just
 // the names of the graph ports. owned_graph has normalized each source to a
 // JSON pointer. Accepting prior_plan -> /brief_tokens, for example, would let
 // an ordinary plan exercise stand in for the revision operation.
 fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> {
-    if !matches!(profile, "E05" | "E07") {
+    if !matches!(profile, "E05" | "E06" | "E07") {
         return Ok(());
     }
     for (port, field) in stage["inputs"].as_object().ok_or("E_MODEL: observed field map")? {
@@ -238,6 +241,29 @@ fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> 
         .as_array()
         .ok_or("E_MODEL: expected role objectives")?
     {
+        if profile == "E06" {
+            let (target, validity) = match (component, text(loss, "output")?) {
+                ("acoustic-alignment", "logits") => ("/ctcLabels", None),
+                ("waveform-codec", "reconstruction") => ("/media", None),
+                ("waveform-flow", "velocity") => ("/target_velocity", None),
+                ("performance", "duration") => ("/log_duration", Some("/phone_valid")),
+                ("performance", "hz") => ("/log_hz", Some("/voiced")),
+                ("performance", "voiced_logits") => ("/voiced", Some("/phone_valid")),
+                ("performance", "effort_logits") => ("/effort", Some("/phone_valid")),
+                ("performance", "register_logits") => ("/register", None),
+                ("performance", "acoustic") => ("/acoustic", Some("/acoustic_valid")),
+                ("performance", "note_delta") => ("/observed_log_note_ratio", Some("/note_valid")),
+                ("phonology" | "singing-score" | "singing-alignment" |
+                 "vocal-identity-construction" | "speech-transcription", "logits") => ("/targets", None),
+                _ => return Err("E_MODEL: unknown Voice supervision".into()),
+            };
+            if loss["target"] != target || loss["validity"].as_str() != validity
+                || (loss["kind"] == "cross_entropy" && loss["ignore_index"] != -100)
+            {
+                return Err("E_EVIDENCE: substituted Voice target or support".into());
+            }
+            continue;
+        }
         let target = match text(loss, "output")? {
             "logits" if component == "semantic-entailment" => "/truth",
             "logits" => "/targets",
@@ -712,7 +738,9 @@ impl<'a> Graph<'a, '_> {
                 let main = self.head("logits", "ctc", "alignment_logits.weight", b)?;
                 main.extent(3, 2, m.n("vocabulary"))?;
                 main.need("media")?;
-                main.slot(m, "alignment_features.0.weight")?;
+                main.tensor(m, "alignment_logits.weight", &[
+                    m.n("vocabulary"), numbers(&m.spec["codec_widths"])?[levels - 1],
+                ])?;
                 if !self.losses()?.iter().any(|o| {
                     o["kind"] == "ctc" && o["output"] == "logits" && o["target"] == "/ctcLabels"
                 }) {
@@ -725,6 +753,7 @@ impl<'a> Graph<'a, '_> {
             "voice-performance" => {
                 let main = self.head("acoustic", "mse", "acoustic.weight", b)?;
                 main.extent(3, 2, m.n("context_width"))?;
+                self.head("note_delta", "l1", "note_pitch_delta.weight", b)?;
                 self.head("duration", "l1", "duration.weight", b)?;
                 self.head("hz", "l1", "pitch.weight", b)?;
                 self.head("voiced_logits", "binary_cross_entropy", "pitch.weight", b)?;
@@ -753,6 +782,9 @@ impl<'a> Graph<'a, '_> {
             }
             _ => return Err("E_MODEL: unknown native objective".into()),
         };
+        if m.profile == "E04" {
+            self.animation(c, &p, b)?;
+        }
         if record["requires_native_construction"] == true || c == "source-geometry" {
             p.construction(m, g)?;
         }
@@ -777,6 +809,55 @@ impl<'a> Graph<'a, '_> {
                     "planner.state_projection.weight",
                     &[m.n("context_width"), m.n("width")],
                 )?;
+            }
+        }
+        if m.profile == "E06" {
+            match objective {
+                "voice-alignment" | "speech-transcription" => {
+                    let widths = numbers(&m.spec["codec_widths"])?;
+                    let mut incoming = m.n("input_channels");
+                    let media = numbers(&g["inputs"]["media"]["shape"])?;
+                    if media.len() != 3 || media[1] != incoming {
+                        return Err("E_MODEL: Voice acoustic input topology".into());
+                    }
+                    let mut frames = media[2];
+                    for (i, width) in widths.iter().enumerate() {
+                        p.tensor(m, &format!("alignment_features.{}.weight", 2 * i), &[*width, incoming, 9])?;
+                        incoming = *width;
+                        frames = frames.div_ceil(4);
+                    }
+                    if objective == "voice-alignment" {
+                        p.extent(3, 1, frames)?;
+                    } else {
+                        p.need("tokens")?;
+                        p.need("speech_mask")?;
+                        p.tensor(m, "transcription_context.weight", &[m.n("context_width"), incoming])?;
+                        if g["inputs"]["speech_mask"]["shape"] != json!([media[0], 1, 1, frames]) {
+                            return Err("E_MODEL: Voice transcription mask is not on the feature clock".into());
+                        }
+                    }
+                }
+                "sequence" => {
+                    p.need("tokens")?;
+                    p.need("brief_tokens")?;
+                    p.intent(m, b)?;
+                }
+                "flow" | "voice-performance" => {
+                    p.need("brief_tokens")?;
+                    p.intent(m, b)?;
+                    p.need("phones")?;
+                    p.hidden(m, "linguistic", b)?;
+                    if objective == "flow" {
+                        for port in ["identity", "start", "end", "source"] {
+                            p.need(port)?;
+                        }
+                        for key in ["performance_controls", "timeline_controls", "identity_controls",
+                                    "expression_controls", "waveform.source"] {
+                            p.slot(m, &format!("{key}.weight"))?;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         if m.profile == "E05" && objective != "codec" {
@@ -985,6 +1066,9 @@ pub(super) fn admit_checked(
     let source = &arch["source"];
     let model = Model::read(arch, b)?;
     let roster = required(model.profile)?;
+    if model.profile == "E04" {
+        animation::profile(arch, &model)?;
+    }
     let saved = &proof["checkpoint"];
     let authority = &request["authority"];
     if request["schema"] != super::storage::DOMAIN
@@ -1168,6 +1252,16 @@ mod tests {
         stage["inputs"]["prior_plan"] = json!("/brief_tokens");
         assert!(observed_fields("E07", "discourse-revision", &stage).is_err());
         let mut codec = json!({"inputs":{"media":"/media"},"objectives":[{"output":"reconstruction","target":"/media"}]});
+        let mut voice = json!({"inputs":{"media":"/media"},"objectives":[
+            {"output":"logits","kind":"ctc","target":"/ctcLabels"}]});
+        observed_fields("E06", "acoustic-alignment", &voice)?;
+        voice["objectives"][0]["target"] = json!("/targets");
+        assert!(observed_fields("E06", "acoustic-alignment", &voice).is_err());
+        let mut pitch = json!({"inputs":{"phones":"/phones"},"objectives":[
+            {"output":"hz","kind":"l1","target":"/log_hz","validity":"/voiced"}]});
+        observed_fields("E06", "performance", &pitch)?;
+        pitch["objectives"][0]["validity"] = json!("/phone_valid");
+        assert!(observed_fields("E06", "performance", &pitch).is_err());
         observed_fields("E05", "audio-codec", &codec)?;
         codec["objectives"][0]["target"] = json!("/prefix");
         assert!(observed_fields("E05", "audio-codec", &codec).is_err());

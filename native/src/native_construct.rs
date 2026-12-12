@@ -202,12 +202,13 @@ pub(crate) fn construct_owned_metered(q:&Value,cancel:&AtomicBool,key:&SigningKe
     accounting::run(q,budget,|budget|construct_inner(q,cancel,key,budget))
 }
 fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
-    construct_variant(q,cancel,key,budget,None)
+    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
+    construct_variant(q,Path::new(operative::field(q,"path")?),cancel,key,budget,None)
 }
-fn construct_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>,
+fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>,
         clinical:Option<&Value>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
-    let path=Path::new(operative::field(q,"path")?);let namespace=NamespaceId::from_str(operative::field(q,"namespace")?)?;
+    let namespace=NamespaceId::from_str(operative::field(q,"namespace")?)?;
     let profile=Profile::parse(operative::field(q,"profile")?)?;let trust=trust(q)?;let limits=crate::native_storage::limits(budget.limits.memory_bytes)?;
     if trust.revoked.contains(&key.verifying_key().to_bytes())||!trust.keys.get(&namespace).is_some_and(|keys|keys.contains(&key.verifying_key().to_bytes())){
         return Err("E_AUTHORITY: construction signing key is not trusted".into());
@@ -652,18 +653,79 @@ fn stage_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operati
     let staging=Path::new(operative::field(q,"stagingPath")?);let target=Path::new(operative::field(q,"path")?);
     if staging==target||staging.exists(){return Err("E_CONFLICT: candidate staging must be a separate unused destination".into());}
     let trust=trust(q)?;let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
-    if let Some(expected)=q["expectedRevision"].as_str(){
-        let base=Path::new(operative::field(q,"baseFile")?);
-        let reader=crate::native_open::reader(base,crate::native_storage::limits(budget.limits.memory_bytes)?,Some(expected.parse()?),Some(&trust),budget)?;
-        if reader.manifest().manifest.namespace.to_string()!=operative::field(q,"namespace")?{return Err("E_AUTHORITY: candidate baseline namespace".into());}
-        crate::native_storage::materialize(&reader,staging,&trust,budget,maximum)?;
-    }
-    let mut request=q.clone();request["path"]=json!(staging);
-    let mut result=construct_variant(&request,cancel,key,budget,clinical)?;
-    let(hash,bytes)=file_hash(staging,maximum,budget)?;
+    let (mut result,hash,bytes)=retain_verified_candidate(staging,cancel,|scratch|{
+        if let Some(expected)=q["expectedRevision"].as_str(){
+            let base=Path::new(operative::field(q,"baseFile")?);
+            let reader=crate::native_open::reader(base,crate::native_storage::limits(budget.limits.memory_bytes)?,Some(expected.parse()?),Some(&trust),budget)?;
+            if reader.manifest().manifest.namespace.to_string()!=operative::field(q,"namespace")?{return Err("E_AUTHORITY: candidate baseline namespace".into());}
+            crate::native_storage::materialize(&reader,scratch,&trust,budget,maximum)?;
+        }
+        let result=construct_variant(q,scratch,cancel,key,budget,clinical)?;
+        let (hash,bytes)=file_hash(scratch,maximum,budget)?;
+        Ok((result,hash,bytes))
+    })?;
+    result["path"]=json!(staging);
     result["candidateFile"]=json!(staging);result["candidateSha256"]=json!(hash);result["candidateBytes"]=json!(bytes);
     result["targetPath"]=json!(target);result["state"]=json!("private_unpublished_candidate");result["published"]=json!(false);
     Ok(result)
+}
+// A materialized parent or an incomplete candidate must never survive under
+// the caller-visible staging name. Verify the complete candidate under a
+// private same-filesystem name, then expose it by a no-clobber hard link.
+fn retain_verified_candidate<T>(staging:&Path,cancel:&AtomicBool,write:impl FnOnce(&Path)->Result<T>)->Result<T>{
+    if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: candidate staging".into());}
+    let parent=staging.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let directory=tempfile::Builder::new().prefix(".asterion-stage-").tempdir_in(parent)?;
+    let scratch=directory.path().join("candidate.asterion");
+    let result=write(&scratch)?;
+    if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: candidate staging".into());}
+    std::fs::hard_link(&scratch,staging)?;
+    #[cfg(unix)] std::fs::File::open(parent)?.sync_all()?;
+    Ok(result)
+}
+#[cfg(test)]
+mod stage_visibility_tests{
+    use super::*;
+
+    #[test]
+    fn failed_materialization_and_revoked_stage_leave_no_candidate()->Result<()>{
+        let directory=tempfile::tempdir()?;
+        let staging=directory.path().join("candidate.asterion");
+        let cancel=AtomicBool::new(false);
+        assert!(retain_verified_candidate::<()>(&staging,&cancel,|scratch|{
+            std::fs::write(scratch,b"materialized baseline")?;
+            assert!(!staging.exists());
+            Err("E_INTEGRITY: independent bytes did not match".into())
+        }).is_err());
+        assert!(!staging.exists());
+        assert!(retain_verified_candidate(&staging,&cancel,|scratch|{
+            std::fs::write(scratch,b"constructed but revoked")?;
+            cancel.store(true,Ordering::Release);
+            Ok(())
+        }).is_err());
+        assert!(!staging.exists());
+        assert_eq!(std::fs::read_dir(directory.path())?.count(),0);
+        Ok(())
+    }
+
+    #[test]
+    fn verified_stage_becomes_visible_once_without_clobbering()->Result<()>{
+        let directory=tempfile::tempdir()?;
+        let staging=directory.path().join("candidate.asterion");
+        let cancel=AtomicBool::new(false);
+        assert_eq!(retain_verified_candidate(&staging,&cancel,|scratch|{
+            std::fs::write(scratch,b"verified candidate")?;
+            assert!(!staging.exists());
+            Ok(7)
+        })?,7);
+        assert!(retain_verified_candidate(&staging,&cancel,|scratch|{
+            std::fs::write(scratch,b"abandoned different candidate")?;
+            Ok(())
+        }).is_err());
+        assert_eq!(std::fs::read(staging)?,b"verified candidate");
+        assert_eq!(std::fs::read_dir(directory.path())?.count(),1);
+        Ok(())
+    }
 }
 /// Publish exactly the independently inspected bytes under a stable target
 /// lock. The private candidate is retained for its review/evidence lineage.

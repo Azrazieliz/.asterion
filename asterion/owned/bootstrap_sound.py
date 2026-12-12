@@ -14,7 +14,7 @@ import re
 from . import portable
 from .contracts import Architecture, OwnedFault, canonical, digest
 from .graph_contract import GraphArchitecture, validate_graph
-from .resolver_native import native_role
+from .bootstrap_media import Join as _Join, boundary, media_shapes, parameters as _parameters
 from .tokenization import ByteTokenizer
 
 _LIMITS = dict(maximum_nodes=4096, maximum_parameters=4096, maximum_tensor_elements=1 << 20,
@@ -33,86 +33,9 @@ def _shapes(spec):
     modules are not used in either Sound decoder: the scorer owns score_context.
     Reconcile the complete table against the production lowerings below.
     """
-    table = {}
-    width, ctx, vocab = spec.width, spec.context_width, spec.vocabulary
-
-    def weight(name, *shape, bias=False):
-        table[name + '.weight'] = dict(shape=list(shape), dtype='f32le')
-        if bias:
-            table[name + '.bias'] = dict(shape=[shape[0]], dtype='f32le')
-
-    def attention(name, size, memory):
-        for part in ('q', 'k', 'v', 'out'):
-            weight(name + '.' + part, size, memory if part in ('k', 'v') else size)
-
-    def ff(name, size):
-        hidden = (int(size * 8 / 3) + 63) // 64 * 64
-        weight(name + '.up', hidden, size)
-        weight(name + '.gate', hidden, size)
-        weight(name + '.down', size, hidden)
-
-    for root in ('structure', 'long_form'):
-        weight(root + '.tokens', vocab, width)
-        for i in range(spec.depth):
-            base = f'{root}.blocks.{i}'
-            for k in range(3):
-                weight(f'{base}.norms.{k}', width)
-            attention(base + '.self_attention', width, width)
-            attention(base + '.native_attention', width, ctx)
-            ff(base + '.ff', width)
-        weight(root + '.norm', width)
-        weight(root + '.logits', vocab, width)
-    weight('score_context', ctx, width, bias=True)
-    weight('intent.tokens', vocab, ctx)
-    weight('construction.tokens', vocab, ctx)
-    weight('construction.numeric.0', ctx, 16, bias=True)
-    weight('construction.numeric.2', ctx, ctx, bias=True)
-    for i in range(2):
-        attention(f'construction.lexical.{i}', ctx, ctx)
-        weight(f'construction.lexical_norm.{i}', ctx)
-        ff(f'construction.lexical_ff.{i}', ctx)
-    for i in range(4):
-        attention(f'intent.attention.{i}', ctx, ctx)
-        weight(f'intent.norms.{i}', ctx)
-        ff(f'intent.ff.{i}', ctx)
-        attention(f'construction.graph.{i}', ctx, ctx)
-        weight(f'construction.norm.{i}', ctx)
-        weight(f'construction.edge.{i}', ctx, ctx)
-        ff(f'construction.ff.{i}', ctx)
-
-    def residual(base, channels):
-        for name in ('norm1', 'norm2'):
-            weight(base + '.' + name, channels, bias=True)
-        for name in ('first', 'second'):
-            weight(base + '.' + name, channels, channels, 3, bias=True)
-
-    widths = (spec.input_channels, *spec.codec_widths)
-    latent = spec.latent_channels
-    weight('audio.codec.encoder.' + str(2 * len(spec.codec_widths)), latent, widths[-1], 1, bias=True)
-    weight('audio.codec.decoder.0', widths[-1], latent, 1, bias=True)
-    for i, current in enumerate(spec.codec_widths):
-        weight(f'audio.codec.encoder.{2*i}', current, widths[i], 4, bias=True)
-        residual(f'audio.codec.encoder.{2*i+1}', current)
-        reverse = 2 * (len(spec.codec_widths) - i)
-        residual(f'audio.codec.decoder.{reverse-1}', current)
-        # ConvTranspose1d weights are [input, output, kernel], unlike Conv1d.
-        weight(f'audio.codec.decoder.{reverse}', current, widths[i], 4)
-        table[f'audio.codec.decoder.{reverse}.bias'] = dict(shape=[widths[i]], dtype='f32le')
-    weight('audio.input', width, latent, 3, bias=True)
-    weight('audio.source', width, latent, 1, bias=True)
-    weight('audio.time.0', 4 * width, width, bias=True)
-    weight('audio.time.2', width, 4 * width, bias=True)
-    for i in range(spec.depth):
-        base = f'audio.blocks.{i}'
-        for k in range(4):
-            weight(f'{base}.norms.{k}', width)
-        attention(base + '.local', width, width)
-        attention(base + '.global_attention', width, width)
-        attention(base + '.native', width, ctx)
-        ff(base + '.ff', width)
-        weight(base + '.modulation', 4 * width, width, bias=True)
-    weight('audio.output_norm', width)
-    weight('audio.output', latent, width, 3, bias=True)
+    table = media_shapes(spec, roots=('structure', 'long_form'), stem='audio.', dimensions=1)
+    table['score_context.weight'] = dict(shape=[spec.context_width, spec.width], dtype='f32le')
+    table['score_context.bias'] = dict(shape=[spec.context_width], dtype='f32le')
     return table
 
 
@@ -162,24 +85,6 @@ def _product(spec, profile):
     used = {slot['owned_name'] for g in programs.values() for slot in g['parameters'].values()}
     _require(used == set(source['parameters']), 'The primary E05 constructor and acquired slots diverged')
     return source, programs
-
-
-class _Join(portable.ProgramBuilder):
-    """Compose actual portable programs by alpha-renaming temporary edges only."""
-    def apply(self, graph, **edges):
-        _require(set(edges) == set(graph['inputs']), 'Incomplete E05 portable graph binding')
-        for name, descriptor in graph['inputs'].items():
-            target = edges[name]
-            _require(list(self.shapes[target]) == descriptor['shape'], 'Mismatched E05 producer shape')
-            if target in self.inputs:
-                self.inputs[target] = deepcopy(descriptor)
-        for key, slot in graph['parameters'].items():
-            _require(self.parameter(slot['owned_name']) == key and self.parameters[key] == slot,
-                     'Acquisition key changed between Sound programs')
-            edges[key] = key
-        for row in graph['nodes']:
-            edges[row['id']] = self.node(row['op'], [edges[k] for k in row['inputs']], row['shape'], **row['attrs'])
-        return {k: edges[v] for k, v in graph['outputs'].items()}
 
 
 def _curriculum(spec, profile, source, heads):
@@ -285,25 +190,8 @@ def _profile(spec, profile):
              'The selected Sound profile cannot be represented within the signed tensor grant')
 
 
-def _parameters(table):
-    parameters = {}
-    for key, descriptor in table.items():
-        shape = descriptor['shape']
-        if len(shape) == 1:
-            init = dict(kind='constant', value=0 if key.endswith('.bias') else 1)
-        else:
-            init = dict(kind='normal', mean=0, standard_deviation=math.prod(shape[1:]) ** -0.5)
-        parameters['parameter/' + key] = {**descriptor, 'trainable': True, 'initializer': init}
-    return parameters
-
-
 def _boundary(name, graph):
-    def role(key):
-        return native_role('asterion:E05/' + key, 'native:tensor')
-    return dict(id=f'asterion.E05.{name}/1', version=1, owner_revision='self',
-                inputs={k: role(k) for k in graph['inputs']}, outputs={k: role(k) for k in graph['outputs']},
-                effects=[], preconditions=[], postconditions=[], numeric_policy='strict-reference-v1',
-                fidelity={}, reference_checks=[], applicability='initial-owned-acquisition')
+    return boundary('E05', name, graph)
 
 
 def sound_proposal(spec, resource_profile, owned_assets, *, approval_binding, steps, seed,

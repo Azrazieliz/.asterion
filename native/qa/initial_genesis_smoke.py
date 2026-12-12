@@ -166,8 +166,41 @@ def stage(library, work):
             assert logits['shape'] == ([1, 3] if step['corpus'] == 'semantic-entailment' else [1, 16, 264])
             assert len(logits['values']) == math.prod(logits['shape'])
             assert all(map(math.isfinite, logits['values'])) and max(logits['values']) > min(logits['values'])
+        # Reopen both actual weighted sequence routes. Neither uses a target
+        # as input, raises the work grant, or counts pruning as qualification.
+        profile = plan['records']['objects'][plan['exports']['asterion.profile']['object']]['payload']
+        def decode(name, fields):
+            mechanism = profile['operations'][name]
+            operation = name if name in plan['exports'] else mechanism
+            output = handle.request(dict(method='nativeInvoke', operation=operation, inputs=fields,
+                                         budget=limits, revision=signed['revision'], seed=[0] * 32))
+            assert output['receipt']['calls'] and not output['acquisitionGranted'] and output['validatedPure']
+            assert output['mechanism'] == mechanism and output['revision'] == signed['revision']
+            result = output['result']
+            body = plan['records']['mechanisms'][mechanism]['payload']
+            graph = plan['records']['objects'][body['program']]['payload']
+            policy, codec = graph['policy'], graph['tokenizer']
+            assert result['decode_policy'] == policy['revision']
+            assert result['bounded_search'] == dict(beam=policy['beam_width'], tokens=policy['max_tokens'],
+                                                     truncated=not result['complete'])
+            assert 0 < len(result['values']) <= policy['max_interpretations']
+            for row in result['values']:
+                tokens = row['tokens']
+                assert tokens[0] == codec['bos'] and tokens[-1] == codec['eos']
+                assert len(tokens) <= policy['max_tokens'] + 1 and math.isfinite(row['log_probability'])
+                raw = bytes(byte for token in tokens[1:-1] for byte in codec['pieces'][str(token)])
+                assert json.loads(raw.decode('utf-8')) == row['value']
+            return result
+        request_result = decode('asterion.request.decode', dict(captured_context='Weather',
+                                                                 value_schema=dict(type='boolean')))
+        assert request_result['complete'] and all(isinstance(r['value'], bool) for r in request_result['values'])
+        document = decode('produce/document', dict(captured_context='Weather'))
+        assert document['bounded_search']['truncated'] and not document['complete']
+        for result in document['values']:
+            value = result['value']
+            assert set(value) == {'text'} and isinstance(value['text'], str) and value['text']
     assert not target.exists() and digest(path.read_bytes()) == signed['candidateSha256']
-    print('PASS all seven signed native tensor invocations, no fitted revision changed')
+    print('PASS seven signed tensor and two sequence invocations; document search bounded, not quality accepted')
     print('PASS exact private signed closure,', len(plan['chunks']), 'chunks,',
           signed['candidateBytes'], 'bytes,', status['checkedPrimaryOperations'], 'weighted operations')
 

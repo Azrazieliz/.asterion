@@ -8,7 +8,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[derive(Clone,Copy,Debug,Eq,PartialEq,Ord,PartialOrd)]
 struct Cursor { atom:usize, offset:usize }
 #[derive(Clone)]
-enum Atom { Literal(Vec<u8>), Bytes(BTreeSet<u8>), Choice(Vec<Vec<Cursor>>), Repeat{value:Vec<Cursor>,minimum:usize,maximum:usize},
+enum Atom { Literal(Vec<u8>), Bytes(BTreeSet<u8>), Text{maximum:usize}, Choice(Vec<Vec<Cursor>>), Repeat{value:Vec<Cursor>,minimum:usize,maximum:usize},
     Fields{values:Vec<Vec<Cursor>>,required:Vec<bool>,comma:Cursor} }
 type State=Vec<Cursor>;
 type States=BTreeSet<State>;
@@ -31,6 +31,24 @@ fn push_state(queue:&mut Vec<State>,parts:&[&[Cursor]],budget:&mut Budget,c:&Ato
 }
 fn size(value:&Value,key:&str)->Result<usize>{Ok(usize::try_from(value[key].as_u64().ok_or_else(||format!("E_SCHEMA: {key}"))?)?)}
 fn literal_bytes(value:&Value)->Result<Vec<u8>>{Ok(serde_json::to_vec(value)?)}
+// Offset 1..=3 is a count of pending continuation bytes. Four leading
+// bytes impose a narrower first continuation range (no overlong scalars,
+// UTF-16 surrogates, or values above U+10FFFF). State belongs to the beam,
+// not the tokenizer: a single scalar can span multiple BPE pieces.
+fn scalar_byte(offset:usize,byte:u8)->Option<(usize,usize)>{
+    match (offset,byte){
+        (0,0x20..=0x7f) if !matches!(byte,b'"'|b'\\')=>Some((0,0)),
+        (0,0xc2..=0xdf)=>Some((1,1)),
+        (0,0xe0|0xed)=>Some((byte as usize,2)),
+        (0,0xe1..=0xef)=>Some((2,2)),
+        (0,0xf0|0xf4)=>Some((byte as usize,3)),
+        (0,0xf1..=0xf3)=>Some((3,3)),
+        (0xe0,0xa0..=0xbf)|(0xed,0x80..=0x9f)=>Some((1,1)),
+        (0xf0,0x90..=0xbf)|(0xf4,0x80..=0x8f)=>Some((2,2)),
+        (1..=3,0x80..=0xbf)=>Some((offset-1,offset-1)),
+        _=>None,
+    }
+}
 impl Grammar {
     fn new(schema:&Value,max_states:usize)->Result<Self>{let mut grammar=Self{atoms:Vec::new(),root:Vec::new(),max_states};grammar.root=grammar.schema(schema,32)?;Ok(grammar)}
     fn atom(&mut self,atom:Atom)->Cursor{let id=self.atoms.len();self.atoms.push(atom);Cursor{atom:id,offset:0}}
@@ -81,7 +99,7 @@ impl Grammar {
                     let integer=self.atom(Atom::Choice(vec![vec![zero],vec![nonzero,rest]]));let open=self.literal(b"\"");let close=self.literal(b"\"");return Ok(vec![open,integer,close]);
                 }
                 if s.get("format").is_some(){return Err("E_SCHEMA: unknown native string format".into());}
-                let plain=self.atom(Atom::Bytes((32..=255).filter(|x|*x!=b'"'&&*x!=b'\\').collect()));
+                let plain=self.atom(Atom::Text{maximum});
                 let escape=vec![self.literal(b"\\"),self.bytes(b"\"\\/bfnrt")];let mut unicode=vec![self.literal(b"\\u")];for _ in 0..4{unicode.push(self.bytes(b"0123456789abcdefABCDEF"));}
                 let character=self.atom(Atom::Choice(vec![vec![plain],escape,unicode]));let repeat=self.atom(Atom::Repeat{value:vec![character],minimum,maximum});
                 Ok(vec![self.literal(b"\""),repeat,self.literal(b"\"")])
@@ -146,6 +164,18 @@ impl Grammar {
                         budget.reserve(state_memory(state.len())?)?;
                         let mut value=state.clone();value[0].offset+=1;next.insert(value);
                     },
+                    Atom::Text{maximum}=>{
+                        let Some((pending,remaining))=scalar_byte(first.offset,byte)else{continue;};
+                        // The string schema uses UTF-8 byte lengths. The
+                        // enclosing Repeat has already counted the lead byte.
+                        let used=state.get(1).ok_or("E_INVARIANT: text repeat")?.offset
+                            .checked_add(usize::from(first.offset!=0)).ok_or("E_LIMIT: text length")?;
+                        if used>*maximum||remaining>*maximum-used{continue;}
+                        budget.reserve(state_memory(state.len())?)?;
+                        let mut value=state.clone();value[1].offset=used;
+                        if pending==0{value.remove(0);}else{value[0].offset=pending;}
+                        next.insert(value);
+                    },
                     Atom::Bytes(allowed)if allowed.contains(&byte)=>{
                         budget.reserve(state_memory(state.len()-1)?)?;next.insert(state[1..].to_vec());
                     },
@@ -201,8 +231,9 @@ pub(crate) fn valid(value:&Value,s:&Value)->bool{
     }
 }
 
+#[path="owned_causal.rs"] mod causal;
 #[derive(Clone)]
-struct Beam{score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64}
+struct Beam{score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64,parent:Option<std::rc::Rc<causal::Prefix>>}
 fn beam_memory(tokens:usize,raw:usize,states:&States)->Result<u64>{
     let arrays=(tokens as u64).checked_mul(std::mem::size_of::<usize>()as u64)
         .and_then(|n|n.checked_add(raw as u64)).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: beam token/prefix arrays")?;
@@ -380,29 +411,43 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     budget.reserve(slots)?;
     let held=beam_memory(prefix.capacity(),0,&initial)?;budget.reserve(held)?;
     let mut beams=Vec::new();beams.try_reserve_exact(beam_width)?;
-    beams.push(Beam{score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held});
+    beams.push(Beam{score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held,parent:None});
     let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;
     drop(prepared);
+    let plan=causal::Plan::prepare(forward,token_input,logits_output,&fixed,capacity,pad,beam_width,source,budget,cancel)?;
     for _ in 0..max_tokens{
         let mut expanded=Vec::new();expanded.try_reserve_exact(beam_width)?;
         for beam in beams.drain(..){
             budget.charge(1,cancel)?;
             if beam.tokens.len()>capacity{incomplete=true;budget.release(beam.held);continue;}
-            let arguments_bytes=fixed_bytes.checked_add((capacity as u64).checked_mul(4).ok_or("E_LIMIT: decode token tensor")?)
-                .and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: native decoder argument copy")?;
-            budget.reserve(arguments_bytes)?;
-            let mut arguments=fixed.clone();let mut tokens=vec![pad as f32;capacity];
-            for(index,&token)in beam.tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: f32 token index precision".into());}tokens[index]=token as f32;}
-            arguments.insert(token_input.into(),Tensor::new(vec![1,capacity],tokens)?);
-            let output=owned_inference::execute(forward,&arguments,source,budget,cancel)?;
-            let output_bytes=output.values().try_fold(0u64,|sum,tensor|->Result<u64>{
-                sum.checked_add(tensor.bytes()?).and_then(|n|n.checked_add(512)).ok_or_else(||"E_LIMIT: retained decoder logits".into())
-            })?;budget.reserve(output_bytes)?;
-            let logits=output.get(logits_output).ok_or("E_MODEL: decoder logits missing")?;
-            if logits.shape.len()!=3||logits.shape[0]!=1||logits.shape[1]!=capacity{return Err("E_MODEL: decoder logits dimensions".into());}
+            let (logits,parent)=if let Some(plan)=&plan{
+                let (row,history)=plan.logits(&beam.tokens,beam.parent.as_deref(),budget,cancel)?;
+                (row,Some(history))
+            }else{
+                // Unproven graphs, paged plans and declared hardware routes
+                // retain the original checked, full-capacity implementation.
+                let tensor=budget.with_live_scope(|budget|{
+                    let arguments_bytes=fixed_bytes.checked_add((capacity as u64).checked_mul(4).ok_or("E_LIMIT: decode token tensor")?)
+                        .and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: native decoder argument copy")?;
+                    budget.reserve(arguments_bytes)?;
+                    let mut arguments=fixed.clone();let mut tokens=vec![pad as f32;capacity];
+                    for(index,&token)in beam.tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: f32 token index precision".into());}tokens[index]=token as f32;}
+                    arguments.insert(token_input.into(),Tensor::new(vec![1,capacity],tokens)?);
+                    let mut output=owned_inference::execute(forward,&arguments,source,budget,cancel)?;
+                    let output_bytes=output.values().try_fold(0u64,|sum,tensor|->Result<u64>{
+                        sum.checked_add(tensor.bytes()?).and_then(|n|n.checked_add(512)).ok_or_else(||"E_LIMIT: retained decoder logits".into())
+                    })?;budget.reserve(output_bytes)?;
+                    let logits=output.remove(logits_output).ok_or("E_MODEL: decoder logits missing")?;
+                    if logits.shape.len()!=3||logits.shape[0]!=1||logits.shape[1]!=capacity{return Err("E_MODEL: decoder logits dimensions".into());}
+                    Ok(logits)
+                })?;
+                (tensor,None)
+            };
+            let output_bytes=logits.bytes()?.checked_add(512).ok_or("E_LIMIT: beam logits")?;
+            budget.reserve(output_bytes)?;
             let vocabulary=logits.shape[2];if eos>=vocabulary{return Err("E_MODEL: stop token outside vocabulary".into());}
             budget.charge((vocabulary as u64).checked_mul(4).ok_or("E_LIMIT: logit normalization work")?,cancel)?;
-            let start=(beam.tokens.len()-1)*vocabulary;let row=&logits.values[start..start+vocabulary];let max=row.iter().copied().fold(f32::NEG_INFINITY,f32::max)as f64;
+            let start=if plan.is_some(){0}else{(beam.tokens.len()-1)*vocabulary};let row=&logits.values[start..start+vocabulary];let max=row.iter().copied().fold(f32::NEG_INFINITY,f32::max)as f64;
             let normalizer=libm::log(row.iter().map(|x|libm::exp(*x as f64-max)).sum::<f64>())+max;
             if beam.states.contains(&Vec::new()){
                 let parsed=(beam.raw.len()as u64).checked_mul(128).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: completed decode projection")?;
@@ -429,9 +474,9 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
                 let mut tokens=Vec::new();tokens.try_reserve_exact(beam.tokens.len()+1)?;
                 tokens.extend_from_slice(&beam.tokens);tokens.push(token);
                 let mut raw=Vec::new();raw.try_reserve_exact(count)?;raw.extend_from_slice(&beam.raw);raw.extend_from_slice(piece);
-                insert_beam(&mut expanded,Beam{score:beam.score+row[token]as f64-normalizer,tokens,states,raw,held},beam_width,&mut discarded,budget);
+                insert_beam(&mut expanded,Beam{score:beam.score+row[token]as f64-normalizer,tokens,states,raw,held,parent:parent.clone()},beam_width,&mut discarded,budget);
             }
-            drop(output);drop(arguments);budget.release(output_bytes+arguments_bytes);budget.release(beam.held);
+            drop(logits);budget.release(output_bytes);budget.release(beam.held);
         }
         if expanded.is_empty(){break;}
         if let Some(best)=finished.iter().map(|f|f.score).max_by(f64::total_cmp){

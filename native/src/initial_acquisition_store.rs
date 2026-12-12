@@ -19,8 +19,13 @@ use std::{
     sync::Arc,
 };
 
+#[path = "initial_animation.rs"]
+mod animation;
+
 pub(super) const DOMAIN: &str = "asterion.initial-native-acquisition/2";
 pub(super) const RECEIPT: &str = "asterion.initial-native-progress/2";
+#[path = "initial_voice.rs"]
+mod voice;
 pub(super) struct Grant {
     pub root: PathBuf,
     pub maximum: u64,
@@ -211,7 +216,9 @@ pub(super) fn verify(
         .as_array()
         .ok_or("E_TYPE: signed sample index")?
     {
-        read(work, row, b)?;
+        let raw = read(work, row, b)?;
+        voice::verify(request, row, &raw, b)?;
+        animation::verify(request, row, &raw, b)?;
     }
     verify_retained_checkpoint(&work.root, saved, b)
 }
@@ -271,11 +278,13 @@ impl Window {
                 .get(usize::try_from(ordinal)?)
                 .ok_or("E_TYPE: sample ordinal")?;
             let mut sample = parse(&read(&work, item, b)?, b)?;
+            voice::project(request, corpus, &mut sample, b)?;
             exact(&sample, &["stage", "evidence", "fields"])?;
             if sample["stage"] != stage || sample["evidence"] != item["evidence"] {
                 return Err("E_INTEGRITY: sample source or stage differs from signed index".into());
             }
             check_fields(&sample, maximum, b)?;
+            animation::check(request, corpus, &sample, b)?;
             let fields = sample.as_object_mut().ok_or("E_TYPE: sample")?;
             fields.remove("stage");
             fields.insert("corpus".into(), json!(corpus));

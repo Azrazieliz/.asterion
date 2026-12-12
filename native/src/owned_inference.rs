@@ -171,16 +171,26 @@ fn attention(q:&Tensor,k:&Tensor,v:&Tensor,mask:Option<&Tensor>,attrs:&Value,bud
     let (b,n,d,m)=(q.shape[0],q.shape[1],q.shape[2],k.shape[1]);let heads=integer(attrs,"heads")?;
     if heads==0||d%heads!=0||m==0{return Err("E_MODEL: attention dimensions".into());}
     let width=d/heads;let causal=attrs["causal"].as_bool().unwrap_or(false);let mut output=vec![0.0;q.values.len()];
-    let scratch=u64::try_from(m)?.checked_mul(8).ok_or("E_LIMIT: attention scratch")?;budget.reserve(scratch)?;
+    // A broadcast key mask often has a large all-PAD tail. Those columns
+    // are -infinity before softmax, exactly zero after it, for every query.
+    // Validate once and keep the original column stride and reduction order.
+    let mut end=m;
+    if let Some(mask)=mask{
+        if mask.shape.len()>4||broadcast(&mask.shape,&[b,heads,n,m])?!=vec![b,heads,n,m]{return Err("E_MODEL: attention mask shape".into());}
+        if mask.shape==[1,1,1,m] {
+            budget.charge(m as u64,c)?;
+            end=mask.values.iter().rposition(|v|*v!=0.0).map_or(0,|i|i+1);
+        }
+    }
+    let scratch=u64::try_from(end)?.checked_mul(8).ok_or("E_LIMIT: attention scratch")?;budget.reserve(scratch)?;
     let outcome=(||{
         for batch in 0..b{for head in 0..heads{for row in 0..n{
-            budget.charge(u64::try_from(m)?.checked_mul(width as u64).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: attention work")?,c)?;
-            let mut logits=vec![f64::NEG_INFINITY;m];
-            for col in 0..m{
-                if causal&&col>row{continue;}
+            let columns=if causal{end.min(row+1)}else{end};
+            budget.charge(u64::try_from(columns.max(1))?.checked_mul(width as u64).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: attention work")?,c)?;
+            let mut logits=vec![f64::NEG_INFINITY;columns];
+            for col in 0..columns{
                 if let Some(mask)=mask{
                     let coord=[batch,head,row,col];
-                    if mask.shape.len()>4||broadcast(&mask.shape,&[b,heads,n,m])?!=vec![b,heads,n,m]{return Err("E_MODEL: attention mask shape".into());}
                     if mask.values[broadcast_index(&coord,&mask.shape)]==0.0{continue;}
                 }
                 let mut dot=0.0;for i in 0..width{dot+=q.values[(batch*n+row)*d+head*width+i]as f64*k.values[(batch*m+col)*d+head*width+i]as f64;}
@@ -189,7 +199,7 @@ fn attention(q:&Tensor,k:&Tensor,v:&Tensor,mask:Option<&Tensor>,attrs:&Value,bud
             let maximum=logits.iter().copied().fold(f64::NEG_INFINITY,f64::max);
             if maximum==f64::NEG_INFINITY{continue;}
             let sum=logits.iter_mut().map(|x|{*x=libm::exp(*x-maximum);*x}).sum::<f64>();
-            for i in 0..width{let mut value=0.0;for col in 0..m{value+=logits[col]/sum*v.values[(batch*m+col)*d+head*width+i]as f64;}
+            for i in 0..width{let mut value=0.0;for col in 0..columns{value+=logits[col]/sum*v.values[(batch*m+col)*d+head*width+i]as f64;}
                 output[(batch*n+row)*d+head*width+i]=value as f32;}
         }}}
         Tensor::new(q.shape.clone(),output)
