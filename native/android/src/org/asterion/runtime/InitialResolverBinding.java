@@ -224,7 +224,7 @@ public final class InitialResolverBinding {
     }
 
     /**
-     * Prepare an unpublished E05 plan from two locally authenticated complete
+     * Prepare an unpublished plan from two locally authenticated complete
      * journals. This distinct operator grant cannot be inferred from read-only
      * pairing. The caller must delete its temporary stream on any failure.
      * The result cannot be issued without separate Genesis verification.
@@ -236,8 +236,52 @@ public final class InitialResolverBinding {
             byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
             byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator, OutputStream privatePack)
             throws IOException {
+        require(privatePack != null, "private disposable pack required");
+        return paired(targetRequest, targetSignature, targetProgress, targetProgressSignature, targetHost, targetRoot,
+                targetMaximum, resolverRequest, resolverSignature, resolverProgress, resolverProgressSignature,
+                resolverHost, resolverRoot, resolverMaximum, scopeUtf8, signatureDer, pinnedOperator,
+                privatePack, null, null);
+    }
+
+    /**
+     * Independently reconstruct the exact privately lowered plan. The
+     * independently enrolled operator must sign both immutable documents, in
+     * addition to the purpose-scoped lowering permission. No pack bytes,
+     * package key, execution grant or publication receipt can cross here.
+     */
+    public static byte[] verifyPairedStored(
+            byte[] targetRequest, byte[] targetSignature, byte[] targetProgress,
+            byte[] targetProgressSignature, PublicKey targetHost, File targetRoot, long targetMaximum,
+            byte[] resolverRequest, byte[] resolverSignature, byte[] resolverProgress,
+            byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
+            byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator,
+            byte[] lineageUtf8, byte[] lineageSignature, byte[] planUtf8, byte[] planSignature)
+            throws IOException {
         try {
-            require(privatePack != null, "private disposable pack required");
+            fingerprint(pinnedOperator);
+            byte[] lineage = InitialAcquisition.checked(lineageUtf8, lineageSignature, 256 << 10, pinnedOperator);
+            byte[] plan = InitialAcquisition.checked(planUtf8, planSignature, 6 << 20, pinnedOperator);
+            return paired(targetRequest, targetSignature, targetProgress, targetProgressSignature, targetHost, targetRoot,
+                    targetMaximum, resolverRequest, resolverSignature, resolverProgress, resolverProgressSignature,
+                    resolverHost, resolverRoot, resolverMaximum, scopeUtf8, signatureDer, pinnedOperator,
+                    null, lineage, plan);
+        } catch (GeneralSecurityException failure) {
+            throw new IOException("E_PERMISSION: authenticated paired Genesis verification unavailable", failure);
+        }
+    }
+
+    private static byte[] paired(
+            byte[] targetRequest, byte[] targetSignature, byte[] targetProgress,
+            byte[] targetProgressSignature, PublicKey targetHost, File targetRoot, long targetMaximum,
+            byte[] resolverRequest, byte[] resolverSignature, byte[] resolverProgress,
+            byte[] resolverProgressSignature, PublicKey resolverHost, File resolverRoot, long resolverMaximum,
+            byte[] scopeUtf8, byte[] signatureDer, PublicKey pinnedOperator, OutputStream privatePack,
+            byte[] verifiedLineage, byte[] verifiedPlan)
+            throws IOException {
+        try {
+            require((verifiedLineage == null) == (verifiedPlan == null)
+                    && (privatePack != null) == (verifiedLineage == null),
+                    "exactly one paired Genesis mode required");
             String host = fingerprint(targetHost);
             String operator = fingerprint(pinnedOperator);
             require(host.equals(fingerprint(resolverHost)) && !host.equals(operator),
@@ -253,7 +297,7 @@ public final class InitialResolverBinding {
             JSONObject grant = new JSONObject(raw);
             JSONObject target = grant.getJSONObject("target");
             JSONObject resolver = grant.getJSONObject("resolver");
-            require("E05".equals(target.opt("profile")), "E05 is the only supported paired target");
+            require(text(target, "profile").matches("E0[1-6]"), "unsupported paired target");
             String namespace = text(grant, "namespace");
             String job = text(target, "job");
             String other = text(resolver, "job");
@@ -300,9 +344,13 @@ public final class InitialResolverBinding {
             byte[] hostDigest = MessageDigest.getInstance("SHA-256").digest(targetHost.getEncoded());
             byte[] operatorDigest = MessageDigest.getInstance("SHA-256").digest(pinnedOperator.getEncoded());
             System.loadLibrary("asterion_store");
-            return lower0(tr, tp, targetRoot.getPath().getBytes(StandardCharsets.UTF_8), targetMaximum,
-                    rr, rp, resolverRoot.getPath().getBytes(StandardCharsets.UTF_8), resolverMaximum,
-                    scope, hostDigest, operatorDigest, privatePack);
+            byte[] targetPath = targetRoot.getPath().getBytes(StandardCharsets.UTF_8);
+            byte[] resolverPath = resolverRoot.getPath().getBytes(StandardCharsets.UTF_8);
+            if (privatePack != null)
+                return lower0(tr, tp, targetPath, targetMaximum, rr, rp, resolverPath, resolverMaximum,
+                        scope, hostDigest, operatorDigest, privatePack);
+            return verify0(tr, tp, targetPath, targetMaximum, rr, rp, resolverPath, resolverMaximum,
+                    scope, hostDigest, operatorDigest, verifiedLineage, verifiedPlan);
         } catch (JSONException | GeneralSecurityException | LinkageError failure) {
             throw new IOException("E_PERMISSION: authenticated paired private lowering unavailable", failure);
         }
@@ -312,4 +360,9 @@ public final class InitialResolverBinding {
             byte[] targetPath, long targetMaximum, byte[] resolverRequest, byte[] resolverProgress,
             byte[] resolverPath, long resolverMaximum, byte[] scope, byte[] hostDigest,
             byte[] operatorDigest, OutputStream privatePack) throws IOException;
+
+    private static native byte[] verify0(byte[] targetRequest, byte[] targetProgress,
+            byte[] targetPath, long targetMaximum, byte[] resolverRequest, byte[] resolverProgress,
+            byte[] resolverPath, long resolverMaximum, byte[] scope, byte[] hostDigest,
+            byte[] operatorDigest, byte[] lineage, byte[] plan) throws IOException;
 }

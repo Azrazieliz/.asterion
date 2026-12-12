@@ -245,8 +245,14 @@ def exercise(handle, request, spans, plan, limits, revision):
     print('PASS nine signed E05 invocations, exact 24-bit WAV, replay, changed score and rejected invalid inputs')
 
 
-def stage(library, target, resolver, output):
-    """Private host test only, never retains a signing key or publishes."""
+def stage(library, target, resolver, output, *, confirm=confirm, exercise=exercise, heads=9):
+    """Private host test only. Profiles supply independent graph and invocation probes.
+
+    Keep authority, reopening, signed-closure checks and nonpublication identical
+    across pairs. E05's existing probes are the default, not permissive stubs.
+    """
+    if not __debug__ or type(heads) is not int or heads < 1:
+        raise ValueError('Require assertions and the exact positive learned-head count')
     import os
     from types import SimpleNamespace
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -293,7 +299,7 @@ def stage(library, target, resolver, output):
         expected_model=(scope['target']['modelRevision'], scope['target']['selectorDigest']))
     status = closure['initialOwnedExecutable']
     assert closure['complete'] and status['qualityAccepted'] is False
-    assert status['weightedPrimaryOperations'] == status['checkedPrimaryOperations'] == 9
+    assert status['weightedPrimaryOperations'] == status['checkedPrimaryOperations'] == heads
     request = json.loads((target.parent / 'request.json').read_bytes())
     with library.open(path, **trust, compute=True, budget=limits, revision=signed['revision']) as handle:
         exercise(handle, request, target, plan, limits, signed['revision'])
@@ -307,9 +313,10 @@ if __name__ == '__main__':
     from tempfile import TemporaryDirectory
     from asterion.native_host import NativeLibrary
 
-    if len(sys.argv) != 3 or not __debug__:
-        raise SystemExit('Pass the compiled shared library and host org.json jar; assertions required')
-    binary, jar = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ['--verify']) or not __debug__:
+        raise SystemExit('Pass the compiled shared library and host org.json jar [--verify]; assertions required')
+    binary, jar = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
+    qa_action = '--synthetic-verify' if sys.argv[3:] else '--synthetic-lower'
     if binary.name != 'libasterion_store.so':
         raise SystemExit('This host smoke targets the ordinary Linux JNI artifact')
     src = HERE.parent / 'android/src/org/asterion/runtime'
@@ -322,6 +329,6 @@ if __name__ == '__main__':
                         '-cp', str(jar), '-d', str(root), str(src / 'InitialAcquisition.java'),
                         str(src / 'InitialResolverBinding.java'), str(HERE / 'InitialResolverBindingSmoke.java')], check=True)
         subprocess.run(['java', '-Xmx220m', '-Djava.library.path=' + str(binary.parent), '-cp',
-                        os.pathsep.join([str(root), str(jar)]), 'InitialResolverBindingSmoke', '--synthetic-lower',
+                        os.pathsep.join([str(root), str(jar)]), 'InitialResolverBindingSmoke', qa_action,
                         str(target), str(resolver), str(output)], check=True)
         stage(NativeLibrary(binary), target, resolver, output)

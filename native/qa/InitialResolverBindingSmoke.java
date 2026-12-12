@@ -117,13 +117,13 @@ public final class InitialResolverBindingSmoke {
         }
     }
 
-    private InitialResolverBindingSmoke(File left, File right) throws Exception {
+    private InitialResolverBindingSmoke(File left, File right, String profile) throws Exception {
         KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
         gen.initialize(new ECGenParameterSpec("secp256r1"));
         enrollment = gen.generateKeyPair();
         operator = gen.generateKeyPair();
         foreign = gen.generateKeyPair();
-        target = new Job(left,"E05");
+        target = new Job(left,profile);
         resolver = new Job(right,"E07");
     }
 
@@ -165,7 +165,42 @@ public final class InitialResolverBindingSmoke {
             utf8(scope),sign(signer,utf8(scope)),operator.getPublic(),pack);
     }
 
-    private void runLowering(Path output) throws Exception {
+    private byte[] verifyPair(String scope, JSONObject lineage, byte[] plan, KeyPair planSigner) throws Exception {
+        byte[] raw = utf8(scope);
+        byte[] statement = utf8(lineage.toString());
+        return InitialResolverBinding.verifyPairedStored(
+            target.request,target.signature,target.progress,target.progressSignature,
+            enrollment.getPublic(),target.spans,LIMIT,
+            resolver.request,resolver.signature,resolver.progress,resolver.progressSignature,
+            enrollment.getPublic(),resolver.spans,LIMIT,
+            raw,sign(operator,raw),operator.getPublic(),statement,sign(operator,statement),
+            plan,sign(planSigner,plan));
+    }
+
+    // Structural fixtures only. The Nexus first-edition path still reopens
+    // the real signed predecessor files; these identifiers are not approvals.
+    private JSONObject lineage(String scope, byte[] plan) throws Exception {
+        JSONObject statement = new JSONObject().put("schema","asterion.initial-native-genesis-lineage/1");
+        for (String key : PINS) statement.put(key,target.row.get(key));
+        JSONObject grant = new JSONObject(scope);
+        statement.put("signerSha256",target.row.getString("signerSha256"));
+        statement.put("namespace",grant.getString("namespace")).put("operatorSpkiPin",grant.getString("operatorSpkiPin"));
+        statement.put("planSha256",hash(plan)).put("preCreator",JSONObject.NULL).put("heldOutSha256",grant.getJSONArray("heldOutSha256"));
+        String[] names = {"K01","K02","K03","K04","K05","K06","K07","E01","E02","E03","E04","E05"};
+        int n = 6 + Integer.parseInt(target.row.getString("profile").substring(1));
+        JSONArray chain = new JSONArray();
+        for (int i=0;i<n;++i) {
+            String profile = names[i];
+            JSONObject predecessor = new JSONObject().put("profile",profile).put("namespace",
+                String.format(java.util.Locale.ROOT,"a1b184b8-4e16-44a7-a7fe-%012d",i+1));
+            for (String name : new String[] {"revision","manifestChunk","closureDigest","candidateSha256"})
+                predecessor.put(name,hash(utf8("fixture/"+profile+"/"+name)));
+            chain.put(predecessor);
+        }
+        return statement.put("predecessors",chain);
+    }
+
+    private void runLowering(Path output, boolean proveVerification) throws Exception {
         Map<String,String> before = target.snapshot(), other = resolver.snapshot();
         long now = System.currentTimeMillis();
         String identity = "4e4cb4d3-e54f-4728-bd8e-0817b8b95860";
@@ -187,7 +222,7 @@ public final class InitialResolverBindingSmoke {
         pack.reset();
         byte[] raw = lower(grant,operator,pack);
         JSONObject plan = json(raw);
-        require(plan.getString("profile").equals("E05"));
+        require(plan.getString("profile").equals(target.row.getString("profile")));
         require(plan.getString("namespace").equals(identity));
         require(plan.getLong("authorityEpoch")==1 && pack.size()>0);
         Files.write(output.resolve("plan.json"),raw);
@@ -195,8 +230,35 @@ public final class InitialResolverBindingSmoke {
         Files.write(output.resolve("target.json"),target.registry);
         Files.write(output.resolve("resolver.json"),resolver.registry);
         Files.write(output.resolve("scope.json"),utf8(grant));
+        if (proveVerification) {
+            JSONObject statement = lineage(grant,raw);
+            byte[] receipt = verifyPair(grant,statement,raw,operator);
+            JSONObject checked = json(receipt);
+            require(checked.getString("schema").equals("asterion.initial-native-genesis-pair-verification/1"));
+            require(checked.getString("scopeSha256").equals(hash(utf8(grant))));
+            require(checked.getString("lineageSha256").equals(hash(utf8(statement.toString()))));
+            require(checked.getString("planSha256").equals(hash(raw)));
+            require(checked.getString("resolverRevision").equals(resolver.row.getString("modelRevision")));
+            require(checked.getBoolean("verified") && checked.getBoolean("productionSourceBound"));
+            for (String flag : new String[] {"packageCreated","accepted","qualityVerified","canonicalWrite"})
+                require(Boolean.FALSE.equals(checked.get(flag)));
+            refuse("foreign plan signer", () -> verifyPair(grant,statement,raw,foreign));
+            JSONObject shorter = lineage(grant,raw);
+            shorter.getJSONArray("predecessors").remove(0);
+            refuse("missing predecessor", () -> verifyPair(grant,shorter,raw,operator));
+            JSONObject changedHeld = lineage(grant,raw).put("heldOutSha256",
+                new JSONArray().put(hash(utf8("other held-out sample"))));
+            refuse("lineage changes held-out set", () -> verifyPair(grant,changedHeld,raw,operator));
+            byte[] changed = utf8(json(raw).put("authorityEpoch",2).toString());
+            refuse("re-signed altered plan", () -> verifyPair(grant,lineage(grant,changed),changed,operator));
+            String later = lowering(now-1000,now+600001,identity,ceiling,"[]");
+            refuse("different still-live paired scope", () -> verifyPair(later,lineage(later,raw),raw,operator));
+            Files.write(output.resolve("verified.json"),receipt);
+            System.out.println("PASS: exact independently signed paired lineage and plan replay; not issued");
+        }
         require(before.equals(target.snapshot()) && other.equals(resolver.snapshot()));
-        System.out.println("PASS: E05 paired private lowering, " + denied + " refusals; both V2 journals immutable; not issued");
+        System.out.println("PASS: " + target.row.getString("profile") + " paired private lowering, " +
+            denied + " refusals; both V2 journals immutable; not issued");
     }
 
     private void rejectStages() throws Exception {
@@ -265,14 +327,18 @@ public final class InitialResolverBindingSmoke {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 4 && "--synthetic-lower".equals(args[0])) {
+        if ((args.length == 4 || args.length == 5) &&
+                ("--synthetic-lower".equals(args[0]) || "--synthetic-verify".equals(args[0]))) {
             File output = new File(args[3]).getCanonicalFile();
             require(output.isDirectory() && output.list().length==0);
-            new InitialResolverBindingSmoke(new File(args[1]), new File(args[2])).runLowering(output.toPath());
+            String profile = args.length == 5 ? args[4] : "E05";
+            require(profile.matches("E0[1-6]"));
+            new InitialResolverBindingSmoke(new File(args[1]), new File(args[2]), profile)
+                .runLowering(output.toPath(), "--synthetic-verify".equals(args[0]));
             return;
         }
         if (args.length != 3 || !"--synthetic".equals(args[0]))
             throw new IllegalArgumentException("Expected --synthetic <fresh-E05-spans> <fresh-E07-spans>");
-        new InitialResolverBindingSmoke(new File(args[1]), new File(args[2])).run();
+        new InitialResolverBindingSmoke(new File(args[1]), new File(args[2]),"E05").run();
     }
 }

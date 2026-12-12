@@ -28,7 +28,7 @@ pub(super) struct Acquired<'a> {
     pub work: &'a Work,
 }
 
-pub(super) fn compile_sound(
+pub(super) fn compile_paired(
     target: Acquired<'_>,
     resolver: Acquired<'_>,
     scope_sha256: &str,
@@ -39,6 +39,11 @@ pub(super) fn compile_sound(
     b: &mut Budget<'_>,
     c: &AtomicBool,
 ) -> Result<Vec<u8>> {
+    if target.request["profile"] != "E05" {
+        return Err(
+            "E_INCOMPLETE: no complete paired producer admitted for this acquired profile".into(),
+        );
+    }
     sound::compile(
         target,
         resolver,
@@ -271,7 +276,11 @@ pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> 
     Ok(selectors(request).is_ok() && studies(request).is_ok())
 }
 
-pub(super) fn tokenizer(assets: &Value, vocabulary: u64, b: &mut Budget<'_>) -> Result<(Value, String)> {
+pub(super) fn tokenizer(
+    assets: &Value,
+    vocabulary: u64,
+    b: &mut Budget<'_>,
+) -> Result<(Value, String)> {
     let merges = assets["tokenizer"]["merges"]
         .as_array()
         .filter(|rows| rows.len() as u64 + 264 <= vocabulary)

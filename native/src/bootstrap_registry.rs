@@ -552,7 +552,7 @@ mod bootstrap_pair_lowering;
 
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_lower0(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _: JClass,
     target_request: JByteArray,
     target_progress: JByteArray,
@@ -567,10 +567,80 @@ pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_lower0(
     operator: JByteArray,
     pack: JObject,
 ) -> jbyteArray {
+    invoke_pair(
+        env,
+        target_request,
+        target_progress,
+        target_path,
+        target_maximum,
+        resolver_request,
+        resolver_progress,
+        resolver_path,
+        resolver_maximum,
+        scope,
+        host,
+        operator,
+        Some(pack),
+        None,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_verify0(
+    env: JNIEnv,
+    _: JClass,
+    target_request: JByteArray,
+    target_progress: JByteArray,
+    target_path: JByteArray,
+    target_maximum: jlong,
+    resolver_request: JByteArray,
+    resolver_progress: JByteArray,
+    resolver_path: JByteArray,
+    resolver_maximum: jlong,
+    scope: JByteArray,
+    host: JByteArray,
+    operator: JByteArray,
+    lineage: JByteArray,
+    plan: JByteArray,
+) -> jbyteArray {
+    invoke_pair(
+        env,
+        target_request,
+        target_progress,
+        target_path,
+        target_maximum,
+        resolver_request,
+        resolver_progress,
+        resolver_path,
+        resolver_maximum,
+        scope,
+        host,
+        operator,
+        None,
+        Some((lineage, plan)),
+    )
+}
+
+fn invoke_pair(
+    mut env: JNIEnv,
+    target_request: JByteArray,
+    target_progress: JByteArray,
+    target_path: JByteArray,
+    target_maximum: jlong,
+    resolver_request: JByteArray,
+    resolver_progress: JByteArray,
+    resolver_path: JByteArray,
+    resolver_maximum: jlong,
+    scope: JByteArray,
+    host: JByteArray,
+    operator: JByteArray,
+    pack: Option<JObject>,
+    review: Option<(JByteArray, JByteArray)>,
+) -> jbyteArray {
     use bootstrap_pair_lowering::Journal;
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<jbyteArray> {
         let admission = host::begin_abi_admission()?;
-        if pack.is_null() {
+        if pack.as_ref().is_some_and(|p| p.is_null()) || pack.is_some() == review.is_some() {
             return Err("E_PERMISSION: private paired chunk sink required".into());
         }
         let bytes = |a: &JByteArray, lower: usize, upper: usize| -> Result<Vec<u8>> {
@@ -606,6 +676,12 @@ pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_lower0(
         let scope = bytes(&scope, 1, 288 << 10)?;
         let host_pin = digest(&host)?;
         let operator_pin = digest(&operator)?;
+        let review = review
+            .as_ref()
+            .map(|(lineage, plan)| -> Result<_> {
+                Ok((bytes(lineage, 1, 256 << 10)?, bytes(plan, 1, PLAN)?))
+            })
+            .transpose()?;
         let result = bootstrap_pair_lowering::lower(
             target,
             resolver,
@@ -613,13 +689,19 @@ pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_lower0(
             host_pin,
             operator_pin,
             admission.memory_limit(),
+            review
+                .as_ref()
+                .map(|(lineage, plan)| bootstrap_pair_lowering::Review { lineage, plan }),
             &mut |block| {
+                let stream = pack
+                    .as_ref()
+                    .ok_or("E_PERMISSION: private paired chunk sink absent")?;
                 let array = env.auto_local(env.byte_array_from_slice(block)?);
-                env.call_method(&pack, "write", "([B)V", &[JValue::Object(&array)])?;
+                env.call_method(stream, "write", "([B)V", &[JValue::Object(&array)])?;
                 Ok(())
             },
             |target, resolver, scope_sha256, namespace, epoch, maximum, sink, b, c| {
-                bootstrap_lower::compile_sound(
+                bootstrap_lower::compile_paired(
                     bootstrap_lower::Acquired {
                         request: &target.request,
                         proof: &target.proof,
@@ -649,7 +731,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialResolverBinding_lower0(
         failed => {
             let message = match failed {
                 Ok(Err(err)) => err.to_string(),
-                _ => "E_INTERNAL: paired private lowering failed".to_owned(),
+                _ => "E_INTERNAL: paired private Genesis failed".to_owned(),
             };
             if !env.exception_check().unwrap_or(true) {
                 #[cfg(target_os = "android")]
