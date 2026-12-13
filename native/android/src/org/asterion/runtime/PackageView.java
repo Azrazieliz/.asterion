@@ -29,6 +29,53 @@ public final class PackageView extends View implements AutoCloseable {
     public interface InputPicker { void choose(String[] mimeTypes, boolean multiple, InputSelection selection); }
     public interface OutputSelection { void selected(android.net.Uri destination); }
     public interface OutputPicker { void choose(String mime,String name,OutputSelection selection); }
+    /** Same-application retention of actual completed production. Runs on the
+     * native worker before presentation; no output, authority or receipt may
+     * be supplied by the observer in place of the real returned result. */
+    public interface ProductionObserver { void completed(NativePackage source,String output) throws IOException; }
+    private volatile ProductionObserver productionObserver;
+    public void setProductionObserver(ProductionObserver observer){productionObserver=observer;}
+
+    /** Open the existing signed production form directly for an embedded
+     * permanent intelligence. Entry only prepares a form; it never invokes
+     * generation, acquisition or a user-selected JSON operation. */
+    public void openIntegratedProduction(String profile,String manifestChunk,String knowledgeType){
+        if(closed)return;
+        worker.execute(()->{try{
+            JSONObject caps=new JSONObject(file.request("{\"method\":\"capabilities\"}"));
+            if(!profile.matches("E0[1-9]")||!profile.equals(caps.getString("profile"))||!caps.getBoolean("compute")||
+                !"Authorized".equals(caps.getString("authority"))||manifestChunk==null||!manifestChunk.matches("[0-9a-f]{64}"))
+                throw new IOException("The integrated intelligence is unavailable.");
+            String owner=caps.getString("namespace"),revision=caps.getString("revision");
+            JSONObject query=new JSONObject().put("method","nativeQuery").put("namespace",owner).put("revision",revision)
+                .put("operation","manifestMetadata").put("manifestChunk",manifestChunk);
+            JSONObject metadata=new JSONObject(file.request(query.toString()));
+            String root=metadata.getJSONObject("exports").getJSONObject("asterion.profile").getString("object");
+            query.remove("manifestChunk");query.put("operation","get").put("kind","objects").put("id",root).put("limit",1);
+            JSONArray records=new JSONObject(file.request(query.toString())).getJSONArray("records");
+            if(records.length()!=1)throw new IOException("The intelligence has no unique signed workspace.");
+            JSONArray production=records.getJSONObject(0).getJSONObject("payload").getJSONObject("content").getJSONArray("executable.production");
+            if(production.length()!=1)throw new IOException("The intelligence has no unique operational workspace.");
+            file.request(new JSONObject().put("method","viewSection").put("section","laboratory").toString());
+            JSONObject request=new JSONObject().put("method","derivativeAction").put("operation","prepare")
+                .put("namespace",owner).put("revision",revision).put("expected",revision)
+                .put("object",production.getString(0)).put("action","produce");
+            JSONObject prompt=new JSONObject(file.request(request.toString())).getJSONObject("actionPrompt");
+            if(knowledgeType!=null){
+                if(!"E09".equals(profile)||!knowledgeType.matches("K0[1-7]"))throw new IOException("Select an established Knowledge type.");
+                boolean allowed=false;JSONArray controls=prompt.optJSONArray("parameterControls");
+                for(int i=0;controls!=null&&i<controls.length();i++){
+                    JSONObject control=controls.getJSONObject(i);JSONArray choices=control.optJSONArray("choices");
+                    if("derivative".equals(control.optString("id")))for(int j=0;choices!=null&&j<choices.length();j++)
+                        if(knowledgeType.equals(choices.getString(j)))allowed=true;
+                }
+                if(!allowed)throw new IOException("This learned File Creator does not expose that Knowledge type.");
+                JSONObject defaults=prompt.optJSONObject("inputDefaults");if(defaults==null){defaults=new JSONObject();prompt.put("inputDefaults",defaults);}
+                defaults.put("derivative",knowledgeType);
+            }
+            post(()->{if(!closed)editTask(prompt);});
+        }catch(Exception error){post(()->{if(!closed)taskError(error);});}});
+    }
     /** Observation of the real drawn view, for the embedding host's inspection
      * and separately authorized device acceptance. It grants no native action. */
     public interface FrameObserver {
@@ -857,15 +904,62 @@ public final class PackageView extends View implements AutoCloseable {
             .setNegativeButton("Cancel",(dialog,which)->file.cancel()).create();progress.show();
         worker.execute(()->{try{
             JSONObject output=new JSONObject(file.request(request.toString()));
+            ProductionObserver observer=productionObserver;
+            if(observer!=null)try{observer.completed(file,output.toString());}
+                catch(IOException retention){post(()->{if(!closed)taskError(retention);});}
             post(()->{progress.dismiss();if(closed)return;
                 if("asterion.native-creator/1".equals(output.optString("protocol"))){showCreator(output,true);return;}
                 if("asterion.native-research/1".equals(output.optString("protocol"))){researchPane.show(output);return;}
                 if("asterion.native-collection/1".equals(output.optString("protocol"))){collectionPane.show(output,true);return;}
                 JSONArray produced=output.optJSONArray("outputs"),objects=output.optJSONArray("objects"),artifacts=output.optJSONArray("artifacts");
                 if((produced!=null&&produced.length()>0)||(objects!=null&&objects.length()>0)||(artifacts!=null&&artifacts.length()>0))showTaskOutputs(output);
+                else if(output.optJSONArray("values")!=null)showWrittenCandidates(output);
                 else{Toast.makeText(getContext(),output.optString("state",output.optString("status","No retained native output"))+(output.has("reason")?": "+output.optString("reason"):""),Toast.LENGTH_LONG).show();refresh();}
             });
         }catch(Exception error){post(()->{progress.dismiss();if(!closed){taskError(error);refresh();}});}});
+    }
+    private void showWrittenCandidates(JSONObject output){
+        try{
+            JSONArray values=output.getJSONArray("values");
+            java.util.ArrayList<String> documents=new java.util.ArrayList<>();
+            for(int i=0;i<values.length();i++){
+                JSONObject value=values.getJSONObject(i).optJSONObject("value");
+                if(value!=null&&value.opt("text") instanceof String&&!value.getString("text").isEmpty())documents.add(value.getString("text"));
+            }
+            if(documents.isEmpty()){Toast.makeText(getContext(),"No text candidate was returned by the intelligence.",Toast.LENGTH_LONG).show();return;}
+            android.widget.LinearLayout column=new android.widget.LinearLayout(getContext());column.setOrientation(1);
+            android.widget.TextView state=new android.widget.TextView(getContext());
+            state.setText(output.optBoolean("complete")?"Generated candidates · quality pending review":"Partial candidates · bounded search stopped");column.addView(state);
+            android.widget.Spinner choices=new android.widget.Spinner(getContext());
+            java.util.ArrayList<String> labels=new java.util.ArrayList<>();for(int i=0;i<documents.size();i++)labels.add("Candidate "+(i+1));
+            choices.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));column.addView(choices);
+            android.widget.TextView text=new android.widget.TextView(getContext());text.setTextIsSelectable(true);text.setText(documents.get(0));
+            android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(text);column.addView(scroll);
+            choices.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){text.setText(documents.get(position));}
+                public void onNothingSelected(android.widget.AdapterView<?> parent){}
+            });
+            AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Writing").setView(column)
+                .setNegativeButton("Close",null).setPositiveButton("Export text",null).create();
+            dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                if(outputPicker==null){taskError(new IOException("Choose an export destination through the host workspace."));return;}
+                final byte[] bytes=documents.get(choices.getSelectedItemPosition()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                outputPicker.choose("text/plain","writing.txt",uri->{if(uri==null||closed)return;worker.execute(()->{
+                    try(android.os.ParcelFileDescriptor fd=getContext().getContentResolver().openFileDescriptor(uri,"rwt")){
+                        if(fd==null)throw new IOException("Text destination unavailable");
+                        try(java.io.OutputStream out=new android.os.ParcelFileDescriptor.AutoCloseOutputStream(android.os.ParcelFileDescriptor.dup(fd.getFileDescriptor()))){out.write(bytes);out.flush();}
+                        try(java.io.InputStream input=getContext().getContentResolver().openInputStream(uri)){
+                            if(input==null)throw new IOException("Could not reopen the written text");
+                            byte[] block=new byte[8192];int offset=0,count;
+                            while((count=input.read(block))!=-1){if(count>bytes.length-offset)throw new IOException("Text export extent differs");
+                                for(int i=0;i<count;i++)if(block[i]!=bytes[offset+i])throw new IOException("Text export bytes differ");offset+=count;}
+                            if(offset!=bytes.length)throw new IOException("Text export is incomplete");
+                        }
+                        post(()->{if(!closed)Toast.makeText(getContext(),"Text exported and read back",Toast.LENGTH_SHORT).show();});
+                    }catch(Exception error){post(()->{if(!closed)taskError(error);});}
+                });});
+            }));dialog.show();
+        }catch(Exception error){taskError(error);}
     }
     private void taskError(Exception error){if(!closed)Toast.makeText(getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
     private void showCreator(JSONObject value,boolean run){
