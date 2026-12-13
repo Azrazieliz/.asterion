@@ -61,6 +61,7 @@ public final class PackageView extends View implements AutoCloseable {
                 .put("namespace",owner).put("revision",revision).put("expected",revision)
                 .put("object",production.getString(0)).put("action","produce");
             JSONObject prompt=new JSONObject(file.request(request.toString())).getJSONObject("actionPrompt");
+            if(!prompt.getJSONObject("contract").getJSONObject("inputs").has("instruction"))prompt.put("hideInstruction",true);
             if(knowledgeType!=null){
                 if(!"E09".equals(profile)||!knowledgeType.matches("K0[1-7]"))throw new IOException("Select an established Knowledge type.");
                 boolean allowed=false;JSONArray controls=prompt.optJSONArray("parameterControls");
@@ -945,9 +946,10 @@ public final class PackageView extends View implements AutoCloseable {
                 if(outputPicker==null){taskError(new IOException("Choose an export destination through the host workspace."));return;}
                 final byte[] bytes=documents.get(choices.getSelectedItemPosition()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 outputPicker.choose("text/plain","writing.txt",uri->{if(uri==null||closed)return;worker.execute(()->{
-                    try(android.os.ParcelFileDescriptor fd=getContext().getContentResolver().openFileDescriptor(uri,"rwt")){
-                        if(fd==null)throw new IOException("Text destination unavailable");
-                        try(java.io.OutputStream out=new android.os.ParcelFileDescriptor.AutoCloseOutputStream(android.os.ParcelFileDescriptor.dup(fd.getFileDescriptor()))){out.write(bytes);out.flush();}
+                    try{
+                        try(java.io.OutputStream out=getContext().getContentResolver().openOutputStream(uri,"wt")){
+                            if(out==null)throw new IOException("Text destination unavailable");out.write(bytes);out.flush();
+                        }
                         try(java.io.InputStream input=getContext().getContentResolver().openInputStream(uri)){
                             if(input==null)throw new IOException("Could not reopen the written text");
                             byte[] block=new byte[8192];int offset=0,count;
