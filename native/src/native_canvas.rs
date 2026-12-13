@@ -121,10 +121,36 @@ impl NativeSession{
         if raw["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual decoded region".into())}
         let planned=crate::visual_transfer::apply(raw,&q["knowledge"],b)?;
         let v=planned["values"].as_array().filter(|v|v.len()==channels*n).ok_or("E_SHAPE: decoded region samples")?;
+        // Lift the parent in its original spatial frame using a K04
+        // predictor admitted on distinct works. Never synthesize a tile
+        // border from replicated samples. The overlap owns its interior.
+        let mut lift=None;
+        if !overview{
+            for rule in q["knowledge"].as_array().ok_or("E_TYPE: canvas rules")?{
+                if rule["profile"]=="K04"{
+                    if let Some(raw)=rule.pointer("/structure/field/lift"){
+                        let filters:crate::visual_lift::Predictor=serde_json::from_value(raw.clone())?;
+                        if !filters.check(){return Err("E_INTEGRITY: detail kernel".into())}
+                        lift=Some(filters);
+                    }
+                }
+            }
+        }
         let mut out=String::with_capacity(n*8);let mut innovation=0.;
         let hex=b"0123456789abcdef";
         for i in 0..n{
             if i%1024==0{b.check()?}
+            let prediction=source.as_ref().zip(lift.as_ref()).and_then(|(parent,filter)|{
+                let (u,z)=(i%w,i/w);
+                if u==0||z==0||u+1==w||z+1==h{return None}
+                let at=|dx:isize,dy:isize|{
+                    let j=4*((z as isize+dy)as usize*w+(u as isize+dx)as usize);
+                    (0.2126*parent[j]as f64+0.7152*parent[j+1]as f64+0.0722*parent[j+2]as f64)/255.
+                };
+                let center=at(0,0);
+                let radius=[at(-1,0),at(1,0),at(0,-1),at(0,1)].into_iter().map(|x|(x-center).abs()).fold(0.,f64::max);
+                filter.predict(at).map(|p|255.*p.clamp(-radius,radius))
+            });
             for c in 0..4{
                 let mut value=if c<channels{(sample(&v[c*n+i])?.clamp(-1.,1.)+1.)*127.5}else{255.};
                 if let Some(parent)=&source{
@@ -142,7 +168,9 @@ impl NativeSession{
                                 old+=wy*wx*parent[4*j+c]as f64/256.;
                             }
                         }
-                        let delta=(value-mean)-(original-old);
+                        // Give the learned structural residual and the
+                        // signed source-conditioned proposal equal influence.
+                        let delta=(value-mean)-(original-old)+prediction.unwrap_or(0.);
                         value=original+delta*0.5;
                         innovation+=delta*delta;
                     }

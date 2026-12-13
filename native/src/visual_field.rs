@@ -10,11 +10,13 @@ use std::collections::BTreeSet;
 pub(crate) struct Field{
     // Spatial cells for Theme, orientation for Style, paired gain
     // for Methodology. None means insufficient or conflicting evidence.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) lift:Option<crate::visual_lift::Predictor>,
     estimates:Vec<Option<[f64;3]>>,
 }
 impl Field{
     pub(crate) fn check(&self,role:&str)->bool{
-        self.estimates.len()==(if role=="K04"{4}else{16})&&self.estimates.iter().flatten().all(|v|
+        self.lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.estimates.len()==(if role=="K04"{4}else{16})&&self.estimates.iter().flatten().all(|v|
             v.iter().all(|x|x.is_finite()&&x.abs()<=16.)&&v[1]>=0.&&v[2]>=0.)
     }
 }
@@ -25,7 +27,7 @@ fn median(v:&mut [f64])->f64{
 fn dimension(row:&Value,name:&str)->Result<u64>{
     row[name].as_u64().filter(|n|(1..=1048576).contains(n)).ok_or_else(||"E_SHAPE: source dimension".into())
 }
-pub(crate) fn fit(bank:&Value,role:&str,b:&mut Budget<'_>)->Result<(Option<Field>,Value)>{
+pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<(Option<Field>,Value)>{
     let rows=bank.as_array().filter(|r|!r.is_empty()&&r.len()<=512).ok_or("E_LIMIT: invalid raster collection")?;
     let paired=role=="K02";let style=role=="K04";let bins=if style{4}else{16};
     let mut ids=BTreeSet::new();let mut clusters=Vec::<Vec<f64>>::new();
@@ -110,7 +112,13 @@ pub(crate) fn fit(bank:&Value,role:&str,b:&mut Budget<'_>)->Result<(Option<Field
         estimates[j]=Some([estimate[0],(1.+estimate[1]).clamp(0.,2.)/(2.+mad),estimate[2]]);
     }
     report["supported"]=json!(estimates.iter().flatten().count());report["conflicts"]=json!(conflicts);
-    Ok((Some(Field{estimates}),report))
+    let lift=if style{
+        let old=prior.pointer("/structure/field/lift").map(|v|serde_json::from_value::<crate::visual_lift::Predictor>(v.clone())).transpose()?;
+        if old.as_ref().is_some_and(|p|!p.check()){return Err("E_INTEGRITY: previous reconstruction filter".into())}
+        let (predictor,selection)=crate::visual_lift::fit(rows,accepted.iter().map(|r|r.0),old.as_ref(),b)?;
+        report["lift"]=selection;predictor
+    }else{None};
+    Ok((Some(Field{estimates,lift}),report))
 }
 
 fn measure(v:&[Rgb],i:usize,w:usize,h:usize)->(Rgb,f64,usize){

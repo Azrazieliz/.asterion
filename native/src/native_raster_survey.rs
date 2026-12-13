@@ -35,6 +35,26 @@ impl NativeSession{
             let r=read(0)?;let g=read(2)?;let blue=read(4)?;
             pixels.push([r,g,blue,0.2126*r+0.7152*g+0.0722*blue,read(6)?]);
         }
+        // Separable binomial low pass. A second 3x3 neighbourhood
+        // samples the filtered field. Both stencils fit in the halo.
+        let mut smooth=vec![0f64;nx*ny];
+        let mut lift:crate::visual_lift::Moments=[[0.;28];4];
+        if step==1{
+            b.charge((nx*ny*300)as u64,0)?;
+            for j in 0..ny{
+                b.check()?;
+                for i in 0..nx{
+                    let mut sum=0.;let mut weight=0.;
+                    for dy in -1isize..=1{for dx in -1isize..=1{
+                        let p=pixels[(j as isize+dy).clamp(0,ny as isize-1)as usize*nx+
+                            (i as isize+dx).clamp(0,nx as isize-1)as usize];
+                        let k=p[4]*(if dy==0{2.}else{1.})*(if dx==0{2.}else{1.});
+                        sum+=k*p[3];weight+=k;
+                    }}
+                    smooth[j*nx+i]=sum/weight.max(1e-12);
+                }
+            }
+        }
         let mut stats=[[0f64;14];16];
         let mut activity=0.;let mut detail=0.;
         let mut focus=[0f64;16];
@@ -55,6 +75,10 @@ impl NativeSession{
                 let fine=p[3]-0.25*(l[3]+r[3]+u[3]+d[3]);
                 let broad=p[3]-0.25*(at(-4,0)[3]+at(4,0)[3]+at(0,-4)[3]+at(0,4)[3]);
                 let chroma=((r[0]-l[0]-gx).powi(2)+(d[2]-u[2]-gy).powi(2))*0.5;
+                if step==1&&i>=2&&j>=2&&i+2<w&&j+2<h{
+                    crate::visual_lift::observe(&mut lift,|dx,dy|
+                        smooth[((j-top)as isize+dy)as usize*nx+((i-left)as isize+dx)as usize],p[3],p[4]);
+                }
                 let cell=(4*j/h)*4+4*i/w;
                 let row=&mut stats[cell];
                 for (k,v) in [1.,p[0],p[1],p[2],fine*fine,broad*broad,fine*broad,chroma,
@@ -66,7 +90,7 @@ impl NativeSession{
         }
         let best=(0..16).max_by(|&a,&z|focus[a].total_cmp(&focus[z])).unwrap_or(0);
         let result=json!({"sha256":root,"x":x,"y":y,"cw":cw,"ch":ch,"step":step,"schema":1,
-            "pixelDigest":format!("{:x}",Sha256::digest(s.as_bytes())),"cells":stats,
+            "lift":lift,"pixelDigest":format!("{:x}",Sha256::digest(s.as_bytes())),"cells":stats,
             "energy":activity/(cw*ch)as f64,"detail":detail/(cw*ch)as f64,
             "focus":[(x+cw*(2*(best%4)+1)/8)*step,(y+ch*(2*(best/4)+1)/8)*step]});
         b.output(&result)?;Ok(result)

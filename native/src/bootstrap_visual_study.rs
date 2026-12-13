@@ -512,7 +512,7 @@ impl NativeSession{
             report["jointToneDeviation"]=json!(distance(&signature(&pixels,profile,33),&signature(&sample.pixels,profile,33)));
         }
         if let Some(bank)=q.get("surveys"){
-            let (field,study)=crate::visual_field::fit(bank,profile,b)?;
+            let (field,study)=crate::visual_field::fit(bank,profile,&q["predecessor"],b)?;
             report["survey"]=study;
             structure.field=field;
             if profile=="K02"{
