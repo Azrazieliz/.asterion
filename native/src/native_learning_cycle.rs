@@ -136,6 +136,21 @@ impl VerifiedHistory<'_>{
     pub(super) fn root(&self)->&Path{&self.work.root}
     pub(super) fn protects(&self,sha:&str)->bool{self.protected.contains(sha)}
 }
+fn acquisition_state_pins(value:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    if value.is_null(){return Ok(BTreeSet::new());}
+    let rows=value.as_array().ok_or("E_TYPE: host-protected acquisition state digests")?;
+    if (rows.len()as u64).checked_mul(512).is_none_or(|n|n>b.limits.memory_bytes/8){
+        return Err("E_RESOURCE_EXHAUSTED: protected acquisition-state index".into());
+    }
+    let mut pins=BTreeSet::new();
+    for row in rows{
+        b.branch()?;let pin=row.as_str().ok_or("E_TYPE: exact protected signed state digest")?;
+        if Digest::from_str(pin)?.to_string()!=pin||!pins.insert(pin.to_owned()){
+            return Err("E_INTEGRITY: canonical unique protected acquisition states required".into());
+        }
+    }
+    Ok(pins)
+}
 impl Work{
     pub(super) fn open(configuration:&Value,id:&str,write:bool)->Result<Self>{
         identifier(id)?;let root=PathBuf::from(operative::field(configuration,"journal")?).join(id);
@@ -250,21 +265,50 @@ impl Work{
         verify_work_body(trust,owner,&envelope,0,b)?;
         Ok((envelope["body"].take(),roster))
     }
+    /// Adding a qualification/regression baseline only narrows retirement
+    /// authority. Once signed into the job it cannot be removed by omitting
+    /// it from a later opening grant. Callers publish this change before any
+    /// destructive numerical retention sweep.
+    pub(super) fn protect_acquisition_states(&self,state:&mut Value,configuration:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<bool>{
+        if !self.exclusive{return Err("E_PERMISSION: protected checkpoint admission requires the exclusive work lock".into());}
+        let requested=acquisition_state_pins(&configuration["acquisitionProtectedStates"],b)?;
+        let mut protected=acquisition_state_pins(&state["acquisitionProtectedStates"],b)?;
+        let mut changed=false;
+        let resident=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
+        let workspace=b.limits.memory_bytes.checked_sub(resident).ok_or("E_RESOURCE_EXHAUSTED: current and protected acquisition states")?.min(b.limits.memory_bytes/2);
+        for pin in requested{
+            if protected.contains(&pin){continue;}
+            let historical=b.with_memory_cap(workspace,|b|self.load_pin(&pin,operative::field(state,"owner")?,trust,b))?;
+            if ["schema","owner","id","baseline","requestDigest","planDigest","scope"].into_iter().any(|key|historical[key]!=state[key])||
+                historical["acquisitionCheckpoint"].as_object().is_none(){
+                return Err("E_PERMISSION: a protected baseline must be an authenticated numerical state of this exact work".into());
+            }
+            // A missing generation cannot be represented as retained merely
+            // because its old signature and tensor descriptors still exist.
+            acquisition_storage::verify_retained_checkpoint(&self.root,&historical["acquisitionCheckpoint"],b)?;
+            protected.insert(pin);changed=true;
+        }
+        if changed{state["acquisitionProtectedStates"]=json!(protected);}
+        Ok(changed)
+    }
     /// An explicitly granted host retention policy may retire old numerical
     /// checkpoint payloads, not signed state envelopes or accepted revisions.
     /// No implicit history deletion: absent policy preserves all generations.
     /// Called only under the existing exclusive Work lock after CURRENT was
     /// independently verified. Prove the complete live set before deleting
     /// any canonical span. Always preserve CURRENT and at least one previous
-    /// numerical generation, including equal-sequence signed snapshots.
-    fn verify_acquisition_history(&self,current:&Value,configuration:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<VerifiedHistory<'_>>> {
+    /// numerical generation, including equal-sequence signed snapshots and
+    /// explicitly retained qualification/regression state pins.
+    pub(super) fn verify_acquisition_history(&self,current:&Value,configuration:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<VerifiedHistory<'_>>> {
         let Some(policy)=configuration.get("acquisitionRollbackGenerations")else{return Ok(None)};
+        if !self.exclusive{return Err("E_PERMISSION: numerical retention requires the exclusive work lock".into());}
         if current["acquisitionRollbackGenerations"]!=*policy{return Err("E_PERMISSION: numerical history policy must match signed cycle creation".into());}
-        let generations=usize::try_from(policy.as_u64().filter(|n|(2..=16).contains(n)).ok_or("E_RESOURCE: explicit numerical rollback generation count 2..16")?)?;
+        let generations=usize::try_from(policy.as_u64().filter(|n|*n>=2).ok_or("E_RESOURCE: explicit retention of at least two numerical generations")?)?;
         if !current["acquisitionCheckpoint"].is_object(){return Ok(None);}
         let owner=operative::field(current,"owner")?;let sequence=current["sequence"].as_u64().ok_or("E_INTEGRITY: signed learning sequence")?;
         let mut protected=BTreeSet::<String>::new();
-        let mut history=BTreeMap::<u64,BTreeSet<String>>::new();let mut scanned=0u64;let mut index_bytes=0u64;
+        let wanted=acquisition_state_pins(&current["acquisitionProtectedStates"],b)?;let mut found=BTreeSet::new();
+        let mut history=BTreeMap::<String,(u64,BTreeSet<String>)>::new();let mut scanned=0u64;let mut index_bytes=0u64;
         let index_limit=b.limits.memory_bytes/8;
         let current_extent=crate::native_program::value_bytes(current,b.limits.memory_bytes,0)?;
         let resident=current_extent.checked_add(index_limit).ok_or("E_LIMIT: historical state and reference index")?;
@@ -298,11 +342,15 @@ impl Work{
                 operative::transactions::read_pinned_json_bounded(&entry.path(),self.maximum,"learning-cycle-envelope",pin,b))?;
             let body=&envelope["body"];
             if body["owner"]!=owner||body["id"]!=current["id"]||
-                body["requestDigest"]!=current["requestDigest"]||body["planDigest"]!=current["planDigest"]{
+                ["schema","baseline","scope","requestDigest","planDigest","acquisitionRollbackGenerations"].into_iter().any(|key|body[key]!=current[key]){
                 return Err("E_INTEGRITY: history changed; no numerical spans may be retired".into());
             }
             verify_work_body(trust,owner,&envelope,resident,b)?;
             let old_sequence=body["sequence"].as_u64().ok_or("E_INTEGRITY: historical sequence")?;
+            if wanted.contains(pin){
+                collect(&self.root,body,&mut protected,&mut index_bytes,index_limit,b,0)?;
+                found.insert(pin.to_owned());
+            }
             // Any other candidate, materialization, evidence or authority
             // reference is preserved even in an older signed envelope.
             for (field,v) in body.as_object().ok_or("E_INTEGRITY: historical body")?{
@@ -315,16 +363,25 @@ impl Work{
                 // update. Preserve it; it cannot replace a committed generation.
                 collect(&self.root,cp,&mut protected,&mut index_bytes,index_limit,b,0)?;continue;
             }
-            let oldest=history.keys().next().copied();
+            // Pause, capture and requirements envelopes can all name the
+            // same optimizer generation. Count distinct complete checkpoint
+            // content, not envelope sequences, to preserve a real rollback.
+            let generation=operative::digest_metered("native-acquisition-retention-generation",cp,&mut |work|b.charge(work,0))?;
+            if let Some((latest,_))=history.get_mut(&generation){*latest=(*latest).max(old_sequence);continue;}
+            let oldest=history.values().map(|(sequence,_)|*sequence).min();
             if history.len()>=generations&&oldest.is_some_and(|n|old_sequence<n){continue;}
-            collect(&self.root,cp,history.entry(old_sequence).or_default(),&mut index_bytes,index_limit,b,0)?;
+            index_bytes=index_bytes.checked_add(512).filter(|n|*n<=index_limit).ok_or("E_RESOURCE_EXHAUSTED: retained numerical generation index")?;
+            let mut references=BTreeSet::new();
+            collect(&self.root,cp,&mut references,&mut index_bytes,index_limit,b,0)?;
+            history.insert(generation,(old_sequence,references));
             if history.len()>generations{
-                let key=*history.keys().next().ok_or("E_INVARIANT: rollback generation index")?;
-                let retired=history.remove(&key).ok_or("E_INVARIANT: rollback generation")?;
-                index_bytes=index_bytes.checked_sub((retired.len()as u64)*256).ok_or("E_INVARIANT: rollback reference accounting")?;
+                let key=history.iter().min_by_key(|(_,entry)|entry.0).map(|(key,_)|key.clone()).ok_or("E_INVARIANT: rollback generation index")?;
+                let (_,retired)=history.remove(&key).ok_or("E_INVARIANT: rollback generation")?;
+                index_bytes=index_bytes.checked_sub((retired.len()as u64)*256+512).ok_or("E_INVARIANT: rollback reference accounting")?;
             }
         }
-        for references in history.values(){
+        if found!=wanted{return Err("E_UNAVAILABLE: a protected qualification or regression checkpoint envelope is missing".into());}
+        for (_,references) in history.values(){
             for sha in references{b.branch()?;if !protected.contains(sha){
                 index_bytes=index_bytes.checked_add(256).filter(|n|*n<=index_limit).ok_or("E_RESOURCE_EXHAUSTED: merged rollback index")?;
                 protected.insert(sha.clone());
@@ -892,6 +949,11 @@ impl NativeSession{
         if matches!(operation,"advance"|"rollback-acquisition")&&state["initialExperiment"].is_object()&&
             state["initialExperiment"]!=configuration["initialMatchedExperiment"]{
             return Err("E_PERMISSION: this initial experiment's exact owner-bounded grant changed".into());
+        }
+        if operation=="advance"&&work.protect_acquisition_states(&mut state,&configuration,&self.trust,b)?{
+            // A crash cannot forget a newly protected qualification baseline
+            // after the subsequent numerical sweep has begun.
+            work.save(&mut state,&key,&configuration,b)?;
         }
         if operation=="rollback-acquisition"{
             if state["initialExperiment"].is_object(){

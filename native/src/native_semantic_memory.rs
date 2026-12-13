@@ -87,7 +87,11 @@ fn truth(atom:&Value,facts:&[Fact],tier:u8)->Value{
         "supports":positive,"opposes":negative})
 }
 fn snapshot_payload(state:&Value)->Value{
-    json!({"schema":SCHEMA,"signatures":state["signatures"],"facts":state["facts"],"rules":state["rules"],"parent":state["parent"]})
+    let mut payload=json!({"schema":SCHEMA,"signatures":state["signatures"],"facts":state["facts"],"rules":state["rules"],"parent":state["parent"]});
+    // Historical snapshots retain their exact prior digest. Explicitly
+    // revised contexts remember source-specific retractions across reopen.
+    if let Some(retractions)=state.get("retractions"){payload["retractions"]=retractions.clone();}
+    payload
 }
 fn source_record(record:&Value,b:&mut Budget<'_>)->Result<()> {
     text(record,"id")?;
@@ -147,6 +151,20 @@ pub(crate) fn reason(state:&Value,request:&Value,b:&mut Budget<'_>)->Result<Valu
     }else if !request["signatures"].is_null(){return Err("E_TYPE: semantic signature map".into());}
     let mut invalidated=mutate(next["facts"].as_array_mut().ok_or("E_TYPE: retained semantic facts")?,&request["addFacts"],&request["removeFacts"],b)?;
     invalidated.extend(mutate(next["rules"].as_array_mut().ok_or("E_TYPE: retained semantic rules")?,&request["addRules"],&request["removeRules"],b)?);
+    let mut retractions=BTreeSet::<String>::new();
+    if let Some(previous)=next.get("retractions"){
+        for id in previous.as_array().ok_or("E_TYPE: retained semantic source retractions")?{
+            let id=id.as_str().filter(|s|!s.is_empty()).ok_or("E_TYPE: exact retracted semantic source identity")?;
+            if !retractions.insert(id.to_owned()){return Err("E_CONFLICT: repeated retained semantic retraction".into());}
+        }
+    }
+    retractions.extend(invalidated.iter().cloned());
+    for key in ["addFacts","addRules"]{for row in request[key].as_array().into_iter().flatten(){
+        // Only an explicit caller mutation can restore an exact retracted
+        // source. Merely reopening a retained Knowledge handle cannot.
+        retractions.remove(text(row,"id")?);
+    }}
+    if next.get("retractions").is_some()||!retractions.is_empty(){next["retractions"]=json!(retractions);}
     let signatures=next["signatures"].as_object().ok_or("E_TYPE: semantic signatures")?;
     for(name,types)in signatures{
         if name.is_empty()||types.as_array().is_none_or(|rows|rows.iter().any(|kind|kind.as_str().is_none_or(str::is_empty))){return Err("E_TYPE: retained semantic signature declaration".into());}
@@ -302,11 +320,29 @@ pub(crate) fn observe(memory:&Value,request:&Value,b:&mut Budget<'_>)->Result<Va
 pub(crate) fn compose(sources:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut held=0;account(sources,&mut held,b)?;
     let sources=sources.as_array().ok_or("E_TYPE: pinned semantic source memories")?;
-    let mut signatures=Map::new();let mut facts=Vec::new();let mut rules=Vec::new();let mut pins=Vec::new();
+    if !request.is_object()||["addFacts","addRules","removeFacts","removeRules","signatures","baseRevision"].iter().any(|key|request.get(*key).is_some()){
+        return Err("E_SCOPE: semantic composition cannot silently mutate a contributing source".into());
+    }
+    // A retained working context has a content revision, not an invented
+    // signed-file identity. Preserve its records and ordinary parent chain.
+    // Reopening the same source adds no duplicate premises or revision churn.
+    let context=request.get("context").unwrap_or(&Value::Null);account(context,&mut held,b)?;
+    if !context.is_null()&&(context["schema"]!=SCHEMA||context["revision"]!=operative::digest("semantic-memory-revision/1",&snapshot_payload(context))?){
+        return Err("E_INTEGRITY: retained semantic composition context changed".into());
+    }
+    let mut signatures=if context.is_null(){Map::new()}else{context["signatures"].as_object().ok_or("E_TYPE: retained semantic context signatures")?.clone()};
+    let mut existing=BTreeMap::new();
+    if !context.is_null(){for key in ["facts","rules"]{for row in rows(context,key)?{
+        if existing.insert(text(row,"id")?,row).is_some(){return Err("E_CONFLICT: repeated retained semantic context identity".into());}
+    }}}
+    let retracted=context["retractions"].as_array().into_iter().flatten().map(|id|
+        id.as_str().ok_or("E_TYPE: retained semantic retraction identity")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+    let mut facts=Vec::new();let mut rules=Vec::new();let mut pins=Vec::new();let mut withheld=Vec::new();
     let mut seen=BTreeSet::new();
     for source in sources{
         b.branch()?;let pin=&source["pin"];let namespace=text(pin,"namespace")?;let revision=text(pin,"revision")?;
-        if revision.len()!=64||!revision.bytes().all(|c|c.is_ascii_hexdigit())||!seen.insert((namespace,revision)){
+        let locator=operative::digest("semantic-source-locator/1",&json!({"object":pin["object"],"pointer":pin["pointer"]}))?;
+        if revision.len()!=64||!revision.bytes().all(|c|c.is_ascii_hexdigit())||!seen.insert((namespace,revision,locator.clone())){
             return Err("E_EVIDENCE: exact unique semantic source revision required".into());
         }
         let memory=&source["memory"];
@@ -320,20 +356,29 @@ pub(crate) fn compose(sources:&Value,request:&Value,b:&mut Budget<'_>)->Result<V
         for(key,destination)in [("facts",&mut facts),("rules",&mut rules)]{
             for record in rows(memory,key)?{
                 source_record(record,b)?;let mut record=record.clone();
-                record["id"]=json!(format!("{namespace}@{revision}:{}",text(&record,"id")?));
+                let prefix=if pin.get("object").is_some()||pin.get("pointer").is_some(){format!("{namespace}@{revision}/{locator}")}else{format!("{namespace}@{revision}")};
+                record["id"]=json!(format!("{prefix}:{}",text(&record,"id")?));
+                if retracted.contains(text(&record,"id")?){withheld.push(record["id"].clone());continue;}
                 record["sources"].as_array_mut().ok_or("E_TYPE: composed source provenance")?.push(json!({"pin":pin,"memoryRevision":memory["revision"]}).to_string().into());
+                if let Some(prior)=existing.get(text(&record,"id")?){
+                    if **prior!=record{return Err("E_INTEGRITY: retained source identity changed its exact attributed semantic record".into());}
+                    continue;
+                }
                 account(&record,&mut held,b)?;destination.push(record);
             }
         }
         pins.push(json!({"pin":pin,"memoryRevision":memory["revision"]}));
     }
     let mut operation=request.clone();
-    if !operation.is_object()||["addFacts","addRules","removeFacts","removeRules","signatures","baseRevision"].iter().any(|key|operation.get(*key).is_some()){
-        return Err("E_SCOPE: semantic composition cannot silently mutate a contributing source".into());
+    operation.as_object_mut().unwrap().remove("context");
+    let signatures=Value::Object(signatures);
+    if context.is_null()||!facts.is_empty()||!rules.is_empty()||context["signatures"]!=signatures{
+        operation["signatures"]=signatures;operation["addFacts"]=json!(facts);operation["addRules"]=json!(rules);
+        if !context.is_null(){operation["baseRevision"]=context["revision"].clone();}
     }
-    operation["signatures"]=Value::Object(signatures);operation["addFacts"]=json!(facts);operation["addRules"]=json!(rules);
     let available=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: composed memories and reasoning frontier")?;
-    let mut result=b.with_memory_cap(available,|b|reason(&Value::Null,&operation,b))?;result["sourcePins"]=json!(pins);Ok(result)
+    let mut result=b.with_memory_cap(available,|b|reason(context,&operation,b))?;result["sourcePins"]=json!(pins);
+    result["contextRevision"]=context["revision"].clone();result["withheldRetractedSourceRecords"]=json!(withheld);Ok(result)
 }
 
 /// Source-authored typed observations in retained original text can seed

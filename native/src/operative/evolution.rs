@@ -203,11 +203,13 @@ pub fn admit_bounded(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_wei
             // Both the upper preservation/gain bound and the lower regression
             // classification are reported. Share the frozen error allowance
             // across the two tails rather than claiming two bounds at one tail's cost.
-            let radius=range*((-(alpha/2.0).ln())/(2.0*means.len() as f64)).sqrt();
+            let tail_alpha=alpha/2.0;
+            if tail_alpha<=0.0{return Err("E_EVALUATION: two-tail confidence allowance exhausted".into());}
+            let radius=range*((-tail_alpha.ln())/(2.0*means.len() as f64)).sqrt();
             let upper=mean+radius;let lower=mean-radius;
             let passes=upper<=m.allowed_degradation&&m.required_gain.is_none_or(|gain|upper<=-gain);
             summaries.push(json!({"metric":m.id,"stratum":stratum,"groups":means.len(),"pairedMean":mean,
-                "lowerBound":lower,"upperBound":upper,"alpha":alpha,"tailAlpha":alpha/2.0,"pass":passes}));
+                "lowerBound":lower,"upperBound":upper,"alpha":alpha,"tailAlpha":tail_alpha,"pass":passes}));
             if !passes{
                 let reason=if lower>m.allowed_degradation{"measured_regression"}
                     else if upper>m.allowed_degradation{"uncertain_protection"}

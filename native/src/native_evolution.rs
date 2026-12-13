@@ -34,6 +34,8 @@ struct Allocation{
     competence_profile:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     exposure_digest:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    observation_digest:Option<String>,
 }
 
 // The signed evaluator record, not just the editable owner's work journal,
@@ -339,7 +341,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     operative::field(&q["independentGroups"],id)?.to_owned()))).collect::<Result<BTreeMap<_,_>>>()?;
                 let(trial,weight)=state.sealed.allocate(&policy.id,&id,keys)?;
                 let allocation=Allocation{id:id.clone(),release:policy.id.clone(),trial,weight,policy,policy_digest,partition_digest:operative::digest("evidence-partition",&partition_value)?,
-                    namespace,candidate,baseline,scope,independent_groups,evidence_ids,evidence_groups,initial_comparison,competence,competence_profile:None,exposure_digest:None,
+                    namespace,candidate,baseline,scope,independent_groups,evidence_ids,evidence_groups,initial_comparison,competence,competence_profile:None,exposure_digest:None,observation_digest:None,
                     state:"allocated".into(),batch_digest:None,review_digest:None};
                 let receipt=authority.envelope("sealed-allocation",&serde_json::to_value(&allocation)?)?;
                 state.allocations.insert(id,allocation);authority.store(&mut state,parent,budget)?;
@@ -397,7 +399,11 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     }
                 }
                 let batch_digest=operative::digest("evaluation-batch",&body)?;
+                let observation_digest=if observation.is_some(){Some(operative::digest("competence-observation",&q["competenceObservation"])?)}else{None};
                 if allocation.batch_digest.as_ref().is_some_and(|digest|digest!=&batch_digest){return Err("E_EVALUATION: consumed allocation cannot accept another adaptive trial".into());}
+                if allocation.observation_digest.as_ref().is_some_and(|digest|Some(digest)!=observation_digest.as_ref()){
+                    return Err("E_EVALUATION: consumed dependency combinations cannot be replaced by an adaptive observation".into());
+                }
                 if let Some(review)=&allocation.review_digest{return Ok(json!({"review":authority.retained_envelope(review,"independent-review",budget)?,"reviewDigest":review,"published":false}));}
                 if allocation.initial_comparison.is_some(){
                     // A fresh signature must not attest replacements made
@@ -412,6 +418,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                     // this signed batch, but never inspect a second candidate.
                     if allocation.state=="allocated"{state.sealed.retire(&allocation.id)?;}
                     allocation.state="consumed".into();allocation.batch_digest=Some(batch_digest.clone());
+                    allocation.observation_digest=observation_digest;
                     authority.record("private-evaluation-batch",&serde_json::to_value(&batch)?,budget)?;
                     state.allocations.insert(allocation.id.clone(),allocation.clone());Some(authority.store(&mut state,parent,budget)?)
                 }else{parent};
@@ -419,6 +426,9 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
                 let mut decision=evolution::admit_bounded(&allocation.policy,&batch,allocation.weight,&allocation.scope,budget,|_|Ok(()))?;
                 if observation.as_ref().is_some_and(|value|value["resourceSuitable"]!=true){
                     decision["status"]=json!("retain_previous_revision");decision["disposition"]=json!("resource_unsuitable");
+                }
+                if observation.as_ref().is_some_and(|value|value["experimentComplete"]!=true){
+                    decision["status"]=json!("retain_previous_revision");decision["disposition"]=json!("inconclusive_incomplete_dependency_experiment");
                 }
                 let mut review=json!({"namespace":allocation.namespace,"candidate":allocation.candidate,"baseline":allocation.baseline,
                     "scope":allocation.scope,"policyDigest":allocation.policy_digest,"partitionDigest":allocation.partition_digest,

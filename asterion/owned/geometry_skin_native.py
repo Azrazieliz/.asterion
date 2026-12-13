@@ -76,6 +76,26 @@ def skin_schema(base,policy,limits):
     out=deepcopy(base)
     out["properties"]["rigConstruction"]=object_schema({"components":sequence(component,limits["components"]),
         "jointAnchors":sequence(anchor,limits["joints"]),"poses":sequence(pose,p["maximumPoses"],1)})
+    # Optional coupled construction uses the same native fit/verify exports.
+    # Its relationships belong to this character and metric frame, not to a
+    # human anatomical template. Actual observed anchors are always fixed.
+    rest_common={"id":label,"minimum":scalar,"maximum":scalar,"tolerance":{**scalar,"exclusiveMinimum":0}}
+    def relationship(kind,count,extra=None):
+        return object_schema({**rest_common,"kind":{"const":kind},"joints":sequence(joint,count,count),**(extra or {})})
+    distance=relationship("distance",2,{"minimum":{**scalar,"minimum":0},"maximum":{**scalar,"minimum":0}})
+    proportion=relationship("proportion",4,{"minimum":{**scalar,"minimum":0},"maximum":{**scalar,"minimum":0}})
+    angle=relationship("angle",3,{"minimum":{**scalar,"minimum":0,"maximum":math.pi},
+        "maximum":{**scalar,"minimum":0,"maximum":math.pi}})
+    plane=object_schema({**rest_common,"kind":{"const":"weighted-plane"},"joints":sequence(joint,limits["joints"],1),
+        "weights":sequence({**scalar,"exclusiveMinimum":0},limits["joints"],1),"normal":vec(3),"offsetMetres":scalar})
+    rest=object_schema({"schema":{"const":"asterion.character-rest-constraints/1"},"frame":label,"lengthUnit":{"const":"m"},
+        "movableJoints":sequence(object_schema({"joint":joint,"mobility":{**scalar,"exclusiveMinimum":0,"maximum":1},
+            "maximumDisplacementMetres":{**scalar,"exclusiveMinimum":0}}),limits["joints"]),
+        "constraints":sequence({"oneOf":[distance,proportion,angle,plane]},p["maximumPairChecks"],1),
+        "maximumSweeps":{"type":"integer","minimum":1,"maximum":p["maximumIterations"],"maxDigits":20},
+        "maximumBacktracks":{"type":"integer","minimum":1,"maximum":p["maximumIterations"],"maxDigits":20},
+        "maximumReconstructionResidualMetres":{**scalar,"exclusiveMinimum":0}})
+    out["properties"]["rigConstruction"]["properties"]["restConstraints"]=rest
     out["required"]=sorted([*out["required"],"rigConstruction"])
     return out
 
@@ -88,11 +108,19 @@ def skin_functions(policy,limits):
     """
     schema=skin_schema({"properties":{},"required":[]},policy,limits)["properties"]["rigConstruction"]
     component=schema["properties"]["components"]["items"]
+    rest=schema["properties"]["restConstraints"]
     poses=schema["properties"]["poses"]
     pose=poses["items"]
     pose_schema=merge(const(poses),record(items=merge(const(pose),record(properties=merge(
         const(pose["properties"]),record(joints=merge(const(pose["properties"]["joints"]),
             record(minItems=var("joint_count"),maxItems=var("joint_count")))))))))
+    rest_schema=merge(
+        const(rest),
+        record(properties=merge(
+            const(rest["properties"]),
+            record(frame=record(const=get(var("asset"),"/frame",None))),
+        )),
+    )
     # This schema is derived from the actual post-reconstruction mesh. Decoder
     # proposals from an earlier vertex count cannot become skin incidence.
     dynamic=function(["asset"],bind([
@@ -106,7 +134,7 @@ def skin_functions(policy,limits):
             merge(const(component),record(properties=merge(const(component["properties"]),record(component=record(const=get(var("part"),"/id")),mode=record(const=const("rigid-independent")),
                 support=const({"type":"array","items":{"type":"null"},"maxItems":0}),seeds=const({"type":"array","items":{"type":"null"},"maxItems":0}))))),
         ]})))),
-    ],merge(const(schema),record(properties=merge(const(schema["properties"]),record(poses=pose_schema,components=record(type=const("array"),
+    ],merge(const(schema),record(properties=merge(const(schema["properties"]),record(poses=pose_schema,restConstraints=rest_schema,components=record(type=const("array"),
         minItems=length(var("components")),maxItems=length(var("components")),items=record(oneOf=var("components")))))))))
     return {"skin.schema":dynamic,"skin.protect":function(["surface","rig"],merge(var("surface"),record(
         components=map_(get(var("surface"),"/components"),"component",bind([

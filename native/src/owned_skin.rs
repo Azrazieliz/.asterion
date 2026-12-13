@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::AtomicBool};
 #[path = "owned_skin_math.rs"] mod math;
 #[path = "owned_skin_hinge.rs"] mod hinge;
+#[path = "owned_skin_rest_constraints.rs"] mod rest_constraints;
 
 pub(crate) fn bind_radial_hinges(asset:&Value,requirements:&Value,surface:&Value,surface_policy:&Value,
     skin_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -125,6 +126,13 @@ fn inverse_affine(matrix:M4,p:&Policy)->Result<M4> {
 fn anchor_joints(asset:&mut Value,request:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut joints=array(&asset["joints"])?.clone();let anchors=array(&request["jointAnchors"])?;
     if joints.is_empty()||joints.len()>p.joints||anchors.len()>joints.len(){return Err("E_LIMIT: actual joint/anchor domain".into());}
+    let rest=request.get("restConstraints");
+    if rest.is_some_and(|constraints|asset["lengthUnit"]!="m"||constraints["frame"]!=asset["frame"]||
+        asset["frame"].as_str().is_none_or(str::is_empty)){
+        return Err("E_SCOPE: rest fitting requires the exact metric source frame".into())
+    }
+    let original=if rest.is_some(){Some(worlds(&joints,&joints,p,b,c)?.iter().map(|world|
+        [world[0][3],world[1][3],world[2][3]]).collect::<Vec<_>>())}else{None};
     let mut targets=BTreeMap::new();let components=array(&asset["components"])?;
     for anchor in anchors {b.charge(1,c)?;let joint=count(&anchor["joint"])?;if joint>=joints.len()||targets.contains_key(&joint){return Err("E_SCOPE: unique actual joint anchor".into());}
         let selected=components.iter().filter(|v|v["id"]==anchor["component"]).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: joint anchor source component".into());}
@@ -133,18 +141,41 @@ fn anchor_joints(asset:&mut Value,request:&Value,p:&Policy,b:&mut Budget,c:&Atom
         for sample in samples{b.charge(16,c)?;let vertex=count(&sample["vertex"])?;let weight=positive(&sample["weight"])?;
             if !seen.insert(vertex){return Err("E_SCOPE: duplicate semantic anchor sample".into());}
             point=add(point,scale(vector(vertices.get(vertex).ok_or("E_SCOPE: actual anchor vertex")?)?,weight));sum=finite(sum+weight)?;}
-        point=scale(point,1./sum);let low=vector::<3>(&anchor["minimum"])?;let high=vector::<3>(&anchor["maximum"])?;
+        point=scale(point,1./sum);for value in point{finite(value)?;}let low=vector::<3>(&anchor["minimum"])?;let high=vector::<3>(&anchor["maximum"])?;
         if (0..3).any(|axis|low[axis]>high[axis]||point[axis]<low[axis]||point[axis]>high[axis]){return Err("E_RIG: observed joint anchor violates its actual semantic envelope".into());}targets.insert(joint,point);
     }
+    let coupled=rest.zip(original.as_ref()).map(|(constraints,original)|
+        rest_constraints::fit(original,&targets,constraints,p,b,c)).transpose()?;
     let mut world=Vec::<M4>::new();
     for i in 0..joints.len(){b.charge(192,c)?;let parent=if joints[i]["parent"].is_null(){None}else{Some(count(&joints[i]["parent"])?)};
         if parent.is_some_and(|v|v>=i){return Err("E_RIG: actual topological joint hierarchy".into());}
-        if let Some(point)=targets.get(&i){let local=if let Some(parent)=parent{affine(inverse_affine(world[parent],p)?,*point)}else{*point};joints[i]["translation"]=json!(local);}
+        if let Some(point)=coupled.as_ref().map(|(positions,_)|&positions[i]).or_else(||targets.get(&i)){
+            let local=if let Some(parent)=parent{affine(inverse_affine(world[parent],p)?,*point)}else{*point};joints[i]["translation"]=json!(local);
+        }
         let local=trs(&joints[i],p)?;world.push(if let Some(parent)=parent{m4(world[parent],local)}else{local});
+    }
+    let mut hierarchy_residual=0f64;
+    if let Some((positions,_))=&coupled{
+        let tolerance=positive(&request["restConstraints"]["maximumReconstructionResidualMetres"])?;
+        for(point,matrix)in positions.iter().zip(&world){b.charge(32,c)?;
+            let actual=[matrix[0][3],matrix[1][3],matrix[2][3]];
+            let residual=finite(norm(sub(*point,actual)))?;hierarchy_residual=hierarchy_residual.max(residual);
+            if residual>tolerance{return Err("E_UNACCEPTED: reconstructed hierarchy moved a fitted or protected rest point".into())}
+        }
+        let initial=original.as_ref().ok_or("E_INVARIANT: rest fitting source positions")?;
+        for row in array(&request["restConstraints"]["movableJoints"])?{
+            b.charge(32,c)?;let i=count(&row["joint"])?;let matrix=&world[i];
+            let displacement=finite(norm(sub([matrix[0][3],matrix[1][3],matrix[2][3]],initial[i])))?;
+            if displacement>positive(&row["maximumDisplacementMetres"])?+tolerance{
+                return Err("E_UNACCEPTED: actual rebuilt joint exceeded its permitted rest movement".into())
+            }
+        }
     }
     let inverse=world.iter().map(|world|inverse_affine(*world,p)).collect::<Result<Vec<_>>>()?;
     asset["joints"]=json!(joints);asset["inverse_bind_matrices"]=json!(inverse);
-    Ok(json!({"kind":"actual-semantic-support-joint-fitting","anchors":anchors,"fittedJoints":targets.keys().copied().collect::<Vec<_>>(),"unobservedOrientationsInvented":false}))
+    Ok(json!({"kind":"actual-semantic-support-joint-fitting","anchors":anchors,"fittedJoints":targets.keys().copied().collect::<Vec<_>>(),
+        "coupledRestFitting":coupled.map(|(_,witness)|witness),"maximumHierarchyReconstructionResidualMetres":hierarchy_residual,
+        "unobservedOrientationsInvented":false}))
 }
 
 pub(crate) fn simplex(value:&[f64],allowed:&[usize],out:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()> {
@@ -527,12 +558,20 @@ pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Bu
         if !probes.is_empty()&&(fit||probes.len()<2||probes.len()>p.poses){
             return Err("E_SCOPE: bounded post-retopology compatibility checks only".into());
         }
-        if array(&output["joints"])?.is_empty(){if !array(&requirements["components"])?.is_empty()||!array(&requirements["jointAnchors"])?.is_empty()||!array(&requirements["poses"])?.is_empty()||!probes.is_empty(){return Err("E_RIG: rig obligations require actual joints".into());}
+        if array(&output["joints"])?.is_empty(){if !array(&requirements["components"])?.is_empty()||!array(&requirements["jointAnchors"])?.is_empty()||!array(&requirements["poses"])?.is_empty()||!probes.is_empty()||requirements.get("restConstraints").is_some(){return Err("E_RIG: rig obligations require actual joints".into());}
             return Ok(json!({"asset":output,"state":"not-applicable","reason":"independent-unrigged-asset","canonicalWrite":false}));}
-        let anchor=if fit&&!array(&requirements["jointAnchors"])?.is_empty(){anchor_joints(&mut output,requirements,&p,b,c)?}else{Value::Null};
+        let anchor=if fit&&(!array(&requirements["jointAnchors"])?.is_empty()||requirements.get("restConstraints").is_some()){
+            anchor_joints(&mut output,requirements,&p,b,c)?}else{Value::Null};
         let joints=array(&output["joints"])?.clone();if joints.len()>p.joints{return Err("E_LIMIT: actual native joint palette".into());}
         let mut joint_ids=BTreeSet::new();for joint in &joints{if !joint_ids.insert(joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_RIG: stable native joint identity")?){return Err("E_RIG: duplicate joint identity".into());}}
         let bind=worlds(&joints,&joints,&p,b,c)?;let inverses=array(&output["inverse_bind_matrices"])?;if inverses.len()!=joints.len(){return Err("E_RIG: complete actual inverse-bind matrices".into());}
+        let rest_observation=if let Some(constraints)=requirements.get("restConstraints"){
+            if output["lengthUnit"]!="m"||constraints["frame"]!=output["frame"]||output["frame"].as_str().is_none_or(str::is_empty){
+                return Err("E_SCOPE: retained rest constraints changed the actual metric frame".into())
+            }
+            let points=bind.iter().map(|world|[world[0][3],world[1][3],world[2][3]]).collect::<Vec<_>>();
+            rest_constraints::verify(&points,constraints,&p,b,c)?
+        }else{Value::Null};
         let inverses=inverses.iter().map(|v|read_matrix(v,&p)).collect::<Result<Vec<_>>>()?;
         for(world,inverse)in bind.iter().zip(&inverses){let composed=m4(*world,*inverse);let identity=identity4();if (0..4).any(|i|(0..4).any(|j|(composed[i][j]-identity[i][j]).abs()>p.matrix_tolerance)){return Err("E_RIG: rest hierarchy and inverse bind disagree".into());}}
         let rows=array(&requirements["components"])?;let mut reports=Vec::new();let mut meshes=Vec::new();let mut skin=Vec::new();let mut correctives=Vec::new();
@@ -609,7 +648,7 @@ pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Bu
             }
             if !moved{return Err("E_UNIDENTIFIED: sampled angles did not resolve actual skin travel".into());}
         }
-        let witness=json!({"anchors":anchor,"components":reports,"poses":pose_reports,"generatedPoseChecks":stress_reports,
+        let witness=json!({"anchors":anchor,"restConstraints":rest_observation,"components":reports,"poses":pose_reports,"generatedPoseChecks":stress_reports,
             "motionProbeChecks":probe_reports,"independentEmpiricalAcceptance":"pending","acquisitionPerformed":fit});
         let status=if pose_reports.is_empty(){"generated-rig-stress-only"}else{"native-rig-predicates-satisfied"};
         output["rigAcquisition"]=witness.clone();Ok(json!({"asset":output,"state":status,"witness":witness,"canonicalWrite":false}))

@@ -119,7 +119,13 @@ fn authority_scope(configuration:&Value)->Result<String>{
     // Scope still binds every source pin, right, limit, destination and purpose;
     // live authorization is checked anew on every actual source access.
     let mut scope=configuration.clone();
-    if let Some(fields)=scope.as_object_mut(){fields.remove("nexusRuntimeSources");}
+    if let Some(fields)=scope.as_object_mut(){
+        fields.remove("nexusRuntimeSources");
+        // Checkpoint protection is append-only signed state. A later host
+        // may narrow retirement by adding a baseline without changing source
+        // authority, and omitting a pin never removes earlier protection.
+        fields.remove("acquisitionProtectedStates");
+    }
     fn identity(value:&mut Value){if let Some(fields)=value.as_object_mut(){fields.retain(|name,_|matches!(name.as_str(),"namespace"|"revision"|"object"));}}
     if let Some(capabilities)=scope["resourceCapabilities"].as_object_mut(){for value in capabilities.values_mut(){identity(value);}}
     if let Some(corpora)=scope["corpora"].as_object_mut(){for value in corpora.values_mut(){identity(&mut value["resource"]);}}
@@ -1400,8 +1406,15 @@ impl NativeSession{
             if let Some(current)=current{if current["requestDigest"]!=digest{return Err("E_CONFLICT: acquisition job identity already binds another actual objective".into());}return summary(&current,b);}
             json!({"schema":"asterion.native-corpus-acquisition/1","id":job,"owner":self.source.namespace(),"baseline":self.source.revision(),
                 "scope":scope,"request":request,"requestDigest":digest,"phase":"proposal","paused":false,"sequence":0,
-                "inputNamespace":NamespaceId::mint()?.to_string(),"acquisitionCheckpoint":null,"canonicalWrite":false})
+                "inputNamespace":NamespaceId::mint()?.to_string(),"acquisitionCheckpoint":null,"canonicalWrite":false,
+                "acquisitionRollbackGenerations":configuration["acquisitionRollbackGenerations"]})
         }else{current.ok_or("E_UNAVAILABLE: actual acquisition work")?};
+        if state["acquisitionRollbackGenerations"]!=configuration["acquisitionRollbackGenerations"]{
+            return Err("E_PERMISSION: numerical retention must match the signed corpus-job creation grant".into());
+        }
+        if operation=="advance"&&work.protect_acquisition_states(&mut state,&configuration,&self.trust,b)?{
+            work.save(&mut state,&key,&configuration,b)?;
+        }
         let held=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: signed native acquisition state retention")?;
         let _state=self.reserve_external(held)?;b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: acquisition state and actual working set")?;
         let status=acquisition_status(&state)?;
@@ -1565,6 +1578,11 @@ impl NativeSession{
             }
             "acquisition"=>{
                 let resource_start=scheduling::counters(b);
+                let history_cap=b.limits.memory_bytes/2;
+                let history=if configuration.get("acquisitionRollbackGenerations").is_some(){
+                    b.with_memory_cap(history_cap,|b|work.verify_acquisition_history(state,configuration,&self.trust,b))?
+                }else{None};
+                let history_memory=if history.is_some(){Some(self.reserve_external(history_cap/8)?)}else{None};
                 let(operation,enrollment)=self.corpus_enrollment(&profile,operative::field(request,"acquisitionOperation")?,b)?;
                 let architecture_operation=operative::field(request,"architectureOperation")?;
                 if enrollment["architectureProviders"][derivative].as_array().is_none_or(|rows|!rows.iter().any(|name|name==architecture_operation)){
@@ -1623,7 +1641,8 @@ impl NativeSession{
                 held=held.checked_add(crate::native_program::value_bytes(&checked.program,b.limits.memory_bytes,0)?).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: complete owned acquisition context")?;
                 for graph in checked.graphs.values(){held=held.checked_add(crate::native_program::value_bytes(graph,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: complete owned graph context")?;}
                 let _context=self.reserve_external(held.checked_mul(2).ok_or("E_LIMIT: actual acquisition context residency")?)?;
-                let storage=Arc::new(acquisition_storage::Storage::open(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),b)?);
+                let storage=Arc::new(acquisition_storage::Storage::open_with_retention(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),history,b)?);
+                drop(history_memory);
                 let metadata=b.limits.memory_bytes/16;let _storage=self.reserve_external(metadata)?;storage.admit_metadata(metadata)?;
                 let context=Arc::new(AcquisitionContext{enrollment:operative::digest("native-acquisition-enrollment",&enrollment)?,program:checked.program,graphs:checked.graphs,
                     recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows},slice});
@@ -1654,7 +1673,9 @@ impl NativeSession{
                 let coverage=scheduling::coverage(&context.recipe,&outcome["result"]["checkpoint"],&context.batch.counts,b)?;
                 let observation=scheduling::observation(&context.slice,&outcome["result"],resource_start,b)?;
                 state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"sampleCursors":outcome["result"]["checkpoint"]["cursors"],"last":outcome["result"]["last"],"dispatch":outcome["result"]["dispatch"],"receipt":outcome["receipt"],
-                    "admittedSlice":context.slice.receipt(),"resourceObservation":observation,"coverage":coverage,"consumedEvidence":state["consumedCorpus"]});
+                    "admittedSlice":context.slice.receipt(),"resourceObservation":observation,"coverage":coverage,"consumedEvidence":state["consumedCorpus"],
+                    "numericalRollbackGenerations":configuration["acquisitionRollbackGenerations"],"protectedNumericalStates":state["acquisitionProtectedStates"],
+                    "retiredPayloadPolicy":if configuration.get("acquisitionRollbackGenerations").is_some(){"explicit-host-retention; signed envelopes and protected baselines preserved"}else{"preserve-all-generations"}});
                 state["corpora"]=json!(banks);
                 state["preparedObservationCache"]=prepared_index;
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}

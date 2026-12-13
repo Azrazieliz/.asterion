@@ -73,6 +73,7 @@ impl NativeSession {
         let mut out=json!({"parameters":{},"parameter_acquisition":{}});
         let mut seen:BTreeMap<String,Value>=BTreeMap::new();
         let mut blueprint:Option<Value>=None;
+        let mut blueprint_presence:Option<bool>=None;
         let mut heads=0;
         let ceiling=b.limits.memory_bytes/5;
         for (name,export) in &manifest.exports {
@@ -92,7 +93,13 @@ impl NativeSession {
                 if heads==0 {out[dst]=payload[src].clone()}
                 else if out[dst]!=payload[src]{return Err("E_INTEGRITY: mixed parameter origins".into())}
             }
-            if let Some(id)=payload["learningBlueprint"].as_str(){
+            let blueprint_id=payload.get("learningBlueprint").map(|value|value.as_str().filter(|id|!id.is_empty())
+                .ok_or("E_INTEGRITY: exact embedded blueprint reference")).transpose()?;
+            if blueprint_presence.is_some_and(|present|present!=blueprint_id.is_some()){
+                return Err("E_INTEGRITY: mixed recoverable and legacy learned heads".into())
+            }
+            blueprint_presence=Some(blueprint_id.is_some());
+            if let Some(id)=blueprint_id{
                 let record=self.source.record("objects",id,b)?.ok_or("E_INTEGRITY: missing embedded learning blueprint")?;
                 let body=&record["payload"];
                 if record["type"]!="owned:learning-blueprint"||body["schema"]!="asterion.embedded-learning-blueprint/1"||
@@ -209,12 +216,17 @@ impl NativeSession {
         operative::durable::sync_directory(&work.root)?;
         if let Some(plan)=&blueprint{
             let mapping=plan["proposal"]["architecture"]["source"]["parameterNames"].as_object().ok_or("E_INTEGRITY: recovery blueprint parameter map")?;
+            let catalog=plan["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: recovered blueprint")?;
             if mapping.len()!=descriptors.len()||mapping.iter().any(|(wire,name)|
-                name.as_str().is_none_or(|name|wire!=&format!("parameter/{name}")||!descriptors.contains_key(name))){
+                name.as_str().is_none_or(|name|wire!=&format!("parameter/{name}")||!descriptors.contains_key(name)))||
+                catalog.len()!=mapping.len()||catalog.keys().any(|wire|!mapping.contains_key(wire))||
+                plan["proposal"]["architecture"]["profile"]!=profile{
                 return Err("E_INTEGRITY: package blueprint does not cover its recovered parameter set".into())
             }
-            for (wire,desc) in plan["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: recovered blueprint")?{
-                if desc["shape"]!=parameters[wire]["tensor"]["shape"]{return Err("E_INTEGRITY: recovered architecture tensor shape".into())}
+            for (wire,desc) in catalog{
+                if desc["shape"]!=parameters[wire]["tensor"]["shape"]||desc["dtype"]!="f32le"{
+                    return Err("E_INTEGRITY: recovered architecture tensor shape or representation".into())
+                }
             }
         }
         Ok(json!({"schema":"asterion.embedded-learning-recovery/1","job":grant.job,"profile":profile,

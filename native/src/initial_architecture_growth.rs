@@ -6,6 +6,16 @@ use super::*;
 pub(super) const PLAN: &str = "asterion.native-component-expansion-plan/1";
 pub(super) const RECORD: &str = "asterion.native-component-expansion/1";
 
+/// Production profile records carry feature meanings as well as dimensions
+/// (for example class order, phoneme symbols, physical frames and codec
+/// integration). Fresh examples may change; those meanings cannot silently
+/// change underneath an exact inherited computational representation.
+pub(super) fn same_profile_contracts(before:&Value,after:&Value)->bool{
+    let (Some(before),Some(after))=(before.as_object(),after.as_object())else{return false;};
+    before.keys().chain(after.keys()).filter(|key|key.ends_with("Profile"))
+        .all(|key|before.get(key)==after.get(key))
+}
+
 fn name(value:&Value,key:&str)->Result<String>{
     let value=operative::field(value,key)?;
     if value.is_empty()||value.len()>128||!value.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-')){
@@ -207,6 +217,9 @@ pub(super) fn transition(source:&Value,request:&Value,b:&mut Budget<'_>)->Result
     }
     if before["source"]["ownedAssets"]["tokenizer"]!=after["source"]["ownedAssets"]["tokenizer"]{
         return Err("E_INCOMPATIBLE: acquired token identities cannot change during exact expansion".into())
+    }
+    if !same_profile_contracts(&before["source"],&after["source"]){
+        return Err("E_INCOMPATIBLE: neutral component expansion must preserve the acquired production profile contracts".into())
     }
     let mut rebuilt=rebuilt["architecture"].clone();rebuilt["source"]=after["source"].clone();
     if rebuilt!=*after{return Err("E_INCOMPATIBLE: successor differs from independently reconstructed neutral expansion".into())}

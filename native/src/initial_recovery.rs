@@ -77,7 +77,9 @@ pub(super) fn prepare(raw:&[u8],request:&Value,checked:&owned_graph::Checked,sig
     }
     let old=&receipt["proposal"]["architecture"];let now=&request["proposal"]["architecture"];
     let representation=!old.is_null()&&fresh.is_empty()&&["profile","programs","boundaries","parameters"].iter().all(|key|old[*key]==now[*key])&&
-        old["source"]["ownedArchitecture"]==now["source"]["ownedArchitecture"]&&old["source"]["ownedAssets"]["tokenizer"]==now["source"]["ownedAssets"]["tokenizer"];
+        ["ownedArchitecture","parameterNames","nativeEvolution"].iter().all(|key|old["source"][*key]==now["source"][*key])&&
+        architecture_growth::same_profile_contracts(&old["source"],&now["source"])&&
+        old["source"]["ownedAssets"]["tokenizer"]==now["source"]["ownedAssets"]["tokenizer"];
     let base=json!({"schema":SCHEMA,"receiptSha256":format!("{:x}",Sha256::digest(raw)),"signerSha256":signer,
         "sourceNamespace":receipt["sourceNamespace"],"sourceRevision":receipt["sourceRevision"],"modelRevision":receipt["modelRevision"],
         "sourceLineage":receipt["sourceLineage"],"sourceEvidence":receipt["sourceEvidence"],"sourceParameterAcquisition":receipt["sourceParameterAcquisition"],

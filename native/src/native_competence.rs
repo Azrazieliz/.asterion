@@ -165,7 +165,7 @@ pub(crate) fn observe(contract:&Contract, observation:&Observation, policy:&Rele
     let before=&observation.cells["previous/previous"];
     let after=&observation.cells["candidate/candidate"];
     if before.trials.is_empty(){return Err("E_EVIDENCE: completed-output observations required".into());}
-    let mut seen=BTreeSet::new();let mut resource_failures=Vec::new();
+    let mut seen=BTreeSet::new();let mut resource_failures=Vec::new();let mut experiment_failures=Vec::new();
     for (name,cell) in &observation.cells {
         let candidate=name.starts_with("candidate/");let new_dependencies=name.ends_with("/candidate");
         if cell.producer!=*if candidate{&contract.candidate}else{&contract.baseline}||
@@ -184,6 +184,11 @@ pub(crate) fn observe(contract:&Contract, observation:&Observation, policy:&Rele
             }
             seen.insert(row.evidence.clone());pin(&row.input_digest)?;pin(&row.seed)?;
             if row.completed&&row.output_digests.is_empty(){return Err("E_EVIDENCE: completed work has no independently observed output".into());}
+            let needed=policy.metrics.iter().filter(|metric|metric.strata.contains(&row.stratum)).collect::<Vec<_>>();
+            let missing=needed.iter().filter(|metric|!row.losses.contains_key(&metric.id)).map(|metric|metric.id.clone()).collect::<Vec<_>>();
+            if !row.completed||needed.is_empty()||!missing.is_empty(){
+                experiment_failures.push(json!({"cell":name,"case":id,"completed":row.completed,"missingMetrics":missing}));
+            }
             for hash in row.output_digests.values(){pin(hash)?;}
             for (resource,limit) in &contract.resource_ceilings {
                 if row.resources.get(resource).is_none_or(|used|used>limit) {
@@ -229,6 +234,7 @@ pub(crate) fn observe(contract:&Contract, observation:&Observation, policy:&Rele
         "baseline":contract.baseline,"candidate":contract.candidate,"baselineSha256":contract.baseline_sha256,"candidateSha256":contract.candidate_sha256,
         "dependenciesBefore":contract.dependencies_before,"dependenciesAfter":contract.dependencies_after,
         "activation":contract.activation,"resourceFailures":resource_failures,"resourceSuitable":resource_failures.is_empty(),
+        "experimentComplete":experiment_failures.is_empty(),"experimentFailures":experiment_failures,
         "matchedCombinations":names,"interactions":interactions,"completed":complete,"attempted":before.trials.len(),
         "unobservedCapabilities":"No competence claim beyond the independently frozen inventory and conditions"}))
 }
@@ -263,7 +269,8 @@ pub(crate) fn verify_certificate(envelope:&Value, namespace:&str, revision:&str,
     if checked["namespace"]!=namespace||checked["candidate"]!=revision||checked["baseline"]!=contract.baseline||
         checked["decision"]["status"]!="eligible_for_authorized_atomic_promotion"||checked.get("initialComparison").is_some()||
         checked["scope"]!=body["scope"]||checked["competence"]!=body["observation"]||
-        checked["competence"]["contractDigest"]!=contract.digest()?||checked["competence"]["resourceSuitable"]!=true {
+        checked["competence"]["contractDigest"]!=contract.digest()?||checked["competence"]["resourceSuitable"]!=true||
+        checked["competence"]["experimentComplete"]!=true {
         return Err("E_EVALUATION: qualification is incomplete, nonpromoting or differs from observed work".into());
     }
     Ok(json!({"schema":"asterion.verified-competence/1","issuer":issuer,"profile":contract.profile,"namespace":namespace,

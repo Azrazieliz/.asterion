@@ -94,6 +94,11 @@ def document_functions(bounds):
             entity=get(at(var("row"), const(1)), "/entity"), property=get(at(var("row"), const(1)), "/property"))),
         events=map_(rows(get(var("memory"), "/events")), "row", record(id=at(var("row"), const(0)),
             participants=get(at(var("row"), const(1)), "/participants"), purpose=get(at(var("row"), const(1)), "/purpose", None)))))
+    f["document.catalog"]["body"] = merge(f["document.catalog"]["body"],
+        branch(compare("eq", get(var("memory"), "/relationMemory", None), const(None)), const({}),
+            record(relationalContext=record(memory=get(var("memory"), "/relationMemory"),
+                reasoning=get(var("memory"), "/relationalReasoning", None),
+                requirements=get(var("memory"), "/relationRequirements", [])))))
     value = var("value")
     goal=at(var("row"),const(1))
     related_goals=filter_(rows(get(var("memory"),"/goals",{})),"row",any_(
@@ -173,6 +178,10 @@ def document_functions(bounds):
                 compare("in",get(goal,"/actor"),keys(get(var("memory"),"/entities"))),
                 compare("in",get(goal,"/target/entity"),keys(get(var("memory"),"/entities"))))),
                 "row",at(var("row"),const(0)),goal))),var("memory"))),
+        ("memory", branch(compare("eq", get(var("source_memory"), "/relationMemory", None), const(None)), var("memory"),
+            merge(var("memory"), record(relationMemory=get(var("source_memory"), "/relationMemory"),
+                relationalReasoning=get(var("source_memory"), "/relationalReasoning", None),
+                relationalSourcePins=get(var("source_memory"), "/relationalSourcePins", []))))),
         ("temporal", filter_(var("temporal"), "constraint", both(
             compare("in", get(var("constraint"), "/left/event"), keys(get(var("memory"), "/events"))),
             compare("in", get(var("constraint"), "/right/event"), keys(get(var("memory"), "/events")))))),
@@ -234,7 +243,7 @@ def document_functions(bounds):
     f["document.recheck"] = function(["passage", "memory","facts"], bind([
         ("perspective",call("perspective.scope",var("memory"),get(var("passage"),"/narrativePerspective",None))),
         ("semantic_memory",merge(var("memory"),record(narrativePerspective=var("perspective"),factualContext=var("facts"),
-            writingLanguage=get(var("passage"),"/writingLanguage",None)))),
+            writingLanguage=get(var("passage"),"/writingLanguage",None), relationRequirements=const([])))),
         ("readings", map_(get(var("passage"), "/semantic/readings"), "reading", bind([
             ("checked", call("semantic.check", get(var("passage"), "/text"), get(var("reading"), "/reading"), var("semantic_memory"), get(var("passage"), "/permissions", []))),
         ], require(get(var("checked"), "/compatible"), merge(var("reading"), record(check=var("checked"))),
@@ -262,6 +271,8 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         raise OwnedFault("incomplete_plan", "Long writing requires its owned outline decoder and exact task entry")
     functions = dict(functions)
     functions.update(document_functions(limits))
+    from .semantic_relations_native import document_coverage_functions
+    functions.update(document_coverage_functions())
     from .document_structural_native import structural_functions
     functions.update(structural_functions(namespace,plan,entries))
 
@@ -293,12 +304,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("factual",call("writing.factual-context",get(var("request"),"/factualSources",None))),
         ("request", require(both(compare("eq", get(var("request"), "/originalText", None), const(None)),
             compare("eq", length(get(var("request"), "/nativeInputs/source", [])), const(0))), var("request"), "long-document-creation-has-no-unresolved-source-revision")),
-        ("handle", get(var("request"), "/memoryHandle", None)),
-        ("memory", branch(compare("eq", var("handle"), const(None)), get(var("request"), "/nativeMemory"), bind([
-            ("selected", {"op": "native.query", "request": scoped_request(var("handle"), operation=const("get"), kind=const("objects"),
-                id=get(var("handle"), "/object"), pointer=get(var("request"), "/memoryPointer"))}),
-        ], get(require(both(get(var("selected"), "/complete"), compare("eq", length(get(var("selected"), "/records")), const(1))),
-            at(get(var("selected"), "/records"), const(0)), "exact-pinned-long-document-memory"), "/value")))),
+        ("memory", call("discourse.memory", var("request"))),
         ("source", _hash("owned-long-document-source-memory/v1", var("memory"))),
         ("outline", branch(compare("eq", get(var("request"), "/documentPlan", None), const(None)), bind([
             ("decoded", get(native_invocation(namespace, entries["document_outline"], record(captured_context=record(instruction=get(var("request"), "/instruction"),writingLocale=get(var("writing_locale"),"/locale"),
@@ -333,11 +339,13 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("passage_request", merge(var("request"), record(nativeMemory=get(var("cut"), "/memory"), memoryHandle=const(None), originalText=const(None),
             narrativePerspective=var("perspective"),
             nativeInputs=const({}), documentPlan=const(None), seed=var("passage_seed"), instruction=get(unit, "/instruction"),
-            documentContext=record(instruction=get(var("request"), "/instruction"), unit=unit, pending=var("pending"),
+            documentContext=merge(record(instruction=get(var("request"), "/instruction"), unit=unit, pending=var("pending"),
                 navigation=map_(get(state, "/outline/units"), "outline_unit", record(id=get(var("outline_unit"), "/id"), parent=get(var("outline_unit"), "/parent"),
                     kind=get(var("outline_unit"), "/kind"), title=get(var("outline_unit"), "/title"))),
                 previous=map_(var("previous"), "passage", record(id=get(var("passage"), "/id"), text=get(var("passage"), "/text"))),
-                dependencySlice=get(var("cut"), "/references"), temporal=get(var("cut"), "/temporal"), sourceMemory=get(state, "/sourceMemory"))))),
+                dependencySlice=get(var("cut"), "/references"), temporal=get(var("cut"), "/temporal"), sourceMemory=get(state, "/sourceMemory")),
+                branch(compare("gt", length(get(state, "/memory/relationRequirements", [])), const(0)),
+                    record(requiredRelations=get(state, "/memory/relationRequirements")), const({})))))),
         ("generated", call("document.realize-passage", var("passage_request"),get(state,"/factualContext",{}))),
         ("passage_text", get(var("generated"), "/text")),
         ("passage_bound", require(compare("le", _bytes(var("passage_text")), const(limits["maximum_passage_bytes"])), const(True), "actual-long-document-passage-byte-extent")),
@@ -387,6 +395,8 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
                 correspondence=get(var("next"),"/correspondence",[]),protected=get(var("next"),"/protected",[]),
                 pendingUnits=get(var("next"),"/dirty"),completedStages=get(var("next"),"/round")),const(None)),
         seed=get(request, "/seed"), empiricalAcceptance=const("pending"), canonicalAcceptance=const(False))
+    retained = merge(retained, branch(compare("gt", length(get(var("next"), "/memory/relationRequirements", [])), const(0)),
+        record(relationalCoverage=var("document_relation_coverage"), relationalCoverageComplete=complete), const({})))
     final = replace_inputs(native_result("E07", namespace, plan, payload=retained, construction=retained, encoded=var("encoded_output"),
         format_=get(var("encoded_output"), "/format"), medium="media:text"), request)
     partial = replace_inputs(native_result("E07", namespace, plan, payload=retained, construction=retained, medium="media:text"), request)
@@ -399,6 +409,11 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
             call("document.initialize", request),call("structure.initialize",request)), get(prior, "/document"))),
         ("next", branch(compare("eq",get(state,"/mode",None),const("structural-revision")),call("structure.step",state,request),call("document.step", state, request))),
         ("completed_obligations", require(branch(complete, compare("eq", length(get(var("next"), "/pending")), const(0)), const(True)), const(True), "complete-document-retains-no-undischarged-obligation")),
+        ("document_relation_coverage", branch(both(complete,
+            compare("gt", length(get(var("next"), "/memory/relationRequirements", [])), const(0))),
+            call("semantic.document-coverage", var("next")), const([]))),
+        ("completed_relations", require(all_(var("document_relation_coverage"), "relation_result", get(var("relation_result"), "/materialized")),
+            const(True), "actual-completed-document-must-materialize-required-relations")),
         ("result", branch(complete, bind([("encoded_output", document_export(namespace, entries, request,
             get(var("next"), "/text"), get(var("next"), "/passages")))], final), partial)),
     ], record(protocol=const("asterion.continuation/1"), status=branch(complete, const("completed"), const("yielded")),
