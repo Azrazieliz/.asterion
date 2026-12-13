@@ -8,6 +8,34 @@ use std::io::{Seek,SeekFrom,Write};
 use sha2::{Digest as HashDigest,Sha256};
 use std::{fs::File,sync::atomic::AtomicU64};
 
+/// Only for a newly created, sequentially populated regular file. Skipping
+/// an all-zero page preserves the precise byte stream, including nonzero
+/// encodings of signed zero. The caller sets the final length before sync.
+/// Grants, logical occupancy, readback and content hashes remain dense.
+pub(crate) fn append_fresh_pages(file:&mut File,raw:&[u8],written:&mut usize)->Result<()>{
+    let mut start=0usize;
+    for (i,page) in raw.chunks_exact(4096).enumerate(){
+        if page.iter().any(|&v|v!=0){continue}
+        let at=i*4096;
+        if start<at{write_fresh(file,&raw[start..at],written)?;}
+        file.seek(SeekFrom::Current(4096))?;
+        *written+=4096;
+        start=at+4096;
+    }
+    write_fresh(file,&raw[start..],written)
+}
+fn write_fresh(file:&mut File,mut raw:&[u8],written:&mut usize)->Result<()>{
+    while !raw.is_empty(){
+        match file.write(raw){
+            Ok(0)=>return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into()),
+            Ok(n)=>{*written+=n;raw=&raw[n..];},
+            Err(err) if err.kind()==std::io::ErrorKind::Interrupted=>continue,
+            Err(err)=>return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
 fn size(value:&Value)->Result<u64>{value["bytes"].as_u64().filter(|n|*n>0).ok_or_else(||"E_TYPE: actual acquisition span extent".into())}
 pub(super) fn span_path(root:&Path,reference:&Value)->Result<PathBuf>{
     let sha=operative::field(reference,"sha256")?;let parsed=Digest::from_str(sha)?;
@@ -343,13 +371,11 @@ impl Storage{
                 while written<raw.len(){
                     b.charge(1,c)?;
                     let end=written.saturating_add(64<<10).min(raw.len());
-                    match output.write(&raw[written..end]){
-                        Ok(0)=>return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into()),
-                        Ok(n)=>written+=n,
-                        Err(err) if err.kind()==std::io::ErrorKind::Interrupted=>continue,
-                        Err(err)=>return Err(err.into()),
-                    }
+                    let chunk=&raw[written..end];
+                    b.charge(chunk.len()as u64,c)?;
+                    append_fresh_pages(&mut output,chunk,&mut written)?;
                 }
+                output.set_len(bytes)?;
                 output.sync_all()?;drop(output);
                 b.charge(1,c)?;
                 operative::durable::replace(&staging,&scratch)

@@ -3,7 +3,7 @@
 //! native verification independently binds the raw historical bytes and every
 //! master/moment span to the authenticated embedded acquisition catalogue.
 use super::*;
-use std::io::{Read,Write};
+use std::io::Read;
 
 pub(super) struct Grant{root:PathBuf,historical_signer:String,enrolled_signer:String}
 impl Grant{
@@ -116,10 +116,16 @@ fn copy_spans(source:&std::path::Path,target:&learning_cycle::Work,spans:&BTreeM
         // incoming files cannot mutate the retained numerical generation.
         let mut input=fs::File::open(acquisition_storage::span_path(source,reference)?)?;
         let mut copied=Sha256::new();let mut staged=tempfile::NamedTempFile::new_in(&target.root)?;let mut remaining=count;
+        let mut written=0usize;
         while remaining>0{
             let n=usize::try_from(remaining.min(block.len()as u64))?;b.charge(n as u64*3,n as u64)?;
-            input.read_exact(&mut block[..n])?;copied.update(&block[..n]);staged.write_all(&block[..n])?;remaining-=n as u64;
+            input.read_exact(&mut block[..n])?;copied.update(&block[..n]);
+            b.charge(n as u64,0)?;
+            acquisition_storage::append_fresh_pages(staged.as_file_mut(),&block[..n],&mut written)?;
+            remaining-=n as u64;
         }
+        if written as u64!=count{return Err("E_INTEGRITY: restored tensor extent".into())}
+        staged.as_file().set_len(count)?;
         let mut extra=[0u8;1];b.charge(1,1)?;
         if input.read(&mut extra)?!=0{return Err("E_INTEGRITY: portable span changed while copying".into())}
         if format!("{:x}",copied.finalize())!=sha{return Err("E_INTEGRITY: portable span changed digest while copying".into())}
