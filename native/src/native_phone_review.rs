@@ -404,6 +404,27 @@ fn writing_compatibility(allocation:&Allocation,q:&Value,b:&mut Budget<'_>)->Res
     c.validate(policy,&allocation.scope,b)?;
     Ok(true)
 }
+// Observations are installed in increasing order under the evaluator
+// lock. Locate the next slot without rescanning all previous pathnames.
+// This is only a scheduling hint. Adjudication still authenticates every
+// arm in the exact frozen roster. Missing records can never produce a win.
+fn frontier(a:&Authority,id:&str,total:usize,b:&mut Budget<'_>)->Result<usize>{
+    let mut lo=0;let mut hi=total;
+    while lo<hi{
+        b.charge(100,0)?;
+        let mid=lo+(hi-lo)/2;
+        if a.root.join(format!("arm-{id}-{mid}.json")).try_exists()?{lo=mid+1}else{hi=mid}
+    }
+    if lo<total&&lo+1<total{
+        b.charge(200,0)?;
+        let next=lo+1;
+        if a.root.join(format!("arm-{id}-{next}.json")).try_exists()?||
+            a.root.join(format!("intent-{id}-{next}.json")).try_exists()?{
+            return Err("E_INTEGRITY: discontinuous sealed observations".into())
+        }
+    }
+    Ok(lo)
+}
 pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<String>,b:&mut Budget<'_>,flag:Arc<AtomicBool>)->Result<Next>{
     let sensor=modalities::instrument(operative::field(q,"profile")?,q.get("edition").is_some())?;
     if q["independentCustody"]!=true||InitialComparison::target(&q["target"])?.is_some(){
@@ -451,12 +472,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
             a.store(state,parent,b)?;
             return Ok(progress(&id,"withdrawn",0,total))
         }
-        let mut done=0;
-        while done<total{
-            b.charge(100,0)?;
-            if !a.root.join(format!("arm-{id}-{done}.json")).try_exists()?{break}
-            done+=1;
-        }
+        let done=frontier(a,&id,total,b)?;
         let phase=match allocation.state.as_str(){
             "allocated"=>"reserved","withdrawn"=>"withdrawn","reviewed"=>"reviewed",
             "exposed" if done==0&&!a.root.join(format!("intent-{id}-0.json")).try_exists()?=>"retired-before-exposure",
@@ -479,6 +495,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="c5990ad95fdedbf00f3d9f9f6543f2e5c6ce215c72cc7845fdfb9abc371e0bcc"&&
             allocation.policy.evaluator_revision!="0cc0123f9d72760b285b02be659ad6e65d54adc1b48a2a40936bab301c02ade7"&&
             allocation.policy.evaluator_revision!="9fce2ce5182d8ae894cc6b137d05b697e148b232d37c9bedaf8b8200eb25f170"&&
             allocation.policy.evaluator_revision!="6b1b47a454d9aa5f1fec66aff54e3b983a7c5f237e90ad613752da5ce96a9602"&&
@@ -529,9 +546,8 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     if !matches!(allocation.state.as_str(),"exposed"|"consumed")||allocation.exposure_digest.is_none(){
         return Err("E_INTEGRITY: sealed observation state".into())
     }
-    for i in 0..total{
-        b.charge(100,0)?;
-        if a.root.join(format!("arm-{id}-{i}.json")).try_exists()?{continue}
+    let i=frontier(a,&id,total,b)?;
+    if i<total{
         if allocation.state!="exposed"{return Err("E_INTEGRITY: consumed observation disappeared".into())}
         arm(q,a,&id,i,&rows[i/stride],if i%stride<stride/2{"baseline"}else{"candidate"},b,flag)?;
         return Ok(progress(&id,"observing",i+1,total))
