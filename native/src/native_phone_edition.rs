@@ -147,3 +147,65 @@ pub(super) fn observe(profile:u8,result:&Value,case:&Value,target:&Value,errors:
     errors["verifiedExport"]=json!(1);
     Ok(())
 }
+
+// Resolve on the actual signed edition selected for this dependency arm.
+// Only the owner's ordinary interpretation kernel runs. It cannot submit a
+// task, edit a file, choose a seed, or see a target, reference or answer key.
+impl NativeSession{
+    pub(crate) fn phone_interpret(&self,utterance:&str,profile:&str,checkpoint:&str,b:&mut Budget<'_>,
+                                 cancel:Arc<AtomicBool>)->Result<Value>{
+        use std::str::FromStr;
+        self.phone_edition(profile,checkpoint,b)?;
+        let resolver=self.source.reader.manifest().manifest.exports.get("asterion.request.resolve")
+            .ok_or("E_INCOMPLETE: signed interpreter")?.object.to_string();
+        let resolver_hash={
+            let memory=b.limits.memory_bytes;
+            let maximum=usize::try_from(b.limits.work.saturating_sub(b.work))?;
+            let checked=self.source.reader.checked(|reference|{
+                b.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;Ok(memory/2)
+            },&cancel);
+            self.source.reader.verify_semantic_index("mechanisms",&checked,maximum,usize::try_from(memory/2)?,&cancel)?;
+            self.source.index("mechanisms").get(&checked,&SemanticId::from_str(&resolver)?.key())?
+                .ok_or("E_INCOMPLETE: resolver record")?
+        };
+        let pin=format!("{}:{}",self.source.revision(),resolver_hash);
+        let role=match profile{"E03"=>"produce/geometry","E06"=>"produce/voice",
+            _=>return Err("E_SCOPE: unsupported interpreted export".into())};
+        let lease=self.lease();
+        let task=operative::digest("phone-resolution-input",&json!([profile,utterance]))?;
+        let mut context=self.capture_context(&json!({"utterance":utterance,"selection":null,
+            "creativeAuthorization":{"task_id":task,"seed":vec![0u8;32],"variations":1,"objective_scope":role}}),&pin,&lease,b)?;
+        // A timeless, selection-free request. Live lease checks still use
+        // the actual session time. No execution authorization is carried out.
+        context.explicit_time=None;
+        self.verify_text_context(&context,b,cancel.clone())?;
+        self.validate_conversation_scope(&context,&pin,&lease,b)?;
+        let mut invoke=|input:&Value,inner:&mut Budget<'_>|->Result<Value>{
+            let mut answer=self.invoke_metered(&json!({"operation":resolver,"inputs":input}),inner,cancel.clone())?;
+            if answer["revision"]!=self.source.revision()||answer["namespace"]!=self.source.namespace(){
+                return Err("E_STALE: interpreter pin".into())
+            }
+            self.check_output_retention(&answer["dependencies"],"local",&cancel)?;
+            Ok(answer["result"].take())
+        };
+        let mut language=operative::conversation::NativeResolver{pin,invoke:&mut invoke};
+        let actual=operative::conversation::resolve_at(context,&mut language,&self.source,&lease,self.now,b)?;
+        let intent=&actual["operation"];
+        if actual["status"]!="resolved"||intent["kind"]!="creative"||
+            intent["namespace"]!=self.source.namespace()||intent["operation"]!=role{
+            return Err("E_UNRESOLVED: expected exactly one matching creative intent".into())
+        }
+        let fields=intent["inputs"].as_object().ok_or("E_TYPE: resolved production fields")?;
+        if fields.len()!=if profile=="E03"{2}else{3}{return Err("E_SCOPE: unexpected interpreter fields".into())}
+        let mut case=json!({"brief":operative::field(&intent["inputs"],"instruction")?});
+        if profile=="E03"{case["argument"]=json!(operative::field(&intent["inputs"],"construction")?);}
+        else{
+            if !intent["inputs"]["phones"].is_array()||!intent["inputs"]["notes"].is_array(){
+                return Err("E_TYPE: expected complete vocal instructions".into())
+            }
+            case["argument"]=intent["inputs"]["phones"].clone();
+            case["notes"]=intent["inputs"]["notes"].clone();
+        }
+        Ok(case)
+    }
+}

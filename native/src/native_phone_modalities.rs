@@ -54,7 +54,7 @@ pub(super) fn revision()->String{
     hash(&[include_bytes!("native_phone_review.rs").as_slice(),include_bytes!("native_production_probe.rs").as_slice(),
         include_bytes!("native_phone_modalities.rs").as_slice(),include_bytes!("native_phone_output.rs").as_slice(),
         include_bytes!("native_probe_motion.rs").as_slice(),include_bytes!("native_probe_topology.rs").as_slice(),
-        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
+        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),include_bytes!("native_phone_edition.rs").as_slice(),include_bytes!("operative/conversation.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
         include_bytes!("native_competence.rs").as_slice()].concat())
 }
 fn physical(s:&str)->Result<()>{
@@ -112,6 +112,10 @@ pub(super) fn evidence(s:&Scope,row:&Value)->Result<(String,String)>{
     }
     // A reference WAV, expected tree or image must not change the input,
     // pairing, or seed. Only the E08 image is a producer input.
+    if s.whole&&row["case"].get("utterance").is_some(){
+        let input=operative::digest("phone-observed-request/1",&json!([s.profile,normalized(operative::field(&row["case"],"utterance")?)]))?;
+        return Ok((operative::digest("phone-interpreted-source/1",&json!([input,row["case"],row["target"],row["media"],row["source"]]))?,input))
+    }
     let image=if s.profile=="E08"{row.get("media")}else{None};
     let input=operative::digest("phone-observed-input/2",&json!([s.profile,row["case"],image]))?;
     Ok((operative::digest("phone-independent-source/2",&json!([input,row["target"],row["media"],row["source"],row["lineage"]]))?,input))
@@ -121,7 +125,8 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
     let mut keys=BTreeSet::new();
     let mut relation=false;
     // The acquired graph, not the bootstrap edition, owns token capacities.
-    for name in ["brief","argument"]{
+    for name in ["brief","argument","utterance"]{
+        if name=="utterance"&&!s.whole{continue}
         if name=="argument"&&!matches!(s.profile,"E03"|"E05"){continue}
         let field=operative::field(case,name)?;let clean=normalized(field);
         if clean.is_empty(){return Err("E_TYPE: invalid independent instruction".into())}

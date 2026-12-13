@@ -78,8 +78,8 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     let sensor=modalities::instrument(operative::field(q,"profile")?,q.get("edition").is_some())?;
     let dependencies_before=edition_vector(q,"baseline",b)?;
     let dependencies_after=edition_vector(q,"candidate",b)?;
-    if dependencies_before.get("E07")!=dependencies_after.get("E07"){
-        return Err("E_SCOPE: changed embedded interpreter requires actual cross-lowered packages".into())
+    if sensor.whole&&rows.iter().any(|r|r["case"]["utterance"].as_str().is_none_or(|s|s.trim().is_empty())){
+        return Err("E_SCOPE: an independent language request is required for every production case".into())
     }
     let evaluator=modalities::revision();
     let truth=operative::digest("phone-independent-originals",&q["cases"])?;
@@ -217,7 +217,25 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
                 return session.phone_observe(&probe,None,b,flag)
             }
             let mut probe=modalities::probe(q,row,a,side,false,b)?;
+            let mut interpreted=None;
             if q.get("edition").is_some(){
+                let binding=&q["edition"][dependencies(index,width(q))];
+                if let Some(utterance)=row["case"]["utterance"].as_str(){
+                    // Drop the resolver session before opening the producer.
+                    // The exact approved case is compared outside both sessions.
+                    let resolved={
+                        let interpreter=open(q,dependencies(index,width(q)),b)?;
+                        interpreter.phone_interpret(utterance,operative::field(q,"profile")?,
+                            operative::field(&binding["dependencies"],"E07")?,b,flag.clone())?
+                    };
+                    let mut expected=row["case"].clone();
+                    expected.as_object_mut().ok_or("E_TYPE: expected instruction")?.remove("utterance");
+                    if resolved!=expected{return Err("E_INTERPRETATION: output differs from approved input".into())}
+                    interpreted=Some(operative::digest("phone-interpreted-input",&resolved)?);
+                    probe["case"]=resolved;
+                }else if q["edition"]["baseline"]["dependencies"]["E07"]!=q["edition"]["candidate"]["dependencies"]["E07"]{
+                    return Err("E_SCOPE: no crossed interpreter input".into())
+                }
                 let rules=&q["edition"][dependencies(index,width(q))]["operators"];
                 if rules.as_array().is_some_and(|items|!items.is_empty()){probe["visualKnowledge"]=rules.clone();}
                 probe["editionTarget"]=row["target"].clone();
@@ -229,7 +247,9 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
             b.with_memory_cap(cap,|b|{
                 let session=open(q,side,b)?;
                 let pcm=modalities::pcm(a,&probe["target"],b)?;
-                session.phone_observe(&probe,pcm,b,flag)
+                let mut value=session.phone_observe(&probe,pcm,b,flag)?;
+                if let Some(digest)=interpreted{value["resolvedInput"]=json!(digest);}
+                Ok(value)
             })
         })();
         b.limits=old;
@@ -273,6 +293,13 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
     if observation["revision"]!=expected.as_str(){return Err("E_INTEGRITY: observed wrong producer".into())}
     if observation["canonicalWrite"]!=false||observation["qualityAccepted"]!=false{
         return Err("E_SCOPE: observation carried product authority".into())
+    }
+    if sensor.whole&&row["case"].get("utterance").is_some(){
+        let mut expected=row["case"].clone();
+        expected.as_object_mut().ok_or("E_TYPE: expected production arguments")?.remove("utterance");
+        let digest=operative::digest("phone-interpreted-input",&expected)?;
+        if observation["resolvedInput"]!=digest{return Err("E_INTEGRITY: missing matched interpretation".into())}
+        value.output_digests.insert("asterion.request.resolve".into(),digest);
     }
     let errors=&observation["errors"];
     value.losses.insert(sensor.metric.into(),modalities::loss(&sensor,errors,row)?);
@@ -442,6 +469,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
     };
     if allocation.policy.truth_revision!=operative::digest("phone-independent-originals",&q["cases"])?||
         (allocation.policy.evaluator_revision!=modalities::revision()&&
+            allocation.policy.evaluator_revision!="b482264c2f79c226379da48e6957555512eb73dfe6013c0d1c3880a19531165b"&&
             allocation.policy.evaluator_revision!="59594c40d51f8adbd288e073759406284ce4775086f46207e5d2443904e17e58"&&
             allocation.policy.evaluator_revision!="3a1add33fd3e4e860a938c7ca350a1133bf0ca6f4992635b69bc738aae2ab74a"&&
             allocation.policy.evaluator_revision!="5e57a44de53c1f0364762411c6393e0b7cbc9c12f22b75ce0070ea3e29a919d2"&&
