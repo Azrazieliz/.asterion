@@ -33,6 +33,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="owned_image_resource.rs"]mod image_resource;
 #[path="native_raster_survey.rs"]mod raster_survey;
 #[path="native_canvas.rs"]mod canvas;
+#[path="native_production_probe.rs"]mod production_probe;
 #[path="owned_audio_resource.rs"]mod audio_resource;
 #[path="owned_video_resource.rs"]mod video_resource;
 use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
@@ -1216,6 +1217,7 @@ impl NativeSession {
             }
             "nativeRasterSurvey"=>self.raster_survey(&q,&mut b),
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
+            "nativeProductionProbe"=>self.production_probe(&q,&mut b,cancel.clone()),
             "nativeCharacterEnvelope"=>self.character_envelope(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
             "nativeOriginalCharacter"=>self.original_character(&q,&mut b,cancel.clone()),
