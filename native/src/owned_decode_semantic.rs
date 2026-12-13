@@ -8,6 +8,8 @@ use crate::operative::{self,Budget as Logical,Limits};
 use crate::native_program::semantic_memory;
 use sha2::{Digest,Sha256};
 
+#[path="owned_semantic_focus.rs"]mod focus;
+
 const PROTOCOL:&str="asterion.writing-semantic-production/1";
 
 fn retain(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<u64>{
@@ -194,10 +196,25 @@ fn observe(text:&str,memory:&Value,protocol:&Value,source:&dyn ParameterSource,b
 pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if program["observedAssociations"]!=true{return Ok(None);}
     let Some(rows)=inputs["visualKnowledge"].as_array()else{return Ok(None);};
+    let focused=rows.first().is_some_and(|row|row["writingContext"]=="proof-focus/1");
+    if rows.iter().any(|row|row.get("writingContext").is_some()&&row["writingContext"]!="proof-focus/1"||
+        row.get("writingContext").is_some()!=focused){return Err("E_SCOPE: one context policy for all selected Writing sources".into())}
     let mut sources=Vec::new();
     for row in rows{
         b.charge(1,c)?;
-        let memory=&row["relations"]["semanticMemory"];
+        let visible=&row["relations"]["semanticMemory"];
+        let exact;
+        let memory=if let Some(raw)=row.get("semanticWire"){
+            let raw=raw.as_str().ok_or("E_TYPE: transported semantic snapshot")?;
+            let work=b.max_work.saturating_sub(b.work);
+            let limits=Limits{work,read_bytes:0,output_bytes:0,memory_bytes:b.max_bytes.saturating_sub(b.live_bytes),depth:128,branches:work};
+            let (value,spent)=crate::host::parse_json_metered(raw.as_bytes(),limits,c)?;
+            b.charge(spent,c)?;retain(&value,b,c)?;
+            if value["revision"]!=visible["revision"]||value["signatures"]!=visible["signatures"]||value["schema"]!=visible["schema"]{
+                return Err("E_INTEGRITY: semantic transport differs from selected vocabulary".into())
+            }
+            exact=value;&exact
+        }else{visible};
         if memory.is_null()||memory["signatures"].as_object().is_some_and(|s|s.is_empty()){continue;}
         if memory["schema"]!="asterion.semantic-memory/1"{return Err("E_TYPE: selected Writing semantic memory".into());}
         let role=row["profile"].as_str().ok_or("E_TYPE: selected semantic Knowledge role")?;
@@ -219,9 +236,12 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
     // Both the complete premise graph and its separately tiered closure
     // condition actual learned construction. Source contradictions remain
     // explicit; no inference result is silently promoted to a world fact.
-    let context=json!({"brief":inputs["captured_context"],"relationMemory":memory,
+    let (context,retrieval)=if focused{
+        b.with_live_scope(|b|focus::select(program,&inputs["captured_context"],&reasoning,b,c))?
+    }else{(json!({"brief":inputs["captured_context"],"relationMemory":memory,
         "relationalReasoning":{"conclusions":reasoning["conclusions"],"contradictions":reasoning["contradictions"],"complete":reasoning["complete"]},
-        "sourcePins":reasoning["sourcePins"]});retain(&context,b,c)?;
+        "sourcePins":reasoning["sourcePins"]}),Value::Null)};
+    retain(&context,b,c)?;retain(&retrieval,b,c)?;
     retain(inputs,b,c)?;retain(program,b,c)?;
     let mut contextual=inputs.clone();contextual["captured_semantic_context"]=context;
     let mut producer=program.clone();producer["context_encode"]["input"]=json!("captured_semantic_context");
@@ -243,6 +263,13 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
         "sourceConsistencyComplete":all_complete&&has_output,"rejectedCandidates":rejected,
         "observationSource":"actual-completed-literal-through-acquired-semantic-parser",
         "sourceAuthentication":"attributed-host-selected-source-pins","independentAcceptance":false,"canonicalWrite":false});
+    if focused{
+        result["semanticProduction"]["retrieval"]=retrieval.clone();
+        if retrieval["omitted"].as_u64().unwrap_or(0)>0{
+            result["bounded_search"]["semanticContextSubset"]=json!(true);
+            result["complete"]=json!(false);
+        }
+    }
     if !all_complete||!has_output{result["bounded_search"]["semanticSourceConsistencyIncomplete"]=json!(true);}
     retain(&result,b,c)?;Ok(Some(result))
 }
