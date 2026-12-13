@@ -21,6 +21,12 @@ AstBuffer ast_request(uint64_t handle, const uint8_t *request_json, size_t lengt
 /* Host-only construction. No file-originated kernel can call this boundary. */
 AstBuffer ast_construct(const uint8_t *construction_json, size_t length);
 AstBuffer ast_stage_candidate(const uint8_t *candidate_json, size_t length);
+/* Optional one-shot stage. A zero ticket means unavailable. Always close
+ * after use. Closing concurrently also requests cancellation. A stage
+ * already linked at that boundary remains private to its caller. */
+uint64_t ast_stage_begin(void);
+void ast_stage_close(uint64_t ticket);
+AstBuffer ast_stage_interruptible(uint64_t ticket, const uint8_t *candidate_json, size_t length, uint64_t reply_limit);
 AstBuffer ast_publish_candidate(const uint8_t *candidate_json, size_t length);
 AstBuffer ast_transaction(const uint8_t *transaction_json, size_t length);
 AstBuffer ast_evolution(const uint8_t *evaluation_json, size_t length);

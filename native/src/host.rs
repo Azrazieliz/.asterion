@@ -1175,11 +1175,16 @@ fn completed_wire(q:&Value,result:&Value,effect:Option<WireEffect>,output_worksp
 fn standalone_reply(bytes:&[u8],admission:&mut AbiAdmission,classify:impl FnOnce(&Value)->Option<WireEffect>,
     invoke:impl FnOnce(&mut Value,&AtomicBool,&mut crate::operative::Budget<'_>)->Result<Value>,
 )->Result<Vec<u8>>{
+    standalone_with_cancel(bytes,admission,&AtomicBool::new(false),u64::MAX,classify,invoke)
+}
+fn standalone_with_cancel(bytes:&[u8],admission:&mut AbiAdmission,cancel:&AtomicBool,wire_limit:u64,
+    classify:impl FnOnce(&Value)->Option<WireEffect>,
+    invoke:impl FnOnce(&mut Value,&AtomicBool,&mut crate::operative::Budget<'_>)->Result<Value>,
+)->Result<Vec<u8>>{
     use serde::Deserialize;
-    let cancel=AtomicBool::new(false);
     let mut parser_limits=crate::operative::Limits::default();
     parser_limits.memory_bytes=parser_limits.memory_bytes.min(admission.memory_limit());
-    let(mut q,parser_work)=parse_json_metered(bytes,parser_limits,&cancel)?;
+    let(mut q,parser_work)=parse_json_metered(bytes,parser_limits,cancel)?;
     q.as_object().ok_or("E_TYPE: standalone host operation envelope")?;
     let effect=classify(&q);
     let mut limits=q.get("budget").map(crate::operative::Limits::deserialize).transpose()?.unwrap_or_else(||match effect{
@@ -1191,8 +1196,8 @@ fn standalone_reply(bytes:&[u8],admission:&mut AbiAdmission,classify:impl FnOnce
     if q.get("budget").is_none(){limits.memory_bytes=limits.memory_bytes.min(admission.memory_limit());}
     let input=crate::native_program::value_bytes(&q,limits.memory_bytes,0)?;
     let wire=bytes.len()as u64;
-    let mut budget=crate::operative::Budget::new(limits.clone(),&cancel);
-    let(reply_work,output)=reply_work_grant(limits.work,parser_work,limits.output_bytes)?;
+    let mut budget=crate::operative::Budget::new(limits.clone(),cancel);
+    let(reply_work,output)=reply_work_grant(limits.work,parser_work,limits.output_bytes.min(wire_limit))?;
     let reserved=completion_room(output,limits.memory_bytes,effect)?;
     budget.charge(parser_work.checked_add(reply_work).ok_or("E_LIMIT: standalone host wire work")?,0)?;
     // Input stays live until even the fallback is assembled from the real
@@ -1204,8 +1209,8 @@ fn standalone_reply(bytes:&[u8],admission:&mut AbiAdmission,classify:impl FnOnce
         .ok_or("E_RESOURCE_EXHAUSTED: standalone input and native workspace")?;
     let mut reserve=Vec::new();
     if reserved!=0{reserve.try_reserve_exact(COMPLETION_WIRE as usize)?;}
-    let result=budget.with_memory_cap(available,|b|invoke(&mut q,&cancel,b))?;
-    completed_wire(&q,&result,effect,output_workspace,output,&cancel,reserve)
+    let result=budget.with_memory_cap(available,|b|invoke(&mut q,cancel,b))?;
+    completed_wire(&q,&result,effect,output_workspace,output,cancel,reserve)
 }
 fn run_standalone(q:&mut Value,cancel:&AtomicBool,b:&mut crate::operative::Budget<'_>,
     operation:impl FnOnce(&Value,&AtomicBool)->Result<Value>,
@@ -1234,6 +1239,40 @@ pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
 #[no_mangle]
 pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffer{
     guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,|_|Some(WireEffect::StageCandidate),|q,cancel,b|crate::native_construct::stage_candidate_standalone_metered(q,cancel,b)))
+}
+// Host-only, one-use capabilities. No handles supplied in a file or in
+// the construction envelope. A concurrent close revokes the ticket, but
+// the in-flight call keeps the flag alive until staging has unwound.
+struct StageTicket { cancelled:Arc<AtomicBool>,started:bool }
+static STAGE_TICKETS:Mutex<BTreeMap<u64,StageTicket>>=Mutex::new(BTreeMap::new());
+static NEXT_STAGE:AtomicU64=AtomicU64::new(1);
+
+#[no_mangle]
+pub extern "C" fn ast_stage_begin()->u64{
+    let Ok(mut tickets)=STAGE_TICKETS.lock() else{return 0};
+    if tickets.len()>=64{return 0}
+    let Ok(id)=NEXT_STAGE.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|v|v.checked_add(1).filter(|n|*n<=i64::MAX as u64)) else{return 0};
+    tickets.insert(id,StageTicket{cancelled:Arc::new(AtomicBool::new(false)),started:false});
+    id
+}
+#[no_mangle]
+pub extern "C" fn ast_stage_close(id:u64){
+    if let Ok(mut tickets)=STAGE_TICKETS.lock(){
+        if let Some(ticket)=tickets.remove(&id){ticket.cancelled.store(true,Ordering::Release);}
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn ast_stage_interruptible(id:u64,data:*const u8,len:usize,reply_limit:u64)->AstBuffer{
+    guard_standalone(|admission|{
+        let flag={
+            let mut tickets=STAGE_TICKETS.lock().map_err(|_|"E_INTERNAL: stage registry")?;
+            let ticket=tickets.get_mut(&id).filter(|v|!v.started).ok_or("E_CANCELLED: closed or used stage")?;
+            ticket.started=true;
+            ticket.cancelled.clone()
+        };
+        standalone_with_cancel(standalone_bytes(data,len)?,admission,&flag,reply_limit,|_|Some(WireEffect::StageCandidate),
+            |q,cancel,b|crate::native_construct::stage_candidate_standalone_metered(q,cancel,b))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuffer{
