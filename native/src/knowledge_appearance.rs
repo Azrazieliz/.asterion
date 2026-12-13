@@ -317,6 +317,7 @@ pub(crate) fn learn_regions(bank:&Value,b:&mut Budget<'_>)->Result<(Value,Value)
         json!({"originals":rows.len(),"distinct":count,"redundant":rows.len()-count,"shapeLinks":chart["deformation"].as_array().map_or(0,Vec::len),"landmarks":chart["landmarks"].as_array().map_or(0,Vec::len),"canonicalWrite":false})))
 }
 
+#[path="knowledge_evidence_plan.rs"]mod evidence_plan;
 pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut result=compare(&q["media"],&q["roster"],b)?;
     let v=fingerprint(&q["survey"])?;
@@ -369,6 +370,9 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     // Do not rank candidates by sums of incomparable evidence. Retain
     // alternatives unless direct pairwise region contrasts and independent
     // geometric and canonical supports all agree.
+    let ram=b.limits.memory_bytes;
+    let retained=crate::native_program::value_bytes(&result,ram,0)?;
+    let mut available=ram.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: regional evidence")?;
     for i in 0..rows.len(){
         let out=&mut result["comparisons"][i];
         let mut wins=0;let mut losses=0;
@@ -394,6 +398,16 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
             else if rows.len()>1&&wins==rows.len()-1&&aligned&&out["coverage"]=="within-observed-variation"{
                 "supported hypothesis"
             }else{"ambiguous"};
+        // Include all alternatives, also those without sufficient views
+        // or a usable canonical association. No identity score consumes it.
+        // The coverage tables are transient. Count every emitted panel
+        // against the same remaining workspace across all roster entries.
+        let scratch=256*1024+64*(1u64<<(rows.len()-1));
+        let limit=available.checked_sub(scratch).ok_or("E_RESOURCE_EXHAUSTED: inspection planner")?;
+        let plan=evidence_plan::plan(rows,i,out,b)?;
+        let bytes=crate::native_program::value_bytes(&plan,limit,0)?;
+        available=available.checked_sub(bytes+2048).ok_or("E_RESOURCE_EXHAUSTED: regional review panels")?;
+        out["inspection"]=plan;
         out["hypothesis"]=json!({"state":status,"favors":wins,"opposes":losses,"canonical":false});
     }
     result["original"]=json!(key);
