@@ -43,7 +43,7 @@ pub(super) fn revision()->String{
     hash(&[include_bytes!("native_phone_review.rs").as_slice(),include_bytes!("native_production_probe.rs").as_slice(),
         include_bytes!("native_phone_modalities.rs").as_slice(),include_bytes!("native_phone_output.rs").as_slice(),
         include_bytes!("native_probe_motion.rs").as_slice(),include_bytes!("native_probe_topology.rs").as_slice(),
-        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
+        include_bytes!("native_probe_acoustic_path.rs").as_slice(),include_bytes!("native_phone_pcm.rs").as_slice(),include_bytes!("operative/evolution.rs").as_slice(),
         include_bytes!("native_competence.rs").as_slice()].concat())
 }
 fn physical(s:&str)->Result<()>{
@@ -159,15 +159,23 @@ pub(super) fn admit(s:&Scope,row:&Value,a:&Authority,excluded:&BTreeSet<String>,
                 let wave=&page["target"];
                 let rate=if s.profile=="E06"{8000}else{16000};
                 if wave["sampleRate"]!=rate{return Err("E_SHAPE: independent audio clock".into())}
+                if pcm(a,wave,b)?.is_some(){
+                    let digest=operative::field(wave,"pcm")?;
+                    if excluded.contains(digest)||row["pcmBytes"]!=4*wave["shape"][2].as_u64().ok_or("E_SHAPE: PCM extent")?{
+                        return Err("E_EVIDENCE: exposed or inconsistent PCM".into())
+                    }
+                    keys.insert(format!("source:{digest}"));
+                }else{
                 let n=usize::try_from(wave["shape"][2].as_u64().filter(|n|(128..=32768).contains(n)).ok_or("E_SHAPE: PCM frames")?)?;
                 valid_tensor(wave,&[1,2,n],2*n,b)?;
+                }
                 if s.profile=="E06"{
-                    let phones=case["argument"].as_array().filter(|v|v.len()<=4&&v.iter().all(|x|x.as_u64().is_some()))
+                    let phones=case["argument"].as_array().filter(|v|v.iter().all(|x|x.as_u64().is_some()))
                         .ok_or("E_SHAPE: voice phones")?;
                     let notes=case["notes"].as_array().filter(|v|v.is_empty()||v.len()==phones.len()).ok_or("E_SHAPE: voice notes")?;
                     for note in notes{
                         if !(1.0..=4000.0).contains(&numeric(&note["frequency_hz"])?)||
-                            !note["samples"].as_u64().is_some_and(|n|(1..=1536).contains(&n)){
+                            !note["samples"].as_u64().is_some_and(|n|n>0){
                             return Err("E_TYPE: note clock or pitch".into())
                         }
                     }
@@ -252,6 +260,16 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
     let guard=|keys:&[&str]|->Result<bool>{
         for key in keys{if read(right,key)?>read(left,key)?{return Ok(false)}}Ok(true)
     };
+    if matches!(s.profile,"E05"|"E06")&&(left.get("levelError").is_some()||right.get("levelError").is_some()){
+        if !guard(&["levelError","sectionDynamics","sectionRecurrence","worstSection"])?{return Ok(false)}
+        if s.profile=="E06"&&(!clean(&["unresolvedNotes"])?||!guard(&["noteCents"])?){return Ok(false)}
+    }
+    if matches!(s.profile,"E01"|"E02")&&(left.get("detailPixels").is_some()||right.get("detailPixels").is_some()){
+        if !clean(&["originalTransparency"])?||read(right,"detailPixels")?<read(left,"detailPixels")?||
+            !guard(&["localLight","localContrast","localHorizontal","localVertical","localChroma","worstLocal","aspectError"])?{
+            return Ok(false)
+        }
+    }
     Ok(match s.profile{
         "E01"|"E02"=>clean(&["translucent"])?&&guard(&["red","green","blue","edgeError","worstPixel","luminanceError","chromaError"])?,
         "E03"=>clean(&["duplicateFaces","degenerateFaces","unusedVertices","unboundVertices","nonManifoldEdges","windingConflicts",
@@ -267,4 +285,28 @@ pub(super) fn preserve(s:&Scope,left:&Value,right:&Value)->Result<bool>{
         "E09"=>clean(&["unreachableNodes","duplicateKeys","missingPaths","contradictedValues","failedRelations"])?,
         _=>return Err("E_TYPE: unsupported comparison".into())
     })
+}
+
+// Only the private evaluator can open a reference. Producers receive no
+// pathname, handle, sample, target, or signal derived from the reference.
+pub(super) fn pcm(a:&Authority,wave:&Value,b:&mut Budget<'_>)->Result<Option<File>>{
+    use std::io::Seek;
+    if wave.get("pcm").is_none(){return Ok(None)}
+    let pin=operative::field(wave,"pcm")?;physical(pin)?;
+    let dir=a.root.join("media");
+    let path=dir.join(format!("{pin}.pcm"));
+    if dir.symlink_metadata()?.file_type().is_symlink()||!path.symlink_metadata()?.is_file(){
+        return Err("E_PERMISSION: isolated waveform required".into())
+    }
+    let frames=wave["shape"][2].as_u64().filter(|v|(128..=1073741823).contains(v)).ok_or("E_SHAPE: RIFF frame count")?;
+    let mut f=File::open(path)?;
+    if wave["shape"]!=json!([1,2,frames])||f.metadata()?.len()!=4*frames{return Err("E_SHAPE: sealed PCM extent".into())}
+    let mut digest=Sha256::new();let mut block=[0u8;16384];let mut left=frames*4;
+    while left>0{
+        let n=left.min(block.len()as u64);
+        b.charge(n*8,n)?;
+        f.read_exact(&mut block[..n as usize])?;digest.update(&block[..n as usize]);left-=n;
+    }
+    if format!("{:x}",digest.finalize())!=pin{return Err("E_INTEGRITY: sealed PCM changed".into())}
+    f.rewind()?;Ok(Some(f))
 }

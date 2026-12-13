@@ -177,14 +177,15 @@ fn arm(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut Bud
                 // output for an interrupted, already-frozen Writing comparison.
                 let session=open(q,side,b)?;
                 let probe=modalities::probe(q,row,a,side,false,b)?;
-                return session.phone_observe(&probe,b,flag)
+                return session.phone_observe(&probe,None,b,flag)
             }
             let probe=modalities::probe(q,row,a,side,false,b)?;
             let held=crate::native_program::value_bytes(&probe,b.limits.memory_bytes,0)?;
             let cap=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: sealed observation input")?;
             b.with_memory_cap(cap,|b|{
                 let session=open(q,side,b)?;
-                session.phone_observe(&probe,b,flag)
+                let pcm=modalities::pcm(a,&probe["target"],b)?;
+                session.phone_observe(&probe,pcm,b,flag)
             })
         })();
         b.limits=old;
@@ -383,7 +384,7 @@ pub(super) fn advance(q:&Value,a:&Authority,state:&mut State,parent:Option<Strin
             session.routed_entailment(&json!({"expected":contract.candidate,"case":row["case"]}),b,flag)?
         }else{
             let probe=modalities::probe(q,row,a,"candidate",true,b)?;
-            session.phone_observe(&probe,b,flag)?
+            session.phone_observe(&probe,None,b,flag)?
         };
         let digest=operative::field(&observed,"outputDigest")?;
         let body=json!({"schema":"asterion.retired-replay/1","allocation":id,"certificate":certificate,

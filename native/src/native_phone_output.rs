@@ -44,7 +44,7 @@ pub(super) fn structure(session:&NativeSession,profile:u8,b:&mut Budget<'_>)->Re
 // Use the existing checked scanline decoder rather than allocating an entire
 // RGBA bitmap at the producer's resolution. Verify the actual compressed bytes,
 // not producer-supplied measurements, a thumbnail, or a proposed digest alone.
-fn illustration(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<u8>,(u32,u32))>{
+fn illustration(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,detail:Option<&Value>)->Result<(Vec<u8>,(u32,u32),Value)>{
     use sha2::{Digest as HashDigest,Sha256};
     let artifact=&array(&r["artifacts"],1)?[0];
     if artifact["mime"]!="image/png"{return Err("E_TYPE: completed PNG required".into())}
@@ -60,13 +60,20 @@ fn illustration(r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<u8>,
     let maximum=usize::try_from(work/4)?;
     let mut numeric=crate::owned_inference::Budget::new(remaining,work);
     let result=crate::owned_video::decode_png_conditioning(&bytes,maximum,None,[32,32],&mut numeric,cancel);
+    let result=result.and_then(|(image,extent,_)|{
+        let local=match detail{
+            Some(reference)=>detail_errors(&bytes,extent,operative::field(artifact,"sha256")?,reference,maximum,&mut numeric,cancel)?,
+            None=>Value::Null,
+        };
+        Ok((image,extent,local))
+    });
     b.record_observed(numeric.work,0,false)?;
-    let (image,extent,_)=result?;
+    let (image,extent,local)=result?;
     if extent.0<2||extent.1<2||image.dimensions()!=(32,32){return Err("E_SHAPE: completed image raster".into())}
-    Ok((image.into_raw(),extent))
+    Ok((image.into_raw(),extent,local))
 }
 pub(super) fn visual(r:&Value,target:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
-    let (pixels,(width,height))=illustration(r,b,cancel)?;
+    let (pixels,(width,height),detail)=illustration(r,b,cancel,target.get("detail"))?;
     let rgba=operative::field(target,"rgba")?;
     if rgba.len()!=8192||!rgba.is_ascii(){return Err("E_SHAPE: independent RGBA grid".into())}
     let mut truth=[0u8;4096];
@@ -91,10 +98,12 @@ pub(super) fn visual(r:&Value,target:&Value,b:&mut Budget<'_>,cancel:&AtomicBool
             if i>=32{edge+=(d-difference(at-128)).abs();}
         }
     }
-    Ok(json!({"red":channels[0]/1024.,"green":channels[1]/1024.,"blue":channels[2]/1024.,
+    let mut measured=json!({"red":channels[0]/1024.,"green":channels[1]/1024.,"blue":channels[2]/1024.,
         "rgbError":channels.iter().sum::<f64>()/3072.,"edgeError":edge/(2.*3.*2.*31.*32.),
         "luminanceError":light/1024.,"chromaError":chroma/3072.,"worstPixel":worst,
-        "translucent":translucent,"width":width,"height":height}))
+        "translucent":translucent,"width":width,"height":height});
+    if let Value::Object(local)=detail{for (key,value) in local{measured[key]=value;}}
+    Ok(measured)
 }
 fn rgb(r:u8,g:u8,b:u8)->u32{u32::from_be_bytes([255,r,g,b])}
 fn signed(v:f64)->u8{((v+1.)*127.5).clamp(0.,255.).round() as u8}
@@ -102,7 +111,7 @@ pub(super) fn preview(profile:u8,r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)-
     let p=&r["objects"][1]["payload"];
     let result=match profile{
         1|2=>{
-            let (bytes,(w,h))=illustration(r,b,cancel)?;
+            let (bytes,(w,h),_)=illustration(r,b,cancel,None)?;
             let pixels=bytes.chunks_exact(4).map(|v|u32::from_be_bytes([v[3],v[0],v[1],v[2]])).collect::<Vec<_>>();
             json!({"summary":format!("{} × {} · 32 × 32 reference preview",w,h),"pixels":pixels,"width":32,"height":32})
         },
@@ -188,4 +197,56 @@ pub(super) fn preview(profile:u8,r:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)-
         _=>return Err("E_SCOPE: unavailable operation preview".into())
     };
     Ok(result)
+}
+
+// Match the independent strip reader at every original sample. Spatial cells
+// are normalized separately, so a busy region cannot dominate a quiet one.
+// These are code-value statistics, not an assertion of physical illumination.
+fn detail_errors(bytes:&[u8],extent:(u32,u32),sha:&str,target:&Value,maximum:usize,
+                 budget:&mut crate::owned_inference::Budget,cancel:&AtomicBool)->Result<Value>{
+    use crate::owned_video::{visit_ordered_png_codes,SliceSource};
+    let (w,h)=(extent.0 as usize,extent.1 as usize);
+    let dimensions=|key:&str|->Result<u64>{target[key].as_u64().filter(|x|(16..=1048576).contains(x)).ok_or_else(||"E_SHAPE: original detail extent".into())};
+    let (rw,rh)=(dimensions("width")?,dimensions("height")?);
+    let truth=target["cells"].as_array().filter(|a|a.len()==256).ok_or("E_SHAPE: original detail cells")?;
+    if w<16||h<16{return Err("E_INCOMPLETE: original detail requires at least 16 by 16 output".into())}
+    budget.reserve((w as u64).checked_mul(8).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: detail row")?)?;
+    let mut above=vec![0i64;w];let mut left=0i64;
+    let mut cells=vec![[0i64;7];256];let mut alpha=0u64;
+    let ordered=visit_ordered_png_codes(&mut SliceSource(bytes),maximum,[w as u64,h as u64],sha,budget,cancel,
+        |x,y,p,b,c|{
+            if x==0{b.charge(w as u64*96,c)?;}
+            let [r,g,blue,_]=p.map(|v|(i64::from(v)+128)/257);
+            if p[3]!=65535{alpha+=1;}
+            let l=(54*r+183*g+19*blue+128)>>8;
+            let cell=&mut cells[(16*y/h)*16+16*x/w];
+            cell[0]+=1;cell[1]+=l;cell[2]+=l*l;
+            if x!=0{cell[3]+=(l-left).abs();}
+            if y!=0{cell[4]+=(l-above[x]).abs();}
+            cell[5]+=r-g;cell[6]+=blue-g;above[x]=l;left=l;
+            Ok(())
+        })?;
+    if !ordered{return Err("E_INCOMPLETE: unsupported PNG scanline order".into())}
+    let mut delta=[0f64;6];let mut worst=0f64;
+    let signature=|v:[i64;7]|{
+        let n=v[0]as f64;let mean=v[1]as f64/n;
+        [mean,libm::sqrt((v[2]as f64/n-mean*mean).max(0.)),v[3]as f64/n,v[4]as f64/n,v[5]as f64/n,v[6]as f64/n]
+    };
+    for (i,(row,produced)) in truth.iter().zip(cells).enumerate(){
+        budget.charge(1024,cancel)?;
+        let mut original=[0i64;7];
+        for (k,v) in original.iter_mut().enumerate(){*v=row[k].as_i64().ok_or("E_TYPE: signed detail cell")?;}
+        let span=|n:u64,index:usize|((index as u64+1)*n).div_ceil(16)-(index as u64*n).div_ceil(16);
+        let count=(span(rw,i%16)*span(rh,i/16))as i64;
+        if original[0]!=count||original.iter().enumerate().skip(1).any(|(k,&v)|v<(if k>=5{-count*255}else{0})||v>count*(if k==2{65025}else{255})){
+            return Err("E_SHAPE: invalid native detail reference".into())
+        }
+        let a=signature(original);let z=signature(produced);
+        for k in 0..6{let diff=(a[k]-z[k]).abs()/if k>=4{510.}else{255.};
+            delta[k]+=diff/256.;worst=worst.max(diff);}
+    }
+    let ratio=|n:u64,m:u64|n.abs_diff(m)as f64/n.max(m)as f64;
+    Ok(json!({"localLight":delta[0],"localContrast":delta[1],"localHorizontal":delta[2],"localVertical":delta[3],
+        "localChroma":(delta[4]+delta[5])/2.,"worstLocal":worst,"originalTransparency":alpha,
+        "aspectError":ratio(rw*h as u64,rh*w as u64),"detailPixels":w as u64*h as u64}))
 }

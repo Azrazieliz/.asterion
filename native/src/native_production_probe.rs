@@ -2,6 +2,7 @@
 //! never enters the producer. No file write, identity decision or authority
 //! to promote an edition is available here.
 use super::*;
+#[path="native_phone_pcm.rs"]mod phone_pcm;
 #[path="native_phone_output.rs"]mod phone_output;
 #[path="native_probe_motion.rs"]mod motion_evidence;
 
@@ -110,6 +111,9 @@ fn acoustic(p:&Value,target:&Value,voice:bool,rate:usize,extended:bool,b:&mut Bu
     let (r,truth)=tensor(target,3,observation_capacity(b,160)?)?;
     let n=if voice{p["timeline"]["end"].as_u64().ok_or("E_SHAPE: vocal crop")? as usize}else{s[2]};
     if n<128||n>s[2]||r[2]<128||s[1]!=r[1]{return Err("E_SHAPE: audio duration or channel layout".into())}
+    acoustic_features(&s,&out,&r,&truth,n,voice,rate,extended,b)
+}
+fn acoustic_features(s:&[usize],out:&[f64],r:&[usize],truth:&[f64],n:usize,voice:bool,rate:usize,extended:bool,b:&mut Budget<'_>)->Result<Value>{
     let features=|x:&[f64],b:&mut Budget<'_>|->Result<(Vec<f64>,Vec<f64>,Vec<f64>,f64)>{
         let mut envelope=Vec::new();let mut bands=Vec::new();let mut lag=Vec::new();
         let dc=x.iter().sum::<f64>()/x.len()as f64;
@@ -402,15 +406,18 @@ impl NativeSession{
             "outputDigest":operative::digest_metered("production-probe",&output,&mut |n|b.charge(n,0))?});
         b.output(&result)?;Ok(result)
     }
-    pub(crate) fn phone_observe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    pub(crate) fn phone_observe(&self,q:&Value,pcm:Option<std::fs::File>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         let Some(Profile::Executable(n @ 1..=9))=m.profile else{return Err("E_SCOPE: signed phone executable".into())};
         if q["profile"]!=format!("E{n:02}")||q["namespace"]!=self.source.namespace(){
             return Err("E_SCOPE: sealed operation observer".into())
         }
-        self.production_probe(q,b,cancel)
+        self.production_observation(q,pcm,b,cancel)
     }
     pub(super) fn production_probe(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        self.production_observation(q,None,b,cancel)
+    }
+    fn production_observation(&self,q:&Value,pcm:Option<std::fs::File>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let m=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty(){
@@ -508,7 +515,7 @@ impl NativeSession{
             let p=&r["objects"][1]["payload"];
             if !p.is_object(){return Err("E_INCOMPLETE: missing operational observation".into())}
             let (errors,scope)=match profile{
-                1|2=>(phone_output::visual(&r,target,b,&cancel)?,"32 × 32 completed PNG reference; excludes camera calibration and full-resolution quality"),
+                1|2=>(phone_output::visual(&r,target,b,&cancel)?,if target.get("detail").is_some(){"native pixel detail and reduced PNG reference"}else{"32 × 32 PNG projection"}),
                 3=>{
                     let mut errors=geometry(p,target,b)?;
                     if extended{
@@ -519,7 +526,14 @@ impl NativeSession{
                 },
                 4=>{let mut measured=motion_evidence::measure(p,target,b)?;details=measured["details"].take();
                     (measured["errors"].take(),"multiscale bidirectionally checked screen correspondence; excludes inferred articulated contacts")},
-                5|6=>(acoustic(p,target,profile==6,usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?,extended,b)?,"acoustic reference only, excludes musical intent, language and speaker identity"),
+                5|6=>{
+                    let rate=usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?;
+                    let observed=if let Some(file)=pcm{
+                        if profile==6&&p["notes"]!=case["notes"]{return Err("E_INTEGRITY: altered note request".into())}
+                        phone_pcm::observe(p,target,profile==6,rate,file,b)?
+                    }else{acoustic(p,target,profile==6,rate,extended,b)?};
+                    (observed,"acoustic reference only, excludes musical intent, language and speaker identity")
+                },
                 _=>(tree_errors(&p["typedTree"],target,b)?,"proposal tree and expected facts only, downstream operation untested")
             };
             (r,errors,scope)
