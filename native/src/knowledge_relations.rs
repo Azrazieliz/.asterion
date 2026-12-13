@@ -71,14 +71,26 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
 pub(crate) struct Guidance{
     targets:Vec<String>,
     pins:Vec<Value>,
+    paths:Vec<Value>,
+    withheld:Vec<String>,
+}
+struct Link{
+    cues:Vec<String>,
+    target:String,
+    role:String,
+    ambiguous:bool,
+    sources:BTreeSet<String>,
+    support:u32,
+    exceptions:u32,
 }
 impl Guidance{
     pub(crate) fn bind(input:&Value,brief:&str)->Result<Self>{
-        let mut targets=BTreeSet::new();let mut pins=Vec::new();
-        if input.is_null(){return Ok(Self{targets:vec![],pins})}
+        let mut pins=Vec::new();
+        if input.is_null(){return Ok(Self{targets:vec![],pins,paths:vec![],withheld:vec![]})}
         let rows=input.as_array().filter(|r|r.len()<=3).ok_or("E_TYPE: writing Knowledge roster")?;
         let words=terms(brief);
         let mut roles=BTreeSet::new();
+        let mut links=Vec::new();
         for row in rows{
             let graph=&row["relations"];
             let role=row["profile"].as_str().ok_or("E_TYPE: writing Knowledge role")?;
@@ -86,18 +98,62 @@ impl Guidance{
                 graph["schema"]!="asterion.observed-associations/1"||graph["canonical"]!=false{
                 return Err("E_CONFLICT: incompatible narrative mechanism".into())
             }
+            let originals=graph["originals"].as_array().filter(|v|(3..=24).contains(&v.len())).ok_or("E_EVIDENCE: writing sources")?;
+            let mut ids=BTreeSet::new();
+            for id in originals{
+                let id=id.as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_EVIDENCE: document digest")?;
+                if !ids.insert(id){return Err("E_EVIDENCE: duplicate document".into())}
+            }
             let rules=graph["rules"].as_array().filter(|a|!a.is_empty()&&a.len()<=32).ok_or("E_INCOMPLETE: no supported associations")?;
             for rule in rules{
                 let cues=rule["when"].as_array().filter(|a|(1..=2).contains(&a.len())).ok_or("E_TYPE: cue arity")?;
                 let term=rule["associate"].as_str().filter(|t|!t.is_empty()&&t.len()<=48).ok_or("E_TYPE: observed term")?;
-                if cues.iter().all(|cue|cue.as_str().is_some_and(|s|words.contains(s)))&&
-                    rule["recurrent"].as_u64().unwrap_or(0)>rule["exceptions"].as_u64().unwrap_or(u64::MAX)&&!words.contains(term){
-                    targets.insert(term.to_owned());
+                let cues=cues.iter().map(|s|s.as_str().filter(|w|!w.is_empty()&&w.len()<=48&&*w!=term)
+                    .map(str::to_owned).ok_or("E_TYPE: writing cue")).collect::<std::result::Result<Vec<_>,_>>()?;
+                let mask=|k:&str|rule[k].as_u64().filter(|&v|v<(1u64<<originals.len())).ok_or("E_EVIDENCE: observation mask");
+                let positive=mask("supportMask")?;let negative=mask("exceptionMask")?;
+                let support=positive.count_ones();let exceptions=negative.count_ones();
+                if positive&negative!=0||support<2||rule["recurrent"]!=support||rule["exceptions"]!=exceptions{
+                    return Err("E_EVIDENCE: contradictory association counts".into())
                 }
+                let sources=originals.iter().enumerate().filter(|(i,_)|(positive|negative)&(1u64<<*i)!=0)
+                    .map(|(_,v)|v.as_str().unwrap_or_default().to_owned()).collect();
+                links.push(Link{cues,target:term.to_owned(),role:role.to_owned(),ambiguous:support<=exceptions,sources,support,exceptions});
             }
             pins.push(json!({"namespace":row["namespace"],"revision":row["revision"],"sha256":row["sha256"],"profile":role}));
         }
-        Ok(Self{targets:targets.into_iter().collect(),pins})
+        // Only bridge distinct roles with disjoint original evidence. Never
+        // close cycles by feeding a derived term back into the same file.
+        // Each layer reads the preceding layer, independent of input order.
+        links.sort_by_key(|l|(l.exceptions,std::cmp::Reverse(l.support),l.role.clone(),l.target.clone(),l.cues.clone()));
+        let mut paths=Vec::new();
+        let mut withheld=BTreeSet::new();
+        let mut reached=BTreeMap::<String,(BTreeSet<String>,BTreeSet<String>)>::new();
+        for step in 1..=roles.len(){
+            let mut next=BTreeMap::new();
+            for link in &links{
+                if words.contains(&link.target)||reached.contains_key(&link.target)||next.contains_key(&link.target){continue}
+                let mut used=BTreeSet::new();let mut sources=BTreeSet::new();
+                let mut valid=true;
+                for cue in &link.cues{
+                    if words.contains(cue){continue}
+                    let Some((r,s))=reached.get(cue)else{valid=false;break};
+                    used.extend(r.iter().cloned());sources.extend(s.iter().cloned());
+                }
+                if !valid||used.contains(&link.role)||!sources.is_disjoint(&link.sources){continue}
+                if link.ambiguous||links.iter().any(|other|other.target==link.target&&other.cues==link.cues&&other.ambiguous){
+                    withheld.insert(link.target.clone());continue
+                }
+                used.insert(link.role.clone());sources.extend(link.sources.iter().cloned());
+                paths.push(json!({"depth":step,"profile":link.role,"when":link.cues,"associate":link.target,
+                    "support":link.support,"exceptions":link.exceptions}));
+                next.insert(link.target.clone(),(used,sources));
+            }
+            if next.is_empty(){break}
+            reached.extend(next);
+        }
+        withheld.retain(|term|!reached.contains_key(term));
+        Ok(Self{targets:reached.into_keys().collect(),pins,paths,withheld:withheld.into_iter().collect()})
     }
     pub(crate) fn active(&self)->bool{!self.targets.is_empty()}
     // Reserve at most the structural-progress lane. All other beams and
@@ -114,7 +170,7 @@ impl Guidance{
         for row in results{
             let words=terms(row["value"]["text"].as_str().unwrap_or_default());
             let used=self.targets.iter().filter(|t|words.contains(t.as_str())).collect::<Vec<_>>();
-            row["knowledge"]=json!({"sources":self.pins,"matched":used,"activated":self.targets,"canonicalClaim":false});
+            row["knowledge"]=json!({"sources":self.pins,"matched":used,"activated":self.targets,"paths":self.paths,"withheld":self.withheld,"canonicalClaim":false});
         }
     }
 }

@@ -479,8 +479,12 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     budget.reserve(input_bytes.checked_mul(4).ok_or("E_LIMIT: retained context projection")?)?;
     budget.charge(input_bytes.div_ceil(16)+1,cancel)?;
     let associations=if program["observedAssociations"]==true{&inputs["visualKnowledge"]}else{&Value::Null};
+    if !associations.is_null(){
+        budget.reserve(4<<20)?;
+        budget.charge(input_bytes+3*96*96*128,cancel)?;
+    }
     let guidance=crate::knowledge_relations::Guidance::bind(associations,inputs["captured_context"].as_str().unwrap_or_default())?;
-    if !associations.is_null(){budget.reserve(1<<20)?;budget.charge(input_bytes,cancel)?;}
+
     let mut prepared=inputs.clone();
     if let Some(encoder)=program.get("encoder"){
         let binding=&program["context_encode"];
@@ -633,6 +637,7 @@ fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     }}
     if !associations.is_null(){
         budget.charge((unique.len()as u64)*(capacity as u64+1024)*32,cancel)?;
+        budget.reserve(unique.len() as u64*256*1024)?;
         guidance.annotate(&mut unique);
     }
     if distinct>maximum_results||unique.is_empty(){incomplete=true;}

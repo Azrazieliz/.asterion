@@ -943,6 +943,7 @@ public final class PackageView extends View implements AutoCloseable {
             JSONArray values=output.getJSONArray("values");
             java.util.ArrayList<String> documents=new java.util.ArrayList<>();
             java.util.ArrayList<String> labels=new java.util.ArrayList<>();
+            StringBuilder cues=new StringBuilder();
             for(int i=0;i<values.length();i++){
                 JSONObject value=values.getJSONObject(i).optJSONObject("value");
                 if(value!=null&&value.opt("text") instanceof String&&!value.getString("text").isEmpty()){
@@ -950,6 +951,24 @@ public final class PackageView extends View implements AutoCloseable {
                     JSONObject evidence=values.getJSONObject(i).optJSONObject("knowledge");
                     String label="Candidate "+documents.size();
                     if(evidence!=null){
+                        if(documents.size()==1&&evidence.optJSONArray("paths")!=null){
+                            JSONArray paths=evidence.getJSONArray("paths");
+                            JSONArray sources=evidence.getJSONArray("sources");
+                            for(int j=0;j<sources.length();j++){
+                                JSONObject source=sources.getJSONObject(j);
+                                String revision=source.getString("revision");
+                                cues.append(source.getString("profile")).append(" · ").append(revision,0,Math.min(12,revision.length())).append("\n");
+                            }
+                            for(int j=0;j<paths.length();j++){
+                                JSONObject path=paths.getJSONObject(j);
+                                cues.append(path.getInt("depth")).append(" · ").append(path.getString("profile")).append(" · ")
+                                    .append(path.getJSONArray("when").join(" + ").replace("\"", ""))
+                                    .append(" → ").append(path.getString("associate")).append(" · ")
+                                    .append(path.getInt("support")).append(" supporting, ").append(path.getInt("exceptions")).append(" exceptions\n");
+                            }
+                            JSONArray withheld=evidence.getJSONArray("withheld");
+                            if(withheld.length()>0)cues.append("Insufficient agreement · ").append(withheld.join(", ").replace("\"", "")).append("\n");
+                        }
                         JSONArray matched=evidence.getJSONArray("matched");
                         label+=evidence.getJSONArray("activated").length()==0?" · no matching cues":
                             matched.length()==0?" · no associated terms":" · "+matched.join(", ").replace("\"", "");
@@ -961,6 +980,13 @@ public final class PackageView extends View implements AutoCloseable {
             android.widget.LinearLayout column=new android.widget.LinearLayout(getContext());column.setOrientation(1);
             android.widget.TextView state=new android.widget.TextView(getContext());
             state.setText(output.optBoolean("complete")?"Generated candidates · quality pending review":"Partial candidates · bounded search stopped");column.addView(state);
+            if(cues.length()>0){
+                android.widget.Button inspect=new android.widget.Button(getContext());
+                inspect.setText("Inspect writing associations");
+                inspect.setOnClickListener(v->new AlertDialog.Builder(getContext()).setTitle("Observed associations · factual status unknown")
+                    .setMessage(cues.toString()).setPositiveButton("Close",null).show());
+                column.addView(inspect);
+            }
             android.widget.Spinner choices=new android.widget.Spinner(getContext());
 
             choices.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));column.addView(choices);

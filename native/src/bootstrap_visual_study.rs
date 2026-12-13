@@ -520,7 +520,7 @@ impl NativeSession{
         report["contextWindows"]=json!(coverage);
         let relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
         if !relations.is_null(){
-            if !matches!(profile,"K02"|"K03"){return Err("E_TYPE: unsupported written study role".into())}
+            if !matches!(profile,"K01"|"K02"|"K03"){return Err("E_TYPE: unsupported written study role".into())}
             report["relations"]=relations.clone();
             rule["fields"]["relations"]=json!({"op":"const","value":relations});
         }
@@ -553,9 +553,10 @@ impl NativeSession{
             em.mechanism(name,program,"native.program",contract,true,b)?;
         }
         let evidence=if character{
-            let data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
+            let mut data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
                 "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
                 "parents":[],"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+            if let Some(written)=q["written"].as_array(){data["written"]=json!(written);}
             em.mechanism("character.observations",json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "body":{"op":"record","fields":{"observations":{"op":"const","value":data}}}}),"native.program",
                 finish::contract("character","character.observations",&[],&["observations"]),true,b)?;

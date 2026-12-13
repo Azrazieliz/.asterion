@@ -332,10 +332,12 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                     }
                     if prior.exports.contains_key(name){
                         let (_,old,_)=stored_record(&writer,prior,program,memory)?;
-                        let previous=old["payload"]["body"]["fields"]["observations"]["value"]["originals"]
-                            .as_array().ok_or("E_INTEGRITY: predecessor observations")?;
-                        if !input.starts_with(previous)||input.len()<=previous.len(){
-                            return Err("E_CONFLICT: retain prior observations and add new views".into())
+                        let previous=&old["payload"]["body"]["fields"]["observations"]["value"];
+                        let views=previous["originals"].as_array().ok_or("E_INTEGRITY: predecessor observations")?;
+                        let before=previous["written"].as_array().map(Vec::as_slice).unwrap_or_default();
+                        let after=data["written"].as_array().map(Vec::as_slice).unwrap_or_default();
+                        if !input.starts_with(views)||!after.starts_with(before)||(input.len()==views.len()&&before.len()==after.len()){
+                            return Err("E_CONFLICT: retain prior Character evidence and add new views or observations".into())
                         }
                     }
                 }else if name=="character.appearance"{
