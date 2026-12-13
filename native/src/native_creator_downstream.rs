@@ -2,6 +2,7 @@
 //! actual consuming Executable. Candidate computation never receives the
 //! review case, a consumer capability, or authority to accept itself.
 use super::*;
+#[path="native_creator_utility.rs"]mod utility;
 
 pub(super) const PROTOCOL:&str="asterion.creator-downstream-qualification/1";
 const OBLIGATION:&str="downstream_mechanism_utility";
@@ -53,7 +54,7 @@ pub(super) fn validate_task(task:&Value,configuration:&Value,b:&mut Budget<'_>)-
     let Some(s)=task.get("downstream")else{return Ok(());};
     b.charge(crate::native_program::value_bytes(s,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
     if s["schema"]!="asterion.downstream-mechanism-scope/1"||s.as_object().is_none_or(|fields|fields.keys().any(|key|
-        !matches!(key.as_str(),"schema"|"consumer"|"predecessor"|"inputRole"|"outputRole"|"outputPointer"|"candidateOutputPointer"|"predecessorOutputPointer"|"case")))||
+        !matches!(key.as_str(),"schema"|"consumer"|"predecessor"|"inputRole"|"outputRole"|"outputPointer"|"candidateOutputPointer"|"predecessorOutputPointer"|"case"|"outcomeMeasure")))||
         s.get("predecessor").is_none()||task["seed"].is_null()||
         (!task["inputBindings"].is_null()&&task["inputBindings"].as_object().is_none_or(|rows|!rows.is_empty())){
         return Err("E_EVALUATION: downstream tasks require a frozen operator scope and candidate-independent probe inputs".into());
@@ -66,6 +67,7 @@ pub(super) fn validate_task(task:&Value,configuration:&Value,b:&mut Budget<'_>)-
             return Err("E_PERMISSION: absence of a predecessor needs the separately granted first-mechanism scope".into());
         }
     }else{pointer(&s["predecessorOutputPointer"])?;}
+    if let Some(policy)=s.get("outcomeMeasure"){utility::validate(policy)?;}
     let reference=&s["case"];
     if reference.as_object().is_none_or(|fields|fields.len()!=2||!fields.contains_key("object")||!fields.contains_key("digest")){
         return Err("E_EVIDENCE: frozen downstream case needs one exact independent record".into());
@@ -229,6 +231,7 @@ impl NativeSession{
             let id=operative::field(control,"id")?;
             if id.is_empty()||id.len()>256||!ids.insert(id)||control.get("value").is_none(){return Err("E_EVIDENCE: distinct explicit downstream controls".into());}
         }
+        utility::reference(&task["downstream"],case,b)?;
         lineage(case,state,b)?;b.charge(extent.div_ceil(8)+1,0)?;Ok(case.clone())
     }
     /// One pure source or consumer invocation per durable advance. A finished
@@ -346,7 +349,18 @@ impl NativeSession{
                         return Err("E_INTEGRITY: actual consuming Executable invocation lost its source or receipt".into());
                     }
                     match selected(&result["result"][output_role],&s["outputPointer"]){
-                        Ok(completed)if !completed.is_null()=>{row["completedOutputDigest"]=json!(value_digest(completed)?);row["completed"]=json!(true);},
+                        Ok(completed)if !completed.is_null()=>{
+                            row["completedOutputDigest"]=json!(value_digest(completed)?);row["completed"]=json!(true);
+                            if let Some(plan)=s.get("outcomeMeasure"){
+                                match utility::observe(plan,&case,completed,b){
+                                    Ok(measure)=>row["measuredOutcome"]=measure,
+                                    Err(error)if super::verify::nonfatal(error.as_ref())=>{
+                                        row["completed"]=json!(false);row["error"]=json!(error.to_string());
+                                    }
+                                    Err(error)=>return Err(error),
+                                }
+                            }
+                        },
                         _=>{row["error"]=json!("actual consuming Executable omitted the frozen completed-output observable");},
                     }
                     row["actual"]=result;
@@ -399,6 +413,9 @@ pub(super) fn require_admission(state:&Value,witnesses:&serde_json::Map<String,V
         }
         let rows=report["variants"].as_array().filter(|rows|rows.len()>=if s["predecessor"].is_null(){3}else{4})
             .ok_or("E_INCOMPLETE: absent, predecessor, candidate and controlled actual consumer outputs are required")?;
+        if s.get("outcomeMeasure").is_some()&&utility::compare(s,rows)?["meetsFloor"]!=true{
+            return Err("E_EVALUATION: downstream regression or gain below independent reference floor".into())
+        }
         let first=&rows[0];let mut names=BTreeSet::new();
         for row in rows{
             let name=operative::field(row,"variant")?;
@@ -428,6 +445,7 @@ pub(super) fn review_summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut cases=Vec::new();let mut complete=true;
     let mut comparisons=0u64;let mut changed=0u64;let mut missing=0u64;
     let mut summary_bytes=0u64;
+    let mut measured=0usize;let mut supported=0usize;let mut pending=0usize;
     for task in tasks.iter().filter(|task|task.get("downstream").is_some()){
         let observation=state["observations"].as_array().into_iter().flatten().find(|row|row["task"]==task["id"]);
         let report=observation.map(|row|&row["downstream"]).unwrap_or(&Value::Null);
@@ -452,13 +470,25 @@ pub(super) fn review_summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
                 .filter(|n|*n<=b.limits.memory_bytes/16).ok_or("E_RESOURCE_EXHAUSTED: downstream contrasts")?;
             contrasts.push(delta);
         }
-        cases.push(json!({"task":task["id"],"case":task["downstream"]["case"],"complete":report["complete"],
+        let outcome=if task["downstream"].get("outcomeMeasure").is_some(){
+            measured+=1;
+            if report["complete"]==true&&report["failure"].is_null()&&!variants.is_empty()&&variants.iter().all(|r|r["completed"]==true){
+                let comparison=utility::compare(&task["downstream"],variants)?;
+                supported+=usize::from(comparison["meetsFloor"]==true);
+                Some(comparison)
+            }else{pending+=1;None}
+        }else{None};
+        let mut summary=json!({"task":task["id"],"case":task["downstream"]["case"],"complete":report["complete"],
             "observedContrasts":contrasts,
             "comparisonDigest":operative::digest("native-downstream-comparison/1",report)?,
             "consumer":report["binding"]["caseScope"]["consumer"],"condition":report["binding"]["condition"],
-            "sourceRoots":report["binding"]["sourceRoots"],"groups":report["binding"]["groups"]}));
+            "sourceRoots":report["binding"]["sourceRoots"],"groups":report["binding"]["groups"]});
+        if let Some(value)=outcome{summary["referenceComparison"]=value;}
+        cases.push(summary);
     }
-    Ok(json!({"protocol":PROTOCOL,"candidate":candidate_pin(state),"complete":complete&&!cases.is_empty(),
+    let mut summary=json!({"protocol":PROTOCOL,"candidate":candidate_pin(state),"complete":complete&&!cases.is_empty(),
         "cases":cases,"matchedComparisons":comparisons,"changedOutputs":changed,"unmatchedAttempts":missing,
-        "outputChangeImpliesGain":false,"independentWitness":OBLIGATION,"qualificationScope":"only the frozen actual consumer cases"}))
+        "outputChangeImpliesGain":false,"independentWitness":OBLIGATION,"qualificationScope":"only the frozen actual consumer cases"});
+    if measured>0{summary["referenceCases"]=json!({"required":measured,"metFloor":supported,"incomplete":pending});}
+    Ok(summary)
 }
