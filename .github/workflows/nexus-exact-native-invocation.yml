@@ -1,0 +1,67 @@
+name: Nexus exact pinned native invocation smoke
+on:
+  push:
+    branches: [verify/nexus-native-invocation-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-invocation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_INCREMENTAL: "false"
+      MALLOC_ARENA_MAX: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f84e78868413ad28c8f71c5fe09b9e133bab2826
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Confirm exact source and prepare host-only test dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "f84e78868413ad28c8f71c5fe09b9e133bab2826"
+          rustup toolchain install 1.100.1 --profile minimal
+          python -m pip install numpy==2.3.5 cryptography==50.0.0 pillow==13.0.0
+          curl --retry 3 --fail --silent --show-error --location https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/org.json.jar"
+          printf '%s  %s\n' '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed' "$RUNNER_TEMP/org.json.jar" | sha256sum --check
+      - name: Compile exact native development library
+        run: |
+          cargo +1.100.1 rustc --manifest-path native/Cargo.toml --locked --lib --crate-type cdylib -j 1 -- -C codegen-units=256 -C debuginfo=0
+          sha256sum native/target/debug/libasterion_store.so
+      - name: Invoke all seven remaining modality paths using existing synthetic host probes
+        shell: bash
+        run: |
+          set +e
+          library="$PWD/native/target/debug/libasterion_store.so"
+          jar="$RUNNER_TEMP/org.json.jar"
+          mkdir -p "$RUNNER_TEMP/native-probe-results"
+          printf '| Role | Exit status |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for pair in E01:initial_image E02:initial_radiometric E03:initial_geometry E04:initial_animation E05:initial_sound E06:initial_voice E08:initial_recognition; do
+            role="${pair%%:*}"
+            script="${pair#*:}"
+            printf '\n===== %s %s =====\n' "$role" "$script"
+            python -B "native/qa/${script}_genesis_smoke.py" "$library" "$jar" 2>&1 | tee "$RUNNER_TEMP/native-probe-results/$role.log"
+            rc=${PIPESTATUS[0]}
+            printf 'RESULT %s exit=%s\n' "$role" "$rc"
+            printf '| %s | %s |\n' "$role" "$rc" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" -ne 0 ]; then failed=1; fi
+          done
+          echo 'Existing synthetic engineering probes only. Native invocation and serialization are distinct from competence, Android integration, fresh-install readiness and physical acceptance.' >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+      - name: Retain probe logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-native-probe-logs
+          path: ${{ runner.temp }}/native-probe-results/
+          if-no-files-found: warn
