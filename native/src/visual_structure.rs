@@ -13,6 +13,8 @@ type Matrix=[[f64;D];3];
 #[serde(deny_unknown_fields)]
 pub(crate) struct Structure {
     role:String,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    couplings:Vec<Coupling>,
     // RMS detail conditioned on scale and spatial cell (theme), or on
     // illumination, orientation and polarity (style).
     energy:Vec<f64>,
@@ -30,10 +32,111 @@ impl Structure{
             !(0.0..=1.0).contains(&self.mix)||self.regression.iter().flatten().any(|v|!v.is_finite()||v.abs()>8.){
             return Err("E_TYPE: invalid multiscale visual mechanism".into())
         }
+        let mut seen=[false;BINS];
+        for law in &self.couplings{
+            if role=="K02"||law.bin>=BINS||seen[law.bin]||self.support[law.bin]<2||
+                !(2..=16).contains(&law.examples)||law.coefficients.iter().any(|v|!v.is_finite()||v.abs()>8.)||
+                (0..2).any(|k|!(0.0..=6.).contains(&law.min[k])||!(law.min[k]..=6.).contains(&law.max[k])){
+                return Err("E_TYPE: invalid cross-scale dependence".into())
+            }
+            seen[law.bin]=true;
+        }
         Ok(())
     }
 }
 fn light(v:Rgb)->f64{v[0]*0.2126+v[1]*0.7152+v[2]*0.0722}
+// The same fine-edge class may be accented in large masses yet suppressed
+// in otherwise similar small features. Predict log fine contrast jointly
+// from the intermediate and broad bands, with a nested interaction term.
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Coupling{
+    bin:usize,
+    coefficients:[f64;4],
+    examples:usize,
+    min:[f64;2],
+    max:[f64;2],
+}
+#[derive(Clone,Copy,Default)]
+struct Moments{normal:[[f64;5];5],n:usize,min:[f64;2],max:[f64;2]}
+fn contrast(v:f64)->f64{libm::log(1.+255.*v.abs())}
+fn basis(u:f64,v:f64)->[f64;4]{[1.,u,v,u*v]}
+impl Moments{
+    fn push(&mut self,a:&Local){
+        let [x,y,z]=a.bands.map(|p|contrast(light(p)));
+        let sample=[1.,y,z,y*z,x];
+        for i in 0..5{for j in 0..5{self.normal[i][j]+=sample[i]*sample[j];}}
+        for (i,t) in [y,z].into_iter().enumerate(){
+            if self.n==0{self.min[i]=t;self.max[i]=t;}
+            self.min[i]=self.min[i].min(t);self.max[i]=self.max[i].max(t);
+        }
+        self.n+=1;
+    }
+    fn fit(&self,cols:usize)->[f64;4]{
+        let mut a=self.normal;
+        for i in 1..cols{a[i][i]+=0.001*self.n as f64;}
+        for k in 0..cols{
+            let d=a[k][k];for v in &mut a[k]{*v/=d;}
+            let pivot=a[k];
+            for (i,r) in a.iter_mut().enumerate().take(cols){
+                if k==i{continue}
+                let scale=r[k];
+                for j in 0..5{r[j]-=scale*pivot[j];}
+            }
+        }
+        std::array::from_fn(|i|if i<cols{a[i][4]}else{0.})
+    }
+    fn loss(&self,coef:[f64;4])->f64{
+        let errors=[coef[0],coef[1],coef[2],coef[3],-1.];
+        let mut sum=0.;
+        for i in 0..5{for j in 0..5{sum+=errors[i]*errors[j]*self.normal[i][j];}}
+        (sum/self.n as f64).max(0.)
+    }
+}
+fn hierarchy(m:&mut Structure,images:&[Vec<Rgb>],side:usize,b:&mut Budget<'_>)->Result<Value>{
+    let mut measurements=Vec::new();
+    for image in images{
+        b.charge(image.len() as u64*900,0)?;
+        let mut groups=[Moments::default();BINS];
+        for i in 0..image.len(){
+            let a=local(image,side,side,i);
+            groups[a.key(&m.role,0)].push(&a);
+        }
+        measurements.push(groups);
+    }
+    let check=measurements.pop().ok_or("E_INCOMPLETE: hierarchy comparison")?;
+    let mut results=Vec::new();
+    for j in 0..BINS{
+        if m.support[j]<2||check[j].n<12{continue}
+        let mut fitted=Moments::default();let mut count=0;
+        for observed in &measurements{
+            let row=&observed[j];if row.n<12{continue}
+            // Give each work equal mass, regardless of subject area.
+            for k in 0..5{for l in 0..5{fitted.normal[k][l]+=row.normal[k][l]/row.n as f64;}}
+            for i in 0..2{
+                fitted.min[i]=if count==0{row.min[i]}else{fitted.min[i].min(row.min[i])};
+                fitted.max[i]=fitted.max[i].max(row.max[i]);
+            }
+            count+=1;
+        }
+        if count<2{continue}
+        fitted.n=count;
+        let models=[1,3,4].map(|n|fitted.fit(n));
+        let errors=models.map(|model|check[j].loss(model));
+        let mut best=0;
+        for k in 1..3{
+            if errors[k]>=errors[best]||models[k].iter().any(|v|!v.is_finite()||v.abs()>8.){continue}
+            let support=measurements.iter().filter(|v|v[j].n>=12&&v[j].loss(models[k])<v[j].loss(models[0])).count();
+            if support>=2&&support*2>count{best=k;}
+        }
+        results.push(json!({"group":j,"logContrastMSE":errors,"selected":best,"works":count}));
+        if best>0{
+            m.couplings.push(Coupling{bin:j,coefficients:models[best],examples:count,min:fitted.min,max:fitted.max});
+        }
+    }
+    Ok(Value::Array(results))
+}
+
 struct Local{bands:[Rgb;3],bins:[usize;3],cell:usize}
 impl Local{
     fn features(&self)->Features{
@@ -112,7 +215,7 @@ pub(crate) fn paired(before:&[Vec<Rgb>],after:&[Vec<Rgb>],baseline:&[Vec<Rgb>],s
             }
             regression=std::array::from_fn(|c|std::array::from_fn(|r|a[r][D+c].clamp(-8.,8.)));
         }
-        let m=Structure{role:"K02".into(),regression,energy:vec![0.;48],dispersion:vec![0.;48],support:vec![0;48],
+        let m=Structure{couplings:Vec::new(),role:"K02".into(),regression,energy:vec![0.;48],dispersion:vec![0.;48],support:vec![0;48],
             mix:if penalty==0.{0.}else{1.}};
         b.charge((side*side*600)as u64,0)?;
         let mut errors=[0.;3];
@@ -142,7 +245,7 @@ pub(crate) fn observe(role:&str,images:&[Vec<Rgb>],side:usize,b:&mut Budget<'_>)
         signatures.push(signature(image,side,side,role));
     }
     let check=signatures.pop().ok_or("E_INCOMPLETE: visual comparison")?;
-    let mut m=Structure{role:role.to_owned(),energy:Vec::new(),dispersion:Vec::new(),support:Vec::new(),
+    let mut m=Structure{couplings:Vec::new(),role:role.to_owned(),energy:Vec::new(),dispersion:Vec::new(),support:Vec::new(),
         regression:[[0.;D];3],mix:1.};
     let mut unstable=Vec::new();let mut missing=Vec::new();
     for (i,observed) in check.iter().enumerate(){
@@ -159,7 +262,8 @@ pub(crate) fn observe(role:&str,images:&[Vec<Rgb>],side:usize,b:&mut Budget<'_>)
         m.support.push(count);
     }
     let active=m.support.iter().filter(|&&v|v>0).count();
-    let report=json!({"method":if role=="K03"{"spatial hierarchy"}else{"oriented shading and edge grammar"},
+    let dependence=hierarchy(&mut m,images,side,b)?;
+    let report=json!({"scaleComparison":dependence,"method":if role=="K03"{"spatial hierarchy"}else{"oriented shading and edge grammar"},
         "supported":active,"unobserved":missing,"contradictions":unstable,"cellsPerScale":16,
         "detailRms":m.energy,"medianAbsoluteDeviation":m.dispersion,"independentQuality":"unevaluated"});
     Ok((m,report))
@@ -185,17 +289,37 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,models:&[(S
                 weights[j]=(precision*gain*libm::log(ratio),precision*gain);
             }
         }
-        goals.push((&m.role,weights));
+        let mut laws=[None;BINS];
+        for law in &m.couplings{laws[law.bin]=Some(law);}
+        goals.push((&m.role,weights,laws));
     }
-    b.charge(source.len() as u64*960,0)?;
+    b.charge(source.len() as u64*1600,0)?;
     for (i,out) in target.iter_mut().enumerate(){
         if i%1024==0{b.check()?}
         let a=local(source,w,h,i);
-        for s in 0..LEVELS{
+        let mut scales=[1.;LEVELS];
+        for s in (0..LEVELS).rev(){
             let (mut sum,mut mass)=(0f64,1f64);
-            for (role,weights) in &goals{let (v,p)=weights[a.key(role,s)];sum+=v;mass+=p;}
-            let delta=libm::exp(sum/mass)-1.;
-            for c in 0..3{out[c]+=delta*a.bands[s][c]}
+            for (role,weights,laws) in &goals{
+                let key=a.key(role,s);
+                let (v,p)=weights[key];sum+=v;mass+=p;
+                if s!=0||p<=0.{continue}
+                if let Some(law)=laws[key]{
+                    // Both coarser gains already include the other files.
+                    // Extrapolation beyond the observed ranges is disabled.
+                    let y=contrast(light(a.bands[1])*scales[1]);
+                    let z=contrast(light(a.bands[2])*scales[2]);
+                    if y<law.min[0]||y>law.max[0]||z<law.min[1]||z>law.max[1]{continue}
+                    let expected=law.coefficients.iter().zip(basis(y,z)).map(|(c,v)|c*v).sum::<f64>();
+                    let actual=contrast(light(a.bands[0]));
+                    sum+=p*(expected-actual).clamp(-1.,0.9);
+                    mass+=p;
+                }
+            }
+            scales[s]=libm::exp(sum/mass);
+        }
+        for s in 0..LEVELS{
+            for c in 0..3{out[c]+=(scales[s]-1.)*a.bands[s][c]}
         }
         for (m,g) in models{
             if m.role=="K02"{for c in 0..3{out[c]+=g*adjust(m,&a,c);}}
@@ -217,6 +341,9 @@ pub(crate) fn reconcile(next:&mut Structure,prior:&Value,report:&mut Value)->Res
         if old.support[i]>=2&&next.support[i]==0{
             if report["unobserved"].as_array().is_some_and(|v|v.contains(&json!(i))){
                 next.support[i]=old.support[i];next.energy[i]=old.energy[i];next.dispersion[i]=old.dispersion[i];
+                if i<BINS{
+                    if let Some(law)=old.couplings.iter().find(|law|law.bin==i){next.couplings.push(law.clone());}
+                }
                 retained.push(i);
             }else{disabled.push(i);}
         }else if old.support[i]==0&&next.support[i]>=2{added.push(i);}

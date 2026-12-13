@@ -196,8 +196,8 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
             let controls=em.object("controls","native:representation",json!({"title":"Transfer strength","range":[0,1],
                 "input":"strength","preserves":["alpha","protected pixels"]}),b)?;
             let pairs=examples.chunks_exact(2).map(|p|json!({"before":p[0],"after":p[1]})).collect::<Vec<_>>();
-            let taxonomy=em.object("taxonomy","native:representation",json!({"title":"Registered colour transformations",
-                "pairs":pairs,"space":"sRGB","mapping":"RGB to RGB","evaluation":"channelMAE"}),b)?;
+            let taxonomy=em.object("taxonomy","native:representation",json!({"title":"Aligned colour and detail corrections",
+                "pairs":pairs,"space":"sRGB","mapping":"RGB and multiscale neighbourhood to RGB","evaluation":"channelMAE"}),b)?;
             let lab=em.object("lab","owned:production-interface",json!({"title":"Paired colour and structure",
                 "actions":{"condition":{"operation":"visual.condition"}},"inputDefaults":{"strength":1.0},
                 "parameterControls":[{"id":"strength","type":"number","minimum":0,"maximum":1,"label":"Strength"}],
@@ -208,7 +208,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         "K03"=>{
             let system=em.object("layout","native:representation",json!({"title":"Spatial hierarchy, light and colour",
                 "requirements":["normalised whole-frame coordinates"],"dependencies":examples,
-                "variation":{"strength":[0,1]},"interaction":"bilinear residual over decoded colour",
+                "variation":{"strength":[0,1]},"interaction":"spatial light and coupled contrast by scale",
                 "verification":study,"mechanism":mechanism}),b)?;
             let links=rows.windows(2).enumerate().map(|(i,w)|Ok(json!({"from":examples[i],"to":examples[i+1],
                 "featureCosine":similarity(&w[0].feature,&w[1].feature)?,
@@ -224,7 +224,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         },
         "K04"=>{
             let grammar=em.object("transfer","native:representation",json!({"title":"Edge grammar and channel ranks",
-                "mechanism":mechanism,"examples":examples,"preserves":["alpha","channel order by intensity"]}),b)?;
+                "mechanism":mechanism,"examples":examples,"preserves":["alpha"],"crossScale":report["structure"]["scaleComparison"]}),b)?;
             let variation=em.object("variation","native:representation",json!({"title":"Tonal variation",
                 "domain":"sRGB","comparison":study,"channelRanges":rows.iter().map(|r|signature(&r.pixels,profile,5)).collect::<Vec<_>>()}),b)?;
             (json!({"style.identity":[identity],"style.illustrations":examples,"style.grammar":[grammar],
