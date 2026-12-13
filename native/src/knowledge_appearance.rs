@@ -421,3 +421,44 @@ pub(crate) fn audit(pixels:&[Rgb],w:usize,h:usize,row:&Value,b:&mut Budget<'_>)-
     Ok(json!({"missingStableRegions":missing,"lostContacts":broken,
         "maxCenterDrift":displacement,"excessColorDistance":chroma}))
 }
+
+/// Compare regions across original projections without assigning body-part
+/// names. Require reciprocal assignments and keep directional disagreements.
+pub(crate) fn spatial_observations(images:&[Vec<Rgb>],b:&mut Budget<'_>)->Result<Value>{
+    let mut graphs=Vec::new();
+    for image in images{graphs.push(graph(image,32,32,b)?.0);}
+    let Some(base)=graphs.first()else{return Ok(Value::Null)};
+    let mut maps=vec![(0..base.regions.len()).map(Some).collect::<Vec<_>>()];
+    for other in graphs.iter().skip(1){
+        let mut forward=align(base,other,b)?;
+        let reverse=align(other,base,b)?;
+        for (i,pair)in forward.iter_mut().enumerate(){
+            if pair.is_some_and(|j|reverse[j]!=Some(i)){*pair=None;}
+        }
+        maps.push(forward);
+    }
+    let mut relations=Vec::new();
+    for i in 0..base.regions.len(){for j in i+1..base.regions.len(){
+        b.branch()?;
+        let mut votes=[Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new()];
+        for (k,(g,m)) in graphs.iter().zip(&maps).enumerate(){
+            let (Some(a),Some(z))=(m[i],m[j])else{continue};
+            let (x,y)=(&g.regions[a],&g.regions[z]);
+            if x.area<=0.||y.area<=0.{continue}
+            for axis in 0..2{
+                let d=x.centroid[axis]-y.centroid[axis];
+                let spread=libm::sqrt(x.variance[axis]+y.variance[axis]);
+                if d.abs()>spread.max(1./32.){votes[2*axis+usize::from(d>0.)].push(k);}
+            }
+            if g.contacts.contains(&[a.min(z),a.max(z)]){votes[4].push(k);}
+        }
+        for (r,indices) in votes.iter().enumerate(){
+            if indices.len()<2{continue}
+            let (first,second)=if r==1||r==3{(j,i)}else{(i,j)};
+            relations.push(json!({"from":first,"to":second,"examples":indices,
+                "relation":["left","left","above","above","touching"][r],
+                "opposingExamples":if r==4{Vec::<usize>::new()}else{votes[r^1].clone()}}));
+        }
+    }}
+    Ok(json!({"regions":base.regions,"correspondence":maps,"patterns":relations}))
+}

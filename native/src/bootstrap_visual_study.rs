@@ -585,7 +585,49 @@ impl NativeSession{
             rule["fields"]["proportions"]=json!({"op":"const","value":law});
         }
         report["contextWindows"]=json!(coverage);
-        let relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
+        let mut relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
+        if !relations.is_null()&&!matches!(profile,"K01"|"K02"|"K03"){
+            return Err("E_TYPE: unsupported written study role".into())
+        }
+        // Never feed a reserved comparison image to the construction search.
+        // Study raw projections, before any inherited visual transfer.
+        let train=match profile{"K02"=>rows.len()-2,"K03"|"K04"=>rows.len()-1,_=>rows.len()};
+        let mut links=Vec::new();
+        let spatial=if !artist&&profile!="K06"{
+            let images=rows[..train].iter().map(|row|row.raw.chunks_exact(4).map(|p|
+                std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>()).collect::<Vec<_>>();
+            // Directly compare observed writing against the same E09 space
+            // as these projections. Exclude authored directives and record
+            // the runner-up. A positive margin conveys no identity authority.
+            for document in q["written"].as_array().into_iter().flatten(){
+                let text=nonempty(document,"text")?;
+                let mut start=0;
+                for line in text.split_inclusive('\n'){
+                    let offset=start;start+=line.len();
+                    if line.trim().is_empty()||line.trim_start().starts_with('@'){continue}
+                    let mut end=limit.min(line.len());while !line.is_char_boundary(end){end-=1;}
+                    let part=&line[..end];
+                    if part.trim().is_empty(){continue}
+                    let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":part}}),b,cancel.clone())?;
+                    let tokens=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: written observation tokens")?;
+                    let feature=mean_feature(&goal["result"]["context"],Some(usize::try_from(tokens)?),b)?;
+                    let mut ranked=Vec::new();
+                    for image in &rows[..train]{
+                        b.charge(feature.len()as u64*4,0)?;
+                        ranked.push((similarity(&feature,&image.feature)?,&image.root));
+                    }
+                    ranked.sort_by(|a,z|z.0.total_cmp(&a.0));
+                    if ranked[0].0>0.&&ranked[0].0>ranked[1].0{
+                        links.push(json!({"document":document["sha256"],"utf8Range":[offset,offset+end],
+                            "image":ranked[0].1,"alternative":ranked[1].1,"cosine":ranked[0].0,
+                            "margin":ranked[0].0-ranked[1].0,"identityVerified":false}));
+                    }
+                    break;
+                }
+            }
+            crate::knowledge_appearance::spatial_observations(&images,b)?
+        }else{Value::Null};
+        crate::knowledge_grounding::attach(&mut relations,q,profile,&spatial,&bands,&report,&links,b)?;
         if character{
             if let Some(bank)=q.get("surveys"){
                 let (model,assessment)=crate::knowledge_appearance::learn_regions(bank,b)?;
@@ -594,7 +636,6 @@ impl NativeSession{
             }
         }
         if !relations.is_null(){
-            if !matches!(profile,"K01"|"K02"|"K03"){return Err("E_TYPE: unsupported written study role".into())}
             report["relations"]=relations.clone();
             rule["fields"]["relations"]=json!({"op":"const","value":relations});
         }

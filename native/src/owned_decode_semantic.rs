@@ -201,7 +201,7 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
         if memory.is_null()||memory["signatures"].as_object().is_some_and(|s|s.is_empty()){continue;}
         if memory["schema"]!="asterion.semantic-memory/1"{return Err("E_TYPE: selected Writing semantic memory".into());}
         let role=row["profile"].as_str().ok_or("E_TYPE: selected semantic Knowledge role")?;
-        let operation=match role{"K01"=>"character.appearance","K02"|"K03"=>"visual.condition",_=>return Err("E_TYPE: selected Writing semantic source role".into())};
+        let operation=match role{"K01"=>"character.appearance","K02"|"K03"|"K04"=>"visual.condition","K05"=>"artist.condition","K06"=>"motion.condition",_=>return Err("E_TYPE: selected Writing semantic source role".into())};
         for field in ["namespace","revision","manifestChunk","sha256"]{
             if row[field].as_str().is_none_or(str::is_empty){return Err("E_EVIDENCE: selected semantic Knowledge source pin missing".into());}
         }

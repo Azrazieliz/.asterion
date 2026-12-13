@@ -91,17 +91,27 @@ impl Guidance{
     pub(crate) fn bind(input:&Value,brief:&str)->Result<Self>{
         let mut pins=Vec::new();
         if input.is_null(){return Ok(Self{targets:vec![],requirements:vec![],pins,paths:vec![],withheld:vec![]})}
-        let rows=input.as_array().filter(|r|r.len()<=3).ok_or("E_TYPE: writing Knowledge roster")?;
+        let rows=input.as_array().filter(|r|r.len()<=6).ok_or("E_TYPE: writing Knowledge roster")?;
         let words=terms(brief);
         let mut roles=BTreeSet::new();
         let mut links=Vec::new();
         for row in rows{
             let graph=&row["relations"];
             let role=row["profile"].as_str().ok_or("E_TYPE: writing Knowledge role")?;
-            if !matches!(role,"K02"|"K03"|"K01")||!roles.insert(role)||
+            if !matches!(role,"K02"|"K03"|"K01"|"K04"|"K05"|"K06")||!roles.insert(role)||
                 graph["schema"]!="asterion.observed-associations/1"||graph["canonical"]!=false{
                 return Err("E_CONFLICT: incompatible narrative mechanism".into())
             }
+            if graph["semanticOnly"]==true{
+                if graph["semanticMemory"]["schema"]!="asterion.semantic-memory/1"||graph["rules"]!=json!([])||
+                    graph["grounding"]["schema"]!="asterion.study-grounding/1"{
+                    return Err("E_INTEGRITY: measured semantic source".into())
+                }
+                pins.push(json!({"namespace":row["namespace"],"revision":row["revision"],"sha256":row["sha256"],"profile":role}));
+                continue
+            }
+            // Only the three existing lexical roles may consume bitset slots.
+            if !matches!(role,"K01"|"K02"|"K03"){return Err("E_TYPE: unsupported lexical role".into())}
             let originals=graph["originals"].as_array().filter(|v|(3..=24).contains(&v.len())).ok_or("E_EVIDENCE: writing sources")?;
             let mut ids=BTreeSet::new();
             for id in originals{
